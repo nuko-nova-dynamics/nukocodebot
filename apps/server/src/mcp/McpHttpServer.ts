@@ -56,6 +56,7 @@ import {
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { registerBotMemoryTools } from "../nuko/memory/register.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
@@ -1890,5 +1891,11 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerBotTools, layerMilestoneEvents),
+  Layer.mergeAll(
+    layerTools,
+    layerToolSearch,
+    layerBotTools,
+    layerMilestoneEvents,
+    registerBotMemoryTools(toolkitRegistration), // nuko: register configured bot memory tools
+  ),
 );

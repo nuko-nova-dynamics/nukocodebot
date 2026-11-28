@@ -74,6 +74,7 @@ import {
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
 import { withBotInstructions } from "../bots/botInstructions.ts";
+import { withBotMemory } from "../nuko/memory/turnMemory.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1343,7 +1344,11 @@ export const layer: Layer.Layer<
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
       const userText =
         projection.thread.botConfig != null && !plainCommand
-          ? withBotInstructions(promptText)
+          ? yield* withBotMemory(
+              projection.thread.id,
+              providerMessage.text,
+              withBotInstructions(promptText),
+            ) // nuko: recall bot memory before sending the prompt
           : promptText;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(

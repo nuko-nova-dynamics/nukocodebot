@@ -1,0 +1,65 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as BotMemory from "./BotMemory.ts";
+import type { BankDenied } from "./banks.ts";
+import { configuredMemory } from "./config.ts";
+import type { MemoryUnavailable } from "./hindsight.ts";
+import { BotMemoryToolkit } from "./tools.ts";
+
+const caller = Effect.gen(function* () {
+  const { thread } = yield* McpInvocationContext.McpInvocationContext;
+  if (!thread?.bot || thread.subagent === true) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only an active bot can use bot memory.",
+    });
+  }
+  return thread.threadId;
+});
+
+const toolError = (error: BankDenied | MemoryUnavailable) =>
+  new OrchestratorMcpFailure({
+    code: error._tag === "NukoMemoryBankDenied" ? "capability_denied" : "orchestration_error",
+    message: error.message,
+  });
+
+const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
+  t3_bot_recall: McpToolAccess.readsAsCaller(({ query, otherBotThreadId }) =>
+    Effect.gen(function* () {
+      const threadId = yield* caller;
+      const memory = yield* BotMemory.BotMemory;
+      return yield* memory
+        .recall(threadId, query, otherBotThreadId)
+        .pipe(Effect.mapError(toolError));
+    }),
+  ),
+  t3_bot_remember: McpToolAccess.actsAsCaller(({ text }) =>
+    Effect.gen(function* () {
+      const threadId = yield* caller;
+      const memory = yield* BotMemory.BotMemory;
+      yield* memory.remember(threadId, text).pipe(Effect.mapError(toolError));
+      return { saved: true as const };
+    }),
+  ),
+  t3_bot_share: McpToolAccess.actsAsCaller(({ text }) =>
+    Effect.gen(function* () {
+      const threadId = yield* caller;
+      const memory = yield* BotMemory.BotMemory;
+      yield* memory.share(threadId, text).pipe(Effect.mapError(toolError));
+      return { saved: true as const };
+    }),
+  ),
+});
+
+export function registerBotMemoryTools(
+  register: typeof import("../../mcp/McpHttpServer.ts").toolkitRegistration,
+  config = configuredMemory,
+) {
+  return config === undefined
+    ? Layer.empty
+    : register(BotMemoryToolkit, handlers).pipe(Layer.provide(BotMemory.layer(config)));
+}
