@@ -9,7 +9,7 @@ Nuko is Julio's private build of T3 Code with his bots built in. It starts from 
 3. **Upstream's rules still apply**: `AGENTS.md` (hit every surface: web, desktop, mobile; `vp run check:changed` before a push; tests next to the code).
 4. **Julio's definition wins** where upstream disagrees. Known cases are listed per package below.
 5. **Never touch the live installs.** `~/.t3/userdata` is the official app's data. Nuko's data is `~/.nuko`. Dev runs use `--home-dir ~/.nuko/dev --no-seed`.
-6. **Model-facing text** (bot instructions, tool descriptions) is plain, short, and tested with an eval case under `evals/` the way upstream's bot cases are.
+6. **Model-facing text** (bot instructions, tool descriptions) is plain, short, and tested with an eval case under `evals/` the way upstream's bot cases are. Nuko's cases go in `evals/mcp-tool-use/cases/nuko.ndjson`, never in an upstream case file: the runner reads every `.ndjson` in that folder, and upstream appends to its own files, so a line added there conflicts at the next catch-up.
 
 ## Packages
 
