@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { NukoBotChainFields, NukoBotCreateChain } from "./nuko.ts"; // nuko:
 
 /**
  * A Bot is a coordinator thread: it keeps notes, leads the workers grouped under it, and is woken
@@ -57,6 +58,7 @@ export const ThreadBotConfig = Schema.Struct({
    * through `send_to_user`, so a finished run alone is not news.
    */
   messagedAt: Schema.optional(IsoDateTime),
+  ...NukoBotChainFields, // nuko:
 });
 export type ThreadBotConfig = typeof ThreadBotConfig.Type;
 
@@ -149,6 +151,7 @@ export const BotCreateInput = Schema.Struct({
   title: TrimmedNonEmptyString,
   instructions: Schema.String.check(Schema.isMaxLength(BOT_FILE_MAX_CHARS)),
   modelSelection: ModelSelection,
+  nukoChain: Schema.optional(NukoBotCreateChain), // nuko:
 });
 export type BotCreateInput = typeof BotCreateInput.Type;
 

@@ -14,6 +14,8 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as BotService from "../../../bots/BotService.ts";
+import { NukoMemoryReadFields } from "../../../nuko/botChain.ts"; // nuko:
+import { NukoBotCreate } from "../../../nuko/botCreateTool.ts"; // nuko:
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -50,6 +52,7 @@ const MemoryRead = Tool.make("t3_bot_memory_read", {
     watches: Schema.Array(BotWatch),
     /** The user's other Bots on this machine, to ask or hand work to with t3_thread_send. */
     bots: Schema.Array(Schema.Struct({ threadId: ThreadId, name: Schema.String })),
+    ...NukoMemoryReadFields, // nuko:
   }),
 })
   .annotate(Tool.Title, "Read Bot memory")
@@ -196,4 +199,5 @@ export const BotToolkit = Toolkit.make(
   AvatarSet,
   WatchAdd,
   WatchRemove,
+  NukoBotCreate, // nuko:
 );

@@ -7,6 +7,9 @@ import {
 import * as Effect from "effect/Effect";
 
 import * as BotService from "../../../bots/BotService.ts";
+import { nukoMemoryReadChain } from "../../../nuko/botChain.ts"; // nuko:
+import { nukoBotCreateHandler } from "../../../nuko/botCreateTool.ts"; // nuko:
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts"; // nuko:
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { BotToolkit } from "./tools.ts";
@@ -60,6 +63,11 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
         notes: files.notes,
         watches: yield* bots.watches(threadId),
         bots: yield* bots.otherBots(threadId),
+        ...(yield* nukoMemoryReadChain(
+          threadId,
+          bots,
+          yield* ThreadManagementService.ThreadManagementService,
+        )), // nuko:
       };
     }),
   ),
@@ -124,4 +132,5 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
       return { watches };
     }),
   ),
+  t3_bot_create: nukoBotCreateHandler, // nuko:
 });

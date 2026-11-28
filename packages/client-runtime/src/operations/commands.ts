@@ -164,6 +164,7 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
   readonly botMuteChildren?: boolean;
   /** Set a Bot's avatar. */
   readonly botAvatar?: BotAvatarChoice;
+  readonly nukoBotChain?: import("@t3tools/contracts").NukoBotChainUpdate; // nuko:
 }
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
@@ -734,7 +735,8 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       input.limitRecovery !== undefined ||
       input.groupedUnderThreadId !== undefined ||
       input.botMuteChildren !== undefined ||
-      input.botAvatar !== undefined
+      input.botAvatar !== undefined ||
+      input.nukoBotChain !== undefined // nuko:
     ) {
       result = yield* dispatch({
         type: "thread.metadata.update",
@@ -754,6 +756,7 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
           : { groupedUnderThreadId: input.groupedUnderThreadId }),
         ...(input.botMuteChildren === undefined ? {} : { botMuteChildren: input.botMuteChildren }),
         ...(input.botAvatar === undefined ? {} : { botAvatar: input.botAvatar }),
+        ...(input.nukoBotChain === undefined ? {} : { nukoBotChain: input.nukoBotChain }), // nuko:
       });
     }
     if (input.modelSelection !== undefined) {

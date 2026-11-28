@@ -5838,5 +5838,20 @@
   "ad208e3e32c85029": "Dölj alla",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "468e82b826a3db17": "Titel",
+  "238165089411e488": "Till exempel Säkerhetschef",
+  "b13ba4128570c310": "Chef",
+  "e6ce476b62c3e42a": "{name} är chef",
+  "a3161ee9d04eb235": "Rapporterar till",
+  "fc6e51a54537a50a": "Ingen",
+  "6cb42af803489edd": "{name} (chef)",
+  "8b4c66d8911f88a7": "{title} behöver godkännande",
+  "02e10f2fca5c46af": "{title} har ett gästmeddelande",
+  "2a20226bed52de02": "{title} har en fråga till dig",
+  "adcd1b049c68c84d": "Behöver godkännande",
+  "c34aab2509c64cef": "Har ett gästmeddelande",
+  "10f24338238928a0": "Skickade ett meddelande till dig",
+  "07016f7d291eb4c9": "Har en fråga till dig",
+  "d25661576338fcf0": "Behöver dig"
 }

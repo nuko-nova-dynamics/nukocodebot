@@ -13257,5 +13257,22 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "fc6e51a54537a50a": "No one",
+  "6cb42af803489edd": "{name}, the chief",
+  "468e82b826a3db17": "Title",
+  "238165089411e488": "Such as Head of security",
+  "e6ce476b62c3e42a": "{name} is the chief",
+  "a3161ee9d04eb235": "Reports to",
+  "dac3791f861ea433": "Chief",
+  "b29677cc65608038": "Reports to",
+  "8b4c66d8911f88a7": "{title} needs an approval",
+  "02e10f2fca5c46af": "{title} has a guest message",
+  "2a20226bed52de02": "{title} asks you something",
+  "adcd1b049c68c84d": "Needs an approval",
+  "c34aab2509c64cef": "Has a guest message",
+  "10f24338238928a0": "Sent you a message",
+  "07016f7d291eb4c9": "Asks you something",
+  "d25661576338fcf0": "Needs you",
+  "1b7c524fccf06537": "Needs you"
 }

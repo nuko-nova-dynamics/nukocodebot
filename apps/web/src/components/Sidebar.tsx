@@ -295,6 +295,7 @@ import {
   useSidebarDrafts,
 } from "./sidebar/SidebarDraftBlock";
 import { SidebarBotBlock } from "./sidebar/SidebarBotBlock";
+import { NukoNeedsYou } from "~/nuko/NukoSidebar"; // nuko:
 import { SidebarWorkersBlock } from "./sidebar/SidebarWorkersBlock";
 import {
   SidebarProjectFolderHeader,
@@ -3476,6 +3477,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          {
+            // nuko:
+            isSearchingThreads ? null : (
+              <NukoNeedsYou botGroups={botGroups} onNavigate={navigateToThread} />
+            )
+          }
           {isSearchingThreads ? null : (
             <SidebarBotBlock
               botGroups={botGroups}

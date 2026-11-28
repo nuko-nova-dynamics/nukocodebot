@@ -5840,5 +5840,20 @@
   "ad208e3e32c85029": "Hide all",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+  "468e82b826a3db17": "Title",
+  "238165089411e488": "Such as Head of security",
+  "b13ba4128570c310": "Chief",
+  "e6ce476b62c3e42a": "{name} is the chief",
+  "a3161ee9d04eb235": "Reports to",
+  "fc6e51a54537a50a": "No one",
+  "6cb42af803489edd": "{name}, the chief",
+  "8b4c66d8911f88a7": "{title} needs an approval",
+  "02e10f2fca5c46af": "{title} has a guest message",
+  "2a20226bed52de02": "{title} asks you something",
+  "adcd1b049c68c84d": "Needs an approval",
+  "c34aab2509c64cef": "Has a guest message",
+  "10f24338238928a0": "Sent you a message",
+  "07016f7d291eb4c9": "Asks you something",
+  "d25661576338fcf0": "Needs you"
 }

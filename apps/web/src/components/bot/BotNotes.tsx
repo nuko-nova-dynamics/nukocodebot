@@ -53,6 +53,7 @@ import { toastManager } from "../ui/toast";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 
 import { BotAvatar } from "./BotAvatar";
+import { NukoBotChainSettings } from "~/nuko/NukoBotChainSettings"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -572,6 +573,10 @@ export function BotNotes(props: { threadRef: ScopedThreadRef }) {
         choice={botConfig.avatar ?? null}
         canWrite={canWrite}
       />
+      {
+        // nuko:
+        <NukoBotChainSettings threadRef={props.threadRef} canWrite={canWrite} />
+      }
       <div className="flex items-center justify-between gap-3">
         <Label htmlFor="bot-mute-workers">
           <T>Mute worker updates</T>

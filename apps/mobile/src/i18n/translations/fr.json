@@ -5832,5 +5832,20 @@
   "ad208e3e32c85029": "Tout masquer",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Appels d’outils dans la discussion",
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
+  "468e82b826a3db17": "Titre",
+  "238165089411e488": "Par exemple, Responsable sécurité",
+  "b13ba4128570c310": "Chef",
+  "e6ce476b62c3e42a": "{name} est le chef",
+  "a3161ee9d04eb235": "Rend compte à",
+  "fc6e51a54537a50a": "Personne",
+  "6cb42af803489edd": "{name} (chef)",
+  "8b4c66d8911f88a7": "{title} attend une approbation",
+  "02e10f2fca5c46af": "{title} a un message d’invité",
+  "2a20226bed52de02": "{title} vous pose une question",
+  "adcd1b049c68c84d": "Attend une approbation",
+  "c34aab2509c64cef": "A un message d’invité",
+  "10f24338238928a0": "Vous a écrit",
+  "07016f7d291eb4c9": "Vous pose une question",
+  "d25661576338fcf0": "Vous attend"
 }

@@ -13256,5 +13256,22 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "fc6e51a54537a50a": "Ingen",
+  "6cb42af803489edd": "{name} (chef)",
+  "468e82b826a3db17": "Titel",
+  "238165089411e488": "Till exempel Säkerhetschef",
+  "e6ce476b62c3e42a": "{name} är chef",
+  "a3161ee9d04eb235": "Rapporterar till",
+  "dac3791f861ea433": "Chef",
+  "b29677cc65608038": "Rapporterar till",
+  "8b4c66d8911f88a7": "{title} behöver godkännande",
+  "02e10f2fca5c46af": "{title} har ett gästmeddelande",
+  "2a20226bed52de02": "{title} har en fråga till dig",
+  "adcd1b049c68c84d": "Behöver godkännande",
+  "c34aab2509c64cef": "Har ett gästmeddelande",
+  "10f24338238928a0": "Skickade ett meddelande till dig",
+  "07016f7d291eb4c9": "Har en fråga till dig",
+  "d25661576338fcf0": "Behöver dig",
+  "1b7c524fccf06537": "Behöver dig"
 }

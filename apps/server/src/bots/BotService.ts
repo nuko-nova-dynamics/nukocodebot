@@ -865,10 +865,12 @@ const make = Effect.gen(function* () {
         ...(text === null ? {} : { initialMessage: { text, attachments: [] } }),
         createdBy: "user",
         creationSource: "server",
-        botConfig:
-          text === null
+        botConfig: {
+          ...(text === null
             ? { enabled: true, muteChildren: false, greets: true }
-            : { enabled: true, muteChildren: false },
+            : { enabled: true, muteChildren: false }),
+          ...input.nukoChain, // nuko:
+        },
       })
       .pipe(Effect.mapError(failed));
     return { threadId: botThreadId };

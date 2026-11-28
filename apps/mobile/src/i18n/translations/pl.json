@@ -5840,5 +5840,20 @@
   "ad208e3e32c85029": "Ukryj wszystko",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Wywołania narzędzi na czacie",
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "468e82b826a3db17": "Stanowisko",
+  "238165089411e488": "Na przykład Szef bezpieczeństwa",
+  "b13ba4128570c310": "Szef",
+  "e6ce476b62c3e42a": "{name} jest szefem",
+  "a3161ee9d04eb235": "Podlega",
+  "fc6e51a54537a50a": "Nikt",
+  "6cb42af803489edd": "{name} (szef)",
+  "8b4c66d8911f88a7": "{title} czeka na zatwierdzenie",
+  "02e10f2fca5c46af": "{title} ma wiadomość od gościa",
+  "2a20226bed52de02": "{title} ma do ciebie pytanie",
+  "adcd1b049c68c84d": "Czeka na zatwierdzenie",
+  "c34aab2509c64cef": "Ma wiadomość od gościa",
+  "10f24338238928a0": "Wysłał ci wiadomość",
+  "07016f7d291eb4c9": "Ma do ciebie pytanie",
+  "d25661576338fcf0": "Czeka na ciebie"
 }

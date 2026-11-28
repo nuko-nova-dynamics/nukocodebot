@@ -5832,5 +5832,20 @@
   "ad208e3e32c85029": "Ocultar todo",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Llamadas a herramientas en el chat",
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
+  "468e82b826a3db17": "Cargo",
+  "238165089411e488": "Por ejemplo, Jefe de seguridad",
+  "b13ba4128570c310": "Jefe",
+  "e6ce476b62c3e42a": "{name} es el jefe",
+  "a3161ee9d04eb235": "Reporta a",
+  "fc6e51a54537a50a": "Nadie",
+  "6cb42af803489edd": "{name} (jefe)",
+  "8b4c66d8911f88a7": "{title} necesita una aprobación",
+  "02e10f2fca5c46af": "{title} tiene un mensaje de invitado",
+  "2a20226bed52de02": "{title} te pregunta algo",
+  "adcd1b049c68c84d": "Necesita una aprobación",
+  "c34aab2509c64cef": "Tiene un mensaje de invitado",
+  "10f24338238928a0": "Te envió un mensaje",
+  "07016f7d291eb4c9": "Te pregunta algo",
+  "d25661576338fcf0": "Te necesita"
 }

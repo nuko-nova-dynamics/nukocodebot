@@ -15,6 +15,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { resolveThreadListV2RowStatus } from "../threads/threadListV2";
+import { type NukoHomeBotInfo, nukoHomeBots } from "../nuko/nukoHomeRows"; // nuko:
 
 export interface HomeBotRow {
   readonly key: string;
@@ -22,6 +23,7 @@ export interface HomeBotRow {
   readonly status: BotAvatarStatus;
   /** The Bot and its workers: opening any of them keeps the Bot's row current. */
   readonly memberKeys: ReadonlyArray<string>;
+  readonly nuko?: NukoHomeBotInfo; // nuko:
 }
 
 export interface HomeBots {
@@ -61,7 +63,8 @@ export function buildHomeBots(input: {
   if (groups.bots.length === 0 || input.searching) {
     return { rows: [], listedThreads: input.threads };
   }
-  const rows = groups.bots
+  const nuko = nukoHomeBots(groups); // nuko:
+  const rows = nuko.bots // nuko:
     .filter((bot) => input.environmentId === null || bot.environmentId === input.environmentId)
     .map((bot): HomeBotRow => {
       const key = keyOf(bot);
@@ -71,6 +74,7 @@ export function buildHomeBots(input: {
         bot,
         status: resolveHomeBotStatus(bot, board),
         memberKeys: [key, ...[...board.needsYou, ...board.working, ...board.done].map(keyOf)],
+        nuko: nuko.info(bot), // nuko:
       };
     });
   return {

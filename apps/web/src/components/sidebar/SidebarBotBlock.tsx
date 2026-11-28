@@ -20,6 +20,8 @@ import { type BotAvatarState, botLiveMomentMs, resolveBotStatus } from "../bot/b
 import { openNewBotDialog } from "../chat/NewBotDialog";
 import { Badge } from "../ui/badge";
 import { ThreadRenameInput } from "./SidebarThreadRow";
+import { nukoBotTreeOf } from "@t3tools/client-runtime/nuko/bot-chain"; // nuko:
+import { NukoBotTitle, nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
 
 // Long enough for a state change to read as the Bot reacting, short enough not to keep painting.
 // Now and then each avatar comes alive for a moment, then settles; never a running loop.
@@ -48,6 +50,7 @@ export interface SidebarRename {
 function BotRow(props: {
   bot: EnvironmentThreadShell;
   board: BotWorkersBoard<EnvironmentThreadShell>;
+  depth?: number; // nuko:
   isActive: boolean;
   rename: SidebarRename;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -92,7 +95,8 @@ function BotRow(props: {
     timer = setTimeout(wake, jitter(FIDGET_EVERY_MS + FIDGET_SPREAD_MS));
     return () => clearTimeout(timer);
   }, [state]);
-  const avatar = (
+  const avatar = nukoTreeIndent(
+    props.depth, // nuko:
     <BotAvatar
       threadId={props.bot.id}
       choice={props.bot.botConfig?.avatar}
@@ -100,7 +104,7 @@ function BotRow(props: {
       mood={status.mood}
       size={20}
       live={hovered || reactingTo !== null || fidgeting}
-    />
+    />,
   );
   // An input cannot sit inside the row's button, so renaming swaps the row for a plain one.
   if (props.rename.threadKey === scopedThreadKey(threadRef)) {
@@ -143,6 +147,10 @@ function BotRow(props: {
       >
         {avatar}
         <span className="min-w-0 flex-1 truncate">{props.bot.title}</span>
+        {
+          // nuko:
+          <NukoBotTitle bot={props.bot} />
+        }
         {status.needsYou > 0 ? (
           <Badge variant="warning" size="sm">
             {gt("{count, plural, one {Needs you} other {{count} need you}}", {
@@ -196,7 +204,8 @@ export function SidebarBotBlock(props: {
   const gt = useGT();
   return (
     <ul aria-label={gt("Bots")} className="mb-2 flex flex-col gap-px">
-      {props.botGroups.bots.map((bot) => {
+      {nukoBotTreeOf(props.botGroups.bots).map(({ bot, depth }) => {
+        // nuko:
         const key = scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id));
         const board = botWorkersBoard(props.botGroups, key);
         const routeKey = props.routeThreadKey;
@@ -213,6 +222,7 @@ export function SidebarBotBlock(props: {
             key={key}
             bot={bot}
             board={board}
+            depth={depth} // nuko:
             isActive={isActive}
             rename={props.rename}
             onNavigate={props.onNavigate}

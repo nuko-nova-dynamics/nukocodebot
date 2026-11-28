@@ -13249,5 +13249,22 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "fc6e51a54537a50a": "Personne",
+  "6cb42af803489edd": "{name} (chef)",
+  "468e82b826a3db17": "Titre",
+  "238165089411e488": "Par exemple, Responsable sécurité",
+  "e6ce476b62c3e42a": "{name} est le chef",
+  "a3161ee9d04eb235": "Rend compte à",
+  "dac3791f861ea433": "Chef",
+  "b29677cc65608038": "Rend compte à",
+  "8b4c66d8911f88a7": "{title} attend une approbation",
+  "02e10f2fca5c46af": "{title} a un message d’invité",
+  "2a20226bed52de02": "{title} vous pose une question",
+  "adcd1b049c68c84d": "Attend une approbation",
+  "c34aab2509c64cef": "A un message d’invité",
+  "10f24338238928a0": "Vous a écrit",
+  "07016f7d291eb4c9": "Vous pose une question",
+  "d25661576338fcf0": "Vous attend",
+  "1b7c524fccf06537": "Vous attend"
 }

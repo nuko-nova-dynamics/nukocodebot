@@ -23,7 +23,7 @@ import { makeTurnMemory } from "./turnMemory.ts";
 const threadId = ThreadId.make("bot-acme");
 const otherId = ThreadId.make("bot-other");
 const bot: ThreadBotConfig = { enabled: true, muteChildren: false };
-const chief: ThreadBotConfig = { enabled: true, muteChildren: true };
+const chief: ThreadBotConfig = { enabled: true, muteChildren: true, chief: true };
 
 async function startHindsight() {
   const calls: { path: string; method?: string | undefined; body: unknown }[] = [];
@@ -145,17 +145,13 @@ it.live("merges meaning-based recall from the bot, shared, and archive banks", (
   }),
 );
 
-it.live("guards another bot's bank with the server's chief check", () =>
+it.live("lets the chief, and only the chief, recall another bot's own bank", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;
     const liveBotConfig = (caller: ThreadId) => Effect.succeed(caller === otherId ? chief : bot);
-    const memory = BotMemory.make(hindsight.config, liveBotConfig, (config) => config === chief);
-    const beforeP1 = BotMemory.make(hindsight.config, liveBotConfig);
+    const memory = BotMemory.make(hindsight.config, liveBotConfig);
 
     expect((yield* Effect.flip(memory.recall(threadId, "Decisions", otherId))).message).toBe(
-      "You cannot search that bot's memory bank.",
-    );
-    expect((yield* Effect.flip(beforeP1.recall(otherId, "Decisions", threadId))).message).toBe(
       "You cannot search that bot's memory bank.",
     );
     expect(hindsight.calls).toHaveLength(0);

@@ -5832,5 +5832,20 @@
   "ad208e3e32c85029": "Ocultar todas",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
+  "468e82b826a3db17": "Cargo",
+  "238165089411e488": "Por exemplo, Chefe de segurança",
+  "b13ba4128570c310": "Chefe",
+  "e6ce476b62c3e42a": "{name} é o chefe",
+  "a3161ee9d04eb235": "Reporta a",
+  "fc6e51a54537a50a": "Ninguém",
+  "6cb42af803489edd": "{name} (chefe)",
+  "8b4c66d8911f88a7": "{title} precisa de aprovação",
+  "02e10f2fca5c46af": "{title} tem uma mensagem de convidado",
+  "2a20226bed52de02": "{title} tem uma pergunta para você",
+  "adcd1b049c68c84d": "Precisa de aprovação",
+  "c34aab2509c64cef": "Tem uma mensagem de convidado",
+  "10f24338238928a0": "Enviou uma mensagem para você",
+  "07016f7d291eb4c9": "Tem uma pergunta para você",
+  "d25661576338fcf0": "Precisa de você"
 }

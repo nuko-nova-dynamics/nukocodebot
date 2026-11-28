@@ -49,6 +49,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotAvatar } from "./BotAvatar";
 import { useBotBoard } from "./useBotBoard";
+import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -158,6 +159,10 @@ function BotOverview(props: {
           choice={botConfig?.avatar ?? null}
           canWrite={props.canWrite}
         />
+        {
+          // nuko:
+          <NukoBotChainSection threadRef={props.threadRef} canWrite={props.canWrite} />
+        }
         <ListSection>
           <ListToggleRow
             label={gt("Mute worker updates")}

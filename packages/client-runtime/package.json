@@ -682,6 +682,10 @@
     "./pull-request-references": {
       "types": "./src/pullRequestReferences.ts",
       "default": "./src/pullRequestReferences.ts"
+    },
+    "./nuko/bot-chain": {
+      "types": "./src/nuko/botChain.ts",
+      "default": "./src/nuko/botChain.ts"
     }
   },
   "scripts": {

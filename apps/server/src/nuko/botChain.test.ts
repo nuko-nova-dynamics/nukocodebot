@@ -1,0 +1,207 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  type NukoBotChainUpdate,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ThreadBotConfig,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+
+const instanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId, model: "gpt-5.1-codex" };
+const adapter = {
+  instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider process needed for metadata controls"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+const layerDatabase = SqlitePersistence.layerMemory;
+const layerTest = Layer.mergeAll(
+  layerDatabase,
+  ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
+  EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+  ProviderReplayHarness.layerWithRegistry(
+    { name: "nuko-bot-chain" },
+    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    { databaseLayer: layerDatabase, runEffectWorker: false },
+  ),
+);
+
+it.effect("keeps one chief, refuses cycles and leaves an upstream Bot's config alone", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const [nico, ada, bea, plain] = ["nico", "ada", "bea", "plain"].map((name) =>
+      ThreadId.make(`thread:chain-${name}`),
+    ) as [ThreadId, ThreadId, ThreadId, ThreadId];
+    let commands = 0;
+    const create = (threadId: ThreadId, bot: boolean) =>
+      orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: ProjectId.make("project:scratch"),
+        title: threadId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+        ...(bot ? { botConfig: { enabled: true, muteChildren: false } } : {}),
+      });
+    const chain = (threadId: ThreadId, nukoBotChain: NukoBotChainUpdate) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`chain:${(commands += 1)}`),
+        threadId,
+        nukoBotChain,
+      });
+    const refused = (threadId: ThreadId, update: NukoBotChainUpdate) =>
+      Effect.exit(chain(threadId, update)).pipe(Effect.map(Exit.isFailure));
+    const configOf = (threadId: ThreadId) =>
+      projections.getThread(threadId).pipe(Effect.map((thread) => thread.botConfig));
+
+    yield* create(nico, true);
+    yield* create(ada, true);
+    yield* create(bea, true);
+    yield* create(plain, false);
+
+    assert.isTrue(yield* refused(plain, { title: "Head of nothing" }));
+    yield* chain(nico, { chief: true, title: "Chief of staff" });
+    assert.isTrue(yield* refused(ada, { chief: true }));
+    assert.isTrue(yield* refused(nico, { reportsTo: ada }));
+    assert.isTrue(yield* refused(ada, { reportsTo: ada }));
+    assert.isTrue(yield* refused(ada, { reportsTo: plain }));
+
+    yield* chain(ada, { reportsTo: nico, title: "Head of security" });
+    yield* chain(bea, { reportsTo: ada });
+    assert.isTrue(yield* refused(ada, { reportsTo: bea }));
+
+    assert.deepEqual(yield* configOf(nico), {
+      enabled: true,
+      muteChildren: false,
+      chief: true,
+      title: "Chief of staff",
+    });
+    assert.deepEqual(yield* configOf(bea), {
+      enabled: true,
+      muteChildren: false,
+      reportsTo: ada,
+    });
+
+    // Clearing a field removes it, so the Bot reads as an upstream Bot again.
+    yield* chain(bea, { reportsTo: null });
+    assert.deepEqual(yield* configOf(bea), { enabled: true, muteChildren: false });
+    // A new chief takes the top only after the old one steps down, and reports to no one.
+    yield* chain(nico, { chief: false });
+    yield* chain(ada, { chief: true });
+    assert.deepEqual(yield* configOf(ada), {
+      enabled: true,
+      muteChildren: false,
+      title: "Head of security",
+      chief: true,
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const harness = Effect.gen(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  let commands = 0;
+  const id = () => CommandId.make(`nuko:${(commands += 1)}`);
+  const create = (threadId: ThreadId, botConfig: ThreadBotConfig) =>
+    orchestrator.dispatch({
+      type: "thread.create",
+      commandId: id(),
+      threadId,
+      projectId: ProjectId.make("project:scratch"),
+      title: threadId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "server",
+      botConfig,
+    });
+  return {
+    create,
+    created: (threadId: ThreadId, botConfig: ThreadBotConfig) =>
+      Effect.exit(create(threadId, botConfig)).pipe(Effect.map(Exit.isSuccess)),
+    chain: (threadId: ThreadId, nukoBotChain: NukoBotChainUpdate) =>
+      orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: id(),
+        threadId,
+        nukoBotChain,
+      }),
+    archive: (threadId: ThreadId) =>
+      orchestrator.dispatch({ type: "thread.archive", commandId: id(), threadId }),
+    unarchive: (threadId: ThreadId) =>
+      orchestrator.dispatch({ type: "thread.unarchive", commandId: id(), threadId }),
+    configOf: (threadId: ThreadId) =>
+      projections.getThread(threadId).pipe(Effect.map((thread) => thread.botConfig)),
+  };
+});
+
+const bot = { enabled: true, muteChildren: false } as const;
+const named = (name: string) => ThreadId.make(`thread:${name}`);
+
+it.effect("checks a Bot's place in the chain when it is created", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    yield* t.create(named("nico"), { ...bot, chief: true });
+    assert.isFalse(yield* t.created(named("second-chief"), { ...bot, chief: true }));
+    assert.isFalse(yield* t.created(named("orphan"), { ...bot, reportsTo: named("nobody") }));
+    yield* t.create(named("ada"), { ...bot, reportsTo: named("nico"), title: "Head of security" });
+    assert.deepEqual(yield* t.configOf(named("ada")), {
+      ...bot,
+      reportsTo: named("nico"),
+      title: "Head of security",
+    });
+    yield* t.archive(named("ada"));
+    assert.isFalse(yield* t.created(named("bea"), { ...bot, reportsTo: named("ada") }));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("repairs a restored Bot instead of letting it break the chain", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    for (const name of ["nico", "ada", "bea", "cal"]) yield* t.create(named(name), bot);
+    yield* t.chain(named("nico"), { chief: true });
+    yield* t.chain(named("ada"), { reportsTo: named("cal") });
+    yield* t.chain(named("bea"), { reportsTo: named("ada") });
+
+    // Ada is archived, Cal now reports to Bea; restoring Ada would close Ada → Cal → Bea → Ada.
+    yield* t.archive(named("ada"));
+    yield* t.chain(named("cal"), { reportsTo: named("bea") });
+    yield* t.unarchive(named("ada"));
+    assert.deepEqual(yield* t.configOf(named("ada")), bot);
+
+    // The archived chief comes back as an ordinary Bot when another took the top.
+    yield* t.archive(named("nico"));
+    yield* t.chain(named("cal"), { chief: true });
+    yield* t.unarchive(named("nico"));
+    assert.deepEqual(yield* t.configOf(named("nico")), bot);
+    assert.deepEqual(yield* t.configOf(named("cal")), { ...bot, chief: true });
+  }).pipe(Effect.provide(layerTest)),
+);

@@ -22,5 +22,5 @@ export function banksForBot(config: MemoryConfig, threadId: ThreadId) {
   return { own, shared: config.shared, archives: assigned?.archives ?? [] };
 }
 
-// P1 will supply the chief marker on the bot config.
-export const isChiefBot = (_config: ThreadBotConfig): boolean => false;
+/** The chief may recall any bot's own bank. */
+export const isChiefBot = (config: ThreadBotConfig): boolean => config.chief === true;

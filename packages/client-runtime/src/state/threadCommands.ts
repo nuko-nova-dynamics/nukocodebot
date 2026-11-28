@@ -73,6 +73,7 @@ import {
   watchThreadPullRequest,
 } from "../operations/commands.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
+import { nukoThreadCommands } from "../nuko/botChain.ts"; // nuko:
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
@@ -623,6 +624,7 @@ export function createThreadEnvironmentAtoms<R, E>(
   };
   return {
     ...commands,
+    ...nukoThreadCommands({ runtime, scheduler, concurrency, optimistic }), // nuko:
     regenerateTitle,
     rowActionsAtom,
     mcpSignedInAtom,

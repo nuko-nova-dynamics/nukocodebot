@@ -17,6 +17,7 @@ import { BotAvatar } from "./BotAvatar";
 import { botRowAppearance } from "./bot-row-appearance";
 import type { HomeBotRow } from "./homeBots";
 import { useBotMachines } from "./new-bot";
+import { NukoBotTitle, NukoNeedsYou, nukoTreeIndent } from "../nuko/NukoHomeBots"; // nuko:
 
 type Pane = "screen" | "sidebar";
 
@@ -60,13 +61,16 @@ const BotRow = memo(function BotRow(props: {
           sidebarPane && "px-3",
         )}
       >
-        <BotAvatar
-          threadId={bot.id}
-          choice={bot.botConfig?.avatar}
-          state={status.state}
-          mood={status.mood}
-          size={AVATAR_SIZE}
-        />
+        {nukoTreeIndent(
+          props.row.nuko?.depth, // nuko:
+          <BotAvatar
+            threadId={bot.id}
+            choice={bot.botConfig?.avatar}
+            state={status.state}
+            mood={status.mood}
+            size={AVATAR_SIZE}
+          />,
+        )}
         <Text
           className={cn(
             "min-w-0 flex-1 text-base font-t3-medium",
@@ -78,6 +82,10 @@ const BotRow = memo(function BotRow(props: {
         >
           {bot.title}
         </Text>
+        {
+          // nuko:
+          <NukoBotTitle bot={bot} className={appearance.mutedForegroundClassName} />
+        }
         {label === null ? null : (
           <Text
             className={cn(
@@ -158,6 +166,10 @@ export function HomeBotSection(props: {
   if (props.hidden || (props.rows.length === 0 && newBotEnvironmentId === null)) return null;
   return (
     <View>
+      {
+        // nuko:
+        <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} />
+      }
       <ThreadListV2SectionDivider label={gt("Bots")} pane={props.pane} />
       {props.rows.map((row) => (
         <BotRow
