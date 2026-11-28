@@ -50,6 +50,30 @@ Each is one pull request against `main` of `nuko-nova-dynamics/nuko`. Do not mer
 - No self-update from upstream's releases. No calls to upstream's hosted services (T3 Connect, their relay) unless Julio turns them on.
 - `vp run dist:desktop:dmg` produces an unsigned Nuko.dmg on a Mac.
 
+### P5. Run as a service, and catch up with upstream every night
+
+Two separate jobs, because a server cannot restart itself from one of its own threads.
+
+**Catch-up** (one machine does it, the always-on Linux host):
+
+- `scripts/nuko/catch-up.ts` runs the steps of [CATCHING-UP.md](./CATCHING-UP.md) unattended in a worktree of its own: fetch both upstream refs, compare each with the last accepted commit (a rewritten Bots branch is a failure to report, not something to merge), merge with merge commits, reapply the product name with the rebrand script, regenerate catalogs and the lockfile, then run the rebrand check, `check:changed`, the Bot and Nuko tests and the old-to-new database test.
+- A conflict or a failed check gets one repair attempt by an agent, started through the provider the machine is configured with (no model name in the script). If that fails, `main` is left alone.
+- On success it pushes `main`. Either way it writes `~/.nuko/catch-up/last.json`: status, both upstream commits, the failed step if any, and the log path.
+- It starts at about 4 AM local time and only when no thread is running on that machine's Nuko. The schedule is a systemd timer (launchd on a Mac), not a routine, so it still runs when Nuko is down.
+
+**Service** (every machine that runs Nuko):
+
+- `scripts/nuko/install-service.sh` installs Nuko from a checkout as a user service (systemd on Linux, launchd on macOS): built server and web app, data in `~/.nuko`, Nuko's own port, restart on failure. It never touches the official app's service, data or port.
+- `scripts/nuko/update.sh`, on its own timer after the catch-up: when `origin/main` moved and no thread is running, build the new commit in a second directory, run the database test against a copy of the live data, switch the service to it, and keep the previous build. A failed build or test leaves yesterday's build running.
+- The chief learns the outcome: both jobs' result files are readable through one tool (`t3_bot_nuko_status`, bots only), and a failed night wakes the chief once with the failed step so it can tell Julio.
+
+### P10. A bot answers its workers' approvals
+
+- Upstream lets a bot answer a worker's question (`t3_pending_request`) but not a permission approval, so every approval reaches Julio. Add a tool in `apps/server/src/nuko/` that lets a bot accept or decline an approval pending on one of its own workers (never on another bot's), with the choices the request offers, and feedback only when the request supports it.
+- The bot rules gain the three outcomes already written under P1 for approvals: accept, decline, or ask Julio one Yes / No question and then answer with what he says.
+- Server-side floor that the rules cannot talk a bot out of: an approval whose command reads credential stores or secret files is never accepted by a bot. It goes to Julio.
+- Eval cases for each outcome in `evals/mcp-tool-use/cases/nuko.ndjson`.
+
 ### Later packages (do not start)
 
-P5 nightly catch-up with upstream. P6 our notification relay and the iPhone app. P7 home and standby machine per bot. P8 notification settings per bot. P9 a bot's list of projects.
+P6 our notification relay and the iPhone app. P7 home and standby machine per bot. P8 notification settings per bot. P9 a bot's list of projects.
