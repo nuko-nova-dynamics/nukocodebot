@@ -106,6 +106,21 @@ async function startHindsight() {
 
 const hindsightFixture = Effect.acquireDisposable(Effect.promise(startHindsight));
 
+it.live("returns a fact once when the service repeats its text", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.texts.set("team", ["Shared fact", "Shared fact", "Acme first"]);
+    const memory = BotMemory.make(hindsight.config, () => Effect.succeed(bot));
+
+    expect((yield* memory.recall(threadId, "What did Acme decide?")).matches).toEqual([
+      { bank: "acme", text: "Acme first" },
+      { bank: "team", text: "Shared fact" },
+      { bank: "old", text: "Archived fact" },
+      { bank: "acme", text: "Acme second" },
+    ]);
+  }),
+);
+
 it.live("merges meaning-based recall from the bot, shared, and archive banks", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;

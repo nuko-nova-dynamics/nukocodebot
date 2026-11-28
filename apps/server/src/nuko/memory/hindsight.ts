@@ -93,11 +93,15 @@ export const recallBanks = Effect.fn("Hindsight.recallBanks")(function* (
     else groups.push(matches);
   }
   // Keep each bank's ranking and give each bank a turn before taking its next hit.
+  // The service can return one fact as both a fact and an observation with the same text.
+  const seen = new Set<string>();
   const matches: Array<RecallResult["matches"][number]> = [];
   for (let rank = 0; groups.some((group) => rank < group.length); rank++) {
     for (const group of groups) {
       const match = group[rank];
-      if (match !== undefined) matches.push(match);
+      if (match === undefined || seen.has(match.text)) continue;
+      seen.add(match.text);
+      matches.push(match);
     }
   }
   return { matches, unavailableBanks };
