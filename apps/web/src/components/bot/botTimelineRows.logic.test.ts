@@ -13,6 +13,7 @@ const message = (
   role: "user" | "assistant",
   second: number,
   text = id,
+  run = runId,
 ): TimelineEntry => ({
   id,
   kind: "message",
@@ -21,7 +22,7 @@ const message = (
     id: MessageId.make(id),
     role,
     text,
-    runId: role === "user" ? null : runId,
+    runId: run,
     createdAt: at(second),
     updatedAt: at(second),
     streaming: false,
@@ -74,6 +75,29 @@ describe("deriveBotTimelineRows", () => {
       { text: "What should I look after?", createdAt: at(0) },
     );
     expect(greeted.map((row) => row.id)).toEqual(["bot-greeting", "ask"]);
+  });
+
+  it("keeps a turn the user did not start private, except what the Bot sends them", () => {
+    const wakeRun = RunId.make("turn-2");
+    const timelineEntries: TimelineEntry[] = [
+      message("setup", "user", 0),
+      message("ask", "user", 0),
+      message("reply", "assistant", 1),
+      work("wake", 2, { itemType: "notification", tone: "info", runId: wakeRun }),
+      message("wake-reply", "assistant", 3, "Worker done, nothing for you.", wakeRun),
+    ];
+    expect(
+      deriveBotTimelineRows({ timelineEntries, isWorking: false }).map((row) => row.id),
+    ).toEqual(["ask", "reply"]);
+    const sent = deriveBotTimelineRows({
+      timelineEntries: [
+        ...timelineEntries,
+        { id: "sent", kind: "sent-message", createdAt: at(4), runId: wakeRun, text: "PR merged." },
+      ],
+      isWorking: false,
+    });
+    expect(sent.map((row) => row.id)).toEqual(["ask", "reply", "sent"]);
+    expect(sent.at(-1)).toMatchObject({ botAvatar: true, message: { text: "PR merged." } });
   });
 
   it("keeps a running turn's progress on the typing row, never in the chat", () => {

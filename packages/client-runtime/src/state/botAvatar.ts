@@ -229,6 +229,20 @@ export interface BotAvatarStatus {
 }
 
 /**
+ * Whether the Bot told the user something they have not seen. A finished run is not news: turns
+ * the user did not start reach them only through what the server stamps as `messagedAt`.
+ */
+export function botHasUnseenMessage(bot: {
+  readonly botConfig?: { readonly messagedAt?: string | undefined } | null | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
+}): boolean {
+  const messagedAt = Date.parse(bot.botConfig?.messagedAt ?? "");
+  if (Number.isNaN(messagedAt) || !bot.lastVisitedAt) return false;
+  const lastVisitedAt = Date.parse(bot.lastVisitedAt);
+  return Number.isNaN(lastVisitedAt) || messagedAt > lastVisitedAt;
+}
+
+/**
  * What a Bot's avatar shows. Worker failures wake the Bot to handle them; only the Bot's own
  * failure stops it. The Bot replying thinks (dots); only its workers running shows them at work.
  */

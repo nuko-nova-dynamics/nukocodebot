@@ -1,8 +1,7 @@
-import { MessageId } from "@t3tools/contracts";
+import { isBotChatMessage, MessageId } from "@t3tools/contracts";
 
 import type { TimelineEntry } from "../../session-logic";
 import {
-  deriveTerminalAssistantMessageIds,
   deriveUnsettledRunId,
   groupOwnUserMessages,
   type MessagesTimelineRow,
@@ -15,9 +14,9 @@ export type BotTimelineRowsInput = Pick<
 >;
 
 /**
- * A Bot's thread reads as a chat: your messages, the final reply of each turn, and what it asks or
- * what fails. Its progress, tools and wakes stay out; while it runs, one typing row shows its
- * latest progress line.
+ * A Bot's thread reads as a chat: your messages, its replies to them, what it sends you with
+ * `send_to_user`, and what it asks or what fails. Its progress, tools, wakes and routine turns stay
+ * out; while it runs, one typing row shows its latest progress line.
  */
 /** The Bot's opening line, shown before the user's first message; no turn ever wrote it. */
 export interface BotGreeting {
@@ -43,14 +42,48 @@ export function deriveBotTimelineRows(
   const activeRunId = running
     ? deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null)
     : null;
-  const finalReplyIds = deriveTerminalAssistantMessageIds(input.timelineEntries);
+  // A turn's reply is its last message with text: models often end on an empty one after tools.
+  const lastReplyByRun = new Map<string, string>();
+  for (const entry of input.timelineEntries) {
+    if (entry.kind !== "message" || entry.message.role !== "assistant") continue;
+    if (entry.message.text.trim() === "") continue;
+    lastReplyByRun.set(entry.message.runId ?? entry.id, entry.message.id);
+  }
+  const finalReplyIds = new Set(lastReplyByRun.values());
+  // Turns the user did not start answer only through `send_to_user`.
+  const chatRunIds = new Set<string>();
+  for (const entry of input.timelineEntries) {
+    if (entry.kind !== "message" || entry.message.role !== "user" || entry.message.runId === null)
+      continue;
+    if (entry.id === setupPromptId || isBotChatMessage(chatSender(entry.message))) {
+      chatRunIds.add(entry.message.runId);
+    }
+  }
   const rows: MessagesTimelineRow[] = greeting === null ? [] : [greetingRow(greeting)];
   for (const entry of input.timelineEntries) {
     if (entry.id === setupPromptId) continue;
-    const row = botRow(entry, finalReplyIds, activeRunId, input.pendingApprovalRequestIds);
+    if (
+      entry.kind === "message" &&
+      entry.message.role === "user" &&
+      entry.message.scheduledTaskId !== undefined
+    )
+      continue;
+    const row = botRow(
+      entry,
+      finalReplyIds,
+      chatRunIds,
+      activeRunId,
+      input.pendingApprovalRequestIds,
+    );
     if (row !== null) rows.push(row);
   }
-  if (running && !input.pendingApprovalRequestIds?.size) {
+  // A private turn types nothing to the user; the avatar still shows the Bot thinking.
+  if (
+    running &&
+    activeRunId !== null &&
+    chatRunIds.has(activeRunId) &&
+    !input.pendingApprovalRequestIds?.size
+  ) {
     const detail = progressLine(input.timelineEntries, activeRunId);
     rows.push({
       kind: "bot-typing",
@@ -63,30 +96,52 @@ export function deriveBotTimelineRows(
 }
 
 function greetingRow(greeting: BotGreeting): MessagesTimelineRow {
-  const id = MessageId.make("bot-greeting");
+  return botMessageRow(
+    MessageId.make("bot-greeting"),
+    greeting.text,
+    greeting.createdAt,
+    null,
+    false,
+  );
+}
+
+/** A message the Bot wrote to the user outside a reply: its greeting, or `send_to_user`. */
+function botMessageRow(
+  id: MessageId,
+  text: string,
+  createdAt: string,
+  runId: Extract<TimelineEntry, { kind: "sent-message" }>["runId"],
+  meta: boolean,
+): MessagesTimelineRow {
   return {
     kind: "message",
     id,
-    createdAt: greeting.createdAt,
+    createdAt,
     message: {
       id,
       role: "assistant",
-      text: greeting.text,
-      runId: null,
-      createdAt: greeting.createdAt,
-      updatedAt: greeting.createdAt,
+      text,
+      runId,
+      createdAt,
+      updatedAt: createdAt,
       streaming: false,
     },
-    showAssistantMeta: false,
-    showAssistantCopyButton: false,
+    showAssistantMeta: meta,
+    showAssistantCopyButton: meta,
     assistantCopyStreaming: false,
     botAvatar: true,
   };
 }
 
+/** Messages from before `createdBy` was recorded were the user's own. */
+function chatSender(message: Extract<TimelineEntry, { kind: "message" }>["message"]) {
+  return { ...message, createdBy: message.createdBy ?? "user" };
+}
+
 function botRow(
   entry: TimelineEntry,
   finalReplyIds: ReadonlySet<string>,
+  chatRunIds: ReadonlySet<string>,
   activeRunId: string | null,
   pendingApprovalRequestIds: MessagesTimelineRowsInput["pendingApprovalRequestIds"],
 ): MessagesTimelineRow | null {
@@ -94,7 +149,14 @@ function botRow(
     case "message": {
       const { message } = entry;
       const reply = message.role === "assistant";
-      if (reply && (!finalReplyIds.has(message.id) || message.runId === activeRunId)) return null;
+      if (
+        reply &&
+        (!finalReplyIds.has(message.id) ||
+          message.runId === activeRunId ||
+          message.runId === null ||
+          !chatRunIds.has(message.runId))
+      )
+        return null;
       return {
         kind: "message",
         id: entry.id,
@@ -151,7 +213,13 @@ function botRow(
         htmlRender: entry.htmlRender,
       };
     case "sent-message":
-      return { kind: "sent-message", id: entry.id, createdAt: entry.createdAt, text: entry.text };
+      return botMessageRow(
+        MessageId.make(entry.id),
+        entry.text,
+        entry.createdAt,
+        entry.runId,
+        true,
+      );
     case "mcp-app":
       return {
         kind: "mcp-app",

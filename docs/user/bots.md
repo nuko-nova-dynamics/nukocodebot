@@ -20,6 +20,8 @@ workers stay out of the thread list.
 - When a worker finishes or asks something, the Bot is told and follows up. It answers its workers'
   questions itself and asks you only when the decision is yours. Ask it to watch other threads or
   workflow runs too.
+- The chat holds what the Bot says to you. Work it does on its own, such as following up on a
+  worker, stays out of the chat unless it has something you need to know.
 - Bots and their workers run in Auto or Full Access, so they can work without stopping for
   approvals.
 - The panel beside a Bot's conversation holds its avatar, instructions and notes, which you can
