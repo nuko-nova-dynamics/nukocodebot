@@ -3165,6 +3165,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     bot === null || threadShell === null
       ? null
       : {
+          threadId: props.threadId,
           latestRun: props.latestRun,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,
           greeting:

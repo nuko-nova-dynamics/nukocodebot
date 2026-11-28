@@ -4658,7 +4658,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause,
         });
       if (
-        (command.botMuteChildren !== undefined || command.botAvatar !== undefined) &&
+        (command.botMuteChildren !== undefined ||
+          command.botAvatar !== undefined ||
+          command.botMessagedAt !== undefined) &&
         thread.botConfig == null
       ) {
         return yield* refuse(`Thread ${command.threadId} is not a Bot.`);
@@ -5375,7 +5377,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? {}
               : { groupedUnderThreadId: command.groupedUnderThreadId }),
             ...(thread.botConfig == null ||
-            (command.botMuteChildren === undefined && command.botAvatar === undefined)
+            (command.botMuteChildren === undefined &&
+              command.botAvatar === undefined &&
+              command.botMessagedAt === undefined)
               ? {}
               : {
                   botConfig: {
@@ -5384,6 +5388,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       ? {}
                       : { muteChildren: command.botMuteChildren }),
                     ...(command.botAvatar === undefined ? {} : { avatar: command.botAvatar }),
+                    ...(command.botMessagedAt === undefined
+                      ? {}
+                      : { messagedAt: command.botMessagedAt }),
                   },
                 }),
             // Grouping and worker muting arrange the sidebar; they are not activity on the thread.

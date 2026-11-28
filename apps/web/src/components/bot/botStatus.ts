@@ -3,11 +3,12 @@ import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { type BotWorkersBoard, workerStatus } from "@t3tools/client-runtime/state/thread-grouping";
 import {
   type BotAvatarStatus,
+  botHasUnseenMessage,
   resolveBotAvatarStatus,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import { DONE_CYCLE_S, type AvatarState } from "open-bot-avatar";
 
-import { hasUnseenCompletion, resolveSidebarRowStatus } from "../Sidebar.logic";
+import { resolveSidebarRowStatus } from "../Sidebar.logic";
 
 export type { BotAvatarState } from "@t3tools/client-runtime/state/bot-avatar";
 
@@ -35,6 +36,6 @@ export function resolveBotStatus(
     botRunning: threadRuntimeIsActive(bot.runtime),
     workersNeedingYou: board.needsYou.length,
     workersWorking: board.working.length,
-    hasUnseenReply: hasUnseenCompletion(bot),
+    hasUnseenReply: botHasUnseenMessage(bot),
   });
 }

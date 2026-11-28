@@ -1,6 +1,7 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   type BotAvatarStatus,
+  botHasUnseenMessage,
   resolveBotAvatarStatus,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
@@ -13,7 +14,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-grouping";
 import type { EnvironmentId } from "@t3tools/contracts";
 
-import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
+import { resolveThreadListV2RowStatus } from "../threads/threadListV2";
 
 export interface HomeBotRow {
   readonly key: string;
@@ -43,7 +44,7 @@ export function resolveHomeBotStatus(
     botRunning: threadRuntimeIsActive(bot.runtime),
     workersNeedingYou: board.needsYou.length,
     workersWorking: board.working.length,
-    hasUnseenReply: threadHasUnseenCompletion(bot),
+    hasUnseenReply: botHasUnseenMessage(bot),
   });
 }
 

@@ -37,6 +37,15 @@ Bot instructions ride on every Bot turn's prompt
 delegate and never run shell commands, read code or edit files; `evals/mcp-tool-use` holds the
 case for it.
 
+## What the user sees
+
+The chat is the Bot's messages to the user, not its session. A turn answers in the chat only when
+the message that started it belongs there: the user's own, or one another agent sent
+(`isBotChatMessage` in contracts). Turns a wake or a scheduled task starts are private; the Bot
+reaches the user from them only with `send_to_user`, so routine work makes no noise. Clients filter
+on that rule; the server stamps `botConfig.messagedAt` when a Bot run settles having told the user
+something, and unread, web notifications and mobile cards key off that instead of a finished run.
+
 ## Who may act as a Bot
 
 - MCP scopes carry `bot`, fixed when the thread's credential is issued, since a thread never changes

@@ -12,15 +12,18 @@ import {
   type BotWatchReason,
   type BotWatchTarget,
   botWatchKey,
+  isBotChatMessage,
   BotWatch as BotWatchSchema,
   CommandId,
   type EnvironmentId,
   MessageId,
   type MilestoneEvent,
   type OrchestrationV2Notification,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -675,6 +678,41 @@ const make = Effect.gen(function* () {
     );
   }, locked);
 
+  /** Stamps `messagedAt` when the user got something from this run of the Bot's own thread. */
+  const noteMessaged = Effect.fn("BotService.noteMessaged")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    at: string,
+  ) {
+    const message = yield* projectionStore.getRunMessage(threadId, runId);
+    const replied =
+      message !== undefined &&
+      isBotChatMessage(message) &&
+      (yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+        messageRunIds: [runId],
+        messageRoles: ["assistant"],
+      })).messages.some((reply) => reply.text.trim() !== "");
+    const sent =
+      replied ||
+      (yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+        turnItemRunId: runId,
+        turnItemTypes: ["dynamic_tool"],
+        turnItemStatuses: ["completed"],
+      })).turnItems.some(
+        (item) =>
+          item.type === "dynamic_tool" &&
+          sentMessageFromToolItem({ toolName: item.toolName, output: item.output }) !== undefined,
+      );
+    if (!sent) return;
+    const id = yield* newId;
+    yield* threads.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`bot-messaged:${id}`),
+      threadId,
+      botMessagedAt: at,
+    });
+  });
+
   // Untraced: runs for every milestone, and most return before doing anything.
   const handleMilestone: BotService["Service"]["handleMilestone"] = Effect.fnUntraced(
     function* (event) {
@@ -687,6 +725,11 @@ const make = Effect.gen(function* () {
           : yield* projectionStore
               .findThread(event.threadId)
               .pipe(Effect.orElseSucceed(() => null));
+      if (event.type === "thread.run_settled" && thread?.botConfig != null) {
+        yield* noteMessaged(thread.id, event.runId, event.occurredAt).pipe(
+          Effect.ignoreCause({ log: true }),
+        );
+      }
       const leaderId = thread?.groupedUnderThreadId;
       if (leaderId != null) ends.set(leaderId, []);
       for (const [botThreadId, list] of yield* Ref.get(watchesRef)) {

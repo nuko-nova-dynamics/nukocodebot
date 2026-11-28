@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   type BotAvatarStatus,
+  botHasUnseenMessage,
   resolveBotAvatarStatus,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import {
@@ -17,7 +18,7 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { environmentThreadShells } from "../../state/threads";
-import { resolveThreadListV2RowStatus, threadHasUnseenCompletion } from "../threads/threadListV2";
+import { resolveThreadListV2RowStatus } from "../threads/threadListV2";
 
 /** A Bot's workers by what each needs, from the quiet shells so streaming doesn't re-render. */
 export function useBotBoard(botRef: ScopedThreadRef): BotWorkersBoard<EnvironmentThreadShell> {
@@ -36,6 +37,6 @@ export function resolveBotStatus(
     botRunning: threadRuntimeIsActive(bot.runtime),
     workersNeedingYou: board.needsYou.length,
     workersWorking: board.working.length,
-    hasUnseenReply: threadHasUnseenCompletion(bot),
+    hasUnseenReply: botHasUnseenMessage(bot),
   });
 }

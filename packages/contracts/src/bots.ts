@@ -52,8 +52,32 @@ export const ThreadBotConfig = Schema.Struct({
   greets: Schema.optional(Schema.Literal(true)),
   /** Absent: the avatar is picked from the thread id. */
   avatar: Schema.optional(BotAvatarChoice),
+  /**
+   * When the Bot last told the user something. Turns the user did not start reach them only
+   * through `send_to_user`, so a finished run alone is not news.
+   */
+  messagedAt: Schema.optional(IsoDateTime),
 });
 export type ThreadBotConfig = typeof ThreadBotConfig.Type;
+
+/**
+ * Whether the message that starts a Bot's turn belongs in its chat: the user's own, or one another
+ * agent sent it. Only those turns answer in the chat; turns a wake or routine starts reach the user
+ * through `send_to_user` alone.
+ */
+export function isBotChatMessage(message: {
+  readonly createdBy: string;
+  readonly scheduledTaskId?: string | undefined;
+  readonly senderThreadId?: string | undefined;
+  readonly linkedSender?: unknown;
+}): boolean {
+  if (message.scheduledTaskId !== undefined) return false;
+  return (
+    message.createdBy === "user" ||
+    message.senderThreadId !== undefined ||
+    message.linkedSender !== undefined
+  );
+}
 
 export const BOT_FILE_MAX_CHARS = 64_000;
 export const BOT_NOTE_MAX_COUNT = 200;

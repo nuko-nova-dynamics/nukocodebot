@@ -3515,6 +3515,8 @@ export const OrchestrationV2Command = Schema.Union([
     botMuteChildren: Schema.optional(Schema.Boolean),
     /** Sets a Bot's avatar; refused for a thread that is not a Bot. */
     botAvatar: Schema.optional(BotAvatarChoice),
+    /** Records that a Bot told the user something; refused for a thread that is not a Bot. */
+    botMessagedAt: Schema.optional(IsoDateTime),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),

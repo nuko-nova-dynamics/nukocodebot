@@ -288,7 +288,12 @@ export function startThreadNotifications(
           : `${thread.latestRun?.runId ?? ""}:${status}`;
       const completed = status === "ready" && thread.latestRun?.status === "completed";
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
-      const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
+      // A Bot's finished turn is news only when it told the user something.
+      const parsedCompletedAt = Date.parse(
+        (rawThread.botConfig == null
+          ? thread.latestRun?.completedAt
+          : rawThread.botConfig.messagedAt) ?? "",
+      );
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
       const state = {
         raw: rawThread,

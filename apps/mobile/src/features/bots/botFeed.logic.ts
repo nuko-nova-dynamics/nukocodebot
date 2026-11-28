@@ -1,4 +1,9 @@
-import { MessageId, type OrchestrationV2TurnItem, type ThreadId } from "@t3tools/contracts";
+import {
+  isBotChatMessage,
+  MessageId,
+  type OrchestrationV2TurnItem,
+  type ThreadId,
+} from "@t3tools/contracts";
 
 import {
   threadFeedRunIsUnsettled,
@@ -24,6 +29,7 @@ export interface BotGreeting {
 }
 
 export interface BotFeedInput {
+  readonly threadId: ThreadId;
   readonly latestRun: ThreadFeedLatestRun | null;
   /** The Bot waits on the user's approval or answer, so it is not typing. */
   readonly awaitingUser: boolean;
@@ -31,6 +37,8 @@ export interface BotFeedInput {
 }
 
 type ActivityGroup = Extract<ThreadFeedEntry, { readonly type: "activity-group" }>;
+type MessageEntry = Extract<ThreadFeedEntry, { readonly type: "message" }>;
+type SentMessageEntry = Extract<ThreadFeedEntry, { readonly type: "sent-message" }>;
 
 // Rows that stand on their own in a chat, as on web, where they are timeline events.
 const BOT_EVENT_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
@@ -57,7 +65,7 @@ function botShowsActivity(activity: ThreadFeedActivity): boolean {
   );
 }
 
-/** The last assistant message of each response: the final reply of its turn. */
+/** The last assistant message with text in each response: models often end on an empty one after tools. */
 function finalReplyIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<string> {
   const lastByResponse = new Map<string, string>();
   let unkeyedResponse = 0;
@@ -67,6 +75,7 @@ function finalReplyIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<string
       unkeyedResponse += 1;
       continue;
     }
+    if (entry.message.text.trim() === "") continue;
     const key = entry.message.runId ? `run:${entry.message.runId}` : `unkeyed:${unkeyedResponse}`;
     lastByResponse.set(key, entry.message.id);
   }
@@ -94,10 +103,38 @@ function progressLine(
     .trim();
 }
 
+/** A message the Bot wrote to the user outside a reply: its greeting, or `send_to_user`. */
+function botMessage(
+  id: MessageId,
+  threadId: ThreadId,
+  text: string,
+  createdAt: string,
+  runId: MessageEntry["message"]["runId"],
+): MessageEntry {
+  return {
+    type: "message",
+    id,
+    createdAt,
+    message: {
+      id,
+      role: "assistant",
+      text,
+      attachments: [],
+      runId,
+      streaming: false,
+      visibility: "synthetic",
+      sourceThreadId: threadId,
+      createdAt,
+      updatedAt: createdAt,
+    },
+  };
+}
+
 /**
- * A Bot's chat: your messages, each turn's final reply, and what it asks or what fails. The setup
- * prompt opening a greeting-less Bot is written for the Bot, so it stays hidden. Keep one deriver
- * per feed: unchanged rows keep their identity, which the list's row memoization relies on.
+ * A Bot's chat: your messages, its replies to them, what it sends you with `send_to_user`, and what
+ * it asks or what fails. Turns a wake or routine starts stay private, as does the setup prompt
+ * opening a greeting-less Bot. Keep one deriver per feed: unchanged rows keep their identity,
+ * which the list's row memoization relies on.
  */
 export function createBotFeedDeriver() {
   const groups = new WeakMap<ActivityGroup, ActivityGroup | null>();
@@ -125,6 +162,8 @@ export function createBotFeedDeriver() {
     return next;
   };
 
+  const sentRows = new WeakMap<SentMessageEntry, MessageEntry>();
+
   const greeting = (input: BotGreeting) => {
     if (
       greetingRow === null ||
@@ -132,26 +171,30 @@ export function createBotFeedDeriver() {
       greetingRow.createdAt !== input.createdAt ||
       greetingRow.message.sourceThreadId !== input.threadId
     ) {
-      const id = MessageId.make("bot-greeting");
-      greetingRow = {
-        type: "message",
-        id,
-        createdAt: input.createdAt,
-        message: {
-          id,
-          role: "assistant",
-          text: input.text,
-          attachments: [],
-          runId: null,
-          streaming: false,
-          visibility: "synthetic",
-          sourceThreadId: input.threadId,
-          createdAt: input.createdAt,
-          updatedAt: input.createdAt,
-        },
-      };
+      greetingRow = botMessage(
+        MessageId.make("bot-greeting"),
+        input.threadId,
+        input.text,
+        input.createdAt,
+        null,
+      );
     }
     return greetingRow;
+  };
+
+  const sent = (entry: SentMessageEntry, threadId: ThreadId) => {
+    let row = sentRows.get(entry);
+    if (row === undefined) {
+      row = botMessage(
+        MessageId.make(entry.id),
+        threadId,
+        entry.text,
+        entry.createdAt,
+        entry.runId,
+      );
+      sentRows.set(entry, row);
+    }
+    return row;
   };
 
   return (
@@ -168,29 +211,44 @@ export function createBotFeedDeriver() {
     const running = threadFeedRunIsUnsettled(input.latestRun) && input.latestRun.turnEnded !== true;
     const activeRunId = running ? (input.latestRun?.runId ?? null) : null;
     const replies = finalReplyIds(feed);
+    // Turns the user did not start answer only through `send_to_user`.
+    const chatRunIds = new Set<string>();
+    for (const entry of feed) {
+      if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.runId)
+        continue;
+      const sender = { ...entry.message, createdBy: entry.message.createdBy ?? "user" };
+      if (entry.id === setupPromptId || isBotChatMessage(sender)) {
+        chatRunIds.add(entry.message.runId);
+      }
+    }
     const rows: ThreadFeedEntry[] = input.greeting === null ? [] : [greeting(input.greeting)];
     for (const entry of feed) {
       if (entry.id === setupPromptId) continue;
       if (entry.type === "message") {
         const { message } = entry;
+        if (message.role === "user" && message.scheduledTaskId !== undefined) continue;
         if (
           message.role === "assistant" &&
-          (!replies.has(message.id) || message.runId === activeRunId)
+          (!replies.has(message.id) ||
+            message.runId === activeRunId ||
+            !message.runId ||
+            !chatRunIds.has(message.runId))
         )
           continue;
         rows.push(entry);
+      } else if (entry.type === "sent-message") {
+        rows.push(sent(entry, input.threadId));
       } else if (entry.type === "activity-group") {
         const group = filterGroup(entry);
         if (group !== null) rows.push(group);
-      } else if (
-        entry.type === "html-render" ||
-        entry.type === "sent-message" ||
-        entry.type === "mcp-app"
-      ) {
+      } else if (entry.type === "html-render" || entry.type === "mcp-app") {
         rows.push(entry);
       }
     }
-    if (!running || input.awaitingUser) return { rows, typing: null };
+    // A private turn types nothing to the user; the avatar still shows the Bot thinking.
+    if (!running || input.awaitingUser || activeRunId === null || !chatRunIds.has(activeRunId)) {
+      return { rows, typing: null };
+    }
     const detail = progressLine(feed, activeRunId);
     const createdAt = input.latestRun?.startedAt ?? feed.at(-1)?.createdAt ?? "";
     if (typingRow === null || typingRow.detail !== detail || typingRow.createdAt !== createdAt) {

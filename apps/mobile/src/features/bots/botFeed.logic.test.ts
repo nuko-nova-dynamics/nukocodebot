@@ -13,6 +13,7 @@ const message = (
   role: "user" | "assistant",
   second: number,
   text = id,
+  run = runId,
 ): ThreadFeedEntry => ({
   type: "message",
   id,
@@ -22,7 +23,7 @@ const message = (
     role,
     text,
     attachments: [],
-    runId: role === "user" ? null : runId,
+    runId: run,
     streaming: false,
     visibility: "local",
     sourceThreadId: threadId,
@@ -54,7 +55,7 @@ const running: ThreadFeedLatestRun = {
   completedAt: null,
 };
 
-const settled = { latestRun: null, awaitingUser: false, greeting: null };
+const settled = { threadId, latestRun: null, awaitingUser: false, greeting: null };
 
 describe("createBotFeedDeriver", () => {
   it("shows a settled turn as your message and the Bot's final reply, never its setup prompt", () => {
@@ -91,6 +92,22 @@ describe("createBotFeedDeriver", () => {
       greeting: { threadId, text: "What should I look after?", createdAt: at(0) },
     });
     expect(greeted.rows.map((row) => row.id)).toEqual(["bot-greeting", "ask"]);
+  });
+
+  it("keeps a turn the user did not start private, except what the Bot sends them", () => {
+    const wakeRun = RunId.make("turn-2");
+    const { rows } = createBotFeedDeriver()(
+      [
+        message("setup", "user", 0),
+        message("ask", "user", 0),
+        message("reply", "assistant", 1),
+        message("wake-reply", "assistant", 3, "Worker done, nothing for you.", wakeRun),
+        { type: "sent-message", id: "sent", createdAt: at(4), runId: wakeRun, text: "PR merged." },
+      ],
+      settled,
+    );
+    expect(rows.map((row) => row.id)).toEqual(["ask", "reply", "sent"]);
+    expect(rows.at(-1)).toMatchObject({ message: { role: "assistant", text: "PR merged." } });
   });
 
   it("keeps a running turn's progress on the typing row, never in the chat", () => {
