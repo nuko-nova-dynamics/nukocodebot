@@ -1,5 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
+import { isNukoUpdateSkip, serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtom, useAtomValue } from "@effect/atom-react";
@@ -74,7 +74,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const outdated =
     useAtomValue(environmentPresentations.presentationAtom(environmentId))?.entry
       .serverUpdateRequired === true;
-  const updateServer = useAtomCommand(serverEnvironment.updateServer);
+  const updateServer = useAtomCommand(serverEnvironment.updateServer, { reportFailure: false });
+  const refreshNukoTip = useAtomCommand(serverEnvironment.refreshNukoUpdateTip); // nuko:
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
   const [connectionExpanded, setConnectionExpanded] = useState(false);
@@ -100,8 +101,18 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const busy = !connected || pending !== null || running || providerBusy;
   const disabled = !allowed || busy;
-  const version = config?.environment.serverVersion;
-  const checkedRelease = release?.fromVersion === version ? release : null;
+  const source = config?.environment.capabilities.nukoUpdate; // nuko:
+  const version = source?.installedCommit.slice(0, 8) ?? config?.environment.serverVersion;
+  const checkedRelease = source
+    ? source.latestCommit === undefined
+      ? null
+      : {
+          targetVersion:
+            source.latestCommit === source.installedCommit ? null : source.latestCommit,
+        }
+    : release?.fromVersion === version
+      ? release
+      : null;
   const capabilities = config?.environment.capabilities;
   const managedPolicy = config?.managedPolicy;
   const supportUrl = managedPolicy?.supportUrl;
@@ -135,15 +146,20 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
       environment
         ? gt("Update {environment}?", { environment: environment.environmentLabel })
         : gt("Update environment?"),
-      capabilities.serverSelfUpdate === "desktop-managed"
+      source
         ? gt(
-            "Install {product} {version}. The desktop app will close and relaunch. Running threads may be interrupted.",
-            { product: "Nuko", version: targetVersion },
+            "Install Nuko commit {version}. The server will restart and reconnect when its threads are idle.",
+            { version: targetVersion.slice(0, 8) },
           )
-        : gt(
-            "Install {product} {version}. The server will restart and reconnect. Running threads may be interrupted.",
-            { product: "Nuko", version: targetVersion },
-          ),
+        : capabilities.serverSelfUpdate === "desktop-managed"
+          ? gt(
+              "Install {product} {version}. The desktop app will close and relaunch. Running threads may be interrupted.",
+              { product: "Nuko", version: targetVersion },
+            )
+          : gt(
+              "Install {product} {version}. The server will restart and reconnect. Running threads may be interrupted.",
+              { product: "Nuko", version: targetVersion },
+            ),
       [
         { text: gt("Cancel"), style: "cancel" },
         {
@@ -164,8 +180,18 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 environmentId,
                 input: { targetVersion },
               });
-              if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
-              setNotice(gt("Updated to {version}.", { version: result.value.targetVersion }));
+              if (AsyncResult.isFailure(result)) {
+                const failure = squashAtomCommandFailure(result);
+                if (isNukoUpdateSkip(failure)) return; // nuko:
+                throw failure;
+              }
+              setNotice(
+                gt("Updated to {version}.", {
+                  version: source
+                    ? result.value.targetVersion.slice(0, 8)
+                    : result.value.targetVersion,
+                }),
+              );
             }),
         },
       ],
@@ -276,12 +302,20 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     ) : null}
                     {running ? (
                       <Text className="text-sm text-foreground-muted">
-                        {updateState.stage === "resuming"
-                          ? gt("Restarting and reconnecting…")
-                          : gt("Downloading update…")}
+                        {updateState.nukoStep ??
+                          (updateState.stage === "resuming"
+                            ? gt("Restarting and reconnecting…")
+                            : gt("Installing update…"))}
                       </Text>
                     ) : updateState.status === "failed" ? (
-                      <Text selectable className="text-sm text-danger-foreground">
+                      <Text
+                        selectable
+                        className={
+                          updateState.nukoSkipped
+                            ? "text-sm text-foreground-muted"
+                            : "text-sm text-danger-foreground"
+                        }
+                      >
                         {serverUpdateFailureText(updateState, messages)}
                       </Text>
                     ) : null}
@@ -289,7 +323,9 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       <Text className="text-sm text-foreground-muted">
                         {checkedRelease.targetVersion
                           ? gt("Version {version} is available.", {
-                              version: checkedRelease.targetVersion,
+                              version: source
+                                ? checkedRelease.targetVersion.slice(0, 8)
+                                : checkedRelease.targetVersion,
                             })
                           : gt("You are up to date.")}
                       </Text>
@@ -325,6 +361,16 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                         if (disabled) return;
                         const fromVersion = config.environment.serverVersion;
                         void run("check", async () => {
+                          if (source) {
+                            // nuko:
+                            const refreshed = await refreshNukoTip({
+                              environmentId,
+                              input: { nukoRefreshTip: true },
+                            });
+                            if (AsyncResult.isFailure(refreshed))
+                              throw squashAtomCommandFailure(refreshed);
+                            return;
+                          }
                           const exit = await checkRelease(async () => fromVersion);
                           // `run` owns the error message, so a failed lookup rethrows to it.
                           if (Exit.isFailure(exit)) throw Cause.squash(exit.cause);
@@ -337,7 +383,11 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   supportsEnvironmentUpdate(config.environment.capabilities) ? (
                     <SettingsActionRow
                       icon="arrow.up.circle"
-                      label={gt("Update to {version}", { version: checkedRelease.targetVersion })}
+                      label={gt("Update to {version}", {
+                        version: source
+                          ? checkedRelease.targetVersion.slice(0, 8)
+                          : checkedRelease.targetVersion,
+                      })}
                       disabled={disabled}
                       loading={pending === "server" || running}
                       onPress={requestServerUpdate}

@@ -235,6 +235,8 @@ export function args() {
     options: {
       "dry-run": { type: "boolean" },
       sandbox: { type: "string" },
+      request: { type: "string" },
+      target: { type: "string" },
       repo: { type: "string" },
       "catch-up": { type: "boolean" },
     },
@@ -336,9 +338,11 @@ export async function job(
     alertOnFailure = true,
     record = () => true,
     observe,
+    request,
   }: {
     alertOnFailure?: boolean;
     record?: (result: Result) => boolean;
+    request?: string | undefined;
     observe?: (result: Result) => void;
   } = {},
 ) {
@@ -349,7 +353,7 @@ export async function job(
   const night = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map((part) => String(part).padStart(2, "0"))
     .join("-");
-  const id = NodeCrypto.randomUUID();
+  const id = request ?? NodeCrypto.randomUUID();
   const logPath = NodePath.join(folder, `${at.replaceAll(":", "-")}-${id}.log`);
   const result: Result = {
     at,
@@ -377,7 +381,7 @@ export async function job(
   };
 
   try {
-    const timeout = kind === "update" ? 3 * 60 * 60_000 : 0;
+    const timeout = kind === "update" && !request ? 3 * 60 * 60_000 : 0;
     using lock = new NodeSqlite.DatabaseSync(NodePath.join(root, "maintenance.sqlite"), {
       timeout,
     });
@@ -394,6 +398,7 @@ export async function job(
         step: (name) => {
           result.step = name;
           note(name);
+          if (request) atomicJson(NodePath.join(folder, `${id}.progress.json`), { step: name });
         },
         once: (target) => {
           if (NodeFS.existsSync(completedFile)) {
@@ -416,6 +421,7 @@ export async function job(
     observe?.(result);
     const persist = record(result);
     if (persist) atomicJson(NodePath.join(folder, "last.json"), result);
+    if (request) atomicJson(NodePath.join(folder, `${id}.json`), result);
     if (
       persist &&
       alertOnFailure &&
@@ -433,7 +439,9 @@ export async function job(
   } catch (error) {
     fail(error);
     note(result.reason!);
+    if (request) atomicJson(NodePath.join(folder, `${id}.json`), result);
   }
+  if (request) NodeFS.rmSync(NodePath.join(folder, `${id}.progress.json`), { force: true });
   if (result.reason) console.error([result.step, result.reason].filter(Boolean).join(": "));
   console.log(logPath);
 }

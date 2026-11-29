@@ -13,6 +13,7 @@ import {
 import { installCatchUpRoutine } from "./install-routine.ts";
 import {
   args,
+  Skip,
   assertIdle,
   assertRemote,
   build,
@@ -38,6 +39,17 @@ const [action] = process.argv.splice(2, 1);
 if (action !== "install" && action !== "update") throw new Error("Use install or update.");
 const options = args();
 const { root, repo, dryRun, sandbox } = options;
+const { request, target } = options.values;
+if (
+  (request !== undefined || target !== undefined) &&
+  (!request ||
+    action !== "update" ||
+    !/^nuko-[a-f0-9-]{36}$/.test(request) ||
+    !target ||
+    !/^[a-f0-9]{40}$/.test(target))
+) {
+  throw new Error("Invalid Nuko update request.");
+}
 const current = NodePath.join(root, "current");
 const previous = NodePath.join(root, "previous");
 const service = "com.nukonova.nuko.server";
@@ -169,6 +181,7 @@ await job(
     git(repo, "fetch", "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
     const commit = git(repo, "rev-parse", "origin/main");
     result.commit = commit;
+    if (request && commit !== target) throw new Skip("Nuko main changed. Check for updates again.");
     const active = existingBuild(root, "current");
     const older = existingBuild(root, "previous");
     if (action === "install" && active && !dryRun && !sandbox) {
@@ -201,7 +214,7 @@ await job(
     const tips = fetchUpstream(repo, hasRemote ? "upstream" : upstreamUrl);
     result.upstream = tips;
     verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
-    if (action === "update") once(commit);
+    if (action === "update" && !request) once(commit);
     step("Check for running threads");
     if (action === "update") assertIdle(root, dryRun);
     const candidate = worktree(repo, NodePath.join(root, "builds"), commit);
@@ -261,5 +274,5 @@ await job(
       if (!keep) removeWorktree(repo, candidate);
     }
   },
-  { alertOnFailure: action === "update", record: () => !dryRun },
+  { request, alertOnFailure: action === "update", record: () => !dryRun },
 );

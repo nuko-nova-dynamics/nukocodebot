@@ -6040,5 +6040,12 @@
   "ad208e3e32c85029": "Dölj alla",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "76b2294506f18c34": "En Nuko-uppdatering är tillgänglig.",
+  "9eed5a8ee10bb4d7": "Installera Nuko-commit {version}. Servern startar om och återansluter när inga trådar är aktiva.",
+  "b25472ef70df9b5d": "Uppdatera alla",
+  "d5866a218ce2f42e": "Uppdateringen hoppades över.",
+  "e22770ce28512784": "Serveruppdateringar",
+  "5d890305e8748ae9": "Uppdateringen pågår fortfarande.",
+  "c8c23435e780a60c": "Uppdateringar är inte tillgängliga"
 }

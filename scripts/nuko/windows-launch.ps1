@@ -2,7 +2,18 @@ param([Parameter(Mandatory)][ValidateSet('serve', 'update')][string]$Action)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $log = Join-Path $root 'server-stderr.log'
+$request = $null
+$updateArgs = @()
+$folder = Join-Path $root 'update'
 try {
+    if ($Action -eq 'update' -and (Test-Path (Join-Path $folder 'request'))) {
+        $inputLines = @(Get-Content -LiteralPath (Join-Path $folder 'request'))
+        Remove-Item -LiteralPath (Join-Path $folder 'request')
+        if ($inputLines.Count -eq 2 -and $inputLines[0] -cmatch '^nuko-[a-f0-9-]{36}$' -and $inputLines[1] -cmatch '^[a-f0-9]{40}$') {
+            $request = $inputLines[0]
+            $updateArgs = @('--request', $request, '--target', $inputLines[1])
+        }
+    }
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
     $tools = Join-Path $root 'tools'
     if ($Action -eq 'serve') {
@@ -18,10 +29,17 @@ try {
             Sort-Object { [version]($_.Name.Split('-')[1].Substring(1)) } -Descending |
             Select-Object -First 1
         if (!$node) { throw 'Install a private Node runtime before updating Nuko.' }
-        & (Join-Path $node.FullName 'node.exe') (Join-Path $PSScriptRoot 'service.ts') update
+        & (Join-Path $node.FullName 'node.exe') (Join-Path $PSScriptRoot 'service.ts') update @updateArgs
+        if ($LASTEXITCODE -ne 0) { throw 'The Nuko maintenance job exited unsuccessfully.' }
     }
     exit $LASTEXITCODE
 } catch {
+    if ($request -and !(Test-Path (Join-Path $folder "$request.json"))) {
+        $temp = Join-Path $folder "$request.tmp"
+        '{"status":"failed","commit":null,"step":null,"reason":"The Nuko maintenance job exited before recording a result. Check the service log."}' |
+            Set-Content -LiteralPath $temp -Encoding Ascii
+        Move-Item -LiteralPath $temp -Destination (Join-Path $folder "$request.json")
+    }
     if ((Test-Path $log) -and (Get-Item $log).Length -ge 1MB) { Clear-Content $log }
     Add-Content $log $_.Exception.Message
     throw

@@ -1,3 +1,4 @@
+import { NukoUpdateRequest } from "./nuko/serverUpdate.ts"; // nuko:
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -797,7 +798,7 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({ nukoRefreshTip: Schema.optionalKey(Schema.Boolean) }), // nuko:
   success: ServerConfig,
   error: Schema.Union([KeybindingsConfigError, ServerSettingsError, EnvironmentAuthorizationError]),
 });
@@ -2403,6 +2404,7 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
     providerCatalogDigests: Schema.optional(Schema.Boolean),
     /** Send provider changes as `providerStatusDeltas`; older clients reject the event type. */
     providerStatusDeltas: Schema.optional(Schema.Boolean),
+    nukoUpdateTip: Schema.optionalKey(Schema.Boolean), // nuko:
   }),
   success: ServerConfigStreamEvent,
   error: Schema.Union([KeybindingsConfigError, ServerSettingsError, EnvironmentAuthorizationError]),
@@ -2410,7 +2412,9 @@ export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerCon
 });
 
 const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecycle, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({
+    nukoUpdate: Schema.optionalKey(NukoUpdateRequest), // nuko:
+  }), // nuko:
   success: ServerLifecycleStreamEvent,
   error: EnvironmentAuthorizationError,
   stream: true,

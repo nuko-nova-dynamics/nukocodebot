@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import * as Schema from "effect/Schema"; // nuko:
 import { useAtomValue } from "@effect/atom-react";
 import {
   AuthEnvironmentMaintainScope,
@@ -16,6 +17,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   serverUpdateFailureText,
+  ServerUpdateTerminalError, // nuko:
   type ServerUpdateStage,
   type ServerUpdateState,
 } from "@t3tools/client-runtime/state/server";
@@ -46,9 +48,10 @@ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 const UPDATE_STAGE_LABELS: Record<ServerUpdateStage, string> = {
   downloading: msg("Downloading…"),
-  installing: msg("Downloading…"),
+  installing: msg("Installing update…"), // nuko:
   resuming: msg("Restarting…"),
 };
+const isTerminalUpdateError = Schema.is(ServerUpdateTerminalError); // nuko:
 const pendingUpdateEnvironmentIds = new Set<EnvironmentId>();
 
 export function serverUpdateStageLabel(
@@ -80,6 +83,7 @@ function refusedCrossing(
     target.channel === undefined &&
     target.selfUpdate !== null &&
     serverVersion !== undefined &&
+    !/^[0-9a-f]{40}$/.test(target.targetVersion) && // nuko:
     crossesReleaseTrack(serverVersion, target.targetVersion)
   );
 }
@@ -158,7 +162,13 @@ export function useServerUpdate() {
     pendingUpdateEnvironmentIds.delete(environmentId);
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return { status: "skipped" };
-      const message = updateFailureMessage(squashAtomCommandFailure(result));
+      const failure = squashAtomCommandFailure(result);
+      const message = updateFailureMessage(failure);
+      // nuko: an active thread postpones the update.
+      if (isTerminalUpdateError(failure) && failure.status === "skipped") {
+        if (!quiet) toastManager.add({ type: "info", title: serverLabel, description: message });
+        return { status: "skipped" };
+      }
       if (!quiet) {
         toastManager.add({
           type: "error",
@@ -179,7 +189,13 @@ export function useServerUpdate() {
                   version: result.value.targetVersion,
                 }),
               )
-            : m(msg("Reconnected on t3@{version}.", { version: result.value.targetVersion })),
+            : result.value.updateId?.startsWith("nuko-") // nuko:
+              ? m(
+                  msg("Installed commit {version}.", {
+                    version: result.value.targetVersion.slice(0, 8),
+                  }),
+                )
+              : m(msg("Reconnected on t3@{version}.", { version: result.value.targetVersion })),
       });
     }
     return { status: "updated" };
@@ -188,12 +204,14 @@ export function useServerUpdate() {
 
 export function ServerUpdatesAction({
   targets,
+  omitted = [], // nuko:
   label,
   variant = "outline",
   size = "xs",
   className,
 }: UpdateButtonProps & {
   readonly targets: ReadonlyArray<ServerUpdateTarget>;
+  readonly omitted?: ReadonlyArray<{ readonly label: string; readonly reason: string }>; // nuko:
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -229,7 +247,33 @@ export function ServerUpdatesAction({
           )) ?? true;
         if (!confirmed) return;
       }
-      await Promise.all(available.map((target) => update(target)));
+      for (const row of omitted)
+        toastManager.add({ type: "info", title: row.label, description: row.reason }); // nuko:
+      for (const target of targets) {
+        const denial = readUpdatesDenial(target.environmentId);
+        if (denial !== undefined) {
+          toastManager.add({ type: "info", title: target.serverLabel, description: denial });
+        }
+      }
+      await Promise.all(
+        available.map((target) => {
+          if (
+            !canUpdateServer(
+              appAtomRegistry.get(environmentSession.sessionStateAtom(target.environmentId)),
+            )
+          ) {
+            toastManager.add({
+              type: "info",
+              title: target.serverLabel,
+              description: gt(
+                "This connection does not have permission to manage the environment.",
+              ),
+            });
+            return;
+          }
+          return update(target);
+        }),
+      );
     });
     pending.current = false;
     setIsPending(false);
@@ -260,6 +304,14 @@ export function ServerUpdateProgress({
   readonly state: Exclude<ServerUpdateState, { status: "idle" }>;
 }) {
   const messages = useMessages();
+  if (state.status === "failed" && state.nukoSkipped) {
+    // nuko:
+    return (
+      <div className="mt-1 text-xs text-muted-foreground" role="status">
+        {serverUpdateFailureText(state, messages)}
+      </div>
+    );
+  }
   if (state.status === "failed") {
     return (
       <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-destructive" role="alert">
@@ -276,7 +328,7 @@ export function ServerUpdateProgress({
   return (
     <div className="mt-1 flex items-center gap-2 text-xs font-medium text-foreground">
       <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />
-      <span>{serverUpdateStageLabel(state.stage, messages)}</span>
+      <span>{state.nukoStep ?? serverUpdateStageLabel(state.stage, messages)}</span>
     </div>
   );
 }

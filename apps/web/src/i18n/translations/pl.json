@@ -13462,5 +13462,12 @@
   "27d76249d09eb69f": "Przewodnik przeglądu gotowy",
   "faa3bb26abb39c93": "Przewodnik przeglądu nie powiódł się",
   "b7df38b7d8792d78": "Otwórz przewodnik",
-  "9e91e9a77b664e4e": "Nie udało się rozpocząć przewodnika przeglądu"
+  "9e91e9a77b664e4e": "Nie udało się rozpocząć przewodnika przeglądu",
+  "55dd8eba0dcbcfb3": "Zainstalowano commit {version}.",
+  "76b2294506f18c34": "Dostępna jest aktualizacja Nuko.",
+  "cc1c68228ae59262": "Masz aktualną wersję.",
+  "d264feafaa87e4bf": "Instalowanie aktualizacji…",
+  "d5866a218ce2f42e": "Pominięto aktualizację.",
+  "5d890305e8748ae9": "Aktualizacja wciąż trwa.",
+  "103178edf3da1bcd": "To połączenie nie ma uprawnienia do zarządzania środowiskiem."
 }

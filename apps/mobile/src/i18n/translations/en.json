@@ -6042,5 +6042,12 @@
   "ad208e3e32c85029": "Hide all",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+  "76b2294506f18c34": "A Nuko update is available.",
+  "9eed5a8ee10bb4d7": "Install Nuko commit {version}. The server will restart and reconnect when its threads are idle.",
+  "b25472ef70df9b5d": "Update all",
+  "d5866a218ce2f42e": "Update skipped.",
+  "e22770ce28512784": "Server updates",
+  "5d890305e8748ae9": "Update is still running.",
+  "c8c23435e780a60c": "Updates unavailable"
 }

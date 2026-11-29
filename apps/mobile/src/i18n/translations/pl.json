@@ -6042,5 +6042,12 @@
   "ad208e3e32c85029": "Ukryj wszystko",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Wywołania narzędzi na czacie",
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "76b2294506f18c34": "Dostępna jest aktualizacja Nuko.",
+  "9eed5a8ee10bb4d7": "Zainstaluj commit Nuko {version}. Serwer uruchomi się ponownie i połączy, gdy jego wątki będą bezczynne.",
+  "b25472ef70df9b5d": "Zaktualizuj wszystkie",
+  "d5866a218ce2f42e": "Pominięto aktualizację.",
+  "e22770ce28512784": "Aktualizacje serwerów",
+  "5d890305e8748ae9": "Aktualizacja wciąż trwa.",
+  "c8c23435e780a60c": "Aktualizacje niedostępne"
 }

@@ -1,3 +1,4 @@
+import { NukoUpdateAll } from "../nuko/updates/NukoUpdateAll"; // nuko:
 import { useGT } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useNavigation } from "@react-navigation/native";
@@ -130,6 +131,7 @@ export function SettingsEnvironmentsRouteScreen() {
           ) : undefined
         }
       >
+        <NukoUpdateAll environments={connectedEnvironments} /> {/* nuko: */}
         <LocalEnvironmentList
           environments={localEnvironments}
           expandedId={null}
@@ -140,7 +142,6 @@ export function SettingsEnvironmentsRouteScreen() {
           onSetEnabled={onSetEnvironmentEnabled}
           onUpdate={handleUpdateEnvironment}
         />
-
         {/* Keep connected relays visible and removable without cloud config or sign-in; this component gates discovery. */}
         <CloudEnvironmentRows
           connectedCloudEnvironments={connectedCloudEnvironments}

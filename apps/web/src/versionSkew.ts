@@ -1,3 +1,4 @@
+import { nukoVersionMismatch } from "./nuko/serverUpdate"; // nuko:
 import type {
   EnvironmentId,
   ServerConfig,
@@ -86,7 +87,10 @@ export function resolveServerConfigVersionMismatch(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
   resolve: MessageResolver = m,
 ): VersionMismatch | null {
-  return resolveVersionMismatch(serverConfig?.environment.serverVersion, APP_VERSION, resolve);
+  const source = serverConfig?.environment.capabilities.nukoUpdate; // nuko:
+  return source
+    ? nukoVersionMismatch(source, resolve)
+    : resolveVersionMismatch(serverConfig?.environment.serverVersion, APP_VERSION, resolve);
 }
 
 export function resolveServerSelfUpdateCapability(

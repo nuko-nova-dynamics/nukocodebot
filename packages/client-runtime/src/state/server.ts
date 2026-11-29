@@ -93,6 +93,7 @@ export type ServerUpdateState =
       readonly targetVersion: string;
       /** The service launcher's id for an accepted update, used to find its outcome later. */
       readonly updateId?: string;
+      readonly nukoStep?: string; // nuko:
     }
   | {
       readonly status: "failed";
@@ -102,6 +103,7 @@ export type ServerUpdateState =
       readonly message: string;
       /** `message` as marked text, so it follows the UI language; absent for plain error text. */
       readonly i18nMessage?: MarkedText;
+      readonly nukoSkipped?: true; // nuko:
     };
 
 export interface ServerUpdateTarget {
@@ -167,7 +169,7 @@ export class ServerUpdateTerminalError extends Schema.TaggedError<ServerUpdateTe
   "ServerUpdateTerminalError",
   {
     targetVersion: Schema.String,
-    status: Schema.Literals(["committed", "rolled-back", "failed"]),
+    status: Schema.Literals(["committed", "rolled-back", "failed", "skipped"]),
     reason: Schema.optional(Schema.String),
   },
 ) {
@@ -190,6 +192,8 @@ export class ServerUpdateTerminalError extends Schema.TaggedError<ServerUpdateTe
         return [msg("The t3@{version} update committed.", { version })];
       case "rolled-back":
         return [msg("The t3@{version} update rolled-back.", { version })];
+      case "skipped": // nuko:
+        return [msg("Update skipped.")];
       case "failed":
         return [msg("The t3@{version} update failed.", { version })];
     }
@@ -221,6 +225,7 @@ export function matchesServerUpdateResumeEvent(
   event: ServerLifecycleStreamReadyEvent,
   acceptedAt?: string,
 ): boolean {
+  if (result.updateId?.startsWith("nuko-")) return matchesServerUpdateReadyEvent(result, event); // nuko:
   return (
     (result.method === "desktop-app" && result.desktopUpdateToken !== undefined) ||
     matchesServerUpdateReadyEvent(result, event) ||
@@ -238,7 +243,8 @@ export function validateServerUpdateReadyEvent(
   if (
     outcome?.status === "committed" &&
     outcome.targetVersion === result.targetVersion &&
-    event.payload.environment.serverVersion === result.targetVersion
+    (result.updateId.startsWith("nuko-") ||
+      event.payload.environment.serverVersion === result.targetVersion) // nuko:
   ) {
     return Effect.void;
   }
@@ -410,6 +416,11 @@ export function desktopTrackMismatchText(mismatch: {
     "This {build, select, nightly {Nightly} other {Stable}} build can't update from the {saved, select, nightly {Nightly} other {Stable}} track on its own. Switch the update track back to {build, select, nightly {Nightly} other {Stable}}, or use Review beside Update track to retry the switch to {saved, select, nightly {Nightly} other {Stable}}.",
     { build: mismatch.buildChannel, saved: mismatch.savedChannel },
   );
+}
+
+const isUpdateTerminalError = Schema.is(ServerUpdateTerminalError);
+export function isNukoUpdateSkip(error: unknown): boolean {
+  return isUpdateTerminalError(error) && error.status === "skipped";
 }
 
 const isServerSelfUpdateError = Schema.is(ServerSelfUpdateError);
@@ -666,6 +677,7 @@ export const makeEnvironmentServerConfigState = Effect.fn("EnvironmentServerConf
       ...(subscription.usageLimitsCommand === true ? { usageLimitsCommand: true } : {}),
       ...(subscription.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
       ...(subscription.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
+      nukoUpdateTip: true, // nuko:
       ...(subscription.providerStatusDeltas === true ? { providerStatusDeltas: true } : {}),
     }).pipe(
       Stream.map((event): Update => (current) => {
@@ -1055,12 +1067,29 @@ export function createServerEnvironmentAtoms<R, E>(
     }).pipe(Atom.withLabel(`environment-data:server:config:${environmentId}`));
   });
   const updateStateValueAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) =>
-      serverUpdateStateForServerVersion(
+    Atom.make((get) => {
+      const config = get(configValueAtom(environmentId));
+      const state = serverUpdateStateForServerVersion(
         get(serverUpdateStateAtom(environmentId)),
-        get(configValueAtom(environmentId))?.environment.serverVersion ?? null,
-      ),
-    ).pipe(Atom.withLabel(`environment-data:server:update-state-value:${environmentId}`)),
+        config?.environment.serverVersion ?? null,
+      );
+      // nuko: the host advertises the run even to clients that did not start it.
+      const source = config?.environment.capabilities.nukoUpdate;
+      const active = source?.activeUpdate;
+      if (!source || !active) return state;
+      return {
+        status: "running" as const,
+        stage: "installing" as const,
+        fromVersion: source.installedCommit,
+        targetVersion: active.targetVersion,
+        updateId: active.id,
+        ...(active.stillRunning
+          ? { nukoStep: mFallback(msg("Update is still running.")) }
+          : active.step === undefined
+            ? {}
+            : { nukoStep: active.step }),
+      };
+    }).pipe(Atom.withLabel(`environment-data:server:update-state-value:${environmentId}`)),
   );
   const updateStateAtom = (environmentId: EnvironmentId | null) =>
     environmentId === null ? EMPTY_SERVER_UPDATE_STATE_ATOM : updateStateValueAtom(environmentId);
@@ -1260,7 +1289,7 @@ export function createServerEnvironmentAtoms<R, E>(
 
             targetVersion = updateResult.targetVersion;
 
-            currentStage = "resuming";
+            currentStage = updateResult.updateId?.startsWith("nuko-") ? "installing" : "resuming"; // nuko:
             atomRegistry.set(stateAtom, {
               status: "running",
               stage: currentStage,
@@ -1295,15 +1324,38 @@ export function createServerEnvironmentAtoms<R, E>(
         }
 
         const waitForReady = environmentRegistry
-          .followStream(target.environmentId, subscribe(WS_METHODS.subscribeServerLifecycle, {}))
+          .followStream(
+            target.environmentId,
+            subscribe(
+              WS_METHODS.subscribeServerLifecycle,
+              result.updateId?.startsWith("nuko-")
+                ? { nukoUpdate: { id: result.updateId, targetVersion: result.targetVersion } }
+                : {}, // nuko:
+            ),
+          )
           .pipe(
+            Stream.tap((event) =>
+              Effect.sync(() => {
+                // nuko:
+                if (event.type !== "ready" || event.payload.nukoUpdateStep === undefined) return;
+                const state = atomRegistry.get(stateAtom);
+                if (state.status !== "running" || state.nukoStep === event.payload.nukoUpdateStep)
+                  return;
+                atomRegistry.set(stateAtom, { ...state, nukoStep: event.payload.nukoUpdateStep });
+              }),
+            ),
             Stream.filter(
               (event): event is ServerLifecycleStreamReadyEvent =>
                 event.type === "ready" && matchesServerUpdateResumeEvent(result, event, acceptedAt),
             ),
             Stream.runHead,
-            Effect.timeoutOption(SERVER_UPDATE_RESUME_TIMEOUT),
-            Effect.map(Option.flatten),
+            (ready) =>
+              result.updateId?.startsWith("nuko-")
+                ? ready
+                : ready.pipe(
+                    Effect.timeoutOption(SERVER_UPDATE_RESUME_TIMEOUT),
+                    Effect.map(Option.flatten),
+                  ), // nuko:
           );
         const nextReady = waitForReady.pipe(
           Effect.flatMap(
@@ -1350,12 +1402,14 @@ export function createServerEnvironmentAtoms<R, E>(
               atomRegistry.set(stateAtom, IDLE_SERVER_UPDATE_STATE);
               return;
             }
+            const failure = Cause.squash(exit.cause);
             atomRegistry.set(stateAtom, {
               status: "failed",
+              ...(isNukoUpdateSkip(failure) ? { nukoSkipped: true as const } : {}), // nuko:
               stage: currentStage,
               fromVersion,
               targetVersion,
-              ...serverUpdateFailure(Cause.squash(exit.cause)),
+              ...serverUpdateFailure(failure),
             });
           }),
         ),
@@ -2076,6 +2130,11 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) =>
           JSON.stringify([environmentId, input.threadId, input.turnItemId]),
       },
+    }),
+    refreshNukoUpdateTip: createEnvironmentRpcCommand(runtime, {
+      // nuko:
+      label: "environment-data:server:refresh-nuko-update-tip",
+      tag: WS_METHODS.serverGetConfig,
     }),
     refreshUsageRates: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:refresh-usage-rates",

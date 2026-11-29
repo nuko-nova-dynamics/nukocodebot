@@ -13454,5 +13454,12 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "55dd8eba0dcbcfb3": "Commit {version} installé.",
+  "76b2294506f18c34": "Une mise à jour de Nuko est disponible.",
+  "cc1c68228ae59262": "Vous êtes à jour.",
+  "d264feafaa87e4bf": "Installation de la mise à jour…",
+  "d5866a218ce2f42e": "Mise à jour ignorée.",
+  "5d890305e8748ae9": "La mise à jour est toujours en cours.",
+  "103178edf3da1bcd": "Cette connexion n’est pas autorisée à gérer l’environnement."
 }

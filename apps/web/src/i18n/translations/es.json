@@ -13449,5 +13449,12 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "55dd8eba0dcbcfb3": "Se instaló el commit {version}.",
+  "76b2294506f18c34": "Hay una actualización de Nuko disponible.",
+  "cc1c68228ae59262": "Estás al día.",
+  "d264feafaa87e4bf": "Instalando la actualización…",
+  "d5866a218ce2f42e": "Se omitió la actualización.",
+  "5d890305e8748ae9": "La actualización sigue en curso.",
+  "103178edf3da1bcd": "Esta conexión no tiene permiso para gestionar el entorno."
 }

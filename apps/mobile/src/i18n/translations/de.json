@@ -6040,5 +6040,12 @@
   "ad208e3e32c85029": "Alle ausblenden",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Tool-Aufrufe im Chat",
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
+  "76b2294506f18c34": "Ein Nuko-Update ist verfügbar.",
+  "9eed5a8ee10bb4d7": "Nuko-Commit {version} installieren. Der Server startet neu und verbindet sich erneut, sobald keine Threads mehr aktiv sind.",
+  "b25472ef70df9b5d": "Alle aktualisieren",
+  "d5866a218ce2f42e": "Update übersprungen.",
+  "e22770ce28512784": "Server-Updates",
+  "5d890305e8748ae9": "Das Update läuft noch.",
+  "c8c23435e780a60c": "Updates nicht verfügbar"
 }

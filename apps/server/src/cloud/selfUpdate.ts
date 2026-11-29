@@ -26,6 +26,7 @@ import {
   crossesReleaseTrack,
 } from "@t3tools/shared/cliRelease";
 
+import { makeNukoServerUpdate } from "../nuko/serverUpdate.ts"; // nuko:
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
@@ -56,6 +57,7 @@ export function resolveServerSelfUpdateCapability(input: {
 export class ServerSelfUpdate extends Context.Service<
   ServerSelfUpdate,
   {
+    readonly nuko: NonNullable<Effect.Success<ReturnType<typeof makeNukoServerUpdate>>> | undefined; // nuko:
     readonly update: (
       input: ServerSelfUpdateInput,
       reportProgress?: (
@@ -148,6 +150,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const releaseBaseUrl =
     mirror?.feedUrl ??
     Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
+  const nuko = yield* makeNukoServerUpdate(serverConfig.baseDir); // nuko:
   const inFlight = yield* Ref.make(false);
 
   yield* pruneRuntimesOnStart({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
@@ -174,10 +177,19 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   )(function* (input, reportProgress = () => Effect.void, onHandoffAccepted = () => Effect.void) {
     const policyRefusal = managedUpdateRefusal(
       policy.document,
-      capability === "boot-service" ? cliReleaseChannelOf(input.targetVersion.trim()) : undefined,
+      nuko === null && capability === "boot-service" // nuko:
+        ? cliReleaseChannelOf(input.targetVersion.trim())
+        : undefined,
     );
     if (policyRefusal !== undefined) {
       return yield* failWith(policyRefusal);
+    }
+    // nuko: source builds use the maintenance job.
+    if (nuko !== null) {
+      if (input.stageOnly || input.channel !== undefined)
+        return yield* failWith("Nuko updates install directly from main.");
+      yield* reportProgress("installing");
+      return yield* nuko.start(input.targetVersion);
     }
     if (capability === "desktop-managed") {
       const unsafeCrossing = input.channel === undefined ? null : crossesTrackUnsafely(input);
@@ -294,6 +306,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   });
 
   return ServerSelfUpdate.of({
+    nuko: nuko ?? undefined, // nuko:
     update,
     commitDesktopUpdate: Effect.fn("ServerSelfUpdate.commitDesktopUpdate")(
       function (requestId, onHandoffAccepted) {

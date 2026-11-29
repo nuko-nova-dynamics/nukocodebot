@@ -941,6 +941,51 @@ describe("server state projection", () => {
     }),
   );
 
+  it.effect("waits for the matching Nuko maintenance result across reconnect", () =>
+    Effect.gen(function* () {
+      const result = {
+        targetVersion: "target-sha",
+        method: "boot-service" as const,
+        updateId: "nuko-request",
+      };
+      const ready = {
+        version: 1,
+        sequence: 1,
+        type: "ready",
+        payload: {
+          at: "2026-11-29T00:00:01.000Z",
+          environment: { serverVersion: "0.1.13" },
+        },
+      } as Parameters<typeof matchesServerUpdateResumeEvent>[1];
+      expect(matchesServerUpdateResumeEvent(result, ready, "2026-11-29T00:00:00.000Z")).toBe(false);
+      const skipped = {
+        ...ready,
+        payload: {
+          ...ready.payload,
+          updateOutcome: {
+            id: result.updateId,
+            fromVersion: "old-sha",
+            targetVersion: result.targetVersion,
+            status: "skipped" as const,
+            reason: "A thread has an active or queued run.",
+          },
+        },
+      };
+      expect(matchesServerUpdateResumeEvent(result, skipped)).toBe(true);
+      expect(yield* Effect.flip(validateServerUpdateReadyEvent(result, skipped))).toMatchObject({
+        status: "skipped",
+        reason: "A thread has an active or queued run.",
+      });
+      yield* validateServerUpdateReadyEvent(result, {
+        ...skipped,
+        payload: {
+          ...skipped.payload,
+          updateOutcome: { ...skipped.payload.updateOutcome, status: "committed" },
+        },
+      });
+    }),
+  );
+
   it("requires tokenless desktop updates to reach the target version", () => {
     const ready = (serverVersion: string) =>
       ({

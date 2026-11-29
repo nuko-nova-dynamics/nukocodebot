@@ -137,6 +137,11 @@ import {
   nukoPushRpcHandlers,
   withNukoPushSessions,
 } from "./nuko/push/rpc.ts"; // nuko:
+import {
+  nukoUpdateLifecycle,
+  nukoUpdateTipChanges,
+  withNukoUpdateCapability,
+} from "./nuko/serverUpdate.ts"; // nuko:
 import { routineRpcHandlers } from "./nuko/routines/routineRpc.ts";
 import { captureStandbyRpc, standbyRpcHandlers } from "./nuko/standby/rpc.ts"; // nuko:
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -1907,7 +1912,10 @@ export const layerWsRpc = (
           yield* serverSettings.getSettings,
           settingsClient,
         );
-        const environment = yield* serverEnvironment.getDescriptor;
+        const environment = yield* withNukoUpdateCapability(
+          yield* serverEnvironment.getDescriptor,
+          serverSelfUpdate.nuko,
+        ); // nuko:
         const auth = yield* serverAuth.getDescriptor();
         const scratchWorkspaceRoot = yield* managedFolders.scratchRoot;
         const lastEventLoopStall = yield* eventLoopMonitor.latestNoticeableStall;
@@ -2492,12 +2500,18 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
-        [WS_METHODS.serverGetConfig]: (_input) =>
+        [WS_METHODS.serverGetConfig]: (input) =>
           loadServerConfig({
             usageLimitsCommand: false,
             workspaceSnapshotsOnDemand: false,
             deferNetworkDiscovery: false,
-          }),
+          }).pipe(
+            Effect.tap(() =>
+              input.nukoRefreshTip
+                ? (serverSelfUpdate.nuko?.refreshTip.pipe(Effect.forkDetach) ?? Effect.void)
+                : Effect.void,
+            ),
+          ), // nuko:
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>
           acpRegistryCatalog
             .search(input)
@@ -3742,17 +3756,24 @@ export const layerWsRpc = (
                 },
                 { resolve: () => Fiber.join(directResult) },
               );
+              const configUpdates =
+                input.providerStatusDeltas === true
+                  ? updates.pipe(withProviderStatusDeltas(initialConfig.providers))
+                  : updates;
+              const nukoTip = nukoUpdateTipChanges(
+                serverSelfUpdate.nuko,
+                input.nukoUpdateTip,
+                initialConfig.environment.capabilities.nukoUpdate,
+              ); // nuko:
               return Stream.concat(
                 rpcInitialItems([
                   { version: 1 as const, type: "snapshot" as const, config: initialConfig },
                 ]),
-                input.providerStatusDeltas === true
-                  ? updates.pipe(withProviderStatusDeltas(initialConfig.providers))
-                  : updates,
+                nukoTip ? Stream.merge(configUpdates, nukoTip) : configUpdates, // nuko:
               );
             }),
           ),
-        [WS_METHODS.subscribeServerLifecycle]: (_input) =>
+        [WS_METHODS.subscribeServerLifecycle]: (input) =>
           Stream.unwrap(
             Effect.gen(function* () {
               const liveBuffer = yield* Queue.unbounded<ServerLifecycleStreamEvent>();
@@ -3769,7 +3790,13 @@ export const layerWsRpc = (
               const liveEvents = Stream.fromQueue(liveBuffer).pipe(
                 Stream.filter((event) => event.sequence > snapshot.sequence),
               );
-              return Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
+              const normal = Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
+              const nukoUpdates = nukoUpdateLifecycle(
+                serverSelfUpdate.nuko,
+                input.nukoUpdate,
+                lifecycleEvents.snapshot,
+              ); // nuko:
+              return nukoUpdates ? Stream.merge(normal, nukoUpdates) : normal; // nuko:
             }),
           ),
         [WS_METHODS.subscribeAuthAccess]: (_input) =>

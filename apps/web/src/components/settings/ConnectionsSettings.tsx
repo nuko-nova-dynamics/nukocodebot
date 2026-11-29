@@ -1,3 +1,4 @@
+import { NukoPrimaryUpdateRow } from "../../nuko/NukoPrimaryUpdateRow"; // nuko:
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -426,6 +427,42 @@ function ConnectionsSettingsContent({
   const primaryServerUpdateState = useAtomValue(
     serverEnvironment.updateStateAtom(primaryEnvironmentId),
   );
+  // nuko: the web app can be hosted by a source-build server too.
+  const primarySource = primaryServerConfig?.environment.capabilities.nukoUpdate;
+  const primarySourceTarget =
+    primaryEnvironment && primarySource && primaryVersionMismatch
+      ? {
+          environmentId: primaryEnvironment.environmentId,
+          serverLabel: primaryEnvironment.label,
+          selfUpdate: resolveServerSelfUpdateCapability(primaryServerConfig),
+          targetVersion: primaryVersionMismatch.clientVersion,
+        }
+      : null;
+  const allServerUpdateTargets =
+    primarySourceTarget && primaryServerUpdateState.status !== "running"
+      ? [...savedServerUpdateTargets, primarySourceTarget]
+      : savedServerUpdateTargets;
+  const omittedNukoMachines = savedServerUpdateStates.flatMap(({ environment, updateStatus }) => {
+    if (
+      allServerUpdateTargets.some(
+        ({ environmentId }) => environmentId === environment.environmentId,
+      )
+    )
+      return [];
+    const source = environment.serverConfig?.environment.capabilities.nukoUpdate;
+    const reason =
+      !environment.entry.enabled || environment.connection.phase !== "connected"
+        ? gt("Not connected")
+        : updateStatus === "running"
+          ? gt("Update is still running.")
+          : !source
+            ? gt("Updates unavailable")
+            : source.latestCommit === source.installedCommit
+              ? gt("You are up to date.")
+              : gt("Check for updates");
+    return [{ label: environment.label, reason }];
+  }); // nuko:
+
   const [isAdvertisedEndpointListExpanded, setIsAdvertisedEndpointListExpanded] = useState(false);
   const defaultAdvertisedEndpointKey = useUiStateStore(
     (state) => state.defaultAdvertisedEndpointKey,
@@ -1861,8 +1898,12 @@ function ConnectionsSettingsContent({
         }
         headerAction={
           <div className="flex items-center gap-1">
-            {savedServerUpdateTargets.length > 0 ? (
-              <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
+            {allServerUpdateTargets.length > 0 ? ( // nuko:
+              <ServerUpdatesAction
+                targets={allServerUpdateTargets}
+                omitted={omittedNukoMachines}
+                variant="ghost-muted"
+              />
             ) : null}
             {/* Actions on several machines at once, such as linking several, go here. */}
             <AddEnvironmentDialog
@@ -1879,6 +1920,17 @@ function ConnectionsSettingsContent({
           </div>
         }
       >
+        {
+          primaryEnvironment && primarySource ? (
+            <NukoPrimaryUpdateRow
+              environmentId={primaryEnvironment.environmentId}
+              label={primaryEnvironment.label}
+              source={primarySource}
+              state={primaryServerUpdateState}
+              target={primarySourceTarget}
+            />
+          ) : null /* nuko: */
+        }
         {environmentsView === "map" ? (
           <EnvironmentsMap
             footerId={searchableSetting("linked-environments").id}

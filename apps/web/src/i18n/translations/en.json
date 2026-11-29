@@ -13462,5 +13462,12 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "55dd8eba0dcbcfb3": "Installed commit {version}.",
+  "76b2294506f18c34": "A Nuko update is available.",
+  "cc1c68228ae59262": "You are up to date.",
+  "d264feafaa87e4bf": "Installing update…",
+  "d5866a218ce2f42e": "Update skipped.",
+  "5d890305e8748ae9": "Update is still running.",
+  "103178edf3da1bcd": "This connection does not have permission to manage the environment."
 }

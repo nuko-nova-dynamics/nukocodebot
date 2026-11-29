@@ -13461,5 +13461,12 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "55dd8eba0dcbcfb3": "Installerade commit {version}.",
+  "76b2294506f18c34": "En Nuko-uppdatering är tillgänglig.",
+  "cc1c68228ae59262": "Du har den senaste versionen.",
+  "d264feafaa87e4bf": "Installerar uppdatering…",
+  "d5866a218ce2f42e": "Uppdateringen hoppades över.",
+  "5d890305e8748ae9": "Uppdateringen pågår fortfarande.",
+  "103178edf3da1bcd": "Den här anslutningen har inte behörighet att hantera miljön."
 }

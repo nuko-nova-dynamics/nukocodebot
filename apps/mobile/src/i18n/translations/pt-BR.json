@@ -6034,5 +6034,12 @@
   "ad208e3e32c85029": "Ocultar todas",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
+  "76b2294506f18c34": "Há uma atualização do Nuko disponível.",
+  "9eed5a8ee10bb4d7": "Instalar o commit {version} do Nuko. O servidor reiniciará e se reconectará quando não houver conversas ativas.",
+  "b25472ef70df9b5d": "Atualizar todos",
+  "d5866a218ce2f42e": "Atualização ignorada.",
+  "e22770ce28512784": "Atualizações de servidores",
+  "5d890305e8748ae9": "A atualização continua em andamento.",
+  "c8c23435e780a60c": "Atualizações indisponíveis"
 }

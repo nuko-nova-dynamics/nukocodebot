@@ -207,7 +207,11 @@ export function SavedBackendListRow({
   const resumingServerUpdate =
     serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
   const status = savedBackendStatus(environment, messages);
-  const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
+  const source = environment.serverConfig?.environment.capabilities.nukoUpdate; // nuko:
+  const serverVersion =
+    source?.installedCommit.slice(0, 8) ??
+    environment.serverConfig?.environment.serverVersion ??
+    null;
   // Discovery empties its map on every refresh, so hold the last descriptor
   // seen or the glyph would blink back to the generic one each time.
   const relayDiscovery = useRelayEnvironmentDiscovery();
@@ -250,7 +254,10 @@ export function SavedBackendListRow({
     environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
     diagnosis ? null : resumingServerUpdate ? gt("Restarting") : status.text,
-    enabled && versionMismatch ? serverVersion : null,
+    enabled && (versionMismatch || source) ? serverVersion : null,
+    enabled && source?.latestCommit === source?.installedCommit && source
+      ? gt("You are up to date.")
+      : null, // nuko:
   ]
     .filter((value): value is string => value !== null)
     .join(" · ");
@@ -272,7 +279,9 @@ export function SavedBackendListRow({
     versionMismatch
       ? `\n${gt("Update available: {serverVersion} → {clientVersion}", {
           serverVersion: versionMismatch.serverVersion,
-          clientVersion: versionMismatch.clientVersion,
+          clientVersion: source
+            ? versionMismatch.clientVersion.slice(0, 8)
+            : versionMismatch.clientVersion, // nuko:
         })}`
       : ""
   }`;

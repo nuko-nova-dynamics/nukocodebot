@@ -1,3 +1,4 @@
+import { NukoUpdateStatusEvent } from "./nuko/serverUpdate.ts"; // nuko:
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AcpRegistryUrlAuthAction } from "./acpRegistry.ts";
@@ -961,6 +962,7 @@ export const ServerConfigStreamEvent = Schema.Union([
   ServerConfigStreamEnvironmentThemesUpdatedEvent,
   ServerConfigStreamUsageLimitSourcesUpdatedEvent,
   ServerConfigStreamHostPressureUpdatedEvent,
+  NukoUpdateStatusEvent, // nuko:
 ]);
 export type ServerConfigStreamEvent = typeof ServerConfigStreamEvent.Type;
 
@@ -968,7 +970,7 @@ export const ServerSelfUpdateOutcome = Schema.Struct({
   id: TrimmedNonEmptyString,
   fromVersion: TrimmedNonEmptyString,
   targetVersion: TrimmedNonEmptyString,
-  status: Schema.Literals(["committed", "rolled-back", "failed"]),
+  status: Schema.Literals(["committed", "rolled-back", "failed", "skipped"]),
   reason: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type ServerSelfUpdateOutcome = typeof ServerSelfUpdateOutcome.Type;
@@ -977,6 +979,7 @@ export const ServerLifecycleReadyPayload = Schema.Struct({
   at: IsoDateTime,
   environment: ExecutionEnvironmentDescriptor,
   updateOutcome: Schema.optionalKey(ServerSelfUpdateOutcome),
+  nukoUpdateStep: Schema.optionalKey(Schema.String), // nuko:
 });
 export type ServerLifecycleReadyPayload = typeof ServerLifecycleReadyPayload.Type;
 

@@ -13453,5 +13453,12 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "55dd8eba0dcbcfb3": "Commit {version} installiert.",
+  "76b2294506f18c34": "Ein Nuko-Update ist verfügbar.",
+  "cc1c68228ae59262": "Du bist auf dem neuesten Stand.",
+  "d264feafaa87e4bf": "Update wird installiert…",
+  "d5866a218ce2f42e": "Update übersprungen.",
+  "5d890305e8748ae9": "Das Update läuft noch.",
+  "103178edf3da1bcd": "Diese Verbindung hat keine Berechtigung, die Umgebung zu verwalten."
 }

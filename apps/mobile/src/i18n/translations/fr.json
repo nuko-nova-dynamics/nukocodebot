@@ -6034,5 +6034,12 @@
   "ad208e3e32c85029": "Tout masquer",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Appels d’outils dans la discussion",
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
+  "76b2294506f18c34": "Une mise à jour de Nuko est disponible.",
+  "9eed5a8ee10bb4d7": "Installer le commit Nuko {version}. Le serveur redémarrera et se reconnectera lorsque ses fils seront inactifs.",
+  "b25472ef70df9b5d": "Tout mettre à jour",
+  "d5866a218ce2f42e": "Mise à jour ignorée.",
+  "e22770ce28512784": "Mises à jour des serveurs",
+  "5d890305e8748ae9": "La mise à jour est toujours en cours.",
+  "c8c23435e780a60c": "Mises à jour indisponibles"
 }
