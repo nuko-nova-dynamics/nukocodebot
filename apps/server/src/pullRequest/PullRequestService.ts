@@ -77,6 +77,7 @@ import {
   type ThreadPullRequestKey,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { filterDiscoveredPullRequestRepos } from "../nuko/filterDiscoveredPullRequestRepos.ts"; // nuko: filter scan-only GitHub repositories
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1001,6 +1002,15 @@ export const make = Effect.gen(function* () {
           Effect.map((remoteHosts) => ({ remoteHosts, projects })),
         ),
       ),
+      Effect.flatMap((read) =>
+        filterDiscoveredPullRequestRepos(
+          read,
+          filter,
+          registry,
+          remoteHostKey,
+          REPOSITORY_CONCURRENCY,
+        ),
+      ), // nuko: filter before repository deduplication
       Effect.map(({ remoteHosts, projects }) => {
         const supported: SupportedProject[] = [];
         const unimplemented = new Map<
