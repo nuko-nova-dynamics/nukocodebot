@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { NukoBotApprovalFields, NukoBotChainFields, NukoBotCreateChain } from "./nuko.ts"; // nuko:
 import { StandbyBotRef } from "./nuko/standbyChat.ts"; // nuko:
@@ -172,7 +178,13 @@ const BotWatchFields = {
   addedAt: IsoDateTime,
 };
 
-export const BotThreadWatch = Schema.Struct({ threadId: ThreadId, ...BotWatchFields });
+export const BotThreadWatch = Schema.Struct({
+  threadId: ThreadId,
+  runId: Schema.optionalKey(RunId),
+  firstRunId: Schema.optionalKey(RunId),
+  unreachableSince: Schema.optionalKey(Schema.Number),
+  ...BotWatchFields,
+});
 export const BotWorkflowRunWatch = Schema.Struct({
   workflowRunId: TrimmedNonEmptyString,
   ...BotWatchFields,

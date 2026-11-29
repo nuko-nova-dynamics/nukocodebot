@@ -56,6 +56,13 @@ import {
 import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nuko:
 import { nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 
+type WatchTarget = BotWatchTarget & {
+  readonly environmentId?: EnvironmentId;
+  readonly runId?: RunId;
+};
+const watchKey = (target: WatchTarget) =>
+  JSON.stringify([target.environmentId ?? null, botWatchKey(target)]);
+
 export interface BotWake {
   readonly botThreadId: ThreadId;
   /** Stable per milestone, so a repeat replays the first send instead of waking the Bot twice. */
@@ -63,7 +70,7 @@ export interface BotWake {
   readonly text: string;
   readonly notification: OrchestrationV2Notification;
   /** Watches that end with this wake. */
-  readonly ends: ReadonlyArray<BotWatchTarget>;
+  readonly ends: ReadonlyArray<WatchTarget>;
 }
 
 export class BotService extends Context.Service<
@@ -110,6 +117,19 @@ export class BotService extends Context.Service<
       readonly threadId: ThreadId;
       readonly avatar: BotAvatarChoice;
     }) => Effect.Effect<void, BotError>;
+    readonly pruneInactiveLinkedWatches: (
+      botThreadId: ThreadId,
+    ) => Effect.Effect<boolean, BotError>;
+    readonly noteLinkedReachability: (
+      botThreadId: ThreadId,
+      target: WatchTarget,
+      since: number | undefined,
+    ) => Effect.Effect<void, BotError>;
+    readonly linkedWatches: Effect.Effect<ReadonlyMap<ThreadId, ReadonlyArray<BotWatch>>>;
+    readonly wakeLinkedLaunch: (input: BotWake) => Effect.Effect<void, BotError>;
+    readonly wakeLinkedWorker: (
+      input: BotWake & { readonly target: WatchTarget },
+    ) => Effect.Effect<void, BotError>;
     readonly watches: (botThreadId: ThreadId) => Effect.Effect<ReadonlyArray<BotWatch>>;
     /** The user's other live Bots on this server. */
     readonly otherBots: (
@@ -117,11 +137,11 @@ export class BotService extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<{ readonly threadId: ThreadId; readonly name: string }>>;
     readonly addWatch: (
       botThreadId: ThreadId,
-      watch: BotWatchTarget & { readonly reason: BotWatchReason },
+      watch: WatchTarget & { readonly reason: BotWatchReason },
     ) => Effect.Effect<ReadonlyArray<BotWatch>, BotError>;
     readonly removeWatch: (
       botThreadId: ThreadId,
-      target: BotWatchTarget,
+      target: WatchTarget,
     ) => Effect.Effect<ReadonlyArray<BotWatch>, BotError>;
     /** Regroups a leader's workers under another Bot. */
     readonly moveWorkers: (from: ThreadId, to: ThreadId) => Effect.Effect<void, BotError>;
@@ -324,15 +344,17 @@ const make = Effect.gen(function* () {
     new BotError({ threadId, reason: "io", cause });
 
   const saveWatches = (next: ReadonlyMap<ThreadId, ReadonlyArray<BotWatch>>) =>
-    Ref.set(watchesRef, next).pipe(
-      Effect.andThen(
-        encodeWatchesFile(Object.fromEntries([...next].filter(([, list]) => list.length > 0))),
-      ),
+    encodeWatchesFile(Object.fromEntries([...next].filter(([, list]) => list.length > 0))).pipe(
       Effect.flatMap((text) =>
         fileSystem
           .makeDirectory(botsDir, { recursive: true })
-          .pipe(Effect.andThen(fileSystem.writeFileString(watchesPath, text))),
+          .pipe(
+            Effect.andThen(fileSystem.writeFileString(`${watchesPath}.tmp`, text)),
+            Effect.andThen(fileSystem.rename(`${watchesPath}.tmp`, watchesPath)),
+          ),
       ),
+      Effect.andThen(Ref.set(watchesRef, next)),
+      Effect.uninterruptible,
     );
 
   const botDirectory = (threadId: ThreadId) => path.join(botsDir, memoryFolderName(threadId));
@@ -582,23 +604,38 @@ const make = Effect.gen(function* () {
   ) {
     yield* requireBot(botThreadId);
     const addedAt = DateTime.formatIso(yield* DateTime.now);
-    const key = botWatchKey(watch);
+    const key = watchKey(watch);
     return yield* updateWatches(botThreadId, (current) => {
-      const existing = current.find((candidate) => botWatchKey(candidate) === key);
-      if (existing !== undefined) return current;
+      const existing = current.find((candidate) => watchKey(candidate) === key);
+      if (
+        existing !== undefined &&
+        (watch.runId === undefined || ("threadId" in existing && existing.runId === watch.runId))
+      )
+        return current;
+      const firstRunId =
+        existing !== undefined && "threadId" in existing
+          ? (existing.firstRunId ?? existing.runId)
+          : undefined;
       const next: BotWatch =
         "threadId" in watch
-          ? { threadId: watch.threadId, reason: watch.reason, addedAt }
+          ? {
+              threadId: watch.threadId,
+              reason: watch.reason,
+              addedAt,
+              ...(watch.runId === undefined ? {} : { runId: watch.runId }),
+              ...(firstRunId === undefined ? {} : { firstRunId }),
+              ...(watch.environmentId === undefined ? {} : { environmentId: watch.environmentId }),
+            }
           : { workflowRunId: watch.workflowRunId, reason: watch.reason, addedAt };
-      return [...current, next];
+      return [...current.filter((candidate) => watchKey(candidate) !== key), next];
     });
   }, locked);
 
-  const withoutTargets = (targets: ReadonlyArray<BotWatchTarget>) => {
-    const ended = new Set(targets.map(botWatchKey));
+  const withoutTargets = (targets: ReadonlyArray<WatchTarget>) => {
+    const ended = new Set(targets.map(watchKey));
     return (current: ReadonlyArray<BotWatch>) =>
-      current.some((watch) => ended.has(botWatchKey(watch)))
-        ? current.filter((watch) => !ended.has(botWatchKey(watch)))
+      current.some((watch) => ended.has(watchKey(watch)))
+        ? current.filter((watch) => !ended.has(watchKey(watch)))
         : current;
   };
 
@@ -668,28 +705,50 @@ const make = Effect.gen(function* () {
     return thread !== null && thread.archivedAt === null;
   });
 
+  const deliverWake = Effect.fn("BotService.deliverWake")(function* (input: BotWake) {
+    const shell = yield* threads.getThreadShell(input.botThreadId);
+    if (shell !== null && shell.deletedAt === null) {
+      yield* threads.sendToThread({
+        projectId: shell.projectId,
+        commandId: CommandId.make(`bot-wake:${input.key}`),
+        threadId: input.botThreadId,
+        messageId: MessageId.make(`bot-wake:${input.key}`),
+        text: input.text,
+        notification: input.notification,
+        attachments: [],
+        mode: "queue",
+        // The orchestrator shows only agent-created queued messages as notifications.
+        createdBy: "agent",
+        creationSource: "server",
+      });
+    }
+  });
+
+  const deliverLinkedWake = Effect.fn("BotService.deliverLinkedWake")(function* (input: BotWake) {
+    const messageId = MessageId.make(`bot-wake:${input.key}`);
+    const saved = yield* projectionStore
+      .getMessagesById(input.botThreadId, [messageId])
+      .pipe(Effect.mapError(ioError(input.botThreadId)));
+    if (saved.has(messageId)) return;
+    yield* deliverWake(input).pipe(
+      Effect.catchTags({
+        // A queued notification can be visible before its run enters the timeline.
+        ThreadManagementDurableRunProjectionError: (error) =>
+          projectionStore
+            .getMessagesById(input.botThreadId, [error.messageId])
+            .pipe(
+              Effect.flatMap((messages) =>
+                messages.has(error.messageId) ? Effect.void : Effect.fail(error),
+              ),
+            ),
+      }),
+      Effect.mapError(ioError(input.botThreadId)),
+    );
+  });
+
   // Under the lock, so ending watches cannot race a Bot adding or removing one.
   const wake = Effect.fn("BotService.wake")(function* (input: BotWake) {
-    const shell = yield* threads
-      .getThreadShell(input.botThreadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    if (shell !== null && shell.deletedAt === null) {
-      yield* threads
-        .sendToThread({
-          projectId: shell.projectId,
-          commandId: CommandId.make(`bot-wake:${input.key}`),
-          threadId: input.botThreadId,
-          messageId: MessageId.make(`bot-wake:${input.key}`),
-          text: input.text,
-          notification: input.notification,
-          attachments: [],
-          mode: "queue",
-          // The orchestrator shows only agent-created queued messages as notifications.
-          createdBy: "agent",
-          creationSource: "server",
-        })
-        .pipe(Effect.ignoreCause({ log: true }));
-    }
+    yield* deliverWake(input).pipe(Effect.ignoreCause({ log: true }));
     if (input.ends.length === 0) return;
     // Delivered already, so a failed save must not fail the wake and invite a second one.
     yield* updateWatches(input.botThreadId, withoutTargets(input.ends)).pipe(
@@ -909,6 +968,61 @@ const make = Effect.gen(function* () {
     deleteNote,
     searchNotes,
     watches,
+    linkedWatches: Ref.get(watchesRef),
+    noteLinkedReachability: Effect.fn("BotService.noteLinkedReachability")(function* (
+      botThreadId,
+      target,
+      since,
+    ) {
+      yield* updateWatches(botThreadId, (current) => {
+        const row = current.find(
+          (watch) =>
+            "threadId" in watch &&
+            watchKey(watch) === watchKey(target) &&
+            watch.runId === target.runId,
+        );
+        if (row === undefined || !("threadId" in row) || row.unreachableSince === since)
+          return current;
+        const { unreachableSince: _, ...rest } = row;
+        return current.map((watch) =>
+          watch === row
+            ? { ...rest, ...(since === undefined ? {} : { unreachableSince: since }) }
+            : watch,
+        );
+      });
+    }, locked),
+    pruneInactiveLinkedWatches: Effect.fn("BotService.pruneInactiveLinkedWatches")(function* (
+      botThreadId: ThreadId,
+    ) {
+      if (yield* wakeable(botThreadId)) return false;
+      yield* updateWatches(botThreadId, (current) =>
+        withoutTargets(current.filter((watch) => watch.environmentId !== undefined))(current),
+      );
+      return true;
+    }, locked),
+    wakeLinkedLaunch: Effect.fn("BotService.wakeLinkedLaunch")(function* (input) {
+      if (yield* wakeable(input.botThreadId)) yield* deliverLinkedWake(input);
+    }, locked),
+    wakeLinkedWorker: Effect.fn("BotService.wakeLinkedWorker")(function* (input) {
+      const current = yield* watches(input.botThreadId);
+      if (
+        !current.some(
+          (watch) =>
+            "threadId" in watch &&
+            watchKey(watch) === watchKey(input.target) &&
+            watch.runId === input.target.runId,
+        )
+      )
+        return;
+      if (!(yield* wakeable(input.botThreadId))) {
+        yield* updateWatches(input.botThreadId, withoutTargets([input.target]));
+        return;
+      }
+      yield* deliverLinkedWake(input);
+      if (input.ends.length > 0) {
+        yield* updateWatches(input.botThreadId, withoutTargets(input.ends));
+      }
+    }, locked),
     addWatch,
     removeWatch,
     moveWorkers,

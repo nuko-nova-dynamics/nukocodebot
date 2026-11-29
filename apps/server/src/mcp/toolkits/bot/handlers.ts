@@ -1,6 +1,7 @@
 import {
   type BotError,
   type BotWatchTarget,
+  type EnvironmentId,
   OrchestratorMcpFailure,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -32,23 +33,40 @@ const callerBot = Effect.gen(function* () {
   if (thread === undefined || thread.subagent === true) return yield* notABot;
   const bots = yield* BotService.BotService;
   if (!(yield* bots.isBot(thread.threadId))) return yield* notABot;
-  return { bots, threadId: thread.threadId };
+  return { bots, threadId: thread.threadId, environmentId: scope.environmentId };
 });
 
-const targetOf = (input: {
-  readonly threadId?: ThreadId | undefined;
-  readonly workflowRunId?: string | undefined;
-}): Effect.Effect<BotWatchTarget, OrchestratorMcpFailure> => {
+const targetOf = (
+  input: {
+    readonly threadId?: ThreadId | undefined;
+    readonly environmentId?: EnvironmentId | undefined;
+    readonly workflowRunId?: string | undefined;
+  },
+  home: EnvironmentId,
+): Effect.Effect<
+  BotWatchTarget & { readonly environmentId?: EnvironmentId },
+  OrchestratorMcpFailure
+> => {
   if (input.threadId !== undefined && input.workflowRunId === undefined) {
-    return Effect.succeed({ threadId: input.threadId });
+    return Effect.succeed({
+      threadId: input.threadId,
+      ...(input.environmentId === undefined || input.environmentId === home
+        ? {}
+        : { environmentId: input.environmentId }),
+    });
   }
-  if (input.workflowRunId !== undefined && input.threadId === undefined) {
+  if (
+    input.workflowRunId !== undefined &&
+    input.threadId === undefined &&
+    input.environmentId === undefined
+  ) {
     return Effect.succeed({ workflowRunId: input.workflowRunId });
   }
   return Effect.fail(
     new OrchestratorMcpFailure({
       code: "invalid_request",
-      message: "Give exactly one of `threadId` or `workflowRunId`.",
+      message:
+        "Give exactly one of `threadId` or `workflowRunId`. Use `environmentId` only with `threadId`.",
     }),
   );
 };
@@ -116,8 +134,8 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
   ),
   t3_bot_watch_add: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { bots, threadId } = yield* callerBot;
-      const target = yield* targetOf(input);
+      const { bots, threadId, environmentId } = yield* callerBot;
+      const target = yield* targetOf(input, environmentId);
       const watches = yield* bots
         .addWatch(threadId, { ...target, reason: "manual" })
         .pipe(Effect.mapError(botFailure));
@@ -126,8 +144,8 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
   ),
   t3_bot_watch_remove: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const { bots, threadId } = yield* callerBot;
-      const target = yield* targetOf(input);
+      const { bots, threadId, environmentId } = yield* callerBot;
+      const target = yield* targetOf(input, environmentId);
       const watches = yield* bots.removeWatch(threadId, target).pipe(Effect.mapError(botFailure));
       return { watches };
     }),

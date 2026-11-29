@@ -6,6 +6,7 @@ import {
   BotNoteSummary,
   BotNoteWriteFields,
   BotWatch,
+  EnvironmentId,
   OrchestratorMcpFailure,
   ThreadId,
   TrimmedNonEmptyString,
@@ -34,6 +35,9 @@ const shared = {
 const Saved = Schema.Struct({ saved: Schema.Boolean });
 const Watches = Schema.Struct({ watches: Schema.Array(BotWatch) });
 const WatchTargetInput = Schema.Struct({
+  environmentId: Schema.optional(
+    EnvironmentId.annotate({ description: "For a thread on a linked machine." }),
+  ),
   threadId: Schema.optional(ThreadId),
   workflowRunId: Schema.optional(
     TrimmedNonEmptyString.annotate({ description: "Instead of `threadId`." }),
@@ -165,7 +169,7 @@ const AvatarSet = Tool.make("t3_bot_avatar_set", {
 const WatchAdd = Tool.make("t3_bot_watch_add", {
   ...shared,
   description:
-    "Wake you when another thread that is not one of your workers, or a workflow run, here finishes or needs input. Ends when it settles. Your workers are always watched.",
+    "Wake you when another thread that is not one of your workers, or a local workflow run, finishes or needs input. Ends when it settles. Your workers are always watched.",
   parameters: WatchTargetInput,
   success: Watches,
 })
