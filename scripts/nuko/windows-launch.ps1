@@ -1,0 +1,28 @@
+param([Parameter(Mandatory)][ValidateSet('serve', 'update')][string]$Action)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$log = Join-Path $root 'server-stderr.log'
+try {
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $tools = Join-Path $root 'tools'
+    if ($Action -eq 'serve') {
+        $build = Get-Content (Join-Path $root 'current') -Raw | ConvertFrom-Json
+        $version = (Get-Content (Join-Path $build 'package.json') -Raw | ConvertFrom-Json).engines.node
+        if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'The installed build must pin an exact Node version.' }
+        $node = Join-Path $tools "node-v$version-win-$arch/node.exe"
+        & $node (Join-Path $PSScriptRoot 'windows-serve.ts')
+    } else {
+        # The update coordinator must be able to run even if the old build's Node was removed.
+        $node = Get-ChildItem -LiteralPath $tools -Directory |
+            Where-Object { $_.Name -match "^node-v\d+\.\d+\.\d+-win-$arch$" -and (Test-Path (Join-Path $_.FullName 'node.exe')) } |
+            Sort-Object { [version]($_.Name.Split('-')[1].Substring(1)) } -Descending |
+            Select-Object -First 1
+        if (!$node) { throw 'Install a private Node runtime before updating Nuko.' }
+        & (Join-Path $node.FullName 'node.exe') (Join-Path $PSScriptRoot 'service.ts') update
+    }
+    exit $LASTEXITCODE
+} catch {
+    if ((Test-Path $log) -and (Get-Item $log).Length -ge 1MB) { Clear-Content $log }
+    Add-Content $log $_.Exception.Message
+    throw
+}

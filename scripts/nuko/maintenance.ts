@@ -9,6 +9,8 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
 
+// oxlint-disable-next-line t3code/no-global-process-runtime -- Maintenance runs before Effect dependencies are installed.
+const windows = process.platform === "win32";
 const source = NodeFS.realpathSync(NodePath.join(import.meta.dirname, "../.."));
 const installRoot = NodePath.join(NodeOS.homedir(), ".nuko");
 export const serverEntry = "apps/server/dist/bin.mjs";
@@ -18,13 +20,37 @@ export function json<T>(file: string): T {
   return JSON.parse(NodeFS.readFileSync(file, "utf8")) as T;
 }
 
-export function atomicJson(file: string, data: unknown) {
+export function atomicJson(file: string, data: unknown, retryRename = false) {
   const temp = NodePath.join(NodePath.dirname(file), NodeCrypto.randomUUID());
   NodeFS.writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
-  NodeFS.renameSync(temp, file);
+  try {
+    const deadline = Date.now() + 3_000;
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    for (;;) {
+      try {
+        NodeFS.renameSync(temp, file);
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          !retryRename ||
+          !["EPERM", "EACCES", "EBUSY"].includes(code ?? "") ||
+          Date.now() >= deadline
+        )
+          throw error;
+        Atomics.wait(wait, 0, 0, 100);
+      }
+    }
+  } finally {
+    NodeFS.rmSync(temp, { force: true });
+  }
 }
 
-export function pointLink(file: string, target: string) {
+export function pointLink(file: string, target: string, filePointer = windows) {
+  if (filePointer) {
+    atomicJson(file, target, true);
+    return;
+  }
   const temp = NodePath.join(NodePath.dirname(file), NodeCrypto.randomUUID());
   NodeFS.symlinkSync(target, temp);
   NodeFS.renameSync(temp, file);
@@ -55,7 +81,50 @@ export function git(cwd: string, ...args: string[]) {
 
 export const refspec = (branch: string) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
 
+export function loadWindowsServiceEnv(root: string) {
+  const file = NodePath.join(root, "service.env");
+  if (!NodeFS.existsSync(file)) return;
+  for (const line of NodeFS.readFileSync(file, "utf8").split(/\r?\n/)) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    const match = /^([a-zA-Z_][a-zA-Z0-9_]*)=(.*)$/.exec(line);
+    if (!match) throw new Error(`Use KEY=value lines in ${file}.`);
+    process.env[match[1]!] = match[2];
+  }
+}
+
+export function windowsNode(cwd: string) {
+  const { engines } = json<{ engines: { node: string } }>(NodePath.join(cwd, "package.json"));
+  if (!/^\d+\.\d+\.\d+$/.test(engines.node))
+    throw new Error("The checkout must pin an exact Node version.");
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Resolve the private runtime before dependencies are installed.
+  const architecture = process.arch;
+  const node = NodePath.join(
+    installRoot,
+    "tools",
+    `node-v${engines.node}-win-${architecture}`,
+    "node.exe",
+  );
+  const version = run(cwd, node, ["--version"]);
+  if (version.status !== 0 || version.stdout.trim() !== `v${engines.node}`)
+    throw new Error(`Install Node ${engines.node} at ${node}.`);
+  return node;
+}
+
 export function toolchain(cwd: string) {
+  if (windows) {
+    const node = windowsNode(cwd);
+    const vpHome = NodePath.join(installRoot, "tools", "vite-plus");
+    const bin = NodePath.join(vpHome, "bin");
+    const vp = NodePath.join(bin, "vp.exe");
+    if (!NodeFS.existsSync(vp)) throw new Error(`Install the private Vite+ CLI at ${vp}.`);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      VP_HOME: vpHome,
+      VP_SELF_SETUP_NO_MODIFY_PATH: "1",
+      PATH: [NodePath.dirname(node), bin, process.env.PATH].join(NodePath.delimiter),
+    };
+    return { node, env, vp: (args: string[]) => checked(cwd, vp, args, env) };
+  }
   const bin =
     process.env.VITE_PLUS_BIN_DIR ?? NodePath.join(NodeOS.homedir(), ".local/share/vite-plus/bin");
   const vp = NodePath.join(bin, "vp");
@@ -120,10 +189,10 @@ export function args() {
     const home = NodeFS.realpathSync(NodeOS.homedir());
     if (
       sandbox === home ||
-      sandbox === "/" ||
+      sandbox === NodePath.parse(sandbox).root ||
       [".nuko", ".t3"].some((dir) => {
         const protectedPath = NodePath.join(home, dir);
-        return sandbox === protectedPath || sandbox.startsWith(protectedPath + "/");
+        return sandbox === protectedPath || sandbox.startsWith(protectedPath + NodePath.sep);
       }) ||
       run(sandbox, "git", ["rev-parse", "--is-inside-work-tree"]).status === 0
     ) {
@@ -150,7 +219,7 @@ export function assertRemote(repo: string, name: "origin" | "upstream", sandbox?
     if (sandbox !== undefined) {
       if (
         !NodePath.isAbsolute(url) ||
-        !NodeFS.realpathSync(url).startsWith(sandbox + "/") ||
+        !NodeFS.realpathSync(url).startsWith(sandbox + NodePath.sep) ||
         git(url, "rev-parse", "--is-bare-repository") !== "true"
       ) {
         throw new Error(`Sandbox ${name} must be a bare clone inside the disposable home.`);
@@ -514,16 +583,17 @@ function appliedMigrations(db: NodeSqlite.DatabaseSync) {
   );
 }
 
-export function existingBuild(root: string, name: string) {
+export function existingBuild(root: string, name: string, filePointer = windows) {
   const file = NodePath.join(root, name);
   try {
-    if (!NodeFS.lstatSync(file).isSymbolicLink())
-      throw new Error(`${name} must be a Nuko build symlink.`);
+    const stat = NodeFS.lstatSync(file);
+    if (filePointer ? !stat.isFile() : !stat.isSymbolicLink())
+      throw new Error(`${name} has an invalid Nuko build pointer.`);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
-  const target = NodeFS.realpathSync(file);
+  const target = NodeFS.realpathSync(filePointer ? json<string>(file) : file);
   if (NodePath.dirname(target) !== NodePath.join(root, "builds"))
     throw new Error(`${name} must point to a build under the Nuko home.`);
   return target;

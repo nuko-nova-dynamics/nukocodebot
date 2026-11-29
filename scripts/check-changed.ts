@@ -559,6 +559,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           },
         ]
       : []),
+    ...(files.some((file) => file.startsWith("scripts/nuko/"))
+      ? [command("Nuko maintenance tests", ["run", "nuko:test-maintenance"])]
+      : []),
     ...(nodeTests.length > 0
       ? [
           command(`node --test (${nodeTests.length} files)`, [

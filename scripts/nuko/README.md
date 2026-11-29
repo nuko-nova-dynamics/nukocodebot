@@ -1,6 +1,6 @@
 # Nuko service
 
-On each host, run `scripts/nuko/install-service.sh` from a permanent Nuko checkout. Add `--catch-up` on the one host that publishes catch-ups. The server binds to loopback on port 4773. On Linux the user manager needs to remain running after sign-out. On macOS the jobs run in the logged-in user's launchd session.
+On Linux or macOS, run `scripts/nuko/install-service.sh` from a permanent Nuko checkout. Add `--catch-up` on the one host that publishes catch-ups. The server binds to loopback on port 4773. On Linux the user manager needs to remain running after sign-out. On macOS the jobs run in the logged-in user's launchd session.
 
 The installer builds Nuko's `origin/main` and installs the user service and update timer. On the catch-up host, `--catch-up` also registers the checkout as a project, creates a 4 AM routine for the chief if absent, and installs the 6:30 AM local fallback timer. Mark an active Bot as chief before setting up the routine. It uses that Bot's configured model. On an existing host, update the running server before rerunning the installer from a checkout that includes these scripts.
 
@@ -59,3 +59,24 @@ Install the publisher and feed login agents with `scripts/nuko/install-desktop-p
 The publisher fetches `origin/main` and builds in a disposable checkout. It checks the same upstream acceptance record as the server updater before building. It keeps the version increasing even if the feed is lost, makes the manifest visible after the stapled ZIP is in place, and retains the two newest ZIPs. Stable and Nightly read the same private release stream. A run for the same published commit skips the build.
 
 An existing copy without an update feed needs a one-time bootstrap. Install the notarized app from the publisher’s ZIP, or install a signed, notarized disk image built with `NUKO_DESKTOP_UPDATE_URL` set. Once bootstrapped, Nuko downloads new versions from the feed and offers to restart.
+
+## Windows
+
+Use a permanent checkout and run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/nuko/install-service.ps1` as the user who will run Nuko. First extract the official Windows Node ZIP for the checkout's exact `engines.node` and architecture into `%USERPROFILE%\.nuko\tools`, keeping its `node-v<version>-win-<arch>` folder. Install a new pinned Node version there before an update that requires it.
+
+Install Vite+ into the private tool directory from a PowerShell session. These settings let Nuko build with Vite+ without changing your shell or system PATH.
+
+```powershell
+$env:VP_HOME = Join-Path $HOME '.nuko/tools/vite-plus'
+$env:VP_SELF_SETUP_NO_MODIFY_PATH = '1'
+$env:VP_NODE_MANAGER = 'no'
+irm https://vite.plus/ps1 | iex
+```
+
+After a reboot, Nuko stays down until you sign in. Task Scheduler starts `Nuko-Server-<SID>` at sign-in and starts it again within a minute if it exits. `Nuko-Update-<SID>` runs the update schedule while the user is signed in. Run that task on demand for an immediate update and read `%USERPROFILE%\.nuko\update\last.json` for its outcome. Server startup errors and stderr are kept in `%USERPROFILE%\.nuko\server-stderr.log`. Windows stores the current and previous build paths in JSON files of the same names under `.nuko`. Keep upstream catch-up on a Linux or macOS host.
+
+To publish Nuko on a separate HTTPS port in your tailnet, run:
+
+```powershell
+tailscale serve --bg --https=4773 http://127.0.0.1:4773
+```

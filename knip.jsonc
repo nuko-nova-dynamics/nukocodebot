@@ -36,7 +36,8 @@
         "linux-after-pack.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
-        "nuko/{catch-up,service}.ts", // nuko: maintenance shell entry points
+        "nuko/{catch-up,service,windows-serve}.ts", // nuko: maintenance entry points
+        "nuko/{test-maintenance,windows-shutdown}.mjs",
         // e2e loads its config and the scenarios by path, and starts the app script.
         "e2e.config.ts",
         "prove-scenario.ts",

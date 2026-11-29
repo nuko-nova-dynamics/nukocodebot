@@ -22,6 +22,7 @@ import {
   existingBuild,
   git,
   job,
+  loadWindowsServiceEnv,
   json,
   nukoPort,
   pointLink,
@@ -43,7 +44,25 @@ const service = "com.nukonova.nuko.server";
 // oxlint-disable-next-line t3code/no-global-process-runtime -- This script runs before Effect dependencies are installed.
 const platform = process.platform;
 
+function windowsTask(action: "Install" | "Restart" | "Remove") {
+  checked(repo, "powershell.exe", [
+    "-NoProfile",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    NodePath.join(root, "maintenance", "windows-task.ps1"),
+    "-Action",
+    action,
+    "-Root",
+    root,
+  ]);
+}
+
 function activate(restart: boolean) {
+  if (platform === "win32") {
+    windowsTask("Restart");
+    return;
+  }
   if (platform === "linux") {
     checked(repo, "systemctl", ["--user", restart ? "restart" : "start", "nuko.service"]);
   } else {
@@ -69,6 +88,13 @@ function placeJobs() {
     "test-baseline.ts",
     "upstream-test-failures.json",
   ];
+  if (platform === "win32")
+    files.push(
+      "windows-task.ps1",
+      "windows-launch.ps1",
+      "windows-serve.ts",
+      "windows-shutdown.mjs",
+    );
   for (const file of files)
     NodeFS.copyFileSync(NodePath.join(import.meta.dirname, file), NodePath.join(maintenance, file));
   NodeFS.copyFileSync(
@@ -77,7 +103,9 @@ function placeJobs() {
   );
   atomicJson(NodePath.join(maintenance, "config.json"), { repo });
   const nightly = options.values["catch-up"];
-  if (platform === "linux") {
+  if (platform === "win32") {
+    windowsTask("Install");
+  } else if (platform === "linux") {
     const folder = NodePath.join(
       process.env.XDG_CONFIG_HOME ?? NodePath.join(NodeOS.homedir(), ".config"),
       "systemd/user",
@@ -132,8 +160,10 @@ function placeJobs() {
   }
 }
 
-if (platform !== "darwin" && platform !== "linux")
-  throw new Error("Nuko user services support macOS and Linux.");
+if (platform !== "darwin" && platform !== "linux" && platform !== "win32")
+  throw new Error("Nuko user services support macOS, Linux, and Windows.");
+if (platform === "win32" && options.values["catch-up"])
+  throw new Error("Use a macOS or Linux host for upstream catch-up.");
 if (action === "update" && options.values["catch-up"])
   throw new Error("--catch-up is an install option.");
 
@@ -158,6 +188,8 @@ if (action === "install" && !dryRun) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
 }
+
+if (platform === "win32" && !sandbox && !dryRun) loadWindowsServiceEnv(root);
 
 await job(
   root,
@@ -211,7 +243,7 @@ await job(
         throw new Error("The installed database is missing.");
       }
       if (dryRun) {
-        note("Dry run finished before changing symlinks, removing builds, or restarting Nuko.");
+        note("Dry run finished before switching builds, removing builds, or restarting Nuko.");
         return;
       }
       step("Switch Nuko build");
@@ -232,7 +264,10 @@ await job(
         }
       } catch (error) {
         if (active) pointLink(current, active);
-        else NodeFS.unlinkSync(current);
+        else {
+          if (platform === "win32" && !sandbox) windowsTask("Remove");
+          NodeFS.unlinkSync(current);
+        }
         keep = false;
         if (active) {
           activate(true);

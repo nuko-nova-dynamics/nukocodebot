@@ -1,0 +1,72 @@
+param(
+    [Parameter(Mandatory)][ValidateSet('Install', 'Restart', 'Remove')][string]$Action,
+    [Parameter(Mandatory)][string]$Root
+)
+$ErrorActionPreference = 'Stop'
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$sid = $owner.Value
+$server = "Nuko-Server-$sid"
+$update = "Nuko-Update-$sid"
+
+if ($Action -eq 'Remove') {
+    foreach ($name in $update, $server) {
+        if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+            Disable-ScheduledTask -TaskName $name | Out-Null
+            Stop-ScheduledTask -TaskName $name
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false
+        }
+    }
+    return
+}
+
+if ($Action -eq 'Restart') {
+    Disable-ScheduledTask -TaskName $server | Out-Null
+    try {
+        Stop-ScheduledTask -TaskName $server
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        while ((Get-ScheduledTask -TaskName $server).State -eq 'Running' -or
+            (Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 4773 -State Listen -ErrorAction SilentlyContinue)) {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'The Nuko task did not stop.' }
+            Start-Sleep -Milliseconds 250
+        }
+    } finally {
+        Enable-ScheduledTask -TaskName $server | Out-Null
+    }
+} else {
+    $maintenance = Join-Path $Root 'maintenance'
+    $conhost = Join-Path $env:SystemRoot 'System32/conhost.exe'
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    $powershell = Join-Path $PSHOME 'powershell.exe'
+    $launch = Join-Path $maintenance 'windows-launch.ps1'
+    $command = '--headless "{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f $powershell, $launch
+    $serverAction = New-ScheduledTaskAction -Execute $conhost -Argument "$command serve" -WorkingDirectory $maintenance
+    $updateAction = New-ScheduledTaskAction -Execute $conhost -Argument "$command update" -WorkingDirectory $maintenance
+    $serverSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $updateSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $signIn = New-ScheduledTaskTrigger -AtLogOn -User $user
+    # conhost returns zero even if the server crashes. IgnoreNew keeps the running instance.
+    $recover = New-ScheduledTaskTrigger -Once -At ([DateTime]::Today.AddDays(-1)) -RepetitionInterval (New-TimeSpan -Minutes 1)
+    $nightly = @('05:15', '05:45', '06:15', '06:45', '07:15', '07:45', '08:00') | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ }
+    Register-ScheduledTask -TaskName $server -Action $serverAction -Trigger @($signIn, $recover) -Settings $serverSettings -Principal $principal -Force | Out-Null
+    Register-ScheduledTask -TaskName $update -Action $updateAction -Trigger $nightly -Settings $updateSettings -Principal $principal -Force | Out-Null
+
+    # Tasks created through an elevated token still belong to this user's service.
+    $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    if ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $scheduler = New-Object -ComObject 'Schedule.Service'
+        $scheduler.Connect()
+        foreach ($name in $server, $update) {
+            $registered = $scheduler.GetFolder('\').GetTask($name)
+            $access = [Security.AccessControl.AccessControlSections]::Access
+            $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($registered.GetSecurityDescriptor(4))
+            $rights = [int][Security.AccessControl.FileSystemRights]::FullControl
+            $ace = [Security.AccessControl.CommonAce]::new('None', 'AccessAllowed', $rights, $owner, $false, $null)
+            if ($descriptor.DiscretionaryAcl -notcontains $ace) {
+                $descriptor.DiscretionaryAcl.InsertAce($descriptor.DiscretionaryAcl.Count, $ace)
+                $registered.SetSecurityDescriptor($descriptor.GetSddlForm($access), 0)
+            }
+        }
+    }
+}
+Start-ScheduledTask -TaskName $server
