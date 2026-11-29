@@ -3,7 +3,9 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-export type EngineName = "hindsight" | "honcho";
+import { holdsSecret } from "./secrets.ts";
+
+export type EngineName = "hindsight" | "honcho" | "graphiti";
 
 export interface MemoryMatch {
   readonly engine: EngineName;
@@ -38,7 +40,7 @@ export interface RecallBudget {
   readonly concurrency: number;
   /** Hindsight's recall token budget per bank. */
   readonly maxTokens: number;
-  /** Honcho's number of conclusions. */
+  /** Honcho's number of conclusions, and Graphiti's number of facts per group. */
   readonly limit: number;
 }
 
@@ -46,6 +48,8 @@ export interface ChatLine {
   readonly id: string;
   readonly author: "julio" | "bot";
   readonly text: string;
+  /** When it was written, as an ISO timestamp. */
+  readonly at?: string | undefined;
 }
 
 /**
@@ -65,6 +69,40 @@ export interface MemoryEngine {
   readonly observe?:
     | ((bot: ThreadId, lines: ReadonlyArray<ChatLine>) => Effect.Effect<void>)
     | undefined;
+  /** What a Bot saved with its memory tools, in its own memory or the shared one. */
+  readonly save?:
+    | ((
+        bot: ThreadId,
+        memory: "own" | "shared",
+        text: string,
+        botName?: string,
+      ) => Effect.Effect<void>)
+    | undefined;
+}
+
+const NOTHING: EngineRecall = { groups: [], unavailable: [], down: false };
+
+/**
+ * Every text Nuko sends to an engine passes here: a query or line that holds a secret (a token, or
+ * a command or path the credential check flags) never leaves Nuko.
+ */
+export function guardSecrets(engine: MemoryEngine): MemoryEngine {
+  const { observe, save } = engine;
+  return {
+    ...engine,
+    recall: (scope, query, budget) =>
+      holdsSecret(query) ? Effect.succeed(NOTHING) : engine.recall(scope, query, budget),
+    observe:
+      observe &&
+      ((bot, lines) => {
+        const clean = lines.filter(({ text }) => !holdsSecret(text));
+        return clean.length === 0 ? Effect.void : observe(bot, clean);
+      }),
+    save:
+      save &&
+      ((bot, memory, text, botName) =>
+        holdsSecret(text) ? Effect.void : save(bot, memory, text, botName)),
+  };
 }
 
 export interface RecallResult {

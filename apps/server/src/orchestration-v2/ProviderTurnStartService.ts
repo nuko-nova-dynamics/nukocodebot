@@ -76,6 +76,7 @@ import {
 } from "./ContextHandoffDelivery.ts";
 import { withBotInstructions } from "../bots/botInstructions.ts";
 import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
+import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
 import { withBotMemory } from "../nuko/memory/turnMemory.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1352,7 +1353,7 @@ export const layer: Layer.Layer<
           ? yield* withBotMemory(
               projection.thread.id,
               providerMessage,
-              projection.messages,
+              recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
               withBotInstructions(promptText),
             ) // nuko: recall bot memory, and let memory learn from Julio, before sending the prompt
           : promptText;

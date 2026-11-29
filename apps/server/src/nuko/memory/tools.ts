@@ -25,7 +25,7 @@ const Recall = Tool.make("t3_bot_recall", {
   success: Schema.Struct({
     matches: Schema.Array(
       Schema.Struct({
-        engine: Schema.Literals(["hindsight", "honcho"]),
+        engine: Schema.Literals(["hindsight", "honcho", "graphiti"]),
         memory: Schema.Literals(["own", "shared", "archive"]),
         bot: Schema.optional(ThreadId),
         text: Schema.String,

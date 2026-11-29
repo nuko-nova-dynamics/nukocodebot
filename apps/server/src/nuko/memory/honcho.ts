@@ -13,6 +13,7 @@ import {
   withinDeadline,
 } from "./engines.ts";
 import { sendJson } from "./http.ts";
+import { makeOutboxes } from "./outbox.ts";
 
 const Conclusions = Schema.Array(
   Schema.Struct({
@@ -37,7 +38,6 @@ const WRITE_TIMEOUT_MS = 10_000;
 const MESSAGE_LIMIT = 20_000;
 const OUTBOX_LIMIT = 50;
 const BATCH_SIZE = 20;
-const ACCEPTED_LIMIT = 2_000;
 
 const honchoName = (prefix: string, threadId: ThreadId) =>
   (prefix + threadId.replace(/[^A-Za-z0-9_-]/gu, "-")).slice(0, 100);
@@ -132,16 +132,6 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
     ready.add(bot);
   });
 
-  // Message ids Honcho already holds, so a line queued twice is sent once.
-  const accepted = new Set<string>();
-  const markAccepted = (ids: Iterable<string>) => {
-    for (const id of ids) accepted.add(id);
-    for (const id of accepted) {
-      if (accepted.size <= ACCEPTED_LIMIT) break;
-      accepted.delete(id);
-    }
-  };
-
   /** Sends the lines Honcho does not hold yet; asking first makes a resend harmless. */
   const write = Effect.fn("Honcho.write")(function* (
     bot: ThreadId,
@@ -164,57 +154,19 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
         metadata: { nuko_message_id: id },
       }));
     if (messages.length > 0) yield* call(session, { messages }, WRITE_TIMEOUT_MS);
-    markAccepted(ids);
   });
 
-  /**
-   * One ordered outbox per Bot. A turn adds its lines and, unless a send is already running, sends
-   * the outbox in order. Lines leave it only once Honcho has them, so an outage keeps them for the
-   * next turn; a full outbox drops its oldest lines.
-   */
-  const outboxes = new Map<ThreadId, { lines: ChatLine[]; sending: boolean }>();
-  const observe = Effect.fn("Honcho.observe")(function* (
-    bot: ThreadId,
-    lines: ReadonlyArray<ChatLine>,
-  ) {
-    let outbox = outboxes.get(bot);
-    if (outbox === undefined) {
-      outbox = { lines: [], sending: false };
-      outboxes.set(bot, outbox);
-    }
-    for (const line of lines) {
-      if (line.text.trim() === "" || accepted.has(line.id)) continue;
-      if (outbox.lines.some(({ id }) => id === line.id)) continue;
-      outbox.lines.push(line);
-    }
-    const overflow = outbox.lines.length - OUTBOX_LIMIT;
-    if (overflow > 0) {
-      outbox.lines.splice(0, overflow);
-      yield* Effect.logWarning(`Honcho is behind; dropped a Bot's ${overflow} oldest messages.`);
-    }
-    if (outbox.sending) return;
-    outbox.sending = true;
-    const box = outbox;
-    yield* Effect.gen(function* () {
-      while (box.lines.length > 0) {
-        const batch = box.lines.slice(0, BATCH_SIZE);
-        const sent = yield* Effect.result(write(bot, batch));
-        if (sent._tag === "Failure") {
-          return yield* Effect.logWarning(
-            "Honcho did not take a Bot conversation; it stays queued.",
-          );
-        }
-        const done = new Set(batch.map(({ id }) => id));
-        box.lines = box.lines.filter(({ id }) => !done.has(id));
-      }
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          box.sending = false;
-        }),
-      ),
-    );
+  const send = makeOutboxes({
+    engine: "Honcho",
+    limit: OUTBOX_LIMIT,
+    batchSize: BATCH_SIZE,
+    send: write,
   });
+  const observe = (bot: ThreadId, lines: ReadonlyArray<ChatLine>) =>
+    send(
+      bot,
+      lines.filter(({ text }) => text.trim() !== ""),
+    );
 
   return { name: "honcho", julioTurnsOnly: true, recall, observe };
 }

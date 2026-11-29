@@ -29,9 +29,16 @@ export interface HonchoConfig {
   readonly userPeer: string;
 }
 
+/** Graphiti: what changed and when, as facts with the dates they held. */
+export interface GraphitiConfig {
+  readonly url: URL;
+  readonly key?: Redacted.Redacted<string> | undefined;
+}
+
 export interface MemorySettings {
   readonly hindsight?: MemoryConfig | undefined;
   readonly honcho?: HonchoConfig | undefined;
+  readonly graphiti?: GraphitiConfig | undefined;
 }
 
 function readServiceUrl(
@@ -124,9 +131,23 @@ export function readHonchoConfig(
   return { url, key: readKey(env.NUKO_HONCHO_API_KEY), workspace, userPeer };
 }
 
+export function readGraphitiConfig(
+  env: NodeJS.ProcessEnv,
+  warn?: (message: string) => void,
+): GraphitiConfig | undefined {
+  const url = readServiceUrl(env, "NUKO_GRAPHITI_URL", warn);
+  return url === undefined ? undefined : { url, key: readKey(env.NUKO_GRAPHITI_API_KEY) };
+}
+
 export const configuredMemory = readMemoryConfig(process.env, (message) =>
   process.emitWarning(message),
 );
-export const configuredHoncho = readHonchoConfig(process.env, (message) =>
+const configuredHoncho = readHonchoConfig(process.env, (message) => process.emitWarning(message));
+const configuredGraphiti = readGraphitiConfig(process.env, (message) =>
   process.emitWarning(message),
 );
+export const configuredSettings: MemorySettings = {
+  hindsight: configuredMemory,
+  honcho: configuredHoncho,
+  graphiti: configuredGraphiti,
+};

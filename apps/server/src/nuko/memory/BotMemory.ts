@@ -6,8 +6,16 @@ import * as Layer from "effect/Layer";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { BankDenied, banksForBot, invalidBanks, isChiefBot } from "./banks.ts";
 import type { MemorySettings } from "./config.ts";
-import { type MemoryEngine, mergeRecalls, type RecallResult, type RecallScope } from "./engines.ts";
+import {
+  guardSecrets,
+  type MemoryEngine,
+  mergeRecalls,
+  type RecallResult,
+  type RecallScope,
+} from "./engines.ts";
+import { graphitiEngine } from "./graphiti.ts";
 import { hindsightEngine, type MemoryUnavailable, retain } from "./hindsight.ts";
+import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
 
 type MemoryError = BankDenied | MemoryUnavailable;
@@ -28,10 +36,23 @@ export class BotMemory extends Context.Service<
   }
 >()("t3/nuko/memory/BotMemory") {}
 
+// One engine per configuration, so the bot tools and the turn share an engine's outboxes.
+const engineCache = new WeakMap<object, MemoryEngine>();
+function cached<C extends object>(config: C | undefined, make: (config: C) => MemoryEngine) {
+  if (config === undefined) return [];
+  let engine = engineCache.get(config);
+  if (engine === undefined) {
+    engine = guardSecrets(make(config));
+    engineCache.set(config, engine);
+  }
+  return [engine];
+}
+
 export function memoryEngines(settings: MemorySettings): MemoryEngine[] {
   return [
-    ...(settings.hindsight === undefined ? [] : [hindsightEngine(settings.hindsight)]),
-    ...(settings.honcho === undefined ? [] : [honchoEngine(settings.honcho)]),
+    ...cached(settings.hindsight, hindsightEngine),
+    ...cached(settings.honcho, honchoEngine),
+    ...cached(settings.graphiti, graphitiEngine),
   ];
 }
 
@@ -45,12 +66,19 @@ export function make(
     /** Live Bots, for the chief's search of every Bot's memory. */
     readonly listBots?: () => Effect.Effect<ReadonlyArray<ThreadId>>;
     readonly isChief?: (config: ThreadBotConfig) => boolean;
+    /** A Bot's name, kept with what it shares so other Bots know where it came from. */
+    readonly botName?: (threadId: ThreadId) => Effect.Effect<string | undefined>;
+    /** How a save to engines that learn in the background runs; it never holds up the tool. */
+    readonly background?: (write: Effect.Effect<void>) => Effect.Effect<unknown>;
   } = {},
 ): BotMemory["Service"] {
   const { hindsight } = settings;
   const engines = memoryEngines(settings);
   const isChief = options.isChief ?? isChiefBot;
   const listBots = options.listBots ?? (() => Effect.succeed([]));
+  const background = options.background ?? ((write) => Effect.forkDetach(write));
+  const botName = options.botName ?? (() => Effect.undefined);
+  const savers = engines.flatMap(({ save }) => (save === undefined ? [] : [save]));
 
   const authorize = Effect.fn("BotMemory.authorize")(function* (caller: ThreadId) {
     const bot = yield* findBotConfig(caller);
@@ -100,6 +128,11 @@ export function make(
     otherBot?: ThreadId,
   ) {
     const bot = yield* authorize(caller);
+    if (holdsSecret(query)) {
+      return yield* new BankDenied({
+        message: "Memory is not searched with text that looks like a credential.",
+      });
+    }
     const scope: RecallScope = yield* scopeFor(caller, bot, otherBot);
     const recalls = yield* Effect.forEach(
       engines,
@@ -109,23 +142,51 @@ export function make(
     return mergeRecalls(recalls);
   });
 
-  const remember = Effect.fn("BotMemory.remember")(function* (caller: ThreadId, text: string) {
+  /**
+   * Every check runs before any engine gets the text. Hindsight then saves before the tool
+   * answers; the other engines learn it in the background.
+   */
+  const save = Effect.fn("BotMemory.save")(function* (
+    caller: ThreadId,
+    memory: "own" | "shared",
+    text: string,
+  ) {
     yield* authorize(caller);
-    const { config, own } = yield* hindsightBanks(caller);
-    if (own === undefined) {
-      return yield* new BankDenied({ message: "This bot has no memory bank assigned." });
+    if (holdsSecret(text)) {
+      return yield* new BankDenied({
+        message: "Memory does not keep text that looks like a credential.",
+      });
     }
-    yield* retain(config, own, text);
+    const hindsightBank =
+      hindsight === undefined && savers.length > 0
+        ? undefined
+        : yield* Effect.gen(function* () {
+            const banks = yield* hindsightBanks(caller);
+            const bank = memory === "own" ? banks.own : banks.shared;
+            if (bank === undefined) {
+              return yield* new BankDenied({
+                message:
+                  memory === "own"
+                    ? "This bot has no memory bank assigned."
+                    : "No shared memory bank is configured.",
+              });
+            }
+            return { config: banks.config, bank };
+          });
+    if (savers.length > 0) {
+      const name = yield* botName(caller);
+      yield* background(
+        Effect.forEach(savers, (saveTo) => saveTo(caller, memory, text, name), {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+      );
+    }
+    if (hindsightBank !== undefined) yield* retain(hindsightBank.config, hindsightBank.bank, text);
   });
 
-  const share = Effect.fn("BotMemory.share")(function* (caller: ThreadId, text: string) {
-    yield* authorize(caller);
-    const { config, shared } = yield* hindsightBanks(caller);
-    if (shared === undefined) {
-      return yield* new BankDenied({ message: "No shared memory bank is configured." });
-    }
-    yield* retain(config, shared, text);
-  });
+  const remember = (caller: ThreadId, text: string) => save(caller, "own", text);
+  const share = (caller: ThreadId, text: string) => save(caller, "shared", text);
 
   return BotMemory.of({ recall, remember, share });
 }
@@ -153,6 +214,11 @@ export function layer(settings: MemorySettings) {
             projection.listBots().pipe(
               Effect.map((bots) => bots.map(({ threadId }) => threadId)),
               Effect.orElseSucceed(() => []),
+            ),
+          botName: (threadId) =>
+            projection.findThread(threadId).pipe(
+              Effect.map((thread) => thread?.title),
+              Effect.orElseSucceed(() => undefined),
             ),
         },
       );

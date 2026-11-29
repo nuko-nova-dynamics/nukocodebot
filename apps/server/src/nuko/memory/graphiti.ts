@@ -1,0 +1,197 @@
+import { ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import type { GraphitiConfig } from "./config.ts";
+import {
+  type ChatLine,
+  type EngineRecall,
+  type MemoryEngine,
+  type MemoryMatch,
+  type RecallBudget,
+  type RecallScope,
+  withinDeadline,
+} from "./engines.ts";
+import { sendJson } from "./http.ts";
+import { makeOutboxes } from "./outbox.ts";
+
+const Facts = Schema.Struct({
+  facts: Schema.Array(
+    Schema.Struct({
+      fact: Schema.String,
+      valid_at: Schema.NullOr(Schema.String),
+      invalid_at: Schema.NullOr(Schema.String),
+      created_at: Schema.String,
+      authors: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
+});
+const isFacts = Schema.is(Facts);
+const Added = Schema.Struct({ added: Schema.Boolean });
+const isAdded = Schema.is(Added);
+
+// Graphiti reads each episode with several model calls, and may queue it behind others first.
+const WRITE_TIMEOUT_MS = 300_000;
+const OUTBOX_LIMIT = 50;
+// What a Bot wrote matters less than what Julio said, and each character costs model time.
+const BOT_LINE_LIMIT = 4_000;
+const LINE_LIMIT = 12_000;
+
+/** One graph for what every Bot shares, and one for each Bot's own memory. */
+const SHARED_GROUP = "nuko-shared";
+const botGroup = (bot: ThreadId) =>
+  ("nuko-bot-" + bot.replace(/[^A-Za-z0-9_-]/gu, "-")).slice(0, 100);
+
+interface Episode {
+  readonly id: string;
+  readonly body: string;
+  readonly source: "message" | "text";
+  readonly description: string;
+  /** The Bot that wrote or saved it; recall names it for shared facts. */
+  readonly author: ThreadId;
+  readonly at: string;
+}
+
+/** The day, and the UTC time when Graphiti knows more than the day. */
+const when = (iso: string) => {
+  const time = iso.slice(11, 16);
+  return time === "" || time === "00:00" ? iso.slice(0, 10) : `${iso.slice(0, 10)} ${time} UTC`;
+};
+
+/** A fact with the dates Graphiti holds for it, so a Bot can say what changed and when. */
+function datedFact(fact: {
+  readonly fact: string;
+  readonly valid_at: string | null;
+  readonly invalid_at: string | null;
+  readonly created_at: string;
+}) {
+  const { valid_at: from, invalid_at: until } = fact;
+  if (from !== null && until !== null) {
+    return `${fact.fact} (true from ${when(from)} until ${when(until)})`;
+  }
+  if (until !== null) return `${fact.fact} (no longer true since ${when(until)})`;
+  if (from !== null) return `${fact.fact} (true since ${when(from)})`;
+  return `${fact.fact} (learned ${when(fact.created_at)})`;
+}
+
+const clip = (text: string, limit: number) =>
+  text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
+
+export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
+  const call = (path: string, body: object, timeoutMs: number) =>
+    sendJson({ url: new URL(path, config.url), key: config.key, body, timeoutMs });
+
+  const recall = Effect.fn("Graphiti.recall")(function* (
+    scope: RecallScope,
+    query: string,
+    budget: RecallBudget,
+  ) {
+    const groups = new Map<string, Pick<MemoryMatch, "memory" | "bot">>();
+    for (const bot of scope.own) groups.set(botGroup(bot), { memory: "own", bot });
+    if (scope.shared) groups.set(SHARED_GROUP, { memory: "shared" });
+    if (groups.size === 0) return { groups: [], unavailable: [], down: false };
+    const results = yield* withinDeadline(
+      [...groups.keys()],
+      (group, timeoutMs) =>
+        call("v1/search", { group, query, limit: budget.limit }, timeoutMs).pipe(
+          Effect.filterOrFail(isFacts, () => "unexpected response"),
+        ),
+      budget,
+    );
+    const matches: MemoryMatch[][] = [];
+    const unavailable: string[] = [];
+    for (const [index, [group, label]] of [...groups].entries()) {
+      const result = results[index];
+      if (result === undefined || result._tag === "None") {
+        unavailable.push(`graphiti: ${group}`);
+        continue;
+      }
+      matches.push(
+        result.value.facts.map((fact) => {
+          const bot = label.bot ?? fact.authors?.[0];
+          return {
+            engine: "graphiti" as const,
+            memory: label.memory,
+            ...(bot === undefined ? {} : { bot: ThreadId.make(bot) }),
+            text: datedFact(fact),
+          };
+        }),
+      );
+    }
+    return {
+      groups: matches,
+      unavailable,
+      down: unavailable.length === groups.size,
+    } satisfies EngineRecall;
+  });
+
+  /** Graphiti skips an episode id it already holds, so a resend is harmless. */
+  const send = makeOutboxes({
+    engine: "Graphiti",
+    limit: OUTBOX_LIMIT,
+    batchSize: 1,
+    send: (group: string, [episode]: ReadonlyArray<Episode>) =>
+      episode === undefined
+        ? Effect.void
+        : call("v1/episodes", { group, ...episode }, WRITE_TIMEOUT_MS).pipe(
+            Effect.filterOrFail(isAdded, () => "unexpected response"),
+            Effect.asVoid,
+          ),
+  });
+
+  const observe = Effect.fn("Graphiti.observe")(function* (
+    bot: ThreadId,
+    lines: ReadonlyArray<ChatLine>,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* send(
+      botGroup(bot),
+      lines.flatMap(({ id, author, text, at }) =>
+        text.trim() === ""
+          ? []
+          : [
+              {
+                id,
+                body:
+                  author === "julio"
+                    ? `Julio: ${clip(text, LINE_LIMIT)}`
+                    : `Bot: ${clip(text, BOT_LINE_LIMIT)}`,
+                source: "message" as const,
+                description: "Julio's chat with a Nuko bot",
+                author: bot,
+                at: at ?? now,
+              },
+            ],
+      ),
+    );
+  });
+
+  // A save is new every time; only an outbox retry of the same save reuses its id.
+  let saves = 0;
+  const save = Effect.fn("Graphiti.save")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    text: string,
+    botName?: string,
+  ) {
+    const name = botName === undefined ? "A Nuko bot" : `The Nuko bot “${botName}”`;
+    saves += 1;
+    yield* send(memory === "own" ? botGroup(bot) : SHARED_GROUP, [
+      {
+        id: `saved-${bot}-${yield* Clock.currentTimeMillis}-${saves}`,
+        body: clip(
+          memory === "own" ? text : `${name} shared this with every bot: ${text}`,
+          LINE_LIMIT,
+        ),
+        source: "text",
+        description: memory === "own" ? "A Nuko bot's note" : `Shared by ${name}`,
+        author: bot,
+        at: DateTime.formatIso(yield* DateTime.now),
+      },
+    ]);
+  });
+
+  return { name: "graphiti", recall, observe, save };
+}

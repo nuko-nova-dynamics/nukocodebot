@@ -15,6 +15,7 @@ import {
   withinDeadline,
 } from "./engines.ts";
 import { sendJson } from "./http.ts";
+import { holdsSecret } from "./secrets.ts";
 
 export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
   "MemoryUnavailable",
@@ -71,6 +72,8 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
   budget: Pick<RecallBudget, "timeoutMs" | "concurrency">,
 ) {
   const unique = [...new Set(banks)];
+  // The standby reply reads banks without the engine guard; it still never sends a secret.
+  if (holdsSecret(query)) return unique.map((bank): BankRecall => ({ bank, matches: [] }));
   const results = yield* withinDeadline(
     unique,
     (bank, timeoutMs) =>

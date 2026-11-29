@@ -1,0 +1,231 @@
+import { expect, it } from "@effect/vitest";
+import { MessageId, RunId, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as BotMemory from "./BotMemory.ts";
+import { readMemoryConfig } from "./config.ts";
+import { graphitiFixture } from "./graphiti.testkit.ts";
+import { makeTurnMemory } from "./turnMemory.ts";
+
+const threadId = ThreadId.make("bot-acme");
+const otherId = ThreadId.make("bot-other");
+const chiefId = ThreadId.make("bot-chief");
+const bot: ThreadBotConfig = { enabled: true, muteChildren: false };
+const chief: ThreadBotConfig = { enabled: true, muteChildren: true, chief: true };
+const inline = (write: Effect.Effect<void>) => write;
+
+let messageCount = 0;
+function julioSays(text: string, runId: string | null = null) {
+  messageCount += 1;
+  return {
+    id: MessageId.make(`message-${messageCount}`),
+    role: "user" as const,
+    text,
+    runId: runId === null ? null : RunId.make(runId),
+    streaming: false,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    createdAt: DateTime.makeUnsafe(`2026-11-${String(messageCount).padStart(2, "0")}T15:00:00Z`),
+  };
+}
+
+const fromGraphiti = (memory: "own" | "shared", text: string, from?: ThreadId) =>
+  ({ engine: "graphiti", memory, ...(from ? { bot: from } : {}), text }) as const;
+
+it.live(
+  "recalls dated facts from the Bot's own graph and the shared one; the chief reads all",
+  () =>
+    Effect.gen(function* () {
+      const graphiti = yield* graphitiFixture;
+      const memory = BotMemory.make(
+        { graphiti: graphiti.config },
+        (caller) => Effect.succeed(caller === chiefId ? chief : bot),
+        { listBots: () => Effect.succeed([chiefId, threadId, otherId]) },
+      );
+
+      expect(yield* memory.recall(threadId, "When did the deploy target change?")).toEqual({
+        matches: [
+          fromGraphiti(
+            "own",
+            "The deploy target is Fly.io. (true from 2026-11-01 15:00 UTC until 2026-11-20)",
+            threadId,
+          ),
+          fromGraphiti(
+            "shared",
+            "Releases ship on Thursdays. (learned 2026-11-28 10:00 UTC)",
+            otherId,
+          ),
+          fromGraphiti("own", "The deploy target is Railway. (true since 2026-11-20)", threadId),
+        ],
+        unavailable: [],
+      });
+      expect(graphiti.searches.map(({ group }) => group).toSorted()).toEqual([
+        "nuko-bot-bot-acme",
+        "nuko-shared",
+      ]);
+
+      expect((yield* memory.recall(chiefId, "Plumber")).matches).toContainEqual(
+        fromGraphiti("own", "Tom booked the plumber. (no longer true since 2026-11-27)", otherId),
+      );
+      expect((yield* memory.recall(chiefId, "Plumber", otherId)).matches).toEqual([
+        fromGraphiti("own", "Tom booked the plumber. (no longer true since 2026-11-27)", otherId),
+      ]);
+    }),
+);
+
+const chat = (id: string, body: string, at: string) => ({
+  group: "nuko-bot-bot-acme",
+  id,
+  body,
+  source: "message",
+  description: "Julio's chat with a Nuko bot",
+  author: threadId,
+  at,
+});
+
+it.live("sends Julio's message and the Bot's reply as dated episodes, never a secret", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const turnMemory = makeTurnMemory({ graphiti: graphiti.config }, { background: inline });
+    const previous = julioSays("Where do we deploy?", "run-1");
+    const reply = {
+      ...julioSays("We deploy to Fly.io.", "run-1"),
+      role: "assistant" as const,
+      createdBy: "agent" as const,
+    };
+    const now = julioSays("We moved to Railway today.");
+
+    yield* turnMemory(threadId, now, [previous, reply, now], "Prompt");
+    yield* turnMemory(threadId, now, [previous, reply, now], "Prompt");
+
+    // A message that holds a secret stays out, and so does the Bot's reply to it.
+    const flagged = julioSays("Use this token: ghp_abcdefghijklmnop1234", "run-2");
+    const answer = {
+      ...julioSays("Saved the token ending 1234.", "run-2"),
+      role: "assistant" as const,
+      createdBy: "agent" as const,
+    };
+    const next = julioSays("Thanks.");
+    yield* turnMemory(threadId, flagged, [flagged], "Prompt");
+    yield* turnMemory(threadId, next, [flagged, answer, next], "Prompt");
+
+    expect(graphiti.episodes).toEqual([
+      chat(reply.id, "Bot: We deploy to Fly.io.", DateTime.formatIso(reply.createdAt)),
+      chat(now.id, "Julio: We moved to Railway today.", DateTime.formatIso(now.createdAt)),
+      chat(next.id, "Julio: Thanks.", DateTime.formatIso(next.createdAt)),
+    ]);
+  }),
+);
+
+it.effect("keeps a write through an outage and retries it on a timer, once and in order", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+      background: inline,
+    });
+    const turnMemory = makeTurnMemory({ graphiti: graphiti.config }, { background: inline });
+    const first = julioSays("First, while Graphiti is down.");
+
+    graphiti.setMode("down");
+    yield* turnMemory(threadId, first, [first], "Prompt");
+    yield* memory.remember(threadId, "A one-off note.");
+    graphiti.setMode("up");
+    // Nothing else is written; the outbox tries again by itself.
+    const written = graphiti.nextEpisode();
+    yield* TestClock.adjust("30 seconds");
+    yield* Effect.promise(() => written);
+    yield* Effect.promise(() => graphiti.nextEpisode());
+
+    expect(graphiti.episodes.map(({ body }) => body)).toEqual([
+      "Julio: First, while Graphiti is down.",
+      "A one-off note.",
+    ]);
+  }),
+);
+
+it.live("keeps each save, names the Bot that shared, and keeps credentials out", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+      background: inline,
+      botName: () => Effect.succeed("Deploys"),
+    });
+
+    yield* memory.remember(threadId, "Acme tests in UTC.");
+    // Saving it again later is a new save with its own time, not a resend.
+    yield* memory.remember(threadId, "Acme tests in UTC.");
+    yield* memory.share(threadId, "Publish on Thursdays.");
+    expect((yield* Effect.flip(memory.share(threadId, "DB_PASSWORD=hunter22secret"))).message).toBe(
+      "Memory does not keep text that looks like a credential.",
+    );
+
+    expect(graphiti.episodes.map(({ group, body, author }) => ({ group, body, author }))).toEqual([
+      { group: "nuko-bot-bot-acme", body: "Acme tests in UTC.", author: threadId },
+      { group: "nuko-bot-bot-acme", body: "Acme tests in UTC.", author: threadId },
+      {
+        group: "nuko-shared",
+        body: "The Nuko bot “Deploys” shared this with every bot: Publish on Thursdays.",
+        author: threadId,
+      },
+    ]);
+    expect(new Set(graphiti.episodes.map(({ id }) => id)).size).toBe(3);
+    expect(graphiti.episodes[2]?.description).toBe("Shared by The Nuko bot “Deploys”");
+  }),
+);
+
+it.live("sends nothing when the tool refuses a share", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const hindsight = readMemoryConfig({
+      NUKO_HINDSIGHT_URL: "http://127.0.0.1:9",
+      NUKO_HINDSIGHT_BANK_PREFIX: "bot-",
+    });
+    const memory = BotMemory.make(
+      { hindsight, graphiti: graphiti.config },
+      () => Effect.succeed(bot),
+      { background: inline },
+    );
+
+    expect((yield* Effect.flip(memory.share(threadId, "Publish on Thursdays."))).message).toBe(
+      "No shared memory bank is configured.",
+    );
+    expect(graphiti.episodes).toEqual([]);
+  }),
+);
+
+it.live("never searches with a query that holds a credential", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot));
+    const turnMemory = makeTurnMemory({ graphiti: graphiti.config }, { background: inline });
+    const query = "Is ghp_abcdefghijklmnop1234 still valid?";
+
+    expect(yield* turnMemory(threadId, julioSays(query), [], "Prompt")).toBe("Prompt");
+    expect((yield* Effect.flip(memory.recall(threadId, query))).message).toBe(
+      "Memory is not searched with text that looks like a credential.",
+    );
+    expect(graphiti.searches).toEqual([]);
+    expect(graphiti.episodes).toEqual([]);
+  }),
+);
+
+it.effect("adds Graphiti's facts to the turn and gives up on it after its budget", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    const turnMemory = makeTurnMemory({ graphiti: graphiti.config });
+
+    const prompt = yield* turnMemory(threadId, julioSays("Deploy?"), [], "Prompt");
+    expect(prompt).toContain(String.raw`"The deploy target is Railway. (true since 2026-11-20)"`);
+
+    graphiti.setMode("stalled");
+    const turn = yield* turnMemory(threadId, julioSays("Deploy?"), [], "Prompt").pipe(
+      Effect.forkChild,
+    );
+    yield* Effect.promise(() => graphiti.requested);
+    yield* TestClock.adjust("2 seconds");
+    expect(yield* Fiber.join(turn)).toBe("Prompt\n\n[Bot memory is unavailable for this turn.]");
+  }),
+);

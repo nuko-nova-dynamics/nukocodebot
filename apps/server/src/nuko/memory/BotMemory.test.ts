@@ -3,15 +3,19 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   MessageId,
+  OrchestrationV2ConversationMessageJson,
   ProviderInstanceId,
   RunId,
   ScheduledTaskId,
   ThreadId,
   type ThreadBotConfig,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeHttp from "node:http";
@@ -20,8 +24,11 @@ import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as BotMemory from "./BotMemory.ts";
 import { readHonchoConfig, readMemoryConfig } from "./config.ts";
+import { graphitiFixture } from "./graphiti.testkit.ts";
+import { recentMessagesBefore } from "./recentMessages.ts";
 import { registerBotMemoryTools } from "./register.ts";
 import { makeTurnMemory } from "./turnMemory.ts";
 
@@ -932,3 +939,63 @@ it("reads Honcho settings with defaults and refuses a name Honcho would reject",
     "Ignoring NUKO_HONCHO_URL because NUKO_HONCHO_WORKSPACE may hold only letters, digits, _ and -.",
   ]);
 });
+
+it.live(
+  "teaches both chat engines the previous reply and the new message from the stored thread",
+  () =>
+    Effect.gen(function* () {
+      const honcho = yield* honchoFixture;
+      const graphiti = yield* graphitiFixture;
+      const sql = yield* SqlClient.SqlClient;
+      const encode = Schema.encodeEffect(
+        Schema.fromJsonString(OrchestrationV2ConversationMessageJson),
+      );
+      const thread = ThreadId.make("bot-acme");
+      const stored = (
+        id: string,
+        role: "user" | "assistant",
+        text: string,
+        runId: string,
+        at: string,
+      ) => ({
+        id: MessageId.make(id),
+        threadId: thread,
+        runId: RunId.make(runId),
+        nodeId: null,
+        role,
+        text,
+        attachments: [],
+        streaming: false,
+        createdBy: role === "user" ? ("user" as const) : ("agent" as const),
+        creationSource: role === "user" ? ("web" as const) : ("provider" as const),
+        createdAt: DateTime.makeUnsafe(at),
+        updatedAt: DateTime.makeUnsafe(at),
+      });
+      const messages = [
+        stored("m-1", "user", "Where does acme/app deploy?", "run-1", "2026-11-29T08:00:00Z"),
+        stored("m-2", "assistant", "It deploys to Fly.io.", "run-1", "2026-11-29T08:00:05Z"),
+        stored("m-3", "user", "It moved to Railway.", "run-2", "2026-11-29T08:10:00Z"),
+      ];
+      for (const message of messages) {
+        yield* sql`INSERT INTO orchestration_v2_projection_messages
+        (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${message.id}, ${thread}, ${message.runId}, NULL, ${message.role}, 0,
+          ${DateTime.formatIso(message.createdAt)}, ${DateTime.formatIso(message.updatedAt)},
+          ${yield* encode(message)})`;
+      }
+      const now = messages[2]!;
+      const turnMemory = makeTurnMemory(
+        { honcho: honcho.config, graphiti: graphiti.config },
+        { background: inline },
+      );
+
+      // A turn's own context holds only its message; memory reads the exchange before it.
+      yield* turnMemory(thread, now, recentMessagesBefore(sql, thread, now.id), "Prompt");
+
+      expect(honcho.sent()).toEqual(["It deploys to Fly.io.", "It moved to Railway."]);
+      expect(graphiti.episodes.map(({ body, at }) => ({ body, at }))).toEqual([
+        { body: "Bot: It deploys to Fly.io.", at: "2026-11-29T08:00:05.000Z" },
+        { body: "Julio: It moved to Railway.", at: "2026-11-29T08:10:00.000Z" },
+      ]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
