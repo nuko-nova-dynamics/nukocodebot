@@ -224,6 +224,17 @@ const nukoBotTurnInputs = Effect.fn("Nuko.botTurnInputs")(function* (
   return { starter, steers, priorBotText };
 });
 
+/** Whether the person's own message started the Bot's run `runId`, by the same attestation. */
+export const nukoBotTurnByPerson = (
+  threads: ThreadManagement.ThreadManagementService["Service"],
+  threadId: ThreadId,
+  runId: RunId,
+  enteredAt: number,
+) =>
+  nukoBotTurnInputs(threads, threadId, runId, enteredAt).pipe(
+    Effect.map((turn) => turn?.starter !== undefined),
+  );
+
 const nukoPriorBotText = Effect.fn("Nuko.priorBotText")(function* (
   threads: ThreadManagement.ThreadManagementService["Service"],
   threadId: ThreadId,

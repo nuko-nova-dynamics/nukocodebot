@@ -1,0 +1,335 @@
+import type { NukoOpenWorkOutcome } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+/**
+ * One row per thread a Bot started or handed work to, on the Bot's home server. Nuko's own
+ * table, created here rather than by a numbered migration, so upstream's next migration number
+ * never collides with ours (as `nuko_routines`). A follow-up to the same thread is a new round of
+ * its row, so each round's wakes fire once.
+ */
+const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ["last_read_at", "TEXT"],
+  ["report_run_id", "TEXT"],
+  ["closed_by", "TEXT"],
+];
+
+export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_open_work (
+      id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      environment_id TEXT NOT NULL DEFAULT '',
+      thread_id TEXT NOT NULL,
+      run_id TEXT,
+      title TEXT NOT NULL,
+      machine TEXT,
+      by_julio INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL,
+      outcome TEXT,
+      close_reason TEXT,
+      round INTEGER NOT NULL DEFAULT 1,
+      started_at TEXT NOT NULL,
+      changed_at TEXT NOT NULL,
+      ended_at TEXT,
+      last_activity_at TEXT NOT NULL,
+      unreported_woken INTEGER NOT NULL DEFAULT 0,
+      stalled_woken INTEGER NOT NULL DEFAULT 0,
+      escalated_at TEXT,
+      UNIQUE (bot_thread_id, environment_id, thread_id)
+    )
+  `;
+  // Columns added after the table first shipped on a dev build.
+  const present = new Set(
+    (yield* sql<{ name: string }>`PRAGMA table_info(nuko_open_work)`).map((column) => column.name),
+  );
+  for (const [name, type] of OPEN_WORK_COLUMNS) {
+    if (!present.has(name))
+      yield* sql.unsafe(`ALTER TABLE nuko_open_work ADD COLUMN ${name} ${type}`);
+  }
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_thread ON nuko_open_work (thread_id)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_state ON nuko_open_work (state, changed_at)`;
+});
+
+/**
+ * `reported` and `closed` are settled: the Bot owes nothing. The others are open; `ended` is
+ * open until the Bot tells Julio the outcome and marks it, or closes it.
+ */
+export type OpenWorkRowState = "running" | "needsInput" | "ended" | "reported" | "closed";
+
+export interface OpenWorkRow {
+  readonly id: string;
+  readonly bot_thread_id: string;
+  /** '' for the Bot's own machine. */
+  readonly environment_id: string;
+  readonly thread_id: string;
+  readonly run_id: string | null;
+  readonly title: string;
+  readonly machine: string | null;
+  readonly by_julio: number;
+  readonly state: OpenWorkRowState;
+  readonly outcome: NukoOpenWorkOutcome | null;
+  readonly close_reason: string | null;
+  readonly closed_by: "bot" | "julio" | null;
+  readonly round: number;
+  readonly started_at: string;
+  readonly changed_at: string;
+  readonly ended_at: string | null;
+  readonly last_activity_at: string;
+  /** For a linked item: the last time its machine answered a read. */
+  readonly last_read_at: string | null;
+  /** The Bot's run that marked it reported; it settles when that run ends. */
+  readonly report_run_id: string | null;
+  readonly unreported_woken: number;
+  readonly stalled_woken: number;
+  readonly escalated_at: string | null;
+}
+
+const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
+
+/** What a transition expects of the row, so a late or stale caller changes nothing. */
+export interface Expect {
+  readonly states: ReadonlyArray<OpenWorkRowState>;
+  /** The round the caller read: a follow-up since then makes the write a no-op. */
+  readonly round: number;
+  /** The run the caller saw, when it saw one: the row must still be on it. */
+  readonly runId?: string | null;
+  /** For settling a pending mark: the run that marked it. */
+  readonly reportRunId?: string;
+}
+
+/** What a caller read of a row, for an `Expect` that holds it to that. */
+export const expectRead = (
+  row: Pick<OpenWorkRow, "state" | "round">,
+  extra: Omit<Expect, "states" | "round"> = {},
+): Expect => ({ states: [row.state], round: row.round, ...extra });
+
+export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
+  const byKey = (botThreadId: string, environmentId: string, threadId: string) =>
+    sql<OpenWorkRow>`
+      SELECT * FROM nuko_open_work
+      WHERE bot_thread_id = ${botThreadId} AND environment_id = ${environmentId}
+        AND thread_id = ${threadId}
+    `.pipe(Effect.map((rows) => rows[0]));
+
+  /**
+   * An assignment (a launch, a delegated task, a hand-off) starts an item, or a new round of a
+   * settled one. A follow-up only starts a new round of an item that is still open.
+   */
+  /**
+   * Starts the next round of `existing`, only if the row is still as it was read. False when
+   * something changed it meanwhile.
+   */
+  const reopen = Effect.fn("OpenWorkStore.reopen")(function* (
+    existing: Pick<OpenWorkRow, "id" | "state" | "round">,
+    input: {
+      readonly runId: string | null;
+      readonly machine: string | null;
+      readonly byJulio: boolean;
+      readonly at: string;
+    },
+  ) {
+    const rows = yield* sql<{ id: string }>`
+      UPDATE nuko_open_work SET
+        run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
+        by_julio = ${input.byJulio ? 1 : 0}, state = 'running', outcome = NULL,
+        close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
+        changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
+        last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL
+      WHERE id = ${existing.id} AND round = ${existing.round} AND state = ${existing.state}
+      RETURNING id
+    `;
+    return rows.length > 0;
+  });
+
+  /**
+   * An assignment (a launch, a delegated task, a hand-off) starts an item, or a new round of a
+   * settled one. A follow-up only starts a new round of an item that is still open.
+   */
+  const open = Effect.fn("OpenWorkStore.open")(function* (
+    input: {
+      readonly id: string;
+      readonly botThreadId: string;
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly runId: string | null;
+      readonly title: string;
+      readonly machine: string | null;
+      readonly byJulio: boolean;
+      readonly at: string;
+    },
+    kind: "assignment" | "followUp",
+  ) {
+    // A write that lost a race reads the row again, so it decides on what is there now.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const existing = yield* byKey(input.botThreadId, input.environmentId, input.threadId);
+      if (existing === undefined) {
+        if (kind === "followUp") return false;
+        const rows = yield* sql<{ id: string }>`
+          INSERT INTO nuko_open_work (
+            id, bot_thread_id, environment_id, thread_id, run_id, title, machine, by_julio,
+            state, round, started_at, changed_at, last_activity_at
+          ) VALUES (
+            ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
+            ${input.runId}, ${input.title}, ${input.machine}, ${input.byJulio ? 1 : 0},
+            'running', 1, ${input.at}, ${input.at}, ${input.at}
+          )
+          ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
+          RETURNING id
+        `;
+        if (rows.length > 0) return true;
+        continue;
+      }
+      // The same run again (a repeated event, a steer into the running turn, or a replayed
+      // launch of work that already ended, was reported or was dismissed) changes nothing.
+      if (input.runId !== null && existing.run_id === input.runId) return false;
+      if (kind === "followUp" && !OPEN.includes(existing.state)) return false;
+      if (yield* reopen(existing, input)) return true;
+    }
+    return false;
+  });
+
+  /** Moves a row only if it is still as the caller saw it. True when it moved. */
+  const transition = Effect.fn("OpenWorkStore.transition")(function* (
+    id: string,
+    expect: Expect,
+    to: OpenWorkRowState,
+    at: string,
+    extra: {
+      readonly outcome?: NukoOpenWorkOutcome;
+      readonly reason?: string;
+      readonly closedBy?: "bot" | "julio";
+    } = {},
+  ) {
+    const states = expect.states.join(",");
+    const guardRun = expect.runId === undefined ? 0 : 1;
+    const guardReport = expect.reportRunId === undefined ? 0 : 1;
+    const rows = yield* sql<{ id: string }>`
+      UPDATE nuko_open_work SET
+        state = ${to}, changed_at = ${at},
+        outcome = COALESCE(${extra.outcome ?? null}, outcome),
+        close_reason = ${extra.reason ?? null},
+        closed_by = ${extra.closedBy ?? null},
+        report_run_id = NULL,
+        ended_at = CASE WHEN ${to} = 'ended' THEN ${at} ELSE ended_at END
+      WHERE id = ${id} AND round = ${expect.round}
+        AND instr(',' || ${states} || ',', ',' || state || ',') > 0
+        AND (${guardRun} = 0 OR run_id IS ${expect.runId ?? null})
+        AND (${guardReport} = 0 OR report_run_id = ${expect.reportRunId ?? null})
+      RETURNING id
+    `;
+    return rows.length > 0;
+  });
+
+  /** Moves an item to the restart continuation of its run, as a new round of the same work. */
+  const followRun = Effect.fn("OpenWorkStore.followRun")(function* (
+    row: Pick<OpenWorkRow, "id" | "state" | "round" | "run_id">,
+    runId: string,
+    at: string,
+  ) {
+    const rows = yield* sql<{ id: string }>`
+      UPDATE nuko_open_work SET
+        run_id = ${runId}, state = 'running', outcome = NULL, report_run_id = NULL,
+        round = round + 1, changed_at = ${at}, ended_at = NULL, last_activity_at = ${at},
+        unreported_woken = 0, stalled_woken = 0, escalated_at = NULL
+      WHERE id = ${row.id} AND round = ${row.round} AND state = ${row.state}
+        AND run_id IS ${row.run_id}
+      RETURNING id
+    `;
+    return rows.length > 0;
+  });
+
+  return {
+    open,
+    reopen,
+    followRun,
+    byKey,
+    transition,
+    forThread: (environmentId: string, threadId: string) =>
+      sql<OpenWorkRow>`
+        SELECT * FROM nuko_open_work
+        WHERE environment_id = ${environmentId} AND thread_id = ${threadId}
+          AND state IN ('running', 'needsInput', 'ended')
+      `,
+    byId: (id: string) =>
+      sql<OpenWorkRow>`SELECT * FROM nuko_open_work WHERE id = ${id}`.pipe(
+        Effect.map((rows) => rows[0]),
+      ),
+    openForBot: (botThreadId: string) =>
+      sql<OpenWorkRow>`
+        SELECT * FROM nuko_open_work
+        WHERE bot_thread_id = ${botThreadId} AND state IN ('running', 'needsInput', 'ended')
+        ORDER BY changed_at DESC
+      `,
+    closedForBot: (botThreadId: string, since: string, limit: number) =>
+      sql<OpenWorkRow>`
+        SELECT * FROM nuko_open_work
+        WHERE bot_thread_id = ${botThreadId} AND state = 'closed' AND changed_at >= ${since}
+        ORDER BY changed_at DESC LIMIT ${limit}
+      `,
+    allOpen: sql<OpenWorkRow>`
+      SELECT * FROM nuko_open_work WHERE state IN ('running', 'needsInput', 'ended')
+    `,
+    setTitle: (id: string, title: string) =>
+      sql`UPDATE nuko_open_work SET title = ${title} WHERE id = ${id} AND title <> ${title}`,
+    touch: (id: string, at: string) =>
+      sql`
+        UPDATE nuko_open_work SET last_activity_at = ${at}
+        WHERE id = ${id} AND last_activity_at < ${at}
+      `,
+    touchRead: (id: string, runId: string | null, at: string) =>
+      sql`
+        UPDATE nuko_open_work SET last_read_at = ${at}
+        WHERE id = ${id} AND run_id IS ${runId}
+          AND (last_read_at IS NULL OR last_read_at < ${at})
+      `,
+    /** The Bot marked an ended item reported in run `runId`; it settles when that run ends. */
+    markReportPending: (id: string, round: number, runId: string) =>
+      sql<{ id: string }>`
+        UPDATE nuko_open_work SET report_run_id = ${runId}
+        WHERE id = ${id} AND round = ${round} AND state = 'ended'
+        RETURNING id
+      `.pipe(Effect.map((rows) => rows.length > 0)),
+    pendingReports: (botThreadId: string, runId: string) =>
+      sql<OpenWorkRow>`
+        SELECT * FROM nuko_open_work
+        WHERE bot_thread_id = ${botThreadId} AND state = 'ended' AND report_run_id = ${runId}
+      `,
+    clearReportPending: (id: string, runId: string) =>
+      sql`
+        UPDATE nuko_open_work SET report_run_id = NULL
+        WHERE id = ${id} AND report_run_id = ${runId}
+      `,
+    markWoken: (id: string, round: number, kind: "unreported" | "stalled") =>
+      kind === "unreported"
+        ? sql`UPDATE nuko_open_work SET unreported_woken = 1 WHERE id = ${id} AND round = ${round}`
+        : sql`UPDATE nuko_open_work SET stalled_woken = 1 WHERE id = ${id} AND round = ${round}`,
+    markEscalated: (id: string, round: number, at: string) =>
+      sql<{ id: string }>`
+        UPDATE nuko_open_work SET escalated_at = ${at}
+        WHERE id = ${id} AND round = ${round} AND state = 'ended' AND escalated_at IS NULL
+        RETURNING id
+      `.pipe(Effect.map((rows) => rows.length > 0)),
+    /** Settled items older than `before`, and beyond the newest `keep` per Bot, go. */
+    prune: (before: string, keep: number) =>
+      sql`
+        DELETE FROM nuko_open_work
+        WHERE state IN ('reported', 'closed') AND (
+          changed_at < ${before} OR id IN (
+            SELECT id FROM (
+              SELECT id, ROW_NUMBER() OVER (
+                PARTITION BY bot_thread_id ORDER BY changed_at DESC
+              ) AS position
+              FROM nuko_open_work WHERE state IN ('reported', 'closed')
+            ) WHERE position > ${keep}
+          )
+        )
+      `,
+    forgetBot: (botThreadId: string) =>
+      sql`DELETE FROM nuko_open_work WHERE bot_thread_id = ${botThreadId}`,
+  };
+};
+
+export type OpenWorkStore = ReturnType<typeof makeOpenWorkStore>;

@@ -66,6 +66,7 @@ it.effect.each(["before forwarding", "before saving the watch", "after saving th
         wakeLinkedLaunch: (wake: BotWake) =>
           Effect.sync(() => {
             wakes.push(wake);
+            return true;
           }),
       };
       const call: PeerForwarding["Service"]["call"] = (received, _tool, _remote, input) =>
@@ -150,6 +151,7 @@ it.effect("persists the retry delay across restart and warns once at the deadlin
       wakeLinkedLaunch: (wake: BotWake) =>
         Effect.sync(() => {
           wakes.push(wake);
+          return true;
         }),
     };
     const first = yield* linkedWorkerLaunches({ call }, simulatedBots, links);
@@ -175,5 +177,33 @@ it.effect("persists the retry delay across restart and warns once at the deadlin
       "A launch on Builder may have started",
     ]);
     expect(yield* bots.watches(id)).toEqual([]);
+  }).pipe(provide);
+});
+
+it.effect("records a linked launch or follow-up as open work before its watch exists", () => {
+  const { provide, id, caller } = fixture();
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const links = yield* testLink;
+    const order: string[] = [];
+    const call: PeerForwarding["Service"]["call"] = () =>
+      Effect.succeed({ threadId: worker, runId } as never);
+    const openWork = {
+      linkedOpened: (input: { readonly kind: string }) =>
+        Effect.gen(function* () {
+          // A worker that ends now must find its round, so no watch may exist yet.
+          const watched = (yield* bots.watches(id)).length;
+          order.push(`${input.kind} with ${watched} watch(es)`);
+        }),
+    };
+    const launches = yield* linkedWorkerLaunches({ call }, bots, links, openWork);
+    yield* launches.call(caller, launch, remote, params);
+    yield* bots.removeWatch(id, { environmentId: remote, threadId: worker });
+    // The send path reads only the tool's name.
+    yield* launches.call(caller, { name: "t3_thread_send" } as unknown as typeof launch, remote, {
+      threadId: worker,
+      message: "Finish it.",
+    } as never);
+    expect(order).toEqual(["assignment with 0 watch(es)", "followUp with 0 watch(es)"]);
   }).pipe(provide);
 });

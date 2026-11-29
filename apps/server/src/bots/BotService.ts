@@ -126,7 +126,8 @@ export class BotService extends Context.Service<
       since: number | undefined,
     ) => Effect.Effect<void, BotError>;
     readonly linkedWatches: Effect.Effect<ReadonlyMap<ThreadId, ReadonlyArray<BotWatch>>>;
-    readonly wakeLinkedLaunch: (input: BotWake) => Effect.Effect<void, BotError>;
+    /** False when the Bot cannot be woken now; true when the wake is delivered, now or before. */
+    readonly wakeLinkedLaunch: (input: BotWake) => Effect.Effect<boolean, BotError>;
     readonly wakeLinkedWorker: (
       input: BotWake & { readonly target: WatchTarget },
     ) => Effect.Effect<void, BotError>;
@@ -1001,7 +1002,9 @@ const make = Effect.gen(function* () {
       return true;
     }, locked),
     wakeLinkedLaunch: Effect.fn("BotService.wakeLinkedLaunch")(function* (input) {
-      if (yield* wakeable(input.botThreadId)) yield* deliverLinkedWake(input);
+      if (!(yield* wakeable(input.botThreadId))) return false;
+      yield* deliverLinkedWake(input);
+      return true;
     }, locked),
     wakeLinkedWorker: Effect.fn("BotService.wakeLinkedWorker")(function* (input) {
       const current = yield* watches(input.botThreadId);

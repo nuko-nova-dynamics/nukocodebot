@@ -1,6 +1,6 @@
 import { botHasUnseenMessage, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { nukoWaitingOnCount, type ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import type { ReactNode } from "react";
 
@@ -57,13 +57,23 @@ function StatusMark(props: { status: BotStatus; tile: boolean }) {
  * is working before it has written one. Null for a Bot that is not working.
  */
 function NukoBotRowHover(props: { bot: EnvironmentThreadShell }) {
+  const gt = useGT();
   const line = botProgressLine(props.bot);
+  const waitingOn = nukoWaitingOnCount(props.bot.botConfig?.openWork);
   return (
     <span className="block max-w-72">
       {line ?? (
         <T>
           <Var>{props.bot.title}</Var> is working…
         </T>
+      )}
+      {waitingOn === 0 ? null : (
+        <span className="block text-muted-foreground">
+          {gt("waiting on {count}", {
+            count: waitingOn,
+            $context: "how many threads a Bot started that are still running",
+          })}
+        </span>
       )}
     </span>
   );

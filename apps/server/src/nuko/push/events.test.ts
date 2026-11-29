@@ -407,3 +407,39 @@ it.effect("uses routine approvals and silently refreshes by default", () =>
     assert.isNull(yield* item.read);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("raises unreported work as a message from its Bot, under the Bot's message setting", () =>
+  Effect.gen(function* () {
+    const { setBot, next } = yield* setup();
+    const item = {
+      id: "item-1",
+      title: "Build the release",
+      threadId: workerId,
+      state: "ended" as const,
+      outcome: "completed" as const,
+      startedAt: timeText(baseTime - 3_600_000),
+      changedAt: timeText(baseTime - 3_000_000),
+      unreported: true as const,
+      listedAt: timeText(baseTime),
+    };
+    // Its last real message stays as it was; the item travels on its own.
+    yield* setBot(botConfig({ openWork: [item] }));
+    const alert = yield* (yield* next).read;
+    if (alert?.kind !== "alert") throw new Error("Expected an alert");
+    assert.deepEqual(alert.payload.aps.alert, {
+      title: "Nico",
+      body: "Build the release finished, not reported",
+    });
+    assert.strictEqual(alert.payload.body.kind, "message");
+    assert.strictEqual(alert.payload.body.threadId, botId);
+
+    yield* TestClock.adjust("1 second");
+    yield* setBot(
+      botConfig({
+        openWork: [{ ...item, id: "item-2", listedAt: timeText(baseTime + 1_000) }],
+        notifications: { message: "list" },
+      }),
+    );
+    assert.strictEqual((yield* (yield* next).read)?.kind, "background");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

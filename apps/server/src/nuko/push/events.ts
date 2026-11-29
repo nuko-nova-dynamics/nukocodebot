@@ -103,6 +103,13 @@ type Candidate =
       readonly threadId: ThreadId;
       readonly taskId: ScheduledTaskId;
       readonly at: string;
+    }
+  // nuko: a Bot's work that went on Julio's list unreported; it travels as a `message`.
+  | {
+      readonly type: "openWork";
+      readonly threadId: ThreadId;
+      readonly itemId: string;
+      readonly at: string;
     };
 
 type Bot = OrchestrationV2ThreadShell & { readonly botConfig: ThreadBotConfig };
@@ -125,6 +132,7 @@ const candidateId = (candidate: Candidate) =>
     candidate.threadId,
     "requestId" in candidate ? candidate.requestId : candidate.at,
     ...(candidate.type === "routine" ? [candidate.taskId] : []),
+    ...(candidate.type === "openWork" ? [candidate.itemId] : []),
   ]);
 
 const isRecent = (at: number, startedAt: number, now: number) =>
@@ -179,6 +187,16 @@ function eventCandidates(
         isRecent(Date.parse(config.messagedAt), startedAt, now)
       ) {
         candidates.push({ type: "message", threadId: event.threadId, at: config.messagedAt });
+      }
+      for (const item of config.openWork ?? []) {
+        if (item.unreported !== true || item.listedAt === undefined) continue;
+        if (!isRecent(Date.parse(item.listedAt), startedAt, now)) continue;
+        candidates.push({
+          type: "openWork",
+          threadId: event.threadId,
+          itemId: item.id,
+          at: item.listedAt,
+        });
       }
       for (const asked of config.approvalQuestions ?? []) {
         if (!isRecent(Date.parse(asked.askedAt), startedAt, now)) continue;
@@ -308,6 +326,23 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         threadId: thread.id,
         kind: nukoBotMessageKind(thread.botConfig),
         text: thread.botConfig.messagePreview,
+      };
+    }
+    if (candidate.type === "openWork") {
+      if (!isActiveBot(thread) || !isRecent(Date.parse(candidate.at), startedAt, now)) return null;
+      const item = thread.botConfig.openWork?.find(
+        (entry) =>
+          entry.id === candidate.itemId &&
+          entry.unreported === true &&
+          entry.listedAt === candidate.at,
+      );
+      if (item === undefined) return null;
+      // The Bot's message setting decides, and opening it opens the Bot's chat.
+      return {
+        bot: thread,
+        threadId: thread.id,
+        kind: "message",
+        text: `${item.title} finished, not reported`,
       };
     }
     if (candidate.type === "routine") {

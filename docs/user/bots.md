@@ -32,7 +32,14 @@ workers stay out of the thread list.
 - A Bot can suggest a change to its own instructions. The suggestion shows the lines it would
   remove and add, with **Update** and **Not now**. Nothing changes until you pick **Update**. If you
   changed the instructions after it suggested, the card says it no longer applies.
-- Hover a working Bot in the sidebar to see what it is doing now.
+- Hover a working Bot in the sidebar to see what it is doing now, and how many of its threads it
+  is waiting on.
+- Every thread a Bot starts or hands work to, on this machine or a linked one, is open work until
+  the Bot tells you how it ended. The **Open work** list on the Bot's page shows each one, and
+  below it what the Bot closed without a report and why. If one ends and the Bot stays quiet, the
+  Bot is reminded; if it is still quiet after an hour, it shows under **Needs you** as finished,
+  not reported, and your phone notifies you as it would for a message from that Bot. Open the
+  work, open the Bot to ask, or dismiss it.
 - Each routine on the Bot's page lists its last runs with their time and result. A failed or
   skipped run says why; click a run to open its thread.
 - Bots and their workers run in Auto or Full Access, so they can work without stopping for

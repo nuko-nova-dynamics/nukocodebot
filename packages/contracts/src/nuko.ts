@@ -14,9 +14,11 @@ import {
   nukoSameProject,
 } from "./nuko/botProjects.ts";
 import { NukoBotNotifications, nukoNotificationsRefusal } from "./nuko/notifications.ts";
+import { type NukoOpenWorkItem, NukoOpenWorkList } from "./nuko/openWork.ts";
 
 export * from "./nuko/botProjects.ts";
 export * from "./nuko/notifications.ts";
+export * from "./nuko/openWork.ts";
 
 export const NUKO_BOT_TITLE_MAX_CHARS = 80;
 const NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS = 140;
@@ -80,6 +82,10 @@ export const NukoBotChainFields = {
   projects: Schema.optional(Schema.Array(NukoBotProject)),
   /** Only the server sets it: what the Bot's running turn last said it is doing. */
   progress: Schema.optional(NukoBotProgress),
+  /** Only the server sets it: the threads the Bot owes Julio a result for. */
+  openWork: Schema.optional(NukoOpenWorkList),
+  /** Only the server sets it: open items left off `openWork` for room. */
+  openWorkHidden: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 };
 
 /**
@@ -100,6 +106,10 @@ export const NukoBotChainUpdate = Schema.Struct({
   removeProject: Schema.optional(NukoBotProject),
   /** Only the server sets it, on its own. */
   progress: Schema.optional(Schema.NullOr(NukoBotProgress)),
+  /** Only the server sets it, on its own. Replaces the whole list; null or empty clears it. */
+  openWork: Schema.optional(Schema.NullOr(NukoOpenWorkList)),
+  /** Only the server sets it, with `openWork`; null or 0 clears it. */
+  openWorkHidden: Schema.optional(Schema.NullOr(Schema.Int)),
 });
 export type NukoBotChainUpdate = typeof NukoBotChainUpdate.Type;
 
@@ -112,6 +122,8 @@ export interface NukoChainConfig {
   readonly messagePreview?: string | undefined;
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
   readonly progress?: NukoBotProgress | undefined;
+  readonly openWork?: ReadonlyArray<NukoOpenWorkItem> | undefined;
+  readonly openWorkHidden?: number | undefined;
 }
 
 export interface NukoChainBot {
@@ -202,6 +214,8 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     messagePreview: oldMessagePreview,
     projects: oldProjects,
     progress: oldProgress,
+    openWork: oldOpenWork,
+    openWorkHidden: oldOpenWorkHidden,
     ...rest
   } = config;
   const chief = update.chief === undefined ? oldChief : update.chief ? true : undefined;
@@ -214,6 +228,9 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const messagePreview =
     update.messagePreview === undefined ? oldMessagePreview : update.messagePreview;
   const progress = update.progress === undefined ? oldProgress : update.progress;
+  const openWork = update.openWork === undefined ? oldOpenWork : update.openWork;
+  const openWorkHidden =
+    update.openWorkHidden === undefined ? oldOpenWorkHidden : update.openWorkHidden;
   const projects = nukoBotProjectsAfter(oldProjects, {
     add: update.addProject,
     remove: update.removeProject,
@@ -228,6 +245,8 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(messagePreview == null ? {} : { messagePreview }),
     ...(projects.length === 0 ? {} : { projects }),
     ...(progress == null ? {} : { progress }),
+    ...(openWork == null || openWork.length === 0 ? {} : { openWork }),
+    ...(openWorkHidden == null || openWorkHidden <= 0 ? {} : { openWorkHidden }),
   } as unknown as C;
 }
 

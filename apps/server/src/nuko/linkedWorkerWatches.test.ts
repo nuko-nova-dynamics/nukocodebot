@@ -178,3 +178,63 @@ it.effect("keeps the interrupted watch and reports its restart continuation", ()
     expect(wakes[2]?.ends).toEqual([watched]);
   }),
 );
+
+it.effect("tells open work what a linked thread showed: a waiting approval, then its end", () =>
+  Effect.gen(function* () {
+    const reads: Array<{ waitingForInput: boolean; title: string }> = [];
+    const ended: Array<string> = [];
+    const openWork = {
+      linkedRead: (input: { waitingForInput: boolean; title: string }) =>
+        Effect.sync(() => {
+          reads.push({ waitingForInput: input.waitingForInput, title: input.title });
+        }),
+      linkedEnded: (input: { outcome: string }) =>
+        Effect.sync(() => {
+          ended.push(input.outcome);
+        }),
+    };
+    const bots = { wakeLinkedWorker: () => Effect.void };
+    const watched = { ...target, runId: RunId.make("run") };
+    const approval = {
+      itemId: "approval-1",
+      type: "approval_request",
+      visibility: "local",
+      status: "pending",
+      updatedAt: "2026-11-29T14:00:00.000Z",
+    };
+    const waiting = snapshot("running", [approval], 1);
+    yield* followLinkedWorker(
+      {
+        readThread: () =>
+          Effect.succeed({ ...waiting, thread: { ...waiting.thread, title: "Build" } }),
+      },
+      bots,
+      scope,
+      botThreadId,
+      watched,
+      0,
+      openWork,
+    );
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(snapshot("running")) },
+      bots,
+      scope,
+      botThreadId,
+      watched,
+      1,
+      openWork,
+    );
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(snapshot("completed")) },
+      bots,
+      scope,
+      botThreadId,
+      watched,
+      1,
+      openWork,
+    );
+    // Every read reports; input follows the thread's open requests, not the page.
+    expect(reads.map((read) => read.waitingForInput)).toEqual([true, false, false]);
+    expect(ended).toEqual(["completed"]);
+  }),
+);

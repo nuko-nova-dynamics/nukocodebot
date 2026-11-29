@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
+import * as OpenWork from "../openWork/OpenWorkService.ts";
 import * as RoutineService from "./RoutineService.ts";
 
 /**
@@ -36,11 +37,15 @@ export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, 
   ).pipe(Layer.provide(inner));
 
 /**
- * Bots whose routine runs wake them only when needed, the routines they own, and the cards in
- * their chats that wait on Julio.
+ * Bots whose routine runs wake them only when needed, the routines they own, the cards in their
+ * chats that wait on Julio, and the open work each one owes him.
  */
 export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R>) =>
-  decorateBots(bots).pipe(
-    Layer.provideMerge(RoutineService.layer),
-    Layer.provideMerge(NukoBotChat.layer),
+  OpenWork.layer.pipe(
+    Layer.provideMerge(
+      decorateBots(bots).pipe(
+        Layer.provideMerge(RoutineService.layer),
+        Layer.provideMerge(NukoBotChat.layer),
+      ),
+    ),
   );

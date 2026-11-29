@@ -109,6 +109,13 @@ export const NukoMemoryUndoInput = Schema.Struct({
 });
 export type NukoMemoryUndoInput = typeof NukoMemoryUndoInput.Type;
 
+/** Julio dismisses one item of a Bot's open work from his list: it closes without a report. */
+export const NukoOpenWorkDismissInput = Schema.Struct({
+  threadId: ThreadId,
+  itemId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+});
+export type NukoOpenWorkDismissInput = typeof NukoOpenWorkDismissInput.Type;
+
 export class NukoBotChatError extends Schema.TaggedError<NukoBotChatError>()("NukoBotChatError", {
   message: Schema.String,
 }) {}
@@ -117,6 +124,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   subscribe: "nuko.botChat.subscribe",
   decideProposal: "nuko.botChat.decideProposal",
   undoMemory: "nuko.botChat.undoMemory",
+  dismissOpenWork: "nuko.botChat.dismissOpenWork",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -138,11 +146,17 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: NukoMemorySave,
     error,
   }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork, {
+    payload: NukoOpenWorkDismissInput,
+    success: Schema.Struct({ closed: Schema.Boolean }),
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
 } as const;
 
 export const NUKO_BOT_CHAT_RPC_SCOPES = {
@@ -154,4 +168,5 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.subscribe]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
 } as const;

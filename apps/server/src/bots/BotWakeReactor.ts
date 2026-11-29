@@ -2,6 +2,7 @@ import { CommandId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -11,6 +12,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
+import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import * as BotService from "./BotService.ts";
 
 /**
@@ -65,6 +67,11 @@ const make = Effect.gen(function* () {
   });
 
   const nukoProgress = makeNukoBotProgress(engine, projections); // nuko:
+  // nuko: what each Bot owes Julio. Optional, so tests built without it still wake Bots.
+  const nukoOpenWork = yield* Effect.serviceOption(NukoOpenWork.OpenWork);
+  const nukoOpenWorkOn = (
+    run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
+  ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
 
   const start: BotWakeReactor["Service"]["start"] = Effect.fn("BotWakeReactor.start")(function* () {
     const events = yield* hub.subscribe({
@@ -75,6 +82,7 @@ const make = Effect.gen(function* () {
       Stream.runForEach(events, (event) =>
         bots.handleMilestone(event).pipe(
           Effect.andThen(nukoProgress.onRunSettled(event)), // nuko: an idle Bot shows no line
+          Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onMilestone(event))), // nuko:
           Effect.ignoreCause({ log: true }),
         ),
       ),
@@ -84,6 +92,7 @@ const make = Effect.gen(function* () {
         releaseBotQuestion(event).pipe(
           Effect.ignoreCause({ log: true }),
           Effect.andThen(nukoProgress.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
+          Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
         ),
       ).pipe(Effect.ignoreCause({ log: true })),
     );

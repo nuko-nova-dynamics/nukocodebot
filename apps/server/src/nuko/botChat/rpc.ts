@@ -3,18 +3,21 @@ import {
   NukoBotChatError,
   type NukoBotChatStateInput,
   type NukoMemoryUndoInput,
+  type NukoOpenWorkDismissInput,
   type NukoProposalDecideInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
 /** The WebSocket handlers for a Bot's chat cards. */
 export const nukoBotChatRpcHandlers = Effect.gen(function* () {
   // Optional, so servers and tests built without it still serve every other RPC.
   const service = yield* Effect.serviceOption(NukoBotChat);
+  const openWork = yield* Effect.serviceOption(OpenWork);
   const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
   return {
     [NUKO_BOT_CHAT_WS_METHODS.subscribe]: (input: NukoBotChatStateInput) =>
@@ -23,5 +26,16 @@ export const nukoBotChatRpcHandlers = Effect.gen(function* () {
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.decide(input),
     [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: (input: NukoMemoryUndoInput) =>
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.undo(input),
+    [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: (input: NukoOpenWorkDismissInput) =>
+      Option.isNone(openWork)
+        ? Effect.fail(new NukoBotChatError({ message: "This server has no open work." }))
+        : openWork.value
+            .close({
+              botThreadId: input.threadId,
+              id: input.itemId,
+              reason: "Dismissed by Julio.",
+              by: "julio",
+            })
+            .pipe(Effect.map((closed) => ({ closed }))),
   } as const;
 });

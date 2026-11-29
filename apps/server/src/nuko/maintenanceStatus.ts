@@ -10,6 +10,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -20,7 +21,9 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { chiefLinkHealth, checkLinkHealth, NukoLinkHealth } from "./linkHealth.ts";
 import { NUKO_MAINTENANCE_MESSAGE_PREFIX } from "./notifications/messagedKind.ts";
+import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 
 const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/));
 const Result = Schema.Struct({
@@ -104,8 +107,12 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
 
 const Status = Tool.make("t3_bot_nuko_status", {
   description:
-    "Read the last Nuko catch-up and service update, including failed steps and upstream commits.",
-  success: Schema.Struct({ catchUp: Schema.NullOr(Result), update: Schema.NullOr(Result) }),
+    "Read the last Nuko catch-up and service update, including failed steps and upstream commits. The chief also gets each linked machine: reachable or not, and when its link expires.",
+  success: Schema.Struct({
+    catchUp: Schema.NullOr(Result),
+    update: Schema.NullOr(Result),
+    links: Schema.optional(Schema.Array(NukoLinkHealth)),
+  }),
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies: [
@@ -137,9 +144,17 @@ const handlers = McpToolAccess.toLayer(NukoMaintenanceToolkit, {
       }
       const { baseDir } = yield* ServerConfig.ServerConfig;
       const path = yield* Path.Path;
+      const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+      const chief =
+        Option.isSome(threads) &&
+        (yield* threads.value
+          .getThreadShell(thread.threadId)
+          .pipe(Effect.orElseSucceed(() => null)))?.botConfig?.chief === true;
+      const links = chief ? yield* chiefLinkHealth : null;
       return {
         catchUp: yield* readStatus(decodeResult, path.join(baseDir, "catch-up", "last.json")),
         update: yield* readStatus(decodeResult, path.join(baseDir, "update", "last.json")),
+        ...(links === null ? {} : { links }),
       };
     }),
   ),
@@ -234,5 +249,16 @@ export function registerNukoMaintenance(
     Effect.forkScoped({ startImmediately: true }),
     Effect.asVoid,
   );
-  return Layer.merge(register(NukoMaintenanceToolkit, handlers), Layer.effectDiscard(delivery));
+  const linkHealth = checkLinkHealth().pipe(
+    Effect.catchCause((cause) => Effect.logWarning("Could not check Nuko link health.", { cause })),
+    Effect.andThen(Effect.sleep(OPEN_WORK_THRESHOLDS.linkProbeEveryMs)),
+    Effect.forever,
+    Effect.forkScoped({ startImmediately: true }),
+    Effect.asVoid,
+  );
+  return Layer.mergeAll(
+    register(NukoMaintenanceToolkit, handlers),
+    Layer.effectDiscard(delivery),
+    Layer.effectDiscard(linkHealth),
+  );
 }

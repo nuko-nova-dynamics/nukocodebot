@@ -145,6 +145,14 @@ Replaying three days of upstream history showed conflicts on most nights, so the
 - The rules ask the bot to revise when Julio corrects it, states a lasting preference, or a line no longer matches how he works, in his terms, and to tell him in one line what changed.
 - A "previous versions" control on the bot's page is a follow-up, after the panel redesign.
 
+### P29. A Bot's open work
+
+- Every thread a Bot launches, delegates or hands to another Bot is an item of open work on the Bot's home server, in `nuko_open_work`; a later message to that thread moves the open item to its new run and never starts one. States: running, needs input, ended, reported, closed.
+- An item is reported only when the Bot marks it (`t3_bot_open_work_reported`) and the server sees that something reached Julio in that same turn after the item ended (`apps/server/src/nuko/openWork/reported.ts`). Closing needs a reason, and Julio sees recent closures on the Bot's page.
+- An item that ended unreported wakes its Bot once after 10 minutes; after an hour it reaches Julio's **Needs you** list, and the push relay raises it as that Bot's `message` kind under its settings, without touching the Bot's own last message. A running item with no activity for 45 minutes wakes its Bot once. Thresholds live in `apps/server/src/nuko/openWork/thresholds.ts`. Wakes go through `deliverWake` with their own ids, once per item, round and kind, and only a delivered wake counts.
+- A copy rides on the Bot's config, for the web panel, the sidebar hover, `t3_bot_memory_read`, push and the standby copy: every item on Julio's list, up to 20 others and 5 recent closures. Its fields are optional, so older clients and peers drop them. The phone shows the list in a later package.
+- The chief's `t3_bot_nuko_status` lists each linked machine, reachable or not, with its link's expiry; a link ending within 3 days or a machine unreachable for a day wakes the chief once.
+
 ### Later packages (do not start)
 
 None listed.

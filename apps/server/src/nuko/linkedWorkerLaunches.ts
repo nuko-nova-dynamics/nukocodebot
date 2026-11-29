@@ -26,6 +26,7 @@ import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import type { PeerForwarding } from "../peer/PeerForwarding.ts";
 import type { PeerLinks } from "../peer/PeerLinks.ts";
+import type { OpenWork } from "./openWork/OpenWorkService.ts";
 
 const Launch = ProjectToolkit.tools.t3_thread_launch;
 const Pending = Schema.fromJsonString(
@@ -81,7 +82,37 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
   forwarding: Pick<PeerForwarding["Service"], "call">,
   bots: BotService["Service"],
   links: Pick<PeerLinks["Service"], "get">,
+  openWork?: Pick<OpenWork["Service"], "linkedOpened">,
 ) {
+  /** The launch or follow-up is open work of the Bot until it reports the outcome. */
+  const recordOpenWork = (input: {
+    readonly botThreadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly runId: OrchestratorMcpThreadSendResult["runId"] | null;
+    readonly title: string;
+    readonly scope: McpInvocationScope;
+    readonly kind: "assignment" | "followUp";
+  }) =>
+    openWork === undefined
+      ? Effect.void
+      : links.get(input.environmentId).pipe(
+          Effect.map(Option.match({ onNone: () => undefined, onSome: (link) => link.label })),
+          Effect.orElseSucceed(() => undefined),
+          Effect.flatMap((machine) =>
+            openWork.linkedOpened({
+              botThreadId: input.botThreadId,
+              environmentId: input.environmentId,
+              threadId: input.threadId,
+              runId: input.runId,
+              title: input.title,
+              machine,
+              kind: input.kind,
+              // A recovered launch has no caller left to attest its run.
+              callerRun: input.scope.nukoCallerRun ?? null,
+            }),
+          ),
+        );
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig;
@@ -173,6 +204,17 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
       pending.environmentId,
       { ...pending.params, clientRequestId: pending.requestId },
     );
+    // The round exists before the watch, so a worker that ends at once still ends its round.
+    // A crash in between leaves the pending file, and its retry finds the same round.
+    yield* recordOpenWork({
+      botThreadId: pending.botThreadId,
+      environmentId: pending.environmentId,
+      threadId: result.threadId,
+      runId: result.runId,
+      title: pending.params.title,
+      scope,
+      kind: "assignment",
+    });
     yield* bots
       .addWatch(pending.botThreadId, {
         environmentId: pending.environmentId,
@@ -271,6 +313,17 @@ export const linkedWorkerLaunches = Effect.fn("Nuko.linkedWorkerLaunches")(funct
     if (tool.name === "t3_thread_send") {
       const result = yield* forwarding.call(scope, tool, environmentId, params);
       const { threadId, runId } = result as OrchestratorMcpThreadSendResult;
+      // The new round exists before the watch moves to its run.
+      yield* recordOpenWork({
+        botThreadId,
+        environmentId,
+        threadId,
+        runId,
+        title: (params as { readonly message?: string }).message?.split("\n")[0] ?? "",
+        scope,
+        // A send never starts open work; it moves an open item on to its new run.
+        kind: "followUp",
+      });
       yield* bots
         .addWatch(botThreadId, { environmentId, threadId, runId, reason: "launched" })
         .pipe(Effect.mapError(storageError));

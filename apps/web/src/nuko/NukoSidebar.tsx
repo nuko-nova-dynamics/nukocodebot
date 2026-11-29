@@ -4,6 +4,7 @@ import {
   createNukoBotsWorkerRequestsAtom,
   nukoNeedsYou,
   type NukoNeedsYouItem,
+  nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
 import { routineApprovals } from "@t3tools/client-runtime/nuko/routines";
@@ -27,6 +28,7 @@ import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
 import { botWorkerRequestsAtom, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
+import { botChatEnvironment } from "./botUi/state";
 import { routineEnvironment } from "./routines/state";
 
 // One step of the reporting tree; a few levels still leave room for the name.
@@ -98,6 +100,48 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
   );
 }
 
+/** Work a Bot never reported: open the Bot to ask it, or dismiss the item from Julio's list. */
+function UnreportedActions(props: {
+  bot: EnvironmentThreadShell;
+  itemId: string;
+  onNavigate: (threadRef: ScopedThreadRef) => void;
+}) {
+  const gt = useGT();
+  const { bot } = props;
+  const dismiss = useAtomCommand(botChatEnvironment.dismissOpenWork, {
+    label: "dismiss open work",
+  });
+  const canDismiss = useAtomValue(
+    botChatEnvironment.dismissOpenWork.permissionAtom(bot.environmentId),
+  );
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="flex gap-1.5 ps-8 pe-2 pb-1.5">
+      <Button
+        size="compact"
+        variant="outline"
+        onClick={() => props.onNavigate(scopeThreadRef(bot.environmentId, bot.id))}
+      >
+        {gt("Open Bot", { $context: "button: open the Bot's chat" })}
+      </Button>
+      <Button
+        size="compact"
+        variant="ghost"
+        disabled={!canDismiss || busy}
+        onClick={() => {
+          setBusy(true);
+          void dismiss({
+            environmentId: bot.environmentId,
+            input: { threadId: bot.id, itemId: props.itemId },
+          }).finally(() => setBusy(false));
+        }}
+      >
+        {gt("Dismiss", { $context: "button: remove an item from the Needs you list" })}
+      </Button>
+    </div>
+  );
+}
+
 function NeedsYouRow(props: {
   item: NukoNeedsYouItem<EnvironmentThreadShell>;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -108,26 +152,33 @@ function NeedsYouRow(props: {
     props.item.question ??
     (kind === "routine"
       ? gt('Routine "{title}" waits for your OK', { title: props.item.routine?.title ?? "" })
-      : worker !== null
-        ? kind === "approval"
-          ? gt("{title} needs an approval", { title: worker.title })
-          : kind === "guest"
-            ? gt("{title} has a guest message", { title: worker.title })
-            : gt("{title} asks you something", { title: worker.title })
-        : kind === "approval"
-          ? gt("Needs an approval")
-          : kind === "guest"
-            ? gt("Has a guest message")
-            : kind === "message"
-              ? gt("Sent you a message")
-              : gt("Asks you something"));
-  // A worker's approval opens the worker, where every choice the request offers is shown.
-  const opens = kind === "approval" && worker !== null ? worker : bot;
+      : kind === "unreported"
+        ? gt("{title} finished, not reported", { title: props.item.openWork?.title ?? "" })
+        : worker !== null
+          ? kind === "approval"
+            ? gt("{title} needs an approval", { title: worker.title })
+            : kind === "guest"
+              ? gt("{title} has a guest message", { title: worker.title })
+              : gt("{title} asks you something", { title: worker.title })
+          : kind === "approval"
+            ? gt("Needs an approval")
+            : kind === "guest"
+              ? gt("Has a guest message")
+              : kind === "message"
+                ? gt("Sent you a message")
+                : gt("Asks you something"));
+  // A worker's approval opens the worker, where every choice the request offers is shown;
+  // unreported work opens the thread that did it.
+  const opens =
+    props.item.openWork?.thread ??
+    (kind === "approval" && worker !== null
+      ? scopeThreadRef(worker.environmentId, worker.id)
+      : scopeThreadRef(bot.environmentId, bot.id));
   return (
     <li>
       <button
         type="button"
-        onClick={() => props.onNavigate(scopeThreadRef(opens.environmentId, opens.id))}
+        onClick={() => props.onNavigate(opens)}
         className="flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm text-sidebar-foreground outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <span className="mt-0.5 flex shrink-0">
@@ -154,6 +205,13 @@ function NeedsYouRow(props: {
       {props.item.approval === undefined ||
       (!props.item.approval.yes && !props.item.approval.no) ? null : (
         <AnswerApproval approval={props.item.approval} />
+      )}
+      {props.item.openWork === undefined ? null : (
+        <UnreportedActions
+          bot={bot}
+          itemId={props.item.openWork.id}
+          onNavigate={props.onNavigate}
+        />
       )}
     </li>
   );
@@ -199,7 +257,10 @@ export function NukoNeedsYou(props: {
   const now = useNow(nextChangeAt);
   const workerApprovals = nukoWorkerApprovalItems(props.botGroups, workerRequests, now);
   if (workerApprovals.nextChangeAt !== nextChangeAt) setNextChangeAt(workerApprovals.nextChangeAt);
-  const items = nukoNeedsYou(props.botGroups, approvals, workerApprovals.items);
+  const items = [
+    ...nukoNeedsYou(props.botGroups, approvals, workerApprovals.items),
+    ...nukoUnreportedWork(props.botGroups),
+  ].toSorted((left, right) => right.since.localeCompare(left.since));
   if (items.length === 0) return null;
   return (
     <section aria-label={gt("Needs you")} className="mb-2">

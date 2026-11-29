@@ -15,6 +15,7 @@ import {
   type NukoBotWorkerRequest,
   nukoBotTreeOf,
   nukoNeedsYou,
+  nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "./botChain.ts";
 
@@ -197,6 +198,45 @@ describe("nukoNeedsYou", () => {
     ]);
     expect(nukoNeedsYou(groups).map((item) => [item.bot.id, item.kind])).toEqual([
       ["asks", "question"],
+    ]);
+  });
+});
+
+describe("nukoUnreportedWork", () => {
+  it("lists only ended work the server moved to Julio's list, opening its own thread", () => {
+    const item = {
+      title: "Build the app",
+      threadId: ThreadId.make("build"),
+      startedAt: "2026-11-29T10:00:00.000Z",
+      changedAt: "2026-11-29T11:00:00.000Z",
+    };
+    const nico = shell("nico", { bot: {} });
+    const bot = {
+      ...nico,
+      botConfig: {
+        ...nico.botConfig!,
+        openWork: [
+          { ...item, id: "late", state: "ended" as const, unreported: true as const },
+          { ...item, id: "fresh", state: "ended" as const },
+          {
+            ...item,
+            id: "remote",
+            state: "ended" as const,
+            unreported: true as const,
+            environmentId: EnvironmentId.make("builder"),
+          },
+          { ...item, id: "running", state: "running" as const },
+        ],
+      },
+    };
+    const quiet = { ...bot, botConfig: { ...bot.botConfig, notifications: { message: "off" } } };
+    // A Bot whose messages are off keeps its unreported work on its own page only.
+    expect(nukoUnreportedWork(groupBots([quiet as typeof bot]))).toEqual([]);
+    expect(
+      nukoUnreportedWork(groupBots([bot])).map((entry) => [entry.kind, entry.openWork?.thread]),
+    ).toEqual([
+      ["unreported", scopeThreadRef(EnvironmentId.make("home"), ThreadId.make("build"))],
+      ["unreported", scopeThreadRef(EnvironmentId.make("builder"), ThreadId.make("build"))],
     ]);
   });
 });

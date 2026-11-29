@@ -1,0 +1,36 @@
+/**
+ * When open work and links wake a Bot or reach Julio. Change them here.
+ *
+ * `NUKO_OPEN_WORK_TIME_SCALE` divides every time below, for a manual test with two servers
+ * (60 turns ten minutes into ten seconds). Never set it on a real server.
+ */
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+const scale = (() => {
+  const value = Number(process.env.NUKO_OPEN_WORK_TIME_SCALE ?? "1");
+  return Number.isFinite(value) && value >= 1 ? value : 1;
+})();
+const scaled = (ms: number) => Math.max(1_000, Math.round(ms / scale));
+
+export const OPEN_WORK_THRESHOLDS = {
+  /** An item that ended and was not reported wakes its Bot once, naming it. */
+  unreportedWakeMs: scaled(10 * MINUTE),
+  /** Still unreported this long after it ended: it goes on Julio's list as finished, not reported. */
+  unreportedEscalateMs: scaled(60 * MINUTE),
+  /** Running with no activity on its thread this long: it wakes its Bot once as stalled. */
+  stalledMs: scaled(45 * MINUTE),
+  /** Reported and closed items are kept this long, then pruned. */
+  keepSettledMs: scaled(7 * DAY),
+  /** At most this many settled items per Bot are kept, however recent. */
+  keepSettledPerBot: 50,
+  /** How often the server checks for due wakes. */
+  sweepEveryMs: scaled(MINUTE),
+  /** A link that ends within this time wakes the chief once. */
+  linkExpiresSoonMs: scaled(3 * DAY),
+  /** A linked machine unreachable this long wakes the chief once. */
+  linkUnreachableMs: scaled(DAY),
+  /** How often linked machines are probed for the chief. */
+  linkProbeEveryMs: scaled(10 * MINUTE),
+} as const;

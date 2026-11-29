@@ -11,6 +11,7 @@ import { BotRoutinesSection } from "../routines/BotRoutinesSection";
 import { NukoBotStandby } from "../standby/NukoBotStandby";
 import { NukoBotAvatarPicker } from "./NukoBotAvatarPicker";
 import { NukoBotLibrary } from "./NukoBotLibrary";
+import { NukoBotOpenWork } from "./NukoBotOpenWork";
 import { useNukoRoutineFocus } from "./botPanelFocus";
 
 type Tab = "activity" | "library" | "settings";
@@ -18,8 +19,9 @@ type Tab = "activity" | "library" | "settings";
 const AVATAR_PX = 64;
 
 /**
- * A Bot's panel: its avatar and name, then what it does (routines, where it runs, workers), what
- * it has made (pages and media), and how it is set up (instructions, chain, projects, alerts).
+ * A Bot's panel: its avatar and name, then what it does (routines, where it runs, open work,
+ * workers), what it has made (pages and media), and how it is set up (instructions, chain,
+ * projects, alerts).
  */
 export function NukoBotPanel(props: {
   threadRef: ScopedThreadRef;
@@ -80,6 +82,7 @@ export function NukoBotPanel(props: {
               <NukoBotStandby threadRef={props.threadRef} />
             </div>
           </ThreadDetailsSection>
+          <NukoBotOpenWork threadRef={props.threadRef} />
           {props.workers}
         </Tabs.Panel>
         <Tabs.Panel value="library" keepMounted>

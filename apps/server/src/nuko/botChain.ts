@@ -9,6 +9,7 @@ import {
   nukoNotificationsRefusal,
   nukoReportsTo,
   nukoRestoreRepair,
+  NukoOpenWorkItem,
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   type OrchestrationV2ServerCommand,
@@ -75,15 +76,26 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   if (update === undefined) return;
   if (thread.botConfig == null)
     return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
-  const { messagedKind, messagePreview, progress, ...settings } = update;
+  const { messagedKind, messagePreview, progress, openWork, openWorkHidden, ...settings } = update;
   if (
     progress !== undefined &&
+    (messagedKind !== undefined ||
+      messagePreview !== undefined ||
+      openWork !== undefined ||
+      openWorkHidden !== undefined ||
+      command.botMessagedAt !== undefined ||
+      Object.values(settings).some((value) => value !== undefined))
+  ) {
+    return yield* Effect.fail("A Bot's progress line changes on its own.");
+  }
+  if (
+    (openWork !== undefined || openWorkHidden !== undefined) &&
     (messagedKind !== undefined ||
       messagePreview !== undefined ||
       command.botMessagedAt !== undefined ||
       Object.values(settings).some((value) => value !== undefined))
   ) {
-    return yield* Effect.fail("A Bot's progress line changes on its own.");
+    return yield* Effect.fail("A Bot's open work changes on its own.");
   }
   if (
     command.botMuteChildren !== undefined ||
@@ -152,11 +164,16 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
   if (refusal !== null) return yield* Effect.fail(refusal);
 });
 
-// A progress line moves nothing in the chain, so it skips the lock every chain change takes.
+// A progress line or open work moves nothing in the chain, so it skips the lock chain changes take.
 const progressOnly = (update: NukoBotChainUpdate | undefined) =>
   update !== undefined &&
-  update.progress !== undefined &&
-  Object.entries(update).every(([key, value]) => key === "progress" || value === undefined);
+  (update.progress !== undefined ||
+    update.openWork !== undefined ||
+    update.openWorkHidden !== undefined) &&
+  Object.entries(update).every(
+    ([key, value]) =>
+      key === "progress" || key === "openWork" || key === "openWorkHidden" || value === undefined,
+  );
 
 const changesChain = (command: OrchestrationV2ServerCommand) =>
   (command.type === "thread.metadata.update" &&
@@ -315,6 +332,8 @@ export const NukoMemoryReadFields = {
   reportsTo: Schema.optional(ChainBot),
   reportsToYou: Schema.optional(Schema.Array(ChainBot)),
   ...NukoMemoryReadProjectFields,
+  /** Threads you started or handed work to that you still owe Julio a result for. */
+  openWork: Schema.optional(Schema.Array(NukoOpenWorkItem)),
 };
 
 const chainBot = (bot: NukoNamedChainBot) => ({
@@ -322,6 +341,12 @@ const chainBot = (bot: NukoNamedChainBot) => ({
   name: bot.name,
   ...(bot.botConfig?.title === undefined ? {} : { title: bot.botConfig.title }),
 });
+
+/** The Bot's open items, without the ones it closed, which are shown only to Julio. */
+const nukoMemoryReadOpenWork = (items: ReadonlyArray<NukoOpenWorkItem> | undefined) => {
+  const open = items?.filter((item) => item.state !== "closed") ?? [];
+  return open.length === 0 ? {} : { openWork: open };
+};
 
 /** The calling Bot's title, whom it reports to, who reports to it, and the projects it looks after. */
 export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
@@ -349,5 +374,6 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
     ...(manager === undefined ? {} : { reportsTo: chainBot(manager) }),
     ...(reports.length === 0 ? {} : { reportsToYou: reports.map(chainBot) }),
     ...(yield* nukoMemoryReadProjects(me, roster, scope.environmentId)),
+    ...nukoMemoryReadOpenWork(me.botConfig?.openWork),
   };
 });
