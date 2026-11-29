@@ -17,6 +17,10 @@ agent="$HOME/Library/LaunchAgents/$label.plist"
 here="$(cd "$(dirname "$0")" && pwd)"
 
 mkdir -p "$state" "$(dirname "$agent")" "$NUKO_DESKTOP_UPDATE_DIRECTORY"
+mkdir -p "$state/verifier"
+for file in acceptance.ts maintenance.ts merge.ts; do
+  install -m 600 "$here/$file" "$state/verifier/$file"
+done
 install -m 700 "$here/update-desktop-mac.sh" "$state/publish.sh"
 plist=$(mktemp "$state/launch-agent.XXXXXX")
 trap 'rm -f "$plist"' EXIT

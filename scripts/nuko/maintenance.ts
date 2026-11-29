@@ -46,6 +46,75 @@ export function atomicJson(file: string, data: unknown, retryRename = false) {
   }
 }
 
+export function refreshMaintenance(root: string, build: string, repo: string) {
+  const target = NodePath.join(root, "maintenance");
+  const source = NodePath.join(build, "scripts", "nuko");
+  const files = [
+    "serve.sh",
+    "runtime.sh",
+    "nightly.sh",
+    "update.sh",
+    "service.ts",
+    "maintenance.ts",
+    "catch-up.ts",
+    "merge.ts",
+    "acceptance.ts",
+    "install-routine.ts",
+    "test-baseline.ts",
+    "upstream-test-failures.json",
+    "windows-task.ps1",
+    "windows-launch.ps1",
+    "windows-serve.ts",
+    "windows-shutdown.mjs",
+    "package.json",
+    "config.json",
+  ];
+  NodeFS.mkdirSync(target, { recursive: true, mode: 0o700 });
+  const stage = NodeFS.mkdtempSync(NodePath.join(target, ".refresh-"));
+  const backups = NodePath.join(stage, "previous");
+  const replaced: Array<{ file: string; hadPrevious: boolean }> = [];
+  let keepBackups = false;
+  try {
+    NodeFS.mkdirSync(backups);
+    for (const file of files) {
+      if (file === "config.json") {
+        atomicJson(NodePath.join(stage, file), { repo });
+        continue;
+      }
+      NodeFS.copyFileSync(
+        NodePath.join(file === "package.json" ? build : source, file),
+        NodePath.join(stage, file),
+      );
+      NodeFS.chmodSync(NodePath.join(stage, file), file.endsWith(".sh") ? 0o700 : 0o600);
+    }
+    for (const file of files) {
+      const destination = NodePath.join(target, file);
+      const hadPrevious = NodeFS.existsSync(destination);
+      if (hadPrevious) NodeFS.copyFileSync(destination, NodePath.join(backups, file));
+      NodeFS.renameSync(NodePath.join(stage, file), destination);
+      replaced.push({ file, hadPrevious });
+    }
+  } catch (error) {
+    for (const { file, hadPrevious } of replaced.reverse()) {
+      const destination = NodePath.join(target, file);
+      try {
+        if (hadPrevious) NodeFS.renameSync(NodePath.join(backups, file), destination);
+        else NodeFS.rmSync(destination);
+      } catch {
+        keepBackups = true;
+      }
+    }
+    throw new Error(
+      keepBackups
+        ? `Could not restore all maintenance files. Backups are in ${backups}.`
+        : "Could not refresh Nuko's installed maintenance files.",
+      { cause: error },
+    );
+  } finally {
+    if (!keepBackups) NodeFS.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
 export function pointLink(file: string, target: string, filePointer = windows) {
   if (filePointer) {
     atomicJson(file, target, true);
@@ -246,7 +315,8 @@ export type Result = {
   reason: string | null;
   logPath: string;
   commit: string | null;
-  upstream: { bots: string | null; main: string | null };
+  upstream: { main: string | null };
+  botPaths?: string[] | undefined;
   threadId?: string | undefined;
 };
 
@@ -290,7 +360,7 @@ export async function job(
     step: null,
     reason: null,
     commit: null,
-    upstream: { bots: null, main: null },
+    upstream: { main: null },
   };
   const note = (message: string) => NodeFS.appendFileSync(logPath, `${message}\n`, { mode: 0o600 });
   const completedFile = NodePath.join(folder, "completed.json");
@@ -346,7 +416,12 @@ export async function job(
     observe?.(result);
     const persist = record(result);
     if (persist) atomicJson(NodePath.join(folder, "last.json"), result);
-    if (persist && alertOnFailure && result.status === "failed") {
+    if (
+      persist &&
+      alertOnFailure &&
+      (result.status === "failed" ||
+        (kind === "catch-up" && !result.threadId && result.botPaths?.length))
+    ) {
       const pending = NodePath.join(root, "maintenance-failures");
       NodeFS.mkdirSync(pending, { mode: 0o700, recursive: true });
       atomicJson(NodePath.join(pending, `${id}.json`), { ...result, kind });

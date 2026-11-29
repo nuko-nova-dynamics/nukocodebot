@@ -7,7 +7,7 @@ Status: accepted (Julio, grilling rounds 1 to 4; answers in `docs/grilling/t3-bo
 
 Nico ran on Hermes Agent. On 2026-11-28 he became a chief of staff there, with a task board, a check-in, specialist bots and a memory stack. The same day Julio rejected Hermes as the place he works with his bots: he dislikes its phone and desktop apps, finds the setup not his, and already lives in T3 Code. He wants everything in one app.
 
-T3 Code (MIT) has an unmerged branch, `feat/coordinators-v2`, that adds Bots: a named conversation that never closes, hands work to threads, and asks the person only what is theirs. It lacks a hierarchy, shared memory, routines and per-bot notifications, and it forbids a bot from doing anything itself. T3 Code closes outside feature pull requests, so nothing we add can go upstream.
+T3 Code (MIT) had an upstream branch, `feat/coordinators-v2`, that introduced Bots: a named conversation that never closes, hands work to threads, and asks the person only what is theirs. That branch lacked a hierarchy, shared memory, routines and per-bot notifications, and it forbade a bot from doing anything itself. T3 Code closes outside feature pull requests, so nothing we add can go upstream.
 
 ## Decision
 

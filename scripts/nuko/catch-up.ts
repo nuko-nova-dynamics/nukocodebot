@@ -7,7 +7,6 @@ import {
   fetchUpstream,
   firstAccepted,
   readAcceptance,
-  upstreamNames,
   type UpstreamTips,
 } from "./acceptance.ts";
 import {
@@ -31,7 +30,7 @@ import {
   withServer,
   worktree,
 } from "./maintenance.ts";
-import { ancestor, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
+import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
 import { verifyBaseline } from "./test-baseline.ts";
 
 const [phase] = process.argv[2]?.startsWith("--") ? [] : process.argv.splice(2, 1);
@@ -60,6 +59,7 @@ type Prepared = {
   tips: UpstreamTips;
   scratch: string;
   cwd: string;
+  botPaths?: string[];
   acceptance?: string | undefined;
   verdict?: { tree: string; commit: string; passed: boolean } | null;
 };
@@ -92,31 +92,38 @@ await job(
 
     async function merge(prepared: Prepared) {
       const { cwd, base, tips } = prepared;
-      for (const name of upstreamNames) {
-        const tip = tips[name];
-        if (ancestor(cwd, tip, "HEAD")) continue;
-        step(`Merge upstream ${name}`);
-        const prior = git(cwd, "rev-parse", "HEAD");
-        if (!pendingMerge(cwd)) {
-          run(cwd, "git", ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", tip]);
-          if (!pendingMerge(cwd)) throw new Error("Git did not leave a pending merge.");
-          await resolveMerge(cwd, tips.main, note);
+      const tip = tips.main;
+      if (ancestor(cwd, tip, "HEAD")) return [];
+      step("Merge upstream main");
+      const prior = git(cwd, "rev-parse", "HEAD");
+      if (!pendingMerge(cwd)) {
+        run(cwd, "git", ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", tip]);
+        if (!pendingMerge(cwd)) throw new Error("Git did not leave a pending merge.");
+        const collisions = preserveOwnedBots(cwd, tip);
+        prepared.botPaths = collisions;
+        save(prepared);
+        result.botPaths = collisions;
+        if (collisions.length > 0) {
+          const message = `Ignored upstream changes at Nuko-owned Bot paths. Report to Julio: ${JSON.stringify(collisions)}`;
+          note(message);
+          console.log(message);
         }
-        const conflicts = unstaged(cwd);
-        if (conflicts.length > 0) {
-          note(`Unresolved paths: ${JSON.stringify(conflicts)}`);
-          return conflicts;
-        }
-        git(cwd, "add", "-A");
-        try {
-          verifyMigrations(cwd, [base, prior, tip]);
-        } catch (error) {
-          if (!(error instanceof Error) || error.constructor !== Error) throw error;
-          note(error.message);
-          return [migrationFile];
-        }
-        git(cwd, "commit", "--no-edit");
+        await resolveMerge(cwd, tip, note);
       }
+      const conflicts = unstaged(cwd);
+      if (conflicts.length > 0) {
+        note(`Unresolved paths: ${JSON.stringify(conflicts)}`);
+        return conflicts;
+      }
+      git(cwd, "add", "-A");
+      try {
+        verifyMigrations(cwd, [base, prior, tip]);
+      } catch (error) {
+        if (!(error instanceof Error) || error.constructor !== Error) throw error;
+        note(error.message);
+        return [migrationFile];
+      }
+      git(cwd, "commit", "--no-edit");
       return [];
     }
 
@@ -125,7 +132,7 @@ await job(
       step("Check for running threads");
       idle();
       if (!state) {
-        step("Fetch Nuko main and both upstream branches");
+        step("Fetch Nuko main and upstream main");
         assertRemote(repo, "origin", sandbox);
         assertRemote(repo, "upstream", sandbox);
         git(repo, "fetch", "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
@@ -138,13 +145,9 @@ await job(
         const { record, ref } = readAcceptance(repo, root);
         if (record && !ancestor(repo, record.commit, base))
           throw new Error("Nuko main diverged from the last accepted catch-up.");
-        for (const name of upstreamNames) {
-          const previous = record?.upstream[name] ?? firstAccepted[name];
-          if (!ancestor(repo, previous, base) || !ancestor(repo, previous, tips[name]))
-            throw new Error(
-              `Upstream ${name} no longer includes the last accepted commit ${previous}.`,
-            );
-        }
+        const previous = record?.upstream.main ?? firstAccepted.main;
+        if (!ancestor(repo, previous, base) || !ancestor(repo, previous, tips.main))
+          throw new Error(`Upstream main no longer includes the last accepted commit ${previous}.`);
         const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "nightly-"));
         state = {
           night: result.night,
@@ -159,6 +162,7 @@ await job(
       }
 
       result.upstream = state.tips;
+      result.botPaths = state.botPaths;
       result.commit = state.base;
       const conflicts = await merge(state);
       console.log(JSON.stringify({ worktree: state.cwd, unresolved: conflicts }));
@@ -190,7 +194,7 @@ await job(
       const checks = async () => {
         const { vp, env } = toolchain(cwd);
         step("Verify migration manifests and generated files");
-        verifyMigrations(cwd, [base, ...Object.values(tips)]);
+        verifyMigrations(cwd, [base, tips.main]);
         if (run(cwd, "git", ["diff", "--cached", "--check", base]).status !== 0) {
           throw new Error("The merge contains whitespace errors or conflict markers.");
         }
@@ -275,8 +279,8 @@ await job(
         git(cwd, "status", "--porcelain") !== ""
       )
         throw new Error("The worktree changed after verification. Run verify again.");
-      if (![base, ...Object.values(tips)].every((parent) => ancestor(cwd, parent, commit)))
-        throw new Error("The verified commit does not contain Nuko main and both upstream tips.");
+      if (![base, tips.main].every((parent) => ancestor(cwd, parent, commit)))
+        throw new Error("The verified commit does not contain Nuko main and upstream main.");
       result.commit = commit;
       if (dryRun) {
         note(`Dry run verified ${tree} without publishing it.`);
@@ -287,7 +291,9 @@ await job(
       step("Publish accepted merge to Nuko main");
       idle();
       assertRemote(cwd, "origin", sandbox);
-      const record = { commit, upstream: tips };
+      const record = { commit, upstream: { main: tips.main } };
+      // Installed update timers still require this field. Both keys identify the same main tip.
+      const compatibleRecord = { commit, upstream: { ...record.upstream, bots: tips.main } };
       const acceptance = git(
         cwd,
         "commit-tree",
@@ -296,7 +302,7 @@ await job(
         commit,
         ...(prepared.acceptance ? ["-p", prepared.acceptance] : []),
         "-m",
-        JSON.stringify(record),
+        JSON.stringify(compatibleRecord),
       );
       git(
         cwd,
@@ -333,6 +339,7 @@ await job(
     }
     if (!state) throw new Error("Run prepare first.");
     result.upstream = state.tips;
+    result.botPaths = state.botPaths;
     result.commit = state.base;
     if (action === "verify") {
       await verify(state);

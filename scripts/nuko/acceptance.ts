@@ -5,7 +5,6 @@ import { git, json, run } from "./maintenance.ts";
 import { ancestor } from "./merge.ts";
 
 export const firstAccepted = {
-  bots: "9463416ae27924b34435809a684c5ed2666f2c01",
   main: "fa02e0d78135e4b06892ac35f62213f0e592aac7",
 };
 export type UpstreamTips = typeof firstAccepted;
@@ -14,26 +13,12 @@ export type Acceptance = { commit: string; upstream: UpstreamTips };
 export const acceptanceRef = "refs/heads/nuko-catch-up-accepted";
 const trackingRef = "refs/remotes/origin/nuko-catch-up-accepted";
 export const acceptanceRefspec = `+${acceptanceRef}*:${trackingRef}*`;
-export const upstreamRefs = {
-  bots: "feat/coordinators-v2",
-  main: "main",
-};
-export const upstreamNames = ["bots", "main"] as const;
 export const upstreamUrl = "https://github.com/pingdotgg/t3code.git";
 
 export function fetchUpstream(repo: string, remote: string): UpstreamTips {
-  const ref = (name: string) => `refs/remotes/upstream/${name}`;
-  const fetch = (name: string) =>
-    git(repo, "fetch", "--no-tags", remote, `+refs/heads/${name}:${ref(name)}`);
-  fetch(upstreamRefs.main);
-  const main = git(repo, "rev-parse", ref(upstreamRefs.main));
-  // Upstream deleted its bots branch on 2026-11-29. While it is absent there is one upstream
-  // line, so the bots tip is main's; a branch that comes back is followed again.
-  const listed = run(repo, "git", ["ls-remote", "--heads", remote, upstreamRefs.bots]);
-  if (listed.status !== 0) throw new Error("Could not list upstream branches.");
-  if (listed.stdout.trim() === "") return { bots: main, main };
-  fetch(upstreamRefs.bots);
-  return { bots: git(repo, "rev-parse", ref(upstreamRefs.bots)), main };
+  const ref = "refs/remotes/upstream/main";
+  git(repo, "fetch", "--no-tags", remote, `+refs/heads/main:${ref}`);
+  return { main: git(repo, "rev-parse", ref) };
 }
 
 export function readAcceptance(repo: string, root: string) {
@@ -47,16 +32,15 @@ export function readAcceptance(repo: string, root: string) {
       : undefined;
   if (record) {
     const sha = /^[a-f0-9]{40}$/;
-    if (
-      ![record.commit, record.upstream?.bots, record.upstream?.main].every((value) =>
-        sha.test(value),
-      )
-    )
+    if (![record.commit, record.upstream?.main].every((value) => sha.test(value)))
       throw new Error("The upstream acceptance record is invalid.");
     if (ref && git(repo, "rev-parse", `${ref}^1`) !== record.commit)
       throw new Error("The upstream acceptance record names a different commit.");
   }
-  return { ref, record };
+  return {
+    ref,
+    record: record && { commit: record.commit, upstream: { main: record.upstream.main } },
+  };
 }
 
 export function verifyUpdate(
@@ -65,16 +49,12 @@ export function verifyUpdate(
   tips: UpstreamTips,
   accepted: UpstreamTips,
 ) {
-  for (const name of upstreamNames) {
-    const common = run(repo, "git", ["merge-base", "--all", commit, tips[name]]);
-    if (common.status === 1) continue;
-    if (common.status !== 0) throw new Error(`Could not compare upstream ${name} history.`);
-    for (const sha of common.stdout.trim().split("\n")) {
-      // Upstream rebases its bots branch onto its main, so a commit Nuko shares with one line
-      // may have been accepted through the other.
-      if (!upstreamNames.some((line) => ancestor(repo, sha, accepted[line])))
-        throw new Error(`Nuko main contains unaccepted upstream ${name} commit ${sha}.`);
-    }
+  const common = run(repo, "git", ["merge-base", "--all", commit, tips.main]);
+  if (common.status === 1) return;
+  if (common.status !== 0) throw new Error("Could not compare upstream main history.");
+  for (const sha of common.stdout.trim().split("\n")) {
+    if (!ancestor(repo, sha, accepted.main))
+      throw new Error(`Nuko main contains unaccepted upstream main commit ${sha}.`);
   }
 }
 

@@ -1,15 +1,24 @@
 # Nuko: what we add to T3 Code's Bots
 
-Nuko is Julio's private build of T3 Code with his bots built in. It starts from upstream's unmerged branch `feat/coordinators-v2` (our `upstream-bots`), which already has a Bot: a thread with `botConfig`, notes, wake-ups from its workers, and web and mobile screens. Read `docs/user/bots.md` and `docs/internals/bots.md` first. Why Nuko exists: [0001-why-nuko.md](./0001-why-nuko.md). Words: [GLOSSARY.md](./GLOSSARY.md). Use those words in code, text and commits.
+Nuko is Julio's private build of T3 Code and follows upstream's nightly `main`. Nuko owns the Bots code it inherited from `feat/coordinators-v2`. Read [the Bot guide](../user/bots.md), [the Bot internals](../internals/bots.md), [why Nuko exists](./0001-why-nuko.md), and [the glossary](./GLOSSARY.md).
 
 ## Rules for every change
 
-1. **Separate files.** We catch up with upstream every night, and their branch gets rewritten. New code goes in new files under a `nuko` folder of the package it belongs to (`apps/server/src/nuko/`, `apps/web/src/nuko/`, `apps/mobile/src/features/nuko/`, `packages/contracts/src/nuko.ts`). An upstream file gets the smallest possible hook: an import and one call, marked with the comment `// nuko:` so the nightly job and reviewers can find every hook (`rg "// nuko:"`).
-2. **Additive data.** New fields are optional, with defaults that leave an upstream Bot unchanged. No change that makes Nuko's database unreadable by the next upstream version of the branch.
+1. **Nuko-owned files can be edited directly.** This includes the existing `nuko` modules and these inherited Bot files:
+
+   - Server implementation and tools in `apps/server/src/bots/` and `apps/server/src/mcp/toolkits/bot/`.
+   - Web UI in `apps/web/src/components/bot/`, plus `NewBotDialog.tsx`, `SidebarBotBlock.tsx`, `SidebarWorkersBlock.tsx`, `useThreadGroupingActions.ts` and web `src/state/botFiles.ts`.
+   - Mobile UI in `apps/mobile/src/features/bots/` and mobile `src/state/botFiles.ts`.
+   - `packages/contracts/src/bots.ts` and the `botAvatar`, `botFiles` and `threadGrouping` modules and tests in `packages/client-runtime/src/state/`.
+   - `docs/user/bots.md`, `docs/internals/bots.md` and `evals/mcp-tool-use/cases/bots.ndjson`.
+
+   Shared files inherited from upstream main, including orchestration, routes, migrations and client wiring, take only an import and one call marked `// nuko:`. Put new Nuko integration logic in a `nuko` module. If upstream main introduces its own file at a Nuko-owned Bot path, catch-up keeps Nuko's file. It also drops upstream additions inside Nuko-owned Bot folders. The agent reports the affected paths to Julio so he can decide whether to review upstream's implementation.
+
+2. **Additive data.** Add optional fields with defaults that preserve existing Bots. Keep existing Nuko databases readable across upgrades.
 3. **Upstream's rules still apply**: `AGENTS.md` (hit every surface: web, desktop, mobile; `vp run check:changed` before a push; tests next to the code).
 4. **Julio's definition wins** where upstream disagrees. Known cases are listed per package below.
 5. **Never touch the live installs.** `~/.t3/userdata` is the official app's data. Nuko's data is `~/.nuko`. Dev runs use `--home-dir ~/.nuko/dev --no-seed`.
-6. **Model-facing text** (bot instructions, tool descriptions) is plain, short, and tested with an eval case under `evals/` the way upstream's bot cases are. Nuko's cases go in `evals/mcp-tool-use/cases/nuko.ndjson`, never in an upstream case file: the runner reads every `.ndjson` in that folder, and upstream appends to its own files, so a line added there conflicts at the next catch-up.
+6. **Model-facing text** (bot instructions, tool descriptions) is plain, short, and tested with an eval case under `evals/` alongside the inherited Bot cases. Nuko's cases go in `evals/mcp-tool-use/cases/nuko.ndjson`, never in an upstream case file: the runner reads every `.ndjson` in that folder, and upstream appends to its own files, so a line added there conflicts at the next catch-up.
 
 ## Packages
 
@@ -56,9 +65,9 @@ Two separate jobs, because a server cannot restart itself from one of its own th
 
 **Catch-up** (one machine does it, the always-on Linux host):
 
-- `scripts/nuko/catch-up.ts` runs the steps of [CATCHING-UP.md](./CATCHING-UP.md) unattended in a worktree of its own: fetch both upstream refs, compare each with the last accepted commit (a rewritten Bots branch is a failure to report, not something to merge), merge with merge commits, reapply the product name with the rebrand script, regenerate catalogs and the lockfile, then run the rebrand check, `check:changed`, the Bot and Nuko tests and the old-to-new database test.
+- `scripts/nuko/catch-up.ts` runs the steps of [CATCHING-UP.md](./CATCHING-UP.md) unattended in a worktree of its own: fetch upstream main, check it still contains the last accepted upstream commit, and merge it, reapply the product name with the rebrand script, regenerate catalogs and the lockfile, then run the rebrand check, `check:changed`, the Bot and Nuko tests and the old-to-new database test.
 - A conflict or a failed check gets one repair attempt by an agent, started through the provider the machine is configured with (no model name in the script). If that fails, `main` is left alone.
-- On success it pushes `main`. Either way it writes `~/.nuko/catch-up/last.json`: status, both upstream commits, the failed step if any, and the log path.
+- On success it pushes `main`. Either way it writes `~/.nuko/catch-up/last.json`: status, the upstream main commit, the failed step if any, and the log path.
 - It starts at about 4 AM local time and only when no thread is running on that machine's Nuko. The schedule is a systemd timer (launchd on a Mac), not a routine, so it still runs when Nuko is down.
 
 **Service** (every machine that runs Nuko):
@@ -102,8 +111,8 @@ Two separate jobs, because a server cannot restart itself from one of its own th
 Replaying three days of upstream history showed conflicts on most nights, so the merge is an agent's job, not a script's with an agent as the exception. The checks and the push stay with the script: whoever did the work never approves it.
 
 - **Who runs it.** A routine owned by the chief (Julio can move it to another bot), once a night at about 4 AM, in a project that is the Nuko checkout on the always-on host. Each night is a fresh worker thread out of sight. A clean night ends silently; a failed one wakes the bot once, and the bot tells Julio which step failed and what it needs.
-- **The script becomes three commands** in `scripts/nuko/catch-up.ts`. `prepare`: check that nothing else is running (its own routine thread does not count), fetch, refuse a rewritten upstream branch, make the worktree, attempt both merges with the scripted resolutions, and print what is left unresolved. `verify`: reapply the name, regenerate catalogs and the lockfile, run every check and the database test, and record a verdict for that exact tree. `publish`: push only a tree that `verify` passed, with the lease, and record the accepted upstream commits.
-- **The agent's instructions** live in the repo (`scripts/nuko/catch-up-prompt.md`); the routine only points at that file. Run `prepare`. If nothing is unresolved, `verify` then `publish`. If something is, resolve it as [CATCHING-UP.md](./CATCHING-UP.md) says, keeping both sides' behavior and every migration id and name, then `verify`; fix and verify again at most three times. Never push by hand, never edit a check, a test list or the verdict, never touch anything outside the worktree. If it cannot get a passing verdict, leave `main` alone and say what failed.
+- **The script becomes three commands** in `scripts/nuko/catch-up.ts`. `prepare`: check that nothing else is running (its own routine thread does not count), fetch, refuse a rewritten upstream branch, make the worktree, attempt the upstream main merge with the scripted resolutions, and print what is left unresolved. `verify`: reapply the name, regenerate catalogs and the lockfile, run every check and the database test, and record a verdict for that exact tree. `publish`: push only a tree that `verify` passed, with the lease, and record the accepted upstream main commit.
+- **The agent's instructions** live in the repo (`scripts/nuko/catch-up-prompt.md`); the routine only points at that file. Run `prepare`. If nothing is unresolved, `verify` then `publish`. If something is, resolve it as [CATCHING-UP.md](./CATCHING-UP.md) says, preserving Nuko-owned Bot files, both sides’ behavior in shared files, and every migration ID and name, then `verify`; fix and verify again at most three times. Never push by hand, never edit a check, a test list or the verdict, never touch anything outside the worktree. If it cannot get a passing verdict, leave `main` alone and say what failed.
 - **A gate the agent cannot talk past.** The update job installs `origin/main` only when the upstream commits it contains are ones `publish` recorded as accepted. A `main` that holds upstream commits nobody verified is not installed, and the chief is told.
 - **When Nuko is down.** The timer stays as the fallback: if no accepted result exists by 6:30 AM it runs `prepare`, and a clean merge is verified and published with no agent. A night that needed the agent and had none is recorded as failed.
 - Eval cases for the instructions in `evals/mcp-tool-use/cases/nuko.ndjson`: a clean night publishes and stays silent; a conflict is resolved and verified before publish; a failing check is not skipped or edited; a hand push is never used.

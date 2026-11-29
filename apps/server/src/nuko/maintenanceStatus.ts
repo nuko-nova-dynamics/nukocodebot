@@ -26,6 +26,7 @@ const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/));
 const Result = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/)),
   threadId: Schema.optional(ThreadId),
+  botPaths: Schema.optional(Schema.Array(Schema.String)),
   night: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
   at: Schema.String,
   status: Schema.Literals(["ok", "failed", "skipped"]),
@@ -33,11 +34,10 @@ const Result = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
   logPath: Schema.String,
   commit: Schema.NullOr(Sha),
-  upstream: Schema.Struct({ bots: Schema.NullOr(Sha), main: Schema.NullOr(Sha) }),
+  upstream: Schema.Struct({ main: Schema.NullOr(Sha) }),
 });
 const Failure = Schema.Struct({
   ...Result.fields,
-  status: Schema.Literal("failed"),
   kind: Schema.Literals(["catch-up", "update"]),
 });
 
@@ -91,7 +91,7 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
       reason: detail?.reason ?? reason,
       logPath,
       commit: detail?.commit ?? null,
-      upstream: detail?.upstream ?? { bots: null, main: null },
+      upstream: detail?.upstream ?? { main: null },
     };
     const write = (folder: string, file: string, value: unknown) =>
       fs
@@ -193,21 +193,26 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
   failures.sort((left, right) => (left.result?.at ?? "").localeCompare(right.result?.at ?? ""));
   for (const { file, result } of failures) {
     if (result === null) continue;
-    const marker = path.join(queue, `sent-${result.night}`);
+    const failed = result.status === "failed";
+    const suffix = failed ? result.night : `${result.night}-bot-paths`;
+    const marker = path.join(queue, `sent-${suffix}`);
     if (!(yield* fs.exists(marker))) {
-      const key = `${NUKO_MAINTENANCE_MESSAGE_PREFIX}${result.night}`;
-      const summary = `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`;
-      const upstream =
-        result.upstream.bots && result.upstream.main
-          ? ` Upstream Bots ${result.upstream.bots}, upstream main ${result.upstream.main}.`
-          : "";
+      const key = `${NUKO_MAINTENANCE_MESSAGE_PREFIX}${suffix}`;
+      const summary = failed
+        ? `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`
+        : "Nuko catch-up kept ownership of Bot paths changed by upstream.";
+      const upstream = result.upstream.main ? ` Upstream main ${result.upstream.main}.` : "";
       yield* send({
         threadId: chief.id,
         projectId: chief.projectId,
         commandId: CommandId.make(key),
         messageId: MessageId.make(key),
-        text: `${summary}${upstream} Read t3_bot_nuko_status for the result, then use send_to_user to tell Julio what failed.`,
-        notification: { source: { kind: "system" }, outcome: "failed", summary },
+        text: `${summary}${upstream} Read t3_bot_nuko_status for the result, then use send_to_user to tell Julio.`,
+        notification: {
+          source: { kind: "system" },
+          outcome: failed ? "failed" : "updated",
+          summary,
+        },
         mode: "queue",
         attachments: [],
         createdBy: "agent",

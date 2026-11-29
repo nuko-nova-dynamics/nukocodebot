@@ -78,6 +78,53 @@ function preserveThreadLinkOrigins(cwd: string, note: (text: string) => void) {
   note("Preserved Nuko and legacy hosted thread links in the merged Markdown parser.");
 }
 
+const ownedBotPaths = [
+  "apps/server/src/bots/",
+  "apps/server/src/mcp/toolkits/bot/",
+  "apps/web/src/components/bot/",
+  "apps/web/src/components/chat/NewBotDialog.tsx",
+  "apps/web/src/components/sidebar/SidebarBotBlock.tsx",
+  "apps/web/src/components/sidebar/SidebarWorkersBlock.tsx",
+  "apps/web/src/hooks/useThreadGroupingActions.ts",
+  "apps/web/src/state/botFiles.ts",
+  "apps/mobile/src/features/bots/",
+  "apps/mobile/src/state/botFiles.ts",
+  "packages/client-runtime/src/state/botAvatar.ts",
+  "packages/client-runtime/src/state/botFiles.ts",
+  "packages/client-runtime/src/state/botFiles.test.ts",
+  "packages/client-runtime/src/state/threadGrouping.ts",
+  "packages/client-runtime/src/state/threadGrouping.test.ts",
+  "packages/contracts/src/bots.ts",
+  "docs/internals/bots.md",
+  "docs/user/bots.md",
+  "evals/mcp-tool-use/cases/bots.ndjson",
+];
+
+export function preserveOwnedBots(cwd: string, main: string) {
+  const split = (output: string) => output.split("\0").filter(Boolean);
+  const tracked = new Set(split(git(cwd, "ls-tree", "-r", "--name-only", "-z", "HEAD")));
+  const changed = split(git(cwd, "diff", "--name-only", "--no-renames", "-z", `HEAD...${main}`));
+  const collisions = changed.filter((file) =>
+    ownedBotPaths.some((path) => (path.endsWith("/") ? file.startsWith(path) : file === path)),
+  );
+  const kept = collisions.filter((file) => tracked.has(file));
+  const dropped = collisions.filter((file) => !tracked.has(file));
+  if (kept.length > 0)
+    git(
+      cwd,
+      "--literal-pathspecs",
+      "restore",
+      "--source=HEAD",
+      "--staged",
+      "--worktree",
+      "--",
+      ...kept,
+    );
+  if (dropped.length > 0)
+    git(cwd, "--literal-pathspecs", "rm", "-f", "--ignore-unmatch", "--", ...dropped);
+  return collisions;
+}
+
 export async function resolveMerge(cwd: string, main: string, note: (text: string) => void) {
   const conflicts = unstaged(cwd);
   for (const file of conflicts) {

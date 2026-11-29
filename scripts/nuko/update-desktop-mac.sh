@@ -110,12 +110,14 @@ if [[ $commit == "$published_commit" && -f $publish_dir/Nuko-$published_version-
   exit 0
 fi
 
-git -C "$repo" worktree add --quiet --detach "$work/source" "$commit" 2>&1 | log_details
-cd "$work/source"
-if ! mise exec "node@$node_version" -- node scripts/nuko/acceptance.ts "$repo" "$commit" "$HOME/.nuko" 2>&1 | log_details; then
+verifier="$HOME/.nuko/maintenance/acceptance.ts"
+if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi
+if ! mise exec "node@$node_version" -- node "$verifier" "$repo" "$commit" "$HOME/.nuko" 2>&1 | log_details; then
   echo 'The desktop release failed the upstream acceptance check.' >&2
   exit 1
 fi
+git -C "$repo" worktree add --quiet --detach "$work/source" "$commit" 2>&1 | log_details
+cd "$work/source"
 if ! mise exec "node@$node_version" -- vp install --frozen-lockfile 2>&1 | log_details; then
   echo 'Could not install desktop build dependencies.' >&2
   exit 1

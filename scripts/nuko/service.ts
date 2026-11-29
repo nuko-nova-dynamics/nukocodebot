@@ -15,7 +15,6 @@ import {
   args,
   assertIdle,
   assertRemote,
-  atomicJson,
   build,
   checked,
   databasePath,
@@ -28,6 +27,7 @@ import {
   pointLink,
   ready,
   refspec,
+  refreshMaintenance,
   removeWorktree,
   run,
   worktree,
@@ -71,37 +71,9 @@ function activate(restart: boolean) {
   }
 }
 
-function placeJobs() {
-  const maintenance = NodePath.join(root, "maintenance");
-  NodeFS.mkdirSync(maintenance, { recursive: true, mode: 0o700 });
-  const files = [
-    "serve.sh",
-    "runtime.sh",
-    "nightly.sh",
-    "update.sh",
-    "service.ts",
-    "maintenance.ts",
-    "catch-up.ts",
-    "merge.ts",
-    "acceptance.ts",
-    "install-routine.ts",
-    "test-baseline.ts",
-    "upstream-test-failures.json",
-  ];
-  if (platform === "win32")
-    files.push(
-      "windows-task.ps1",
-      "windows-launch.ps1",
-      "windows-serve.ts",
-      "windows-shutdown.mjs",
-    );
-  for (const file of files)
-    NodeFS.copyFileSync(NodePath.join(import.meta.dirname, file), NodePath.join(maintenance, file));
-  NodeFS.copyFileSync(
-    NodePath.join(repo, "package.json"),
-    NodePath.join(maintenance, "package.json"),
-  );
-  atomicJson(NodePath.join(maintenance, "config.json"), { repo });
+function placeJobs(build: string) {
+  refreshMaintenance(root, build, repo);
+  const jobs = NodePath.join(build, "scripts", "nuko");
   const nightly = options.values["catch-up"];
   if (platform === "win32") {
     windowsTask("Install");
@@ -114,10 +86,7 @@ function placeJobs() {
     const units = ["nuko.service", "nuko-update.service", "nuko-update.timer"];
     if (nightly) units.push("nuko-catch-up.service", "nuko-catch-up.timer");
     for (const unit of units)
-      NodeFS.copyFileSync(
-        NodePath.join(import.meta.dirname, "systemd", unit),
-        NodePath.join(folder, unit),
-      );
+      NodeFS.copyFileSync(NodePath.join(jobs, "systemd", unit), NodePath.join(folder, unit));
     checked(repo, "systemctl", ["--user", "daemon-reload"]);
     checked(repo, "systemctl", [
       "--user",
@@ -142,10 +111,10 @@ function placeJobs() {
     ]) {
       const file = `${label}.plist`;
       const target = NodePath.join(folder, file);
-      const content = NodeFS.readFileSync(
-        NodePath.join(import.meta.dirname, "launchd", file),
-        "utf8",
-      ).replaceAll("@HOME@", home);
+      const content = NodeFS.readFileSync(NodePath.join(jobs, "launchd", file), "utf8").replaceAll(
+        "@HOME@",
+        home,
+      );
       const refresh =
         label === "com.nukonova.nuko.catch-up" &&
         NodeFS.existsSync(target) &&
@@ -204,12 +173,16 @@ await job(
     const older = existingBuild(root, "previous");
     if (action === "install" && active && !dryRun && !sandbox) {
       step("Install service and timers");
-      placeJobs();
+      placeJobs(repo);
       if (options.values["catch-up"]) await installCatchUpRoutine(repo, root);
       return;
     }
     if (action === "update" && !active && !dryRun) throw new Error("Install Nuko before updating.");
     if (action === "update" && active && git(active, "rev-parse", "HEAD") === commit) {
+      if (!dryRun) {
+        step("Refresh installed maintenance scripts");
+        refreshMaintenance(root, active, repo);
+      }
       note("Nuko main is already installed.");
       return;
     }
@@ -258,7 +231,7 @@ await job(
         if (sandbox === undefined) {
           const waitForServer = () =>
             ready(root, (state) => state.port === nukoPort && state.startedAt !== startedAt);
-          if (action === "install") placeJobs();
+          if (action === "install") placeJobs(candidate);
           else activate(true);
           await waitForServer();
         }
@@ -279,6 +252,10 @@ await job(
       if (older && older !== active) removeWorktree(repo, older);
       if (action === "install" && options.values["catch-up"] && !sandbox)
         await installCatchUpRoutine(repo, root);
+      if (action === "update" || sandbox) {
+        step("Refresh installed maintenance scripts");
+        refreshMaintenance(root, candidate, repo);
+      }
       note(`Active build ${commit}`);
     } finally {
       if (!keep) removeWorktree(repo, candidate);

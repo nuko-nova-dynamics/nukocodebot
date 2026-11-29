@@ -83,7 +83,7 @@ it.live("returns both maintenance results only to a bot caller", () =>
           }),
         );
       expect((yield* as(true)).structuredContent).toMatchObject({
-        catchUp: report,
+        catchUp: { ...report, upstream: { main: report.upstream.main } },
         update: { status: "skipped" },
       });
       for (const attempt of [as(false), as(true, true)]) {
@@ -141,7 +141,24 @@ it.live("delivers one chief wake when both jobs fail on the same night", () =>
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("Nuko catch-up failed at Run changed-file checks.");
-    expect(sent[0]).toContain("b".repeat(40));
+    expect(sent[0]).toContain("Upstream main " + "c".repeat(40));
     expect(yield* fs.readDirectory(queue)).toEqual(["sent-2026-11-28"]);
+
+    yield* fs.writeFileString(
+      path.join(queue, secondId + ".json"),
+      JSON.stringify({
+        ...report,
+        id: secondId,
+        at: "2026-11-28T10:30:00.000Z",
+        kind: "catch-up",
+        status: "ok",
+        step: null,
+        reason: null,
+        botPaths: ["apps/server/src/bots/Upstream.ts"],
+      }),
+    );
+    yield* deliverMaintenanceFailures(queue, [secondId + ".json"], chief, send);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain("Nuko catch-up kept ownership of Bot paths changed by upstream.");
   }).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -5,7 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import { verifyUpdate } from "./acceptance.ts";
-import { existingBuild, git, pointLink } from "./maintenance.ts";
+import { existingBuild, git, pointLink, refreshMaintenance } from "./maintenance.ts";
 
 NodeTest.test("build pointers can be switched and restored", () => {
   const root = NodeFS.realpathSync(
@@ -29,7 +29,7 @@ NodeTest.test("build pointers can be switched and restored", () => {
   }
 });
 
-NodeTest.test("an upstream commit stays accepted when it reaches the other upstream branch", () => {
+NodeTest.test("only accepted upstream main history can be installed", () => {
   const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-acceptance-"));
   try {
     git(repo, "init");
@@ -40,13 +40,34 @@ NodeTest.test("an upstream commit stays accepted when it reaches the other upstr
       git(repo, "commit", "--allow-empty", "-m", message);
       return git(repo, "rev-parse", "HEAD");
     };
-    const bots = commit("Accepted Bots");
     const main = commit("Accepted main");
     const next = commit("Unaccepted upstream");
-    const tips = { bots: next, main };
-    verifyUpdate(repo, main, tips, { bots, main });
-    NodeAssert.strict.throws(() => verifyUpdate(repo, next, tips, { bots, main }), /unaccepted/);
+    const tips = { main: next };
+    verifyUpdate(repo, main, tips, { main });
+    NodeAssert.strict.throws(() => verifyUpdate(repo, next, tips, { main }), /unaccepted/);
+    verifyUpdate(repo, next, tips, tips);
   } finally {
     NodeFS.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test("a missing candidate script leaves the installed updater intact", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-refresh-"));
+  try {
+    const installed = NodePath.join(root, "maintenance");
+    const build = NodePath.join(root, "build");
+    const source = NodePath.join(build, "scripts", "nuko");
+    NodeFS.mkdirSync(installed);
+    NodeFS.mkdirSync(source, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(installed, "serve.sh"), "installed");
+    NodeFS.writeFileSync(NodePath.join(source, "serve.sh"), "candidate");
+    NodeAssert.strict.throws(() => refreshMaintenance(root, build, build), /Could not refresh/);
+    NodeAssert.strict.equal(
+      NodeFS.readFileSync(NodePath.join(installed, "serve.sh"), "utf8"),
+      "installed",
+    );
+    NodeAssert.strict.deepEqual(NodeFS.readdirSync(installed), ["serve.sh"]);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
