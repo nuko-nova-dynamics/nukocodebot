@@ -4,6 +4,7 @@ import {
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
+import { nukoBotActionOf, type NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
 
 import {
   threadFeedRunIsUnsettled,
@@ -131,33 +132,58 @@ function botMessage(
 }
 
 /**
- * A Bot's chat: your messages, its replies to them, what it sends you with `send_to_user`, and what
- * it asks or what fails. Turns a wake or routine starts stay private, as does the setup prompt
+ * A Bot's chat: your messages, its replies to them, what it sends you with `send_to_user`, what it
+ * asks or what fails, and one line for each thing it did that you would otherwise ask about. Turns a wake or routine starts stay private, as does the setup prompt
  * opening a greeting-less Bot. Keep one deriver per feed: unchanged rows keep their identity,
  * which the list's row memoization relies on.
  */
 export function createBotFeedDeriver() {
-  const groups = new WeakMap<ActivityGroup, ActivityGroup | null>();
   let greetingRow: Extract<ThreadFeedEntry, { readonly type: "message" }> | null = null;
   let typingRow: BotTypingFeedEntry | null = null;
 
-  const filterGroup = (group: ActivityGroup): ActivityGroup | null => {
+  const groups = new WeakMap<ActivityGroup, ReadonlyArray<ActivityGroup>>();
+
+  /**
+   * The group's activities the chat shows. Each thing the Bot did (a routine, a hand-off, a worker,
+   * a memory, a suggestion) is a group of its own, so it draws as its own line.
+   */
+  const filterGroup = (group: ActivityGroup): ReadonlyArray<ActivityGroup> => {
     const cached = groups.get(group);
     if (cached !== undefined) return cached;
-    const activities = group.activities.filter(botShowsActivity);
-    // Its neighbors are hidden, so a kept group never continues another work log.
-    const next =
-      activities.length === 0
-        ? null
-        : activities.length === group.activities.length && !group.continuesWorkLog
+    const next: ActivityGroup[] = [];
+    let kept: ThreadFeedActivity[] = [];
+    const flush = () => {
+      if (kept.length === 0) return;
+      const first = next.length === 0;
+      // Its neighbors are hidden, so a kept group never continues another work log.
+      next.push(
+        first && kept.length === group.activities.length && !group.continuesWorkLog
           ? group
           : {
-              type: "activity-group" as const,
-              id: group.id,
-              createdAt: group.createdAt,
+              type: "activity-group",
+              id: first ? group.id : `${group.id}:${kept[0]!.id}`,
+              createdAt: kept[0]!.createdAt,
               runId: group.runId,
-              activities,
-            };
+              activities: kept,
+            },
+      );
+      kept = [];
+    };
+    for (const activity of group.activities) {
+      if (nukoBotActionOf(activity.projectedItem.item) !== null) {
+        flush();
+        next.push({
+          type: "activity-group",
+          id: `nuko-action:${activity.id}`,
+          createdAt: activity.createdAt,
+          runId: group.runId,
+          activities: [activity],
+        });
+      } else if (botShowsActivity(activity)) {
+        kept.push(activity);
+      }
+    }
+    flush();
     groups.set(group, next);
     return next;
   };
@@ -239,8 +265,7 @@ export function createBotFeedDeriver() {
       } else if (entry.type === "sent-message") {
         rows.push(sent(entry, input.threadId));
       } else if (entry.type === "activity-group") {
-        const group = filterGroup(entry);
-        if (group !== null) rows.push(group);
+        rows.push(...filterGroup(entry));
       } else if (entry.type === "html-render" || entry.type === "mcp-app") {
         rows.push(entry);
       }
@@ -261,4 +286,18 @@ export function createBotFeedDeriver() {
     }
     return { rows, typing: typingRow };
   };
+}
+
+/** The thing a Bot did that a chat row stands for, when the row is one of those lines. */
+export function nukoBotFeedAction(entry: ThreadFeedEntry): NukoBotAction | null {
+  if (entry.type !== "activity-group" || entry.activities.length !== 1) return null;
+  return nukoBotActionOf(entry.activities[0]!.projectedItem.item);
+}
+
+/**
+ * Whether the feed measures this row instead of giving it a tool row's fixed height: only a Bot's
+ * own chat draws these rows as cards, so every other thread keeps its fixed heights.
+ */
+export function nukoBotRowIsMeasured(bot: object | null, entry: ThreadFeedEntry): boolean {
+  return bot !== null && nukoBotFeedAction(entry) !== null;
 }

@@ -1,4 +1,9 @@
-import { NUKO_CHAT_OUTPUT_KEY, NukoBotChatEvent } from "@t3tools/contracts";
+import {
+  NUKO_CHAT_OUTPUT_KEY,
+  NukoBotChatEvent,
+  type OrchestrationV2TurnItem,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -49,4 +54,21 @@ export function nukoChatEventFromToolItem(item: {
   const fields = output as { readonly [key: string]: unknown };
   if (fields.isError === true) return undefined;
   return Option.getOrUndefined(decodeEvent(fields[NUKO_CHAT_OUTPUT_KEY]));
+}
+
+/** Something a Bot did that its chat shows as one line: a tool's chat event, or a worker it started. */
+export type NukoBotAction =
+  | NukoBotChatEvent
+  | { readonly kind: "worker"; readonly threadId: ThreadId; readonly title: string | null };
+
+/**
+ * The line a turn item of a Bot's own thread draws, or null. The server marks which tool results
+ * are chat lines; a worker the Bot started is its own turn item.
+ */
+export function nukoBotActionOf(item: OrchestrationV2TurnItem): NukoBotAction | null {
+  if (item.type === "thread_created") {
+    return { kind: "worker", threadId: item.targetThreadId, title: item.title ?? null };
+  }
+  if (item.type !== "dynamic_tool" || item.status !== "completed") return null;
+  return nukoChatEventFromToolItem(item) ?? null;
 }

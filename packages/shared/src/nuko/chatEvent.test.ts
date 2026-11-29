@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { compactDynamicToolOutput } from "../toolOutput.ts";
-import { nukoChatEventFromToolItem } from "./chatEvent.ts";
+import { nukoBotActionOf, nukoChatEventFromToolItem } from "./chatEvent.ts";
 
 const event = { kind: "routine", action: "created", routineId: "task-1", title: "Morning brief" };
 // What a provider reports for a T3 tool: the result as JSON text in a content block.
@@ -34,5 +34,12 @@ describe("Nuko chat events", () => {
     expect(nukoChatEventFromToolItem({ toolName: "t3_bot_routine_save", output: unknown })).toBe(
       undefined,
     );
+  });
+
+  it("names a worker the Bot started as a line, and no other item", () => {
+    expect(
+      nukoBotActionOf({ type: "thread_created", targetThreadId: "w1", title: "Fix CI" } as never),
+    ).toEqual({ kind: "worker", threadId: "w1", title: "Fix CI" });
+    expect(nukoBotActionOf({ type: "reasoning" } as never)).toBeNull();
   });
 });

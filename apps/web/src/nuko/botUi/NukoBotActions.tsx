@@ -4,10 +4,14 @@ import type {
   EnvironmentId,
   NukoBotChatEvent,
   NukoInstructionsProposal,
-  NukoMemorySave,
   OrchestrationV2TurnItem,
   ThreadId,
 } from "@t3tools/contracts";
+import {
+  type NukoMemoryOutcome,
+  nukoKeyedLines,
+  nukoMemorySaveView,
+} from "@t3tools/shared/nuko/chatCards";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowRightIcon,
@@ -112,20 +116,18 @@ function useBotChatState(environmentId: EnvironmentId, threadId: ThreadId) {
     .data;
 }
 
-const ENGINE_NAMES = { hindsight: "Hindsight", honcho: "Honcho", graphiti: "Graphiti" } as const;
-
-function memoryOutcome(save: NukoMemorySave, gt: ReturnType<typeof useGT>): string | null {
-  if (save.status === "saved" && save.kept.length === 0) return null;
-  if (save.status === "removed") return gt("Removed from memory.");
-  const kept = save.kept
-    .map(({ engine, reason }) => `${ENGINE_NAMES[engine]}: ${reason}`)
-    .join(" ");
-  return save.status === "partly_removed"
-    ? gt("Removed from {removed}. Still saved: {kept}", {
-        removed: save.removed.map((engine) => ENGINE_NAMES[engine]).join(", "),
-        kept,
-      })
-    : gt("Not removed. {kept}", { kept });
+function memoryOutcome(outcome: NukoMemoryOutcome, gt: ReturnType<typeof useGT>): string {
+  switch (outcome.kind) {
+    case "removed":
+      return gt("Removed from memory.");
+    case "partly_removed":
+      return gt("Removed from {removed}. Still saved: {kept}", {
+        removed: outcome.removed,
+        kept: outcome.kept,
+      });
+    case "not_removed":
+      return gt("Not removed. {kept}", { kept: outcome.kept });
+  }
 }
 
 /** "Saved to memory" with the text, and Undo when Julio started the turn. */
@@ -143,7 +145,8 @@ function MemoryCard(props: {
   );
   const [busy, setBusy] = useState(false);
   const save = saveId === undefined ? undefined : state?.saves.find((s) => s.saveId === saveId);
-  const outcome = save === undefined ? null : memoryOutcome(save, gt);
+  const view = nukoMemorySaveView(save);
+  const outcome = view.outcome === null ? null : memoryOutcome(view.outcome, gt);
   const removed = save?.status === "removed";
   return (
     <div
@@ -156,7 +159,7 @@ function MemoryCard(props: {
         <span className="min-w-0 flex-1 truncate font-medium text-foreground/90">
           {props.event.memory === "shared" ? <T>Saved to shared memory</T> : <T>Saved to memory</T>}
         </span>
-        {saveId === undefined || save === undefined || removed ? null : (
+        {saveId === undefined || view.button === null ? null : (
           <Button
             size="xs"
             variant="ghost"
@@ -169,7 +172,7 @@ function MemoryCard(props: {
               }).finally(() => setBusy(false));
             }}
           >
-            {save.status === "saved" && save.kept.length === 0 ? (
+            {view.button === "undo" ? (
               <T>Undo</T>
             ) : (
               <T context="undo a memory save again">Try again</T>
@@ -188,16 +191,6 @@ function MemoryCard(props: {
       {outcome === null ? null : <p className="text-2xs text-muted-foreground">{outcome}</p>}
     </div>
   );
-}
-
-/** Lines with keys that stay put when a line repeats: its text and how often it came before. */
-function keyedLines(side: string, lines: ReadonlyArray<string>) {
-  const seen = new Map<string, number>();
-  return lines.map((line) => {
-    const nth = (seen.get(line) ?? 0) + 1;
-    seen.set(line, nth);
-    return { key: `${side}:${nth}:${line}`, line };
-  });
 }
 
 function ProposalStatus(props: { proposal: NukoInstructionsProposal }) {
@@ -258,7 +251,7 @@ function ProposalCard(props: {
           aria-label={gt("Changes to its instructions")}
           className="m-0 max-h-72 list-none overflow-y-auto p-0"
         >
-          {keyedLines("removed", proposal.removed).map(({ key, line }) => (
+          {nukoKeyedLines("removed", proposal.removed).map(({ key, line }) => (
             <li
               key={key}
               className="whitespace-pre-wrap break-words text-destructive-foreground line-through"
@@ -267,7 +260,7 @@ function ProposalCard(props: {
               {line}
             </li>
           ))}
-          {keyedLines("added", proposal.added).map(({ key, line }) => (
+          {nukoKeyedLines("added", proposal.added).map(({ key, line }) => (
             <li key={key} className="whitespace-pre-wrap break-words text-success-foreground">
               <span className="sr-only">{gt("Added:")} </span>
               {line}

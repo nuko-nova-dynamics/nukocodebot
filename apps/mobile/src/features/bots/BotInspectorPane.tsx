@@ -23,8 +23,8 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, T, useGT } from "gt-react-native";
-import { useEffect, useState, type ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { type Ref, useEffect, useState, type ReactNode } from "react";
+import { Pressable, type ScrollViewInstance, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RelativeTime } from "../../components/RelativeTime";
@@ -54,6 +54,7 @@ import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
 import { NukoBotProjectsSection } from "../nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
 import { BotNotificationsSection } from "../nuko/notifications/BotNotificationsSection"; // nuko:
 import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
+import { nukoBotPageScrollRef } from "../nuko/routines/routineFocus"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -117,11 +118,18 @@ export function BotInspectorPane(props: {
   );
 }
 
-function PaneScroll(props: { readonly children: ReactNode }) {
+function PaneScroll({
+  children,
+  ref,
+}: {
+  readonly children: ReactNode;
+  readonly ref?: Ref<ScrollViewInstance>;
+}) {
   const insets = useSafeAreaInsets();
   return (
     <ScreenContent insetHorizontal>
       <NativeScrollView
+        ref={ref}
         nestedScrollEnabled
         className="flex-1 bg-screen"
         contentInsetAdjustmentBehavior="automatic"
@@ -134,7 +142,7 @@ function PaneScroll(props: { readonly children: ReactNode }) {
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >
-        {props.children}
+        {children}
       </NativeScrollView>
     </ScreenContent>
   );
@@ -157,7 +165,9 @@ function BotOverview(props: {
   return (
     <SheetPane surface="screen">
       <AppBar title={props.bot.title} />
-      <PaneScroll>
+      <PaneScroll
+        ref={nukoBotPageScrollRef(props.threadRef)} /* nuko: a chat row scrolls to a routine */
+      >
         <AvatarPicker
           threadRef={props.threadRef}
           choice={botConfig?.avatar ?? null}

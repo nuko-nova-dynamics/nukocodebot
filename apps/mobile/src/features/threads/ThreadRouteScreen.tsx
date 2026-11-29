@@ -136,6 +136,7 @@ import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspec
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useOpenBotThread } from "../bots/BotHeaderAvatar";
 import { BotInspectorPane } from "../bots/BotInspectorPane";
+import { useNukoOpenBotPageOnRoutine } from "../nuko/routines/routineFocus"; // nuko:
 import {
   NukoThreadStandbyScope,
   useNukoThreadStandbyFallback,
@@ -650,6 +651,7 @@ function ThreadRouteContent(
     setChosenInspectorMode("bot");
     showInspector();
   };
+  useNukoOpenBotPageOnRoutine(selectedThread, handleOpenBotInspector); // nuko:
   const handleSelectInspectorFile = (path: string) => {
     if (selectedThread === null) {
       return;

@@ -2,7 +2,7 @@ import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ThreadFeedEntry, ThreadFeedLatestRun } from "../../lib/threadActivity";
-import { createBotFeedDeriver } from "./botFeed.logic";
+import { createBotFeedDeriver, nukoBotFeedAction, nukoBotRowIsMeasured } from "./botFeed.logic";
 
 const runId = RunId.make("turn-1");
 const threadId = ThreadId.make("bot");
@@ -74,7 +74,7 @@ describe("createBotFeedDeriver", () => {
         ]),
         message("progress", "assistant", 3),
         group("work", 4, [
-          activity("launched", 5, { type: "thread_created" }),
+          activity("launched", 5, { type: "thread_created", targetThreadId: "worker-1" }),
           failed,
           activity("question", 6, { type: "user_input_request" }, { questionAnswer: {} }),
         ]),
@@ -82,8 +82,14 @@ describe("createBotFeedDeriver", () => {
       ],
       settled,
     );
-    expect(rows.map((row) => row.id)).toEqual(["ask", "work", "reply"]);
-    expect(rows[1]).toMatchObject({ activities: [failed, { id: "question" }] });
+    // The worker it started is a line of its own, ahead of what the group still shows.
+    expect(rows.map((row) => row.id)).toEqual([
+      "ask",
+      "nuko-action:launched",
+      "work:failed",
+      "reply",
+    ]);
+    expect(rows[2]).toMatchObject({ activities: [failed, { id: "question" }] });
     expect(typing).toBeNull();
 
     // A greeting Bot opens the chat by asking, before the user's first message.
@@ -143,5 +149,43 @@ describe("createBotFeedDeriver", () => {
     expect(
       derive(progressFeed, { ...settled, latestRun: running, awaitingUser: true }).typing,
     ).toBeNull();
+  });
+
+  it("draws each thing the Bot did as its own row, among tools the chat hides", () => {
+    const event = { kind: "routine", action: "created", routineId: "task-1", title: "Brief" };
+    const { rows } = createBotFeedDeriver()(
+      [
+        message("setup", "user", 0),
+        message("ask", "user", 0),
+        group("tools", 1, [
+          activity("read", 1, { type: "dynamic_tool", status: "completed", toolName: "read" }),
+          activity("save", 2, {
+            type: "dynamic_tool",
+            status: "completed",
+            toolName: "mcp__t3-code__t3_bot_routine_save",
+            output: { nukoChat: event },
+          }),
+          activity("other", 3, {
+            type: "dynamic_tool",
+            status: "completed",
+            toolName: "mcp__acme__t3_bot_routine_save",
+            output: { nukoChat: event },
+          }),
+        ]),
+        message("reply", "assistant", 4),
+      ],
+      settled,
+    );
+    expect(rows.map((row) => row.id)).toEqual(["ask", "nuko-action:save", "reply"]);
+    expect(nukoBotFeedAction(rows[1]!)).toEqual(event);
+    expect(nukoBotFeedAction(rows[0]!)).toBeNull();
+  });
+
+  it("measures a worker row only in a Bot's chat; other threads keep its fixed height", () => {
+    const row = group("work", 1, [
+      activity("launched", 1, { type: "thread_created", targetThreadId: "worker-1" }),
+    ]);
+    expect(nukoBotRowIsMeasured({ threadId }, row)).toBe(true);
+    expect(nukoBotRowIsMeasured(null, row)).toBe(false);
   });
 });

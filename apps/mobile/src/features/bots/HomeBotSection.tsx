@@ -20,6 +20,7 @@ import { useBotMachines } from "./new-bot";
 import { NukoBotTitle, NukoNeedsYou, nukoTreeIndent } from "../nuko/NukoHomeBots"; // nuko:
 import { NukoStandbyOnlyRows, NukoStandbyRowLabel } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import { scopeThreadRef } from "@t3tools/client-runtime/environment"; // nuko:
+import { NukoBotProgressLine, nukoBotRowProgress } from "../nuko/NukoBotProgressLine"; // nuko:
 
 type Pane = "screen" | "sidebar";
 
@@ -36,6 +37,7 @@ const BotRow = memo(function BotRow(props: {
   const appearance = botRowAppearance(props.pane, props.selected);
   const { bot, status } = props.row;
   const working = status.state === "working" || status.state === "thinking";
+  const progress = nukoBotRowProgress(bot, status); // nuko: what a working Bot is doing
   const label =
     status.needsYou > 0
       ? gt("{count, plural, one {Needs you} other {{count} need you}}", {
@@ -43,7 +45,7 @@ const BotRow = memo(function BotRow(props: {
         })
       : status.state === "blocked"
         ? gt("Stopped", { $context: "a Bot's status: it failed and stopped" })
-        : working
+        : working && progress === null
           ? gt("Working", { $context: "a Bot's status" })
           : null;
   return (
@@ -52,7 +54,7 @@ const BotRow = memo(function BotRow(props: {
       interactionOpacity={appearance.interactionOpacity}
       className={appearance.className}
       accessibilityRole="button"
-      accessibilityLabel={label === null ? bot.title : `${bot.title}, ${label}`}
+      accessibilityLabel={[bot.title, label ?? progress].filter((part) => part !== null).join(", ")}
       accessibilityState={{ selected: props.selected }}
       onPress={() => props.onSelect(bot)}
     >
@@ -73,17 +75,30 @@ const BotRow = memo(function BotRow(props: {
             size={AVATAR_SIZE}
           />,
         )}
-        <Text
-          className={cn(
-            "min-w-0 flex-1 text-base font-t3-medium",
-            props.selected
-              ? selectedThreadRowColors.foregroundClassName
-              : appearance.foregroundClassName,
-          )}
-          numberOfLines={1}
-        >
-          {bot.title}
-        </Text>
+        <View className="min-w-0 flex-1">
+          <Text
+            className={cn(
+              "min-w-0 text-base font-t3-medium",
+              props.selected
+                ? selectedThreadRowColors.foregroundClassName
+                : appearance.foregroundClassName,
+            )}
+            numberOfLines={1}
+          >
+            {bot.title}
+          </Text>
+          {
+            // nuko:
+            <NukoBotProgressLine
+              text={progress}
+              className={
+                props.selected
+                  ? selectedThreadRowColors.mutedForegroundClassName
+                  : appearance.mutedForegroundClassName
+              }
+            />
+          }
+        </View>
         {
           // nuko:
           <NukoBotTitle bot={bot} className={appearance.mutedForegroundClassName} />

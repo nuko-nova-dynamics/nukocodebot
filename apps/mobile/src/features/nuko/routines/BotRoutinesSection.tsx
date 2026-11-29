@@ -14,8 +14,8 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react-native";
-import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, type ViewInstance, View } from "react-native";
 
 import { RelativeTime } from "../../../components/RelativeTime";
 import { SymbolView } from "../../../components/ui/AppSymbol";
@@ -34,6 +34,13 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { alertOnFailure } from "./routineFailure";
 import { RoutineEditor } from "./RoutineEditor";
 import { describeTrigger, resultLabel, runStatusLabel } from "./routineTrigger";
+import {
+  nukoBotPageScrollView,
+  nukoClearRoutineFocus,
+  nukoRoutineScrolled,
+  nukoRoutineScrollPending,
+  useNukoRoutineFocus,
+} from "./routineFocus";
 import { routineEnvironment } from "./routinesState";
 
 type Editing = { readonly kind: "new" } | { readonly kind: "edit"; readonly id: ScheduledTaskId };
@@ -53,6 +60,33 @@ export function BotRoutinesSection(props: {
     serverEnvironment.setScheduledTaskEnabled.permissionAtom(environmentId),
   );
   const routines = routinesForBot(live.data, props.botRef.threadId);
+  const focus = useNukoRoutineFocus(props.botRef);
+  const focusedId = focus?.routineId ?? null;
+  const focusAt = focus?.at ?? null;
+  const loaded = live.data !== null;
+  // The chat row named a routine that has since been deleted.
+  const missing = focusedId !== null && loaded && !routines.some((r) => r.task.id === focusedId);
+  const sectionRef = useRef<ViewInstance>(null);
+  const focusedRowRef = useRef<ViewInstance>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the Bot page's native scroll view to the routine a chat row opened
+  useEffect(() => {
+    if (focusAt === null || !loaded || editing !== null) return;
+    if (!nukoRoutineScrollPending(focusAt)) return;
+    // A sheet presenting itself resets its scroll view, so this waits for it to settle.
+    const timer = setTimeout(() => {
+      const scrollView = nukoBotPageScrollView(props.botRef);
+      const content = scrollView?.getInnerViewRef();
+      const target = focusedRowRef.current ?? sectionRef.current;
+      if (scrollView == null || content == null || target === null) return;
+      nukoRoutineScrolled(focusAt);
+      target.measureLayout(content, (_x, y) =>
+        scrollView.scrollTo({ y: Math.max(0, y - SCROLL_MARGIN), animated: true }),
+      );
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [focusAt, loaded, editing, props.botRef]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ends the chat row's request when the Bot page closes
+  useEffect(() => () => (focusAt === null ? undefined : nukoClearRoutineFocus(focusAt)), [focusAt]);
 
   if (editing !== null) {
     const routine =
@@ -72,49 +106,64 @@ export function BotRoutinesSection(props: {
   }
 
   return (
-    <ListSection
-      title={gt("Routines")}
-      trailing={
-        canSave ? (
-          <Button
-            size="compact"
-            tone="text"
-            icon="plus"
-            label={gt("New routine")}
-            onPress={() => setEditing({ kind: "new" })}
-          />
-        ) : undefined
-      }
-    >
-      {live.data === null ? (
-        <Text textRole="footnote" className="p-4 text-foreground-muted">
-          {live.error ?? <T>Loading…</T>}
-        </Text>
-      ) : routines.length === 0 ? (
-        <Text textRole="footnote" className="p-4 text-foreground-muted">
-          <T>
-            No routines yet. A routine runs a check for this Bot on a timer or a webhook, and tells
-            the Bot only when something needs it.
-          </T>
-        </Text>
-      ) : (
-        routines.map((routine, index) => (
-          <RoutineRow
-            key={routine.task.id}
-            routine={routine}
-            environmentId={environmentId}
-            first={index === 0}
-            timeZone={live.data?.timeZone}
-            canOperate={canOperate}
-            canDecide={canDecide}
-            onEdit={() => setEditing({ kind: "edit", id: routine.task.id })}
-            onOpenThread={props.onOpenThread}
-          />
-        ))
-      )}
-    </ListSection>
+    <View ref={sectionRef}>
+      <ListSection
+        title={gt("Routines")}
+        trailing={
+          canSave ? (
+            <Button
+              size="compact"
+              tone="text"
+              icon="plus"
+              label={gt("New routine")}
+              onPress={() => setEditing({ kind: "new" })}
+            />
+          ) : undefined
+        }
+      >
+        {live.data === null ? (
+          <Text textRole="footnote" className="p-4 text-foreground-muted">
+            {live.error ?? <T>Loading…</T>}
+          </Text>
+        ) : routines.length === 0 ? (
+          <Text textRole="footnote" className="p-4 text-foreground-muted">
+            <T>
+              No routines yet. A routine runs a check for this Bot on a timer or a webhook, and
+              tells the Bot only when something needs it.
+            </T>
+          </Text>
+        ) : (
+          routines.map((routine, index) => (
+            <View
+              key={routine.task.id}
+              ref={routine.task.id === focusedId ? focusedRowRef : undefined}
+            >
+              <RoutineRow
+                routine={routine}
+                environmentId={environmentId}
+                first={index === 0}
+                focused={routine.task.id === focusedId}
+                timeZone={live.data?.timeZone}
+                canOperate={canOperate}
+                canDecide={canDecide}
+                onEdit={() => setEditing({ kind: "edit", id: routine.task.id })}
+                onOpenThread={props.onOpenThread}
+              />
+            </View>
+          ))
+        )}
+        {missing ? (
+          <Text textRole="footnote" className="border-t border-separator p-4 text-foreground-muted">
+            <T>The routine that line opened no longer exists.</T>
+          </Text>
+        ) : null}
+      </ListSection>
+    </View>
   );
 }
+
+// Room above the routine for the sheet's header.
+const SCROLL_MARGIN = 96;
 
 const RESULT_DOT_CLASS: Record<string, string> = {
   nothing: "bg-foreground-tertiary",
@@ -194,6 +243,8 @@ function RoutineRow(props: {
   readonly routine: Routine;
   readonly environmentId: EnvironmentId;
   readonly first: boolean;
+  /** The routine a row in the Bot's chat opened. */
+  readonly focused: boolean;
   readonly timeZone: string | undefined;
   readonly canOperate: boolean;
   readonly canDecide: boolean;
@@ -280,7 +331,13 @@ function RoutineRow(props: {
   const skip = routineLastSkip(props.routine);
 
   return (
-    <View className={cn("gap-2 px-4 py-3", !props.first && "border-t border-separator")}>
+    <View
+      className={cn(
+        "gap-2 px-4 py-3",
+        !props.first && "border-t border-separator",
+        props.focused && "bg-subtle-strong",
+      )}
+    >
       <View className="flex-row items-center gap-2">
         <Pressable
           accessibilityRole="button"

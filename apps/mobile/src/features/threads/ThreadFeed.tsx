@@ -278,6 +278,11 @@ import {
 } from "./pending-thread-feed";
 import { createBotFeedDeriver, type BotFeedInput } from "../bots/botFeed.logic";
 import { BotNameLine, BotTypingRow } from "../bots/BotFeedRows";
+import {
+  NukoBotFeedRow,
+  nukoBotFeedAction,
+  nukoBotRowIsMeasured,
+} from "../nuko/botChat/NukoBotFeedRow"; // nuko:
 import { type BotIdentity, useBotSenders } from "../bots/useBotSenders";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
@@ -2245,6 +2250,9 @@ function renderFeedEntry(
       />
     );
   }
+
+  if (props.bot !== null && nukoBotFeedAction(entry) !== null)
+    return <NukoBotFeedRow environmentId={props.environmentId} bot={props.bot} entry={entry} />; // nuko:
 
   if (entry.type === "activity-group" && isContextHandoffActivityGroup(entry)) {
     return (
@@ -4286,6 +4294,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       case "thinking":
         return WORK_GROUP_TOGGLE_HEIGHT;
       case "activity-group":
+        if (nukoBotRowIsMeasured(bot, entry)) return undefined; // nuko: cards grow, so the list measures them
         if (entry.activities[0]?.projectedItem.item.type === "subagent") {
           return undefined;
         }
