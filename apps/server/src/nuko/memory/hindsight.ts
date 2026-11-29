@@ -46,8 +46,12 @@ const post = Effect.fn("Hindsight.post")(function* (
     Effect.flatMap((request) =>
       HttpClient.HttpClient.use((http) => HttpClient.withScope(http).execute(request)),
     ),
-    Effect.flatMap(HttpClientResponse.filterStatusOk),
-    Effect.flatMap((response) => response.json),
+    Effect.flatMap((response) =>
+      // A bank exists only after its first save; recalling from one that was never written is empty.
+      recall && response.status === 404
+        ? Effect.succeed<unknown>({ results: [] })
+        : HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json)),
+    ),
     Effect.scoped,
     Effect.provide(FetchHttpClient.layer),
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),

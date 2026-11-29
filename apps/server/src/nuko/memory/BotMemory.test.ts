@@ -35,6 +35,7 @@ async function startHindsight() {
   ]);
   const stalled = new Set<string>();
   const unavailable = new Set<string>();
+  const missing = new Set<string>();
   let available = true;
   const server = NodeHttp.createServer(async (request, response) => {
     if (!available) {
@@ -54,6 +55,10 @@ async function startHindsight() {
     if (stalled.has(bank)) return;
     if (unavailable.has(bank)) {
       response.writeHead(503).end();
+      return;
+    }
+    if (missing.has(bank)) {
+      response.writeHead(404).end(JSON.stringify({ detail: `Bank '${bank}' not found` }));
       return;
     }
     response.setHeader("content-type", "application/json");
@@ -97,6 +102,7 @@ async function startHindsight() {
     texts,
     stalled,
     unavailable,
+    missing,
     setAvailable: (value: boolean) => {
       available = value;
     },
@@ -105,6 +111,22 @@ async function startHindsight() {
 }
 
 const hindsightFixture = Effect.acquireDisposable(Effect.promise(startHindsight));
+
+it.live("treats a bank that was never written as empty, not unavailable", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.missing.add("acme");
+    const memory = BotMemory.make(hindsight.config, () => Effect.succeed(bot));
+
+    expect(yield* memory.recall(threadId, "What did Acme decide?")).toEqual({
+      matches: [
+        { bank: "team", text: "Shared fact" },
+        { bank: "old", text: "Archived fact" },
+      ],
+      unavailableBanks: [],
+    });
+  }),
+);
 
 it.live("returns a fact once when the service repeats its text", () =>
   Effect.gen(function* () {
