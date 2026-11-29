@@ -26,3 +26,18 @@ Use the same pinned Node as the service. The command publishes the loopback serv
 Results are in `~/.nuko/catch-up/last.json` and `~/.nuko/update/last.json`. Use `t3_bot_nuko_status` from a Bot to read them. Each result includes its log path.
 
 Run `nightly.sh --dry-run` to try the clean path in a disposable home without pushing, or `update.sh --dry-run` to test a build without switching links. Use `--sandbox /path/to/disposable-home --repo /path/to/checkout` for a complete rehearsal. Both remotes must be bare clones inside the sandbox. Combine `--dry-run` with `--sandbox` to run the catch-up phases separately without pushing. In sandbox mode an update can switch its test links without calling the host service manager.
+
+## Signed macOS disk image
+
+Run from the checkout on a Mac with Xcode command-line tools, the Developer ID Application identity in the local keychain, and `asc` 7 or later configured for the same team. Use the Node version pinned in `package.json`.
+
+```sh
+PATH="$HOME/.local/share/vite-plus/bin:$PATH" NUKO_DESKTOP_SIGN_IDENTITY='Developer ID Application: Nuko Nova Dynamics LLC (8NTMP8848J)' mise exec node@26.13.1 -- vp run dist:desktop:dmg
+scripts/nuko/notarize-mac.sh release/Nuko-0.1.13-arm64.dmg
+```
+
+Use the `.dmg` filename printed by your build. Omit `NUKO_DESKTOP_SIGN_IDENTITY` for the default ad hoc build.
+
+The notarization command waits up to 30 minutes per submission. It staples the app inside the image, then signs, submits, and staples the finished image. It verifies both and writes the distributable DMG to `release/notarized/` beside the original build artifacts.
+
+Packaged Nuko on macOS uses the `Nuko Safe Storage` keychain entry. If an older build encrypted saved pairings with a different entry, pair those environments again after upgrading.

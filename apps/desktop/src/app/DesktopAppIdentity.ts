@@ -95,7 +95,7 @@ export const make = Effect.gen(function* () {
     yield* electronApp.setName(
       environment.isDevelopment
         ? `${environment.branding.baseName} Dev`
-        : environment.branding.baseName, // nuko: menu and safeStorage name.,
+        : environment.branding.baseName, // nuko: menu name.
     );
     yield* electronApp.setAboutPanelOptions({
       applicationName: environment.displayName,

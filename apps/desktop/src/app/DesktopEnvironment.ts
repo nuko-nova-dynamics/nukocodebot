@@ -156,7 +156,11 @@ const make = Effect.fn("desktop.environment.make")(function* (
           path.join(homeDirectory, "AppData", "Roaming"),
         )
       : input.platform === "darwin"
-        ? path.join(homeDirectory, "Library", "Application Support")
+        ? Option.match(config.t3Home, {
+            // nuko: isolate the Electron profile with an explicit Nuko home.
+            onNone: () => path.join(homeDirectory, "Library", "Application Support"),
+            onSome: (home) => path.join(home, "app-data"),
+          })
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,

@@ -2,6 +2,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Node's typed junction API avoids Windows symlink privileges while keeping the probe isolated.
 
 import { NUKO_ICON_PNG, NUKO_ICON_ICO } from "./lib/nuko/brandAssets.ts"; // nuko: build icons.
+import { resolveNukoMacSignIdentity, nukoMacSigningOptions } from "./lib/nuko/macSigning.ts"; // nuko: Developer ID signing.
 import {
   NUKO_APP_ID,
   NUKO_NAME,
@@ -960,6 +961,7 @@ interface ResolvedBuildOptions {
   readonly skipBuild: boolean;
   readonly keepStage: boolean;
   readonly signed: boolean;
+  readonly nukoMacSignIdentity?: string; // nuko: selected local Developer ID.
   readonly verbose: boolean;
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
@@ -968,6 +970,7 @@ interface ResolvedBuildOptions {
 
 interface StagePackageJson {
   readonly name: string;
+  readonly productName?: string; // nuko: Electron uses the packaged product name for macOS Safe Storage.
   readonly version: string;
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
@@ -1740,7 +1743,8 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
 
   const skipBuild = resolveBooleanFlag(input.skipBuild, env.skipBuild);
   const keepStage = resolveBooleanFlag(input.keepStage, env.keepStage);
-  const signed = resolveBooleanFlag(input.signed, env.signed);
+  const nukoMacSignIdentity = yield* resolveNukoMacSignIdentity(platform); // nuko: select Developer ID signing.
+  const signed = nukoMacSignIdentity !== undefined || resolveBooleanFlag(input.signed, env.signed); // nuko: sign after flipping Electron fuses.
   const verbose = resolveBooleanFlag(input.verbose, env.verbose);
 
   const mockUpdates = resolveBooleanFlag(input.mockUpdates, env.mockUpdates);
@@ -1767,6 +1771,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     skipBuild,
     keepStage,
     signed,
+    ...(nukoMacSignIdentity ? { nukoMacSignIdentity } : {}), // nuko: pass the exact certificate to packaging.
     verbose,
     mockUpdates,
     mockUpdateServerPort,
@@ -2806,6 +2811,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  nukoMacSignIdentity?: string, // nuko: separate Developer ID signing from passkeys.
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2918,11 +2924,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
             provisioningProfile: macPasskeySigning.provisioningProfilePath,
           }
         : {}),
+      ...(nukoMacSignIdentity ? yield* nukoMacSigningOptions(nukoMacSignIdentity) : {}), // nuko: sign the app without a profile.
     };
   }
 
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
+      ...(nukoMacSignIdentity ? { sign: true } : {}), // nuko: sign the disk image with the app's Developer ID.
       // Finder caches DMG backgrounds by volume name; give each installer its own.
       title: `${resolveDesktopProductName(version)} ${version} Installer`,
       window: {
@@ -3888,7 +3896,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
   const configuredMacPasskeySigning =
-    options.platform === "mac" && options.signed
+    options.platform === "mac" && options.signed && !options.nukoMacSignIdentity // nuko: skip upstream passkey configuration for Developer ID.
       ? yield* Effect.try({
           try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
@@ -3946,6 +3954,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       : undefined;
   const stagePackageJson: StagePackageJson = {
     name: "t3code",
+    ...(options.platform === "mac" ? { productName: NUKO_NAME } : {}), // nuko: isolate the macOS keychain entry before Electron starts.
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -3974,6 +3983,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      options.nukoMacSignIdentity, // nuko: select signing options for the staged app.
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4074,6 +4084,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     delete buildEnv.APPLE_API_KEY;
     delete buildEnv.APPLE_API_KEY_ID;
     delete buildEnv.APPLE_API_ISSUER;
+  }
+  if (options.nukoMacSignIdentity) {
+    // nuko: use the local keychain without importing a certificate.
+    delete buildEnv.CSC_LINK;
+    delete buildEnv.CSC_KEY_PASSWORD;
   }
 
   if (hostPlatform === "win32") {
