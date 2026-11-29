@@ -1,0 +1,16 @@
+{
+  "apps/server/src/cli/triage.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/server/src/environmentTheme.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/server/src/project/ManagedProjectFolders.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/server/src/project/ProjectSetupScriptRunner.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/server/src/provider/AntigravityInstallation.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/server/src/provider/Drivers/ClaudeSkills.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/server/src/usage/UsageService.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/server/src/vcs/GitVcsDriver.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/server/src/vcs/GitVcsDriverCore.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "apps/web/src/components/chat/ExpandedImageDialog.browser.test.tsx": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "packages/shared/src/Net.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "packages/shared/src/shell.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "packages/shared/src/threadLinks.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7",
+  "packages/ssh/src/tunnel.test.ts": "fa02e0d78135e4b06892ac35f62213f0e592aac7"
+}

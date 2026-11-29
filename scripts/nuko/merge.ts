@@ -1,0 +1,148 @@
+// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off - Standalone maintenance tooling.
+import * as NodeUtil from "node:util";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+import { git, migrationFile, migrations, run, toolchain } from "./maintenance.ts";
+
+export function ancestor(cwd: string, before: string, after: string) {
+  const result = run(cwd, "git", ["merge-base", "--is-ancestor", before, after]);
+  if (result.status === 0 || result.status === 1) return result.status === 0;
+  throw new Error("Could not compare Git history.");
+}
+
+export function unstaged(cwd: string) {
+  return git(cwd, "diff", "--name-only", "--diff-filter=U", "-z").split("\0").filter(Boolean);
+}
+
+class Overlap extends Error {}
+
+function record(input: unknown): input is Record<string, unknown> {
+  return input !== null && typeof input === "object" && !Array.isArray(input);
+}
+
+function mergeValue(base: unknown, ours: unknown, theirs: unknown, catalog: boolean): unknown {
+  if (NodeUtil.isDeepStrictEqual(ours, theirs) || NodeUtil.isDeepStrictEqual(base, ours))
+    return theirs;
+  if (NodeUtil.isDeepStrictEqual(base, theirs)) return ours;
+  if (record(ours) && record(theirs) && (record(base) || base === undefined)) {
+    return Object.fromEntries(
+      [...new Set([...Object.keys(theirs), ...Object.keys(ours)])]
+        .map((key) => [
+          key,
+          mergeValue(record(base) ? base[key] : undefined, ours[key], theirs[key], catalog),
+        ])
+        .filter(([, value]) => value !== undefined),
+    );
+  }
+  if (catalog && typeof ours === "string" && typeof theirs === "string") {
+    if (theirs.replaceAll("T3 Code", "Nuko").replaceAll("T3 Connect", "Nuko Connect") === ours)
+      return ours;
+  }
+  throw new Overlap();
+}
+
+function stages(cwd: string, file: string) {
+  return [1, 2, 3].map((stage) => {
+    const result = run(cwd, "git", ["show", `:${stage}:${file}`]);
+    return result.status === 0 ? result.stdout : undefined;
+  });
+}
+
+export function verifyMigrations(cwd: string, parents: string[]) {
+  const manifest = (text: string) => new Map(migrations(text));
+  const merged = manifest(NodeFS.readFileSync(NodePath.join(cwd, migrationFile), "utf8"));
+  for (const parent of parents) {
+    const prior = manifest(git(cwd, "show", `${parent}:${migrationFile}`));
+    for (const [id, name] of prior) {
+      if (merged.get(id) !== name)
+        throw new Error(`Migration ${id} disagrees with a merge parent.`);
+    }
+  }
+}
+
+function preserveThreadLinkOrigins(cwd: string, note: (text: string) => void) {
+  const file = "packages/shared/src/threadLinks.ts";
+  const path = NodePath.join(cwd, file);
+  if (!NodeFS.existsSync(path) || unstaged(cwd).includes(file)) return;
+  const source = NodeFS.readFileSync(path, "utf8");
+  if (!/^const HOSTED_PREFIXES = /m.test(source) || /^const HOSTED_PREFIX = /m.test(source)) return;
+  // P4 replaced this constant with a list before upstream added a new reader of it.
+  const reconciled = source.replace(
+    "if (decoded.startsWith(HOSTED_PREFIX)) return decoded;",
+    "if (HOSTED_PREFIXES.some((prefix) => decoded.startsWith(prefix))) return decoded;",
+  );
+  if (reconciled === source) return;
+  NodeFS.writeFileSync(path, reconciled);
+  git(cwd, "add", "--", file);
+  note("Preserved Nuko and legacy hosted thread links in the merged Markdown parser.");
+}
+
+export async function resolveMerge(cwd: string, main: string, note: (text: string) => void) {
+  const conflicts = unstaged(cwd);
+  for (const file of conflicts) {
+    const catalog = /^apps\/(?:web|mobile)\/src\/i18n\/translations\/[^/]+\.json$/.test(file);
+    if (catalog || /(?:^|\/)package\.json$/.test(file)) {
+      try {
+        const [base, ours, theirs] = stages(cwd, file).map((blob) =>
+          blob === undefined ? undefined : JSON.parse(blob),
+        );
+        const merged = mergeValue(base, ours, theirs, catalog);
+        if (merged === undefined) continue;
+        if (!catalog && record(merged)) {
+          for (const group of [
+            "dependencies",
+            "devDependencies",
+            "optionalDependencies",
+            "peerDependencies",
+          ]) {
+            const entries = merged[group];
+            if (record(entries)) {
+              merged[group] = Object.fromEntries(
+                Object.keys(entries)
+                  .sort()
+                  .map((key) => [key, entries[key]]),
+              );
+            }
+          }
+        }
+        NodeFS.writeFileSync(NodePath.join(cwd, file), JSON.stringify(merged, null, 2) + "\n");
+        git(cwd, "add", "--", file);
+        note(`Merged JSON keys in ${file}`);
+      } catch (error) {
+        if (!(error instanceof Overlap || error instanceof SyntaxError)) throw error;
+      }
+    }
+    if (file === "pnpm-lock.yaml") {
+      git(cwd, "restore", "--source", main, "--staged", "--worktree", "--", file);
+      note("Used upstream main's lockfile as the regeneration base.");
+    }
+  }
+
+  const branding = NodePath.join(cwd, "scripts/lib/nuko/rebrand.ts");
+  const remaining = unstaged(cwd);
+  if (
+    NodeFS.existsSync(branding) &&
+    remaining.length > 0 &&
+    !remaining.some((file) => /(?:^|\/)(?:package\.json|pnpm-(?:lock|workspace)\.yaml)$/.test(file))
+  ) {
+    toolchain(cwd).vp(["i", "--no-frozen-lockfile"]);
+    const { rebrandSource } = (await import(NodeURL.pathToFileURL(branding).href)) as {
+      rebrandSource: (path: string, source: string) => string;
+    };
+    for (const file of remaining) {
+      const [base, ours, theirs] = stages(cwd, file);
+      if (
+        base !== undefined &&
+        ours !== undefined &&
+        theirs !== undefined &&
+        rebrandSource(file, base) === ours
+      ) {
+        NodeFS.writeFileSync(NodePath.join(cwd, file), theirs);
+        git(cwd, "add", "--", file);
+        note(`Took upstream's version of ${file} for rebranding.`);
+      }
+    }
+  }
+  preserveThreadLinkOrigins(cwd, note);
+}

@@ -366,7 +366,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   for (const test of docReaderTests(files)) tests.add(test);
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
-  const { vitestTests, nodeTests } = splitTests(tests);
+  const split = splitTests(tests);
+  const verifiedUpstream = yield* Config.option(Config.String("NUKO_VERIFIED_UPSTREAM_FAILURES")); // nuko: use results compared with upstream on this host
+  const { vitestTests, nodeTests } = Option.isSome(verifiedUpstream)
+    ? yield* Effect.promise(async () =>
+        (await import("./nuko/test-baseline.ts")).withoutVerifiedUpstreamFailures(split),
+      )
+    : split;
 
   // React Compiler coverage compiles every client source file, so run only the
   // changed files' cases, in one extra step: a -t filter in the main test step

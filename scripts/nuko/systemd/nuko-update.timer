@@ -1,0 +1,15 @@
+[Unit]
+Description=Schedule Nuko update
+
+[Timer]
+OnCalendar=*-*-* 05:15:00
+OnCalendar=*-*-* 05:45:00
+OnCalendar=*-*-* 06:15:00
+OnCalendar=*-*-* 06:45:00
+OnCalendar=*-*-* 07:15:00
+OnCalendar=*-*-* 07:45:00
+OnCalendar=*-*-* 08:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

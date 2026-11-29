@@ -1,0 +1,182 @@
+import {
+  CommandId,
+  MessageId,
+  OrchestratorMcpFailure,
+  ThreadId,
+  nukoChief,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
+
+import * as BotService from "../bots/BotService.ts";
+import * as ServerConfig from "../config.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+
+const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/));
+const Result = Schema.Struct({
+  id: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/)),
+  night: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
+  at: Schema.String,
+  status: Schema.Literals(["ok", "failed", "skipped"]),
+  step: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+  logPath: Schema.String,
+  commit: Schema.NullOr(Sha),
+  upstream: Schema.Struct({ bots: Schema.NullOr(Sha), main: Schema.NullOr(Sha) }),
+});
+const Failure = Schema.Struct({
+  ...Result.fields,
+  status: Schema.Literal("failed"),
+  kind: Schema.Literals(["catch-up", "update"]),
+});
+
+const decodeResult = Schema.decodeUnknownEffect(Schema.fromJsonString(Result));
+const decodeFailure = Schema.decodeUnknownEffect(Schema.fromJsonString(Failure));
+
+const readStatus = Effect.fn("NukoMaintenance.readStatus")(function* <A>(
+  decode: (text: string) => Effect.Effect<A, Schema.SchemaError>,
+  file: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.readFileString(file).pipe(
+    Effect.flatMap(decode),
+    Effect.orElseSucceed(() => null),
+  );
+});
+
+const Status = Tool.make("t3_bot_nuko_status", {
+  description:
+    "Read the last Nuko catch-up and service update, including failed steps and upstream commits.",
+  success: Schema.Struct({ catchUp: Schema.NullOr(Result), update: Schema.NullOr(Result) }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    BotService.BotService,
+    ServerConfig.ServerConfig,
+    FileSystem.FileSystem,
+    Path.Path,
+  ],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+export const NukoMaintenanceToolkit = Toolkit.make(Status);
+
+const handlers = McpToolAccess.toLayer(NukoMaintenanceToolkit, {
+  t3_bot_nuko_status: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const { thread } = yield* McpInvocationContext.McpInvocationContext;
+      const bots = yield* BotService.BotService;
+      if (!thread?.bot || thread.subagent || !(yield* bots.isBot(thread.threadId))) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Only a bot can read Nuko maintenance status.",
+        });
+      }
+      const { baseDir } = yield* ServerConfig.ServerConfig;
+      const path = yield* Path.Path;
+      return {
+        catchUp: yield* readStatus(decodeResult, path.join(baseDir, "catch-up", "last.json")),
+        update: yield* readStatus(decodeResult, path.join(baseDir, "update", "last.json")),
+      };
+    }),
+  ),
+});
+
+const checkFailures = Effect.fn("NukoMaintenance.checkFailures")(function* () {
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const queue = path.join(baseDir, "maintenance-failures");
+  if (!(yield* fs.exists(queue))) return;
+  const pending = (yield* fs.readDirectory(queue)).filter((name) =>
+    /^[a-f0-9-]{36}\.json$/.test(name),
+  );
+  if (pending.length === 0) return;
+
+  const projection = yield* ProjectionStore.ProjectionStoreV2;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const roster = yield* Effect.forEach(
+    yield* projection.listBots(),
+    ({ threadId }) => projection.findThread(threadId),
+    { concurrency: 8 },
+  );
+  const chief = nukoChief(roster.filter((thread) => thread !== null && thread !== undefined));
+  if (chief?.botConfig?.enabled !== true || chief.archivedAt !== null || chief.deletedAt !== null)
+    return;
+
+  yield* deliverMaintenanceFailures(queue, pending, chief, (input) =>
+    threads.sendToThread(input).pipe(Effect.asVoid),
+  );
+});
+
+export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFailures")(function* <
+  E,
+>(
+  queue: string,
+  pending: ReadonlyArray<string>,
+  chief: {
+    id: ThreadId;
+    projectId: ThreadManagementService.ThreadManagementSendInput["projectId"];
+  },
+  send: (input: ThreadManagementService.ThreadManagementSendInput) => Effect.Effect<void, E>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const failures = yield* Effect.forEach(pending, (file) =>
+    readStatus(decodeFailure, path.join(queue, file)).pipe(
+      Effect.map((result) => ({ file, result })),
+    ),
+  );
+  failures.sort((left, right) => (left.result?.at ?? "").localeCompare(right.result?.at ?? ""));
+  for (const { file, result } of failures) {
+    if (result === null) continue;
+    const marker = path.join(queue, `sent-${result.night}`);
+    if (!(yield* fs.exists(marker))) {
+      const key = `nuko-maintenance:${result.night}`;
+      const summary = `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`;
+      const upstream =
+        result.upstream.bots && result.upstream.main
+          ? ` Upstream Bots ${result.upstream.bots}, upstream main ${result.upstream.main}.`
+          : "";
+      yield* send({
+        threadId: chief.id,
+        projectId: chief.projectId,
+        commandId: CommandId.make(key),
+        messageId: MessageId.make(key),
+        text: `${summary}${upstream} Read t3_bot_nuko_status for the result, then use send_to_user to tell Julio what failed.`,
+        notification: { source: { kind: "system" }, outcome: "failed", summary },
+        mode: "queue",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* fs.writeFileString(marker, "");
+    }
+    yield* fs.remove(path.join(queue, file));
+  }
+});
+
+export function registerNukoMaintenance(
+  register: typeof import("../mcp/McpHttpServer.ts").toolkitRegistration,
+) {
+  const delivery = checkFailures().pipe(
+    Effect.catch(() => Effect.logWarning("Could not deliver a Nuko maintenance notification.")),
+    Effect.andThen(Effect.sleep("1 minute")),
+    Effect.forever,
+    Effect.forkScoped({ startImmediately: true }),
+    Effect.asVoid,
+  );
+  return Layer.merge(register(NukoMaintenanceToolkit, handlers), Layer.effectDiscard(delivery));
+}

@@ -1,0 +1,12 @@
+[Unit]
+Description=Nuko server
+After=network.target
+
+[Service]
+ExecStart="%h/.nuko/maintenance/serve.sh"
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

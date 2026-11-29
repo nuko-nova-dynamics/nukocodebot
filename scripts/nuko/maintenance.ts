@@ -1,0 +1,518 @@
+// @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off globalDate:off globalConsole:off globalFetch:off - Standalone maintenance entry points run before dependencies are installed.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeTimersPromises from "node:timers/promises";
+import * as NodeUtil from "node:util";
+
+const source = NodeFS.realpathSync(NodePath.join(import.meta.dirname, "../.."));
+const installRoot = NodePath.join(NodeOS.homedir(), ".nuko");
+export const serverEntry = "apps/server/dist/bin.mjs";
+export const nukoPort = 4773;
+
+export function json<T>(file: string): T {
+  return JSON.parse(NodeFS.readFileSync(file, "utf8")) as T;
+}
+
+export function atomicJson(file: string, data: unknown) {
+  const temp = NodePath.join(NodePath.dirname(file), NodeCrypto.randomUUID());
+  NodeFS.writeFileSync(temp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+  NodeFS.renameSync(temp, file);
+}
+
+export function pointLink(file: string, target: string) {
+  const temp = NodePath.join(NodePath.dirname(file), NodeCrypto.randomUUID());
+  NodeFS.symlinkSync(target, temp);
+  NodeFS.renameSync(temp, file);
+}
+
+export function run(cwd: string, command: string, args: readonly string[], env = process.env) {
+  return NodeChildProcess.spawnSync(command, args, {
+    cwd,
+    env: { ...env, GIT_TERMINAL_PROMPT: "0" },
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 90 * 60_000,
+  });
+}
+
+export function checked(cwd: string, command: string, args: readonly string[], env = process.env) {
+  const result = run(cwd, command, args, env);
+  if (result.status !== 0)
+    throw new Error(
+      `${command} failed (${(result.error as NodeJS.ErrnoException | undefined)?.code ?? result.status ?? result.signal}).`,
+    );
+  return result.stdout.trim();
+}
+
+export function git(cwd: string, ...args: string[]) {
+  return checked(cwd, "git", args);
+}
+
+export const refspec = (branch: string) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
+
+export function toolchain(cwd: string) {
+  const bin =
+    process.env.VITE_PLUS_BIN_DIR ?? NodePath.join(NodeOS.homedir(), ".local/share/vite-plus/bin");
+  const vp = NodePath.join(bin, "vp");
+  const config = NodePath.join(NodeOS.homedir(), ".nuko/service.env");
+  try {
+    if (!NodePath.isAbsolute(vp)) throw new Error();
+    NodeFS.accessSync(vp, NodeFS.constants.X_OK);
+  } catch {
+    throw new Error(`Nuko needs Vite+ at ${vp}. Set VITE_PLUS_BIN_DIR in ${config}.`);
+  }
+  const { engines } = json<{ engines: { node: string } }>(NodePath.join(cwd, "package.json"));
+  if (!/^\d+\.\d+\.\d+$/.test(engines.node))
+    throw new Error("The checkout must pin an exact Node version.");
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${process.env.PATH ?? ""}:${NodePath.join(NodeOS.homedir(), ".local/bin")}`,
+  };
+  const resolution = run(
+    cwd,
+    "/bin/bash",
+    [
+      "-c",
+      'source "$1"; nuko_resolve_node "$2"',
+      "nuko",
+      NodePath.join(import.meta.dirname, "runtime.sh"),
+      engines.node,
+    ],
+    env,
+  );
+  if (resolution.status !== 0)
+    throw new Error(`Nuko needs Node ${engines.node}. Set NUKO_NODE in ${config}.`);
+  const node = resolution.stdout.trim();
+  env.PATH = `${NodePath.dirname(node)}:${bin}:${env.PATH}`;
+  return { node, env, vp: (args: string[]) => checked(cwd, vp, args, env) };
+}
+
+export function args() {
+  const { values } = NodeUtil.parseArgs({
+    options: {
+      "dry-run": { type: "boolean" },
+      sandbox: { type: "string" },
+      repo: { type: "string" },
+      "catch-up": { type: "boolean" },
+    },
+  });
+  const config = NodePath.join(import.meta.dirname, "config.json");
+  const repo = NodeFS.realpathSync(
+    values.repo ?? (NodeFS.existsSync(config) ? json<{ repo: string }>(config).repo : source),
+  );
+  const dryRun = values["dry-run"] ?? false;
+  const sandbox = values.sandbox === undefined ? undefined : NodeFS.realpathSync(values.sandbox);
+  if (
+    !dryRun &&
+    !sandbox &&
+    NodeFS.existsSync(installRoot) &&
+    NodeFS.realpathSync(installRoot) !==
+      NodePath.join(NodeFS.realpathSync(NodeOS.homedir()), ".nuko")
+  ) {
+    throw new Error("The Nuko home must be its own directory.");
+  }
+  if (sandbox !== undefined) {
+    const home = NodeFS.realpathSync(NodeOS.homedir());
+    if (
+      sandbox === home ||
+      sandbox === "/" ||
+      [".nuko", ".t3"].some((dir) => {
+        const protectedPath = NodePath.join(home, dir);
+        return sandbox === protectedPath || sandbox.startsWith(protectedPath + "/");
+      }) ||
+      run(sandbox, "git", ["rev-parse", "--is-inside-work-tree"]).status === 0
+    ) {
+      throw new Error("Use a disposable home outside every Git checkout.");
+    }
+  }
+  return {
+    repo,
+    dryRun,
+    sandbox,
+    values,
+    root:
+      sandbox ??
+      (dryRun
+        ? NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-dry-")))
+        : installRoot),
+  };
+}
+
+export function assertRemote(repo: string, name: "origin" | "upstream", sandbox?: string) {
+  const urls = [git(repo, "remote", "get-url", name)];
+  if (name === "origin") urls.push(git(repo, "remote", "get-url", "--push", name));
+  for (const url of urls) {
+    if (sandbox !== undefined) {
+      if (
+        !NodePath.isAbsolute(url) ||
+        !NodeFS.realpathSync(url).startsWith(sandbox + "/") ||
+        git(url, "rev-parse", "--is-bare-repository") !== "true"
+      ) {
+        throw new Error(`Sandbox ${name} must be a bare clone inside the disposable home.`);
+      }
+    } else {
+      const expected = name === "origin" ? "nuko-nova-dynamics/nuko" : "pingdotgg/t3code";
+      if (
+        !["https://github.com/", "git@github.com:", "ssh://git@github.com/"].some(
+          (prefix) => url === prefix + expected || url === prefix + expected + ".git",
+        )
+      )
+        throw new Error(`Expected ${name} to be ${expected}.`);
+    }
+  }
+}
+
+type Status = "ok" | "failed" | "skipped";
+export type Result = {
+  id: string;
+  night: string;
+  at: string;
+  status: Status;
+  step: string | null;
+  reason: string | null;
+  logPath: string;
+  commit: string | null;
+  upstream: { bots: string | null; main: string | null };
+};
+
+export class Skip extends Error {}
+class AlreadyFinished extends Error {}
+
+export async function job(
+  root: string,
+  kind: "catch-up" | "update",
+  task: (context: {
+    result: Result;
+    step: (name: string) => void;
+    note: (message: string) => void;
+    once: (key: string) => void;
+  }) => Promise<void>,
+  alertOnFailure = true,
+) {
+  const folder = NodePath.join(root, kind);
+  NodeFS.mkdirSync(folder, { mode: 0o700, recursive: true });
+  const date = new Date();
+  const at = date.toISOString();
+  const night = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join("-");
+  const id = NodeCrypto.randomUUID();
+  const logPath = NodePath.join(folder, `${at.replaceAll(":", "-")}-${id}.log`);
+  const result: Result = {
+    at,
+    id,
+    night,
+    logPath,
+    status: "ok",
+    step: null,
+    reason: null,
+    commit: null,
+    upstream: { bots: null, main: null },
+  };
+  const note = (message: string) => NodeFS.appendFileSync(logPath, `${message}\n`, { mode: 0o600 });
+  const completedFile = NodePath.join(folder, "completed.json");
+  let completed = { night, keys: [] as string[] };
+  let key: string | undefined;
+  const fail = (error: unknown) => {
+    result.status = error instanceof Skip ? "skipped" : "failed";
+    // Subprocess output and provider responses can contain credentials.
+    result.reason =
+      error instanceof Error && (error.constructor === Error || error instanceof Skip)
+        ? error.message
+        : "See the last recorded step.";
+    if (result.status === "failed") process.exitCode = 1;
+  };
+
+  try {
+    const timeout = kind === "update" ? 3 * 60 * 60_000 : 0;
+    using lock = new NodeSqlite.DatabaseSync(NodePath.join(root, "maintenance.sqlite"), {
+      timeout,
+    });
+    try {
+      lock.exec("BEGIN EXCLUSIVE");
+    } catch (error) {
+      if ((error as { errcode?: number }).errcode !== 5) throw error;
+      throw new Skip("Another maintenance job is running.");
+    }
+    try {
+      await task({
+        result,
+        note,
+        step: (name) => {
+          result.step = name;
+          note(name);
+        },
+        once: (target) => {
+          if (NodeFS.existsSync(completedFile)) {
+            const prior = json<typeof completed>(completedFile);
+            if (prior.night === night) completed = prior;
+          }
+          if (completed.keys.includes(target)) throw new AlreadyFinished();
+          key = target;
+        },
+      });
+      result.step = null;
+    } catch (error) {
+      if (error instanceof AlreadyFinished) {
+        NodeFS.rmSync(logPath, { force: true });
+        return;
+      }
+      fail(error);
+    }
+    note(`${result.status}${result.reason ? `: ${result.reason}` : ""}`);
+    atomicJson(NodePath.join(folder, "last.json"), result);
+    if (alertOnFailure && result.status === "failed") {
+      const pending = NodePath.join(root, "maintenance-failures");
+      NodeFS.mkdirSync(pending, { mode: 0o700, recursive: true });
+      atomicJson(NodePath.join(pending, `${id}.json`), { ...result, kind });
+    }
+    if (key !== undefined && result.status !== "skipped") {
+      completed.keys.push(key);
+      atomicJson(completedFile, completed);
+    }
+  } catch (error) {
+    fail(error);
+    note(result.reason!);
+  }
+  if (result.status === "failed" && result.reason) console.error(result.reason);
+  console.log(logPath);
+}
+
+export function worktree(repo: string, parent: string, commit: string) {
+  NodeFS.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const dir = NodeFS.mkdtempSync(NodePath.join(parent, "checkout-"));
+  try {
+    git(repo, "worktree", "add", "--detach", dir, commit);
+    return NodeFS.realpathSync(dir);
+  } catch (error) {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export function removeWorktree(repo: string, dir: string) {
+  git(repo, "worktree", "remove", "--force", dir);
+}
+
+export function databasePath(root: string) {
+  return NodePath.join(root, "userdata", "statev2.sqlite");
+}
+
+export function assertIdle(root: string, allowMissing: boolean) {
+  const file = databasePath(root);
+  if (allowMissing && !NodeFS.existsSync(file)) return;
+  using db = new NodeSqlite.DatabaseSync(file, { readOnly: true, timeout: 2_000 });
+  if (
+    db
+      .prepare(`SELECT 1 FROM orchestration_v2_projection_runs
+    WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting') LIMIT 1`)
+      .get()
+  ) {
+    throw new Skip("A thread has an active or queued run.");
+  }
+}
+
+export function build(cwd: string) {
+  const tools = toolchain(cwd);
+  tools.vp(["i", "--frozen-lockfile"]);
+  tools.vp(["run", "--filter", "t3", "build"]);
+  for (const file of [serverEntry, "apps/server/dist/client/index.html"]) {
+    if (!NodeFS.existsSync(NodePath.join(cwd, file)))
+      throw new Error(`Build did not produce ${file}.`);
+  }
+}
+
+type Runtime = { pid: number; port: number; startedAt: string };
+export async function ready(
+  root: string,
+  matches: (runtime: Runtime) => boolean,
+  signal?: AbortSignal,
+) {
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) break;
+    try {
+      const runtime = json<Runtime>(NodePath.join(root, "userdata", "server-runtime.json"));
+      if (runtime.port > 0 && runtime.port !== 3773 && matches(runtime)) {
+        const response = await fetch(
+          `http://127.0.0.1:${runtime.port}/.well-known/t3/environment`,
+          {
+            signal: AbortSignal.timeout(1_000),
+          },
+        );
+        if (response.ok) return;
+      }
+    } catch {
+      // The runtime file and listener become available independently.
+    }
+    await NodeTimersPromises.setTimeout(250);
+  }
+  throw new Error("The Nuko server did not become ready.");
+}
+
+export async function withServer(cwd: string, home: string, check: () => Promise<void>) {
+  const { node, env } = toolchain(cwd);
+  const server = NodeNet.createServer();
+  const port = await new Promise<number>((accept, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close((error) => {
+        if (error || !address || typeof address === "string")
+          reject(new Error("Could not select a smoke-test port."));
+        else accept(address.port);
+      });
+    });
+  });
+  const child = NodeChildProcess.spawn(
+    node,
+    [
+      serverEntry,
+      "serve",
+      "--base-dir",
+      home,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--no-browser",
+    ],
+    {
+      cwd,
+      env: {
+        ...env,
+        HOME: home,
+        XDG_CONFIG_HOME: NodePath.join(home, "config"),
+        XDG_DATA_HOME: NodePath.join(home, "data"),
+      },
+      stdio: "ignore",
+    },
+  );
+  const closed = new Promise<void>((done) => {
+    child.once("close", () => done());
+    child.once("error", () => done());
+  });
+  const probing = new AbortController();
+  try {
+    await Promise.race([
+      ready(home, (runtime) => runtime.pid === child.pid, probing.signal),
+      closed.then(() => {
+        throw new Error("The smoke-test server exited before becoming ready.");
+      }),
+    ]);
+    await check();
+  } finally {
+    probing.abort();
+    if (child.exitCode === null) child.kill("SIGTERM");
+    const timedOut = await Promise.race([
+      closed.then(() => false),
+      NodeTimersPromises.setTimeout(10_000, true, { ref: false }),
+    ]);
+    if (timedOut) {
+      child.kill("SIGKILL");
+      await closed;
+    }
+  }
+}
+
+function activeThreadIds(db: NodeSqlite.DatabaseSync) {
+  return db
+    .prepare("SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL")
+    .all()
+    .map((row) => row.thread_id);
+}
+
+export async function upgradeProbe(cwd: string, root: string, oldDatabase: string) {
+  const home = NodeFS.mkdtempSync(NodePath.join(root, "migration-"));
+  NodeFS.mkdirSync(NodePath.join(home, "userdata"));
+  try {
+    const copy = databasePath(home);
+    {
+      using db = new NodeSqlite.DatabaseSync(oldDatabase, { readOnly: true, timeout: 5_000 });
+      await NodeSqlite.backup(db, copy);
+    }
+    const prior = (() => {
+      using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
+      return { threads: activeThreadIds(db), migrations: appliedMigrations(db) };
+    })();
+    const { node, env } = toolchain(cwd);
+    checked(
+      NodePath.join(cwd, "apps/server"),
+      node,
+      [
+        "-e",
+        `
+        import * as NodeServices from "@effect/platform-node/NodeServices";
+        import * as Effect from "effect/Effect";
+        import * as Layer from "effect/Layer";
+        import { layerFromPath } from "./src/persistence/Sqlite.ts";
+        await Effect.runPromise(Effect.scoped(Layer.build(
+          layerFromPath(process.argv[1]).pipe(Layer.provide(NodeServices.layer)),
+        )));
+      `,
+        copy,
+      ],
+      env,
+    );
+    using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
+    if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
+      throw new Error("Migrated database failed SQLite quick_check.");
+    const actual = appliedMigrations(db);
+    const manifest = migrations(NodeFS.readFileSync(NodePath.join(cwd, migrationFile), "utf8"));
+    if (
+      manifest.some(([id, name]) => actual.get(id) !== name) ||
+      [...prior.migrations].some(([id, name]) => actual.get(id) !== name)
+    ) {
+      throw new Error("The migrated database does not match the migration history.");
+    }
+    const threads = new Set(activeThreadIds(db));
+    if (prior.threads.some((id) => !threads.has(id)))
+      throw new Error("An existing thread was lost during migration.");
+  } finally {
+    NodeFS.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+export const migrationFile = "apps/server/src/persistence/Migrations.ts";
+export function migrations(text: string): Array<[number, string]> {
+  const entries = Array.from(
+    text.matchAll(/^\s*\[(\d+),\s*"([^"]+)"/gm),
+    ([, id, name]) => [Number(id), name!] as [number, string],
+  );
+  if (
+    entries.length === 0 ||
+    entries.some(([id], index) => index > 0 && id <= entries[index - 1]![0])
+  ) {
+    throw new Error("Migration manifest has missing, duplicate, or unordered entries.");
+  }
+  return entries;
+}
+
+function appliedMigrations(db: NodeSqlite.DatabaseSync) {
+  return new Map(
+    db
+      .prepare("SELECT migration_id, name FROM effect_sql_migrations")
+      .all()
+      .map(({ migration_id, name }) => [migration_id as number, name as string]),
+  );
+}
+
+export function existingBuild(root: string, name: string) {
+  const file = NodePath.join(root, name);
+  try {
+    if (!NodeFS.lstatSync(file).isSymbolicLink())
+      throw new Error(`${name} must be a Nuko build symlink.`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const target = NodeFS.realpathSync(file);
+  if (NodePath.dirname(target) !== NodePath.join(root, "builds"))
+    throw new Error(`${name} must point to a build under the Nuko home.`);
+  return target;
+}
