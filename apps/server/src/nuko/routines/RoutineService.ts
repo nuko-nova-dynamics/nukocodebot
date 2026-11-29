@@ -20,8 +20,10 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -35,6 +37,9 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../../serverActivation.ts";
+import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
+import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
+import * as ServerConfig from "../../config.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import { classifyRoutineRun, type RoutineRunOutcome } from "./routineRunText.ts";
 import {
@@ -154,6 +159,11 @@ const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const events = yield* RoutineEvents.RoutineEvents;
   const random = yield* SecureRandom.SecureRandom;
+  const maintenance = Option.all({
+    config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
+    fs: yield* Effect.serviceOption(FileSystem.FileSystem),
+    path: yield* Effect.serviceOption(Path.Path),
+  });
 
   yield* ensureRoutineTables(sql);
   yield* pruneRoutineOwners(sql).pipe(
@@ -446,8 +456,27 @@ const make = Effect.gen(function* () {
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     const title = shell?.title ?? "A routine";
     const environmentId = yield* environment.getEnvironmentId;
+    const reported =
+      result.kind !== "nothing" &&
+      Option.isSome(maintenance) &&
+      (yield* sql`
+        SELECT 1 FROM scheduled_tasks
+        WHERE task_id = ${occurrence.taskId} AND prompt = ${catchUpRoutinePrompt}
+      `).length > 0 &&
+      (yield* recordCatchUpRoutineFailure(
+        threadId,
+        occurrence.startedAt,
+        result.text || "The routine ended without a catch-up result.",
+      ).pipe(
+        Effect.provideService(ServerConfig.ServerConfig, maintenance.value.config),
+        Effect.provideService(FileSystem.FileSystem, maintenance.value.fs),
+        Effect.provideService(Path.Path, maintenance.value.path),
+        Effect.provideService(SecureRandom.SecureRandom, random),
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      ));
     const text =
-      result.kind === "nothing"
+      result.kind === "nothing" || reported
         ? null
         : wakeText({
             link: formatThreadLink({ environmentId, threadId }, title),

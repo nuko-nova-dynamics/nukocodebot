@@ -5,6 +5,8 @@ import {
   ThreadId,
   nukoChief,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -23,6 +25,7 @@ import { NUKO_MAINTENANCE_MESSAGE_PREFIX } from "./notifications/messagedKind.ts
 const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/));
 const Result = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/)),
+  threadId: Schema.optional(ThreadId),
   night: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
   at: Schema.String,
   status: Schema.Literals(["ok", "failed", "skipped"]),
@@ -51,6 +54,53 @@ const readStatus = Effect.fn("NukoMaintenance.readStatus")(function* <A>(
     Effect.orElseSucceed(() => null),
   );
 });
+
+export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRoutineFailure")(
+  function* (threadId: ThreadId, startedAt: string, reason: string) {
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const random = yield* SecureRandom.SecureRandom;
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const night = DateTime.formatIsoDate(
+      DateTime.makeZonedUnsafe(startedAt, {
+        timeZone: DateTime.zoneMakeLocal(),
+      }),
+    );
+    const directory = path.join(config.baseDir, "catch-up");
+    const last = path.join(directory, "last.json");
+    const prior = yield* readStatus(decodeResult, last);
+    if (prior && (prior.night > night || (prior.night === night && prior.status !== "skipped")))
+      return;
+
+    const attempt = yield* readStatus(decodeResult, path.join(directory, "attempt.json"));
+    const id = yield* random.uuidV4();
+    const queue = path.join(config.baseDir, "maintenance-failures");
+    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    yield* fs.makeDirectory(queue, { recursive: true, mode: 0o700 });
+    const detail = attempt?.threadId === threadId && attempt.night === night ? attempt : null;
+    const logPath = detail?.logPath ?? path.join(directory, `routine-${id}.log`);
+    if (!detail) yield* fs.writeFileString(logPath, reason, { mode: 0o600 });
+    const result = {
+      id,
+      night,
+      at,
+      threadId,
+      status: "failed",
+      step: detail?.step ?? "Run the catch-up routine",
+      reason: detail?.reason ?? reason,
+      logPath,
+      commit: detail?.commit ?? null,
+      upstream: detail?.upstream ?? { bots: null, main: null },
+    };
+    const write = (folder: string, file: string, value: unknown) =>
+      fs
+        .writeFileString(path.join(folder, id), JSON.stringify(value) + "\n", { mode: 0o600 })
+        .pipe(Effect.andThen(fs.rename(path.join(folder, id), file)));
+    yield* write(queue, path.join(queue, `${id}.json`), { ...result, kind: "catch-up" });
+    yield* write(directory, last, result);
+  },
+);
 
 const Status = Tool.make("t3_bot_nuko_status", {
   description:

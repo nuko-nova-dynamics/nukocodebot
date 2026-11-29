@@ -13,6 +13,7 @@ import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQ
 import * as BotService from "./bots/BotService.ts";
 import * as BotWakeReactor from "./bots/BotWakeReactor.ts";
 import { withRoutines } from "./nuko/routines/routineWakes.ts";
+import { withCatchUpRoutine } from "./nuko/catchUpRoutine.ts"; // nuko:
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -957,6 +958,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
 ).pipe(
   withStandbyCopy, // nuko:
+  withCatchUpRoutine, // nuko: register the local catch-up setup command
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),

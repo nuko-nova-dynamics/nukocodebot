@@ -2,7 +2,11 @@
 
 On each host, run `scripts/nuko/install-service.sh` from a permanent Nuko checkout. Add `--catch-up` on the one host that publishes catch-ups. The server binds to loopback on port 4773. On Linux the user manager needs to remain running after sign-out. On macOS the jobs run in the logged-in user's launchd session.
 
-The installer builds Nuko's `origin/main` and installs the user service and update timer. The catch-up timer tries every 30 minutes from 4:00 to 6:30 AM local time. The update timer tries at 5:15 and 5:45, 6:15 and 6:45, 7:15 and 7:45, and again at 8:00 AM. It waits for a catch-up in progress. A busy machine can try again at the next slot. A finished attempt is recorded for the same night and commits. Both jobs read the live Nuko database for active or queued runs before making changes. Manual runs use the same checks.
+The installer builds Nuko's `origin/main` and installs the user service and update timer. On the catch-up host, `--catch-up` also registers the checkout as a project, creates a 4 AM routine for the chief if absent, and installs the 6:30 AM local fallback timer. Mark an active Bot as chief before setting up the routine. It uses that Bot's configured model. On an existing host, update the running server before rerunning the installer from a checkout that includes these scripts.
+
+To set up just the routine on a running server, run `node scripts/nuko/install-routine.ts` from the checkout with the pinned Node version. Repeating the command finds the existing routine. To move it to another Bot, pause the old routine, copy its one-line instruction, then create a daily 04:00 routine on the other Bot's Routines panel with that instruction and the same checkout project. Delete the old routine once the new one is saved.
+
+The update timer tries at 5:15 and 5:45, 6:15 and 6:45, 7:15 and 7:45, and again at 8:00 AM. It waits for a maintenance command that is running and skips when a thread is active or queued. It installs only commits that pass the accepted upstream history check. See [Catching Nuko up to upstream](../../docs/nuko/CATCHING-UP.md) for the three catch-up commands and how the fallback works.
 
 The installer creates `~/.nuko/service.env` with mode 600 and preserves any existing file. The server and both jobs load it. Use one literal `KEY=value` per line. Empty lines and lines beginning with `#` are allowed.
 
@@ -19,8 +23,6 @@ node "$HOME/.nuko/current/apps/server/dist/bin.mjs" pair --base-dir "$HOME/.nuko
 
 Use the same pinned Node as the service. The command publishes the loopback server to your tailnet over HTTPS. Pass `--tailscale-serve-port` if the default HTTPS port already serves another app.
 
-Set a default model in Nuko's environment settings for the one repair attempt. The chief is selected from the Bot reporting chain.
-
 Results are in `~/.nuko/catch-up/last.json` and `~/.nuko/update/last.json`. Use `t3_bot_nuko_status` from a Bot to read them. Each result includes its log path.
 
-Each entry point accepts `--dry-run`. It runs in a disposable home, builds or validates there, and leaves the remote branch, installed service and build links alone. Add `--sandbox /path/to/disposable-home --repo /path/to/checkout` when testing against local bare clones inside that home. In sandbox mode, an update can switch its test links without calling the host's service manager.
+Run `nightly.sh --dry-run` to try the clean path in a disposable home without pushing, or `update.sh --dry-run` to test a build without switching links. Use `--sandbox /path/to/disposable-home --repo /path/to/checkout` for a complete rehearsal. Both remotes must be bare clones inside the sandbox. Combine `--dry-run` with `--sandbox` to run the catch-up phases separately without pushing. In sandbox mode an update can switch its test links without calling the host service manager.
