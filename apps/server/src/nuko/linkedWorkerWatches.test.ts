@@ -6,13 +6,21 @@ import {
   type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";
 
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import { nextReadRetry } from "./linkedWorkerRetry.ts";
-import { followLinkedWorker, linkedReadEnded } from "./linkedWorkerWatches.ts";
+import {
+  followLinkedWorker,
+  linkedReadEnded,
+  makeLinkedRepairState,
+  repairLinkedItems,
+} from "./linkedWorkerWatches.ts";
+import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 
 const botThreadId = ThreadId.make("bot");
 const target = { environmentId: EnvironmentId.make("remote"), threadId: ThreadId.make("worker") };
@@ -236,5 +244,272 @@ it.effect("tells open work what a linked thread showed: a waiting approval, then
     // Every read reports; input follows the thread's open requests, not the page.
     expect(reads.map((read) => read.waitingForInput)).toEqual([true, false, false]);
     expect(ended).toEqual(["completed"]);
+  }),
+);
+
+const firstRun = RunId.make("run-1");
+const followed = { ...target, runId: firstRun };
+const run = (runId: string, ordinal: number, status: string) => ({ runId, ordinal, status });
+const worker = (
+  runs: ReadonlyArray<ReturnType<typeof run>>,
+  thread: Record<string, unknown>,
+): OrchestratorMcpThreadReadResult =>
+  ({
+    thread: { title: "Audit", pendingRequestCount: 0, ...thread },
+    recentRuns: runs,
+    items: [],
+    hasMore: false,
+    nextPosition: null,
+  }) as unknown as OrchestratorMcpThreadReadResult;
+
+const following = () => {
+  const wakes: BotWake[] = [];
+  const ended: string[] = [];
+  const follow = (reply: OrchestratorMcpThreadReadResult) =>
+    followLinkedWorker(
+      { readThread: () => Effect.succeed(reply) },
+      {
+        wakeLinkedWorker: (wake) =>
+          Effect.sync(() => {
+            wakes.push(wake);
+          }),
+      },
+      scope,
+      botThreadId,
+      followed,
+      0,
+      {
+        linkedRead: () => Effect.void,
+        linkedEnded: (input) =>
+          Effect.sync(() => {
+            ended.push(input.outcome);
+          }),
+      },
+    );
+  return { wakes, ended, follow };
+};
+
+it.effect("keeps following a worker whose turn ended with background work open", () =>
+  Effect.gen(function* () {
+    const { wakes, ended, follow } = following();
+    yield* follow(
+      worker([run("run-1", 1, "completed")], {
+        latestRunId: "run-1",
+        activeRunId: null,
+        pendingBackgroundTasks: [{ taskId: "agent-1", kind: "subagent" }],
+      }),
+    );
+    // A finished background task starts a run by itself.
+    yield* follow(
+      worker([run("run-2", 2, "running"), run("run-1", 1, "completed")], {
+        latestRunId: "run-2",
+        activeRunId: "run-2",
+        pendingBackgroundTasks: [],
+      }),
+    );
+    expect(wakes).toEqual([]);
+    expect(ended).toEqual([]);
+  }),
+);
+
+it.effect("reports a worker's end once, for its last run, when nothing is left open", () =>
+  Effect.gen(function* () {
+    const { wakes, ended, follow } = following();
+    yield* follow(
+      worker(
+        [run("run-3", 3, "completed"), run("run-2", 2, "completed"), run("run-1", 1, "completed")],
+        { latestRunId: "run-3", activeRunId: null, pendingBackgroundTasks: [] },
+      ),
+    );
+    expect(ended).toEqual(["completed"]);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.key).toContain("run:run-3");
+    expect(wakes[0]?.ends).toEqual([followed]);
+  }),
+);
+
+it.effect("ends at the watched run for a peer that does not report background work", () =>
+  Effect.gen(function* () {
+    const { wakes, ended, follow } = following();
+    yield* follow(
+      worker([run("run-2", 2, "running"), run("run-1", 1, "completed")], {
+        latestRunId: "run-2",
+        activeRunId: "run-2",
+      }),
+    );
+    expect(ended).toEqual(["completed"]);
+    expect(wakes.map((wake) => [wake.key.includes("run:run-1"), wake.ends])).toEqual([
+      [true, [followed]],
+    ]);
+  }),
+);
+
+it.effect("reports the end once after more than 50 runs since the watched run", () =>
+  Effect.gen(function* () {
+    const { wakes, ended, follow } = following();
+    // The peer returns the 50 newest runs, so run-1 is no longer among them.
+    const runs = (latestStatus: string) =>
+      Array.from({ length: 50 }, (_, i) =>
+        run(`run-${52 - i}`, 52 - i, i === 0 ? latestStatus : "completed"),
+      );
+    yield* follow(
+      worker(runs("running"), {
+        latestRunId: "run-52",
+        activeRunId: "run-52",
+        pendingBackgroundTasks: [],
+      }),
+    );
+    expect(ended).toEqual([]);
+    yield* follow(
+      worker(runs("completed"), {
+        latestRunId: "run-52",
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      }),
+    );
+    expect(ended).toEqual(["completed"]);
+    expect(wakes.map((wake) => [wake.key.includes("run:run-52"), wake.ends])).toEqual([
+      [true, [followed]],
+    ]);
+  }),
+);
+
+const endedItem = (environmentId: EnvironmentId, id = `item-${environmentId}`) => ({
+  id,
+  round: 1,
+  botThreadId,
+  environmentId,
+  threadId: target.threadId,
+  runId: firstRun,
+  endedRunId: firstRun,
+  endedAtMs: 0,
+});
+
+const repairing = (
+  items: ReadonlyArray<ReturnType<typeof endedItem>>,
+  reply: (
+    environmentId: EnvironmentId,
+  ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>,
+) => {
+  const reads: string[] = [];
+  const resumed: string[] = [];
+  const watched: unknown[] = [];
+  const watches = new Map<ThreadId, ReadonlyArray<never>>();
+  const watch = { result: Effect.succeed([]) as Effect.Effect<ReadonlyArray<never>> };
+  const pass = (state = makeLinkedRepairState()) =>
+    repairLinkedItems(
+      {
+        readThread: (_scope, environmentId) =>
+          Effect.suspend(() => {
+            reads.push(environmentId);
+            return reply(environmentId);
+          }),
+      },
+      {
+        isBot: () => Effect.succeed(true),
+        linkedWatches: Effect.succeed(watches),
+        addWatch: (_bot, added) =>
+          watch.result.pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                watched.push(added);
+                watches.set(botThreadId, [{ ...added, addedAt: "" }] as never);
+              }),
+            ),
+          ),
+      },
+      {
+        linkedEndedItems: Effect.sync(() => items.filter((item) => !resumed.includes(item.id))),
+        linkedLiveItems: Effect.sync(() => items.filter((item) => resumed.includes(item.id))),
+        linkedResumed: (input) =>
+          Effect.sync(() => {
+            resumed.push(input.id);
+            return true;
+          }),
+      },
+      () => Effect.succeed(scope),
+      state,
+    );
+  return { reads, resumed, watched, watch, pass };
+};
+
+it.effect("puts an ended item back to running only when its worker works after its end", () =>
+  Effect.gen(function* () {
+    const oldPeer = EnvironmentId.make("old-peer");
+    const done = EnvironmentId.make("done");
+    const { reads, resumed, watched, pass } = repairing(
+      [endedItem(target.environmentId), endedItem(oldPeer), endedItem(done)],
+      (environmentId) =>
+        Effect.succeed(
+          worker(
+            [run("run-2", 2, environmentId === done ? "completed" : "running")],
+            environmentId === oldPeer
+              ? { latestRunId: "run-2", activeRunId: "run-2" }
+              : environmentId === done
+                ? // A newer run that ended while nobody watched is not new work.
+                  { latestRunId: "run-2", activeRunId: null, pendingBackgroundTasks: [] }
+                : { latestRunId: "run-2", activeRunId: "run-2", pendingBackgroundTasks: [] },
+          ),
+        ),
+    );
+    const state = makeLinkedRepairState();
+    yield* pass(state);
+    // A peer that does not report background work is not read again for an hour.
+    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.sweepEveryMs);
+    yield* pass(state);
+    expect(resumed).toEqual(["item-remote"]);
+    expect(watched).toEqual([{ ...followed, reason: "launched" }]);
+    expect(reads.filter((read) => read === oldPeer)).toHaveLength(1);
+  }),
+);
+
+it.effect("gives a reopened item its watch on the next pass after a restart in between", () =>
+  Effect.gen(function* () {
+    const { resumed, watched, watch, pass } = repairing([endedItem(target.environmentId)], () =>
+      Effect.succeed(
+        worker([run("run-2", 2, "running")], {
+          latestRunId: "run-2",
+          activeRunId: "run-2",
+          pendingBackgroundTasks: [],
+        }),
+      ),
+    );
+    watch.result = Effect.die("server stopped");
+    expect(Exit.isFailure(yield* Effect.exit(pass()))).toBe(true);
+    expect([resumed, watched]).toEqual([["item-remote"], []]);
+    // After the restart: the item is running, so the pass gives it its watch.
+    watch.result = Effect.succeed([]);
+    yield* pass();
+    yield* pass();
+    expect(resumed).toEqual(["item-remote"]);
+    expect(watched).toEqual([{ ...followed, reason: "launched" }]);
+  }),
+);
+
+it.effect("bounds each pass, backs off a failing peer and stops checking old items", () =>
+  Effect.gen(function* () {
+    const offline = EnvironmentId.make("offline");
+    yield* TestClock.setTime(OPEN_WORK_THRESHOLDS.resumeCheckForMs);
+    const items = [
+      { ...endedItem(target.environmentId, "too-old"), endedAtMs: 0 },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        ...endedItem(offline, `item-${i}`),
+        endedAtMs: OPEN_WORK_THRESHOLDS.resumeCheckForMs,
+      })),
+    ];
+    const { reads, pass } = repairing(items, () =>
+      Effect.fail(new OrchestratorMcpFailure({ code: "orchestration_error", message: "offline" })),
+    );
+    const state = makeLinkedRepairState();
+    yield* pass(state);
+    expect(reads).toHaveLength(OPEN_WORK_THRESHOLDS.resumeReadsPerPass);
+    expect(reads).not.toContain(target.environmentId);
+    // The failed peer waits two minutes before the next read.
+    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.sweepEveryMs);
+    yield* pass(state);
+    expect(reads).toHaveLength(OPEN_WORK_THRESHOLDS.resumeReadsPerPass);
+    yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.sweepEveryMs);
+    yield* pass(state);
+    expect(reads).toHaveLength(2 * OPEN_WORK_THRESHOLDS.resumeReadsPerPass);
   }),
 );

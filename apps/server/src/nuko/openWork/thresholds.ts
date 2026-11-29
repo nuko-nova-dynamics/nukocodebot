@@ -31,6 +31,12 @@ export const OPEN_WORK_THRESHOLDS = {
   linkExpiresSoonMs: scaled(3 * DAY),
   /** A linked machine unreachable this long wakes the chief once. */
   linkUnreachableMs: scaled(DAY),
+  /** An ended linked item is checked for more work by its worker this long after it ended. */
+  resumeCheckForMs: scaled(6 * HOUR),
+  /** At most this many ended linked items are read in one check. */
+  resumeReadsPerPass: 8,
+  /** The longest wait before a peer that failed a read, or omits background work, is read again. */
+  resumePeerBackoffMaxMs: scaled(HOUR),
   /** How often linked machines are probed for the chief. */
   linkProbeEveryMs: scaled(10 * MINUTE),
 } as const;

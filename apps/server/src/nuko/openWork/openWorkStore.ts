@@ -12,6 +12,7 @@ const OPEN_WORK_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["last_read_at", "TEXT"],
   ["report_run_id", "TEXT"],
   ["closed_by", "TEXT"],
+  ["ended_run_id", "TEXT"],
 ];
 
 export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(function* (
@@ -95,6 +96,11 @@ export interface OpenWorkRow {
   readonly unreported_woken: number;
   readonly stalled_woken: number;
   readonly escalated_at: string | null;
+  /**
+   * The run the worker was last seen to end at, which can be later than `run_id`. Work after it
+   * is what puts an ended item back to running. Null on rows from before it existed.
+   */
+  readonly ended_run_id: string | null;
 }
 
 const OPEN: ReadonlyArray<string> = ["running", "needsInput", "ended"];
@@ -148,7 +154,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         by_julio = COALESCE(${input.byJulio}, by_julio), state = 'running', outcome = NULL,
         close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
         changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
-        last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL
+        last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL,
+        ended_run_id = NULL
       WHERE id = ${existing.id} AND round = ${existing.round} AND state = ${existing.state}
       RETURNING id
     `;
@@ -215,6 +222,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly outcome?: NukoOpenWorkOutcome;
       readonly reason?: string;
       readonly closedBy?: "bot" | "julio";
+      /** For a move to `ended`: the run it ended at, when not the item's own run. */
+      readonly endedRunId?: string;
     } = {},
   ) {
     const states = expect.states.join(",");
@@ -227,7 +236,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         close_reason = ${extra.reason ?? null},
         closed_by = ${extra.closedBy ?? null},
         report_run_id = NULL,
-        ended_at = CASE WHEN ${to} = 'ended' THEN ${at} ELSE ended_at END
+        ended_at = CASE WHEN ${to} = 'ended' THEN ${at} ELSE ended_at END,
+        ended_run_id = CASE WHEN ${to} = 'ended'
+          THEN COALESCE(${extra.endedRunId ?? null}, run_id) ELSE ended_run_id END
       WHERE id = ${id} AND round = ${expect.round}
         AND instr(',' || ${states} || ',', ',' || state || ',') > 0
         AND (${guardRun} = 0 OR run_id IS ${expect.runId ?? null})
@@ -237,10 +248,13 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     return rows.length > 0;
   });
 
-  /** Moves an item to the restart continuation of its run, as a new round of the same work. */
+  /**
+   * Moves an item to the restart continuation of its run, or puts an ended item whose worker
+   * kept working back to running on the same run, as a new round of the same work.
+   */
   const followRun = Effect.fn("OpenWorkStore.followRun")(function* (
     row: Pick<OpenWorkRow, "id" | "state" | "round" | "run_id">,
-    runId: string,
+    runId: string | null,
     at: string,
   ) {
     const rows = yield* sql<{ id: string }>`
@@ -285,6 +299,16 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       `,
     allOpen: sql<OpenWorkRow>`
       SELECT * FROM nuko_open_work WHERE state IN ('running', 'needsInput', 'ended')
+    `,
+    /** Linked items that ended with a completed turn and are not yet reported. */
+    endedLinked: sql<OpenWorkRow>`
+      SELECT * FROM nuko_open_work
+      WHERE state = 'ended' AND outcome = 'completed' AND environment_id <> ''
+    `,
+    /** Linked items whose worker is still followed: each must have a watch. */
+    liveLinked: sql<OpenWorkRow>`
+      SELECT * FROM nuko_open_work
+      WHERE state IN ('running', 'needsInput') AND environment_id <> ''
     `,
     setTitle: (id: string, title: string) =>
       sql`UPDATE nuko_open_work SET title = ${title} WHERE id = ${id} AND title <> ${title}`,

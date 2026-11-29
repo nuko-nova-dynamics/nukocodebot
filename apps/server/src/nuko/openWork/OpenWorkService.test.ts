@@ -15,13 +15,18 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as BotService from "../../bots/BotService.ts";
-import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
+import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
+import {
+  followLinkedWorker,
+  makeLinkedRepairState,
+  repairLinkedItems,
+} from "../linkedWorkerWatches.ts";
 import * as OpenWork from "./OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 
@@ -786,5 +791,262 @@ it.effect("reminds as Julio's request unless the work was attested as someone el
     assert.notInclude(unknown, "t3_bot_open_work_close");
     assert.include(unknown, "Tell him the outcome with send_to_user");
     assert.include(yield* reminder("wake"), "A routine result nobody asked for");
+  }).pipe(provideSql),
+);
+
+it.effect(
+  "puts an ended linked item back to running with its reminders reset, and still stalls",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      yield* TestClock.setTime(START);
+      const run = RunId.make("run-remote-1");
+      const at = { botThreadId: bot, environmentId: remote, threadId: worker, runId: run };
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.linkedOpened({
+            ...at,
+            title: "Audit",
+            machine: "mac",
+            callerRun: null,
+            kind: "assignment",
+          });
+          yield* service.linkedEnded({ ...at, outcome: "completed" });
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* service.sweep;
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+          yield* service.sweep;
+          assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.unreported, true);
+          // The worker started a newer run by itself.
+          const [ended] = yield* service.linkedEndedItems;
+          assert.isTrue(yield* service.linkedResumed({ id: ended!.id, round: ended!.round }));
+          assert.deepStrictEqual(yield* service.linkedEndedItems, []);
+          const [item] = openWorkOf(w.shells.get(bot));
+          assert.deepStrictEqual(
+            [item?.state, item?.unreported, item?.outcome],
+            ["running", undefined, undefined],
+          );
+          // A worker that then waits forever on a background task still shows as stalled.
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+          yield* service.sweep;
+        }),
+      );
+      assert.deepStrictEqual(
+        w.wakes.map((wake) => wake.notification.summary),
+        ["Audit ended unreported", "Audit looks stalled"],
+      );
+    }).pipe(provideSql),
+);
+
+it.effect("keeps a local worker's item running while background work holds it", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    const later = RunId.make("run-worker-2");
+    const shell = w.shells.get(worker)! as Shell & { pendingBackgroundTasks?: unknown };
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        shell.activeRunId = null;
+        shell.pendingBackgroundTasks = [{ taskId: "agent-1", kind: "subagent" }];
+        yield* service.onMilestone(settled(worker, workerRun));
+        yield* service.reconcile;
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+        // The task finished, the worker ran once more by itself and stopped.
+        shell.pendingBackgroundTasks = [];
+        w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "completed" });
+        yield* service.onMilestone(settled(worker, later));
+        const [item] = openWorkOf(w.shells.get(bot));
+        assert.deepStrictEqual([item?.state, item?.outcome], ["ended", "completed"]);
+        // Done: the sweeps after it remind once and never reopen the item.
+        for (let minute = 0; minute < 15; minute += 1) {
+          yield* TestClock.adjust(MINUTE);
+          yield* service.sweep;
+        }
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "ended");
+      }),
+    );
+    assert.deepStrictEqual(
+      w.wakes.map((wake) => wake.notification.summary),
+      ["Fix flaky login test ended unreported"],
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("puts a local item that ended early back to running when its worker runs again", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    const later = RunId.make("run-worker-2");
+    const shell = w.shells.get(worker)!;
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        shell.activeRunId = null;
+        yield* service.onMilestone(settled(worker, workerRun));
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "ended");
+        w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "running" });
+        shell.activeRunId = later;
+        yield* service.reconcile;
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+const remoteRun = (n: number) => RunId.make(`run-remote-${n}`);
+const linkedAt = { botThreadId: bot, environmentId: remote, threadId: worker, runId: remoteRun(1) };
+const linkedScope = { environmentId: remote } as unknown as McpInvocationScope;
+/** A read of the linked worker: runs newest first, the newest `active` or finished. */
+const peerRead = (latest: number, active: boolean) =>
+  ({
+    thread: {
+      title: "Audit",
+      pendingRequestCount: 0,
+      latestRunId: remoteRun(latest),
+      activeRunId: active ? remoteRun(latest) : null,
+      pendingBackgroundTasks: [],
+    },
+    recentRuns: Array.from({ length: latest }, (_, i) => ({
+      runId: remoteRun(latest - i),
+      ordinal: latest - i,
+      status: i === 0 && active ? "running" : "completed",
+    })),
+    items: [],
+    hasMore: false,
+    nextPosition: null,
+  }) as never;
+
+it.effect.each([
+  { name: "a row whose watch saw run 1 end", before: false },
+  { name: "a row written before ended_run_id existed", before: true },
+])("reminds once and never reopens $name when runs 2 to 6 finished", ({ before }) =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    const watched: Array<unknown> = [];
+    const sql = yield* SqlClient.SqlClient;
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.linkedOpened({
+          ...linkedAt,
+          title: "Audit",
+          machine: "mac",
+          callerRun: null,
+          kind: "assignment",
+        });
+        yield* service.linkedEnded({ ...linkedAt, outcome: "completed" });
+        if (before) yield* sql`UPDATE nuko_open_work SET ended_run_id = NULL`;
+        const repair = repairLinkedItems(
+          { readThread: () => Effect.succeed(peerRead(6, false)) },
+          {
+            isBot: () => Effect.succeed(true),
+            linkedWatches: Effect.succeed(new Map()),
+            addWatch: (_bot, watch) =>
+              Effect.sync(() => {
+                watched.push(watch);
+                return [];
+              }),
+          },
+          service,
+          () => Effect.succeed(linkedScope),
+          makeLinkedRepairState(),
+        );
+        for (let minute = 0; minute < 15; minute += 1) {
+          yield* TestClock.adjust(MINUTE);
+          yield* repair;
+          yield* service.sweep;
+        }
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "ended");
+      }),
+    );
+    assert.deepStrictEqual(
+      w.wakes.map((wake) => wake.notification.summary),
+      ["Audit ended unreported"],
+    );
+    assert.deepStrictEqual(watched, []);
+  }).pipe(provideSql),
+);
+
+it.effect("ends a reopened item once when its run finishes between the reopen and the watch", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    // The repair reads run 2 active; run 2 has finished by the time the watch poll reads.
+    let peer = peerRead(2, true);
+    const watches = new Map<ThreadId, ReadonlyArray<never>>();
+    const workerWakes: Array<BotService.BotWake> = [];
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        // The five-second watch poll, over whatever watches exist when it runs.
+        const poll = Effect.suspend(() =>
+          Effect.forEach(
+            [...(watches.get(bot) ?? [])] as ReadonlyArray<{ runId?: RunId }>,
+            (watch) =>
+              followLinkedWorker(
+                { readThread: () => Effect.succeed(peer) },
+                {
+                  wakeLinkedWorker: (wake) =>
+                    Effect.sync(() => {
+                      workerWakes.push(wake);
+                      if (wake.ends.length > 0) watches.delete(bot);
+                    }),
+                },
+                linkedScope,
+                bot,
+                { environmentId: remote, threadId: worker, ...watch },
+                0,
+                service,
+              ),
+            { discard: true },
+          ),
+        ).pipe(Effect.orDie);
+        yield* service.linkedOpened({
+          ...linkedAt,
+          title: "Audit",
+          machine: "mac",
+          callerRun: null,
+          kind: "assignment",
+        });
+        yield* service.linkedEnded({ ...linkedAt, outcome: "completed" });
+        yield* repairLinkedItems(
+          { readThread: () => Effect.succeed(peer) },
+          {
+            isBot: () => Effect.succeed(true),
+            linkedWatches: Effect.succeed(watches),
+            addWatch: (_bot, watch) =>
+              Effect.sync(() => {
+                watches.set(bot, [{ ...watch, addedAt: "" }] as never);
+                return [];
+              }),
+          },
+          {
+            ...service,
+            // The poll runs on both sides of the reopen, with run 2 finished.
+            linkedResumed: (input) =>
+              Effect.gen(function* () {
+                peer = peerRead(2, false);
+                yield* poll;
+                const moved = yield* service.linkedResumed(input);
+                yield* poll;
+                return moved;
+              }),
+          },
+          () => Effect.succeed(linkedScope),
+          makeLinkedRepairState(),
+        );
+        yield* poll;
+        const [item] = yield* service.linkedEndedItems;
+        assert.strictEqual(item?.endedRunId, remoteRun(2));
+        assert.deepStrictEqual(yield* service.linkedLiveItems, []);
+        assert.deepStrictEqual(watches.get(bot), undefined);
+      }),
+    );
+    assert.deepStrictEqual(
+      workerWakes.map((wake) => [wake.key.includes("run-remote-2"), wake.ends.length]),
+      [[true, 1]],
+    );
   }).pipe(provideSql),
 );

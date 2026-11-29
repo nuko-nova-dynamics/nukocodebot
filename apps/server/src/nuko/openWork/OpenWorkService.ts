@@ -11,7 +11,7 @@ import {
   nukoOpenWorkTitle,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2RunStatus,
-  type RunId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -41,6 +41,7 @@ import {
   type OpenWorkRow,
 } from "./openWorkStore.ts";
 import { reachedJulioAfter, type SentToJulio } from "./reported.ts";
+import { workerStillWorking } from "./stillWorking.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 
 /** The Bot run a call came from, as the MCP scope attests it. */
@@ -87,7 +88,40 @@ export class OpenWork extends Context.Service<
       readonly threadId: ThreadId;
       readonly runId: RunId | null;
       readonly outcome: NukoOpenWorkOutcome;
+      /** The run the worker ended at, when it went on past `runId`. */
+      readonly endedRunId?: RunId;
     }) => Effect.Effect<void>;
+    /** Linked items that ended with a completed turn and wait for the Bot's report. */
+    readonly linkedEndedItems: Effect.Effect<
+      ReadonlyArray<{
+        readonly id: string;
+        readonly round: number;
+        readonly botThreadId: ThreadId;
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly runId: RunId | null;
+        /** The run the worker was last seen to end at. */
+        readonly endedRunId: RunId | null;
+        readonly endedAtMs: number;
+      }>
+    >;
+    /** Linked items still running or waiting for input, whose worker must be watched. */
+    readonly linkedLiveItems: Effect.Effect<
+      ReadonlyArray<{
+        readonly botThreadId: ThreadId;
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly runId: RunId | null;
+      }>
+    >;
+    /**
+     * The worker of an ended linked item kept working: the item runs again as a new round, so its
+     * reminder and Julio's list start over. False when the item changed meanwhile.
+     */
+    readonly linkedResumed: (input: {
+      readonly id: string;
+      readonly round: number;
+    }) => Effect.Effect<boolean>;
     /**
      * The Bot marks an ended item reported. It counts only when something reached Julio in that
      * same turn after the item ended; in a turn Julio started, the reply settles it at the end.
@@ -274,16 +308,40 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  /** Ends a local item whose run settled or whose thread is gone. True when it moved. */
+  /**
+   * Whether a local worker still works: background work holds it, or a run other than the one
+   * the caller saw end is active and has not settled.
+   */
+  const localStillWorking = Effect.fn("OpenWork.localStillWorking")(function* (
+    threadId: ThreadId,
+    shell: { readonly activeRunId: RunId | null } & Parameters<typeof workerStillWorking>[0],
+    endedRunId: string | null,
+  ) {
+    const holds = workerStillWorking({
+      activeRunId: null,
+      pendingBackgroundTasks: shell.pendingBackgroundTasks ?? [],
+    });
+    if (holds === true) return true;
+    const active = shell.activeRunId;
+    if (active === null || active === endedRunId) return false;
+    const run = yield* projections
+      .getRun(threadId, active)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    return run === undefined || runOutcome(run.status) === null;
+  });
+
   /**
    * Ends a local item whose run settled or whose thread is gone. A run interrupted by a server
-   * restart and continued afterwards is followed to its continuation. True when the row moved.
+   * restart and continued afterwards is followed to its continuation. A worker that kept working
+   * after its turn ended is followed to its last run, and an item that ended early runs again.
+   * True when the row moved.
    */
   const reconcileLocal = Effect.fn("OpenWork.reconcileLocal")(function* (row: OpenWorkRow) {
     if (row.environment_id !== HOME || row.run_id === null) return false;
     const live = row.state === "running" || row.state === "needsInput";
     const interrupted = row.state === "ended" && row.outcome === "interrupted";
-    if (!live && !interrupted) return false;
+    const endedEarly = row.state === "ended" && row.outcome === "completed";
+    if (!live && !interrupted && !endedEarly) return false;
     const threadId = ThreadId.make(row.thread_id);
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     const at = yield* nowIso;
@@ -293,6 +351,14 @@ const make = Effect.gen(function* () {
             outcome: "unreadable",
           })
         : false;
+    if (endedEarly) {
+      // Only work after the run the item was seen to end at puts it back to running, so a
+      // worker that is done never reopens it and its reminder still fires.
+      if (!(yield* localStillWorking(threadId, shell, row.ended_run_id ?? row.run_id)))
+        return false;
+      return yield* store.followRun(row, row.run_id, at);
+    }
+    const working = yield* localStillWorking(threadId, shell, row.run_id);
     const { runs } = yield* projections
       .getThreadRecords(threadId, ["runs"])
       .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
@@ -304,20 +370,62 @@ const make = Effect.gen(function* () {
       current = next;
     }
     if (current === undefined) return false;
-    const outcome = runOutcome(current.status);
+    const latest = runs.reduce((last, run) => (run.ordinal > last.ordinal ? run : last), current);
+    // The outcome the item ends with now, or null while its worker still works.
+    const endOutcome = (() => {
+      const outcome = runOutcome(latest.status);
+      return outcome === "completed" && working ? null : outcome;
+    })();
     if (current.id !== row.run_id) {
       // The work goes on in the continuation: the item follows it as a new round.
       if (!(yield* store.followRun(row, current.id, at))) return false;
-      if (outcome !== null) {
+      if (endOutcome !== null) {
         const followed = { states: LIVE, round: row.round + 1, runId: current.id };
-        yield* store.transition(row.id, followed, "ended", at, { outcome });
+        yield* store.transition(row.id, followed, "ended", at, {
+          outcome: endOutcome,
+          endedRunId: latest.id,
+        });
       }
       return true;
     }
-    if (!live || outcome === null) return false;
+    if (!live || endOutcome === null) return false;
     return yield* store.transition(row.id, expectRead(row, { runId: row.run_id }), "ended", at, {
-      outcome,
+      outcome: endOutcome,
+      endedRunId: latest.id,
     });
+  });
+
+  /** A turn of a local worker settled: its item ends unless the worker keeps working. */
+  const settleLocal = Effect.fn("OpenWork.settleLocal")(function* (
+    row: OpenWorkRow,
+    event: Extract<MilestoneEvent, { readonly type: "thread.run_settled" }>,
+    working: boolean,
+    at: string,
+  ) {
+    if (event.outcome === "completed" && working) return false;
+    if (row.state !== "running" && row.state !== "needsInput") return false;
+    if (row.run_id === event.runId)
+      return yield* store.transition(
+        row.id,
+        { states: LIVE, round: row.round, runId: event.runId },
+        "ended",
+        at,
+        { outcome: event.outcome },
+      );
+    if (row.run_id === null) return false;
+    // A later run the worker started by itself after the item's turn: the item ends with it.
+    const [own, settled] = yield* Effect.all([
+      projections.getRun(ThreadId.make(row.thread_id), RunId.make(row.run_id)),
+      projections.getRun(ThreadId.make(row.thread_id), event.runId),
+    ]).pipe(Effect.orElseSucceed(() => [undefined, undefined] as const));
+    if (own === undefined || settled === undefined || settled.ordinal <= own.ordinal) return false;
+    return yield* store.transition(
+      row.id,
+      { states: LIVE, round: row.round, runId: row.run_id },
+      "ended",
+      at,
+      { outcome: event.outcome, endedRunId: event.runId },
+    );
   });
 
   const reconcile: OpenWork["Service"]["reconcile"] = Effect.gen(function* () {
@@ -540,16 +648,21 @@ const make = Effect.gen(function* () {
       }
       if (localOpen.has(threadId)) {
         const at = yield* nowIso;
+        const working =
+          event.type === "thread.run_settled" &&
+          event.outcome === "completed" &&
+          (yield* threads.getThreadShell(threadId).pipe(
+            Effect.flatMap((shell) =>
+              shell === null
+                ? Effect.succeed(false)
+                : localStillWorking(threadId, shell, event.runId),
+            ),
+            Effect.orElseSucceed(() => false),
+          ));
         for (const row of yield* store.forThread(HOME, threadId)) {
           const moved =
             event.type === "thread.run_settled"
-              ? yield* store.transition(
-                  row.id,
-                  { states: LIVE, round: row.round, runId: event.runId },
-                  "ended",
-                  at,
-                  { outcome: event.outcome },
-                )
+              ? yield* settleLocal(row, event, working, at)
               : event.type === "thread.needs_input"
                 ? yield* store.transition(
                     row.id,
@@ -611,11 +724,53 @@ const make = Effect.gen(function* () {
         { states: LIVE, round: row.round, runId: input.runId },
         "ended",
         yield* nowIso,
-        { outcome: input.outcome },
+        {
+          outcome: input.outcome,
+          ...(input.endedRunId === undefined ? {} : { endedRunId: input.endedRunId }),
+        },
       );
       if (moved) yield* changed([input.botThreadId]);
     },
     Effect.ignoreCause({ log: true }),
+  );
+
+  const linkedEndedItems: OpenWork["Service"]["linkedEndedItems"] = store.endedLinked.pipe(
+    Effect.map((rows) =>
+      rows.map((row) => ({
+        id: row.id,
+        round: row.round,
+        botThreadId: ThreadId.make(row.bot_thread_id),
+        environmentId: row.environment_id as EnvironmentId,
+        threadId: ThreadId.make(row.thread_id),
+        runId: row.run_id as RunId | null,
+        endedRunId: (row.ended_run_id ?? row.run_id) as RunId | null,
+        endedAtMs: ms(row.ended_at ?? row.changed_at),
+      })),
+    ),
+    Effect.orElseSucceed(() => []),
+  );
+
+  const linkedLiveItems: OpenWork["Service"]["linkedLiveItems"] = store.liveLinked.pipe(
+    Effect.map((rows) =>
+      rows.map((row) => ({
+        botThreadId: ThreadId.make(row.bot_thread_id),
+        environmentId: row.environment_id as EnvironmentId,
+        threadId: ThreadId.make(row.thread_id),
+        runId: row.run_id as RunId | null,
+      })),
+    ),
+    Effect.orElseSucceed(() => []),
+  );
+
+  const linkedResumed: OpenWork["Service"]["linkedResumed"] = Effect.fn("OpenWork.linkedResumed")(
+    function* (input) {
+      const row = yield* store.byId(input.id);
+      if (row === undefined || row.state !== "ended" || row.round !== input.round) return false;
+      const moved = yield* store.followRun(row, row.run_id, yield* nowIso);
+      if (moved) yield* changed([row.bot_thread_id]);
+      return moved;
+    },
+    Effect.orElseSucceed(() => false),
   );
 
   const markReported: OpenWork["Service"]["markReported"] = Effect.fn("OpenWork.markReported")(
@@ -793,6 +948,9 @@ const make = Effect.gen(function* () {
     linkedOpened,
     linkedRead,
     linkedEnded,
+    linkedEndedItems,
+    linkedLiveItems,
+    linkedResumed,
     markReported,
     close,
     reconcile,

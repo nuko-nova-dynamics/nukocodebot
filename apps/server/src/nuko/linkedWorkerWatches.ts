@@ -23,6 +23,8 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
+import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
+import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
 
 type ThreadWatch = {
   readonly environmentId: EnvironmentId;
@@ -82,8 +84,19 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   const latestRun = first.recentRuns.find((candidate) => candidate.runId === thread.latestRunId);
   const firstRun =
     first.recentRuns.find((candidate) => candidate.runId === target.firstRunId) ?? watchedRun;
+  // A worker can end its turn with background work open and start later runs by itself; its
+  // work ends with the last of them. Undefined for a peer that does not report background work.
+  const working = workerStillWorking(thread);
+  // A watched run missing from the newest runs is older than all of them.
+  const followsLater =
+    working !== undefined &&
+    target.runId !== undefined &&
+    latestRun !== undefined &&
+    (watchedRun === undefined || latestRun.ordinal > watchedRun.ordinal);
   const run =
-    watchedRun?.status === "interrupted" || target.runId === undefined ? latestRun : watchedRun;
+    watchedRun?.status === "interrupted" || target.runId === undefined || followsLater
+      ? latestRun
+      : watchedRun;
   const observed =
     firstRun === undefined
       ? run === undefined
@@ -147,6 +160,10 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   if (checkHandoffs !== undefined) yield* checkHandoffs(thread.pendingRequestCount);
 
   for (const settled of terminal) {
+    // A completed turn of a worker that keeps working is not its end, and is reported only when
+    // it is the last one.
+    if (working !== undefined && settled.status === "completed" && (working || settled !== run))
+      continue;
     const outcome =
       settled.status === "completed"
         ? "completed"
@@ -161,6 +178,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
         threadId: target.threadId,
         runId: target.runId ?? null,
         outcome,
+        endedRunId: settled.runId,
       });
     }
     yield* wake(
@@ -172,6 +190,112 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
     );
   }
   return page.nextPosition ?? afterPosition;
+});
+
+export interface LinkedRepairState {
+  /** When each ended item was last read, so a pass reads the least recently read first. */
+  readonly checkedAt: Map<string, number>;
+  /** Peers not read until `next`: one that failed a read, or one that omits the field. */
+  readonly peers: Map<EnvironmentId, { readonly next: number; readonly delay: number }>;
+}
+
+export const makeLinkedRepairState = (): LinkedRepairState => ({
+  checkedAt: new Map(),
+  peers: new Map(),
+});
+
+/**
+ * Reopens an ended linked item whose worker works again after the run it ended at, within read,
+ * backoff and age limits. Then every running linked item without a watch gets one, so a restart
+ * or a watch that ended between the reopen and its watch never leaves an item unwatched.
+ */
+export const repairLinkedItems = Effect.fn("Nuko.repairLinkedItems")(function* (
+  forwarding: Pick<PeerForwarding.PeerForwarding["Service"], "readThread">,
+  bots: Pick<BotService.BotService["Service"], "isBot" | "addWatch" | "linkedWatches">,
+  openWork: Pick<
+    OpenWork.OpenWork["Service"],
+    "linkedEndedItems" | "linkedLiveItems" | "linkedResumed"
+  >,
+  scopeFor: (botThreadId: ThreadId) => Effect.Effect<McpInvocationScope | undefined>,
+  state: LinkedRepairState,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const items = (yield* openWork.linkedEndedItems).filter(
+    (item) => now - item.endedAtMs < OPEN_WORK_THRESHOLDS.resumeCheckForMs,
+  );
+  const ids = new Set(items.map((item) => item.id));
+  for (const id of state.checkedAt.keys()) if (!ids.has(id)) state.checkedAt.delete(id);
+  const due = items
+    .filter((item) => (state.peers.get(item.environmentId)?.next ?? 0) <= now)
+    .toSorted(
+      (left, right) => (state.checkedAt.get(left.id) ?? 0) - (state.checkedAt.get(right.id) ?? 0),
+    )
+    .slice(0, OPEN_WORK_THRESHOLDS.resumeReadsPerPass);
+  yield* Effect.forEach(
+    due,
+    (item) =>
+      Effect.gen(function* () {
+        state.checkedAt.set(item.id, now);
+        if (!(yield* bots.isBot(item.botThreadId))) return;
+        const scope = yield* scopeFor(item.botThreadId);
+        if (scope === undefined) return;
+        const thread = yield* forwarding
+          .readThread(scope, item.environmentId, {
+            threadId: item.threadId,
+            view: "activity",
+            limit: 1,
+            runLimit: 1,
+            maxCharsPerItem: 1,
+          })
+          .pipe(
+            Effect.map((read) => read.thread),
+            Effect.orElseSucceed(() => undefined),
+          );
+        const backoffMax = OPEN_WORK_THRESHOLDS.resumePeerBackoffMaxMs;
+        if (thread === undefined) {
+          // Once per pass, however many of the peer's items failed in it.
+          const before = state.peers.get(item.environmentId);
+          if (before !== undefined && before.next > now) return;
+          const delay = Math.min(
+            (before?.delay ?? OPEN_WORK_THRESHOLDS.sweepEveryMs) * 2,
+            backoffMax,
+          );
+          state.peers.set(item.environmentId, { next: now + delay, delay });
+          return;
+        }
+        // A peer older than the field: checked again later, in case it was upgraded.
+        if (thread.pendingBackgroundTasks === undefined) {
+          state.peers.set(item.environmentId, { next: now + backoffMax, delay: backoffMax });
+          return;
+        }
+        state.peers.delete(item.environmentId);
+        if (!workerResumed(thread, item.endedRunId)) return;
+        // The item runs again first, guarded by its state and round; its watch comes below.
+        yield* openWork.linkedResumed({ id: item.id, round: item.round });
+      }).pipe(Effect.ignore),
+    { concurrency: 4, discard: true },
+  );
+  const watches = yield* bots.linkedWatches;
+  yield* Effect.forEach(
+    yield* openWork.linkedLiveItems,
+    (item) =>
+      Effect.gen(function* () {
+        const watched = (watches.get(item.botThreadId) ?? []).some(
+          (watch) =>
+            "threadId" in watch &&
+            watch.threadId === item.threadId &&
+            watch.environmentId === item.environmentId,
+        );
+        if (watched || !(yield* bots.isBot(item.botThreadId))) return;
+        yield* bots.addWatch(item.botThreadId, {
+          environmentId: item.environmentId,
+          threadId: item.threadId,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          reason: "launched",
+        });
+      }).pipe(Effect.ignore),
+    { discard: true },
+  );
 });
 
 const watchRetryKey = (watch: ThreadWatch, botThreadId: ThreadId) =>
@@ -359,6 +483,31 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       yield* Effect.forever(Effect.andThen(Effect.sleep("5 seconds"), refresh)).pipe(
         Effect.forkScoped,
       );
+      // Its own loop, so reads of ended items never delay the watches above.
+      if (openWork !== undefined) {
+        const repairState = makeLinkedRepairState();
+        const repair = Effect.gen(function* () {
+          const environmentId = yield* environment.getEnvironmentId;
+          yield* repairLinkedItems(
+            forwarding,
+            bots,
+            openWork,
+            (botThreadId) =>
+              threads.getThreadShell(botThreadId).pipe(
+                Effect.map((bot) =>
+                  bot === null
+                    ? undefined
+                    : linkedWorkerScope(environmentId, botThreadId, bot.providerInstanceId),
+                ),
+                Effect.orElseSucceed(() => undefined),
+              ),
+            repairState,
+          );
+        }).pipe(Effect.ignore);
+        yield* Effect.forever(
+          Effect.andThen(Effect.sleep(OPEN_WORK_THRESHOLDS.sweepEveryMs), repair),
+        ).pipe(Effect.forkScoped);
+      }
 
       return { ...forwarding, call: launches.call };
     }),
