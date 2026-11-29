@@ -106,6 +106,7 @@ import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import { buildHomeBots } from "../bots/homeBots";
 import { HomeBotSection } from "../bots/HomeBotSection";
+import { nukoHome } from "../nuko/home/NukoThreadsSection"; // nuko:
 
 interface HomeScreenProps {
   /** Whether this list is the one on screen; see `useHomeRouteVisible`. */
@@ -688,6 +689,7 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const nuko = nukoHome(homeBots, threadListV2Items, hasSearchQuery, props); // nuko:
 
   const v2ListHeader = (
     <>
@@ -805,7 +807,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 drawDistance={THREAD_LIST_V2_DRAW_DISTANCE}
                 recycleItems
                 extraData={v2ExtraData}
-                ListHeaderComponent={v2ListHeader}
+                ListHeaderComponent={nuko.header(v2ListHeader)} // nuko:
                 // Lifted above the rows so an iOS filter menu's dismissal morph is not covered.
                 ListHeaderComponentStyle={{ zIndex: 1 }}
                 ListFooterComponent={
@@ -824,7 +826,7 @@ export function HomeScreen(props: HomeScreenProps) {
                     />
                   ) : null
                 }
-                ListEmptyComponent={v2ListEmpty}
+                ListEmptyComponent={nuko.empty(v2ListEmpty)} // nuko:
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}
                 contentInsetAdjustmentBehavior="never"

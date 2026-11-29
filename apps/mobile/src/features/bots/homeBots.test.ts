@@ -43,12 +43,12 @@ describe("buildHomeBots", () => {
     expect(home.listedThreads.map((thread) => thread.title)).toEqual(["Plain"]);
   });
 
-  it("follows the machine filter, and a search lists every thread instead", () => {
+  it("lists Bots from every machine, and a search lists every thread instead", () => {
     expect(
       buildHomeBots({ threads, environmentId: remote, searching: false }).rows.map(
         (row) => row.bot.title,
       ),
-    ).toEqual(["Remote"]);
+    ).toEqual(["Triage", "Remote"]);
 
     const searching = buildHomeBots({ threads, environmentId: null, searching: true });
     expect(searching.rows).toEqual([]);

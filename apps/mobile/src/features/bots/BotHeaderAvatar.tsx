@@ -9,6 +9,9 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useQuietThreadShell } from "../../state/entities";
 import { BotAvatar } from "./BotAvatar";
 import { resolveBotStatus, useBotBoard } from "./useBotBoard";
+import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { nukoAvatarPlateColor } from "../nuko/home/botHomeView";
 
 /** A Bot's avatar in a thread's bar, showing what the Bot and its workers are doing. */
 export function BotHeaderAvatar(props: {
@@ -30,32 +33,45 @@ export function BotHeaderAvatar(props: {
   );
 }
 
-/** A Bot chat's title, as in Messages: its avatar over its name, opening its details. */
+/**
+ * A Bot chat's title: one glass pill with its avatar on its color and its name, opening its
+ * details. One line, so the bar stays a clean bar.
+ */
 export function BotHeaderTitle(props: {
   readonly botRef: ScopedThreadRef;
   readonly accessibilityLabel: string;
   readonly onPress: () => void;
 }) {
   // Read here, not passed in: iOS keeps the first title element it was given.
-  const name = useQuietThreadShell(props.botRef)?.title ?? "";
+  const bot = useQuietThreadShell(props.botRef);
+  const name = bot?.title ?? "";
+  const { themeAppearance } = useAppearancePreferences();
+  const plate = nukoAvatarPlateColor(
+    botAvatarFor(props.botRef.threadId, bot?.botConfig?.avatar).color,
+    themeAppearance,
+  );
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={props.accessibilityLabel}
       hitSlop={4}
       onPress={props.onPress}
-      className="max-w-56 items-center active:opacity-70"
+      className="max-w-60 active:opacity-70"
     >
-      <BotHeaderAvatar botRef={props.botRef} size={40} />
-      {/* Glass, as the bar has no background: the name stays legible over the messages. */}
-      <GlassSurface chrome="none" className="-mt-2" style={{ borderRadius: 999 }}>
-        <View className="flex-row items-center gap-0.5 px-2.5 py-1">
-          <Text className="shrink text-xs font-semibold text-header-foreground" numberOfLines={1}>
+      <GlassSurface chrome="none" style={{ borderRadius: 999 }}>
+        <View className="flex-row items-center gap-1.5 py-1 ps-1 pe-2.5">
+          <View
+            className="size-7 items-center justify-center rounded-full"
+            style={{ backgroundColor: plate }}
+          >
+            <BotHeaderAvatar botRef={props.botRef} size={20} />
+          </View>
+          <Text className="shrink text-sm font-semibold text-header-foreground" numberOfLines={1}>
             {name}
           </Text>
           <SymbolView
             name="chevron.right"
-            size={8}
+            size={9}
             tintColorClassName="accent-header-foreground"
             type="monochrome"
           />

@@ -447,6 +447,14 @@
       "types": "./src/nuko/botChat.ts",
       "default": "./src/nuko/botChat.ts"
     },
+    "./nuko/bot-chat-times": {
+      "types": "./src/nuko/botChatTimes.ts",
+      "default": "./src/nuko/botChatTimes.ts"
+    },
+    "./nuko/bot-chat-tint": {
+      "types": "./src/nuko/botChatTint.ts",
+      "default": "./src/nuko/botChatTint.ts"
+    },
     "./state/thread-grouping": {
       "types": "./src/state/threadGrouping.ts",
       "default": "./src/state/threadGrouping.ts"

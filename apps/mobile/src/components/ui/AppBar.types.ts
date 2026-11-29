@@ -135,6 +135,8 @@ export interface AppBarProps {
   readonly hideBottomBorder?: boolean;
   /** iOS: content fades softly under the bar, as in Messages, instead of a bar-shaped blur. */
   readonly softScrollEdge?: boolean;
+  /** iOS: an opaque bar that hides what scrolls under it (a Bot's chat). */
+  readonly nukoHardScrollEdge?: boolean; // nuko:
   readonly trailing?: ReactNode;
   readonly matchSearchSurface?: boolean;
   readonly optionsVersion?: unknown;

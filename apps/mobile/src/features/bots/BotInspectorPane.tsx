@@ -53,8 +53,10 @@ import { useBotBoard } from "./useBotBoard";
 import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
 import { NukoBotProjectsSection } from "../nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
 import { BotNotificationsSection } from "../nuko/notifications/BotNotificationsSection"; // nuko:
+import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotProfile"; // nuko:
+import { NukoBackGuardContext, useNukoBackGuardHolder } from "../nuko/details/backGuard"; // nuko:
 import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
-import { nukoBotPageScrollRef } from "../nuko/routines/routineFocus"; // nuko:
+import { nukoBotPageScrollRef, useNukoRoutineFocus } from "../nuko/routines/routineFocus"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -148,6 +150,16 @@ function PaneScroll({
   );
 }
 
+/** A page of the Bot's details beyond the overview. */
+type DetailsPage =
+  | "edit"
+  | "routines"
+  | "computer"
+  | "instructions"
+  | "projects"
+  | "notifications"
+  | "workers";
+
 function BotOverview(props: {
   readonly bot: EnvironmentThreadShell;
   readonly threadRef: ScopedThreadRef;
@@ -158,66 +170,182 @@ function BotOverview(props: {
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
 }) {
   const gt = useGT();
+  const [page, setPage] = useState<DetailsPage | null>(null);
+  // nuko: a routine being edited takes Back first, so a draft is not dropped silently.
+  const backGuardRef = useNukoBackGuardHolder();
+  // nuko: a routine's row in the chat opens this page on that routine.
+  const routineFocus = useNukoRoutineFocus(props.threadRef)?.at ?? null;
+  const [shownFocus, setShownFocus] = useState<number | null>(null);
+  if (routineFocus !== null && routineFocus !== shownFocus) {
+    setShownFocus(routineFocus);
+    setPage("routines");
+  }
   const setMuteChildren = useAtomCommand(threadEnvironment.setBotMuteChildren, {
     reportFailure: false,
   });
   const botConfig = props.bot.botConfig;
+  const board = useBotBoard(props.threadRef);
+  const facts = useNukoBotDetailsFacts(props.bot, props.threadRef, board); // nuko:
+  const notes = props.files === null ? null : props.files.notes.length;
+
+  if (page !== null) {
+    const titles: Record<DetailsPage, string> = {
+      edit: gt("Edit", { $context: "title of the page that edits a Bot's look and place" }),
+      routines: gt("Routines"),
+      computer: gt("Computer", { $context: "the machine a Bot runs on" }),
+      instructions: gt("Instructions"),
+      projects: gt("Projects"),
+      notifications: gt("Notifications"),
+      workers: gt("Workers"),
+    };
+    return (
+      <SheetPane surface="screen">
+        <AppBar
+          title={titles[page]}
+          onBack={() => (backGuardRef.current === null ? setPage(null) : backGuardRef.current())}
+          guardBack
+        />
+        <NukoBackGuardContext value={backGuardRef}>
+          <PaneScroll
+            ref={
+              page === "routines" ? nukoBotPageScrollRef(props.threadRef) : undefined
+            } /* nuko: a chat row scrolls to a routine */
+          >
+            {page === "edit" ? (
+              <>
+                <AvatarPicker
+                  threadRef={props.threadRef}
+                  choice={botConfig?.avatar ?? null}
+                  canWrite={props.canWrite}
+                />
+                {
+                  // nuko:
+                  <NukoBotChainSection threadRef={props.threadRef} canWrite={props.canWrite} />
+                }
+              </>
+            ) : null}
+            {page === "routines" ? (
+              // nuko: the Bot's routines.
+              <BotRoutinesSection botRef={props.threadRef} onOpenThread={props.onOpenThread} />
+            ) : null}
+            {page === "computer" ? (
+              // nuko: the Bot's home and standby.
+              <NukoBotStandbySection threadRef={props.threadRef} />
+            ) : null}
+            {page === "instructions" ? (
+              props.files === null ? (
+                <Text textRole="footnote" className="px-2 text-foreground-muted">
+                  {props.filesError ?? <T>Loading…</T>}
+                </Text>
+              ) : (
+                <>
+                  <InstructionsSection
+                    key={props.files.preferences}
+                    threadRef={props.threadRef}
+                    preferences={props.files.preferences}
+                    canWrite={props.canWrite}
+                  />
+                  <NotesSection
+                    notes={props.files.notes}
+                    canWrite={props.canWrite}
+                    onOpen={props.onOpenNote}
+                  />
+                </>
+              )
+            ) : null}
+            {page === "projects" ? (
+              // nuko: the Bot's projects.
+              <NukoBotProjectsSection threadRef={props.threadRef} canWrite={props.canWrite} />
+            ) : null}
+            {page === "notifications" ? (
+              <>
+                {/* // nuko: what reaches Julio from the Bot. */}
+                <BotNotificationsSection threadRef={props.threadRef} />
+                <ListSection>
+                  <ListToggleRow
+                    label={gt("Mute worker updates")}
+                    value={botConfig?.muteChildren ?? false}
+                    disabled={!props.canWrite}
+                    onValueChange={(muted) =>
+                      void setMuteChildren({
+                        environmentId: props.threadRef.environmentId,
+                        input: { threadId: props.threadRef.threadId, botMuteChildren: muted },
+                      }).then((result) => alertOnFailure(gt("Failed to update Bot"), result))
+                    }
+                  />
+                </ListSection>
+              </>
+            ) : null}
+            {page === "workers" ? (
+              <WorkersSection botRef={props.threadRef} onOpen={props.onOpenThread} />
+            ) : null}
+          </PaneScroll>
+        </NukoBackGuardContext>
+      </SheetPane>
+    );
+  }
+
+  const workers = board.needsYou.length + board.working.length + board.done.length;
   return (
     <SheetPane surface="screen">
-      <AppBar title={props.bot.title} />
-      <PaneScroll
-        ref={nukoBotPageScrollRef(props.threadRef)} /* nuko: a chat row scrolls to a routine */
-      >
-        <AvatarPicker
-          threadRef={props.threadRef}
-          choice={botConfig?.avatar ?? null}
-          canWrite={props.canWrite}
-        />
+      <AppBar title="" />
+      <PaneScroll>
         {
-          // nuko:
-          <NukoBotChainSection threadRef={props.threadRef} canWrite={props.canWrite} />
+          // nuko: the Bot's profile, then one row per part of it.
+          <NukoBotProfile
+            bot={props.bot}
+            status={facts.status}
+            canWrite={props.canWrite}
+            onEdit={() => setPage("edit")}
+          />
         }
-        {/* // nuko: the Bot's home and standby. */}
-        <NukoBotStandbySection threadRef={props.threadRef} />
         <ListSection>
-          <ListToggleRow
-            label={gt("Mute worker updates")}
-            value={botConfig?.muteChildren ?? false}
-            disabled={!props.canWrite}
-            onValueChange={(muted) =>
-              void setMuteChildren({
-                environmentId: props.threadRef.environmentId,
-                input: { threadId: props.threadRef.threadId, botMuteChildren: muted },
-              }).then((result) => alertOnFailure(gt("Failed to update Bot"), result))
+          <ListRow
+            icon="calendar.badge.clock"
+            label={gt("Routines")}
+            detail={
+              facts.routinesOn === null
+                ? undefined
+                : gt("{count} on", { $context: "routines switched on", count: facts.routinesOn })
             }
+            onPress={() => setPage("routines")}
+          />
+          <ListRow
+            icon="desktopcomputer"
+            label={gt("Computer", { $context: "the machine a Bot runs on" })}
+            detail={facts.computer}
+            onPress={() => setPage("computer")}
+          />
+          {workers === 0 ? null : (
+            <ListRow
+              icon="person.2"
+              label={gt("Workers")}
+              detail={String(workers)}
+              onPress={() => setPage("workers")}
+            />
+          )}
+        </ListSection>
+        <ListSection title={gt("How it works", { $context: "Bot details section" })}>
+          <ListRow
+            icon="text.alignleft"
+            label={gt("Instructions and notes")}
+            detail={
+              notes === null || notes === 0 ? undefined : gt("{count} notes", { count: notes })
+            }
+            onPress={() => setPage("instructions")}
+          />
+          <ListRow
+            icon="folder"
+            label={gt("Projects")}
+            detail={facts.projects === 0 ? undefined : String(facts.projects)}
+            onPress={() => setPage("projects")}
+          />
+          <ListRow
+            icon="bell.badge"
+            label={gt("Notifications")}
+            onPress={() => setPage("notifications")}
           />
         </ListSection>
-        {props.files === null ? (
-          <Text textRole="footnote" className="px-2 text-foreground-muted">
-            {props.filesError ?? <T>Loading…</T>}
-          </Text>
-        ) : (
-          <>
-            <InstructionsSection
-              key={props.files.preferences}
-              threadRef={props.threadRef}
-              preferences={props.files.preferences}
-              canWrite={props.canWrite}
-            />
-            <NotesSection
-              notes={props.files.notes}
-              canWrite={props.canWrite}
-              onOpen={props.onOpenNote}
-            />
-          </>
-        )}
-        {/* // nuko: the Bot's routines. */}
-        <BotRoutinesSection botRef={props.threadRef} onOpenThread={props.onOpenThread} />
-        {/* // nuko: the Bot's projects. */}
-        <NukoBotProjectsSection threadRef={props.threadRef} canWrite={props.canWrite} />
-        {/* // nuko: what reaches Julio from the Bot. */}
-        <BotNotificationsSection threadRef={props.threadRef} />
-        <WorkersSection botRef={props.threadRef} onOpen={props.onOpenThread} />
       </PaneScroll>
     </SheetPane>
   );

@@ -203,6 +203,8 @@ function useNow(nextChangeAt: number | null) {
 export function NukoNeedsYou(props: {
   readonly pane: Pane;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
+  /** Leaves out unread messages, for a list whose Bot rows already mark them. */
+  readonly omitMessages?: boolean;
 }) {
   const gt = useGT();
   const groups = groupBots(useAtomValue(environmentThreadShells.quietThreadShellsAtom));
@@ -214,7 +216,9 @@ export function NukoNeedsYou(props: {
   const now = useNow(nextChangeAt);
   const workerApprovals = nukoWorkerApprovalItems(groups, workerRequests, now);
   if (workerApprovals.nextChangeAt !== nextChangeAt) setNextChangeAt(workerApprovals.nextChangeAt);
-  const items = nukoNeedsYou(groups, approvals, workerApprovals.items);
+  const items = nukoNeedsYou(groups, approvals, workerApprovals.items).filter(
+    (item) => !props.omitMessages || item.kind !== "message",
+  );
   if (items.length === 0) return null;
   return (
     <View>

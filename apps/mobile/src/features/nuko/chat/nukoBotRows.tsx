@@ -1,0 +1,180 @@
+import type {
+  EnvironmentId,
+  MessageId,
+  OrchestrationV2ProjectedTurnItem,
+} from "@t3tools/contracts";
+import {
+  Children,
+  cloneElement,
+  Fragment,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import { View } from "react-native";
+
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
+import { BotNameLine } from "../../bots/BotFeedRows";
+import { botFeedOpensTimeGroup } from "../../bots/botFeed.logic";
+import type { BotIdentity } from "../../bots/useBotSenders";
+import { NukoBotBubble } from "./NukoBotBubble";
+import { NukoBubbleMenu } from "./NukoBubbleMenu";
+import { NukoChatTime } from "./NukoChatTime";
+
+type ContextRecords = Parameters<typeof writeComposerContextClipboard>[1]["records"];
+
+// Upstream's message rows, recognized by their classes; if upstream changes them, the row is
+// left as upstream draws it rather than half changed.
+const USER_BUBBLE_CLASS = "min-w-0 rounded-[20px]";
+const META_ROW_CLASS = "mt-1 flex-row items-center";
+
+interface FeedRow {
+  readonly type: string;
+  readonly id: string;
+  readonly createdAt: string;
+  readonly message?: {
+    readonly id: MessageId;
+    readonly role: string;
+    readonly text: string;
+    readonly context?: { readonly records: ContextRecords } | undefined;
+    readonly projectedItem?: OrchestrationV2ProjectedTurnItem | undefined;
+  };
+  readonly pendingMessage?: unknown;
+  readonly acknowledged?: boolean;
+}
+
+interface RowProps {
+  readonly bot: BotIdentity | null;
+  readonly environmentId: EnvironmentId;
+  readonly threadTitle: string;
+}
+
+const className = (node: ReactNode): string | undefined =>
+  isValidElement<{ className?: unknown }>(node) && typeof node.props.className === "string"
+    ? node.props.className
+    : undefined;
+const isView = (node: ReactNode) => isValidElement(node) && node.type === View;
+const isMetaRow = (node: ReactNode) =>
+  isView(node) && (className(node)?.startsWith(META_ROW_CLASS) ?? false);
+
+/** The thread that sent a message, from the "open thread" button in upstream's meta row. */
+function senderOf(meta: ReactNode): { environmentId: string; threadId: string } | null {
+  if (!isValidElement<{ children?: ReactNode }>(meta)) return null;
+  for (const child of Children.toArray(meta.props.children)) {
+    if (!isValidElement<{ environmentId?: unknown; senderThreadId?: unknown }>(child)) continue;
+    const { environmentId, senderThreadId } = child.props;
+    if (typeof environmentId === "string" && typeof senderThreadId === "string") {
+      return { environmentId, threadId: senderThreadId };
+    }
+  }
+  return null;
+}
+
+function withChildren(element: ReactElement, children: ReactNode[]): ReactElement {
+  return cloneElement(element, undefined, ...children);
+}
+
+/**
+ * A row of a Bot's chat as a messaging app draws it: the Bot's reply in its bubble with no name
+ * above it, no row of buttons or time under a message (copy, share and fork open on a long press,
+ * the time sits in separators), and the time above each message that opens a group.
+ */
+function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: RowProps) {
+  if (row.type !== "message" || row.message === undefined || !isValidElement(rendered)) {
+    return rendered;
+  }
+  const element = rendered as ReactElement<{ className?: string; children?: ReactNode }>;
+  const parts = Children.toArray(element.props.children);
+  const pending = row.pendingMessage !== undefined && row.acknowledged !== true;
+  let shaped: ReactElement = element;
+  if (row.message.role === "user") {
+    const bubbleAt = parts.findIndex(
+      (part) => isView(part) && className(part) === USER_BUBBLE_CLASS,
+    );
+    // Another Bot's message keeps its name above the bubble; its chat opens from the menu.
+    const nameLine = parts.find((part) => isValidElement(part) && part.type === BotNameLine);
+    const senderName = isValidElement<{ bot?: { name?: string } }>(nameLine)
+      ? nameLine.props.bot?.name
+      : undefined;
+    const sender = senderOf(parts.find(isMetaRow));
+    // Context copy keeps the stored text, whose references the clipboard records point at.
+    const { context, id, text: rawText } = row.message;
+    // The words the bubble shows: a guest's message is stored with its attribution in front.
+    const presentation = resolveUserMessagePresentation(
+      row.message as Parameters<typeof resolveUserMessagePresentation>[0],
+    );
+    const text = presentation.text;
+    const onCopy =
+      context === undefined || presentation.attribution === "guest"
+        ? undefined
+        : () =>
+            writeComposerContextClipboard(rawText, {
+              version: 1,
+              source: { environmentId: props.environmentId, messageId: id },
+              records: context.records,
+            });
+    if (bubbleAt !== -1) {
+      const next = parts
+        .map((part, index) =>
+          index === bubbleAt ? (
+            <NukoBubbleMenu
+              key="nuko-bubble"
+              bot={bot}
+              text={text}
+              environmentId={props.environmentId}
+              onCopy={onCopy}
+              sender={sender === null ? undefined : { ...sender, name: senderName }}
+            >
+              {part as ReactElement}
+            </NukoBubbleMenu>
+          ) : (
+            part
+          ),
+        )
+        .filter((part) => pending || !isMetaRow(part));
+      shaped = withChildren(element, next);
+    }
+  } else if (row.message.role === "assistant") {
+    const body = parts.filter(
+      (part) => !(isValidElement(part) && part.type === BotNameLine) && !isMetaRow(part),
+    );
+    if (body.length > 0) {
+      shaped = withChildren(element, [
+        <NukoBotBubble
+          key="nuko-bubble"
+          bot={bot}
+          wide={element.props.className?.includes("w-full") ?? false}
+          text={row.message.text}
+          environmentId={props.environmentId}
+          reply={row.message.projectedItem}
+          threadTitle={props.threadTitle}
+        >
+          {body}
+        </NukoBotBubble>,
+      ]);
+    }
+  }
+  return botFeedOpensTimeGroup(row.id) ? (
+    <Fragment>
+      <NukoChatTime createdAt={row.createdAt} />
+      {shaped}
+    </Fragment>
+  ) : (
+    shaped
+  );
+}
+
+/** Wraps the feed's row renderer: rows of a Bot's chat go through `nukoBotRow`, others not. */
+export function nukoBotRows<
+  Info extends { readonly item: { readonly type: string; readonly id: string } },
+  Props extends RowProps,
+>(render: (info: Info, props: Props) => ReactNode): (info: Info, props: Props) => ReactNode {
+  return (info, props) => {
+    const rendered = render(info, props);
+    // Only message rows are reshaped, and those carry every field `FeedRow` reads.
+    return props.bot === null
+      ? rendered
+      : nukoBotRow(props.bot, info.item as unknown as FeedRow, rendered, props);
+  };
+}

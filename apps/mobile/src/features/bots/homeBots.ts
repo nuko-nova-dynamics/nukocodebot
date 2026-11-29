@@ -4,6 +4,7 @@ import {
   botHasUnseenMessage,
   resolveBotAvatarStatus,
 } from "@t3tools/client-runtime/state/bot-avatar";
+import type { EnvironmentId } from "@t3tools/contracts";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -12,7 +13,6 @@ import {
   groupBots,
   workerStatus,
 } from "@t3tools/client-runtime/state/thread-grouping";
-import type { EnvironmentId } from "@t3tools/contracts";
 
 import { resolveThreadListV2RowStatus } from "../threads/threadListV2";
 import { type NukoHomeBotInfo, nukoHomeBots } from "../nuko/nukoHomeRows"; // nuko:
@@ -51,11 +51,13 @@ export function resolveHomeBotStatus(
 }
 
 /**
- * Bots sit above the thread list whatever the project filter, like web's sidebar. A search
- * lists every thread instead, so Bots and workers can be found there.
+ * Bots sit above the thread list whatever the machine or project filter, which filters threads
+ * only, like web's sidebar. A search lists every thread instead, so Bots and workers can be found
+ * there.
  */
 export function buildHomeBots(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  /** The list's machine filter. Bots ignore it (nuko): the filter is for the threads below. */
   readonly environmentId: EnvironmentId | null;
   readonly searching: boolean;
 }): HomeBots {
@@ -65,7 +67,6 @@ export function buildHomeBots(input: {
   }
   const nuko = nukoHomeBots(groups); // nuko:
   const rows = nuko.bots // nuko:
-    .filter((bot) => input.environmentId === null || bot.environmentId === input.environmentId)
     .map((bot): HomeBotRow => {
       const key = keyOf(bot);
       const board = botWorkersBoard(groups, key);

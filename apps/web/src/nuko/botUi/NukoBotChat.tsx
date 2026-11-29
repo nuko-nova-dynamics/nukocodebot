@@ -2,7 +2,7 @@ import { useGT } from "gt-react";
 import { useState, useSyncExternalStore } from "react";
 
 import type { TimelineRow } from "~/components/chat/timelineRowContext";
-import { nukoBotTint, parseCssColor } from "./botChatTint.logic";
+import { nukoBotTint, parseCssColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { nukoChatDayKey, nukoOpensTimeGroup } from "./botChatTimes.logic";
 import "./botChat.css";
 

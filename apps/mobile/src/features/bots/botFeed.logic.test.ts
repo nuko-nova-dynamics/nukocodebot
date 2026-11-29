@@ -2,7 +2,12 @@ import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ThreadFeedEntry, ThreadFeedLatestRun } from "../../lib/threadActivity";
-import { createBotFeedDeriver, nukoBotFeedAction, nukoBotRowIsMeasured } from "./botFeed.logic";
+import {
+  botFeedOpensTimeGroup,
+  createBotFeedDeriver,
+  nukoBotFeedAction,
+  nukoBotRowIsMeasured,
+} from "./botFeed.logic";
 
 const runId = RunId.make("turn-1");
 const threadId = ThreadId.make("bot");
@@ -187,5 +192,24 @@ describe("createBotFeedDeriver", () => {
     ]);
     expect(nukoBotRowIsMeasured({ threadId }, row)).toBe(true);
     expect(nukoBotRowIsMeasured(null, row)).toBe(false);
+  });
+});
+
+describe("botFeedOpensTimeGroup", () => {
+  it("marks the first message and each one after a half-hour pause", () => {
+    const later = (id: string, minutes: number): ThreadFeedEntry => {
+      const entry = message(id, "user", 0) as Extract<ThreadFeedEntry, { type: "message" }>;
+      const createdAt = new Date(Date.parse(at(0)) + minutes * 60_000).toISOString();
+      return {
+        ...entry,
+        createdAt,
+        message: { ...entry.message, createdAt, updatedAt: createdAt },
+      };
+    };
+    const greeting = { threadId, text: "Hi!", createdAt: at(0) };
+    createBotFeedDeriver()([later("soon", 10), later("after-pause", 50)], { ...settled, greeting });
+    expect(botFeedOpensTimeGroup("bot-greeting")).toBe(true);
+    expect(botFeedOpensTimeGroup("soon")).toBe(false);
+    expect(botFeedOpensTimeGroup("after-pause")).toBe(true);
   });
 });

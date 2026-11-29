@@ -862,6 +862,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 supportsFiles={props.serverConfig !== null}
                 onPickMedia={props.onPickDraftMedia}
                 onPickFiles={props.onPickDraftFiles}
+                nukoOnChooseModel={
+                  props.selectedThread.botConfig != null ? openSettings : undefined
+                } // nuko:
               />
               <Animated.View
                 className="min-w-0 flex-1"
@@ -1060,7 +1063,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
-                  {modelControl}
+                  {props.selectedThread.botConfig != null ? null : modelControl /* nuko: in "+" */}
                 </Animated.View>
                 <ComposerDictationStartAction
                   size={usesLargeControls ? "large" : "regular"}

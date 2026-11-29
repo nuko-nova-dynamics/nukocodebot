@@ -228,6 +228,7 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
+import { nukoComposerPlaceholder } from "../nuko/chat/nukoComposer"; // nuko:
 
 export interface ThreadDetailScreenProps {
   readonly draftMode?: {
@@ -1966,7 +1967,7 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt("Send feedback to decline this request")
                               : gt("Send a message to decline and redirect the agent")
-                            : gt("Ask anything")
+                            : (nukoComposerPlaceholder(props.selectedThread) ?? gt("Ask anything")) // nuko:
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

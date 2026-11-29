@@ -10,6 +10,12 @@ const ATTACHMENT_MENU_ACTIONS: MenuAction[] = [
   { id: "photos", title: msg("Photo Library"), image: "photo" },
   { id: "files", title: msg("Choose Files"), image: "folder" },
 ];
+// nuko: a Bot's chat opens its model settings from "+", not from a control beside Send.
+const NUKO_MODEL_MENU_ACTION = {
+  id: "nuko-model",
+  title: msg("Model", { $context: "menu item that opens a Bot's model settings" }),
+  image: "slider.horizontal.3",
+} as const satisfies MenuAction;
 
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
@@ -17,6 +23,8 @@ export function ComposerAttachmentButton(props: {
   readonly supportsFiles: boolean;
   readonly onPickMedia: () => Promise<void>;
   readonly onPickFiles: () => Promise<void>;
+  /** nuko: a Bot's chat keeps its model here instead of beside the send button. */
+  readonly nukoOnChooseModel?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -40,7 +48,8 @@ export function ComposerAttachmentButton(props: {
     </Pressable>
   );
 
-  if (props.disabled || !props.supportsFiles) {
+  const nukoModel = props.nukoOnChooseModel; // nuko:
+  if (props.disabled || (!props.supportsFiles && nukoModel === undefined)) {
     return button;
   }
 
@@ -49,8 +58,12 @@ export function ComposerAttachmentButton(props: {
       accessible
       accessibilityLabel={gt("Add attachment")}
       accessibilityRole="button"
-      actions={ATTACHMENT_MENU_ACTIONS.map((action) => ({ ...action, title: m(action.title) }))}
+      actions={[
+        ...(props.supportsFiles ? ATTACHMENT_MENU_ACTIONS : []),
+        ...(nukoModel === undefined ? [] : [NUKO_MODEL_MENU_ACTION]), // nuko:
+      ].map((action) => ({ ...action, title: m(action.title) }))}
       onPressAction={({ nativeEvent }) => {
+        if (nativeEvent.event === NUKO_MODEL_MENU_ACTION.id) nukoModel?.(); // nuko:
         if (nativeEvent.event === "photos") {
           void props.onPickMedia();
         } else if (nativeEvent.event === "files") {

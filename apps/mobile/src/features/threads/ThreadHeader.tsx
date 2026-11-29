@@ -105,7 +105,7 @@ export function ThreadHeader(props: {
       actions={actions}
       menus={menus}
       hideBottomBorder
-      softScrollEdge={botChat !== null}
+      nukoHardScrollEdge={botChat !== null} // nuko: a clean bar over a Bot's chat
     />
   );
 }

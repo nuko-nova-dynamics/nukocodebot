@@ -1,3 +1,4 @@
+import { nukoOpensTimeGap } from "@t3tools/client-runtime/nuko/bot-chat-times";
 import {
   isBotChatMessage,
   MessageId,
@@ -20,6 +21,24 @@ export interface BotTypingFeedEntry {
   readonly createdAt: string;
   /** The last line of the running turn's latest progress message. */
   readonly detail?: string;
+}
+
+// nuko: whether each message of a Bot's chat opens a group under its own time, by message id.
+// Kept beside the rows, so the feed's row type stays upstream's.
+const opensTimeGroup = new Map<string, boolean>();
+
+function markTimeGroups(rows: ReadonlyArray<ThreadFeedEntry>) {
+  let previousAt: string | null = null;
+  for (const row of rows) {
+    if (row.type !== "message") continue;
+    opensTimeGroup.set(row.id, nukoOpensTimeGap(row.createdAt, previousAt));
+    previousAt = row.createdAt;
+  }
+}
+
+/** Whether the time shows above this message of a Bot's chat (web's 30-minute rule). */
+export function botFeedOpensTimeGroup(id: string): boolean {
+  return opensTimeGroup.get(id) ?? false;
 }
 
 /** The Bot's opening line, shown before the user's first message; no turn ever wrote it. */
@@ -270,6 +289,7 @@ export function createBotFeedDeriver() {
         rows.push(entry);
       }
     }
+    markTimeGroups(rows); // nuko: the chat's time separators
     // A private turn types nothing to the user; the avatar still shows the Bot thinking.
     if (!running || input.awaitingUser || activeRunId === null || !chatRunIds.has(activeRunId)) {
       return { rows, typing: null };

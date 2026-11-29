@@ -184,6 +184,14 @@ export function AppBar(props: AppBarProps) {
                 },
               }
             : undefined),
+          ...(props.nukoHardScrollEdge // nuko:
+            ? {
+                scrollEdgeEffects: {
+                  ...nativeHeaderScrollEdgeEffects("ios", 0),
+                  top: "hard" as const,
+                },
+              }
+            : undefined),
           ...(props.matchSearchSurface
             ? { contentStyle: { backgroundColor: themeVariables["--color-sheet-solid"] } }
             : undefined),

@@ -35,6 +35,7 @@ import {
   type TriggerKind,
 } from "./routineTrigger";
 import { routineEnvironment } from "./routinesState";
+import { useNukoBackGuard } from "../details/backGuard";
 
 const NO_PROJECT = "no-project";
 
@@ -158,6 +159,8 @@ export function RoutineEditor(props: {
       onConfirm: props.onClose,
     });
   };
+
+  useNukoBackGuard(close); // The page's Back asks before dropping a draft, as Cancel does.
 
   const submit = async () => {
     if (readOnly || saving || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))

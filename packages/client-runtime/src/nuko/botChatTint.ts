@@ -109,17 +109,44 @@ const toHex = (rgb: Rgb) =>
     .join("")}`;
 
 /**
- * Julio's bubble in a Bot's chat: the bubble color with as much of the Bot's color as keeps its
- * text at 4.5:1 or better (or no worse than the theme's own bubble), up to `TINT_WEIGHT`. A gray,
- * white or black Bot, or colors that cannot be read, leave the bubble as it is (null).
+ * A color drawn on the bubble: an opaque color, or a translucent one, which depends on the bubble
+ * under it and is given as its color over a surface.
  */
-export function nukoBotTint(botColor: string, surface: Rgb, text: Rgb): string | null {
+export type TintForeground = Rgb | ((surface: Rgb) => Rgb);
+
+const resolveForeground = (foreground: TintForeground, surface: Rgb): Rgb =>
+  typeof foreground === "function" ? foreground(surface) : foreground;
+
+/** `rgb` at `alpha` over `surface`, as the bubble paints a translucent text color. */
+export function compositeOver(rgb: Rgb, alpha: number, surface: Rgb): Rgb {
+  return [0, 1, 2].map(
+    (axis) => rgb[axis]! * alpha + surface[axis]! * (1 - alpha),
+  ) as unknown as Rgb;
+}
+
+/**
+ * Julio's bubble in a Bot's chat: the bubble color with as much of the Bot's color as keeps every
+ * foreground drawn on it (text, muted text, links) at 4.5:1 or better, or no worse than on the
+ * theme's own bubble, up to `TINT_WEIGHT`. A gray, white or black Bot, or colors that cannot be
+ * read, leave the bubble as it is (null).
+ */
+export function nukoBotTint(
+  botColor: string,
+  surface: Rgb,
+  text: TintForeground | ReadonlyArray<TintForeground>,
+): string | null {
   const bot = parseCssColor(botColor);
   if (bot === null) return null;
   const botLab = rgbToOklab(bot);
   if (Math.hypot(botLab[1], botLab[2]) < MIN_CHROMA) return null;
+  const foregrounds: ReadonlyArray<TintForeground> =
+    typeof text === "function" || typeof text[0] === "number"
+      ? [text as TintForeground]
+      : (text as ReadonlyArray<TintForeground>);
+  const floors = foregrounds.map((foreground) =>
+    Math.min(MIN_CONTRAST, contrastRatio(surface, resolveForeground(foreground, surface))),
+  );
   const surfaceLab = rgbToOklab(surface);
-  const floor = Math.min(MIN_CONTRAST, contrastRatio(surface, text));
   for (let weight = TINT_WEIGHT; weight > 0; weight -= TINT_STEP) {
     const mixed = oklabToRgb(
       [0, 1, 2].map(
@@ -129,7 +156,15 @@ export function nukoBotTint(botColor: string, surface: Rgb, text: Rgb): string |
     const hex = toHex(mixed);
     // Checked after rounding, since the rounded color is what the bubble paints.
     const painted = parseCssColor(hex);
-    if (painted !== null && contrastRatio(painted, text) >= floor) return hex;
+    if (
+      painted !== null &&
+      foregrounds.every(
+        (foreground, index) =>
+          contrastRatio(painted, resolveForeground(foreground, painted)) >= floors[index]!,
+      )
+    ) {
+      return hex;
+    }
   }
   return null;
 }

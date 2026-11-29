@@ -5,6 +5,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 import { BotAvatar } from "./BotAvatar";
 import type { BotIdentity } from "./useBotSenders";
+import { NukoTypingAvatar } from "../nuko/chat/NukoTypingAvatar"; // nuko:
 
 /** A Bot's avatar and name, above its replies and above the messages it sends other threads. */
 export function BotNameLine(props: { readonly bot: BotIdentity; readonly alignEnd?: boolean }) {
@@ -20,13 +21,11 @@ export function BotNameLine(props: { readonly bot: BotIdentity; readonly alignEn
 
 export function BotTypingRow(props: { readonly bot: BotIdentity; readonly detail?: string }) {
   return (
-    <View className="mb-2 min-h-8 flex-row items-center gap-1.5 px-1">
-      <BotAvatar
-        threadId={props.bot.threadId}
-        choice={props.bot.avatar}
-        state="thinking"
-        size={20}
-      />
+    <View className="mb-2 min-h-8 flex-row items-center gap-2 px-1">
+      {
+        // nuko: on the Bot's color, so the working pose still reads as this Bot.
+        <NukoTypingAvatar bot={props.bot} />
+      }
       <Text numberOfLines={1} className="shrink text-sm text-foreground-muted">
         {props.detail === undefined ? (
           <T>

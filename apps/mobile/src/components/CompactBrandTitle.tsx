@@ -11,7 +11,7 @@ import { resolveMobileStageLabel } from "../lib/mobileBranding";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
 
 const BRAND_MAX_FONT_SCALE = 1.4;
-const WORDMARK_SUFFIX = "Code";
+const WORDMARK_SUFFIX = "Nuko"; // nuko: upstream's "T3" glyph + "Code" became "N Code".
 
 export function brandTitleOffset(): number {
   if (Platform.OS !== "ios") return 0;

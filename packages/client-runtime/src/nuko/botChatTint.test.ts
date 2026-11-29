@@ -1,4 +1,4 @@
-import { BOT_AVATAR_COLORS } from "@t3tools/client-runtime/state/bot-avatar";
+import { BOT_AVATAR_COLORS } from "../state/botAvatar.ts";
 import {
   BUILT_IN_THEMES,
   getThemeColorsForAppearance,
@@ -7,7 +7,7 @@ import {
 } from "@t3tools/shared/themePalettes";
 import { describe, expect, it } from "vite-plus/test";
 
-import { contrastRatio, nukoBotTint, parseCssColor } from "./botChatTint.logic";
+import { contrastRatio, nukoBotTint, parseCssColor } from "./botChatTint.ts";
 
 const palettes = [
   { name: "t3-code light", colors: T3_CODE_LIGHT_THEME_COLORS },

@@ -242,6 +242,7 @@ import {
   nukoCheckUpdate,
   nukoWithChainLock,
 } from "../nuko/botChain.ts"; // nuko:
+import { nukoBotMarkUnreadAfter } from "../nuko/botMarkUnread.ts"; // nuko:
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -5271,7 +5272,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
           ),
         );
-      const latestRunCompletedAt = shell?.latestRunCompletedAt ?? null;
+      const latestRunCompletedAt =
+        nukoBotMarkUnreadAfter(shell) ?? shell?.latestRunCompletedAt ?? null; // nuko:
       if (latestRunCompletedAt === null) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,

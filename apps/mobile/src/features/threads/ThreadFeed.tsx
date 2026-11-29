@@ -278,6 +278,9 @@ import {
 } from "./pending-thread-feed";
 import { createBotFeedDeriver, type BotFeedInput } from "../bots/botFeed.logic";
 import { BotNameLine, BotTypingRow } from "../bots/BotFeedRows";
+import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
+import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
+import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
 import {
   NukoBotFeedRow,
   nukoBotFeedAction,
@@ -3196,6 +3199,7 @@ function PerfContentMark(props: { readonly probe: PerfProbe; readonly thread: st
   useLayoutEffect(() => probe.contentShown(thread), [probe, thread]);
   return null;
 }
+const nukoRenderFeedEntry = nukoBotRows(renderFeedEntry); // nuko:
 
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const gt = useGT();
@@ -3377,7 +3381,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [androidButtonSize, androidIconSize],
   );
   const screenColor = theme["--color-screen"];
-  const userBubbleColor = theme["--color-user-bubble"];
+  const userBubbleColor = nukoTintedBubble(bot, theme); // nuko: the Bot's color in its chat
   const openSkillInstructions = (path: string) => {
     void Haptics.selectionAsync();
     navigation.navigate("ThreadFile", {
@@ -3855,7 +3859,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       />
     ) : null;
   };
-  const markdownStyles = useMarkdownStyles();
+  const markdownStyles = nukoBubbleMarkdown(bot, useMarkdownStyles(), theme); // nuko:
   const renderReasoning = (text: string) => (
     <AssistantMarkdownContent
       markdown={text}
@@ -4366,7 +4370,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               iconColor={iconSubtleColor}
             />
           ) : null}
-          {renderFeedEntry(info, {
+          {nukoRenderFeedEntry(info, {
+            // nuko: a Bot's chat as a messaging app
             m,
             bot,
             botSenders,
@@ -4599,6 +4604,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           />
         ) : null}
         <FilePreviewModal source={expandedFile} onRequestClose={closeFilePreview} />
+        <NukoChatBarBackdrop bot={bot} /* nuko: a solid bar over a Bot's chat */ />
       </View>
     </PresentationSource>
   );
