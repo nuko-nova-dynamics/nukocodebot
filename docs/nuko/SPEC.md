@@ -108,6 +108,15 @@ Replaying three days of upstream history showed conflicts on most nights, so the
 - **When Nuko is down.** The timer stays as the fallback: if no accepted result exists by 6:30 AM it runs `prepare`, and a clean merge is verified and published with no agent. A night that needed the agent and had none is recorded as failed.
 - Eval cases for the instructions in `evals/mcp-tool-use/cases/nuko.ndjson`: a clean night publishes and stays silent; a conflict is resolved and verified before publish; a failing check is not skipped or edited; a hand push is never used.
 
+### P6. The iPhone app and its notifications, with no hosted relay
+
+- Nuko's iPhone app is the existing mobile app under Nuko's identity. Its app id `com.nukonova.nuko` is registered in Julio's Apple team with push notifications turned on.
+- No hosted relay, no account service. Julio's phone reaches his Nuko servers over his tailnet. The app pairs with a Nuko server the way the web app does and registers its push token with that server. The server sends notifications to Apple itself, with the team's push key. The key file path, key id and team id come from `~/.nuko/service.env`; nothing about them is in the repo, and the key is never logged.
+- What notifies follows P8's one function, including quiet hours. With our own sender, "list only" can deliver the item to the phone without an alert.
+- A notification names the bot and says one line. Tapping it opens that bot's chat or the item in the needs-Julio list. An approval that offers Yes and No carries those as actions.
+- A script builds a signed app for Julio's registered devices with the `asc` CLI (an ad hoc install, no App Store review) and prints how to put it on the phone. TestFlight can come later.
+- First find out and write down how upstream's app registers for push and what in it assumes T3 Connect, Clerk or the hosted relay (`apps/mobile/src/features/agent-awareness/`, `apps/mobile/modules/t3-agent-notifications/`, `apps/server/src/relay/`, `infra/relay/`), and reuse what fits.
+
 ### Later packages (do not start)
 
-P6 our notification relay and the iPhone app (needs Julio once in his Apple developer account).
+None listed.
