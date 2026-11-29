@@ -593,6 +593,9 @@
   "0108edbdb5f27c83": "Den här webbläsaren kan inte avkoda enhetens ström (WebCodecs är inte tillgängligt).",
   "427315dd0d2b7941": "Din DNS eller brandvägg kanske blockerar Nuko Connect. Prova ett annat nätverk, till exempel ett annat wifi eller mobildata.",
   "c039a54c8238eafe": "Den kan vara överbelastad, i viloläge eller utanför nätverket.",
+  "ffbf1ff8108860e4": "Ingen standby",
+  "835bab1b9a4eae1a": "Standby klar",
+  "342e48439eda009e": "Standby inte klar",
   "3c4391a7f6421455": "{host} bekräftade inte meddelandet inom 60 sekunder.",
   "204ac030de627c0a": "Git-URL",
   "68b989c06486c4e0": "URL",
@@ -5682,6 +5685,29 @@
   "0e56ea6a22e303ca": "Needs attention",
   "aa309095b63db4fb": "Failed",
   "0d2f3743cbe2ccc2": "Finished",
+  "4a00619d5e59cc02": "Det gick inte att uppdatera standby",
+  "bc5d9b7e40c0e6d8": "Använda {name} som standby?",
+  "2f3f3216e3ef0105": "Nuko på {name} måste vara installerat som en tjänst så att det startar igen efter en omstart. Det får en kopia av botens namn, anteckningar och rutiner. Det kör inget av det, och hemmaservern fortsätter svara.",
+  "9b4373573886b255": "Nuko är installerat där som en tjänst",
+  "b59ae4e033c69836": "Standby",
+  "5fc272490036b8ac": "Ingen",
+  "94830ede5f454927": [
+    "Hemma: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f4591e241a042cec": "Hemmaservern fortsätter svara, med eller utan standby.",
+  "e24fe0cfd57614e7": [
+    "Senaste kopia ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
   "a3bd0ffad2733714": "Granskningsguide",
   "399447461c149bb1": "Återanslut eller be någon med skrivåtkomst att försöka igen.",
   "86aab6c0ecd07aa7": "Att skriva en guide kräver en anslutning och skrivåtkomst.",

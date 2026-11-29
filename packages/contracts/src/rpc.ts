@@ -504,6 +504,7 @@ import {
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 import { NUKO_ROUTINE_RPCS } from "./nuko/routines.ts";
+import { NUKO_STANDBY_RPCS } from "./nuko/standby.ts"; // nuko:
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -2836,4 +2837,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribePromptSuggestionRpc,
   // nuko: routine RPCs.
   ...NUKO_ROUTINE_RPCS,
+  ...NUKO_STANDBY_RPCS, // nuko:
 ).middleware(RpcScopeAuthorization);

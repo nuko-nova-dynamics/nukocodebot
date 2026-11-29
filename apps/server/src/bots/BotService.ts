@@ -138,7 +138,7 @@ const escapeId = (threadId: ThreadId) =>
     (char) => `~${char.codePointAt(0)!.toString(16).padStart(2, "0")}`,
   );
 
-const memoryFolderName = (threadId: ThreadId) => `thread-${escapeId(threadId)}`;
+export const memoryFolderName = (threadId: ThreadId) => `thread-${escapeId(threadId)}`; // nuko:
 const NOTE_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 
 const WatchesFile = Schema.fromJsonString(

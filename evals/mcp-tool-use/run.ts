@@ -59,6 +59,7 @@ import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment
 import { BotToolkit } from "../../apps/server/src/mcp/toolkits/bot/tools.ts";
 import { NukoMaintenanceToolkit } from "../../apps/server/src/nuko/maintenanceStatus.ts";
 import { botMemoryEvalToolkits } from "../nuko/memory/fixtures.ts";
+import { standbySummaryPrompt } from "../../apps/server/src/nuko/standby/summaryPrompt.ts"; // nuko:
 import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
 import { withBotInstructions } from "../../apps/server/src/bots/botInstructions.ts";
@@ -392,6 +393,14 @@ export const McpToolUseCase = Schema.Struct({
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
+  nukoSummary: Schema.optional(
+    Schema.Struct({
+      previous: Schema.String,
+      entries: Schema.Array(
+        Schema.Struct({ speaker: Schema.Literals(["user", "agent", "bot"]), text: Schema.String }),
+      ),
+    }),
+  ), // nuko:
   /** Records for the context chips `prompt` links, projected as T3 sends them. */
   promptContext: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
   expect: McpToolUseExpect,
@@ -1286,8 +1295,9 @@ export const buildMessages = (sample: Sample) => {
     }
     if (turn.text) push(turn.role, text(turn.text));
   }
-  const userText =
-    testCase.promptContext === undefined
+  const userText = testCase.nukoSummary
+    ? standbySummaryPrompt(testCase.nukoSummary.previous, testCase.nukoSummary.entries)
+    : testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
   const botText = testCase.setup.bot === undefined ? userText : withBotInstructions(userText);

@@ -593,6 +593,9 @@
   "0108edbdb5f27c83": "Dieser Browser kann den Stream dieses Geräts nicht decodieren (WebCodecs nicht verfügbar).",
   "427315dd0d2b7941": "Dein DNS oder deine Firewall blockiert möglicherweise Nuko Connect. Versuche ein anderes Netzwerk, etwa ein anderes WLAN oder mobile Daten.",
   "c039a54c8238eafe": "Er ist möglicherweise überlastet, im Ruhezustand oder nicht im Netzwerk.",
+  "ffbf1ff8108860e4": "Kein Standby",
+  "835bab1b9a4eae1a": "Standby bereit",
+  "342e48439eda009e": "Standby nicht bereit",
   "3c4391a7f6421455": "{host} hat die Nachricht nicht innerhalb von 60 Sekunden bestätigt.",
   "204ac030de627c0a": "Git-URL",
   "68b989c06486c4e0": "URL",
@@ -13231,6 +13234,38 @@
   "4fa0522d1987762e": "{count, plural, =1 {Every hour} other {Every {count} hours}}",
   "388b143bdd16e037": "{count, plural, =1 {Every minute} other {Every {count} minutes}}",
   "9a32ffc229753176": "{count, plural, =1 {Every second} other {Every {count} seconds}}",
+  "4a00619d5e59cc02": "Standby konnte nicht aktualisiert werden",
+  "b59ae4e033c69836": "Standby",
+  "5fc272490036b8ac": "Keiner",
+  "ca749b12449e9284": "Zuhause",
+  "88539917f94744f7": "Standby",
+  "f4591e241a042cec": "Das Zuhause antwortet weiter, mit oder ohne Standby.",
+  "e24fe0cfd57614e7": [
+    "Letzte Kopie ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
+  "1abb287f38e60876": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " als Standby verwenden?"
+  ],
+  "af27be3a876a255b": [
+    "Nuko auf ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " muss als Dienst installiert sein, damit es nach einem Neustart wieder startet. Es erhält eine Kopie von Name, Notizen und Routinen dieses Bots. Es führt nichts davon aus, und das Zuhause antwortet weiter."
+  ],
+  "99df2c8540bcad2e": "Nuko ist dort als Dienst installiert",
   "d5ef094f40aedece": "Terminal-Eingabe",
   "f7046b10d49caab6": "Terminal-Verlauf",
   "24de858bbcf05f40": "Folie {number}",

@@ -593,6 +593,9 @@
   "0108edbdb5f27c83": "Ta przeglądarka nie potrafi dekodować strumienia tego urządzenia (WebCodecs niedostępne).",
   "427315dd0d2b7941": "Twój DNS lub firewall może blokować Nuko Connect. Spróbuj innej sieci, np. innego Wi-Fi lub danych komórkowych.",
   "c039a54c8238eafe": "Może być przeciążony, uśpiony lub poza siecią.",
+  "ffbf1ff8108860e4": "Brak zapasowego",
+  "835bab1b9a4eae1a": "Zapasowy gotowy",
+  "342e48439eda009e": "Zapasowy niegotowy",
   "3c4391a7f6421455": "{host} nie potwierdził wiadomości w ciągu 60 sekund.",
   "204ac030de627c0a": "Git URL",
   "68b989c06486c4e0": "URL",
@@ -5684,6 +5687,29 @@
   "0e56ea6a22e303ca": "Needs attention",
   "aa309095b63db4fb": "Failed",
   "0d2f3743cbe2ccc2": "Finished",
+  "4a00619d5e59cc02": "Nie udało się zaktualizować zapasowego",
+  "bc5d9b7e40c0e6d8": "Użyć {name} jako zapasowego?",
+  "2f3f3216e3ef0105": "Nuko na {name} musi być zainstalowane jako usługa, aby wracało po restarcie. Otrzymuje kopię nazwy, notatek i definicji rutyn tego bota. Niczego z tego nie uruchamia, a główna maszyna nadal odpowiada.",
+  "9b4373573886b255": "Nuko jest tam zainstalowane jako usługa",
+  "b59ae4e033c69836": "Zapasowy",
+  "5fc272490036b8ac": "Brak",
+  "94830ede5f454927": [
+    "Główny: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f4591e241a042cec": "Główna maszyna nadal odpowiada, z zapasową lub bez niej.",
+  "e24fe0cfd57614e7": [
+    "Ostatnia kopia ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
   "a3bd0ffad2733714": "Przewodnik przeglądu",
   "399447461c149bb1": "Połącz się ponownie lub poproś kogoś z dostępem do zapisu o ponowienie.",
   "86aab6c0ecd07aa7": "Napisanie przewodnika wymaga połączenia i dostępu do zapisu.",

@@ -90,7 +90,11 @@ export const generatedThreadTitle = (raw: string) => {
     : Effect.succeed(title);
 };
 
-export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
+export function fromRunner(
+  name: string,
+  run: Runner,
+  options?: { readonly toolFree?: boolean },
+): ProviderTextGeneration {
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     `${name}.generateCommitMessage`,
   )(function* (input) {
@@ -202,6 +206,19 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
   });
 
   return {
+    // nuko: Several title runners can inspect their cwd. Only tool-free runners opt in.
+    ...(options?.toolFree
+      ? {
+          generateStandbySummary: Effect.fn(`${name}.generateStandbySummary`)(
+            (input: Parameters<NonNullable<ProviderTextGeneration["generateStandbySummary"]>>[0]) =>
+              run({
+                ...input,
+                operation: "generateStandbySummary",
+                outputSchema: Schema.Struct({ summary: Schema.String }),
+              }),
+          ),
+        }
+      : {}),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

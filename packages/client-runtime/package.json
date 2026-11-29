@@ -690,6 +690,10 @@
     "./nuko/bot-chain": {
       "types": "./src/nuko/botChain.ts",
       "default": "./src/nuko/botChain.ts"
+    },
+    "./nuko/standby": {
+      "types": "./src/nuko/standby.ts",
+      "default": "./src/nuko/standby.ts"
     }
   },
   "scripts": {

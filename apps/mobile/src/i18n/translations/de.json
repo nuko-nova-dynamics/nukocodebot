@@ -593,6 +593,9 @@
   "0108edbdb5f27c83": "Dieser Browser kann den Stream dieses Geräts nicht decodieren (WebCodecs nicht verfügbar).",
   "427315dd0d2b7941": "Dein DNS oder deine Firewall blockiert möglicherweise Nuko Connect. Versuche ein anderes Netzwerk, etwa ein anderes WLAN oder mobile Daten.",
   "c039a54c8238eafe": "Er ist möglicherweise überlastet, im Ruhezustand oder nicht im Netzwerk.",
+  "ffbf1ff8108860e4": "Kein Standby",
+  "835bab1b9a4eae1a": "Standby bereit",
+  "342e48439eda009e": "Standby nicht bereit",
   "3c4391a7f6421455": "{host} hat die Nachricht nicht innerhalb von 60 Sekunden bestätigt.",
   "204ac030de627c0a": "Git-URL",
   "68b989c06486c4e0": "URL",
@@ -2243,7 +2246,7 @@
   "f7d22b525a21bbb8": "Geräte",
   "f9a345853f25409b": "Geräte",
   "43721d18721963a3": "Gerät maximieren",
-  "a8913f68571ea348": "Home",
+  "a8913f68571ea348": "Zuhause",
   "9f69be831934bb6d": "Gerätesteuerung ausblenden",
   "4dfe18eea6b9c818": "Gerätevorschau schließen",
   "41bfb61ffe885a86": "Gerätesteuerung anzeigen",
@@ -5682,6 +5685,29 @@
   "0e56ea6a22e303ca": "Needs attention",
   "aa309095b63db4fb": "Failed",
   "0d2f3743cbe2ccc2": "Finished",
+  "4a00619d5e59cc02": "Standby konnte nicht aktualisiert werden",
+  "bc5d9b7e40c0e6d8": "{name} als Standby verwenden?",
+  "2f3f3216e3ef0105": "Nuko auf {name} muss als Dienst installiert sein, damit es nach einem Neustart wieder startet. Es erhält eine Kopie von Name, Notizen und Routinen dieses Bots. Es führt nichts davon aus, und das Zuhause antwortet weiter.",
+  "9b4373573886b255": "Nuko ist dort als Dienst installiert",
+  "b59ae4e033c69836": "Standby",
+  "5fc272490036b8ac": "Keiner",
+  "94830ede5f454927": [
+    "Zuhause: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f4591e241a042cec": "Das Zuhause antwortet weiter, mit oder ohne Standby.",
+  "e24fe0cfd57614e7": [
+    "Letzte Kopie ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
   "a3bd0ffad2733714": "Review-Leitfaden",
   "399447461c149bb1": "Verbinde dich erneut oder bitte jemanden mit Schreibzugriff, es erneut zu versuchen.",
   "86aab6c0ecd07aa7": "Zum Schreiben eines Leitfadens sind eine Verbindung und Schreibzugriff nötig.",

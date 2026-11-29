@@ -51,6 +51,7 @@ import { BotRoutinesSection } from "../nuko/routines/BotRoutinesSection"; // nuk
 import { BotAvatar } from "./BotAvatar";
 import { useBotBoard } from "./useBotBoard";
 import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
+import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -164,6 +165,8 @@ function BotOverview(props: {
           // nuko:
           <NukoBotChainSection threadRef={props.threadRef} canWrite={props.canWrite} />
         }
+        {/* // nuko: the Bot's home and standby. */}
+        <NukoBotStandbySection threadRef={props.threadRef} />
         <ListSection>
           <ListToggleRow
             label={gt("Mute worker updates")}

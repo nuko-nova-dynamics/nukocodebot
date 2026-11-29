@@ -47,6 +47,7 @@ type TextGenerationOp =
   | "generateBranchName"
   | "generateThreadTitle"
   | "generateReviewGuide"
+  | "generateStandbySummary" // nuko:
   | "generateTranscriptionPostProcessing";
 
 const resolveInstance = (
@@ -93,7 +94,7 @@ export const make = Effect.gen(function* () {
       textGenerator !== undefined && operation === "generateReviewGuide";
     if (textGenerator !== undefined && !textGeneratorCannotRun) {
       return yield* invoke(
-        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
+        TextGenerationOperations.fromRunner("TextGenerator", textGenerator, { toolFree: true }), // nuko:
         selection,
       );
     }
@@ -174,6 +175,22 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    // nuko: Use the environment's selected instance. A runner with tools cannot summarize a bot's chat.
+    generateStandbySummary: Effect.fn("TextGeneration.generateStandbySummary")(function (input) {
+      return generate(
+        "generateStandbySummary",
+        input.modelSelection,
+        null,
+        (service, modelSelection) =>
+          service.generateStandbySummary?.({ ...input, modelSelection }) ??
+          Effect.fail(
+            new TextGenerationError({
+              operation: "generateStandbySummary",
+              detail: "The selected model cannot generate a standby summary with tools disabled.",
+            }),
+          ),
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

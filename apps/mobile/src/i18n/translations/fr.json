@@ -593,6 +593,9 @@
   "0108edbdb5f27c83": "Ce navigateur ne peut pas décoder le flux de cet appareil (WebCodecs indisponible).",
   "427315dd0d2b7941": "Votre DNS ou votre pare-feu bloque peut-être Nuko Connect. Essayez un autre réseau, comme un autre Wi-Fi ou les données mobiles.",
   "c039a54c8238eafe": "Il est peut-être surchargé, en veille ou hors réseau.",
+  "ffbf1ff8108860e4": "Aucun secours",
+  "835bab1b9a4eae1a": "Secours prêt",
+  "342e48439eda009e": "Secours non prêt",
   "3c4391a7f6421455": "{host} n’a pas confirmé le message dans les 60 secondes.",
   "204ac030de627c0a": "URL Git",
   "68b989c06486c4e0": "URL",
@@ -5676,6 +5679,29 @@
   "0e56ea6a22e303ca": "Needs attention",
   "aa309095b63db4fb": "Failed",
   "0d2f3743cbe2ccc2": "Finished",
+  "4a00619d5e59cc02": "Échec de la mise à jour du secours",
+  "bc5d9b7e40c0e6d8": "Utiliser {name} comme secours ?",
+  "2f3f3216e3ef0105": "Nuko sur {name} doit être installé comme service pour redémarrer après un redémarrage. Il reçoit une copie du nom, des notes et des routines de ce bot. Il n'en exécute rien, et la machine principale continue de répondre.",
+  "9b4373573886b255": "Nuko y est installé comme service",
+  "b59ae4e033c69836": "Secours",
+  "5fc272490036b8ac": "Aucun",
+  "94830ede5f454927": [
+    "Principal : ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f4591e241a042cec": "La machine principale continue de répondre, avec ou sans secours.",
+  "e24fe0cfd57614e7": [
+    "Dernière copie ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
   "a3bd0ffad2733714": "Guide de revue",
   "399447461c149bb1": "Reconnectez-vous ou demandez à une personne ayant un accès en écriture de réessayer.",
   "86aab6c0ecd07aa7": "Rédiger un guide nécessite une connexion et un accès en écriture.",

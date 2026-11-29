@@ -108,17 +108,24 @@ export type ReviewGuideGenerationResult = Omit<
   "headSha" | "generatedAt" | "modelSelection"
 >;
 
-export interface TranscriptionPostProcessingInput {
+interface GenerationPrompt {
   cwd: string;
   prompt: string;
   modelSelection: ModelSelection;
 }
+
+export type TranscriptionPostProcessingInput = GenerationPrompt;
 
 export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
 export interface ProviderTextGeneration {
+  // nuko: Standby summaries may use only a runner that disables all tools.
+  readonly generateStandbySummary?: (
+    input: GenerationPrompt,
+  ) => Effect.Effect<{ summary: string }, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

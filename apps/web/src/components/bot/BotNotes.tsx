@@ -54,6 +54,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 
 import { BotAvatar } from "./BotAvatar";
 import { NukoBotChainSettings } from "~/nuko/NukoBotChainSettings"; // nuko:
+import { NukoBotStandby } from "~/nuko/standby/NukoBotStandby"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -576,6 +577,10 @@ export function BotNotes(props: { threadRef: ScopedThreadRef }) {
       {
         // nuko:
         <NukoBotChainSettings threadRef={props.threadRef} canWrite={canWrite} />
+      }
+      {
+        // nuko: the Bot's home and standby.
+        <NukoBotStandby threadRef={props.threadRef} />
       }
       <div className="flex items-center justify-between gap-3">
         <Label htmlFor="bot-mute-workers">

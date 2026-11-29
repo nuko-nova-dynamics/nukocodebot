@@ -17,6 +17,7 @@ import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
 import { NUKO_ROUTINE_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/routines.ts";
+import { NUKO_STANDBY_CLIENT_GUARDED_RPC_SCOPES } from "./nuko/standby.ts"; // nuko:
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
@@ -114,6 +115,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
   // nuko: saving a routine needs the scheduled-task bar.
   ...NUKO_ROUTINE_CLIENT_GUARDED_RPC_SCOPES,
+  ...NUKO_STANDBY_CLIENT_GUARDED_RPC_SCOPES, // nuko:
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

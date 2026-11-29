@@ -593,6 +593,9 @@
   "0108edbdb5f27c83": "Este navegador não consegue decodificar o stream deste dispositivo (WebCodecs indisponível).",
   "427315dd0d2b7941": "Seu DNS ou firewall pode estar bloqueando o Nuko Connect. Tente outra rede, como outro Wi-Fi ou dados móveis.",
   "c039a54c8238eafe": "Ele pode estar sobrecarregado, em repouso ou fora da rede.",
+  "ffbf1ff8108860e4": "Sem reserva",
+  "835bab1b9a4eae1a": "Reserva pronta",
+  "342e48439eda009e": "Reserva não pronta",
   "3c4391a7f6421455": "{host} não confirmou a mensagem em 60 segundos.",
   "204ac030de627c0a": "URL do Git",
   "68b989c06486c4e0": "URL",
@@ -5676,6 +5679,29 @@
   "0e56ea6a22e303ca": "Needs attention",
   "aa309095b63db4fb": "Failed",
   "0d2f3743cbe2ccc2": "Finished",
+  "4a00619d5e59cc02": "Falha ao atualizar a reserva",
+  "bc5d9b7e40c0e6d8": "Usar {name} como reserva?",
+  "2f3f3216e3ef0105": "O Nuko em {name} precisa estar instalado como serviço para voltar após uma reinicialização. Ele recebe uma cópia do nome, das notas e das rotinas deste bot. Não executa nada disso, e o principal continua respondendo.",
+  "9b4373573886b255": "O Nuko está instalado lá como serviço",
+  "b59ae4e033c69836": "Reserva",
+  "5fc272490036b8ac": "Nenhum",
+  "94830ede5f454927": [
+    "Principal: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f4591e241a042cec": "O principal continua respondendo, com ou sem reserva.",
+  "e24fe0cfd57614e7": [
+    "Última cópia ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
   "a3bd0ffad2733714": "Guia de revisão",
   "399447461c149bb1": "Reconecte ou peça a alguém com acesso de escrita para tentar novamente.",
   "86aab6c0ecd07aa7": "Escrever um guia exige conexão e acesso de escrita.",

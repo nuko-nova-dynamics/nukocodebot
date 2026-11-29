@@ -1,5 +1,6 @@
 import {
   NUKO_ROUTINE_RPC_AGGREGATES,
+  NUKO_STANDBY_RPC_AGGREGATES, // nuko:
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
   type WsRpcGroup,
@@ -287,6 +288,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeAuthAccess]: "auth",
   // nuko: routine RPCs.
   ...NUKO_ROUTINE_RPC_AGGREGATES,
+  ...NUKO_STANDBY_RPC_AGGREGATES, // nuko:
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

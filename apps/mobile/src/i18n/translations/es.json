@@ -593,6 +593,9 @@
   "0108edbdb5f27c83": "Este navegador no puede decodificar la transmisión de este dispositivo (WebCodecs no disponible).",
   "427315dd0d2b7941": "Puede que tu DNS o tu firewall estén bloqueando Nuko Connect. Prueba con otra red, como otra Wi-Fi o datos móviles.",
   "c039a54c8238eafe": "Puede que esté sobrecargado, en reposo o fuera de la red.",
+  "ffbf1ff8108860e4": "Sin respaldo",
+  "835bab1b9a4eae1a": "Respaldo listo",
+  "342e48439eda009e": "Respaldo no listo",
   "3c4391a7f6421455": "{host} no confirmó el mensaje en 60 segundos.",
   "204ac030de627c0a": "URL de Git",
   "68b989c06486c4e0": "URL",
@@ -5676,6 +5679,29 @@
   "0e56ea6a22e303ca": "Needs attention",
   "aa309095b63db4fb": "Failed",
   "0d2f3743cbe2ccc2": "Finished",
+  "4a00619d5e59cc02": "No se pudo actualizar el respaldo",
+  "bc5d9b7e40c0e6d8": "¿Usar {name} como respaldo?",
+  "2f3f3216e3ef0105": "Nuko en {name} debe estar instalado como servicio para volver tras un reinicio. Recibe una copia del nombre, las notas y las rutinas de este bot. No ejecuta nada de eso, y el principal sigue respondiendo.",
+  "9b4373573886b255": "Nuko está instalado allí como servicio",
+  "b59ae4e033c69836": "Respaldo",
+  "5fc272490036b8ac": "Ninguno",
+  "94830ede5f454927": [
+    "Principal: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f4591e241a042cec": "El principal sigue respondiendo, con o sin respaldo.",
+  "e24fe0cfd57614e7": [
+    "Última copia ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
   "a3bd0ffad2733714": "Guía de revisión",
   "399447461c149bb1": "Vuelve a conectarte o pide a alguien con acceso de escritura que lo reintente.",
   "86aab6c0ecd07aa7": "Para escribir una guía se necesita conexión y acceso de escritura.",
