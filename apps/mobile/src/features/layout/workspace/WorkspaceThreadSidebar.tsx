@@ -92,6 +92,7 @@ export function WorkspaceThreadSidebar() {
         startNewBotDraft(environmentId);
         navigation.navigate("NewBot");
       }}
+      onOpenThread={selectThreadRoute}
       onOpenThreadPullRequests={openThreadPullRequests}
       onSearchQueryChange={setPrimarySidebarSearchQuery}
       searchQuery={primarySidebarSearchQuery}
