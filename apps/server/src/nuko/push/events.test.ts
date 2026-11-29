@@ -126,6 +126,8 @@ const setup = Effect.fnUntraced(function* () {
     kind?: OrchestrationV2RuntimeRequest["kind"];
     threadId?: ThreadId;
     withCard?: boolean;
+    /** What the request asks: the approval's prompt, or the question. */
+    text?: string;
   }) {
     const requestId = RuntimeRequestId.make(input.id);
     const at = input.createdAt ?? (yield* Clock.currentTimeMillis);
@@ -147,6 +149,16 @@ const setup = Effect.fnUntraced(function* () {
       status: "waiting",
       requestId,
       options: input.choices?.map((decision) => ({ decision, label: decision })),
+      ...(runtime.kind === "user_input"
+        ? {
+            questions:
+              input.text === undefined
+                ? []
+                : [{ id: "q", header: "Question", question: input.text, options: [] }],
+          }
+        : input.text === undefined
+          ? {}
+          : { prompt: input.text }),
     } as ProjectionStore.ProjectionRuntimeResponseContext["item"];
     const context = {
       request: runtime,
@@ -217,6 +229,65 @@ it.effect("uses live messages and checks quiet hours again when a send starts", 
     const shell = shells.get(botId)!;
     shells.set(botId, { ...shell, lastVisitedAt: DateTime.makeUnsafe(baseTime + 1) });
     assert.isNull(yield* item.read);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an alert says what the Bot said or asked, and never sends a secret to Apple", () =>
+  Effect.gen(function* () {
+    const { setBot, request, next } = yield* setup();
+    const words = function* () {
+      const alert = yield* (yield* next).read;
+      if (alert?.kind !== "alert") throw new Error("Expected an alert");
+      return alert.payload.aps.alert;
+    };
+
+    yield* setBot(
+      botConfig({
+        messagedAt: timeText(baseTime),
+        messagePreview: "The build is green and #29 is merged.",
+      }),
+    );
+    assert.deepEqual(yield* words(), {
+      title: "Nico",
+      body: "The build is green and #29 is merged.",
+    });
+
+    yield* TestClock.adjust("1 second");
+    yield* setBot(
+      botConfig({
+        messagedAt: timeText(baseTime + 1_000),
+        messagePreview: "Set api_key=abcdef123456 in the service file.",
+      }),
+    );
+    assert.deepEqual(yield* words(), { title: "Nico", body: "Sent you a message." });
+
+    yield* TestClock.adjust("1 second");
+    yield* setBot(botConfig({ messagedAt: timeText(baseTime + 2_000) }));
+    assert.deepEqual(yield* words(), { title: "Nico", body: "Sent you a message." });
+
+    yield* request({
+      id: "install",
+      threadId: botId,
+      choices: ["accept", "decline"],
+      text: "Run **pnpm install** in the Nuko checkout?",
+    });
+    assert.deepEqual(yield* words(), {
+      title: "Nico",
+      subtitle: "Needs an approval.",
+      body: "Run pnpm install in the Nuko checkout?",
+    });
+
+    yield* request({
+      id: "which-machine",
+      kind: "user_input",
+      threadId: botId,
+      text: "Which machine should build it?",
+    });
+    assert.deepEqual(yield* words(), {
+      title: "Nico",
+      subtitle: "Has a question for you.",
+      body: "Which machine should build it?",
+    });
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

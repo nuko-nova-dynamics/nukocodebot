@@ -6,6 +6,7 @@ import {
   nukoApprovalOffers,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
+  nukoBotMessagePreview,
   nukoInQuietHours,
   type NukoNotifyKind,
   nukoNotifyDecision,
@@ -32,6 +33,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { holdsSecret } from "../memory/secrets.ts";
 import { RoutineEvents } from "../routines/RoutineEvents.ts";
 import {
   findRoutineOwner,
@@ -61,7 +63,11 @@ export type NukoPushEventDelivery = {
       readonly kind: "alert";
       readonly payload: {
         readonly aps: {
-          readonly alert: { readonly title: string; readonly body: string };
+          readonly alert: {
+            readonly title: string;
+            readonly subtitle?: string;
+            readonly body: string;
+          };
           readonly sound: "default";
           readonly category?: "NUKO_APPROVAL";
         };
@@ -109,6 +115,8 @@ interface CurrentItem {
   readonly routineTaskId?: ScheduledTaskId;
   readonly canApprove?: true;
   readonly surfacesAt?: number;
+  /** What the item says: the start of the message, the question, or what needs approval. */
+  readonly text?: string | null | undefined;
 }
 
 const candidateId = (candidate: Candidate) =>
@@ -196,6 +204,19 @@ const LINE_BY_KIND: Record<NukoNotifyKind, string> = {
   failedNight: "Reported a failed night.",
 };
 
+/**
+ * The alert's words. With the item's own text, the kind's line moves to the subtitle (a message
+ * needs none: the text is the message). Text that looks like a secret is never sent to Apple,
+ * and neither is text the item does not have; the kind's line stands in.
+ */
+function alertText(item: CurrentItem): { readonly subtitle?: string; readonly body: string } {
+  const text = item.text == null ? null : nukoBotMessagePreview(item.text);
+  if (text === null || holdsSecret(item.text ?? "")) return { body: LINE_BY_KIND[item.kind] };
+  return item.kind === "message"
+    ? { body: text }
+    : { subtitle: LINE_BY_KIND[item.kind], body: text };
+}
+
 function alertExpiration(quietHours: NukoQuietHours | undefined, now: number, until: number) {
   if (quietHours !== undefined) {
     // Quiet hours change on local minute boundaries. Scan only the short APNs lifetime.
@@ -234,7 +255,7 @@ function deliveryFor(
     expiration: alertExpiration(item.bot.botConfig.notifications?.quietHours, now, until),
     payload: {
       aps: {
-        alert: { title: item.bot.title.slice(0, 120), body: LINE_BY_KIND[item.kind] },
+        alert: { title: item.bot.title.slice(0, 120), ...alertText(item) },
         sound: "default",
         ...(item.canApprove ? { category: "NUKO_APPROVAL" } : {}),
       },
@@ -282,14 +303,25 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         return null;
       const pending = thread.pendingRuntimeRequest;
       if (pending !== null && isUserRequest(pending.kind)) return null;
-      return { bot: thread, threadId: thread.id, kind: nukoBotMessageKind(thread.botConfig) };
+      return {
+        bot: thread,
+        threadId: thread.id,
+        kind: nukoBotMessageKind(thread.botConfig),
+        text: thread.botConfig.messagePreview,
+      };
     }
     if (candidate.type === "routine") {
       if (!isActiveBot(thread) || !isRecent(Date.parse(candidate.at), startedAt, now)) return null;
       const owner = yield* findRoutineOwner(sql, candidate.taskId);
       if (owner?.botThreadId !== thread.id || owner.pendingChange?.requestedAt !== candidate.at)
         return null;
-      return { bot: thread, threadId: thread.id, kind: "routine", routineTaskId: owner.taskId };
+      return {
+        bot: thread,
+        threadId: thread.id,
+        kind: "routine",
+        routineTaskId: owner.taskId,
+        text: owner.pendingChange.title,
+      };
     }
 
     let parent = thread;
@@ -341,7 +373,9 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       // A coordinator answers its subagent's ordinary questions. Side chats ask the user.
       if (thread.lineage.relationshipToParent === "subagent" && thread.lineage.sideChat !== true)
         return null;
-      return item?.type === "user_input_request" ? { ...route, kind: "question" } : null;
+      return item?.type === "user_input_request"
+        ? { ...route, kind: "question", text: item.questions[0]?.question }
+        : null;
     }
     if (isProviderNativeSubagentThread(thread)) return null;
     // Some adapters persist the exact request and its card in separate updates.
@@ -356,6 +390,7 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
     return {
       ...route,
       kind: "approval",
+      text: item.prompt ?? item.reason,
       ...(canApprove ? { canApprove: true } : {}),
       ...(parent.id === bot.id
         ? {}

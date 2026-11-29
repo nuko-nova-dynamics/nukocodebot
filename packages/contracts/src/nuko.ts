@@ -37,7 +37,10 @@ export function nukoBotMessagePreview(text: string): string | null {
     .trim();
   if (plain === "") return null;
   if (plain.length <= NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS) return plain;
-  const cut = plain.slice(0, NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS - 1);
+  // A cut inside an emoji leaves half of it, which renders as a broken character.
+  const cut = plain
+    .slice(0, NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS - 1)
+    .replace(/[\uD800-\uDBFF]$/, "");
   const space = cut.lastIndexOf(" ");
   return `${(space > NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }

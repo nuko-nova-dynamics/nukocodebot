@@ -10,6 +10,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { holdsSecret } from "../memory/secrets.ts";
+
+/** How much of a message's start is checked for a secret before its preview is kept. */
+const PREVIEW_SECRET_SCAN_CHARS = 600;
 
 /** Starts the id of the message that wakes the chief about a failed night. */
 export const NUKO_MAINTENANCE_MESSAGE_PREFIX = "nuko-maintenance:";
@@ -92,6 +96,16 @@ const latestShownText = Effect.fnUntraced(function* (
   return nukoShownText({ chatTurn, replies, sent });
 });
 
+/**
+ * The preview kept for a message. It goes to every client's list of Bots and to the phone's lock
+ * screen, so a message that opens with something secret gets none: the cut could keep part of
+ * the value.
+ */
+export const nukoStoredPreview = (text: string | undefined): string | null =>
+  text === undefined || holdsSecret(text.slice(0, PREVIEW_SECRET_SCAN_CHARS))
+    ? null
+    : nukoBotMessagePreview(text);
+
 /** `nukoMessagedKind` with the start of the message the run showed Julio. */
 export const nukoMessaged = Effect.fnUntraced(function* (
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
@@ -102,5 +116,5 @@ export const nukoMessaged = Effect.fnUntraced(function* (
   const text = yield* latestShownText(projectionStore, threadId, runId, startedBy).pipe(
     Effect.orElseSucceed(() => undefined),
   );
-  return nukoMessagedKind(startedBy, text === undefined ? null : nukoBotMessagePreview(text));
+  return nukoMessagedKind(startedBy, nukoStoredPreview(text));
 });

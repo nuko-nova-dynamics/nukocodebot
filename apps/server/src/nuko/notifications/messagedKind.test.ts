@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { nukoShownText } from "./messagedKind.ts";
+import { nukoShownText, nukoStoredPreview } from "./messagedKind.ts";
 
 describe("nukoShownText", () => {
   it("keeps a routine's or wake's reply private and previews what it sent", () => {
@@ -27,5 +27,14 @@ describe("nukoShownText", () => {
 
   it("has nothing to preview when the run showed nothing", () => {
     expect(nukoShownText({ chatTurn: false, replies: [], sent: [] })).toBeUndefined();
+  });
+});
+
+describe("nukoStoredPreview", () => {
+  it("keeps the start of an ordinary message and none of one that opens with a secret", () => {
+    expect(nukoStoredPreview("The build is **green**.")).toBe("The build is green.");
+    // The 140-character cut would keep "api_key=abc" and drop the rest of the value.
+    expect(nukoStoredPreview(`${"word ".repeat(26)}api_key=abcdef123456 is set.`)).toBeNull();
+    expect(nukoStoredPreview(undefined)).toBeNull();
   });
 });

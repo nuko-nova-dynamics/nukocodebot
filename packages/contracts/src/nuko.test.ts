@@ -62,4 +62,9 @@ describe("nukoBotMessagePreview", () => {
   it("returns null for an empty message", () => {
     expect(nukoBotMessagePreview("  \n")).toBeNull();
   });
+
+  it("never cuts an emoji in half", () => {
+    const preview = nukoBotMessagePreview(`${"a".repeat(138)}😀!`);
+    expect(preview).toBe(`${"a".repeat(138)}…`);
+  });
 });
