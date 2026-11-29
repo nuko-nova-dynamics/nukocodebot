@@ -9,6 +9,7 @@ import * as DateTime from "effect/DateTime";
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import { type UpdateThreadMetadataInput, updateThreadMetadata } from "../operations/commands.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
+import type { NukoRoutineApproval } from "./routines.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import type { Atom } from "effect/reactivity";
 
@@ -72,8 +73,11 @@ export interface NukoNeedsYouItem<T> {
   /**
    * `approval`: a permission request. `question`: a question for the user. `guest`: a guest's
    * message to send or dismiss. `message`: the Bot told the user something they have not read.
+   * `routine`: a routine change of the Bot's that runs faster than hourly, waiting for approval.
    */
-  readonly kind: "approval" | "question" | "guest" | "message";
+  readonly kind: "approval" | "question" | "guest" | "message" | "routine";
+  /** The routine that waits, for `routine`. */
+  readonly routine?: { readonly title: string };
   /** When the request or message arrived; the thread's last change when the shell has no time. */
   readonly since: string;
 }
@@ -128,8 +132,24 @@ function nukoUnreadBotMessage(
  */
 export function nukoNeedsYou<T extends EnvironmentThreadShell>(
   groups: BotGroups<T>,
+  routineApprovals: ReadonlyArray<NukoRoutineApproval> = [],
 ): ReadonlyArray<NukoNeedsYouItem<T>> {
   const items: Array<NukoNeedsYouItem<T>> = [];
+  for (const approval of routineApprovals) {
+    const bot = groups.bots.find(
+      (candidate) =>
+        candidate.environmentId === approval.environmentId && candidate.id === approval.botThreadId,
+    );
+    if (bot === undefined) continue;
+    items.push({
+      key: `routine:${approval.environmentId}:${approval.taskId}`,
+      bot,
+      worker: null,
+      kind: "routine",
+      routine: { title: approval.title },
+      since: approval.requestedAt,
+    });
+  }
   for (const bot of groups.bots) {
     const key = keyOf(bot);
     const own = waitingOn(bot, false);

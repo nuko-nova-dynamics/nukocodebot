@@ -1,0 +1,105 @@
+import {
+  IsoDateTime,
+  OrchestratorMcpFailure,
+  ProjectId,
+  RoutineResult,
+  ScheduledTaskId,
+  ScheduledTaskRunStatus,
+  ScheduledTaskSchedule,
+  ScheduledTaskUpsertSchedule,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
+
+import * as BotService from "../../bots/BotService.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import * as RoutineService from "./RoutineService.ts";
+
+const shared = {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    BotService.BotService,
+    RoutineService.RoutineService,
+    ManagedProjectFolders.ManagedProjectFolders,
+  ],
+};
+
+export const RoutineSummary = Schema.Struct({
+  routineId: ScheduledTaskId,
+  title: Schema.String,
+  prompt: Schema.String,
+  paused: Schema.Boolean,
+  schedule: ScheduledTaskSchedule,
+  /** Null: No project. */
+  projectId: Schema.NullOr(ProjectId),
+  nextRunAt: Schema.NullOr(IsoDateTime),
+  lastRunAt: Schema.NullOr(IsoDateTime),
+  lastRunStatus: ScheduledTaskRunStatus,
+  lastResult: Schema.NullOr(RoutineResult),
+  /** A change of yours that runs faster than hourly, held until the user approves it. */
+  waitingForUser: Schema.Boolean,
+  /** Why the routine was turned off for good, or why its last occurrence did not run. */
+  note: Schema.optional(Schema.String),
+  webhookUrl: Schema.optional(Schema.String),
+});
+export type RoutineSummary = typeof RoutineSummary.Type;
+
+// The `t3_bot_` prefix lists these to Bots without a tool search, like upstream's Bot tools.
+const RoutineList = Tool.make("t3_bot_routine_list", {
+  ...shared,
+  description:
+    "List your routines: standing jobs of yours that start by themselves on a clock, on a webhook, or once. Shows each one's trigger, last run and last result.",
+  success: Schema.Struct({ routines: Schema.Array(RoutineSummary) }),
+})
+  .annotate(Tool.Title, "List your routines")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+const RoutineSave = Tool.make("t3_bot_routine_save", {
+  ...shared,
+  description:
+    "Create one of your routines, or change one by routineId (omitted fields stay as they are; paused=true pauses it). Use this, not schedule_task, for a standing job of yours. Each run is a fresh worker thread: write the prompt as a complete task. A run that finds nothing ends silently; one that finds something wakes you with its result. Runs at most hourly: a faster clock, or resuming one, waits for the user's OK on your page (waitingForUser), and a webhook routine starts at most hourly unless the user allows more. Tell the user when something waits for them.",
+  parameters: Schema.Struct({
+    routineId: Schema.optional(ScheduledTaskId),
+    title: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(512)).annotate({
+        description: "Short name. Needed to create.",
+      }),
+    ),
+    prompt: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(120_000)).annotate({
+        description: "The whole job for each run. Needed to create.",
+      }),
+    ),
+    schedule: Schema.optional(
+      ScheduledTaskUpsertSchedule.annotate({
+        description:
+          "Trigger: {type:'interval',everyMs}, {type:'fixed_time',timeOfDay,weekdays?}, {type:'once',runAt}, or {type:'webhook'}. Default: every hour (everyMs 3600000).",
+      }),
+    ),
+    paused: Schema.optional(Schema.Boolean),
+    projectId: Schema.optional(
+      ProjectId.annotate({
+        description: "The project runs work in, from t3_project_list. Default: No project.",
+      }),
+    ),
+  }),
+  success: RoutineSummary,
+})
+  .annotate(Tool.Title, "Save a routine")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+export const RoutineToolkit = Toolkit.make(RoutineList, RoutineSave);

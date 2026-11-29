@@ -111,6 +111,7 @@ import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import { BOT_TOOL_PREFIX, BotToolkit } from "./toolkits/bot/tools.ts";
 import * as BotHandlers from "./toolkits/bot/handlers.ts";
+import * as NukoRoutineTools from "../nuko/routines/mcp.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
@@ -1896,6 +1897,8 @@ export const layer = layerMcpTransport(
     layerTools,
     layerToolSearch,
     layerBotTools,
+    // nuko: a Bot's routine tools, listed only to Bots like upstream's Bot tools.
+    toolkitRegistration(NukoRoutineTools.RoutineToolkit, NukoRoutineTools.routineToolHandlers),
     layerMilestoneEvents,
     registerNukoMaintenance(toolkitRegistration), // nuko: register status and deliver failed-night wakes
     registerBotMemoryTools(toolkitRegistration), // nuko: register configured bot memory tools

@@ -1,0 +1,247 @@
+import {
+  ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
+  ScheduledTaskError,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import * as RoutineEvents from "./RoutineEvents.ts";
+import {
+  activeOccurrences,
+  ensureRoutineTables,
+  findOccurrence,
+  findRoutineOwner,
+  insertOccurrence,
+  lastStartedAt,
+  markOccurrence,
+  type Occurrence,
+  type RoutineOwnerRow,
+} from "./routineStore.ts";
+import { routineLaunchInput, webhookApproved } from "./routineTriggers.ts";
+
+// A launch claimed this long ago that never reached a worker died with its server.
+const STALE_LAUNCH_MS = 10 * 60_000;
+
+/** Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`. */
+const isWebhookFire = (commandId: string) => commandId.includes(":webhook:");
+
+const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =>
+  new ThreadLaunchService.ThreadLaunchError({
+    operation: "create-thread",
+    commandId: input.commandId,
+    projectId: input.projectId,
+    cause: new Error(reason),
+  });
+
+/**
+ * A routine's scheduled task: its runs launch as fresh workers under its Bot, one at a time,
+ * and only the routine service may change it. Every other scheduled task passes through.
+ */
+/** Launches through `ThreadLaunchService`, deciding for each routine run whether and where it runs. */
+export const routineLaunches = Layer.effect(
+  ThreadLaunchService.ThreadLaunchService,
+  Effect.gen(function* () {
+    const base = yield* ThreadLaunchService.ThreadLaunchService;
+    const sql = yield* SqlClient.SqlClient;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const projects = yield* ProjectService.ProjectService;
+    const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+    const events = yield* RoutineEvents.RoutineEvents;
+    const random = yield* SecureRandom.SecureRandom;
+    yield* ensureRoutineTables(sql);
+
+    /** Why this routine cannot run now under its Bot, if it cannot. */
+    const ownerProblem = Effect.fn("RoutineLaunch.ownerProblem")(function* (
+      owner: RoutineOwnerRow,
+      input: ThreadLaunchService.ThreadLaunchInput,
+    ) {
+      if (owner.disabledReason !== null) return owner.disabledReason;
+      const bot = yield* projections
+        .findThread(owner.botThreadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (bot === null || bot.deletedAt !== null || bot.botConfig == null) {
+        return "The routine's Bot was deleted.";
+      }
+      if (bot.archivedAt !== null) return "The routine's Bot is archived.";
+      if (yield* managedFolders.isScratchProject(input.projectId)) return null;
+      const project = yield* projects
+        .getById(input.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isNone(project)) return "The routine's project was deleted.";
+      return null;
+    });
+
+    /** A run still in progress, judged by its worker's turn, not only by the row. */
+    const stillRunning = Effect.fn("RoutineLaunch.stillRunning")(function* (
+      occurrence: Occurrence,
+      nowMs: number,
+    ) {
+      if (occurrence.threadId === null || occurrence.state === "launching") {
+        return nowMs - Date.parse(occurrence.startedAt) < STALE_LAUNCH_MS;
+      }
+      const { runs } = yield* threads
+        .getThreadRecords(occurrence.threadId, ["runs"])
+        .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+      const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
+      return run === undefined || !ThreadManagementService.isTerminalRunStatus(run.status);
+    });
+
+    const skip = Effect.fn("RoutineLaunch.skip")(function* (
+      input: ThreadLaunchService.ThreadLaunchInput,
+      owner: RoutineOwnerRow,
+      startedAt: string,
+      reason: string,
+    ) {
+      yield* insertOccurrence(sql, {
+        occurrenceId: input.commandId,
+        taskId: owner.taskId,
+        threadId: null,
+        messageId: null,
+        state: "skipped",
+        startedAt,
+        skipReason: reason,
+      });
+      yield* PubSub.publish(events.changed, undefined);
+      return yield* refused(input, reason);
+    });
+
+    const prepare = Effect.fn("RoutineLaunch.prepare")(function* (
+      input: ThreadLaunchService.ThreadLaunchInput,
+    ) {
+      const message = input.initialMessage;
+      const taskId = message?.scheduledTaskId;
+      if (message === undefined || taskId === undefined) return null;
+      const owner = yield* findRoutineOwner(sql, taskId).pipe(Effect.orElseSucceed(() => null));
+      if (owner === null) return null;
+      const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      const startedAt = DateTime.formatIso(now);
+
+      const bot = yield* projections
+        .findThread(owner.botThreadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      const routine = (threadId: ThreadId) =>
+        routineLaunchInput(
+          { ...input, initialMessage: message },
+          { threadId, botThreadId: owner.botThreadId, botName: bot?.title ?? "your Bot" },
+        );
+
+      // Same command, same occurrence: a replayed launch reuses its worker thread.
+      const recorded = yield* findOccurrence(sql, input.commandId);
+      if (recorded?.state === "skipped") {
+        return yield* refused(input, recorded.skipReason ?? "This run was skipped.");
+      }
+      if (recorded?.threadId != null) return routine(recorded.threadId);
+
+      const problem = yield* ownerProblem(owner, input);
+      if (problem !== null) {
+        yield* PubSub.publish(events.ownersChanged, undefined);
+        return yield* skip(input, owner, startedAt, problem);
+      }
+      const active = yield* activeOccurrences(sql, taskId);
+      for (const occurrence of active) {
+        if (yield* stillRunning(occurrence, nowMs)) {
+          return yield* skip(input, owner, startedAt, "The last run was still working.");
+        }
+      }
+      if (isWebhookFire(input.commandId) && !webhookApproved(owner.approvedTrigger)) {
+        const last = yield* lastStartedAt(sql, taskId);
+        if (last !== null && nowMs - Date.parse(last) < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS) {
+          return yield* skip(
+            input,
+            owner,
+            startedAt,
+            "It ran less than an hour ago. A webhook routine runs at most hourly unless the user allows more.",
+          );
+        }
+      }
+
+      // Chosen here and stored first, so clients know the worker before it can finish.
+      const threadId = ThreadId.make(yield* random.uuidV4().pipe(Effect.orDie));
+      yield* insertOccurrence(sql, {
+        occurrenceId: input.commandId,
+        taskId,
+        threadId,
+        messageId: message.messageId ?? null,
+        state: "launching",
+        startedAt,
+      });
+      yield* PubSub.publish(events.changed, undefined);
+      return routine(threadId);
+    });
+
+    return ThreadLaunchService.ThreadLaunchService.of({
+      ...base,
+      launch: Effect.fn("RoutineLaunch.launch")(function* (input) {
+        const prepared = yield* prepare(input).pipe(
+          Effect.catchTags({
+            SqlError: (cause) =>
+              Effect.fail(refused(input, `Could not record the routine run: ${cause.message}`)),
+          }),
+        );
+        if (prepared === null) return yield* base.launch(input);
+        const launched = yield* base
+          .launch(prepared)
+          .pipe(
+            Effect.tapError((error) =>
+              markOccurrence(sql, input.commandId, "abandoned", error.message).pipe(Effect.ignore),
+            ),
+          );
+        yield* markOccurrence(sql, input.commandId, "running").pipe(Effect.ignore);
+        yield* PubSub.publish(events.changed, undefined);
+        return launched;
+      }),
+    });
+  }),
+);
+
+export const routineScheduledTasks = <E, R, E2, R2>(
+  inner: Layer.Layer<ScheduledTaskService.ScheduledTaskService, E, R>,
+  projectionStore: Layer.Layer<ProjectionStore.ProjectionStoreV2, E2, R2>,
+) => {
+  const tasks = Layer.effect(
+    ScheduledTaskService.ScheduledTaskService,
+    Effect.gen(function* () {
+      const base = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      return ScheduledTaskService.ScheduledTaskService.of({
+        ...base,
+        upsert: Effect.fn("RoutineTasks.upsert")(function* (input) {
+          const owner =
+            input.id === undefined
+              ? null
+              : yield* findRoutineOwner(sql, input.id).pipe(Effect.orElseSucceed(() => null));
+          if (owner === null) return yield* base.upsert(input);
+          // Settings, schedule_task and other callers would skip the floor and bind threads.
+          if (Option.isNone(yield* Effect.serviceOption(RoutineEvents.RoutineSaveScope))) {
+            return yield* new ScheduledTaskError({
+              message: "This is a Bot's routine. Change it on the Bot's page, or ask the Bot.",
+              taskId: owner.taskId,
+            });
+          }
+          // A routine runs each time in a fresh worker, never in a bound thread.
+          const { threadId: _threadId, ...rest } = input;
+          return yield* base.upsert({ ...rest, threadMode: "new_thread", unbindThread: true });
+        }),
+      });
+    }),
+  );
+
+  return tasks.pipe(
+    Layer.provide(inner.pipe(Layer.provide(routineLaunches))),
+    Layer.provideMerge(Layer.merge(RoutineEvents.layer, projectionStore)),
+  );
+};

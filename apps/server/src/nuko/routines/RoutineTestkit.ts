@@ -1,0 +1,266 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  type ModelSelection,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
+import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import * as Scheduler from "../../scheduling/Scheduler.ts";
+import * as SecretRequests from "../../secrets/SecretRequests.ts";
+import { routineScheduledTasks } from "./routineTasks.ts";
+import * as RoutineService from "./RoutineService.ts";
+
+export const model: ModelSelection = {
+  instanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-5",
+};
+export const botId = ThreadId.make("thread:bot");
+export const scratch = ProjectId.make("project:scratch");
+export const acme = ProjectId.make("project:acme");
+
+interface FakeThread {
+  readonly id: ThreadId;
+  title: string;
+  projectId: ProjectId;
+  botConfig: { readonly enabled: true; readonly muteChildren: false } | null;
+  groupedUnderThreadId: ThreadId | null;
+  archivedAt: string | null;
+  deletedAt: string | null;
+  modelSelection: ModelSelection;
+  runtimeMode: "full-access";
+}
+
+interface FakeRun {
+  readonly id: RunId;
+  readonly userMessageId: MessageId;
+  status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+}
+
+interface FakeMessage {
+  readonly id: MessageId;
+  readonly runId: RunId | null;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt: DateTime.Utc;
+  readonly createdBy: "user" | "agent";
+  readonly scheduledTaskId?: ScheduledTaskId;
+}
+
+/** Threads, runs and messages the routine code reads and writes, kept in memory. */
+export const makeRoutineWorld = () => {
+  const threads = new Map<ThreadId, FakeThread>();
+  const runs = new Map<ThreadId, Array<FakeRun>>();
+  const messages = new Map<ThreadId, Array<FakeMessage>>();
+  const launched: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+  const sent: Array<{
+    readonly commandId: string;
+    readonly text: string;
+    readonly createdBy: string;
+  }> = [];
+  const deletedProjects = new Set<ProjectId>();
+  const visited: Array<ThreadId> = [];
+  let clock = 1;
+  /** When false, a wake send is lost before it reaches the Bot's thread. */
+  let deliverWakes = true;
+
+  const addThread = (id: ThreadId, fields: Partial<Omit<FakeThread, "id">> = {}) => {
+    const thread: FakeThread = {
+      id,
+      title: String(id),
+      projectId: scratch,
+      botConfig: null,
+      groupedUnderThreadId: null,
+      archivedAt: null,
+      deletedAt: null,
+      modelSelection: model,
+      runtimeMode: "full-access",
+      ...fields,
+    };
+    threads.set(id, thread);
+    return thread;
+  };
+  const bot = addThread(botId, {
+    title: "Scout",
+    botConfig: { enabled: true, muteChildren: false },
+  });
+
+  const addMessage = (threadId: ThreadId, message: Omit<FakeMessage, "createdAt">) => {
+    const list = messages.get(threadId) ?? [];
+    list.push({ ...message, createdAt: DateTime.makeUnsafe(clock++) });
+    messages.set(threadId, list);
+  };
+
+  /** A worker's turn ends with `reply`, without anyone being told yet. */
+  const finishRun = (
+    threadId: ThreadId,
+    status: FakeRun["status"],
+    reply: string | null,
+  ): FakeRun => {
+    const run = (runs.get(threadId) ?? [])[0]!;
+    run.status = status;
+    if (reply !== null) {
+      addMessage(threadId, {
+        id: MessageId.make(`reply:${threadId}:${clock}`),
+        runId: run.id,
+        role: "assistant",
+        text: reply,
+        createdBy: "agent",
+      });
+    }
+    return run;
+  };
+
+  const baseLaunch = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+    launch: (input) =>
+      Effect.sync(() => {
+        const threadId = input.threadId!;
+        launched.push(input);
+        if (!threads.has(threadId)) {
+          addThread(threadId, {
+            title: input.title,
+            projectId: input.projectId,
+            groupedUnderThreadId: input.groupedUnderThreadId ?? null,
+          });
+          const messageId = input.initialMessage!.messageId!;
+          const runId = RunId.make(`run:${threadId}`);
+          runs.set(threadId, [{ id: runId, userMessageId: messageId, status: "running" }]);
+          addMessage(threadId, {
+            id: messageId,
+            runId,
+            role: "user",
+            text: input.initialMessage!.text,
+            createdBy: input.createdBy === "user" ? "user" : "agent",
+            ...(input.initialMessage!.scheduledTaskId === undefined
+              ? {}
+              : { scheduledTaskId: input.initialMessage!.scheduledTaskId }),
+          });
+        }
+        return { threadId } as ThreadLaunchService.ThreadLaunchResult;
+      }),
+    isNonGitProject: () => Effect.succeed(false),
+  });
+
+  const threadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
+    getThreadShell: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
+    // The scheduler's own follow-up of a run finds nothing to report.
+    getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
+    getThreadRecords: (threadId, fields, filter) =>
+      Effect.sync(() => {
+        if (fields.includes("runs" as never)) {
+          const all = runs.get(threadId) ?? [];
+          return {
+            runs:
+              filter?.runIds === undefined
+                ? all
+                : all.filter((run) => filter.runIds!.includes(run.id)),
+          } as never;
+        }
+        const all = messages.get(threadId) ?? [];
+        return {
+          messages: all.filter(
+            (message) =>
+              (filter?.messageIds === undefined || filter.messageIds.includes(message.id)) &&
+              (filter?.messageRunIds === undefined ||
+                (message.runId !== null && filter.messageRunIds.includes(message.runId))) &&
+              (filter?.messageRoles === undefined || filter.messageRoles.includes(message.role)),
+          ),
+        } as never;
+      }),
+    dispatch: (command) =>
+      Effect.sync(() => {
+        if (command.type === "thread.visit") visited.push(command.threadId);
+        return { sequence: visited.length, storedEvents: [] } as never;
+      }),
+    sendToThread: (input) =>
+      Effect.sync(() => {
+        sent.push({ commandId: input.commandId, text: input.text, createdBy: input.createdBy });
+        if (
+          deliverWakes &&
+          !(messages.get(input.threadId) ?? []).some((m) => m.id === input.messageId)
+        ) {
+          addMessage(input.threadId, {
+            id: input.messageId,
+            runId: null,
+            role: "user",
+            text: input.text,
+            createdBy: input.createdBy === "user" ? "user" : "agent",
+          });
+        }
+        return {} as ThreadManagementService.ThreadManagementSendResult;
+      }),
+  });
+
+  const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    findThread: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
+  });
+
+  const dependencies = Layer.mergeAll(
+    baseLaunch,
+    threadManagement,
+    NodeCrypto.layer,
+    Scheduler.layer,
+    ManagedPolicy.layerTest(),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+      namedProjectsRoot: "/projects",
+      ensureScratchProject: Effect.succeed({ projectId: scratch }),
+      isScratchProject: (projectId) => Effect.succeed(projectId === scratch),
+    }),
+    Layer.mock(ProjectService.ProjectService)({
+      getById: (projectId) =>
+        Effect.succeed(
+          deletedProjects.has(projectId) ? Option.none() : Option.some({ id: projectId } as never),
+        ),
+    }),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("env:here")),
+    }),
+    Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+    Layer.mock(SecretRequests.SecretRequests)({}),
+  );
+
+  /** The routine service over the real scheduled-task service and its routine decorator. */
+  const layer = RoutineService.layer.pipe(
+    Layer.provideMerge(routineScheduledTasks(ScheduledTaskService.layer, projections)),
+    Layer.provideMerge(dependencies),
+  );
+
+  return {
+    threads,
+    runs,
+    messages,
+    launched,
+    sent,
+    deletedProjects,
+    visited,
+    bot,
+    addThread,
+    finishRun,
+    setDeliverWakes: (value: boolean) => {
+      deliverWakes = value;
+    },
+    layer,
+  };
+};
+
+export const commandFor = (taskId: ScheduledTaskId, suffix: string) =>
+  CommandId.make(`scheduled-task:${taskId}:${suffix}`);

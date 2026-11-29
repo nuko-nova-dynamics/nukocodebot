@@ -1,0 +1,39 @@
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as BotService from "../../bots/BotService.ts";
+import * as RoutineService from "./RoutineService.ts";
+
+/**
+ * A routine's run is one of its Bot's workers, so upstream would wake the Bot every time the run
+ * ends. This takes over that one milestone: the routine service records the run's result and
+ * wakes the Bot only when it needs attention. Every other milestone, including later turns in
+ * the run's thread, goes to upstream unchanged.
+ */
+export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, R>) =>
+  Layer.effect(
+    BotService.BotService,
+    Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const routines = yield* RoutineService.RoutineService;
+      return BotService.BotService.of({
+        ...bots,
+        // Untraced like upstream's: it runs for every milestone.
+        handleMilestone: Effect.fnUntraced(function* (event) {
+          const handled =
+            event.type === "thread.run_settled" && event.threadId !== null
+              ? yield* routines.handleRunSettled({
+                  threadId: event.threadId,
+                  runId: event.runId,
+                  outcome: event.outcome,
+                })
+              : false;
+          if (!handled) yield* bots.handleMilestone(event);
+        }),
+      });
+    }),
+  ).pipe(Layer.provide(inner));
+
+/** Bots whose routine runs wake them only when needed, and the routines they own. */
+export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R>) =>
+  decorateBots(bots).pipe(Layer.provideMerge(RoutineService.layer));

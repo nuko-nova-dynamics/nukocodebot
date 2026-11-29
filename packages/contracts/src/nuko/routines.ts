@@ -1,0 +1,169 @@
+import * as Schema from "effect/Schema";
+import * as Rpc from "effect/rpc/Rpc";
+
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  EnvironmentAuthorizationError,
+} from "../auth.ts";
+import {
+  ForwardCompatibleArray,
+  IsoDateTime,
+  ProjectId,
+  ScheduledTaskId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "../baseSchemas.ts";
+import { ScheduledTask, ScheduledTaskUpsertSchedule } from "../scheduledTask.ts";
+
+/**
+ * A routine is an upstream scheduled task that belongs to a Bot. Its runs start in fresh worker
+ * threads under the Bot, and the Bot hears about a run only when the run needs attention.
+ */
+
+/**
+ * A Bot's routine runs at most this often unless the user approved a faster trigger. That covers
+ * a clock faster than hourly and a webhook that fires more often than hourly.
+ */
+export const ROUTINE_UNAPPROVED_MIN_INTERVAL_MS = 3_600_000;
+
+/** The last line a run writes when it found nothing that needs the Bot. */
+export const ROUTINE_NOTHING_TO_REPORT = "NOTHING TO REPORT";
+
+export const NUKO_ROUTINE_WS_METHODS = {
+  routinesSubscribe: "nuko.routines.subscribe",
+  routinesSave: "nuko.routines.save",
+  routinesDecide: "nuko.routines.decide",
+} as const;
+
+/** `nothing`: the run said NOTHING TO REPORT. `attention`: it reported something. `failed`: its turn did not complete. */
+export const RoutineResultKind = Schema.Literals(["nothing", "attention", "failed"]);
+export type RoutineResultKind = typeof RoutineResultKind.Type;
+
+export const RoutineResult = Schema.Struct({
+  // Any string, so a kind added later does not break an older client's whole list.
+  kind: Schema.Union([RoutineResultKind, Schema.String]),
+  text: Schema.String,
+  at: IsoDateTime,
+  threadId: ThreadId,
+});
+export type RoutineResult = typeof RoutineResult.Type;
+
+/** A Bot's change that runs faster than hourly, held until the user approves it. */
+export const RoutinePendingChange = Schema.Struct({
+  title: TrimmedNonEmptyString,
+  prompt: TrimmedNonEmptyString,
+  schedule: ScheduledTaskUpsertSchedule,
+  /** Null runs in No project. */
+  projectId: Schema.NullOr(ProjectId),
+  enabled: Schema.Boolean,
+  requestedAt: IsoDateTime,
+});
+export type RoutinePendingChange = typeof RoutinePendingChange.Type;
+
+export const Routine = Schema.Struct({
+  task: ScheduledTask,
+  botThreadId: ThreadId,
+  lastResult: Schema.NullOr(RoutineResult),
+  /** Waiting for the user's approval; the task keeps its current settings until then. */
+  pendingChange: Schema.NullOr(RoutinePendingChange),
+  /** The user approved this routine's trigger to run more often than hourly. */
+  fastApproved: Schema.Boolean,
+  /** Why the routine was turned off for good, such as its Bot or project being deleted. */
+  disabledReason: Schema.NullOr(Schema.String),
+  /** Paused because its Bot is archived; resumes when the Bot is restored. */
+  pausedWithBot: Schema.Boolean,
+  /** The last occurrence that did not run, and why. */
+  lastSkip: Schema.NullOr(Schema.Struct({ at: IsoDateTime, reason: Schema.String })),
+  /** The worker thread of the run in progress, if any. */
+  activeRunThreadId: Schema.NullOr(ThreadId),
+});
+export type Routine = typeof Routine.Type;
+
+export const RoutineListInput = Schema.Struct({});
+export type RoutineListInput = typeof RoutineListInput.Type;
+
+export const RoutineListResult = Schema.Struct({
+  routines: ForwardCompatibleArray(Routine),
+  /**
+   * Worker threads of recent routine runs. Clients never raise a thread-finished notification or
+   * an unread mark for them: only the Bot tells the user about a routine.
+   */
+  runThreadIds: Schema.Array(ThreadId),
+  /** The server's IANA zone for fixed-time schedules. */
+  timeZone: Schema.optional(TrimmedNonEmptyString),
+});
+export type RoutineListResult = typeof RoutineListResult.Type;
+
+export const RoutineSaveInput = Schema.Struct({
+  /** Omit to create a routine. */
+  id: Schema.optional(ScheduledTaskId),
+  botThreadId: ThreadId,
+  title: TrimmedNonEmptyString,
+  prompt: TrimmedNonEmptyString,
+  enabled: Schema.Boolean,
+  schedule: ScheduledTaskUpsertSchedule,
+  /** Null runs in No project. */
+  projectId: Schema.NullOr(ProjectId),
+});
+export type RoutineSaveInput = typeof RoutineSaveInput.Type;
+
+export const RoutineSaveResult = Schema.Struct({ routine: Routine });
+export type RoutineSaveResult = typeof RoutineSaveResult.Type;
+
+/** The user approves or declines a routine's pending change. */
+export const RoutineDecideInput = Schema.Struct({
+  id: ScheduledTaskId,
+  approve: Schema.Boolean,
+});
+export type RoutineDecideInput = typeof RoutineDecideInput.Type;
+
+export class RoutineError extends Schema.TaggedError<RoutineError>()("RoutineError", {
+  message: Schema.String,
+  taskId: Schema.optional(ScheduledTaskId),
+}) {}
+
+const NukoRoutinesSubscribeRpc = Rpc.make(NUKO_ROUTINE_WS_METHODS.routinesSubscribe, {
+  payload: RoutineListInput,
+  success: RoutineListResult,
+  error: Schema.Union([RoutineError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const NukoRoutinesSaveRpc = Rpc.make(NUKO_ROUTINE_WS_METHODS.routinesSave, {
+  payload: RoutineSaveInput,
+  success: RoutineSaveResult,
+  error: Schema.Union([RoutineError, EnvironmentAuthorizationError]),
+});
+
+const NukoRoutinesDecideRpc = Rpc.make(NUKO_ROUTINE_WS_METHODS.routinesDecide, {
+  payload: RoutineDecideInput,
+  success: RoutineSaveResult,
+  error: Schema.Union([RoutineError, EnvironmentAuthorizationError]),
+});
+
+/** Pause, resume, run now and delete use the scheduled task RPCs on `task.id`. */
+export const NUKO_ROUTINE_RPCS = [
+  NukoRoutinesSubscribeRpc,
+  NukoRoutinesSaveRpc,
+  NukoRoutinesDecideRpc,
+] as const;
+
+/** Scopes the server requires for each routine RPC. */
+export const NUKO_ROUTINE_RPC_SCOPES = {
+  [NUKO_ROUTINE_WS_METHODS.routinesSubscribe]: AuthOrchestrationReadScope,
+  [NUKO_ROUTINE_WS_METHODS.routinesSave]: AuthOrchestrationOperateScope,
+  [NUKO_ROUTINE_WS_METHODS.routinesDecide]: AuthOrchestrationOperateScope,
+} as const;
+
+/** Saving a routine starts agents on a clock, as saving a scheduled task does. */
+export const NUKO_ROUTINE_CLIENT_GUARDED_RPC_SCOPES = {
+  [NUKO_ROUTINE_WS_METHODS.routinesSave]: AuthOrchestrationOperateScope,
+  [NUKO_ROUTINE_WS_METHODS.routinesDecide]: AuthOrchestrationOperateScope,
+} as const;
+
+export const NUKO_ROUTINE_RPC_AGGREGATES = {
+  [NUKO_ROUTINE_WS_METHODS.routinesSubscribe]: "scheduledTasks",
+  [NUKO_ROUTINE_WS_METHODS.routinesSave]: "scheduledTasks",
+  [NUKO_ROUTINE_WS_METHODS.routinesDecide]: "scheduledTasks",
+} as const;

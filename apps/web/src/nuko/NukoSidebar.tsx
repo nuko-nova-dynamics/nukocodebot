@@ -1,13 +1,18 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { nukoNeedsYou, type NukoNeedsYouItem } from "@t3tools/client-runtime/nuko/bot-chain";
+import { routineApprovals } from "@t3tools/client-runtime/nuko/routines";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { BotGroups } from "@t3tools/client-runtime/state/thread-grouping";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { T, useGT } from "gt-react";
 import type { ReactNode } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
 import { RelativeTime } from "~/components/RelativeTime";
+import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
+import { routineEnvironment } from "./routines/state";
 
 // One step of the reporting tree; a few levels still leave room for the name.
 const INDENT_PX = 12;
@@ -40,19 +45,21 @@ function NeedsYouRow(props: {
   const gt = useGT();
   const { bot, worker, kind } = props.item;
   const detail =
-    worker !== null
-      ? kind === "approval"
-        ? gt("{title} needs an approval", { title: worker.title })
-        : kind === "guest"
-          ? gt("{title} has a guest message", { title: worker.title })
-          : gt("{title} asks you something", { title: worker.title })
-      : kind === "approval"
-        ? gt("Needs an approval")
-        : kind === "guest"
-          ? gt("Has a guest message")
-          : kind === "message"
-            ? gt("Sent you a message")
-            : gt("Asks you something");
+    kind === "routine"
+      ? gt('Routine "{title}" waits for your OK', { title: props.item.routine?.title ?? "" })
+      : worker !== null
+        ? kind === "approval"
+          ? gt("{title} needs an approval", { title: worker.title })
+          : kind === "guest"
+            ? gt("{title} has a guest message", { title: worker.title })
+            : gt("{title} asks you something", { title: worker.title })
+        : kind === "approval"
+          ? gt("Needs an approval")
+          : kind === "guest"
+            ? gt("Has a guest message")
+            : kind === "message"
+              ? gt("Sent you a message")
+              : gt("Asks you something");
   return (
     <li>
       <button
@@ -77,13 +84,28 @@ function NeedsYouRow(props: {
   );
 }
 
+const routineListsAtom = environmentAtomList("web-nuko-routines-needs-you", (environmentId) =>
+  routineEnvironment.live({ environmentId, input: {} }),
+);
+
 /** Everything that waits on Julio across all Bots, newest first. Opening a row opens its Bot. */
 export function NukoNeedsYou(props: {
   botGroups: BotGroups<EnvironmentThreadShell>;
   onNavigate: (threadRef: ScopedThreadRef) => void;
 }) {
   const gt = useGT();
-  const items = nukoNeedsYou(props.botGroups);
+  // Routines belong to Bots, so only environments with a Bot are asked for them.
+  const environmentIds = [
+    ...new Set<EnvironmentId>(props.botGroups.bots.map((bot) => bot.environmentId)),
+  ].toSorted();
+  const routineLists = useAtomValue(routineListsAtom(environmentIdsKey(environmentIds)));
+  const approvals = environmentIds.flatMap((environmentId, index) =>
+    routineApprovals(
+      environmentId,
+      AsyncResult.getOrElse(routineLists[index]!, () => null),
+    ),
+  );
+  const items = nukoNeedsYou(props.botGroups, approvals);
   if (items.length === 0) return null;
   return (
     <section aria-label={gt("Needs you")} className="mb-2">

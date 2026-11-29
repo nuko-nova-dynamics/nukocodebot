@@ -53,6 +53,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { routineRunCheck } from "../nuko/routines/routineQuiet.ts";
 import { forkParked } from "../serverActivation.ts";
 
 export class AgentAwarenessRelay extends Context.Service<
@@ -433,6 +434,7 @@ export const make = Effect.gen(function* () {
   const signingKey = yield* EnvironmentSigningKey;
   const scope = yield* Effect.scope;
   const startedAt = (yield* DateTime.now).epochMilliseconds;
+  const isRoutineRun = yield* routineRunCheck; // nuko: routine workers never push
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
   // Android keys alerts by phase and time, so a child's unchanged request keeps
@@ -581,6 +583,8 @@ export const make = Effect.gen(function* () {
 
     // Read only this thread; full shell reads would make each activity event scale with all threads.
     const threadShell = yield* readAwarenessThread(threadId);
+    // nuko: only a routine's Bot tells the user about its run.
+    if (yield* isRoutineRun(threadId)) return;
     yield* trackSubagentRequest(threadId, threadShell);
     if (
       threadShell !== null &&

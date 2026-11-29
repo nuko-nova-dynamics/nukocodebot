@@ -1,0 +1,56 @@
+# Routines
+
+A routine is a standing job that belongs to a Bot and starts by itself: on a clock, on a webhook, or once. Each run happens in a fresh worker thread under the Bot, out of the thread list and never in the Bot's chat. The Bot hears about a run only when the run says something needs attention.
+
+## Using routines
+
+- **On the Bot's page** (web and desktop: the Routines section of the Bot's panel; mobile: the Routines section of the Bot's page), each routine shows its trigger, its last run, its last result and a switch to pause or resume it. You can add, change, run now and delete routines there, at any frequency.
+- **From the Bot**: ask it in its chat, for example "every morning at 8, check whether CI on main is green and tell me only if it is red." It saves the routine with `t3_bot_routine_save` and lists its routines with `t3_bot_routine_list`. It can pause and resume them.
+- **Projects**: a routine's runs work in the project it names, or in No project.
+- **Settings → Scheduled tasks** lists routines too, read-only, with a link to their Bot's page. A routine's task can be changed only on the Bot's page or by the Bot.
+
+## How often a routine runs
+
+- A new routine runs every hour unless you or the Bot pick another trigger.
+- **A Bot's change that runs faster than hourly waits for you.** When a Bot creates, changes or resumes a routine whose clock is faster than hourly, the change is stored and nothing runs faster yet. A new routine stays off, and a changed one keeps its current settings. The Bot's page shows the change, with what would run and how often, and an Approve and a Decline button. It also appears in the Needs you list. Your approval covers that rate or slower; a later change to a faster rate waits again.
+- **A webhook routine starts at most once an hour** unless you saved it yourself on the Bot's page. A request that comes sooner is skipped, and the page shows that it was skipped and why.
+- Your own saves on the Bot's page have no floor.
+
+## How a run reports
+
+Every run receives the routine's own prompt followed by the routine run text ([`routineRunText.ts`](../../apps/server/src/nuko/routines/routineRunText.ts)). It tells the run that its final reply is the result, and that **if nothing needs attention, the last line of its final reply is exactly `NOTHING TO REPORT`**, alone and outside any quote or code block.
+
+When the run's turn ends:
+
+- **Nothing to report.** The final reply's last line, after trimming spaces, is exactly `NOTHING TO REPORT` and is not inside a code block. The result is recorded and nobody is woken. Decorated, quoted, lowercased or punctuated variants do not count.
+- **Needs attention.** Any other reply, or no reply. The Bot is woken with the routine's name, a link to the run's thread and the reply.
+- **Failed.** The turn failed, was interrupted or was cancelled. The Bot is woken.
+
+A routine's worker never raises a thread-finished notification, an unread mark or a phone push, whatever the Bot's mute setting. Only the Bot tells you about a routine.
+
+## One run at a time
+
+While a routine's run is still working, its next occurrence is skipped and recorded as skipped ("The last run was still working."). If an older run ends after a newer one, the newer run's result stays the one shown.
+
+## When a Bot or project goes away
+
+- Archiving a Bot pauses its routines. Restoring the Bot resumes the ones that archiving paused.
+- When the Bot or the routine's project is deleted, the routine is turned off for good, and the page shows why: "The routine's Bot was deleted." or "The routine's project was deleted."
+
+## How it fits upstream
+
+These are the choices a maintainer would otherwise have to rediscover.
+
+- **Ownership lives beside the task.** A routine is an upstream scheduled task plus one row in `nuko_routines`, which holds the owning Bot, the last result, a pending change, what the user approved, and why it was turned off. Each time the routine comes due there is a row in `nuko_routine_runs`, written before its worker launches, with the worker's thread id chosen up front. Nuko's code creates both tables (`CREATE TABLE IF NOT EXISTS`, plus any columns added since), not a numbered migration, so upstream's migration numbers never collide with Nuko's.
+- **Bot in No project, routine in any project.** A Bot runs in the scratch project and a scheduled task needs a project, so a routine stores the project it names. "No project" is stored as the scratch project's id. The Bot itself never moves.
+- **One decorator around upstream's scheduled tasks** ([`routineTasks.ts`](../../apps/server/src/nuko/routines/routineTasks.ts)). It does three things:
+  - It decorates the scheduled tasks' `ThreadLaunchService`, so a routine's launch records its occurrence, runs under the Bot, and is refused with a recorded reason when it must not run. The reasons are another run still working, the hourly limit on webhooks, or the Bot or project being gone.
+  - It decorates `upsert`, so only the routine service may change a routine's task, and always in "new thread" mode. Settings, `schedule_task` and any other caller get an error that points to the Bot's page.
+  - The routine service marks its own saves with `RoutineSaveScope`.
+- **Wakes go through the Bot service.** A worker's turn ending normally wakes its Bot. A decorated `BotService` ([`routineWakes.ts`](../../apps/server/src/nuko/routines/routineWakes.ts)) hands the one milestone that ends a routine's own run to the routine service. Later turns in that thread, such as the Bot following up, wake the Bot as upstream does.
+- **Restarts.** At startup, after the server is up, the routine service reconciles:
+  - An occurrence whose worker never launched runs now if the routine is one-time, with the same ids. A recurring routine's lost occurrence is marked as not run, since its next occurrence comes anyway.
+  - A worker that settled while the server was down has its result read now.
+  - A wake recorded but not yet in the Bot's thread is sent again under the same deterministic id (`routine-wake:<occurrence>`) until the Bot's thread has it.
+- **Quiet workers.** The routine list carries the worker threads of the last week's runs. Clients mute those, and the push relay skips any thread with an occurrence row.
+- **Clients** read every routine through `nuko.routines.subscribe`, save through `nuko.routines.save`, and approve or decline a pending change through `nuko.routines.decide`. Pause, resume, run now and delete use upstream's scheduled-task RPCs on the routine's task id.

@@ -131,6 +131,7 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as BotService from "./bots/BotService.ts";
+import { routineRpcHandlers } from "./nuko/routines/routineRpc.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -2727,6 +2728,8 @@ export const layerWsRpc = (
         [WS_METHODS.botNoteDelete]: (input) => bots.deleteNote(input),
         [WS_METHODS.botStart]: (input) => bots.start(input),
         [WS_METHODS.botCreate]: (input) => bots.create(input),
+        // nuko: routine RPCs.
+        ...(yield* routineRpcHandlers(currentSession.scopes)),
         [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
         [WS_METHODS.providerUploadFeedback]:

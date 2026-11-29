@@ -51,6 +51,8 @@ export * from "./threadSearch.ts";
 export * from "./threadTags.ts";
 export * from "./bots.ts";
 export * from "./nuko.ts"; // nuko:
+// nuko: routines, Bot-owned scheduled tasks.
+export * from "./nuko/routines.ts";
 export * from "./threadTitle.ts";
 export * from "./t3ProjectFile.ts";
 export * from "./editor.ts";

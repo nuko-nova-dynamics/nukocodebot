@@ -1,0 +1,362 @@
+import {
+  RoutinePendingChange,
+  type RoutineResult,
+  type RoutineResultKind,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+/**
+ * Which Bot owns each routine, its last result and its approvals, and one row per occurrence of
+ * a routine. Nuko's own tables, created here rather than by a numbered migration, so upstream's
+ * next migration number never collides with ours.
+ */
+const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ["last_result_started_at", "TEXT"],
+  ["pending_json", "TEXT"],
+  ["approved_trigger", "TEXT"],
+  ["disabled_reason", "TEXT"],
+  ["paused_with_bot", "INTEGER NOT NULL DEFAULT 0"],
+];
+
+export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_routines (
+      task_id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      last_result_kind TEXT,
+      last_result_text TEXT,
+      last_result_at TEXT,
+      last_result_thread_id TEXT
+    )
+  `;
+  // Columns added after the table first shipped on a dev build.
+  const present = new Set(
+    (yield* sql<{ name: string }>`PRAGMA table_info(nuko_routines)`).map((column) => column.name),
+  );
+  for (const [name, type] of ROUTINE_COLUMNS) {
+    if (!present.has(name)) {
+      yield* sql.unsafe(`ALTER TABLE nuko_routines ADD COLUMN ${name} ${type}`);
+    }
+  }
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_routine_runs (
+      occurrence_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
+      thread_id TEXT,
+      message_id TEXT,
+      state TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      settled_at TEXT,
+      skip_reason TEXT,
+      result_kind TEXT,
+      result_text TEXT,
+      wake_state TEXT NOT NULL DEFAULT 'none',
+      wake_text TEXT,
+      wake_summary TEXT
+    )
+  `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_task ON nuko_routine_runs (task_id, started_at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_thread ON nuko_routine_runs (thread_id)`;
+});
+
+interface RoutineRow {
+  readonly task_id: string;
+  readonly bot_thread_id: string;
+  readonly last_result_kind: string | null;
+  readonly last_result_text: string | null;
+  readonly last_result_at: string | null;
+  readonly last_result_thread_id: string | null;
+  readonly pending_json: string | null;
+  readonly approved_trigger: string | null;
+  readonly disabled_reason: string | null;
+  readonly paused_with_bot: number;
+}
+
+export interface RoutineOwnerRow {
+  readonly taskId: ScheduledTaskId;
+  readonly botThreadId: ThreadId;
+  readonly lastResult: RoutineResult | null;
+  readonly pendingChange: RoutinePendingChange | null;
+  /**
+   * What the user approved to run faster than hourly: `interval:<ms>` for a clock, `webhook`
+   * for a webhook. Never the schedule itself, which can carry a webhook secret.
+   */
+  readonly approvedTrigger: string | null;
+  readonly disabledReason: string | null;
+  readonly pausedWithBot: boolean;
+}
+
+const PendingJson = Schema.fromJsonString(RoutinePendingChange);
+const decodePending = Schema.decodeUnknownOption(PendingJson);
+const encodePending = Schema.encodeEffect(PendingJson);
+
+const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
+  taskId: ScheduledTaskId.make(row.task_id),
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  lastResult:
+    row.last_result_kind === null ||
+    row.last_result_at === null ||
+    row.last_result_thread_id === null
+      ? null
+      : {
+          kind: row.last_result_kind,
+          text: row.last_result_text ?? "",
+          at: row.last_result_at,
+          threadId: ThreadId.make(row.last_result_thread_id),
+        },
+  pendingChange:
+    row.pending_json === null ? null : Option.getOrNull(decodePending(row.pending_json)),
+  approvedTrigger: row.approved_trigger,
+  disabledReason: row.disabled_reason,
+  pausedWithBot: row.paused_with_bot === 1,
+});
+
+export const listRoutineOwners = (sql: SqlClient.SqlClient) =>
+  sql<RoutineRow>`SELECT * FROM nuko_routines`.pipe(Effect.map((rows) => rows.map(fromRow)));
+
+export const findRoutineOwner = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
+  sql<RoutineRow>`SELECT * FROM nuko_routines WHERE task_id = ${taskId}`.pipe(
+    Effect.map((rows) => (rows[0] === undefined ? null : fromRow(rows[0]))),
+  );
+
+/** A routine never changes Bot; a repeated create keeps the first owner. */
+export const insertRoutineOwner = (
+  sql: SqlClient.SqlClient,
+  taskId: ScheduledTaskId,
+  botThreadId: ThreadId,
+) =>
+  sql`
+    INSERT INTO nuko_routines (task_id, bot_thread_id) VALUES (${taskId}, ${botThreadId})
+    ON CONFLICT (task_id) DO NOTHING
+  `.pipe(Effect.asVoid);
+
+export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function* (
+  sql: SqlClient.SqlClient,
+  taskId: ScheduledTaskId,
+  fields: {
+    readonly pending?: RoutinePendingChange | null;
+    readonly approvedTrigger?: string | null;
+    readonly disabledReason?: string | null;
+    readonly pausedWithBot?: boolean;
+  },
+) {
+  if (fields.pending !== undefined) {
+    const json = fields.pending === null ? null : yield* encodePending(fields.pending);
+    yield* sql`UPDATE nuko_routines SET pending_json = ${json} WHERE task_id = ${taskId}`;
+  }
+  if (fields.approvedTrigger !== undefined) {
+    yield* sql`UPDATE nuko_routines SET approved_trigger = ${fields.approvedTrigger} WHERE task_id = ${taskId}`;
+  }
+  if (fields.disabledReason !== undefined) {
+    yield* sql`UPDATE nuko_routines SET disabled_reason = ${fields.disabledReason} WHERE task_id = ${taskId}`;
+  }
+  if (fields.pausedWithBot !== undefined) {
+    yield* sql`UPDATE nuko_routines SET paused_with_bot = ${fields.pausedWithBot ? 1 : 0} WHERE task_id = ${taskId}`;
+  }
+});
+
+/** Rows whose scheduled task was deleted, from Settings or the tab. */
+export const pruneRoutineOwners = Effect.fn("RoutineStore.prune")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`DELETE FROM nuko_routines WHERE task_id NOT IN (SELECT task_id FROM scheduled_tasks)`;
+  yield* sql`DELETE FROM nuko_routine_runs WHERE task_id NOT IN (SELECT task_id FROM nuko_routines)`;
+});
+
+// One row per time a routine came due, written before its worker launches.
+
+export type OccurrenceState = "launching" | "running" | "settled" | "skipped" | "abandoned";
+export type WakeState = "none" | "pending" | "sent" | "dropped";
+
+interface OccurrenceRow {
+  readonly occurrence_id: string;
+  readonly task_id: string;
+  readonly thread_id: string | null;
+  readonly message_id: string | null;
+  readonly state: OccurrenceState;
+  readonly started_at: string;
+  readonly skip_reason: string | null;
+  readonly result_kind: RoutineResultKind | null;
+  readonly wake_state: WakeState;
+  readonly wake_text: string | null;
+  readonly wake_summary: string | null;
+}
+
+export interface Occurrence {
+  readonly occurrenceId: string;
+  readonly taskId: ScheduledTaskId;
+  readonly threadId: ThreadId | null;
+  readonly messageId: string | null;
+  readonly state: OccurrenceState;
+  readonly startedAt: string;
+  readonly skipReason: string | null;
+  readonly resultKind: RoutineResultKind | null;
+  readonly wakeState: WakeState;
+  readonly wakeText: string | null;
+  readonly wakeSummary: string | null;
+}
+
+const occurrenceFromRow = (row: OccurrenceRow): Occurrence => ({
+  occurrenceId: row.occurrence_id,
+  taskId: ScheduledTaskId.make(row.task_id),
+  threadId: row.thread_id === null ? null : ThreadId.make(row.thread_id),
+  messageId: row.message_id,
+  state: row.state,
+  startedAt: row.started_at,
+  skipReason: row.skip_reason,
+  resultKind: row.result_kind,
+  wakeState: row.wake_state,
+  wakeText: row.wake_text,
+  wakeSummary: row.wake_summary,
+});
+
+export const insertOccurrence = (
+  sql: SqlClient.SqlClient,
+  occurrence: {
+    readonly occurrenceId: string;
+    readonly taskId: ScheduledTaskId;
+    readonly threadId: ThreadId | null;
+    readonly messageId: string | null;
+    readonly state: "launching" | "skipped";
+    readonly startedAt: string;
+    readonly skipReason?: string;
+  },
+) =>
+  sql`
+    INSERT INTO nuko_routine_runs
+      (occurrence_id, task_id, thread_id, message_id, state, started_at, skip_reason)
+    VALUES (${occurrence.occurrenceId}, ${occurrence.taskId}, ${occurrence.threadId},
+      ${occurrence.messageId}, ${occurrence.state},
+      ${occurrence.startedAt}, ${occurrence.skipReason ?? null})
+    ON CONFLICT (occurrence_id) DO NOTHING
+  `.pipe(Effect.asVoid);
+
+export const findOccurrence = (sql: SqlClient.SqlClient, occurrenceId: string) =>
+  sql<OccurrenceRow>`SELECT * FROM nuko_routine_runs WHERE occurrence_id = ${occurrenceId}`.pipe(
+    Effect.map((rows) => (rows[0] === undefined ? null : occurrenceFromRow(rows[0]))),
+  );
+
+export const findOccurrenceByThread = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql<OccurrenceRow>`SELECT * FROM nuko_routine_runs WHERE thread_id = ${threadId}`.pipe(
+    Effect.map((rows) => (rows[0] === undefined ? null : occurrenceFromRow(rows[0]))),
+  );
+
+/** Occurrences of a routine still launching or running, newest first. */
+export const activeOccurrences = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
+  sql<OccurrenceRow>`
+    SELECT * FROM nuko_routine_runs
+    WHERE task_id = ${taskId} AND state IN ('launching', 'running')
+    ORDER BY started_at DESC
+  `.pipe(Effect.map((rows) => rows.map(occurrenceFromRow)));
+
+/** When the routine last started a worker, for the hourly limit on webhooks. */
+export const lastStartedAt = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
+  sql<{ started_at: string | null }>`
+    SELECT MAX(started_at) AS started_at FROM nuko_routine_runs
+    WHERE task_id = ${taskId} AND state IN ('launching', 'running', 'settled')
+  `.pipe(Effect.map((rows) => rows[0]?.started_at ?? null));
+
+/** Every occurrence that still owes something: a launch, a result or a wake. */
+export const unfinishedOccurrences = (sql: SqlClient.SqlClient) =>
+  sql<OccurrenceRow>`
+    SELECT * FROM nuko_routine_runs
+    WHERE state IN ('launching', 'running') OR wake_state = 'pending'
+    ORDER BY started_at ASC
+  `.pipe(Effect.map((rows) => rows.map(occurrenceFromRow)));
+
+export const markOccurrence = (
+  sql: SqlClient.SqlClient,
+  occurrenceId: string,
+  state: "running" | "abandoned",
+  reason?: string,
+) =>
+  sql`
+    UPDATE nuko_routine_runs
+    SET state = ${state}, skip_reason = COALESCE(${reason ?? null}, skip_reason)
+    WHERE occurrence_id = ${occurrenceId} AND state IN ('launching', 'running')
+  `.pipe(Effect.asVoid);
+
+/**
+ * Records an occurrence's result once. False when it was already recorded, so a second report
+ * of the same run (a replayed milestone, a restart's reconcile) does nothing.
+ */
+export const settleOccurrence = (
+  sql: SqlClient.SqlClient,
+  occurrence: Occurrence,
+  result: {
+    readonly kind: RoutineResultKind;
+    readonly text: string;
+    readonly at: string;
+    readonly wakeText: string | null;
+    readonly wakeSummary: string | null;
+  },
+) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      const settled = yield* sql<{ occurrence_id: string }>`
+        UPDATE nuko_routine_runs
+        SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
+            result_text = ${result.text},
+            wake_state = ${result.wakeText === null ? "none" : "pending"},
+            wake_text = ${result.wakeText}, wake_summary = ${result.wakeSummary}
+        WHERE occurrence_id = ${occurrence.occurrenceId} AND state IN ('launching', 'running')
+        RETURNING occurrence_id
+      `;
+      if (settled.length === 0) return false;
+      // Only the latest occurrence's result shows; an older run finishing late leaves it alone.
+      yield* sql`
+        UPDATE nuko_routines
+        SET last_result_kind = ${result.kind}, last_result_text = ${result.text},
+            last_result_at = ${result.at}, last_result_thread_id = ${occurrence.threadId},
+            last_result_started_at = ${occurrence.startedAt}
+        WHERE task_id = ${occurrence.taskId}
+          AND (last_result_started_at IS NULL OR last_result_started_at <= ${occurrence.startedAt})
+      `;
+      return true;
+    }),
+  );
+
+export const markWake = (sql: SqlClient.SqlClient, occurrenceId: string, state: WakeState) =>
+  sql`UPDATE nuko_routine_runs SET wake_state = ${state} WHERE occurrence_id = ${occurrenceId}`.pipe(
+    Effect.asVoid,
+  );
+
+/** Per routine: the latest occurrence that did not run, and the run in progress. */
+export const occurrenceSummaries = Effect.fn("RoutineStore.occurrenceSummaries")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  const skips = yield* sql<{ task_id: string; started_at: string; skip_reason: string | null }>`
+      SELECT task_id, started_at, skip_reason FROM nuko_routine_runs AS outer_runs
+      WHERE state IN ('skipped', 'abandoned')
+        AND started_at = (
+          SELECT MAX(started_at) FROM nuko_routine_runs
+          WHERE task_id = outer_runs.task_id AND state IN ('skipped', 'abandoned')
+        )
+    `;
+  const active = yield* sql<{ task_id: string; thread_id: string | null }>`
+      SELECT task_id, thread_id FROM nuko_routine_runs WHERE state IN ('launching', 'running')
+    `;
+  return { skips, active };
+});
+
+/** Worker threads of runs that started since `since`, for clients to keep quiet. */
+export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>
+  sql<{ thread_id: string }>`
+    SELECT thread_id FROM nuko_routine_runs
+    WHERE thread_id IS NOT NULL AND started_at >= ${since}
+    ORDER BY started_at DESC LIMIT 500
+  `.pipe(Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))));
+
+export const isRoutineRunThread = (sql: SqlClient.SqlClient, threadId: string) =>
+  sql<{
+    one: number;
+  }>`SELECT 1 AS one FROM nuko_routine_runs WHERE thread_id = ${threadId} LIMIT 1`.pipe(
+    Effect.map((rows) => rows.length > 0),
+  );

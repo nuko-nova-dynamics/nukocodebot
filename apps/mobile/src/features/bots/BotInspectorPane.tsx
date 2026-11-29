@@ -47,6 +47,7 @@ import { useProject, useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { BotRoutinesSection } from "../nuko/routines/BotRoutinesSection"; // nuko: routines
 import { BotAvatar } from "./BotAvatar";
 import { useBotBoard } from "./useBotBoard";
 import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
@@ -195,6 +196,8 @@ function BotOverview(props: {
             />
           </>
         )}
+        {/* // nuko: the Bot's routines. */}
+        <BotRoutinesSection botRef={props.threadRef} onOpenThread={props.onOpenThread} />
         <WorkersSection botRef={props.threadRef} onOpen={props.onOpenThread} />
       </PaneScroll>
     </SheetPane>

@@ -42,6 +42,7 @@ import {
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 import { toastManager } from "./ui/toast";
+import { isQuietRoutineRun } from "../nuko/routines/routineNotifications"; // nuko:
 
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
@@ -319,7 +320,8 @@ export function startThreadNotifications(
         quiet:
           state.raw.latestRunStopRequested === true ||
           (state.raw.groupedUnderThreadId != null &&
-            mutingBotIds.has(state.raw.groupedUnderThreadId)),
+            mutingBotIds.has(state.raw.groupedUnderThreadId)) ||
+          isQuietRoutineRun(registry, environmentId, state.raw), // nuko:
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }

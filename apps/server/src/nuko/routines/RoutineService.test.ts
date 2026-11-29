@@ -1,0 +1,382 @@
+import { assert, it } from "@effect/vitest";
+import { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import { ServerActivation } from "../../serverActivation.ts";
+import { nukoIsJulioMessage } from "../botCreateTool.ts";
+import { routineRunCheck } from "./routineQuiet.ts";
+import * as RoutineService from "./RoutineService.ts";
+import { acme, botId, commandFor, makeRoutineWorld, model, scratch } from "./RoutineTestkit.ts";
+import { insertOccurrence } from "./routineStore.ts";
+import { routineLaunches } from "./routineTasks.ts";
+
+const fifteenMinutes = { type: "interval", everyMs: 15 * 60_000 } as const;
+
+/** Each test parks the scheduler and the startup reconcile, and drives them itself. */
+const run = <A, E>(
+  world: ReturnType<typeof makeRoutineWorld>,
+  body: Effect.Effect<
+    A,
+    E,
+    RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService | SqlClient.SqlClient
+  >,
+) =>
+  body.pipe(
+    Effect.provide(world.layer),
+    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provide(SqlitePersistence.layerMemory),
+  );
+
+const services = Effect.all({
+  routines: RoutineService.RoutineService,
+  scheduled: ScheduledTaskService.ScheduledTaskService,
+});
+
+const routineOf = (id: ScheduledTaskId) =>
+  RoutineService.RoutineService.pipe(
+    Effect.flatMap((routines) => routines.list()),
+    Effect.map(({ routines }) => routines.find((routine) => routine.task.id === id)!),
+  );
+
+it.effect("runs each time in a fresh worker under its Bot, told how to report", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
+        { kind: "bot" },
+      );
+      assert.deepStrictEqual(routine.task.schedule, { type: "interval", everyMs: 3_600_000 });
+      assert.strictEqual(routine.task.projectId, scratch);
+      assert.deepStrictEqual(routine.task.modelSelection, model);
+
+      yield* scheduled.runNow({ id: routine.task.id });
+      world.finishRun(world.launched[0]!.threadId!, "completed", "NOTHING TO REPORT");
+      yield* routines.handleRunSettled({
+        threadId: world.launched[0]!.threadId!,
+        runId: world.runs.get(world.launched[0]!.threadId!)![0]!.id,
+        outcome: "completed",
+      });
+      yield* TestClock.adjust("1 second");
+      yield* scheduled.runNow({ id: routine.task.id });
+      const [first, second] = world.launched;
+      assert.notStrictEqual(first!.threadId, second!.threadId);
+      assert.strictEqual(first!.groupedUnderThreadId, botId);
+      assert.include(first!.initialMessage!.text, "Check the open PRs.");
+      assert.include(first!.initialMessage!.text, "\nNOTHING TO REPORT\n");
+      // Clients keep the worker quiet from the moment it is chosen.
+      const listed = yield* routines.list();
+      assert.includeMembers([...listed.runThreadIds], [first!.threadId!, second!.threadId!]);
+      const isRoutineRun = yield* routineRunCheck;
+      assert.isTrue(yield* isRoutineRun(first!.threadId!));
+      assert.isFalse(yield* isRoutineRun(botId));
+    }),
+  );
+});
+
+it.effect("holds a Bot's faster-than-hourly change for the user's approval (1)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      // A new fast routine exists but stays off until approved.
+      const created = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Deploys",
+          prompt: "Check deploys.",
+          schedule: fifteenMinutes,
+        },
+        { kind: "bot" },
+      );
+      assert.isFalse(created.task.enabled);
+      assert.deepStrictEqual(created.pendingChange?.schedule, fifteenMinutes);
+
+      // Resuming it without a schedule is checked on the trigger it would run with.
+      const resumed = yield* routines.save(
+        { botThreadId: botId, id: created.task.id, enabled: true },
+        { kind: "bot" },
+      );
+      assert.isFalse(resumed.task.enabled);
+      assert.isNotNull(resumed.pendingChange);
+
+      const approved = yield* routines.decide({ id: created.task.id, approve: true });
+      assert.isTrue(approved.task.enabled);
+      assert.isNull(approved.pendingChange);
+      assert.isTrue(approved.fastApproved);
+
+      // The approval covers that rate, not a faster one; the running settings stay meanwhile.
+      yield* routines.save(
+        { botThreadId: botId, id: created.task.id, enabled: false },
+        { kind: "bot" },
+      );
+      yield* routines.save(
+        { botThreadId: botId, id: created.task.id, enabled: true },
+        { kind: "bot" },
+      );
+      const faster = yield* routines.save(
+        {
+          botThreadId: botId,
+          id: created.task.id,
+          schedule: { type: "interval", everyMs: 5 * 60_000 },
+        },
+        { kind: "bot" },
+      );
+      assert.deepStrictEqual(faster.task.schedule, fifteenMinutes);
+      assert.isTrue(faster.task.enabled);
+      const declined = yield* routines.decide({ id: created.task.id, approve: false });
+      assert.isNull(declined.pendingChange);
+      assert.deepStrictEqual(declined.task.schedule, fifteenMinutes);
+
+      // The user's own save from the Bot's page takes effect at once.
+      const own = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Mine",
+          prompt: "Watch the queue.",
+          schedule: { type: "interval", everyMs: 60_000 },
+        },
+        { kind: "user" },
+      );
+      assert.isTrue(own.task.enabled);
+      assert.isNull(own.pendingChange);
+    }),
+  );
+});
+
+it.effect("starts a webhook routine at most hourly unless the user allowed more (1)", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const { routines } = yield* services;
+    const hook = yield* routines.save(
+      {
+        botThreadId: botId,
+        title: "CI hook",
+        prompt: "Look at CI.",
+        schedule: { type: "webhook" },
+      },
+      { kind: "bot" },
+    );
+    assert.isTrue(hook.task.enabled);
+    const launches = yield* ThreadLaunchService.ThreadLaunchService;
+    const fire = (delivery: string) =>
+      launches.launch({
+        commandId: commandFor(hook.task.id, `webhook:${delivery}`),
+        projectId: scratch,
+        title: "CI hook",
+        modelSelection: model,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        initialMessage: {
+          messageId: MessageId.make(`message:${delivery}`),
+          scheduledTaskId: hook.task.id,
+          text: "Look at CI.",
+          attachments: [],
+        },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    yield* fire("one");
+    world.finishRun(world.launched[0]!.threadId!, "completed", "NOTHING TO REPORT");
+    yield* TestClock.adjust("10 minutes");
+    yield* Effect.flip(fire("two"));
+    assert.include((yield* routineOf(hook.task.id)).lastSkip?.reason, "at most hourly");
+    yield* TestClock.adjust("1 hour");
+    yield* fire("three");
+    assert.strictEqual(world.launched.length, 2);
+  }).pipe(
+    // The routine launch decorator itself, over the world's base launch.
+    Effect.provide(routineLaunches.pipe(Layer.provideMerge(world.layer))),
+    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provide(SqlitePersistence.layerMemory),
+  );
+});
+
+it.effect("keeps a routine's task out of other editors and out of bound threads (2)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Nightly", prompt: "Tidy up." },
+        { kind: "user" },
+      );
+      const fromSettings = yield* scheduled
+        .upsert({
+          id: routine.task.id,
+          requireExisting: true,
+          title: "Nightly",
+          prompt: "Tidy up.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: scratch,
+          threadId: botId,
+          threadMode: "continue",
+          workspaceStrategy: { type: "root" },
+          modelSelection: model,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        })
+        .pipe(Effect.flip);
+      assert.include(fromSettings.message, "Bot's page");
+      const stored = yield* routineOf(routine.task.id);
+      assert.strictEqual(stored.task.threadMode, "new_thread");
+      assert.isNull(stored.task.threadId);
+    }),
+  );
+});
+
+it.effect("finishes what a restart interrupted: launches, results and wakes (3)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+
+      // (a) A one-time routine marked running whose worker never launched runs on restart.
+      const once = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Once",
+          prompt: "Do it once.",
+          schedule: { type: "once", runAt: "2030-01-01T00:00:00.000Z" },
+        },
+        { kind: "user" },
+      );
+      const lostThread = ThreadId.make("thread:lost");
+      yield* insertOccurrence(sql, {
+        occurrenceId: commandFor(once.task.id, "lost"),
+        taskId: once.task.id,
+        threadId: lostThread,
+        messageId: "message:lost",
+        state: "launching",
+        startedAt: "2026-11-28T00:00:00.000Z",
+      });
+
+      // (b) A worker that settled while the server was down is read on restart.
+      const loud = yield* routines.save(
+        { botThreadId: botId, title: "Loud", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: loud.task.id });
+      const loudThread = world.launched.at(-1)!.threadId!;
+      world.finishRun(loudThread, "completed", "CI on main is red.");
+
+      // (c) The wake is lost on the way to the Bot, then delivered once the Bot can take it.
+      world.setDeliverWakes(false);
+      yield* routines.reconcile();
+      assert.isTrue(world.launched.some((launch) => launch.threadId === lostThread));
+      assert.strictEqual((yield* routineOf(loud.task.id)).lastResult?.kind, "attention");
+      // Read on arrival, so no client marks the worker unread (6).
+      assert.include(world.visited, loudThread);
+      assert.strictEqual(world.sent.length, 1);
+      world.setDeliverWakes(true);
+      yield* routines.reconcile();
+      yield* routines.reconcile();
+      assert.deepStrictEqual(
+        world.sent.map((wake) => wake.commandId),
+        [world.sent[0]!.commandId, world.sent[0]!.commandId],
+      );
+      assert.include(world.sent[0]!.text, "CI on main is red.");
+      // A wake is the Bot's news, not Julio's message, so it cannot start a Bot.
+      const wake = world.messages.get(botId)!.at(-1)!;
+      assert.isFalse(nukoIsJulioMessage(wake));
+    }),
+  );
+});
+
+it.effect("skips an occurrence while the last run works, and keeps the newest result (4)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Slow", prompt: "Take a while." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const older = world.launched[0]!.threadId!;
+      yield* TestClock.adjust("1 hour");
+      const skipped = yield* scheduled.runNow({ id: routine.task.id });
+      assert.strictEqual(skipped.task.lastRunStatus, "failed");
+      assert.strictEqual(world.launched.length, 1);
+      assert.strictEqual(
+        (yield* routineOf(routine.task.id)).lastSkip?.reason,
+        "The last run was still working.",
+      );
+
+      // The older run ends unseen; a newer one starts and reports first.
+      const olderRun = world.finishRun(older, "completed", "Old news.");
+      yield* TestClock.adjust("1 hour");
+      yield* scheduled.runNow({ id: routine.task.id });
+      const newer = world.launched[1]!.threadId!;
+      const newerRun = world.finishRun(newer, "completed", "Fresh news.");
+      yield* routines.handleRunSettled({
+        threadId: newer,
+        runId: newerRun.id,
+        outcome: "completed",
+      });
+      yield* routines.handleRunSettled({
+        threadId: older,
+        runId: olderRun.id,
+        outcome: "completed",
+      });
+      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.text, "Fresh news.");
+    }),
+  );
+});
+
+it.effect("pauses a Bot's routines while it is archived and turns them off when gone (7)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Daily", prompt: "Report." },
+        { kind: "user" },
+      );
+      const inProject = yield* routines.save(
+        { botThreadId: botId, title: "Repo", prompt: "Check the repo.", projectId: acme },
+        { kind: "user" },
+      );
+
+      world.bot.archivedAt = "2026-11-28T00:00:00.000Z";
+      yield* routines.reconcile();
+      let paused = yield* routineOf(routine.task.id);
+      assert.isFalse(paused.task.enabled);
+      assert.isTrue(paused.pausedWithBot);
+
+      world.bot.archivedAt = null;
+      yield* routines.reconcile();
+      paused = yield* routineOf(routine.task.id);
+      assert.isTrue(paused.task.enabled);
+      assert.isFalse(paused.pausedWithBot);
+
+      world.deletedProjects.add(acme);
+      yield* routines.reconcile();
+      const projectGone = yield* routineOf(inProject.task.id);
+      assert.isFalse(projectGone.task.enabled);
+      assert.strictEqual(projectGone.disabledReason, "The routine's project was deleted.");
+
+      world.bot.deletedAt = "2026-11-28T00:00:00.000Z";
+      yield* routines.reconcile();
+      const botGone = yield* routineOf(routine.task.id);
+      assert.isFalse(botGone.task.enabled);
+      assert.strictEqual(botGone.disabledReason, "The routine's Bot was deleted.");
+    }),
+  );
+});

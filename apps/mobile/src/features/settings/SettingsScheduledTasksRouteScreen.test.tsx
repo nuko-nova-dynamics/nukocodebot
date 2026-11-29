@@ -75,6 +75,11 @@ vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
 }));
 vi.mock("../../state/threads", () => ({ threadFamilies: {} }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
+// nuko: routines read the connection runtime, which this test does not load.
+vi.mock("../nuko/routines/RoutineTaskRow", () => ({
+  RoutineTaskRows: () => null,
+  useRoutineTaskIds: () => new Set(),
+}));
 vi.mock("../voice-input/useVoiceInputController", () => ({
   useVoiceInputController: () => ({ blocksSubmission: false }),
 }));

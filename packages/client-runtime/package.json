@@ -435,6 +435,10 @@
       "types": "./src/state/botFiles.ts",
       "default": "./src/state/botFiles.ts"
     },
+    "./nuko/routines": {
+      "types": "./src/nuko/routines.ts",
+      "default": "./src/nuko/routines.ts"
+    },
     "./state/thread-grouping": {
       "types": "./src/state/threadGrouping.ts",
       "default": "./src/state/threadGrouping.ts"

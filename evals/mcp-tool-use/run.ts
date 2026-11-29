@@ -59,6 +59,7 @@ import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment
 import { BotToolkit } from "../../apps/server/src/mcp/toolkits/bot/tools.ts";
 import { NukoMaintenanceToolkit } from "../../apps/server/src/nuko/maintenanceStatus.ts";
 import { botMemoryEvalToolkits } from "../nuko/memory/fixtures.ts";
+import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
 import { withBotInstructions } from "../../apps/server/src/bots/botInstructions.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
@@ -521,6 +522,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   BotToolkit,
   NukoMaintenanceToolkit, // nuko: include maintenance status in bot evals
   ...botMemoryEvalToolkits(), // nuko: include memory tools in mocked bot evals
+  RoutineToolkit, // nuko: a Bot's routine tools
   WorkflowToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.

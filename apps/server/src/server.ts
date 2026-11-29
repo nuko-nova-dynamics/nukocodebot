@@ -12,6 +12,7 @@ import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchRea
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as BotService from "./bots/BotService.ts";
 import * as BotWakeReactor from "./bots/BotWakeReactor.ts";
+import { withRoutines } from "./nuko/routines/routineWakes.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -793,7 +794,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
 ).pipe(
   // Bots are read by WebSocket, MCP and the wake reactor above; they launch through the runtime.
   Layer.provideMerge(
-    BotService.layer.pipe(
+    // nuko: routines, and Bots woken by a routine run only when it needs attention.
+    withRoutines(BotService.layer).pipe(
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provideMerge(layerOrchestrationApplication),
     ),

@@ -73,6 +73,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveNewTaskBranchLabel } from "../threads/new-task-context-presentation";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
+import { RoutineTaskRows, useRoutineTaskIds } from "../nuko/routines/RoutineTaskRow"; // nuko: routines
 import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -1613,9 +1614,10 @@ function EnvironmentTasks({
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const visibleTasks = tasks.data?.tasks.filter(
-    (task) => projectIds === null || projectIds.includes(task.projectId),
-  );
+  const nukoRoutineIds = useRoutineTaskIds(environmentId); // nuko: routines list read-only below
+  const visibleTasks = tasks.data?.tasks
+    .filter((task) => projectIds === null || projectIds.includes(task.projectId))
+    .filter((task) => !nukoRoutineIds.has(task.id)); // nuko:
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
@@ -1787,6 +1789,12 @@ function EnvironmentTasks({
           </View>
         ))
       )}
+      {/* // nuko: Bots' routines, read-only, pointing at their Bot. */}
+      <RoutineTaskRows
+        environmentId={environmentId}
+        tasks={tasks.data?.tasks}
+        projectIds={projectIds}
+      />
     </SettingsSection>
   );
 }

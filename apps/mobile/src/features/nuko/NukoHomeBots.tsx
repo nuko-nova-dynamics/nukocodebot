@@ -15,6 +15,7 @@ import { THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME } from "../threads/thread-list-v2
 import { BotAvatar } from "../bots/BotAvatar";
 import { botRowAppearance } from "../bots/bot-row-appearance";
 import { environmentThreadShells } from "../../state/threads";
+import { routineApprovalsAtom } from "./routines/routinesState";
 
 type Pane = "screen" | "sidebar";
 
@@ -50,19 +51,21 @@ function NeedsYouRow(props: {
   const appearance = botRowAppearance(props.pane, false);
   const { bot, worker, kind } = props.item;
   const detail =
-    worker !== null
-      ? kind === "approval"
-        ? gt("{title} needs an approval", { title: worker.title })
-        : kind === "guest"
-          ? gt("{title} has a guest message", { title: worker.title })
-          : gt("{title} asks you something", { title: worker.title })
-      : kind === "approval"
-        ? gt("Needs an approval")
-        : kind === "guest"
-          ? gt("Has a guest message")
-          : kind === "message"
-            ? gt("Sent you a message")
-            : gt("Asks you something");
+    kind === "routine"
+      ? gt('Routine "{title}" waits for your OK', { title: props.item.routine?.title ?? "" })
+      : worker !== null
+        ? kind === "approval"
+          ? gt("{title} needs an approval", { title: worker.title })
+          : kind === "guest"
+            ? gt("{title} has a guest message", { title: worker.title })
+            : gt("{title} asks you something", { title: worker.title })
+        : kind === "approval"
+          ? gt("Needs an approval")
+          : kind === "guest"
+            ? gt("Has a guest message")
+            : kind === "message"
+              ? gt("Sent you a message")
+              : gt("Asks you something");
   return (
     <RowPressable
       interactionClassName={appearance.interactionClassName}
@@ -108,9 +111,11 @@ export function NukoNeedsYou(props: {
   readonly onSelect: (bot: EnvironmentThreadShell) => void;
 }) {
   const gt = useGT();
-  const items = nukoNeedsYou(
-    groupBots(useAtomValue(environmentThreadShells.quietThreadShellsAtom)),
-  );
+  const groups = groupBots(useAtomValue(environmentThreadShells.quietThreadShellsAtom));
+  // Only machines with a Bot can hold a routine; sorted so the key is stable.
+  const environmentIds = [...new Set(groups.bots.map((bot) => bot.environmentId))].sort();
+  const approvals = useAtomValue(routineApprovalsAtom(JSON.stringify(environmentIds)));
+  const items = nukoNeedsYou(groups, approvals);
   if (items.length === 0) return null;
   return (
     <View>

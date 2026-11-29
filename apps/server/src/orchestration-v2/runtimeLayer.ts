@@ -64,6 +64,7 @@ import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { routineScheduledTasks } from "../nuko/routines/routineTasks.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -338,7 +339,11 @@ const layerSecretRequestsProvided = SecretRequests.layer.pipe(
 const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
-const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
+// nuko: a routine's task runs as fresh workers under its Bot, one at a time.
+const layerScheduledTaskProvided = routineScheduledTasks(
+  ScheduledTaskService.layer,
+  ProjectionStore.layer,
+).pipe(
   Layer.provide(
     Layer.mergeAll(
       layerThreadLaunchProvided,
