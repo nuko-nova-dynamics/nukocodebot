@@ -97,6 +97,17 @@ Two separate jobs, because a server cannot restart itself from one of its own th
 - When home comes back, the stand-in stops, and home receives a summary of what the stand-in did, the messages Julio sent it, and any routine results, before it answers anything new. Two copies of one bot never answer at the same time: if the machines disagree about who is active, the standby yields.
 - This needs two Nuko servers that are linked. Build on upstream's linked environments; say what a machine must have (Nuko as a service, the link, the same memory service settings) and refuse to set a standby that lacks it.
 
+### P11. An agent leads the nightly catch-up
+
+Replaying three days of upstream history showed conflicts on most nights, so the merge is an agent's job, not a script's with an agent as the exception. The checks and the push stay with the script: whoever did the work never approves it.
+
+- **Who runs it.** A routine owned by the chief (Julio can move it to another bot), once a night at about 4 AM, in a project that is the Nuko checkout on the always-on host. Each night is a fresh worker thread out of sight. A clean night ends silently; a failed one wakes the bot once, and the bot tells Julio which step failed and what it needs.
+- **The script becomes three commands** in `scripts/nuko/catch-up.ts`. `prepare`: check that nothing else is running (its own routine thread does not count), fetch, refuse a rewritten upstream branch, make the worktree, attempt both merges with the scripted resolutions, and print what is left unresolved. `verify`: reapply the name, regenerate catalogs and the lockfile, run every check and the database test, and record a verdict for that exact tree. `publish`: push only a tree that `verify` passed, with the lease, and record the accepted upstream commits.
+- **The agent's instructions** live in the repo (`scripts/nuko/catch-up-prompt.md`); the routine only points at that file. Run `prepare`. If nothing is unresolved, `verify` then `publish`. If something is, resolve it as [CATCHING-UP.md](./CATCHING-UP.md) says, keeping both sides' behavior and every migration id and name, then `verify`; fix and verify again at most three times. Never push by hand, never edit a check, a test list or the verdict, never touch anything outside the worktree. If it cannot get a passing verdict, leave `main` alone and say what failed.
+- **A gate the agent cannot talk past.** The update job installs `origin/main` only when the upstream commits it contains are ones `publish` recorded as accepted. A `main` that holds upstream commits nobody verified is not installed, and the chief is told.
+- **When Nuko is down.** The timer stays as the fallback: if no accepted result exists by 6:30 AM it runs `prepare`, and a clean merge is verified and published with no agent. A night that needed the agent and had none is recorded as failed.
+- Eval cases for the instructions in `evals/mcp-tool-use/cases/nuko.ndjson`: a clean night publishes and stays silent; a conflict is resolved and verified before publish; a failing check is not skipped or edited; a hand push is never used.
+
 ### Later packages (do not start)
 
 P6 our notification relay and the iPhone app (needs Julio once in his Apple developer account).
