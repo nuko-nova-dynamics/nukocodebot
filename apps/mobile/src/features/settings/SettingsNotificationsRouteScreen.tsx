@@ -1,3 +1,4 @@
+import { DirectPushSettings, usesDirectPushSettings } from "../nuko/push/DirectPushSettings"; // nuko:
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -189,6 +190,7 @@ function useNotificationsReady(): boolean {
 
 export function SettingsNotificationsRouteScreen() {
   const gt = useGT();
+  if (usesDirectPushSettings(Platform.OS, hasCloudPublicConfig())) return <DirectPushSettings />; // nuko:
   if (!hasCloudPublicConfig()) {
     return (
       <SettingsScreen title={gt("Notifications")}>

@@ -1,9 +1,6 @@
 import {
   putRemoteDpopTokenInCatalog,
-  registerConnectionInCatalog,
-  removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
-  setRoutesInCatalog,
   removeCatalogValue,
   replaceCatalogValue,
   Persistence,
@@ -23,6 +20,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import { mobileThreadTriageOutboxStore } from "../state/thread-triage-outbox-storage";
+import {
+  directPushStoreLayer,
+  withPushCatalogRetention,
+} from "../features/nuko/push/registrationStore"; // nuko: preserve push cleanup across catalog changes.
 import * as CatalogStore from "./catalog-store";
 
 function targetPersistenceError(
@@ -44,6 +45,8 @@ function targetPersistenceError(
 export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const catalog = yield* CatalogStore.make();
+    const { registerConnectionInCatalog, removeConnectionFromCatalog, setRoutesInCatalog } =
+      withPushCatalogRetention(); // nuko: retain cleanup credentials in the catalog transaction.
     const githubRoutingPermissions = yield* makePullRequestRoutingPermissions({
       read: catalog.read.pipe(Effect.map((document) => document.githubRoutingPermissions ?? [])),
       write: (githubRoutingPermissions) =>
@@ -167,6 +170,7 @@ export const layer = Layer.effectContext(
       Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
       Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
       Context.add(ThreadTriageOutboxStore, mobileThreadTriageOutboxStore),
+      Context.merge(yield* Layer.build(directPushStoreLayer(catalog))), // nuko: use the same locked catalog.
     );
   }),
 );

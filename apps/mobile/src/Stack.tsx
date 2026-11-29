@@ -70,6 +70,7 @@ import { GitOverviewSheet } from "./features/threads/git/GitOverviewSheet";
 import { ThreadPullRequestsSheet } from "./features/threads/ThreadPullRequestsSheet";
 import { ThreadAgentsSheet } from "./features/threads/ThreadAgentsSheet";
 import { NewBotModelRouteScreen, NewBotRouteScreen } from "./features/bots/NewBotSheet";
+import { PushNeedsYouRouteScreen } from "./features/nuko/push/PushNeedsYouRouteScreen"; // nuko:
 import { LinkedThreadSheet } from "./features/threads/LinkedThreadSheet";
 import { ThreadGuestShareSheet } from "./features/threads/ThreadGuestShareSheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
@@ -660,6 +661,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
       linking: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
       options: pageRoute({ duoMinimize: "onScrollUp" }),
     }),
+    NukoPushNeedsYou: createNativeStackScreen({
+      screen: PushNeedsYouRouteScreen,
+      options: sheetRoute({ detent: 0.55 }),
+    }), // nuko:
     NewTaskProject: createNativeStackScreen({
       screen: NewTaskRouteScreen,
       linking: { path: "new", alias: ["new/project"] },

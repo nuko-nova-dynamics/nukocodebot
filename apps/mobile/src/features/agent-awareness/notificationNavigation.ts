@@ -4,6 +4,7 @@ import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
+import { installNukoPushNavigation } from "../nuko/push/pushNotificationNavigation"; // nuko:
 
 let deepLinkOnScreen: string | null = null;
 
@@ -20,12 +21,14 @@ export function setAgentNotificationPathname(pathname: string): void {
  */
 export function installAgentNotificationNavigation(navigate: (href: string) => void): () => void {
   const handledResponseIds = new Set<string>();
+  const nuko = installNukoPushNavigation(navigate); // nuko:
   Notifications.setNotificationHandler({
     handleNotification: (notification) =>
       Promise.resolve(foregroundNotificationBehavior(notification, deepLinkOnScreen)),
   });
 
   const handleResponse = (response: Notifications.NotificationResponse): void => {
+    if (nuko.handleResponse(response)) return; // nuko:
     routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate });
   };
   const subscription = Notifications.addNotificationResponseReceivedListener(handleResponse);
@@ -36,6 +39,7 @@ export function installAgentNotificationNavigation(navigate: (href: string) => v
   });
 
   return () => {
+    nuko.dispose(); // nuko:
     subscription.remove();
     Notifications.setNotificationHandler(null);
   };

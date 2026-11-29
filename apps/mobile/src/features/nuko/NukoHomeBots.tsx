@@ -110,7 +110,7 @@ function AnswerApproval(props: {
   );
 }
 
-function NeedsYouRow(props: {
+export function NeedsYouRow(props: {
   readonly item: NukoNeedsYouItem<EnvironmentThreadShell>;
   readonly pane: Pane;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;

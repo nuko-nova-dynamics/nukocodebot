@@ -292,7 +292,7 @@ function RoutineRow(props: {
         </Text>
       ) : null}
       {pendingChange === null ? null : (
-        <PendingChange
+        <PendingRoutineChange
           change={pendingChange}
           environmentId={environmentId}
           taskId={task.id}
@@ -365,7 +365,7 @@ function RoutineRow(props: {
 }
 
 /** A Bot's change that runs faster than hourly, shown as it will run once approved. */
-function PendingChange(props: {
+export function PendingRoutineChange(props: {
   readonly change: RoutinePendingChange;
   readonly environmentId: EnvironmentId;
   readonly taskId: ScheduledTaskId;

@@ -1,3 +1,4 @@
+import { startDirectPushRegistration } from "./features/nuko/push/registration"; // nuko:
 // nuko: app-link schemes.
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
@@ -215,6 +216,7 @@ const appServiceDisposers = [
   installThreadOutboxDelivery(),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
+  startDirectPushRegistration(), // nuko:
   installAgentNotificationNavigation(linkToAppPath),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
