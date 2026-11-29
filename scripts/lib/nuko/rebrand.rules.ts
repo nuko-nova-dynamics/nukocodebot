@@ -38,6 +38,7 @@ export const rebrandRules = {
     "apps/server/src/persistence/DatabaseMaintenance.ts",
     "apps/server/src/policy/managedLimits.ts",
     "apps/server/src/policy/policyTemplates.ts",
+    "apps/server/src/pullRequest/PullRequestService.test.ts",
     "packages/contracts/src/browserImport.ts",
     "packages/contracts/src/device.ts",
     "packages/contracts/src/guestShare.ts",
