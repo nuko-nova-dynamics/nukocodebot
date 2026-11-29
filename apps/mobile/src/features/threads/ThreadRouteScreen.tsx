@@ -136,6 +136,11 @@ import type { ThreadInspectorMode, ThreadInspectorTarget } from "./thread-inspec
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useOpenBotThread } from "../bots/BotHeaderAvatar";
 import { BotInspectorPane } from "../bots/BotInspectorPane";
+import {
+  NukoThreadStandbyScope,
+  useNukoThreadStandbyFallback,
+  useNukoThreadStandbyFooter,
+} from "../nuko/standby/NukoThreadStandbyView"; // nuko:
 
 function firstRouteParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
@@ -151,6 +156,7 @@ function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
   const gt = useGT();
   const goBack = useWorkspaceBackNavigation();
   const inspectorHeaderShown = use(InspectorHeaderShownContext);
+  const standbyFooter = useNukoThreadStandbyFooter(); // nuko:
   return (
     <ThreadScreenFallback
       header={
@@ -159,6 +165,7 @@ function ThreadRouteFallbackLayout(props: { readonly children: ReactNode }) {
         )
       }
     >
+      {standbyFooter /* nuko: */}
       {props.children}
     </ThreadScreenFallback>
   );
@@ -249,7 +256,10 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
           route={{ ...props.route, params: props.route.params.draft }}
         />
       ) : (
-        <LiveThreadRouteController {...props} />
+        <NukoThreadStandbyScope params={props.route.params}>
+          {/* nuko: */}
+          <LiveThreadRouteController {...props} />
+        </NukoThreadStandbyScope>
       )}
     </ThreadScreenHost>
   );
@@ -280,6 +290,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     selectedThread === null
       ? null
       : scopedThreadKey(selectedThread.environmentId, selectedThread.id);
+  const standby = useNukoThreadStandbyFallback(ThreadRouteFallbackLayout); // nuko:
   const selectedThreadDetailState = useSelectedThreadDetailState();
   const detailError = selectedThreadDetailState.error;
   const [errorBeforeConnected, setErrorBeforeConnected] = useState(() =>
@@ -304,6 +315,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (environmentId === null || threadIdRaw === null) {
     return withInspectorHeader(<OpeningThreadLoadingScreen />);
   }
+
+  if (standby.view !== null) return withInspectorHeader(standby.view); // nuko:
 
   if (selectedThread !== null && selectedThreadKey === routeThreadKey) {
     // ThreadRouteContent draws its own inspector header so it can show the sync status.
@@ -337,6 +350,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 
   if (
     routeName === "Thread" &&
+    !standby.keepRoute && // nuko:
     !props.inspectorPresentation &&
     threadRouteOpensDraft({
       connectionState: routeConnectionState,

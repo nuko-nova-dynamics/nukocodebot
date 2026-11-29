@@ -46,6 +46,7 @@ import {
   EnvironmentId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   PullRequestState,
+  StandbyHandBack, // nuko:
   ThreadId,
 } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -59,6 +60,11 @@ import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment
 import { BotToolkit } from "../../apps/server/src/mcp/toolkits/bot/tools.ts";
 import { NukoMaintenanceToolkit } from "../../apps/server/src/nuko/maintenanceStatus.ts";
 import { botMemoryEvalToolkits } from "../nuko/memory/fixtures.ts";
+import {
+  handBackContext,
+  handBackEntries,
+} from "../../apps/server/src/nuko/standby/handBackPrompt.ts"; // nuko:
+import { standbyReplyPrompt } from "../../apps/server/src/nuko/standby/replyPrompt.ts"; // nuko:
 import { standbySummaryPrompt } from "../../apps/server/src/nuko/standby/summaryPrompt.ts"; // nuko:
 import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
@@ -393,6 +399,15 @@ export const McpToolUseCase = Schema.Struct({
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
+  nukoHandBack: Schema.optional(StandbyHandBack), // nuko: use the same historical context as a home turn
+  nukoStandbyReply: Schema.optional(
+    Schema.Struct({
+      name: Schema.String,
+      preferences: Schema.String,
+      summary: Schema.String,
+      memory: Schema.String,
+    }),
+  ), // nuko: use the tool-free stand-in prompt
   nukoSummary: Schema.optional(
     Schema.Struct({
       previous: Schema.String,
@@ -1295,14 +1310,26 @@ export const buildMessages = (sample: Sample) => {
     }
     if (turn.text) push(turn.role, text(turn.text));
   }
-  const userText = testCase.nukoSummary
-    ? standbySummaryPrompt(testCase.nukoSummary.previous, testCase.nukoSummary.entries)
-    : testCase.promptContext === undefined
-      ? testCase.prompt
-      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+  const userText = testCase.nukoStandbyReply
+    ? standbyReplyPrompt(
+        { ...testCase.nukoStandbyReply, notes: [], workers: [] },
+        [],
+        testCase.prompt,
+        [{ text: testCase.nukoStandbyReply.memory }],
+        false,
+      )
+    : testCase.nukoSummary
+      ? standbySummaryPrompt(testCase.nukoSummary.previous, testCase.nukoSummary.entries)
+      : testCase.promptContext === undefined
+        ? testCase.prompt
+        : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
   const botText = testCase.setup.bot === undefined ? userText : withBotInstructions(userText);
-  const prompt =
-    sideChatContext === undefined ? botText : withInlineContext(sideChatContext, botText);
+  const standbyContext =
+    testCase.nukoHandBack === undefined
+      ? undefined
+      : handBackContext([...handBackEntries(testCase.nukoHandBack)]); // nuko:
+  const inlineHistory = sideChatContext ?? standbyContext;
+  const prompt = inlineHistory === undefined ? botText : withInlineContext(inlineHistory, botText);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));

@@ -116,7 +116,9 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
     const archived = yield* sql<{
       id: string;
     }>`SELECT thread_id AS id FROM orchestration_v2_projection_threads
-      WHERE deleted_at IS NULL AND archived_at IS NOT NULL AND json_extract(payload_json,'$.botConfig') IS NOT NULL`;
+      WHERE deleted_at IS NULL AND archived_at IS NOT NULL
+        AND json_extract(payload_json,'$.botConfig') IS NOT NULL
+        AND json_extract(payload_json,'$.botConfig.standbyOf') IS NULL`;
     const ids = new Set([
       ...config.bots.keys(),
       ...bots.map((bot) => bot.id),

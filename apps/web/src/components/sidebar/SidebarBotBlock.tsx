@@ -22,6 +22,7 @@ import { Badge } from "../ui/badge";
 import { ThreadRenameInput } from "./SidebarThreadRow";
 import { nukoBotTreeOf } from "@t3tools/client-runtime/nuko/bot-chain"; // nuko:
 import { NukoBotTitle, nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
+import { NukoStandbyOnlyRows, NukoStandbyRowLabel } from "~/nuko/standby/NukoStandbyChat"; // nuko:
 
 // Long enough for a state change to read as the Bot reacting, short enough not to keep painting.
 // Now and then each avatar comes alive for a moment, then settles; never a running loop.
@@ -151,6 +152,10 @@ function BotRow(props: {
           // nuko:
           <NukoBotTitle bot={props.bot} />
         }
+        {
+          // nuko:
+          <NukoStandbyRowLabel threadRef={threadRef} />
+        }
         {status.needsYou > 0 ? (
           <Badge variant="warning" size="sm">
             {gt("{count, plural, one {Needs you} other {{count} need you}}", {
@@ -230,6 +235,14 @@ export function SidebarBotBlock(props: {
           />
         );
       })}
+      {
+        // nuko: copies of bots whose home this client has not seen.
+        <NukoStandbyOnlyRows
+          bots={props.botGroups.bots}
+          routeThreadKey={props.routeThreadKey}
+          onNavigate={props.onNavigate}
+        />
+      }
       <NewBotRow />
     </ul>
   );

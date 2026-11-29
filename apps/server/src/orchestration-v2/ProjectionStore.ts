@@ -1,6 +1,7 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
+import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
@@ -2721,6 +2722,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ),
                 )}
             `;
+              yield* recordStandbyReceipt(sql, event.payload); // nuko:
               break;
             }
             case "run.background-work-cancelled": {
@@ -6919,6 +6921,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(controlReadError(threadId)),
       ),
     );
+    // nuko: No stand-ins take a place in this machine’s bot roster.
     const listBots: ProjectionStoreV2Shape["listBots"] = Effect.fn("ProjectionStore.listBots")(() =>
       sql<{ readonly threadId: string; readonly title: string | null }>`SELECT
           thread_id AS "threadId",
@@ -6927,6 +6930,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE deleted_at IS NULL
           AND archived_at IS NULL
           AND json_extract(payload_json, '$.botConfig') IS NOT NULL
+          AND json_extract(payload_json, '$.botConfig.standbyOf') IS NULL
         ORDER BY created_at ASC`.pipe(
         Effect.map((rows) =>
           rows.map((row) => ({ threadId: ThreadId.make(row.threadId), title: row.title ?? "" })),

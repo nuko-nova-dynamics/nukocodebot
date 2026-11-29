@@ -18,6 +18,8 @@ import { botRowAppearance } from "./bot-row-appearance";
 import type { HomeBotRow } from "./homeBots";
 import { useBotMachines } from "./new-bot";
 import { NukoBotTitle, NukoNeedsYou, nukoTreeIndent } from "../nuko/NukoHomeBots"; // nuko:
+import { NukoStandbyOnlyRows, NukoStandbyRowLabel } from "../nuko/standby/NukoStandbyChat"; // nuko:
+import { scopeThreadRef } from "@t3tools/client-runtime/environment"; // nuko:
 
 type Pane = "screen" | "sidebar";
 
@@ -85,6 +87,13 @@ const BotRow = memo(function BotRow(props: {
         {
           // nuko:
           <NukoBotTitle bot={bot} className={appearance.mutedForegroundClassName} />
+        }
+        {
+          // nuko:
+          <NukoStandbyRowLabel
+            threadRef={scopeThreadRef(bot.environmentId, bot.id)}
+            className={appearance.mutedForegroundClassName}
+          />
         }
         {label === null ? null : (
           <Text
@@ -182,6 +191,14 @@ export function HomeBotSection(props: {
           onSelect={props.onSelectBot}
         />
       ))}
+      {
+        // nuko: copies of bots whose home this client has not seen.
+        <NukoStandbyOnlyRows
+          bots={props.rows.map((row) => row.bot)}
+          pane={props.pane}
+          selectedThreadKey={props.selectedThreadKey}
+        />
+      }
       {newBotEnvironmentId === null ? null : (
         <NewBotRow pane={props.pane} onPress={() => props.onNewBot(newBotEnvironmentId)} />
       )}

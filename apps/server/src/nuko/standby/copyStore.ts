@@ -33,6 +33,12 @@ export const ensureCopyTables = Effect.fn("StandbyCopy.ensureTables")(function* 
       bot TEXT NOT NULL
     )
   `;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_standby_retire_session (
+      enrollment_id TEXT PRIMARY KEY,
+      reverse_session_id TEXT NOT NULL
+    )
+  `;
 });
 
 export interface HomeCopyRow {

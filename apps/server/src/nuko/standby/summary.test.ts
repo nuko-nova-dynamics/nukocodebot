@@ -1,17 +1,52 @@
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../../persistence/Migrations.ts";
-import { readChatBatch, rewriteStandbySummary } from "./summary.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
+import { ensureHandBackTables, importHandBack } from "./handBack.ts";
+import { readChatBatch, rewriteStandbySummary, updateStandbySummary } from "./summary.ts";
 
 const empty = { text: "", cursor: null, coveredAt: null };
 const thread = ThreadId.make("bot");
 const time = "2026-01-01T00:00:00.000Z";
 
 it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("standby chat", (it) => {
+  it.effect("includes each imported record in the next standby copy, even between home turns", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({});
+      yield* ensureHandBackTables(sql);
+      const record = {
+        handBackId: "outage",
+        homeRevision: 3,
+        standbyEnvironmentId: EnvironmentId.make("peer"),
+        summary: "Ticket ACME-71 is waiting for a signature.",
+        exchanges: [],
+      };
+      const prompts: string[] = [];
+      const generator = Layer.merge(
+        ServerSettings.layerTest(),
+        Layer.mock(TextGeneration)({
+          generateStandbySummary: ({ prompt }) => {
+            prompts.push(prompt);
+            return Effect.succeed({ summary: "ACME-71 needs a signature." });
+          },
+        }),
+      );
+      yield* importHandBack(sql, thread, record);
+      const first = yield* updateStandbySummary(thread, true, null).pipe(Effect.provide(generator));
+      yield* importHandBack(sql, thread, record);
+      const next = yield* updateStandbySummary(thread, true, first).pipe(Effect.provide(generator));
+      assert.deepEqual(next, first);
+      assert.include(prompts[0]!, record.summary);
+      assert.lengthOf(prompts, 1);
+    }),
+  );
   it.effect(
     "pages through a long message, then includes only settled chat and public notifications",
     () =>

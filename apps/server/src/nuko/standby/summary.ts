@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
+import { readHandBackBatch } from "./handBack.ts";
 import { standbySummaryPrompt, type Excerpt } from "./summaryPrompt.ts";
 
 const SUMMARY_BYTES = 8_000;
@@ -19,6 +20,7 @@ export const StandbySummary = Schema.Struct({
     Schema.makeFilter((text) => Buffer.byteLength(text, "utf8") <= SUMMARY_BYTES),
   ),
   cursor: Schema.NullOr(Cursor),
+  handBackThrough: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   coveredAt: Schema.NullOr(Schema.String),
 });
 export type StandbySummary = typeof StandbySummary.Type;
@@ -134,11 +136,16 @@ export const readChatBatch = Effect.fn("Standby.readChatBatch")(function* (
 
 export const rewriteStandbySummary = Effect.fn("Standby.rewriteSummary")(function* <E, R>(
   previous: StandbySummary | null,
-  batch: Effect.Success<ReturnType<typeof readChatBatch>>,
+  batch: Effect.Success<ReturnType<typeof readChatBatch>> & { readonly handBackThrough?: number },
   generate: (prompt: string) => Effect.Effect<{ summary: string }, E, R>,
 ) {
   const prior = previous ?? empty;
-  if (!batch.entries.length) return { ...prior, cursor: batch.cursor, coveredAt: batch.coveredAt };
+  const progress = {
+    cursor: batch.cursor,
+    coveredAt: batch.coveredAt,
+    ...(batch.handBackThrough === undefined ? {} : { handBackThrough: batch.handBackThrough }),
+  };
+  if (!batch.entries.length) return { ...prior, ...progress };
   const result = yield* generate(standbySummaryPrompt(prior.text, batch.entries)).pipe(
     Effect.map((reply) => reply.summary.trim()),
     Effect.orElseSucceed(() => ""),
@@ -150,7 +157,7 @@ export const rewriteStandbySummary = Effect.fn("Standby.rewriteSummary")(functio
         "Home could not summarize this bot’s chat. Check the text generation model in Settings and choose one that can run without tools.",
     });
   }
-  return { text: result, cursor: batch.cursor, coveredAt: batch.coveredAt };
+  return { ...prior, text: result, ...progress };
 });
 
 export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function* (
@@ -159,7 +166,17 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
   previous: StandbySummary | null,
 ) {
   const prior = previous ?? empty;
-  const batch = yield* readChatBatch(bot, greets, prior);
+  const sql = yield* SqlClient.SqlClient;
+  const chat = yield* readChatBatch(bot, greets, prior);
+  const standby = yield* readHandBackBatch(sql, bot, prior.handBackThrough ?? 0, 8_000);
+  const batch = {
+    ...chat,
+    entries: [
+      ...standby.entries.map((text) => ({ speaker: "agent" as const, text })),
+      ...chat.entries,
+    ],
+    ...(standby.through > 0 ? { handBackThrough: standby.through } : {}),
+  };
   return yield* rewriteStandbySummary(
     previous,
     batch,

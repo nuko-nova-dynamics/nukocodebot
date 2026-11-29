@@ -35,6 +35,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
@@ -74,6 +75,7 @@ import {
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
 import { withBotInstructions } from "../bots/botInstructions.ts";
+import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import { withBotMemory } from "../nuko/memory/turnMemory.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -393,6 +395,7 @@ export class ProviderTurnStartServiceV2 extends Context.Service<
 export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   never,
+  | SqlClient.SqlClient // nuko:
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
   | IdAllocator.IdAllocatorV2
@@ -414,6 +417,7 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient; // nuko:
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -678,6 +682,7 @@ export const layer: Layer.Layer<
     ) {
       const { runId, threadId } = input;
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
+      if (projection.thread.botConfig?.standbyOf !== undefined) return; // nuko: standby uses the text-only runner
       const run = projection.runs.find((candidate) => candidate.id === runId);
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
@@ -2257,6 +2262,14 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
+      const standbyDelivery = prepareStandbyDelivery({
+        sql,
+        threadId,
+        botConfig: projection.thread.botConfig,
+        slashCommand,
+        plainCommand,
+        nativeResume: manualResume && unsentResumeMessage === undefined,
+      }); // nuko:
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
@@ -2501,9 +2514,10 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
-            .filter((part) => part !== "")
-            .join("\n\n");
+          const context = yield* standbyDelivery.context(
+            [delivery.context, sideChatContext, restartNote],
+            { compact, resume: turnInput.resume, userText, budget: deliveryTarget.budget },
+          ); // nuko:
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
@@ -2715,14 +2729,15 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      const deliverySession = standbyDelivery.session(session, carriesPendingContext, () =>
+        makeDeliverySession(session, startWithHandoffs),
+      ); // nuko:
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
         providerSessionId,
         session: deliverySession,
+        standbyReceipt: standbyDelivery.receipt, // nuko:
         run: runningRun,
         rootNode: runningRootNode,
         checkpointScope,

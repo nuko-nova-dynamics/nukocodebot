@@ -39,6 +39,7 @@ import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { exerciseHandBackDelivery } from "../../nuko/standby/handBackProvider.testkit.ts"; // nuko:
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { CommandPolicyCapabilityUnsupportedError } from "../CommandPolicy.ts";
 import {
@@ -7574,3 +7575,20 @@ describe("orchestration v2 provider switching", () => {
     }),
   );
 });
+
+// nuko: exercise the same start and terminal paths as all home providers
+it.live("retains standby history until a home prompt containing it succeeds", () =>
+  exerciseHandBackDelivery<CapturedTurn>((capturedTurns) =>
+    makeTestAdapter({
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: CODEX_DRIVER,
+      capabilities: CodexProviderCapabilitiesV2,
+      modelSelection: CODEX_MODEL_SELECTION,
+      responseByRunOrdinal: {},
+      capturedTurns,
+      failedRunOrdinals: new Set([3]),
+      interruptedRunOrdinals: new Set([4]),
+      promptDroppedRunOrdinals: new Set([5]),
+    }),
+  ),
+);

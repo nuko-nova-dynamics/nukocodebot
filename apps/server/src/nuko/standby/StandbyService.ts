@@ -1,6 +1,14 @@
 import {
   EnvironmentId,
   type StandbyError,
+  StandbyHandBack,
+  type StandbyChatCopy,
+  type StandbyChatGetInput,
+  type StandbyChatSendInput,
+  type StandbyChatView,
+  type StandbyChatSendResult,
+  type StandbyEnrollment,
+  type StandbyEnrollmentDecision,
   type StandbyGetInput,
   type StandbySetInput,
   type StandbyStatus,
@@ -19,6 +27,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { forkParked } from "../../serverActivation.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { makeStandbyChat } from "./chat.ts";
 import { ensureCopyTables, type HomeCopyRow, type StandbyCopyRow } from "./copyStore.ts";
 import {
   copyChunkChars,
@@ -26,10 +35,13 @@ import {
   type CopyRequest,
   type Enrollment,
   isStandbyError,
+  maxHandBackBytes,
   openCopyConnection,
   sendCopyRequest,
   standbyError,
+  verifyStandbyLink,
 } from "./peerCopy.ts";
+import { importHandBack } from "./handBack.ts";
 import { checkStandbyReadiness } from "./readiness.ts";
 import { buildStandbySnapshot, StandbySnapshot } from "./snapshot.ts";
 import { assembleCopy, stageChunk, type StagedCopy } from "./stagedCopy.ts";
@@ -39,15 +51,34 @@ export class StandbyService extends Context.Service<
   {
     readonly get: (input: StandbyGetInput) => Effect.Effect<StandbyStatus, StandbyError>;
     readonly set: (input: StandbySetInput) => Effect.Effect<StandbyStatus, StandbyError>;
+    readonly chat: {
+      readonly enrollments: () => Effect.Effect<
+        { readonly enrollments: readonly StandbyEnrollment[] },
+        StandbyError
+      >;
+      readonly decideEnrollment: (
+        input: StandbyEnrollmentDecision,
+      ) => Effect.Effect<StandbyEnrollment, StandbyError>;
+      readonly list: () => Effect.Effect<
+        { readonly copies: readonly StandbyChatCopy[] },
+        StandbyError
+      >;
+      readonly get: (input: StandbyChatGetInput) => Effect.Effect<StandbyChatView, StandbyError>;
+      readonly send: (
+        input: StandbyChatSendInput,
+      ) => Effect.Effect<StandbyChatSendResult, StandbyError>;
+    };
     readonly receive: (
       request: CopyRequest,
       sessionId: string,
+      digest: string,
     ) => Effect.Effect<void, StandbyError>;
   }
 >()("t3/nuko/standby/StandbyService") {}
 
 const SnapshotJson = Schema.fromJsonString(Schema.toCodecJson(StandbySnapshot));
 const decodeSnapshot = Schema.decodeEffect(SnapshotJson);
+const encodeHandBack = Schema.encodeEffect(Schema.fromJsonString(StandbyHandBack));
 const encodeSnapshot = Schema.encodeEffect(SnapshotJson);
 const storageFailed = () => standbyError("The server could not read or save the standby copy.");
 const wrongEnrollment = () =>
@@ -83,6 +114,8 @@ const make = Effect.gen(function* () {
         : Effect.fail(standbyError("Turn on Linked environments on both machines.")),
     ),
   );
+
+  const chat = yield* makeStandbyChat(sql, home, requireLinks);
 
   const find = (bot: ThreadId) =>
     sql<HomeCopyRow>`SELECT * FROM nuko_standby_home WHERE bot = ${bot}`.pipe(
@@ -126,41 +159,89 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const push = Effect.fn("StandbyCopy.push")(function* (
-    request: Enrollment,
-    json: string,
-    revision: number,
-  ) {
-    const total = Math.ceil(json.length / copyChunkChars);
-    if (total > copyChunkCount) return yield* standbyError("This bot's copy is too large.");
-    const send = yield* openCopyConnection(request.standby).pipe(
-      Effect.provideContext(dependencies),
-    );
-    for (let index = 0; index < total; index++) {
-      yield* send({
-        ...request,
-        op: "chunk",
-        revision,
-        index,
-        total,
-        text: json.slice(index * copyChunkChars, (index + 1) * copyChunkChars),
-      });
-    }
-    yield* send({ ...request, op: "apply", revision });
-  });
+  const push = Effect.fn("StandbyCopy.push")(
+    function* (request: Enrollment, json: string, revision: number) {
+      const total = Math.ceil(json.length / copyChunkChars);
+      if (total > copyChunkCount) return yield* standbyError("This bot's copy is too large.");
+      const send = yield* openCopyConnection(request.standby).pipe(
+        Effect.provideContext(dependencies),
+      );
+      for (let index = 0; index < total; index++) {
+        yield* send({
+          ...request,
+          op: "chunk",
+          revision,
+          index,
+          total,
+          text: json.slice(index * copyChunkChars, (index + 1) * copyChunkChars),
+        });
+      }
+      yield* send({ ...request, op: "apply", revision });
+    },
+    Effect.mapError((error) => standbyError(error.message)),
+  );
 
   const retire = Effect.fn("StandbyCopy.retire")(function* (request: Enrollment) {
     yield* tell(request.standby, { ...request, op: "retire" });
-    yield* sql`DELETE FROM nuko_standby_retire WHERE enrollment_id = ${request.enrollmentId}`.pipe(
-      Effect.mapError(storageFailed),
-    );
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`DELETE FROM nuko_standby_retire WHERE enrollment_id = ${request.enrollmentId}`;
+          yield* sql`DELETE FROM nuko_standby_retire_session WHERE enrollment_id = ${request.enrollmentId}`;
+        }),
+      )
+      .pipe(Effect.mapError(storageFailed));
   });
 
-  const queueRetire = (old: Enrollment) =>
-    sql`
-    INSERT OR IGNORE INTO nuko_standby_retire (enrollment_id, home, standby, bot)
-    VALUES (${old.enrollmentId}, ${old.home}, ${old.standby}, ${old.bot})
-  `.pipe(Effect.mapError(storageFailed));
+  const queueRetire = Effect.fn("StandbyCopy.queueRetire")(function* (row: HomeCopyRow) {
+    yield* sql`
+      INSERT OR IGNORE INTO nuko_standby_retire (enrollment_id, home, standby, bot)
+      VALUES (${row.enrollment_id}, ${home}, ${row.standby}, ${row.bot})
+    `;
+    yield* sql`
+      INSERT OR IGNORE INTO nuko_standby_retire_session (enrollment_id, reverse_session_id)
+      VALUES (${row.enrollment_id}, ${row.reverse_session_id})
+    `;
+  }, Effect.mapError(storageFailed));
+
+  const returnOwner = (request: Enrollment) =>
+    sql<{ readonly reverse_session_id: string; readonly retired: number }>`
+      SELECT reverse_session_id, 0 AS retired FROM nuko_standby_home
+      WHERE enrollment_id = ${request.enrollmentId} AND bot = ${request.bot}
+        AND standby = ${request.standby}
+      UNION ALL
+      SELECT reverse_session_id, 1 AS retired FROM nuko_standby_retire AS entry
+      INNER JOIN nuko_standby_retire_session USING(enrollment_id)
+      WHERE entry.enrollment_id = ${request.enrollmentId} AND entry.home = ${request.home}
+        AND entry.bot = ${request.bot} AND entry.standby = ${request.standby}
+    `.pipe(
+      Effect.map(([row]) => row),
+      Effect.mapError(storageFailed),
+    );
+
+  const verifyReplacement = (target: EnvironmentId, request: Enrollment, digest: string) =>
+    tell(target, { ...request, op: "verifyLink", digest }).pipe(Effect.mapError(wrongEnrollment));
+
+  const mayReturn = Effect.fn("StandbyCopy.mayReturn")(function* (
+    request: Enrollment,
+    sessionId: string,
+    digest: string,
+  ) {
+    if (home !== request.home) return false;
+    const owner = yield* returnOwner(request);
+    if (owner === undefined) return false;
+    if (owner.reverse_session_id !== sessionId) {
+      yield* verifyReplacement(request.standby, request, digest);
+      yield* (
+        owner.retired
+          ? sql`UPDATE nuko_standby_retire_session SET reverse_session_id = ${sessionId}
+          WHERE enrollment_id = ${request.enrollmentId} AND reverse_session_id = ${owner.reverse_session_id}`
+          : sql`UPDATE nuko_standby_home SET reverse_session_id = ${sessionId}
+          WHERE enrollment_id = ${request.enrollmentId} AND reverse_session_id = ${owner.reverse_session_id}`
+      ).pipe(Effect.mapError(storageFailed));
+    }
+    return true;
+  });
 
   const set: StandbyService["Service"]["set"] = Effect.fn("StandbyCopy.set")(function* (input) {
     return yield* lock.withPermit(
@@ -171,7 +252,7 @@ const make = Effect.gen(function* () {
           const target = enrollmentOf(old);
           yield* sql
             .withTransaction(
-              queueRetire(target).pipe(
+              queueRetire(old).pipe(
                 Effect.andThen(sql`DELETE FROM nuko_standby_home WHERE bot = ${input.botThreadId}`),
               ),
             )
@@ -202,7 +283,7 @@ const make = Effect.gen(function* () {
           return yield* sql
             .withTransaction(
               Effect.gen(function* () {
-                if (old !== undefined) yield* queueRetire(enrollmentOf(old));
+                if (old !== undefined) yield* queueRetire(old);
                 const [row] = yield* sql<HomeCopyRow>`
                 INSERT OR REPLACE INTO nuko_standby_home
                   (bot, standby, enrollment_id, snapshot_json, revision, acknowledged_revision,
@@ -228,21 +309,38 @@ const make = Effect.gen(function* () {
   const get: StandbyService["Service"]["get"] = (input) =>
     find(input.botThreadId).pipe(Effect.map(statusOf));
 
-  const findIncoming = (request: Enrollment, sessionId: string) =>
+  const incomingOwner = (request: Enrollment) =>
     sql<StandbyCopyRow>`
       SELECT * FROM nuko_standby_copy WHERE enrollment_id = ${request.enrollmentId}
-        AND home = ${request.home} AND bot = ${request.bot} AND session_id = ${sessionId}
+        AND home = ${request.home} AND bot = ${request.bot}
     `.pipe(
+      Effect.map(([row]) => row),
       Effect.mapError(storageFailed),
-      Effect.flatMap(([row]) =>
-        row === undefined ? Effect.fail(wrongEnrollment()) : Effect.succeed(row),
-      ),
     );
+
+  const findIncoming = Effect.fn("StandbyCopy.findIncoming")(function* (
+    request: Enrollment,
+    sessionId: string,
+    digest: string,
+  ) {
+    const row = yield* incomingOwner(request);
+    if (row === undefined) return yield* wrongEnrollment();
+    if (row.session_id === sessionId) return row;
+    yield* verifyReplacement(request.home, request, digest);
+    const [updated] = yield* sql<StandbyCopyRow>`
+      UPDATE nuko_standby_copy SET session_id = ${sessionId}
+      WHERE enrollment_id = ${request.enrollmentId} AND session_id = ${row.session_id}
+      RETURNING *
+    `.pipe(Effect.mapError(storageFailed));
+    if (updated === undefined) return yield* wrongEnrollment();
+    return updated;
+  });
 
   const finishCopy = Effect.fn("StandbyCopy.apply")(function* (
     request: Extract<CopyRequest, { readonly op: "apply" }>,
     row: StandbyCopyRow,
     sessionId: string,
+    digest: string,
   ) {
     if (row.revision === request.revision) return;
     if (row.revision > request.revision) return yield* wrongEnrollment();
@@ -262,27 +360,36 @@ const make = Effect.gen(function* () {
         RETURNING revision
     `.pipe(Effect.mapError(storageFailed));
     if (updated === undefined) {
-      const current = yield* findIncoming(request, sessionId);
+      const current = yield* findIncoming(request, sessionId, digest);
       if (current.revision !== request.revision) return yield* wrongEnrollment();
     }
     if (staging.get(request.enrollmentId) === staged) staging.delete(request.enrollmentId);
   });
 
   const receive: StandbyService["Service"]["receive"] = Effect.fn("StandbyCopy.receive")(
-    function* (request, sessionId) {
+    function* (request, sessionId, digest) {
       yield* requireLinks;
       if (request.home === request.standby) return yield* wrongEnrollment();
+      if (request.op === "verifyLink") {
+        const isHome = home === request.home;
+        const known = isHome
+          ? (yield* returnOwner(request)) !== undefined
+          : home === request.standby && (yield* incomingOwner(request)) !== undefined;
+        if (
+          !known ||
+          !(yield* verifyStandbyLink(isHome ? request.standby : request.home, request.digest).pipe(
+            Effect.provideContext(dependencies),
+            Effect.mapError(wrongEnrollment),
+          ))
+        )
+          return yield* wrongEnrollment();
+        return;
+      }
       if (request.op === "confirm") {
         if (home !== request.home) return yield* wrongEnrollment();
         const claim = pending.get(request.enrollmentId);
         if (claim === undefined) {
-          const expected = yield* find(request.bot);
-          if (
-            expected?.enrollment_id === request.enrollmentId &&
-            expected.standby === request.standby &&
-            expected.reverse_session_id === sessionId
-          )
-            return;
+          if (yield* mayReturn(request, sessionId, digest)) return;
           return yield* wrongEnrollment();
         }
         if (
@@ -295,6 +402,21 @@ const make = Effect.gen(function* () {
         return;
       }
 
+      if (request.op === "handBack") {
+        if (
+          request.record.standbyEnvironmentId !== request.standby ||
+          Buffer.byteLength(
+            yield* encodeHandBack(request.record).pipe(Effect.mapError(invalidCopy)),
+            "utf8",
+          ) > maxHandBackBytes ||
+          !(yield* mayReturn(request, sessionId, digest))
+        )
+          return yield* wrongEnrollment();
+        return yield* importHandBack(sql, request.bot, request.record).pipe(
+          Effect.mapError((error) => (isStandbyError(error) ? error : storageFailed())),
+        );
+      }
+
       if (home !== request.standby) return yield* wrongEnrollment();
       if (request.op === "enroll") {
         yield* tell(request.home, { ...request, op: "confirm" });
@@ -302,21 +424,37 @@ const make = Effect.gen(function* () {
         INSERT OR IGNORE INTO nuko_standby_copy (enrollment_id, home, bot, session_id)
         VALUES (${request.enrollmentId}, ${request.home}, ${request.bot}, ${sessionId})
       `.pipe(Effect.mapError(storageFailed));
-        yield* findIncoming(request, sessionId);
+        yield* findIncoming(request, sessionId, digest);
+        yield* chat.markHome(request.enrollmentId, request.chatProtocol === 1);
         return;
       }
 
       if (request.op === "retire") {
+        const current = yield* findIncoming(request, sessionId, digest).pipe(Effect.option);
+        if (current._tag === "None") {
+          const [existing] = yield* sql<StandbyCopyRow>`
+            SELECT * FROM nuko_standby_copy WHERE enrollment_id = ${request.enrollmentId}
+          `.pipe(Effect.mapError(storageFailed));
+          if (existing !== undefined) return yield* wrongEnrollment();
+          return;
+        }
+        yield* chat.markHome(request.enrollmentId, request.chatProtocol === 1);
+        yield* chat.retire(request.enrollmentId);
+        yield* chat.returnPending(request);
         const [removed] = yield* sql<{ enrollment_id: string }>`
         DELETE FROM nuko_standby_copy WHERE enrollment_id = ${request.enrollmentId}
           AND home = ${request.home} AND bot = ${request.bot} AND session_id = ${sessionId}
         RETURNING enrollment_id
       `.pipe(Effect.mapError(storageFailed));
-        if (removed !== undefined) staging.delete(request.enrollmentId);
+        if (removed !== undefined) {
+          staging.delete(request.enrollmentId);
+          yield* chat.cleanup(request.enrollmentId);
+        }
         return;
       }
 
-      const row = yield* findIncoming(request, sessionId);
+      const row = yield* findIncoming(request, sessionId, digest);
+      yield* chat.markHome(request.enrollmentId, request.chatProtocol === 1);
       if (request.op === "status") {
         if (row.revision !== request.revision || row.snapshot_json === null)
           return yield* invalidCopy();
@@ -327,7 +465,7 @@ const make = Effect.gen(function* () {
         yield* tell(request.home, { ...request, op: "confirm" });
         return;
       }
-      if (request.op === "apply") return yield* finishCopy(request, row, sessionId);
+      if (request.op === "apply") return yield* finishCopy(request, row, sessionId, digest);
       if (request.revision === row.revision) return;
       if (request.revision < row.revision || request.index >= request.total)
         return yield* invalidCopy();
@@ -404,7 +542,7 @@ const make = Effect.gen(function* () {
       Effect.repeat(Schedule.spaced("1 minute")),
     ),
   );
-  return StandbyService.of({ get, set, receive });
+  return StandbyService.of({ get, set, receive, chat });
 });
 
 export const layer = Layer.effect(StandbyService, make);

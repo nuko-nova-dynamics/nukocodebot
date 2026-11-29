@@ -431,7 +431,8 @@ const make = Effect.gen(function* () {
       thread !== null &&
       thread.deletedAt === null &&
       thread.archivedAt === null &&
-      thread.botConfig != null
+      thread.botConfig != null &&
+      thread.botConfig.standbyOf === undefined // nuko:
     );
   });
 

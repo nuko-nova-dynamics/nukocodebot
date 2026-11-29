@@ -37,6 +37,7 @@ import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { NukoStandbyEnrollmentsSection } from "../nuko/standby/NukoStandbyEnrollmentsSection"; // nuko:
 import {
   canMaintainEnvironment,
   canUpdateEnvironmentProvider,
@@ -254,6 +255,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
             {notice ? <Text className="px-2 text-sm text-foreground-muted">{notice}</Text> : null}
             {config && !outdated ? (
               <>
+                <NukoStandbyEnrollmentsSection environmentId={environmentId} />
+                {/* nuko: */}
                 <SettingsSection title="Nuko">
                   <View className="gap-1 p-4">
                     <Text className="text-base text-foreground">

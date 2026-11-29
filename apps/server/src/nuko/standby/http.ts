@@ -13,7 +13,13 @@ import {
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
-import { CopyRequest, copyRoute, maxCopyRequestBytes } from "./peerCopy.ts";
+import {
+  CopyRequest,
+  copyRoute,
+  maxCopyRequestBytes,
+  standbyChatProtocolHeader,
+  standbyLinkDigest,
+} from "./peerCopy.ts";
 import { StandbyService } from "./StandbyService.ts";
 
 const response = (status: number, reason: string) =>
@@ -45,7 +51,10 @@ export const standbyCopyRouteLayer = Layer.unwrap(
           Effect.option,
         );
         if (Option.isNone(decoded)) return response(400, "The standby request is incompatible.");
-        return yield* service.receive(decoded.value, peer.sessionId).pipe(
+        const token = EnvironmentAuth.parseBearerToken(request);
+        if (token === null) return response(401, "The standby link was refused. Check both links.");
+        const digest = yield* standbyLinkDigest(token);
+        return yield* service.receive(decoded.value, peer.sessionId, digest).pipe(
           Effect.match({
             onFailure: (error) => response(409, error.message),
             onSuccess: () =>
@@ -54,6 +63,7 @@ export const standbyCopyRouteLayer = Layer.unwrap(
                 {
                   headers: {
                     "cache-control": "no-store",
+                    [standbyChatProtocolHeader]: "1",
                     ...(peer.linkExpiresAt === undefined
                       ? {}
                       : {

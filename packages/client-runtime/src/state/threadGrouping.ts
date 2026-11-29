@@ -1,3 +1,4 @@
+import { withVisibleThreadGroups, withVisibleBotGroups } from "../nuko/standbyGrouping.ts"; // nuko:
 import type { EnvironmentThreadShell } from "./models.ts";
 import { threadRuntimeIsActive } from "./models.ts";
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
@@ -53,9 +54,7 @@ export function workerStatus(thread: GroupableThread): WorkerStatus {
  * (archived, filtered out) or settled keep their own row: settling a lead thread or archiving a
  * Bot lets its workers go, and reopening it takes them back. A Bot is never settled away.
  */
-export function groupThreads<T extends GroupableThread>(
-  threads: ReadonlyArray<T>,
-): GroupedThreads<T> {
+function groupThreadRows<T extends GroupableThread>(threads: ReadonlyArray<T>): GroupedThreads<T> {
   const byKey = new Map(threads.map((thread) => [keyOf(thread), thread] as const));
   const workersByLeader = new Map<string, T[]>();
   for (const thread of threads) {
@@ -148,7 +147,7 @@ export interface BotGroups<T> {
 
 const EMPTY_BOARD: BotWorkersBoard<never> = { needsYou: [], working: [], done: [] };
 
-export function groupBots<
+function groupBotRows<
   T extends GroupableThread & Pick<EnvironmentThreadShell, "archivedAt" | "createdAt">,
 >(threads: ReadonlyArray<T>): BotGroups<T> {
   const bots = threads
@@ -177,6 +176,9 @@ export function groupBots<
   }
   return { bots, boardByBotKey: boards, botAndWorkerKeys };
 }
+
+export const groupThreads = withVisibleThreadGroups(groupThreadRows); // nuko:
+export const groupBots = withVisibleBotGroups(groupBotRows, keyOf); // nuko:
 
 export function botWorkersBoard<T>(
   groups: Pick<BotGroups<T>, "boardByBotKey">,

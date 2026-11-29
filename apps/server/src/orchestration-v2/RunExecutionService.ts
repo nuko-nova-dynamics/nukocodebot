@@ -43,6 +43,7 @@ import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import { type StandbyRunReceipt, withStandbyRunReceipt } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
@@ -663,6 +664,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
   readonly loadRunInterruptReason?: () => Effect.Effect<string | undefined, never>;
   readonly hasWorkspaceMoved?: () => Effect.Effect<boolean, never>;
+  readonly standbyReceipt?: StandbyRunReceipt; // nuko:
   /** Restores inline context handoffs if the provider drops this turn's prompt before persisting it. */
   readonly loadDroppedInlineHandoffs?: () => Effect.Effect<
     ReadonlyArray<OrchestrationV2ContextHandoff>,
@@ -1335,7 +1337,12 @@ export const layer: Layer.Layer<
                 input.loadDroppedInlineHandoffs !== undefined
                   ? yield* input.loadDroppedInlineHandoffs()
                   : undefined;
-              return yield* writeFinalRunEvents({
+              return yield* withStandbyRunReceipt(
+                writeFinalRunEvents,
+                input.standbyReceipt,
+                terminal,
+              )({
+                // nuko:
                 run: input.run,
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,

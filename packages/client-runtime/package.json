@@ -694,6 +694,14 @@
     "./nuko/standby": {
       "types": "./src/nuko/standby.ts",
       "default": "./src/nuko/standby.ts"
+    },
+    "./nuko/standby-enrollments": {
+      "types": "./src/nuko/standbyEnrollments.ts",
+      "default": "./src/nuko/standbyEnrollments.ts"
+    },
+    "./nuko/standby-chat": {
+      "types": "./src/nuko/standbyChat.ts",
+      "default": "./src/nuko/standbyChat.ts"
     }
   },
   "scripts": {

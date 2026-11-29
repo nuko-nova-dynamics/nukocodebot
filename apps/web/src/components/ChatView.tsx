@@ -343,6 +343,7 @@ import {
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { BotBoardPanel } from "./bot/BotBoardPanel";
+import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -3886,6 +3887,12 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} hideWorkers={isBotThread} />
+                    {
+                      // nuko: what the standby answered while home was away.
+                      isBotThread && activeThreadRef ? (
+                        <NukoImportedExchanges threadRef={activeThreadRef} />
+                      ) : null
+                    }
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host

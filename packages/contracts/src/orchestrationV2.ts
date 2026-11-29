@@ -832,6 +832,7 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
+  nukoStandbyThrough: Schema.optional(PositiveInt), // nuko: standby history received by this run
   id: RunId,
   threadId: ThreadId,
   ordinal: PositiveInt,
