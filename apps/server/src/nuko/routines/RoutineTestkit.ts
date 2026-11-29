@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2CreationSource,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -63,6 +64,7 @@ interface FakeMessage {
   readonly text: string;
   readonly createdAt: DateTime.Utc;
   readonly createdBy: "user" | "agent";
+  readonly creationSource: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId;
 }
 
@@ -125,6 +127,7 @@ export const makeRoutineWorld = () => {
         role: "assistant",
         text: reply,
         createdBy: "agent",
+        creationSource: "provider",
       });
     }
     return run;
@@ -150,6 +153,7 @@ export const makeRoutineWorld = () => {
             role: "user",
             text: input.initialMessage!.text,
             createdBy: input.createdBy === "user" ? "user" : "agent",
+            creationSource: input.creationSource,
             ...(input.initialMessage!.scheduledTaskId === undefined
               ? {}
               : { scheduledTaskId: input.initialMessage!.scheduledTaskId }),
@@ -204,6 +208,7 @@ export const makeRoutineWorld = () => {
             role: "user",
             text: input.text,
             createdBy: input.createdBy === "user" ? "user" : "agent",
+            creationSource: input.creationSource,
           });
         }
         return {} as ThreadManagementService.ThreadManagementSendResult;

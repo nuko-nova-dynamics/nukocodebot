@@ -50,14 +50,18 @@ export const NukoBotCreate = Tool.make("t3_bot_create", {
 const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-/** Julio typed it: not a wake, a scheduled task, or a message from another thread or machine. */
+/**
+ * Julio typed it: not a wake, a scheduled task, a message from another thread or machine, or one
+ * the server wrote in his name, such as a new Bot's first message (`creationSource: "server"`).
+ */
 export const nukoIsJulioMessage = (
   message: Pick<
     OrchestrationV2ConversationMessage,
-    "createdBy" | "scheduledTaskId" | "senderThreadId" | "linkedSender"
+    "createdBy" | "creationSource" | "scheduledTaskId" | "senderThreadId" | "linkedSender"
   >,
 ): boolean =>
   message.createdBy === "user" &&
+  message.creationSource !== "server" &&
   message.scheduledTaskId === undefined &&
   message.senderThreadId === undefined &&
   message.linkedSender === undefined;

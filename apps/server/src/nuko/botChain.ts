@@ -19,8 +19,10 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import type * as BotService from "../bots/BotService.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
 type ThreadCreate = Extract<OrchestrationV2Command, { readonly type: "thread.create" }>;
@@ -267,12 +269,13 @@ const ChainBot = Schema.Struct({
   title: Schema.optional(Schema.String),
 });
 
-/** What t3_bot_memory_read adds: the Bot's own title and its place in the chain. */
+/** What t3_bot_memory_read adds: the Bot's own title, its place in the chain, and its projects. */
 export const NukoMemoryReadFields = {
   title: Schema.optional(Schema.String),
   chief: Schema.optional(Schema.Boolean),
   reportsTo: Schema.optional(ChainBot),
   reportsToYou: Schema.optional(Schema.Array(ChainBot)),
+  ...NukoMemoryReadProjectFields,
 };
 
 const chainBot = (bot: NukoNamedChainBot) => ({
@@ -281,7 +284,7 @@ const chainBot = (bot: NukoNamedChainBot) => ({
   ...(bot.botConfig?.title === undefined ? {} : { title: bot.botConfig.title }),
 });
 
-/** The calling Bot's title, whom it reports to, and who reports to it. */
+/** The calling Bot's title, whom it reports to, who reports to it, and the projects it looks after. */
 export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   threadId: ThreadId,
   bots: BotService.BotService["Service"],
@@ -300,10 +303,12 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   const me = roster[0]!;
   const manager = nukoReportsTo(me, roster);
   const reports = nukoDirectReports(me, roster);
+  const scope = yield* McpInvocationContext.McpInvocationContext;
   return {
     ...(me.botConfig?.title === undefined ? {} : { title: me.botConfig.title }),
     ...(nukoChief(roster)?.id === me.id ? { chief: true } : {}),
     ...(manager === undefined ? {} : { reportsTo: chainBot(manager) }),
     ...(reports.length === 0 ? {} : { reportsToYou: reports.map(chainBot) }),
+    ...(yield* nukoMemoryReadProjects(me, roster, scope.environmentId)),
   };
 });

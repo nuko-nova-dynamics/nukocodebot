@@ -19,6 +19,7 @@ import {
 import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
 import { BotNotes } from "./BotNotes";
 import { BotRoutinesSection } from "~/nuko/routines/BotRoutinesSection"; // nuko: routines
+import { NukoBotProjectsSection } from "~/nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
 import { useBotBoard } from "./useBotBoard";
 
 const STATUS_DOT = {
@@ -143,6 +144,8 @@ export function BotBoardPanel(
           </ThreadDetailsSection>
           {/* // nuko: the Bot's routines. */}
           <BotRoutinesSection threadRef={props.threadRef} />
+          {/* // nuko: the Bot's projects. */}
+          <NukoBotProjectsSection threadRef={props.threadRef} />
           {workerCount === 0 ? null : (
             <ThreadDetailsSection headingId="bot-board-workers" title={gt("Workers")}>
               <BotWorkers board={board} onOpen={open} />

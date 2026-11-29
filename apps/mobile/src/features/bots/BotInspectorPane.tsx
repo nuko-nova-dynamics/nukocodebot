@@ -51,6 +51,7 @@ import { BotRoutinesSection } from "../nuko/routines/BotRoutinesSection"; // nuk
 import { BotAvatar } from "./BotAvatar";
 import { useBotBoard } from "./useBotBoard";
 import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
+import { NukoBotProjectsSection } from "../nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
 import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
@@ -201,6 +202,8 @@ function BotOverview(props: {
         )}
         {/* // nuko: the Bot's routines. */}
         <BotRoutinesSection botRef={props.threadRef} onOpenThread={props.onOpenThread} />
+        {/* // nuko: the Bot's projects. */}
+        <NukoBotProjectsSection threadRef={props.threadRef} canWrite={props.canWrite} />
         <WorkersSection botRef={props.threadRef} onOpen={props.onOpenThread} />
       </PaneScroll>
     </SheetPane>

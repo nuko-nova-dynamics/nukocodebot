@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   type NukoBotChainUpdate,
   ProjectId,
   ProviderDriverKind,
@@ -203,5 +204,28 @@ it.effect("repairs a restored Bot instead of letting it break the chain", () =>
     yield* t.unarchive(named("nico"));
     assert.deepEqual(yield* t.configOf(named("nico")), bot);
     assert.deepEqual(yield* t.configOf(named("cal")), { ...bot, chief: true });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a Bot's projects through the chain update, one entry at a time", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const app = {
+      environmentId: EnvironmentId.make("environment:laptop"),
+      projectId: ProjectId.make("app"),
+    };
+    const infra = {
+      environmentId: EnvironmentId.make("environment:server"),
+      projectId: ProjectId.make("infra"),
+    };
+    yield* t.create(named("ada"), bot);
+    yield* t.chain(named("ada"), { addProject: app });
+    yield* t.chain(named("ada"), { addProject: infra });
+    yield* t.chain(named("ada"), { addProject: app });
+    assert.deepEqual(yield* t.configOf(named("ada")), { ...bot, projects: [app, infra] });
+    yield* t.chain(named("ada"), { removeProject: app });
+    yield* t.chain(named("ada"), { removeProject: infra });
+    // An empty list leaves the field out, so the Bot reads as an upstream Bot again.
+    assert.deepEqual(yield* t.configOf(named("ada")), bot);
   }).pipe(Effect.provide(layerTest)),
 );

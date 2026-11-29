@@ -38,6 +38,24 @@ You can ask a Bot for a new Bot. It asks you a few questions and what to call it
 and creates the new Bot only after you say yes, in reply to your own message. The new Bot reports to
 the Bot that created it. Only you archive a Bot.
 
+## Projects
+
+A Bot's page has a **Projects** section: the projects it looks after. Add one with the plus button,
+from any machine you are connected to, and remove one from its row. A project can be on several
+Bots' lists, and a Bot can have none. The list hands out no ownership: any Bot can still work in any
+project.
+
+The Bots use the list to route work. A Bot starts work in a project on its own list. For any other
+project it asks which Bot looks after it and hands the work to that Bot; when no Bot does, it does
+the work itself and tells you so. You can also ask a Bot in chat to add or remove a project on its
+own list, and ask the chief to change another Bot's. A Bot adds a project only if it can find it,
+on its own machine or on a linked one.
+
+The plus button opens a search over the projects of every connected machine: type part of a
+project's or a machine's name. A project's settings page shows which Bots look after it. A listed
+project that was deleted shows as gone, and one on a machine you are not connected to shows as not
+connected; both can be removed.
+
 ## Needs you
 
 Above the Bots, **Needs you** lists what waits on you across every Bot, newest first: approvals,
