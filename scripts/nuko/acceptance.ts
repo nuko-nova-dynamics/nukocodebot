@@ -23,17 +23,17 @@ export const upstreamUrl = "https://github.com/pingdotgg/t3code.git";
 
 export function fetchUpstream(repo: string, remote: string): UpstreamTips {
   const ref = (name: string) => `refs/remotes/upstream/${name}`;
-  git(
-    repo,
-    "fetch",
-    "--no-tags",
-    remote,
-    ...Object.values(upstreamRefs).map((name) => `+refs/heads/${name}:${ref(name)}`),
-  );
-  return {
-    bots: git(repo, "rev-parse", ref(upstreamRefs.bots)),
-    main: git(repo, "rev-parse", ref(upstreamRefs.main)),
-  };
+  const fetch = (name: string) =>
+    git(repo, "fetch", "--no-tags", remote, `+refs/heads/${name}:${ref(name)}`);
+  fetch(upstreamRefs.main);
+  const main = git(repo, "rev-parse", ref(upstreamRefs.main));
+  // Upstream deleted its bots branch on 2026-11-29. While it is absent there is one upstream
+  // line, so the bots tip is main's; a branch that comes back is followed again.
+  const listed = run(repo, "git", ["ls-remote", "--heads", remote, upstreamRefs.bots]);
+  if (listed.status !== 0) throw new Error("Could not list upstream branches.");
+  if (listed.stdout.trim() === "") return { bots: main, main };
+  fetch(upstreamRefs.bots);
+  return { bots: git(repo, "rev-parse", ref(upstreamRefs.bots)), main };
 }
 
 export function readAcceptance(repo: string, root: string) {
