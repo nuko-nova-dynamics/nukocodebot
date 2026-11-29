@@ -70,7 +70,9 @@ export function verifyUpdate(
     if (common.status === 1) continue;
     if (common.status !== 0) throw new Error(`Could not compare upstream ${name} history.`);
     for (const sha of common.stdout.trim().split("\n")) {
-      if (!ancestor(repo, sha, accepted[name]))
+      // Upstream rebases its bots branch onto its main, so a commit Nuko shares with one line
+      // may have been accepted through the other.
+      if (!upstreamNames.some((line) => ancestor(repo, sha, accepted[line])))
         throw new Error(`Nuko main contains unaccepted upstream ${name} commit ${sha}.`);
     }
   }
