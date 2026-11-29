@@ -43,6 +43,7 @@ import {
 } from "./ThreadNotificationCoordinator.logic";
 import { toastManager } from "./ui/toast";
 import { isQuietRoutineRun } from "../nuko/routines/routineNotifications"; // nuko:
+import { nukoPresents } from "../nuko/notifications/threadNotifications"; // nuko:
 
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
@@ -143,6 +144,7 @@ export function startThreadNotifications(
         .has(threadKey({ environmentId, threadId: thread.id }))
     )
       return;
+    if (!nukoPresents(registry, environmentId, state.raw, kind, status)) return; // nuko:
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
     const title =

@@ -62,3 +62,24 @@ Above the Bots, **Needs you** lists what waits on you across every Bot, newest f
 questions, guest messages, and messages from a Bot you have not read, including a new Bot's
 first message. Each row names the Bot. Opening a row opens
 that Bot's chat, where you answer it.
+
+## What notifies you
+
+Each Bot has a **Notifications** section on its page. For each kind of thing it can bring you, pick
+**Notify** (a notification and Needs you), **List only** (Needs you, no notification) or **Off**
+(neither):
+
+- **Messages**: what the Bot tells you. A routine's results reach you this way.
+- **Questions** and **Approvals**: these never go below List only, so nothing waiting on you is
+  hidden. A worker's question is listed as soon as it is asked. A worker's approval goes to its Bot
+  first. It reaches you once the Bot asks you about it, at once when it asks for a person (an app,
+  or Nuko itself), or when the Bot has not handled it within three minutes.
+- **Routine approvals**: a routine change that waits for your OK. List only unless you change it.
+- **Failed nights**: shown on the chief only, for its report of a failed nightly update.
+
+**Quiet hours** turn Notify into List only between the start and end you pick, in the time zone
+shown. A Bot with nothing set behaves as before.
+
+You can also tell a Bot in its chat, such as "keep your routine results in the list, no
+notifications". It changes only what you asked, and only when your own message asks. The chief can
+change another Bot's settings the same way.

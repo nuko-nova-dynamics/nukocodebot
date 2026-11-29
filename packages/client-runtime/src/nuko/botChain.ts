@@ -2,6 +2,9 @@ import {
   applyNukoBotChainUpdate,
   type NukoBotChainUpdate,
   type NukoBotTreeEntry,
+  nukoApprovalSurfacesAt,
+  nukoBotMessageKind,
+  nukoNotifyLevel,
   nukoReportsTo,
   type RuntimeRequestId,
   type ScopedThreadRef,
@@ -85,6 +88,8 @@ export interface NukoNeedsYouItem<T> {
   readonly since: string;
   /** The Bot's question to the user about its worker's approval. */
   readonly question?: string;
+  /** For a worker's approval: when it became the user's (epoch ms), for notifying once. */
+  readonly surfacedAt?: number;
   /** The worker's approval the row stands for, so its Yes and No answer that exact request. */
   readonly approval?: {
     readonly thread: ScopedThreadRef;
@@ -112,8 +117,9 @@ const requestTime = (thread: WaitingThread) => {
 };
 
 /**
- * What a thread waits on the user for, if anything. A worker's questions and approvals are its
- * Bot's; its approvals reach the user through `nukoWorkerApprovalItems`.
+ * What a thread waits on the user for, if anything. A worker's approvals are its Bot's first; they
+ * reach the user through `nukoWorkerApprovalItems`. A worker's question notifies the user at once,
+ * so it is listed at once: something waiting on the user is never invisible.
  */
 function waitingOn(
   thread: WaitingThread,
@@ -121,8 +127,7 @@ function waitingOn(
 ): Pick<NukoNeedsYouItem<unknown>, "kind" | "since"> | null {
   if (thread.hasPendingApprovals && !asWorker)
     return { kind: "approval", since: requestTime(thread) };
-  if (thread.hasPendingUserInput && !asWorker)
-    return { kind: "question", since: requestTime(thread) };
+  if (thread.hasPendingUserInput) return { kind: "question", since: requestTime(thread) };
   if (thread.pendingSubagentRequest != null) {
     return {
       kind: thread.pendingSubagentRequest === "approval" ? "approval" : "question",
@@ -133,10 +138,15 @@ function waitingOn(
   return null;
 }
 
-/** A message the Bot sent that the user has not read; a Bot never opened has read nothing. */
+/**
+ * A message the Bot sent that the user has not read; a Bot never opened has read nothing. A kind
+ * of message Julio turned off for this Bot is not listed.
+ */
 function nukoUnreadBotMessage(
   bot: Pick<EnvironmentThreadShell, "botConfig" | "lastVisitedAt">,
 ): string | null {
+  const kind = nukoBotMessageKind(bot.botConfig);
+  if (nukoNotifyLevel(bot.botConfig?.notifications, kind) === "off") return null;
   const messagedAt = bot.botConfig?.messagedAt;
   if (messagedAt === undefined || Number.isNaN(Date.parse(messagedAt))) return null;
   if (!bot.lastVisitedAt) return messagedAt;
@@ -177,7 +187,9 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
     if (own !== null) items.push({ key, bot, worker: null, ...own });
     else if (unread !== null)
       items.push({ key, bot, worker: null, kind: "message", since: unread });
-    for (const worker of botWorkersBoard(groups, key).needsYou) {
+    const board = botWorkersBoard(groups, key);
+    // The board keeps a worker with a question working, since its Bot answers it first.
+    for (const worker of [...board.needsYou, ...board.working]) {
       const waiting = waitingOn(worker, true);
       if (waiting !== null) items.push({ key: keyOf(worker), bot, worker, ...waiting });
     }
@@ -186,11 +198,8 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
   return items.sort((left, right) => right.since.localeCompare(left.since));
 }
 
-/**
- * How long a Bot has to answer or ask about its worker's approval before the approval reaches the
- * user anyway, as when its wake failed or it is busy. Shorter would flash rows the Bot handles.
- */
-export const NUKO_BOT_APPROVAL_GRACE_MS = 3 * 60_000;
+/** Shorter would flash rows the Bot handles. The rule lives with the notification settings. */
+export { NUKO_BOT_APPROVAL_GRACE_MS } from "@t3tools/contracts";
 
 /** A worker's open approval, with the Bot it belongs to. */
 export interface NukoBotWorkerRequest {
@@ -253,8 +262,14 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
     const asked = bot.botConfig?.approvalQuestions?.find(
       (open) => open.threadId === worker.id && open.requestId === approval.requestId,
     );
-    const due = Date.parse(approval.createdAt) + NUKO_BOT_APPROVAL_GRACE_MS;
-    if (asked === undefined && !forPerson(request) && !(now >= due)) {
+    const createdAt = Date.parse(approval.createdAt);
+    const person = forPerson(request);
+    const due = nukoApprovalSurfacesAt({
+      asked: asked !== undefined,
+      forPerson: person,
+      createdAt,
+    });
+    if (!(now >= due)) {
       if (!Number.isNaN(due))
         nextChangeAt = nextChangeAt === null ? due : Math.min(nextChangeAt, due);
       continue;
@@ -265,6 +280,7 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
       worker,
       kind: "approval",
       since: asked?.askedAt ?? approval.createdAt,
+      surfacedAt: asked !== undefined ? Date.parse(asked.askedAt) : person ? createdAt : due,
       ...(asked === undefined
         ? {}
         : {

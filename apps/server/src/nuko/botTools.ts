@@ -6,6 +6,7 @@ import {
   nukoBotProjectLookupHandler,
   nukoBotProjectsUpdateHandler,
 } from "./botProjectsTool.ts";
+import { NukoBotNotificationsTool, nukoBotNotificationsHandler } from "./notifications/tools.ts";
 
 /** Nuko's tools in upstream's Bot toolkit, listed to Bots only. */
 export const NukoBotTools = [
@@ -13,6 +14,7 @@ export const NukoBotTools = [
   NukoBotApproval,
   NukoBotProjectsUpdate,
   NukoBotProjectLookup,
+  NukoBotNotificationsTool,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -20,4 +22,5 @@ export const nukoBotHandlers = {
   t3_bot_approval: nukoBotApprovalHandler,
   t3_bot_projects_update: nukoBotProjectsUpdateHandler,
   t3_bot_project_lookup: nukoBotProjectLookupHandler,
+  t3_bot_notifications: nukoBotNotificationsHandler,
 };

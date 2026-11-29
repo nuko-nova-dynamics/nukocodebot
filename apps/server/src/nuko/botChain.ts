@@ -5,6 +5,7 @@ import {
   nukoChainOfConfig,
   nukoChief,
   nukoDirectReports,
+  nukoNotificationsRefusal,
   nukoReportsTo,
   nukoRestoreRepair,
   type OrchestrationV2AppThread,
@@ -73,12 +74,25 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   if (update === undefined) return;
   if (thread.botConfig == null)
     return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
+  const { messagedKind, ...settings } = update;
   if (
     command.botMuteChildren !== undefined ||
     command.botAvatar !== undefined ||
-    command.botMessagedAt !== undefined
+    (command.botMessagedAt !== undefined &&
+      Object.values(settings).some((value) => value !== undefined)) ||
+    (messagedKind !== undefined && command.botMessagedAt === undefined)
   ) {
     return yield* Effect.fail("Change a Bot's place in the chain on its own.");
+  }
+  // Notification settings and the message mark do not touch the chain, so no roster is read.
+  if (
+    settings.reportsTo === undefined &&
+    settings.title === undefined &&
+    settings.chief === undefined
+  ) {
+    const refusal = nukoNotificationsRefusal(settings.notifications);
+    if (refusal !== null) return yield* Effect.fail(refusal);
+    return;
   }
   const bots = yield* liveRoster(projectionStore);
   const refusal = nukoBotChainRefusal({ botId: command.threadId, update, bots });
@@ -252,7 +266,15 @@ export const nukoBotConfigPatch = (
 ): { readonly botConfig?: ThreadBotConfig } => {
   if (thread.botConfig == null) return {};
   if (command.nukoBotChain !== undefined)
-    return { botConfig: applyNukoBotChainUpdate(thread.botConfig, command.nukoBotChain) };
+    return {
+      // The check lets only `messagedAt` arrive with a Nuko change, so it is kept here.
+      botConfig: applyNukoBotChainUpdate(
+        command.botMessagedAt === undefined
+          ? thread.botConfig
+          : { ...thread.botConfig, messagedAt: command.botMessagedAt },
+        command.nukoBotChain,
+      ),
+    };
   if (command.nukoApprovalQuestions === undefined) return {};
   const { approvalQuestions: _old, ...rest } = thread.botConfig;
   return {

@@ -53,6 +53,7 @@ import {
   nukoWakesOnAnswer,
   nukoWorkerApprovalWake,
 } from "../nuko/approvalWake.ts"; // nuko:
+import { nukoMessagedKind } from "../nuko/notifications/messagedKind.ts"; // nuko:
 
 export interface BotWake {
   readonly botThreadId: ThreadId;
@@ -721,6 +722,7 @@ const make = Effect.gen(function* () {
       commandId: CommandId.make(`bot-messaged:${id}`),
       threadId,
       botMessagedAt: at,
+      ...nukoMessagedKind(message), // nuko:
     });
   });
 

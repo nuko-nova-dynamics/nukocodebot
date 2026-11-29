@@ -18,6 +18,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { NUKO_MAINTENANCE_MESSAGE_PREFIX } from "./notifications/messagedKind.ts";
 
 const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/));
 const Result = Schema.Struct({
@@ -144,7 +145,7 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
     if (result === null) continue;
     const marker = path.join(queue, `sent-${result.night}`);
     if (!(yield* fs.exists(marker))) {
-      const key = `nuko-maintenance:${result.night}`;
+      const key = `${NUKO_MAINTENANCE_MESSAGE_PREFIX}${result.night}`;
       const summary = `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`;
       const upstream =
         result.upstream.bots && result.upstream.main

@@ -207,6 +207,45 @@ it.effect("repairs a restored Bot instead of letting it break the chain", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("saves notification settings and marks a failed-night message with its messagedAt", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* t.create(named("nico"), { ...bot, chief: true });
+    const notifications = {
+      message: "list",
+      quietHours: { start: "22:00", end: "07:00", timeZone: "America/New_York" },
+    } as const;
+    yield* t.chain(named("nico"), { notifications });
+    assert.deepEqual(yield* t.configOf(named("nico")), { ...bot, chief: true, notifications });
+    const refused = (update: NukoBotChainUpdate) =>
+      Effect.exit(t.chain(named("nico"), update)).pipe(Effect.map(Exit.isFailure));
+    assert.isTrue(
+      yield* refused({
+        notifications: { quietHours: { start: "22:00", end: "07:00", timeZone: "Mars/Olympus" } },
+      }),
+    );
+    // Only the server marks a message, and only together with messagedAt.
+    assert.isTrue(yield* refused({ messagedKind: "failedNight" }));
+
+    const messagedAt = "2026-11-28T08:00:00.000Z";
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("nuko:messaged"),
+      threadId: named("nico"),
+      botMessagedAt: messagedAt,
+      nukoBotChain: { messagedKind: "failedNight" },
+    });
+    assert.deepEqual(yield* t.configOf(named("nico")), {
+      ...bot,
+      chief: true,
+      notifications,
+      messagedAt,
+      messagedKind: "failedNight",
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("keeps a Bot's projects through the chain update, one entry at a time", () =>
   Effect.gen(function* () {
     const t = yield* harness;

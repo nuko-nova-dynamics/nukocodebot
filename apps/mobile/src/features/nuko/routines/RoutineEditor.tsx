@@ -38,7 +38,7 @@ import { routineEnvironment } from "./routinesState";
 
 const NO_PROJECT = "no-project";
 
-function timeOfDayDate(value: string): Date {
+export function timeOfDayDate(value: string): Date {
   const [hours, minutes] = value.split(":").map(Number);
   const time = new Date();
   time.setHours(
@@ -50,7 +50,7 @@ function timeOfDayDate(value: string): Date {
   return time;
 }
 
-function formatTimeOfDay(value: string): string {
+export function formatTimeOfDay(value: string): string {
   return timeOfDayDate(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
@@ -474,7 +474,7 @@ function RowContent(props: {
 
 const ROW_CLASS = "min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-70";
 
-function MenuRow(props: {
+export function MenuRow(props: {
   readonly label: string;
   readonly value: string;
   readonly actions: MenuAction[];
@@ -504,7 +504,7 @@ function MenuRow(props: {
   );
 }
 
-function PickerRow(props: {
+export function PickerRow(props: {
   readonly label: string;
   readonly value: string;
   readonly disabled: boolean;

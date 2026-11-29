@@ -7,8 +7,10 @@ import {
   nukoBotProjectsAfter,
   nukoSameProject,
 } from "./nuko/botProjects.ts";
+import { NukoBotNotifications, nukoNotificationsRefusal } from "./nuko/notifications.ts";
 
 export * from "./nuko/botProjects.ts";
+export * from "./nuko/notifications.ts";
 
 export const NUKO_BOT_TITLE_MAX_CHARS = 80;
 
@@ -27,6 +29,10 @@ export const NukoBotChainFields = {
   title: Schema.optional(NukoBotTitle),
   /** The one Bot at the top. It reports to no one. */
   chief: Schema.optional(Schema.Literal(true)),
+  /** What reaches Julio from this Bot and how. Absent: everything as before these settings. */
+  notifications: Schema.optional(NukoBotNotifications),
+  /** Set with `messagedAt` when that message reported a failed night. */
+  messagedKind: Schema.optional(Schema.Literal("failedNight")),
   /** The projects it looks after. Absent: none, and the Bot behaves as one without a list. */
   projects: Schema.optional(Schema.Array(NukoBotProject)),
 };
@@ -39,6 +45,10 @@ export const NukoBotChainUpdate = Schema.Struct({
   reportsTo: Schema.optional(Schema.NullOr(ThreadId)),
   title: Schema.optional(Schema.NullOr(NukoBotTitle)),
   chief: Schema.optional(Schema.Boolean),
+  /** Replaces all of the Bot's notification settings; null restores the defaults. */
+  notifications: Schema.optional(Schema.NullOr(NukoBotNotifications)),
+  /** Only the server sets it, together with `messagedAt`. */
+  messagedKind: Schema.optional(Schema.NullOr(Schema.Literal("failedNight"))),
   addProject: Schema.optional(NukoBotProject),
   removeProject: Schema.optional(NukoBotProject),
 });
@@ -48,6 +58,8 @@ export interface NukoChainConfig {
   readonly reportsTo?: string | undefined;
   readonly title?: string | undefined;
   readonly chief?: true | undefined;
+  readonly notifications?: NukoBotNotifications | undefined;
+  readonly messagedKind?: "failedNight" | undefined;
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
 }
 
@@ -134,6 +146,8 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     reportsTo: oldReportsTo,
     title: oldTitle,
     chief: oldChief,
+    notifications: oldNotifications,
+    messagedKind: oldMessagedKind,
     projects: oldProjects,
     ...rest
   } = config;
@@ -141,6 +155,9 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const reportsTo =
     chief === true ? undefined : update.reportsTo === undefined ? oldReportsTo : update.reportsTo;
   const title = update.title === undefined ? oldTitle : update.title;
+  const notifications =
+    update.notifications === undefined ? oldNotifications : update.notifications;
+  const messagedKind = update.messagedKind === undefined ? oldMessagedKind : update.messagedKind;
   const projects = nukoBotProjectsAfter(oldProjects, {
     add: update.addProject,
     remove: update.removeProject,
@@ -150,6 +167,8 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(reportsTo == null ? {} : { reportsTo }),
     ...(title == null ? {} : { title }),
     ...(chief === true ? { chief } : {}),
+    ...(notifications == null ? {} : { notifications }),
+    ...(messagedKind == null ? {} : { messagedKind }),
     ...(projects.length === 0 ? {} : { projects }),
   } as unknown as C;
 }
@@ -162,6 +181,8 @@ export function nukoBotChainRefusal(input: {
 }): string | null {
   const bot = input.bots.find((candidate) => candidate.id === input.botId);
   if (bot === undefined) return `Thread ${input.botId} is not a live Bot.`;
+  const notificationsRefusal = nukoNotificationsRefusal(input.update.notifications);
+  if (notificationsRefusal !== null) return notificationsRefusal;
   const updated = { ...bot, botConfig: applyNukoBotChainUpdate(bot.botConfig ?? {}, input.update) };
   if (input.update.chief === true) {
     const other = input.bots.find(

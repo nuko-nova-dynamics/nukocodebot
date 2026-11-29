@@ -1,4 +1,9 @@
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type NukoBotNotifications,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -32,6 +37,7 @@ function shell(
     readonly updatedAt?: string;
     readonly messagedAt?: string;
     readonly lastVisitedAt?: string | null;
+    readonly notifications?: NukoBotNotifications;
   } = {},
 ): EnvironmentThreadShell {
   const pending = options.approval === true || options.question === true;
@@ -47,6 +53,9 @@ function shell(
             enabled: true,
             muteChildren: false,
             ...(options.messagedAt === undefined ? {} : { messagedAt: options.messagedAt }),
+            ...(options.notifications === undefined
+              ? {}
+              : { notifications: options.notifications }),
             ...(options.bot.chief === true ? { chief: true } : {}),
             ...(options.bot.reportsTo === undefined
               ? {}
@@ -147,7 +156,7 @@ describe("nukoNeedsYou", () => {
         requestedAt: "2026-11-03T12:00:00.000Z",
       }),
       shell("guest-chat", { under: "ada", guests: 1, updatedAt: "2026-11-04T00:00:00.000Z" }),
-      // A worker's question is its Bot's to answer.
+      // A worker's question notifies Julio, so it is listed too.
       shell("pick-fixture", {
         under: "ada",
         question: true,
@@ -166,9 +175,28 @@ describe("nukoNeedsYou", () => {
       ).map((item) => [item.bot.id, item.worker?.id ?? null, item.kind, item.question ?? null]),
     ).toEqual([
       ["ada", "force-push", "approval", "Allow force-push? Yes / No"],
+      ["ada", "pick-fixture", "question", null],
       ["bea", null, "message", null],
       ["ada", "guest-chat", "guest", null],
       ["nico", null, "question", null],
+    ]);
+  });
+
+  it("leaves out a message Julio turned off for that Bot, never what waits on him", () => {
+    const groups = groupBots([
+      shell("quiet", {
+        bot: {},
+        messagedAt: "2026-11-05T00:00:00.000Z",
+        notifications: { message: "off" },
+      }),
+      shell("asks", {
+        bot: {},
+        question: true,
+        notifications: { message: "off", question: "list" },
+      }),
+    ]);
+    expect(nukoNeedsYou(groups).map((item) => [item.bot.id, item.kind])).toEqual([
+      ["asks", "question"],
     ]);
   });
 });
@@ -257,9 +285,10 @@ describe("nukoWorkerApprovalItems", () => {
     const due = rows([request("ada", "run-tests", createdAt)], waiting.nextChangeAt!);
     expect(due.items).toMatchObject([{ worker: { id: "run-tests" }, kind: "approval" }]);
     expect(due.items[0]?.question).toBeUndefined();
-    // An approval meant for a person never waits on the Bot.
-    expect(
-      rows([request("ada", "run-tests", createdAt, { kind: "mcp-elicitation" })]).items,
-    ).toHaveLength(1);
+    expect(due.items[0]?.surfacedAt).toBe(waiting.nextChangeAt);
+    // An approval meant for a person never waits on the Bot, and surfaced when it arrived.
+    const person = rows([request("ada", "run-tests", createdAt, { kind: "mcp-elicitation" })]);
+    expect(person.items).toHaveLength(1);
+    expect(person.items[0]?.surfacedAt).toBe(Date.parse(createdAt));
   });
 });
