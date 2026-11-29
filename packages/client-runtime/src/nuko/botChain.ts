@@ -2,6 +2,8 @@ import {
   applyNukoBotChainUpdate,
   type NukoBotChainUpdate,
   type NukoBotTreeEntry,
+  nukoApprovalIsForPerson,
+  nukoApprovalOffers,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
   nukoNotifyLevel,
@@ -227,15 +229,6 @@ export function createNukoBotsWorkerRequestsAtom(
     family(JSON.stringify(bots.map((bot) => scopeThreadRef(bot.environmentId, bot.id))));
 }
 
-const offers = (options: BotWorkerRequest["approval"]["options"], decision: "accept" | "decline") =>
-  options === undefined || options.some((option) => option.decision === decision);
-
-/** An approval only a person answers: an app's or Nuko's own question, never the Bot's. */
-const forPerson = (request: BotWorkerRequest) =>
-  request.approval.requestKind === "mcp-elicitation" ||
-  request.approval.pushHooks !== undefined ||
-  request.approval.appName !== undefined;
-
 /**
  * The needs-you rows for the Bots' workers' approvals, matched on worker and request: one the Bot
  * asked about shows its question and answers that request; one it has not handled shows once
@@ -263,7 +256,7 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
       (open) => open.threadId === worker.id && open.requestId === approval.requestId,
     );
     const createdAt = Date.parse(approval.createdAt);
-    const person = forPerson(request);
+    const person = nukoApprovalIsForPerson(approval.requestKind, approval);
     const due = nukoApprovalSurfacesAt({
       asked: asked !== undefined,
       forPerson: person,
@@ -291,8 +284,8 @@ export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
               live: approval.responseCapability === "live",
               // A request that offers no one-time accept (only "always allow") gets no Yes: Julio
               // answers it on the worker, where every choice it offers is shown.
-              yes: offers(approval.options, "accept"),
-              no: offers(approval.options, "decline"),
+              yes: nukoApprovalOffers(approval.options, "accept"),
+              no: nukoApprovalOffers(approval.options, "decline"),
             },
           }),
     });

@@ -1,4 +1,5 @@
 import {
+  nukoApprovalIsForPerson,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
   type NukoNotifyBotConfig,
@@ -65,7 +66,7 @@ const ownerIsGone = (bot: { readonly archivedAt?: unknown; readonly botConfig?: 
 
 /** Whether an approval asks for a person (an app, or Nuko itself), as the Bot's rules read it. */
 const forPerson = (threads: Threads, threadId: ThreadId, request: { id: string; kind: string }) =>
-  request.kind === "mcp-elicitation"
+  nukoApprovalIsForPerson(request.kind)
     ? Effect.succeed(true)
     : threads
         .getThreadRecords(threadId, ["turnItems"], { turnItemTypes: ["approval_request"] })
@@ -75,7 +76,7 @@ const forPerson = (threads: Threads, threadId: ThreadId, request: { id: string; 
               (item) =>
                 item.type === "approval_request" &&
                 item.requestId === request.id &&
-                (item.pushHooks !== undefined || Boolean(item.appName)),
+                nukoApprovalIsForPerson(request.kind, item),
             ),
           ),
           Effect.catchCause(() => Effect.succeed(false)),

@@ -1,0 +1,334 @@
+import { assert, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  EventId,
+  NodeId,
+  NUKO_BOT_APPROVAL_GRACE_MS,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2ThreadShell,
+  type ProviderApprovalDecision,
+  ProviderSessionId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  type ThreadBotConfig,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { RoutineEvents } from "../routines/RoutineEvents.ts";
+import {
+  ensureRoutineTables,
+  insertRoutineOwner,
+  updateRoutineOwner,
+} from "../routines/routineStore.ts";
+import { type NukoPushEventItem, runNukoPushEvents } from "./events.ts";
+
+const environmentId = EnvironmentId.make("env-home");
+const botId = ThreadId.make("thread-bot");
+const standbyId = ThreadId.make("thread-standby");
+const workerId = ThreadId.make("thread-worker");
+const baseTime = Date.parse("2026-11-29T02:58:00.000Z");
+const timeText = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
+const botConfig = (input: Partial<ThreadBotConfig> = {}): ThreadBotConfig => ({
+  enabled: true,
+  muteChildren: false,
+  ...input,
+});
+
+const createShell = (
+  id: ThreadId,
+  input: Partial<OrchestrationV2ThreadShell> = {},
+): OrchestrationV2ThreadShell =>
+  ({
+    id,
+    title: "Nico",
+    lineage: { parentThreadId: null, relationshipToParent: null },
+    pendingRuntimeRequest: null,
+    archivedAt: null,
+    deletedAt: null,
+    ...input,
+  }) as OrchestrationV2ThreadShell;
+
+const setup = Effect.fnUntraced(function* () {
+  yield* TestClock.setTime(baseTime);
+  const sql = yield* SqlClient.SqlClient;
+  yield* ensureRoutineTables(sql);
+  const changes = yield* PubSub.sliding<void>(1);
+  const stream = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+  const deliveries = yield* Queue.unbounded<NukoPushEventItem>();
+  const bot = createShell(botId, { botConfig: botConfig() });
+  const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+    [bot.id, bot],
+    [workerId, createShell(workerId, { groupedUnderThreadId: bot.id })],
+  ]);
+  const requests = new Map<RuntimeRequestId, ProjectionStore.ProjectionRuntimeResponseContext>();
+
+  yield* runNukoPushEvents((item) => Queue.offer(deliveries, item).pipe(Effect.asVoid)).pipe(
+    Effect.provideService(Orchestrator.OrchestratorV2, {
+      streamDomainEvents: Stream.fromQueue(stream),
+    } as Orchestrator.OrchestratorV2["Service"]),
+    Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+      getThreadShell: (id) => Effect.sync(() => shells.get(id) ?? null),
+      getRuntimeResponseContext: (_threadId, requestId) =>
+        Effect.sync(
+          () =>
+            requests.get(requestId) ?? {
+              request: undefined,
+              node: undefined,
+              item: undefined,
+              session: undefined,
+            },
+        ),
+    } as ProjectionStore.ProjectionStoreV2["Service"]),
+    Effect.provideService(RoutineEvents, { changed: changes, ownersChanged: changes }),
+    Effect.provideService(ServerEnvironment.ServerEnvironment, {
+      getEnvironmentId: Effect.succeed(environmentId),
+      getDescriptor: Effect.die("Descriptor was requested"),
+    }),
+    Effect.forkScoped({ startImmediately: true }),
+  );
+
+  const emit = Effect.fnUntraced(function* (threadId: ThreadId, type: string, payload: unknown) {
+    const now = yield* Clock.currentTimeMillis;
+    yield* Queue.offer(stream, {
+      id: EventId.make(`${type}:${threadId}:${now}`),
+      threadId,
+      occurredAt: DateTime.makeUnsafe(now),
+      type,
+      payload,
+    } as OrchestrationV2DomainEvent);
+  });
+  const setBot = Effect.fnUntraced(function* (configuration: ThreadBotConfig, id = botId) {
+    const updated = createShell(id, { botConfig: configuration });
+    shells.set(updated.id, updated);
+    yield* emit(updated.id, "thread.metadata-updated", updated);
+  });
+  const request = Effect.fnUntraced(function* (input: {
+    id: string;
+    choices?: readonly ProviderApprovalDecision[];
+    createdAt?: number;
+    kind?: OrchestrationV2RuntimeRequest["kind"];
+    threadId?: ThreadId;
+    withCard?: boolean;
+  }) {
+    const requestId = RuntimeRequestId.make(input.id);
+    const at = input.createdAt ?? (yield* Clock.currentTimeMillis);
+    const threadId = input.threadId ?? workerId;
+    const sessionId = ProviderSessionId.make("session-provider");
+    const runtime: OrchestrationV2RuntimeRequest = {
+      id: requestId,
+      nodeId: NodeId.make(`node-${requestId}`),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: input.kind ?? "command",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId: sessionId },
+      createdAt: DateTime.makeUnsafe(at),
+      resolvedAt: null,
+    };
+    const item = {
+      type: runtime.kind === "user_input" ? "user_input_request" : "approval_request",
+      status: "waiting",
+      requestId,
+      options: input.choices?.map((decision) => ({ decision, label: decision })),
+    } as ProjectionStore.ProjectionRuntimeResponseContext["item"];
+    const context = {
+      request: runtime,
+      item: input.withCard === false ? undefined : item,
+      node: undefined,
+      session: {
+        id: sessionId,
+        status: "waiting",
+      } as ProjectionStore.ProjectionRuntimeResponseContext["session"],
+    };
+    requests.set(requestId, context);
+    yield* emit(threadId, "runtime-request.updated", runtime);
+    return {
+      requestId,
+      publishCard: Effect.sync(() => requests.set(requestId, { ...context, item })).pipe(
+        Effect.andThen(emit(threadId, "turn-item.updated", item)),
+      ),
+      resolve: Effect.sync(() =>
+        requests.set(requestId, {
+          ...context,
+          request: { ...runtime, status: "resolved" },
+        }),
+      ),
+    };
+  });
+
+  return { setBot, request, shells, changes, next: Queue.take(deliveries), sql, emit };
+});
+
+it.effect("uses live messages and checks quiet hours again when a send starts", () =>
+  Effect.gen(function* () {
+    const { setBot, next, shells } = yield* setup();
+    const at = timeText(baseTime);
+    const quiet = { start: "22:00", end: "07:00", timeZone: "America/New_York" };
+    yield* setBot(botConfig({ messagedAt: timeText(baseTime - 1) }));
+    yield* setBot(
+      botConfig({
+        messagedAt: at,
+        standbyOf: { homeEnvironmentId: environmentId, botThreadId: botId },
+      }),
+      standbyId,
+    );
+    yield* setBot(
+      botConfig({
+        chief: true,
+        messagedAt: at,
+        messagedKind: "failedNight",
+        notifications: { quietHours: quiet },
+      }),
+    );
+
+    const item = yield* next;
+    const alert = yield* item.read;
+    assert.equal(alert?.kind, "alert");
+    assert.equal(alert?.payload.body.environmentId, environmentId);
+    assert.equal(alert?.expiration, (baseTime + 2 * 60_000) / 1_000);
+    if (alert?.kind !== "alert") throw new Error("Expected an alert");
+    assert.equal(alert.payload.body.kind, "failedNight");
+    assert.equal(alert.payload.body.botThreadId, botId);
+
+    yield* TestClock.adjust("2 minutes");
+    const background = yield* item.read;
+    assert.equal(background?.kind, "background");
+    assert.deepEqual(background?.payload, {
+      aps: { "content-available": 1 },
+      body: { nukoPush: 1, environmentId },
+    });
+    const shell = shells.get(botId)!;
+    shells.set(botId, { ...shell, lastVisitedAt: DateTime.makeUnsafe(baseTime + 1) });
+    assert.isNull(yield* item.read);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("waits for the worker's exact approval and exposes only its offered actions", () =>
+  Effect.gen(function* () {
+    const { setBot, request, next } = yield* setup();
+    const old = yield* request({ id: "old", createdAt: baseTime - 1 });
+    yield* setBot(
+      botConfig({
+        approvalQuestions: [
+          {
+            threadId: workerId,
+            requestId: old.requestId,
+            askedAt: timeText(baseTime - 1),
+            question: "Old?",
+          },
+        ],
+      }),
+    );
+    const command = yield* request({
+      id: "command",
+      choices: ["accept", "decline"],
+      withCard: false,
+    });
+    yield* setBot(
+      botConfig({
+        approvalQuestions: [
+          {
+            threadId: workerId,
+            requestId: command.requestId,
+            askedAt: timeText(baseTime),
+            question: "Proceed?",
+          },
+        ],
+      }),
+    );
+    const marker = yield* request({ id: "card-order-marker", kind: "user_input" });
+    const preceding = yield* (yield* next).read;
+    if (preceding?.kind !== "alert") throw new Error("Expected the question alert");
+    assert.equal(preceding.payload.body.requestId, marker.requestId);
+    yield* command.publishCard;
+
+    const item = yield* next;
+    const alert = yield* item.read;
+    if (alert?.kind !== "alert") throw new Error("Expected an approval alert");
+    assert.deepEqual(alert.payload.body, {
+      nukoPush: 1,
+      environmentId,
+      botThreadId: botId,
+      threadId: workerId,
+      requestId: command.requestId,
+      kind: "approval",
+      canApprove: true,
+    });
+    assert.equal(alert.payload.aps.category, "NUKO_APPROVAL");
+
+    yield* command.resolve;
+    const onlyAlways = yield* request({
+      id: "persistent",
+      choices: ["acceptAlways", "decline"],
+      kind: "mcp-elicitation",
+    });
+    assert.isNull(yield* item.read);
+    const other = yield* (yield* next).read;
+    if (other?.kind !== "alert") throw new Error("Expected a different approval alert");
+    assert.equal(other.payload.body.requestId, onlyAlways.requestId);
+    assert.isUndefined(other.payload.aps.category);
+    assert.isUndefined(other.payload.body.canApprove);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("surfaces a worker approval after grace and deduplicates repeated item updates", () =>
+  Effect.gen(function* () {
+    const { request, next } = yield* setup();
+    const waiting = yield* request({ id: "grace" });
+    yield* waiting.publishCard;
+    const question = yield* request({ id: "question", kind: "user_input" });
+    const initial = yield* (yield* next).read;
+    if (initial?.kind !== "alert") throw new Error("Expected a question alert");
+    assert.equal(initial.payload.body.kind, "question");
+    yield* TestClock.adjust(NUKO_BOT_APPROVAL_GRACE_MS);
+    const afterGrace = yield* (yield* next).read;
+    if (afterGrace?.kind !== "alert") throw new Error("Expected an approval alert");
+    assert.equal(afterGrace.payload.body.kind, "approval");
+    assert.equal(afterGrace.payload.body.requestId, waiting.requestId);
+    yield* waiting.publishCard;
+    yield* question.publishCard;
+    const person = yield* request({ id: "person", kind: "mcp-elicitation" });
+    const latest = yield* (yield* next).read;
+    if (latest?.kind !== "alert") throw new Error("Expected an approval alert");
+    assert.equal(latest.payload.body.requestId, person.requestId);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("uses routine approvals and silently refreshes by default", () =>
+  Effect.gen(function* () {
+    const { changes, next, sql } = yield* setup();
+    const taskId = ScheduledTaskId.make("task-1");
+    yield* insertRoutineOwner(sql, taskId, botId);
+    yield* updateRoutineOwner(sql, taskId, {
+      pending: {
+        requestedAt: timeText(baseTime),
+        title: "Check CI",
+        prompt: "Check CI every minute.",
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: null,
+        enabled: true,
+      },
+    });
+    yield* PubSub.publish(changes, undefined);
+    const item = yield* next;
+    assert.deepEqual((yield* item.read)?.payload, {
+      aps: { "content-available": 1 },
+      body: { nukoPush: 1, environmentId },
+    });
+    yield* updateRoutineOwner(sql, taskId, { pending: null });
+    assert.isNull(yield* item.read);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
