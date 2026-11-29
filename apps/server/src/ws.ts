@@ -149,6 +149,7 @@ import {
 } from "./nuko/serverUpdate.ts"; // nuko:
 import { routineRpcHandlers } from "./nuko/routines/routineRpc.ts";
 import { captureStandbyRpc, standbyRpcHandlers } from "./nuko/standby/rpc.ts"; // nuko:
+import { nukoBotChatRpcHandlers } from "./nuko/botChat/rpc.ts"; // nuko:
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -2758,6 +2759,7 @@ export const layerWsRpc = (
         ...(yield* routineRpcHandlers(currentSession.scopes)),
         ...(yield* nukoPushRpcHandlers(currentSession)), // nuko:
         ...(yield* standbyRpcHandlers), // nuko:
+        ...(yield* nukoBotChatRpcHandlers), // nuko:
         [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
         [WS_METHODS.providerUploadFeedback]:

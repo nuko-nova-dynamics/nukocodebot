@@ -4,10 +4,9 @@ const ACCEPTED_LIMIT = 2_000;
 const RETRY_AFTER = "30 seconds";
 
 /**
- * One ordered outbox per key. A call adds its items and, unless a send is already running for that
- * key, sends the outbox in order, `batchSize` at a time. Items leave it only once `send` succeeds.
- * After a failure the outbox tries again every 30 seconds until it is empty, so an outage delays
- * items but does not strand them; a full outbox drops its oldest items. The outbox lives in memory.
+ * One ordered in-memory outbox per key, sent in order `batchSize` at a time. Items leave only once
+ * `send` succeeds; after a failure it retries every 30 seconds, and a full outbox drops its oldest.
+ * `cancel` takes back an item not sent yet.
  */
 export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
   readonly engine: string;
@@ -39,7 +38,15 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
       return Effect.gen(function* () {
         while (box.items.length > 0) {
           const batch = box.items.slice(0, options.batchSize);
-          const sent = yield* Effect.result(options.send(key, batch));
+          for (const { id } of batch) inFlight.add(id);
+          markAttempted(batch.map(({ id }) => id));
+          const sent = yield* Effect.result(options.send(key, batch)).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                for (const { id } of batch) inFlight.delete(id);
+              }),
+            ),
+          );
           if (sent._tag === "Failure") return false;
           const done = new Set(batch.map(({ id }) => id));
           markAccepted(done);
@@ -81,7 +88,33 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
       Effect.asVoid,
     );
 
-  return Effect.fn("NukoMemory.outbox")(function* (key: K, items: ReadonlyArray<T>) {
+  // Ids in a batch being sent: too late to take back, maybe not held by the engine yet.
+  const inFlight = new Set<string>();
+  // Ids sent at least once. A send that timed out may still have reached the engine.
+  const attempted = new Set<string>();
+  const markAttempted = (ids: Iterable<string>) => {
+    for (const id of ids) attempted.add(id);
+    for (const id of attempted) {
+      if (attempted.size <= ACCEPTED_LIMIT) break;
+      attempted.delete(id);
+    }
+  };
+
+  /**
+   * Takes an item out of the outbox. `queued`: it was never sent, so the engine cannot hold it.
+   * `attempted`: a send was tried, so only the engine can say it does not hold it. `sending`: on
+   * its way now. `absent`: sent, or dropped.
+   */
+  const cancel = (key: K, id: string): "queued" | "attempted" | "sending" | "absent" => {
+    if (inFlight.has(id)) return "sending";
+    const box = outboxes.get(key);
+    const before = box?.items.length ?? 0;
+    if (box !== undefined) box.items = box.items.filter((item) => item.id !== id);
+    if ((box?.items.length ?? 0) === before) return "absent";
+    return attempted.has(id) ? "attempted" : "queued";
+  };
+
+  const enqueue = Effect.fn("NukoMemory.outbox")(function* (key: K, items: ReadonlyArray<T>) {
     let outbox = outboxes.get(key);
     if (outbox === undefined) {
       outbox = { items: [], sending: false, retrying: false };
@@ -98,4 +131,5 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
     }
     yield* drain(key, outbox);
   });
+  return Object.assign(enqueue, { cancel });
 }

@@ -4,6 +4,7 @@ import {
   NUKO_PUSH_RPC_SCOPES, // nuko:
   NUKO_STANDBY_RPC_SCOPES, // nuko:
   NUKO_STANDBY_CHAT_RPC_SCOPES, // nuko:
+  NUKO_BOT_CHAT_RPC_SCOPES, // nuko:
   type DeviceListInput,
   clientRpcRequiredScopes,
   containsSecretReference,
@@ -263,6 +264,7 @@ export const RPC_REQUIRED_SCOPES = {
   ...NUKO_PUSH_RPC_SCOPES, // nuko:
   ...NUKO_STANDBY_RPC_SCOPES, // nuko:
   ...NUKO_STANDBY_CHAT_RPC_SCOPES, // nuko:
+  ...NUKO_BOT_CHAT_RPC_SCOPES, // nuko:
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope {

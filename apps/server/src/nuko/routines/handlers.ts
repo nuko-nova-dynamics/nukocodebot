@@ -1,10 +1,16 @@
-import { OrchestratorMcpFailure, type Routine, type RoutineError } from "@t3tools/contracts";
+import {
+  type NukoBotChatEvent,
+  OrchestratorMcpFailure,
+  type Routine,
+  type RoutineError,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import { nukoClip } from "../botChat/clip.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { type RoutineSummary, RoutineToolkit } from "./tools.ts";
 
@@ -66,6 +72,14 @@ export const layer = McpToolAccess.toLayer(RoutineToolkit, {
     Effect.gen(function* () {
       const botThreadId = yield* callerBot;
       const routines = yield* RoutineService.RoutineService;
+      const before =
+        routineId === undefined
+          ? undefined
+          : (yield* routines
+              .list()
+              .pipe(Effect.orElseSucceed(() => ({ routines: [] })))).routines.find(
+              (routine) => routine.task.id === routineId,
+            );
       const routine = yield* routines
         .save(
           {
@@ -77,7 +91,32 @@ export const layer = McpToolAccess.toLayer(RoutineToolkit, {
           { kind: "bot" },
         )
         .pipe(Effect.mapError(routineFailure));
-      return yield* summarize(routine);
+      return { ...(yield* summarize(routine)), nukoChat: routineChatEvent(before, routine) };
     }),
   ),
 });
+
+/** The line the Bot's chat shows for a save: what changed, as Julio would ask about it. */
+export const routineChatEvent = (
+  before: Routine | undefined,
+  after: Routine,
+): Extract<NukoBotChatEvent, { readonly kind: "routine" }> => {
+  const action =
+    after.pendingChange !== null && before?.pendingChange === null
+      ? "waiting"
+      : before === undefined
+        ? after.pendingChange !== null
+          ? "waiting"
+          : "created"
+        : before.task.enabled && !after.task.enabled
+          ? "paused"
+          : !before.task.enabled && after.task.enabled
+            ? "resumed"
+            : "changed";
+  return {
+    kind: "routine",
+    action,
+    routineId: after.task.id,
+    title: nukoClip(after.pendingChange?.title ?? after.task.title, 300),
+  };
+};

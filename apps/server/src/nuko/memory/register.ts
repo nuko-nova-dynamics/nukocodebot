@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import { nukoMemorySaved } from "../botChat/chatEvents.ts";
 import * as BotMemory from "./BotMemory.ts";
 import type { BankDenied } from "./banks.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
@@ -41,16 +42,20 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
     Effect.gen(function* () {
       const threadId = yield* caller;
       const memory = yield* BotMemory.BotMemory;
-      yield* memory.remember(threadId, text).pipe(Effect.mapError(toolError));
-      return { saved: true as const };
+      const nukoChat = yield* nukoMemorySaved(threadId, "own", text, (saveId) =>
+        memory.remember(threadId, text, saveId).pipe(Effect.mapError(toolError)),
+      );
+      return { saved: true as const, nukoChat };
     }),
   ),
   t3_bot_share: McpToolAccess.actsAsCaller(({ text }) =>
     Effect.gen(function* () {
       const threadId = yield* caller;
       const memory = yield* BotMemory.BotMemory;
-      yield* memory.share(threadId, text).pipe(Effect.mapError(toolError));
-      return { saved: true as const };
+      const nukoChat = yield* nukoMemorySaved(threadId, "shared", text, (saveId) =>
+        memory.share(threadId, text, saveId).pipe(Effect.mapError(toolError)),
+      );
+      return { saved: true as const, nukoChat };
     }),
   ),
 });

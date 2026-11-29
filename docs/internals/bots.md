@@ -46,6 +46,14 @@ reaches the user from them only with `send_to_user`, so routine work makes no no
 on that rule; the server stamps `botConfig.messagedAt` when a Bot run settles having told the user
 something, and unread, web notifications and mobile cards key off that instead of a finished run.
 
+The chat also shows one line per action the user would otherwise ask about. The server decides
+which: Nuko's Bot tools (and `t3_thread_send` to another Bot) put a `nukoChat` event in their result
+([`contracts/nuko/botChat.ts`](../../packages/contracts/src/nuko/botChat.ts)), compaction keeps it,
+and the projection stores those items as inline work output, so they arrive with the first page of
+history instead of in a deferred work batch. Clients accept the event only from those tools. A
+proposed instruction change and an undoable memory save keep their state in Nuko's own tables, and
+only client RPCs decide them, so a Bot cannot apply its own proposal.
+
 ## Who may act as a Bot
 
 - MCP scopes carry `bot`, fixed when the thread's credential is issued, since a thread never changes

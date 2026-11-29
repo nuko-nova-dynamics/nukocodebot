@@ -1,6 +1,7 @@
 import {
   RoutinePendingChange,
   type RoutineResult,
+  type RoutineRun,
   type RoutineResultKind,
   ScheduledTaskId,
   ThreadId,
@@ -236,6 +237,41 @@ export const insertOccurrence = (
       ${occurrence.messageId}, ${occurrence.state},
       ${occurrence.startedAt}, ${occurrence.skipReason ?? null})
     ON CONFLICT (occurrence_id) DO NOTHING
+  `.pipe(Effect.andThen(pruneOccurrences(sql, occurrence.taskId)));
+
+/**
+ * How many finished occurrences a routine keeps. Far more than the run list shows, and more than
+ * any replayed delivery reaches back, so the insert's occurrence-id check still holds.
+ */
+const ROUTINE_RUNS_KEPT = 100;
+
+/**
+ * Deletes a routine's oldest finished occurrences beyond `keep`. An occurrence still launching or
+ * running, whose wake has not reached the Bot, or that is the newest started run, is never deleted.
+ */
+const pruneOccurrences = (
+  sql: SqlClient.SqlClient,
+  taskId: ScheduledTaskId,
+  keep: number = ROUTINE_RUNS_KEPT,
+) =>
+  sql`
+    DELETE FROM nuko_routine_runs
+    WHERE occurrence_id IN (
+      SELECT occurrence_id FROM (
+        SELECT occurrence_id, state, wake_state,
+          ROW_NUMBER() OVER (ORDER BY started_at DESC) AS position
+        FROM nuko_routine_runs WHERE task_id = ${taskId}
+      )
+      WHERE position > ${keep}
+        AND state IN ('settled', 'skipped', 'abandoned')
+        AND wake_state <> 'pending'
+    )
+    -- The newest started run sets the hourly limit for webhook routines (lastStartedAt).
+    AND occurrence_id NOT IN (
+      SELECT occurrence_id FROM nuko_routine_runs
+      WHERE task_id = ${taskId} AND state IN ('launching', 'running', 'settled')
+      ORDER BY started_at DESC LIMIT 1
+    )
   `.pipe(Effect.asVoid);
 
 export const findOccurrence = (sql: SqlClient.SqlClient, occurrenceId: string) =>
@@ -344,6 +380,52 @@ export const occurrenceSummaries = Effect.fn("RoutineStore.occurrenceSummaries")
       SELECT task_id, thread_id FROM nuko_routine_runs WHERE state IN ('launching', 'running')
     `;
   return { skips, active };
+});
+
+// A run's result or reason, clipped like the routine's last result.
+const RUN_TEXT_MAX_CHARS = 1_000;
+
+/** Every routine's latest `perRoutine` occurrences, newest first. */
+export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(function* (
+  sql: SqlClient.SqlClient,
+  perRoutine: number,
+) {
+  const rows = yield* sql<{
+    task_id: string;
+    thread_id: string | null;
+    state: string;
+    started_at: string;
+    settled_at: string | null;
+    skip_reason: string | null;
+    result_kind: string | null;
+    result_text: string | null;
+  }>`
+    SELECT task_id, thread_id, state, started_at, settled_at, skip_reason, result_kind,
+      substr(result_text, 1, ${RUN_TEXT_MAX_CHARS}) AS result_text
+    FROM (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC) AS position
+      FROM nuko_routine_runs
+    )
+    WHERE position <= ${perRoutine}
+    ORDER BY task_id, started_at DESC
+  `;
+  const byTask = new Map<string, RoutineRun[]>();
+  for (const row of rows) {
+    const runs = byTask.get(row.task_id) ?? [];
+    runs.push({
+      startedAt: row.started_at,
+      settledAt: row.settled_at,
+      state: row.state,
+      resultKind: row.result_kind,
+      text:
+        row.state === "skipped" || row.state === "abandoned"
+          ? (row.skip_reason ?? "")
+          : (row.result_text ?? ""),
+      threadId: row.thread_id === null ? null : ThreadId.make(row.thread_id),
+    });
+    byTask.set(row.task_id, runs);
+  }
+  return byTask;
 });
 
 /** Worker threads of runs that started since `since`, for clients to keep quiet. */

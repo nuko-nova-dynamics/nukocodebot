@@ -2,7 +2,8 @@
 
 Graphiti's own REST server is a reference implementation without authentication, and it queues
 episodes in memory. This one requires a bearer key, adds each episode before it answers, and skips
-an episode it already holds, so a caller can resend after a timeout or restart.
+an episode it already holds, so a caller can resend after a timeout or restart. It also removes an
+episode by the caller's id, for a Bot's Undo.
 """
 
 import asyncio
@@ -144,6 +145,30 @@ async def add_episode(episode: Episode, client: Client):
                 author=episode.author,
             )
     return {'added': True}
+
+
+class EpisodeRef(BaseModel):
+    group: str = Field(pattern=GROUP)
+    id: str = Field(min_length=1, max_length=200)
+
+
+@app.post('/v1/episodes/delete')
+async def delete_episode(ref: EpisodeRef, client: Client):
+    """Removes an episode and what only it supported, for Undo. An episode it never held is gone too.
+
+    graphiti-core keeps facts that other episodes also support, and does not reopen a fact this
+    episode ended.
+    """
+    name = episode_name(ref.id)
+    async with group_locks[ref.group]:
+        records, _, _ = await client.driver.clone(database=ref.group).execute_query(
+            'MATCH (e:Episodic {group_id: $group_id, name: $name}) RETURN e.uuid AS uuid',
+            group_id=ref.group,
+            name=name,
+        )
+        for record in records or []:
+            await client.remove_episode(record['uuid'], group_id=ref.group)
+    return {'deleted': True}
 
 
 def iso(value: datetime | None) -> str | None:

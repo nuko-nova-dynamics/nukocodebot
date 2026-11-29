@@ -14,6 +14,7 @@ import {
   type EnvironmentId,
   type ClientGuardedRpcTag,
   NUKO_ROUTINE_WS_METHODS,
+  NUKO_BOT_CHAT_WS_METHODS, // nuko:
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -89,6 +90,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeProjectClones
   | typeof WS_METHODS.terminalAttach
   | typeof WS_METHODS.terminalObserve
+  | typeof NUKO_BOT_CHAT_WS_METHODS.subscribe // nuko: a Bot's chat cards
   // nuko: the routine list.
   | typeof NUKO_ROUTINE_WS_METHODS.routinesSubscribe;
 

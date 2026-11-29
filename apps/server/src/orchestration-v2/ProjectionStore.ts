@@ -1,4 +1,5 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
+import { NUKO_CHAT_OUTPUT_KEY } from "@t3tools/contracts"; // nuko:
 import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
@@ -2408,7 +2409,7 @@ function shellFromState(input: {
 // in migration 095, where a tool name counts anywhere after the first toolName. Searching from
 // that first one once avoids rescanning the payload for every nested toolName.
 const INLINE_WORK_OUTPUT = new RegExp(
-  `htmlRender|${MCP_APP_OUTPUT_KEY}|"viewedImagePath"|sentMessage`,
+  `htmlRender|${MCP_APP_OUTPUT_KEY}|"viewedImagePath"|sentMessage|${NUKO_CHAT_OUTPUT_KEY}`, // nuko: a Bot's chat lines
   "i",
 );
 const TOOL_NAME_PREFIX = /"toolName":"/i;

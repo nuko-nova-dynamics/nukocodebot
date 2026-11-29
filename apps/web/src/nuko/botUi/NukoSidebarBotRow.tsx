@@ -1,7 +1,7 @@
-import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
+import { botHasUnseenMessage, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { T, useGT, Var } from "gt-react";
 import type { ReactNode } from "react";
 
 import type { BotStatus } from "~/components/bot/botStatus";
@@ -10,6 +10,7 @@ import { cn } from "~/lib/utils";
 import { NukoBotTitle } from "../NukoSidebar";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 const ROW_AVATAR_PX = 28;
 const TILE_AVATAR_PX = 44;
@@ -47,14 +48,29 @@ function StatusMark(props: { status: BotStatus; tile: boolean }) {
       </span>
     );
   }
-  if (props.status.state === "working" || props.status.state === "thinking") {
-    return (
-      <span className="shrink-0 text-2xs text-sidebar-muted-foreground">
-        <T>Working</T>
-      </span>
-    );
-  }
+  // A working Bot's avatar moves, and hovering its row says what it is doing.
   return null;
+}
+
+/**
+ * What a hover on a working Bot's row says: its running turn's latest progress line, or that it
+ * is working before it has written one. Null for a Bot that is not working.
+ */
+function NukoBotRowHover(props: { bot: EnvironmentThreadShell }) {
+  const line = botProgressLine(props.bot);
+  return (
+    <span className="block max-w-72">
+      {line ?? (
+        <T>
+          <Var>{props.bot.title}</Var> is working…
+        </T>
+      )}
+    </span>
+  );
+}
+
+function nukoBotRowHasHover(status: BotStatus): boolean {
+  return status.needsYou === 0 && (status.state === "working" || status.state === "thinking");
 }
 
 /** A dot for a Bot that told Julio something he has not opened yet. */
@@ -70,14 +86,41 @@ function UnreadDot(props: { className?: string }) {
   );
 }
 
-/** What a Bot's sidebar entry shows: its avatar, name, title and the start of its last message. */
-export function NukoSidebarBotRowBody(props: {
+type RowBodyProps = {
   bot: EnvironmentThreadShell;
   threadRef: ScopedThreadRef;
   avatar: ReactNode;
   status: BotStatus;
   tile: boolean | undefined;
-}) {
+};
+
+/**
+ * What a Bot's sidebar entry shows: its avatar, name, title and the start of its last message.
+ * Hovering a working Bot says what it is doing; the wrapper stays the same either way, so the
+ * avatar is not remounted when the Bot starts or stops working.
+ */
+export function NukoSidebarBotRowBody(props: RowBodyProps) {
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          className={
+            props.tile === true
+              ? "flex w-full min-w-0 flex-col items-center gap-1.5"
+              : "flex min-w-0 flex-1 items-center gap-2.5"
+          }
+        />
+      }
+      label={<NukoBotRowHover bot={props.bot} />}
+      side="right"
+      disabled={!nukoBotRowHasHover(props.status)}
+    >
+      <RowBody {...props} />
+    </SharedTooltipTrigger>
+  );
+}
+
+function RowBody(props: RowBodyProps) {
   const preview = props.bot.botConfig?.messagePreview;
   // A Bot waiting on Julio already says so louder; the dot is for news he can read later.
   const unread = props.status.needsYou === 0 && botHasUnseenMessage(props.bot);

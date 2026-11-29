@@ -79,16 +79,44 @@ export const nukoStorePreferences = (files: Files, preferencesPath: string, next
     Effect.gen(function* () {
       const before = yield* readOrNull(files, preferencesPath);
       if (before === next) return before;
-      if (before !== null) yield* keepVersion(files, preferencesPath, before);
-      const directory = files.path.dirname(preferencesPath);
-      yield* files.fileSystem.makeDirectory(directory, { recursive: true });
-      // One name is enough: the lock admits one writer, and a crash's leftover is overwritten.
-      const temporary = files.path.join(directory, ".preferences.md.tmp");
-      yield* files.fileSystem.writeFileString(temporary, next).pipe(
-        Effect.andThen(files.fileSystem.rename(temporary, preferencesPath)),
-        Effect.tapError(() => files.fileSystem.remove(temporary).pipe(Effect.ignore)),
-      );
+      yield* replaceHoldingLock(files, preferencesPath, before, next);
       return before;
+    }),
+  );
+
+const replaceHoldingLock = Effect.fn("Nuko.replacePreferences")(function* (
+  files: Files,
+  preferencesPath: string,
+  before: string | null,
+  next: string,
+) {
+  if (before !== null) yield* keepVersion(files, preferencesPath, before);
+  const directory = files.path.dirname(preferencesPath);
+  yield* files.fileSystem.makeDirectory(directory, { recursive: true });
+  // One name is enough: the lock admits one writer, and a crash's leftover is overwritten.
+  const temporary = files.path.join(directory, ".preferences.md.tmp");
+  yield* files.fileSystem.writeFileString(temporary, next).pipe(
+    Effect.andThen(files.fileSystem.rename(temporary, preferencesPath)),
+    Effect.tapError(() => files.fileSystem.remove(temporary).pipe(Effect.ignore)),
+  );
+});
+
+/**
+ * Writes `next` only when preferences.md still holds `expected`, under the same lock, so a change
+ * Julio approves cannot overwrite one made after it was proposed. False when it held other text.
+ */
+export const nukoStorePreferencesIf = (
+  files: Files,
+  preferencesPath: string,
+  expected: string,
+  next: string,
+) =>
+  lockFor(preferencesPath).withPermits(1)(
+    Effect.gen(function* () {
+      const before = yield* readOrNull(files, preferencesPath);
+      if ((before ?? "") !== expected) return false;
+      if (before !== next) yield* replaceHoldingLock(files, preferencesPath, before, next);
+      return true;
     }),
   );
 

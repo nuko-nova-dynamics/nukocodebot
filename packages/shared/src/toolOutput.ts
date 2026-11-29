@@ -16,6 +16,7 @@ import {
   type McpAppReference,
 } from "./mcpApp.ts";
 import { NUKO_SENDS_TO_USER } from "./nuko/toolPresentation.ts"; // nuko:
+import { nukoCompactChatOutput } from "./nuko/chatEvent.ts"; // nuko:
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
@@ -196,6 +197,7 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
       ? boundedId(data.thread.threadId)
       : undefined;
     if (nestedThreadId !== undefined) output.thread = { threadId: nestedThreadId };
+    nukoCompactChatOutput(data, output); // nuko: a Bot tool's line in its chat
 
     if (Array.isArray(data.threads)) {
       let complete = data.threads.length <= MAX_THREADS;

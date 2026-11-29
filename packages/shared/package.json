@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./nuko/identity": "./src/nuko/identity.ts",
+    "./nuko/chatEvent": "./src/nuko/chatEvent.ts",
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

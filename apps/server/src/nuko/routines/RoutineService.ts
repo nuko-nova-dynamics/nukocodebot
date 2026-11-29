@@ -7,6 +7,7 @@ import {
   RoutineError,
   type RoutineListResult,
   type RoutinePendingChange,
+  ROUTINE_RECENT_RUNS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   type RunId,
   ScheduledTaskId,
@@ -59,6 +60,7 @@ import {
   markWake,
   type Occurrence,
   occurrenceSummaries,
+  recentOccurrences,
   pruneRoutineOwners,
   recentRunThreadIds,
   type RoutineOwnerRow,
@@ -181,6 +183,9 @@ const make = Effect.gen(function* () {
     const readFailed = () => fail("Could not read routines.");
     const owners = yield* listRoutineOwners(sql).pipe(Effect.mapError(readFailed));
     const { skips, active } = yield* occurrenceSummaries(sql).pipe(Effect.mapError(readFailed));
+    const runsByTask = yield* recentOccurrences(sql, ROUTINE_RECENT_RUNS).pipe(
+      Effect.mapError(readFailed),
+    );
     const since = DateTime.formatIso(
       DateTime.makeUnsafe(DateTime.toEpochMillis(yield* DateTime.now) - QUIET_RUN_WINDOW_MS),
     );
@@ -207,6 +212,7 @@ const make = Effect.gen(function* () {
               ? null
               : { at: skip.started_at, reason: skip.skip_reason ?? "Skipped." },
           activeRunThreadId: (activeThread ?? null) as ThreadId | null,
+          recentRuns: runsByTask.get(task.id) ?? [],
         },
       ];
     });

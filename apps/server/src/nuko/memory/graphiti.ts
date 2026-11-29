@@ -8,10 +8,12 @@ import type { GraphitiConfig } from "./config.ts";
 import {
   type ChatLine,
   type EngineRecall,
+  type ForgetResult,
   type MemoryEngine,
   type MemoryMatch,
   type RecallBudget,
   type RecallScope,
+  type SavedMemory,
   withinDeadline,
 } from "./engines.ts";
 import { sendJson } from "./http.ts";
@@ -31,6 +33,8 @@ const Facts = Schema.Struct({
 const isFacts = Schema.is(Facts);
 const Added = Schema.Struct({ added: Schema.Boolean });
 const isAdded = Schema.is(Added);
+// The service answers deleted: true also for an episode it never held.
+const isDeleted = Schema.is(Schema.Struct({ deleted: Schema.Literal(true) }));
 
 // Graphiti reads each episode with several model calls, and may queue it behind others first.
 const WRITE_TIMEOUT_MS = 300_000;
@@ -43,6 +47,9 @@ const LINE_LIMIT = 12_000;
 const SHARED_GROUP = "nuko-shared";
 const botGroup = (bot: ThreadId) =>
   ("nuko-bot-" + bot.replace(/[^A-Za-z0-9_-]/gu, "-")).slice(0, 100);
+const saveGroup = (bot: ThreadId, memory: "own" | "shared") =>
+  memory === "own" ? botGroup(bot) : SHARED_GROUP;
+const savedEpisodeId = (bot: ThreadId, saveId: string) => `saved-${bot}-${saveId}`;
 
 interface Episode {
   readonly id: string;
@@ -175,12 +182,13 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     memory: "own" | "shared",
     text: string,
     botName?: string,
+    saveId?: string,
   ) {
     const name = botName === undefined ? "A Nuko bot" : `The Nuko bot “${botName}”`;
     saves += 1;
-    yield* send(memory === "own" ? botGroup(bot) : SHARED_GROUP, [
+    yield* send(saveGroup(bot, memory), [
       {
-        id: `saved-${bot}-${yield* Clock.currentTimeMillis}-${saves}`,
+        id: savedEpisodeId(bot, saveId ?? `${yield* Clock.currentTimeMillis}-${saves}`),
         body: clip(
           memory === "own" ? text : `${name} shared this with every bot: ${text}`,
           LINE_LIMIT,
@@ -193,5 +201,35 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     ]);
   });
 
-  return { name: "graphiti", recall, observe, save };
+  /**
+   * Takes a save back from the outbox, or has Nuko's Graphiti service remove its episode with the
+   * facts and entities only it supported. A fact it ended keeps its end date.
+   */
+  const forget = Effect.fn("Graphiti.forget")(function* (saved: SavedMemory) {
+    const group = saveGroup(saved.bot, saved.memory);
+    const id = savedEpisodeId(saved.bot, saved.saveId);
+    // Only a save never sent is gone by taking it back; any other needs Graphiti's own answer.
+    const queued = send.cancel(group, id);
+    if (queued === "queued") return { removed: true } as ForgetResult;
+    if (queued === "sending") {
+      return {
+        removed: false,
+        reason: "Graphiti is still reading it. Try Undo again in a few minutes.",
+      } as ForgetResult;
+    }
+    return yield* call("v1/episodes/delete", { group, id }, WRITE_TIMEOUT_MS).pipe(
+      Effect.map((body): ForgetResult =>
+        isDeleted(body)
+          ? { removed: true }
+          : { removed: false, reason: "Graphiti did not confirm the delete." },
+      ),
+      Effect.orElseSucceed((): ForgetResult => ({
+        removed: false,
+        reason:
+          "Graphiti did not answer, or its service is older than Undo (update scripts/nuko/graphiti).",
+      })),
+    );
+  });
+
+  return { name: "graphiti", recall, observe, save, forget };
 }

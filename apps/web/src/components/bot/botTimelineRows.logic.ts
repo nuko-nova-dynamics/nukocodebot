@@ -8,6 +8,7 @@ import {
   type MessagesTimelineRowsInput,
 } from "../chat/MessagesTimeline.logic";
 import { nukoMarkTimeGaps } from "~/nuko/botUi/botChatTimes.logic"; // nuko:
+import { nukoBotActionEventRow } from "~/nuko/botUi/botActions.logic"; // nuko:
 
 export type BotTimelineRowsInput = Pick<
   MessagesTimelineRowsInput,
@@ -16,8 +17,9 @@ export type BotTimelineRowsInput = Pick<
 
 /**
  * A Bot's thread reads as a chat: your messages, its replies to them, what it sends you with
- * `send_to_user`, and what it asks or what fails. Its progress, tools, wakes and routine turns stay
- * out; while it runs, one typing row shows its latest progress line.
+ * `send_to_user`, what it asks or what fails, and one line for each thing it did that you would
+ * otherwise ask about (a routine, a hand-off, a worker, a memory). Its progress, other tools, wakes
+ * and routine turns stay out; while it runs, one typing row shows its latest progress line.
  */
 /** The Bot's opening line, shown before the user's first message; no turn ever wrote it. */
 export interface BotGreeting {
@@ -188,6 +190,8 @@ function botRow(
       };
     }
     case "work": {
+      const action = nukoBotActionEventRow(entry);
+      if (action !== null) return action;
       const work = entry.entry;
       const item = work.projectedItem?.item;
       const shown =
@@ -207,15 +211,13 @@ function botRow(
         : null;
     }
     case "event":
-      // The Bot's reply names the workers it starts; the panel lists them.
-      return entry.projectedItem.item.type === "thread_created"
-        ? null
-        : {
-            kind: "event",
-            id: entry.id,
-            createdAt: entry.createdAt,
-            projectedItem: entry.projectedItem,
-          };
+      // A worker it started shows as one line that opens the worker.
+      return {
+        kind: "event",
+        id: entry.id,
+        createdAt: entry.createdAt,
+        projectedItem: entry.projectedItem,
+      };
     case "proposed-plan":
       return {
         kind: "proposed-plan",

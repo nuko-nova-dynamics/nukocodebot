@@ -1,6 +1,11 @@
-import { BOT_FILE_MAX_CHARS, OrchestratorMcpFailure, type ThreadId } from "@t3tools/contracts";
+import {
+  BOT_FILE_MAX_CHARS,
+  NukoChatOutputFields,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import { SEND_TO_USER_MAX_LENGTH } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -11,7 +16,10 @@ import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { nukoIsJulioMessage } from "./botCreateTool.ts";
+import { NukoBotChat } from "./botChat/BotChatService.ts";
+import { nukoClip } from "./botChat/clip.ts";
+import { nukoCallerTurn as callerTurn } from "./callerTurn.ts";
+import { lineDiff, lines } from "./lineDiff.ts";
 import {
   nukoListInstructionsVersions,
   nukoReadInstructionsVersion,
@@ -19,10 +27,15 @@ import {
 } from "./botInstructionsVersions.ts";
 
 const Parameters = Schema.Struct({
-  action: Schema.Literals(["rewrite", "versions", "restore"]),
+  action: Schema.Literals(["rewrite", "propose", "versions", "restore"]),
   text: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(BOT_FILE_MAX_CHARS)).annotate({
-      description: "rewrite: the whole new instructions, in Julio's terms.",
+      description: "rewrite, propose: the whole new instructions, in Julio's terms.",
+    }),
+  ),
+  reason: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(300)).annotate({
+      description: "propose: one line on why, for Julio.",
     }),
   ),
   version: Schema.optional(
@@ -50,7 +63,7 @@ export const NukoBotInstructions = Tool.make("t3_bot_instructions", {
     Path.Path,
   ],
   description:
-    "Your instructions (preferences.md). rewrite replaces them whole, so you can merge, reword and drop lines; the replaced text is kept as a version. versions lists the saved versions, newest first; restore puts one back.",
+    "Your instructions (preferences.md). rewrite replaces them whole, so you can merge, reword and drop lines; the replaced text is kept as a version. propose shows Julio the change as a card with Update and Not now and changes nothing until he picks Update. versions lists the saved versions, newest first; restore puts one back.",
   parameters: Parameters,
   success: Schema.Struct({
     instructions: Schema.optional(Schema.String),
@@ -58,6 +71,7 @@ export const NukoBotInstructions = Tool.make("t3_bot_instructions", {
     /** Shown to Julio in the chat as the Bot's message, like send_to_user. */
     sentMessage: Schema.optional(Schema.String),
     next: Schema.optional(Schema.String),
+    ...NukoChatOutputFields,
   }),
 })
   .annotate(Tool.Title, "Change your instructions")
@@ -69,59 +83,6 @@ export const NukoBotInstructions = Tool.make("t3_bot_instructions", {
 
 const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
-
-/**
- * The caller's active run and whether Julio typed every message that started it. The MCP scope
- * names no run, so this is read when the call starts, while its own run is the active one.
- */
-const callerTurn = Effect.fn("Nuko.callerTurn")(function* (
-  threads: ThreadManagementService.ThreadManagementService["Service"],
-  threadId: ThreadId,
-) {
-  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-  const runId = shell?.activeRunId ?? null;
-  if (runId === null) return { runId, byJulio: false };
-  const { messages } = yield* threads
-    .getThreadRecords(threadId, ["messages"], { messageRunIds: [runId], messageRoles: ["user"] })
-    .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-  return { runId, byJulio: messages.length > 0 && messages.every(nukoIsJulioMessage) };
-});
-
-const lines = (text: string) => text.split("\n").filter((line) => line.trim() !== "");
-
-/** Lines of `before` not in `after` and the reverse, in order, by longest common subsequence. */
-const lineDiff = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) => {
-  const common = before.map(() => Array.from({ length: after.length + 1 }, () => 0));
-  common.push(Array.from({ length: after.length + 1 }, () => 0));
-  for (let i = before.length - 1; i >= 0; i -= 1) {
-    for (let j = after.length - 1; j >= 0; j -= 1) {
-      common[i]![j] =
-        before[i] === after[j]
-          ? common[i + 1]![j + 1]! + 1
-          : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
-    }
-  }
-  const removed: Array<string> = [];
-  const added: Array<string> = [];
-  let i = 0;
-  let j = 0;
-  while (i < before.length || j < after.length) {
-    if (i < before.length && j < after.length && before[i] === after[j]) {
-      i += 1;
-      j += 1;
-    } else if (
-      j >= after.length ||
-      (i < before.length && common[i + 1]![j]! >= common[i]![j + 1]!)
-    ) {
-      removed.push(before[i]!);
-      i += 1;
-    } else {
-      added.push(after[j]!);
-      j += 1;
-    }
-  }
-  return { removed, added };
-};
 
 /** A titled list of lines within `budget` characters, ending with how many did not fit. */
 const section = (title: string, mark: string, entries: ReadonlyArray<string>, budget: number) => {
@@ -187,6 +148,31 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
       Effect.mapError(unreadable),
     );
     return { versions };
+  }
+
+  if (input.action === "propose") {
+    if (input.text === undefined || input.text.trim() === "") {
+      return yield* failure("propose needs the whole new instructions as text.");
+    }
+    const chat = yield* Effect.serviceOption(NukoBotChat);
+    if (Option.isNone(chat)) return yield* failure("This server cannot show proposals.");
+    const proposed = input.text.endsWith("\n") ? input.text : `${input.text}\n`;
+    const current = yield* files.fileSystem.readFileString(preferencesPath).pipe(
+      Effect.catchTags({
+        PlatformError: (error) =>
+          error.reason._tag === "NotFound" ? Effect.succeed("") : Effect.fail(error),
+      }),
+      Effect.mapError(unreadable),
+    );
+    if (current === proposed) return { instructions: current, next: "Nothing to propose." };
+    const reason = nukoClip(input.reason ?? "", 300);
+    const proposalId = yield* chat.value
+      .propose({ botThreadId: callerId, base: current, proposed, reason })
+      .pipe(Effect.mapError((error) => failure(error.message)));
+    return {
+      nukoChat: { kind: "instructions" as const, proposalId, reason },
+      next: "Julio sees the change with Update and Not now in your chat. Do not apply it yourself; your instructions stay as they are until he picks Update.",
+    };
   }
 
   let next: string;

@@ -4,6 +4,7 @@ import {
   type ProjectId,
   type Routine,
   type RoutineListResult,
+  type RoutineRun,
   type RoutineSaveInput,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   type ScheduledTaskId,
@@ -148,4 +149,34 @@ export function routineSaveInput(input: {
     schedule: input.draft.schedule,
     projectId: input.isScratch ? null : input.draft.projectId,
   };
+}
+
+/** What one run of a routine came to, as its run list shows it. */
+export type RoutineRunStatus =
+  | "running"
+  | "nothing"
+  | "attention"
+  | "failed"
+  | "skipped"
+  | "abandoned"
+  | "finished";
+
+/**
+ * A run's status, and the reason a failed, skipped or abandoned run gives. A run that found
+ * something shows its result instead of a reason.
+ */
+export function routineRunStatus(run: RoutineRun): {
+  readonly status: RoutineRunStatus;
+  readonly reason: string | null;
+} {
+  const text = run.text.trim() === "" ? null : run.text.trim();
+  if (run.state === "launching" || run.state === "running")
+    return { status: "running", reason: null };
+  if (run.state === "skipped") return { status: "skipped", reason: text };
+  if (run.state === "abandoned") return { status: "abandoned", reason: text };
+  if (run.resultKind === "nothing" || run.resultKind === "attention") {
+    return { status: run.resultKind, reason: null };
+  }
+  if (run.resultKind === "failed") return { status: "failed", reason: text };
+  return { status: "finished", reason: null };
 }

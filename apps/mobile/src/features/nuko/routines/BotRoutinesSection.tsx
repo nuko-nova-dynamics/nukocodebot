@@ -1,10 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import { routineLastSkip, routinesForBot } from "@t3tools/client-runtime/nuko/routines";
+import {
+  routineLastSkip,
+  routineRunStatus,
+  routinesForBot,
+} from "@t3tools/client-runtime/nuko/routines";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type Routine,
   type RoutinePendingChange,
+  type RoutineRun,
   type ScheduledTaskId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -28,7 +33,7 @@ import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { alertOnFailure } from "./routineFailure";
 import { RoutineEditor } from "./RoutineEditor";
-import { describeTrigger, resultLabel } from "./routineTrigger";
+import { describeTrigger, resultLabel, runStatusLabel } from "./routineTrigger";
 import { routineEnvironment } from "./routinesState";
 
 type Editing = { readonly kind: "new" } | { readonly kind: "edit"; readonly id: ScheduledTaskId };
@@ -115,7 +120,70 @@ const RESULT_DOT_CLASS: Record<string, string> = {
   nothing: "bg-foreground-tertiary",
   attention: "bg-warning",
   failed: "bg-danger",
+  running: "bg-primary",
+  skipped: "bg-foreground-tertiary",
+  abandoned: "bg-danger",
 };
+
+/**
+ * The routine's earlier runs, below the latest one the row already shows: when each ran, what it
+ * came to, and why one failed, was skipped or did not finish. A run with a thread opens it.
+ */
+function EarlierRuns(props: {
+  readonly title: string;
+  readonly runs: ReadonlyArray<RoutineRun>;
+  readonly environmentId: EnvironmentId;
+  readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  if (props.runs.length === 0) return null;
+  return (
+    <View
+      className="gap-1"
+      accessibilityLabel={gt("Earlier runs of {title}", { title: props.title })}
+    >
+      <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+        <T>Earlier runs</T>
+      </Text>
+      {props.runs.map((run) => {
+        const { status, reason } = routineRunStatus(run);
+        const threadId = run.threadId;
+        return (
+          <Pressable
+            key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}
+            accessibilityRole={threadId === null ? undefined : "button"}
+            disabled={threadId === null}
+            onPress={() => {
+              if (threadId !== null)
+                props.onOpenThread({ environmentId: props.environmentId, threadId });
+            }}
+            className="gap-0.5 rounded-lg py-1 active:opacity-70"
+          >
+            <View className="flex-row items-center gap-2">
+              <View
+                className={cn(
+                  "size-2 rounded-full",
+                  RESULT_DOT_CLASS[status] ?? "bg-foreground-tertiary",
+                )}
+              />
+              <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+                {runStatusLabel(status, m)}
+                {" · "}
+                <RelativeTime timestamp={run.startedAt} />
+              </Text>
+            </View>
+            {reason === null ? null : (
+              <Text textRole="footnote" className="pl-4 text-foreground-muted" numberOfLines={2}>
+                {reason}
+              </Text>
+            )}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
 
 /** Long enough that three lines may cut it off. */
 function mayTruncate(text: string): boolean {
@@ -360,6 +428,12 @@ function RoutineRow(props: {
           ) : null}
         </Pressable>
       )}
+      <EarlierRuns
+        title={task.title}
+        runs={(props.routine.recentRuns ?? []).slice(1)}
+        environmentId={environmentId}
+        onOpenThread={props.onOpenThread}
+      />
     </View>
   );
 }

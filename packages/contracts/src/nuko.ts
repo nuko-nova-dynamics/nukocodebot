@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, RuntimeRequestId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IsoDateTime,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import {
   NUKO_BOT_PROJECTS_MAX,
   NukoBotProject,
@@ -36,6 +42,16 @@ export function nukoBotMessagePreview(text: string): string | null {
   return `${(space > NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
+/**
+ * The latest progress line of a Bot's turn, for a hover on its sidebar entry. It belongs to
+ * `runId` and means nothing once that run is no longer the Bot's active one.
+ */
+export const NukoBotProgress = Schema.Struct({
+  runId: RunId,
+  text: NukoBotMessagePreview,
+});
+export type NukoBotProgress = typeof NukoBotProgress.Type;
+
 /** A label Julio gives a Bot, such as "Head of security". It carries no built-in powers. */
 export const NukoBotTitle = TrimmedNonEmptyString.check(
   Schema.isMaxLength(NUKO_BOT_TITLE_MAX_CHARS),
@@ -59,6 +75,8 @@ export const NukoBotChainFields = {
   messagePreview: Schema.optional(NukoBotMessagePreview),
   /** The projects it looks after. Absent: none, and the Bot behaves as one without a list. */
   projects: Schema.optional(Schema.Array(NukoBotProject)),
+  /** Only the server sets it: what the Bot's running turn last said it is doing. */
+  progress: Schema.optional(NukoBotProgress),
 };
 
 /**
@@ -77,6 +95,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   messagePreview: Schema.optional(Schema.NullOr(NukoBotMessagePreview)),
   addProject: Schema.optional(NukoBotProject),
   removeProject: Schema.optional(NukoBotProject),
+  /** Only the server sets it, on its own. */
+  progress: Schema.optional(Schema.NullOr(NukoBotProgress)),
 });
 export type NukoBotChainUpdate = typeof NukoBotChainUpdate.Type;
 
@@ -88,6 +108,7 @@ export interface NukoChainConfig {
   readonly messagedKind?: "failedNight" | undefined;
   readonly messagePreview?: string | undefined;
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
+  readonly progress?: NukoBotProgress | undefined;
 }
 
 export interface NukoChainBot {
@@ -177,6 +198,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     messagedKind: oldMessagedKind,
     messagePreview: oldMessagePreview,
     projects: oldProjects,
+    progress: oldProgress,
     ...rest
   } = config;
   const chief = update.chief === undefined ? oldChief : update.chief ? true : undefined;
@@ -188,6 +210,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const messagedKind = update.messagedKind === undefined ? oldMessagedKind : update.messagedKind;
   const messagePreview =
     update.messagePreview === undefined ? oldMessagePreview : update.messagePreview;
+  const progress = update.progress === undefined ? oldProgress : update.progress;
   const projects = nukoBotProjectsAfter(oldProjects, {
     add: update.addProject,
     remove: update.removeProject,
@@ -201,6 +224,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(messagedKind == null ? {} : { messagedKind }),
     ...(messagePreview == null ? {} : { messagePreview }),
     ...(projects.length === 0 ? {} : { projects }),
+    ...(progress == null ? {} : { progress }),
   } as unknown as C;
 }
 

@@ -13167,6 +13167,111 @@
   "0e4b49c8203aae81": "Tempo esgotado aguardando a sessão autenticada após a inicialização.",
   "d7ffde2874d60d4f": "Informe um token de pareamento para continuar.",
   "5d18537f82794deb": "O ambiente local está desativado.",
+  "a6d9e46af230a4d8": "Removed from memory.",
+  "16c7360f6a258f69": "Removed from {removed}. Still saved: {kept}",
+  "e7668eba13f7fd5b": "Not removed. {kept}",
+  "33b359f6b3edc8cc": "Saved to memory",
+  "60ed8692e9223368": "Suggestion from {name}",
+  "3293010d90143c3b": "Changes to its instructions",
+  "0078320865a6df5c": "Removed:",
+  "4ccf22f547a9c2cf": "Added:",
+  "7e009c64c4c3d2b7": [
+    "Created routine ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "18d0b8b857b2bcb8": [
+    "Paused routine ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "aa6482955a75d48c": [
+    "Resumed routine ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "77e2144e54fea0aa": [
+    "Routine ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " waits for your OK"
+  ],
+  "0644fde42d853623": [
+    "Changed routine ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "8b3a7efb03ae9054": "Started a worker",
+  "a4996353b85ca0bf": [
+    "Started a worker: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "91a75be64665cc83": "Saved to shared memory",
+  "429c76ec46864450": "Saved to memory",
+  "f510356291976f4f": "Undo",
+  "3c943ec748266aaa": "Try again",
+  "7f6eea622a85033c": "Updated. These are its instructions now.",
+  "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
+  "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
+  "6f2069e3ed2ac898": [
+    "Suggestion from ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "949d61be19584e51": "Shows the start of the change.",
+  "5cec6481c9dde1fb": "Update",
+  "9337d5a23c4d9643": [
+    "Asked ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "f99f67b6c49b2609": [
+    "Saved to shared memory: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "9c79a7bc6cefed67": [
+    "Saved to memory: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "499f37587cce8356": "Alterar avatar",
   "f11d8c9f4a9ee220": "Avatar",
   "6d49999f19231b80": "Redefinir",
@@ -13188,7 +13293,14 @@
   "1519a364f1312d30": "Instruções e notas",
   "51fdc8323e1628d3": "{count, plural, one {Precisa de você} other {{count} precisam de você}}",
   "7cda14a9e8aaefb0": "Parado",
-  "ff1728d6a7065373": "Trabalhando",
+  "0b90a02aadbbb16f": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " is working…"
+  ],
   "bc975d9ae412d9e4": "Nova mensagem",
   "a03113a6dd2a55e4": "Notify",
   "8e4e4b3b80f657a4": "List only",
@@ -13214,6 +13326,11 @@
   "dbcead2dc01ca18e": "Nothing to report",
   "aa309095b63db4fb": "Failed",
   "0d2f3743cbe2ccc2": "Finished",
+  "3754618b5be07aa2": "Running",
+  "ad06939a77aca694": "Skipped",
+  "c9e7a66ac1085c86": "Did not finish",
+  "25f0882af17a5ebf": "Recent runs of {title}",
+  "badd7e8159939b19": "Open the run of {title}",
   "f39fd421312b1e18": "Copy the webhook URL of {title}",
   "cbcf2ae9563f3135": "Open the run of {title} in progress",
   "84bd65ef987f19b9": "Open the last run of {title}",

@@ -59,14 +59,17 @@ describe("deriveBotTimelineRows", () => {
           id: "launched",
           kind: "event",
           createdAt: at(5),
-          projectedItem: { item: { type: "thread_created", runId } } as never,
+          projectedItem: {
+            item: { type: "thread_created", runId, targetThreadId: "worker-1", title: "Fix CI" },
+          } as never,
         },
         work("failed", 6, { itemType: "error", toolLifecycleStatus: "failed", tone: "error" }),
         message("reply", "assistant", 7),
       ],
       isWorking: false,
     });
-    expect(rows.map((row) => row.id)).toEqual(["ask", "failed", "reply"]);
+    expect(rows.map((row) => row.id)).toEqual(["ask", "launched", "failed", "reply"]);
+    expect(rows[1]).toMatchObject({ kind: "event" });
     expect(rows.at(-1)).toMatchObject({ botAvatar: true, showAssistantMeta: true });
 
     // A greeting Bot opens the chat by asking, before the user's first message.
@@ -144,5 +147,28 @@ describe("deriveBotTimelineRows", () => {
       ...running,
     });
     expect(approval.map((row) => row.id)).toEqual(["ask", "approve"]);
+  });
+
+  it("shows one line for what a Bot tool marked for the chat, and hides other tools", () => {
+    const tool = (id: string, second: number, toolName: string, output: unknown) =>
+      work(id, second, {
+        projectedItem: {
+          item: { type: "dynamic_tool", status: "completed", toolName, output, runId },
+        } as never,
+      });
+    const routine = { kind: "routine", action: "created", routineId: "task-1", title: "Brief" };
+    const rows = deriveBotTimelineRows({
+      timelineEntries: [
+        message("setup", "user", 0),
+        message("ask", "user", 0),
+        tool("routine", 1, "mcp__t3-code__t3_bot_routine_save", { nukoChat: routine }),
+        tool("plain", 2, "mcp__t3-code__t3_bot_routine_list", { routines: [] }),
+        tool("other", 3, "mcp__acme__t3_bot_routine_save", { nukoChat: routine }),
+        message("reply", "assistant", 4),
+      ],
+      isWorking: false,
+    });
+    expect(rows.map((row) => row.id)).toEqual(["ask", "routine", "reply"]);
+    expect(rows[1]).toMatchObject({ kind: "event" });
   });
 });

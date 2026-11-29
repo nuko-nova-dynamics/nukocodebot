@@ -7,8 +7,10 @@ import * as Digest from "effect/crypto/Digest";
 import { banksForBot } from "./banks.ts";
 import type { MemoryConfig } from "./config.ts";
 import {
+  type ForgetResult,
   type MemoryEngine,
   type MemoryMatch,
+  type SavedMemory,
   interleave,
   type RecallBudget,
   type RecallScope,
@@ -172,21 +174,67 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     }
     return { groups, unavailable, down: unavailable.length === labeled.size };
   });
-  return { name: "hindsight", recall };
+
+  /**
+   * Deletes the document this one save was retained as, with every memory Hindsight drew from it.
+   * An undoable save has a document of its own, so the same text saved elsewhere stays.
+   */
+  const forget = Effect.fn("Hindsight.forget")(function* (save: SavedMemory) {
+    // No bank recorded: Hindsight was not configured when it was saved, so it holds nothing.
+    const bank = save.hindsightBank;
+    if (bank === undefined) return { removed: true } as ForgetResult;
+    const documentId = hindsightSaveDocumentId(save.saveId);
+    return yield* sendJson({
+      url: new URL(
+        `v1/default/banks/${encodeURIComponent(bank)}/documents/${encodeURIComponent(documentId)}`,
+        config.url,
+      ),
+      key: config.key,
+      body: {},
+      method: "DELETE",
+      timeoutMs: 15_000,
+      // Nothing to delete is as good as deleted.
+      emptyOn404: { success: true },
+    }).pipe(
+      Effect.map((body): ForgetResult =>
+        isDeleted(body)
+          ? { removed: true }
+          : { removed: false, reason: "Hindsight did not confirm the delete." },
+      ),
+      Effect.orElseSucceed((): ForgetResult => ({
+        removed: false,
+        reason: "Hindsight did not answer.",
+      })),
+    );
+  });
+  return { name: "hindsight", recall, forget };
 }
+
+const isDeleted = Schema.is(Schema.Struct({ success: Schema.Literal(true) }));
 
 function documentKeyBytes(bank: string, content: string) {
   return new TextEncoder().encode(JSON.stringify([bank, content]));
 }
 
+const hindsightDocumentId = (bank: string, content: string) =>
+  Digest.Digest.use((digest) =>
+    digest.digestHex(Digest.sha256, documentKeyBytes(bank, content)),
+  ).pipe(Effect.provide(Digest.layerWebCrypto));
+
+/** The Hindsight document of one undoable save. */
+export const hindsightSaveDocumentId = (saveId: string) => `nuko-save-${saveId}`;
+
+/**
+ * Retains `content` as a document. Without `documentId` the id comes from the bank and the text,
+ * so a resend of the same text is one document.
+ */
 export const retain = Effect.fn("Hindsight.retain")(function* (
   config: MemoryConfig,
   bank: string,
   content: string,
+  saveDocumentId?: string,
 ) {
-  const documentId = yield* Digest.Digest.use((digest) =>
-    digest.digestHex(Digest.sha256, documentKeyBytes(bank, content)),
-  ).pipe(Effect.provide(Digest.layerWebCrypto));
+  const documentId = saveDocumentId ?? (yield* hindsightDocumentId(bank, content));
   const response = yield* post(
     config,
     bank,

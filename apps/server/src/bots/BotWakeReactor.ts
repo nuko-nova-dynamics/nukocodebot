@@ -10,6 +10,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
+import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import * as BotService from "./BotService.ts";
 
 /**
@@ -63,6 +64,8 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const nukoProgress = makeNukoBotProgress(engine, projections); // nuko:
+
   const start: BotWakeReactor["Service"]["start"] = Effect.fn("BotWakeReactor.start")(function* () {
     const events = yield* hub.subscribe({
       types: [...BotService.BOT_WAKING_MILESTONES, ...NUKO_WAKE_MILESTONES], // nuko:
@@ -70,12 +73,18 @@ const make = Effect.gen(function* () {
     });
     yield* forkParked(
       Stream.runForEach(events, (event) =>
-        bots.handleMilestone(event).pipe(Effect.ignoreCause({ log: true })),
+        bots.handleMilestone(event).pipe(
+          Effect.andThen(nukoProgress.onRunSettled(event)), // nuko: an idle Bot shows no line
+          Effect.ignoreCause({ log: true }),
+        ),
       ),
     );
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) =>
-        releaseBotQuestion(event).pipe(Effect.ignoreCause({ log: true })),
+        releaseBotQuestion(event).pipe(
+          Effect.ignoreCause({ log: true }),
+          Effect.andThen(nukoProgress.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
+        ),
       ).pipe(Effect.ignoreCause({ log: true })),
     );
   });

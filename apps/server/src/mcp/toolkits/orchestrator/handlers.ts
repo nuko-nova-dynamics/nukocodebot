@@ -1,4 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { nukoMarkHandoff } from "../../../nuko/botChat/handoff.ts"; // nuko:
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -181,7 +182,9 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
+          return yield* service
+            .sendToThread(scope, input)
+            .pipe(Effect.flatMap((sent) => nukoMarkHandoff(input, sent))); // nuko:
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.

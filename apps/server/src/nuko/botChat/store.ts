@@ -1,0 +1,156 @@
+import type { NukoInstructionsProposal, NukoMemorySave, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type * as SqlClient from "effect/sql/SqlClient";
+
+/**
+ * A Bot's proposed instructions waiting for Julio, and the memory saves he can undo. Nuko's own
+ * tables, created here rather than by a numbered migration, like the routine tables.
+ */
+export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_instruction_proposals (
+      proposal_id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      base_text TEXT NOT NULL,
+      proposed_text TEXT NOT NULL,
+      removed_json TEXT,
+      added_json TEXT,
+      status TEXT NOT NULL DEFAULT 'open',
+      decided_at TEXT
+    )
+  `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_instruction_proposals_bot ON nuko_instruction_proposals (bot_thread_id, created_at)`;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_memory_saves (
+      save_id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      memory TEXT NOT NULL,
+      text TEXT NOT NULL,
+      hindsight_bank TEXT,
+      destinations_json TEXT,
+      status TEXT NOT NULL DEFAULT 'saved',
+      removed_json TEXT,
+      kept_json TEXT
+    )
+  `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_memory_saves_bot ON nuko_memory_saves (bot_thread_id, created_at)`;
+});
+
+// A chat's newest cards carry their state; older ones show without it. Bounds what each update sends.
+const CARD_LIMIT = 50;
+
+export interface ProposalRow {
+  readonly proposal_id: string;
+  readonly bot_thread_id: string;
+  readonly created_at: string;
+  readonly reason: string;
+  readonly base_text: string;
+  readonly proposed_text: string;
+  readonly removed_json: string | null;
+  readonly added_json: string | null;
+  readonly status: NukoInstructionsProposal["status"];
+  readonly decided_at: string | null;
+}
+
+export interface SaveRow {
+  readonly save_id: string;
+  readonly bot_thread_id: string;
+  readonly created_at: string;
+  readonly memory: "own" | "shared";
+  readonly text: string;
+  readonly hindsight_bank: string | null;
+  readonly destinations_json: string | null;
+  readonly status: NukoMemorySave["status"];
+  readonly removed_json: string | null;
+  readonly kept_json: string | null;
+}
+
+/** The diff is worked out once here; every card update reads it back. */
+export const insertProposal = (
+  sql: SqlClient.SqlClient,
+  row: Omit<ProposalRow, "status" | "decided_at" | "removed_json" | "added_json"> & {
+    readonly removed: ReadonlyArray<string>;
+    readonly added: ReadonlyArray<string>;
+  },
+) =>
+  sql`
+    INSERT INTO nuko_instruction_proposals
+      (proposal_id, bot_thread_id, created_at, reason, base_text, proposed_text, removed_json,
+        added_json)
+    VALUES (${row.proposal_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.reason},
+      ${row.base_text}, ${row.proposed_text}, ${JSON.stringify(row.removed)},
+      ${JSON.stringify(row.added)})
+  `.pipe(Effect.asVoid);
+
+export const findProposal = (sql: SqlClient.SqlClient, proposalId: string) =>
+  sql<ProposalRow>`SELECT * FROM nuko_instruction_proposals WHERE proposal_id = ${proposalId}`.pipe(
+    Effect.map((rows) => rows[0] ?? null),
+  );
+
+/** Settles an open proposal once; false when it was already decided. */
+export const decideProposalRow = (
+  sql: SqlClient.SqlClient,
+  proposalId: string,
+  status: Exclude<NukoInstructionsProposal["status"], "open">,
+  at: string,
+) =>
+  sql<{ proposal_id: string }>`
+    UPDATE nuko_instruction_proposals SET status = ${status}, decided_at = ${at}
+    WHERE proposal_id = ${proposalId} AND status = 'open'
+    RETURNING proposal_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/** A newer proposal replaces the Bot's open ones: only one change waits at a time. */
+export const supersedeOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId, at: string) =>
+  sql`
+    UPDATE nuko_instruction_proposals SET status = 'outdated', decided_at = ${at}
+    WHERE bot_thread_id = ${bot} AND status = 'open'
+  `.pipe(Effect.asVoid);
+
+export const listProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<ProposalRow>`
+    SELECT * FROM nuko_instruction_proposals WHERE bot_thread_id = ${bot}
+    ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
+  `;
+
+export const insertSave = (
+  sql: SqlClient.SqlClient,
+  row: Pick<
+    SaveRow,
+    "save_id" | "bot_thread_id" | "created_at" | "memory" | "text" | "hindsight_bank"
+  > & { readonly destinations: ReadonlyArray<string> },
+) =>
+  sql`
+    INSERT INTO nuko_memory_saves
+      (save_id, bot_thread_id, created_at, memory, text, hindsight_bank, destinations_json)
+    VALUES (${row.save_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.memory}, ${row.text},
+      ${row.hindsight_bank}, ${JSON.stringify(row.destinations)})
+  `.pipe(Effect.asVoid);
+
+export const findSave = (sql: SqlClient.SqlClient, saveId: string) =>
+  sql<SaveRow>`SELECT * FROM nuko_memory_saves WHERE save_id = ${saveId}`.pipe(
+    Effect.map((rows) => rows[0] ?? null),
+  );
+
+export const updateSave = (
+  sql: SqlClient.SqlClient,
+  saveId: string,
+  fields: Pick<NukoMemorySave, "status" | "removed" | "kept">,
+) =>
+  sql`
+    UPDATE nuko_memory_saves
+    SET status = ${fields.status}, removed_json = ${JSON.stringify(fields.removed)},
+        kept_json = ${JSON.stringify(fields.kept)}
+    WHERE save_id = ${saveId}
+  `.pipe(Effect.asVoid);
+
+export const listSaves = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<SaveRow>`
+    SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot}
+    ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
+  `;

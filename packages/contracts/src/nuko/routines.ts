@@ -49,6 +49,28 @@ export const RoutineResult = Schema.Struct({
 });
 export type RoutineResult = typeof RoutineResult.Type;
 
+/** How many of a routine's latest runs the Routines tab lists. */
+export const ROUTINE_RECENT_RUNS = 5;
+
+/**
+ * One time a routine came due. `skipped` and `abandoned` never ran, and `text` says why; a settled
+ * run's `text` is its result.
+ */
+export const RoutineRun = Schema.Struct({
+  startedAt: IsoDateTime,
+  settledAt: Schema.NullOr(IsoDateTime),
+  // Any string, so a state added later does not break an older client's whole list.
+  state: Schema.Union([
+    Schema.Literals(["launching", "running", "settled", "skipped", "abandoned"]),
+    Schema.String,
+  ]),
+  resultKind: Schema.NullOr(Schema.Union([RoutineResultKind, Schema.String])),
+  text: Schema.String,
+  /** The run's worker thread; none for a run that never started one. */
+  threadId: Schema.NullOr(ThreadId),
+});
+export type RoutineRun = typeof RoutineRun.Type;
+
 /** A Bot's change that runs faster than hourly, held until the user approves it. */
 export const RoutinePendingChange = Schema.Struct({
   title: TrimmedNonEmptyString,
@@ -77,6 +99,8 @@ export const Routine = Schema.Struct({
   lastSkip: Schema.NullOr(Schema.Struct({ at: IsoDateTime, reason: Schema.String })),
   /** The worker thread of the run in progress, if any. */
   activeRunThreadId: Schema.NullOr(ThreadId),
+  /** Its latest runs, newest first. Absent from servers before run history. */
+  recentRuns: Schema.optional(Schema.Array(RoutineRun)),
 });
 export type Routine = typeof Routine.Type;
 

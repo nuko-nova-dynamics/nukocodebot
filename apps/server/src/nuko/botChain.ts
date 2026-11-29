@@ -1,5 +1,6 @@
 import {
   applyNukoBotChainUpdate,
+  type NukoBotChainUpdate,
   type NukoNamedChainBot,
   nukoBotChainRefusal,
   nukoChainOfConfig,
@@ -74,7 +75,16 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   if (update === undefined) return;
   if (thread.botConfig == null)
     return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
-  const { messagedKind, messagePreview, ...settings } = update;
+  const { messagedKind, messagePreview, progress, ...settings } = update;
+  if (
+    progress !== undefined &&
+    (messagedKind !== undefined ||
+      messagePreview !== undefined ||
+      command.botMessagedAt !== undefined ||
+      Object.values(settings).some((value) => value !== undefined))
+  ) {
+    return yield* Effect.fail("A Bot's progress line changes on its own.");
+  }
   if (
     command.botMuteChildren !== undefined ||
     command.botAvatar !== undefined ||
@@ -142,9 +152,15 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
   if (refusal !== null) return yield* Effect.fail(refusal);
 });
 
+// A progress line moves nothing in the chain, so it skips the lock every chain change takes.
+const progressOnly = (update: NukoBotChainUpdate | undefined) =>
+  update !== undefined &&
+  update.progress !== undefined &&
+  Object.entries(update).every(([key, value]) => key === "progress" || value === undefined);
+
 const changesChain = (command: OrchestrationV2ServerCommand) =>
   (command.type === "thread.metadata.update" &&
-    (command.nukoBotChain !== undefined ||
+    ((command.nukoBotChain !== undefined && !progressOnly(command.nukoBotChain)) ||
       command.groupedUnderThreadId !== undefined ||
       command.nukoApprovalQuestions !== undefined)) ||
   (command.type === "thread.create" && command.botConfig !== undefined) ||

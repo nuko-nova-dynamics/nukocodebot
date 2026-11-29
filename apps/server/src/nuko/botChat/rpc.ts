@@ -1,0 +1,27 @@
+import {
+  NUKO_BOT_CHAT_WS_METHODS,
+  NukoBotChatError,
+  type NukoBotChatStateInput,
+  type NukoMemoryUndoInput,
+  type NukoProposalDecideInput,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import { NukoBotChat } from "./BotChatService.ts";
+
+/** The WebSocket handlers for a Bot's chat cards. */
+export const nukoBotChatRpcHandlers = Effect.gen(function* () {
+  // Optional, so servers and tests built without it still serve every other RPC.
+  const service = yield* Effect.serviceOption(NukoBotChat);
+  const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
+  return {
+    [NUKO_BOT_CHAT_WS_METHODS.subscribe]: (input: NukoBotChatStateInput) =>
+      Option.isNone(service) ? Stream.fail(unavailable) : service.value.subscribe(input.threadId),
+    [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: (input: NukoProposalDecideInput) =>
+      Option.isNone(service) ? Effect.fail(unavailable) : service.value.decide(input),
+    [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: (input: NukoMemoryUndoInput) =>
+      Option.isNone(service) ? Effect.fail(unavailable) : service.value.undo(input),
+  } as const;
+});

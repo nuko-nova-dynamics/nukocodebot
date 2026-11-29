@@ -1,4 +1,9 @@
-import { OrchestratorMcpFailure, ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  NukoChatOutputFields,
+  OrchestratorMcpFailure,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -44,7 +49,7 @@ const write = {
   ...shared,
   dependencies: [...shared.dependencies, ThreadManagementService.ThreadManagementService],
   parameters: Schema.Struct({ text: TrimmedNonEmptyString.check(Schema.isMaxLength(12_000)) }),
-  success: Schema.Struct({ saved: Schema.Literal(true) }),
+  success: Schema.Struct({ saved: Schema.Literal(true), ...NukoChatOutputFields }),
 };
 
 const Remember = Tool.make("t3_bot_remember", {

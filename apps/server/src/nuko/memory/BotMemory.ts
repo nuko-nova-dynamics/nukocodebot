@@ -7,6 +7,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { BankDenied, banksForBot, invalidBanks, isChiefBot } from "./banks.ts";
 import type { MemorySettings } from "./config.ts";
 import {
+  type EngineName,
   guardSecrets,
   type MemoryEngine,
   mergeRecalls,
@@ -14,11 +15,22 @@ import {
   type RecallScope,
 } from "./engines.ts";
 import { graphitiEngine } from "./graphiti.ts";
-import { hindsightEngine, type MemoryUnavailable, retain } from "./hindsight.ts";
+import {
+  hindsightEngine,
+  hindsightSaveDocumentId,
+  type MemoryUnavailable,
+  retain,
+} from "./hindsight.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
 
 type MemoryError = BankDenied | MemoryUnavailable;
+
+export interface SaveReceipt {
+  readonly hindsightBank: string | undefined;
+  /** Every engine the save went to, so Undo can account for each even if settings change. */
+  readonly destinations: ReadonlyArray<EngineName>;
+}
 
 /** The chief's search can span every Bot: one deadline, a few requests at a time. */
 const EXPLICIT_BUDGET = { timeoutMs: 10_000, concurrency: 6, maxTokens: 600, limit: 10 };
@@ -31,8 +43,20 @@ export class BotMemory extends Context.Service<
       query: string,
       otherBot?: ThreadId,
     ) => Effect.Effect<RecallResult, BankDenied>;
-    readonly remember: (caller: ThreadId, text: string) => Effect.Effect<void, MemoryError>;
-    readonly share: (caller: ThreadId, text: string) => Effect.Effect<void, MemoryError>;
+    /**
+     * `saveId` names this save so Undo can find it again in every engine. Returns the Hindsight
+     * bank it went to, which Undo deletes from even if the bank settings change later.
+     */
+    readonly remember: (
+      caller: ThreadId,
+      text: string,
+      saveId?: string,
+    ) => Effect.Effect<SaveReceipt, MemoryError>;
+    readonly share: (
+      caller: ThreadId,
+      text: string,
+      saveId?: string,
+    ) => Effect.Effect<SaveReceipt, MemoryError>;
   }
 >()("t3/nuko/memory/BotMemory") {}
 
@@ -79,6 +103,7 @@ export function make(
   const background = options.background ?? ((write) => Effect.forkDetach(write));
   const botName = options.botName ?? (() => Effect.undefined);
   const savers = engines.flatMap(({ save }) => (save === undefined ? [] : [save]));
+  const saverNames = engines.flatMap(({ name, save }) => (save === undefined ? [] : [name]));
 
   const authorize = Effect.fn("BotMemory.authorize")(function* (caller: ThreadId) {
     const bot = yield* findBotConfig(caller);
@@ -150,6 +175,7 @@ export function make(
     caller: ThreadId,
     memory: "own" | "shared",
     text: string,
+    saveId?: string,
   ) {
     yield* authorize(caller);
     if (holdsSecret(text)) {
@@ -176,17 +202,31 @@ export function make(
     if (savers.length > 0) {
       const name = yield* botName(caller);
       yield* background(
-        Effect.forEach(savers, (saveTo) => saveTo(caller, memory, text, name), {
+        Effect.forEach(savers, (saveTo) => saveTo(caller, memory, text, name, saveId), {
           concurrency: "unbounded",
           discard: true,
         }),
       );
     }
-    if (hindsightBank !== undefined) yield* retain(hindsightBank.config, hindsightBank.bank, text);
+    if (hindsightBank === undefined) {
+      return { hindsightBank: undefined, destinations: saverNames } satisfies SaveReceipt;
+    }
+    yield* retain(
+      hindsightBank.config,
+      hindsightBank.bank,
+      text,
+      saveId === undefined ? undefined : hindsightSaveDocumentId(saveId),
+    );
+    return {
+      hindsightBank: hindsightBank.bank,
+      destinations: ["hindsight", ...saverNames],
+    } satisfies SaveReceipt;
   });
 
-  const remember = (caller: ThreadId, text: string) => save(caller, "own", text);
-  const share = (caller: ThreadId, text: string) => save(caller, "shared", text);
+  const remember = (caller: ThreadId, text: string, saveId?: string) =>
+    save(caller, "own", text, saveId);
+  const share = (caller: ThreadId, text: string, saveId?: string) =>
+    save(caller, "shared", text, saveId);
 
   return BotMemory.of({ recall, remember, share });
 }

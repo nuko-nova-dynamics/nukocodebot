@@ -11,6 +11,7 @@ import { BotRoutinesSection } from "../routines/BotRoutinesSection";
 import { NukoBotStandby } from "../standby/NukoBotStandby";
 import { NukoBotAvatarPicker } from "./NukoBotAvatarPicker";
 import { NukoBotLibrary } from "./NukoBotLibrary";
+import { useNukoRoutineFocus } from "./botPanelFocus";
 
 type Tab = "activity" | "library" | "settings";
 
@@ -30,6 +31,13 @@ export function NukoBotPanel(props: {
   const gt = useGT();
   const bot = useQuietThreadShell(props.threadRef);
   const [tab, setTab] = useState<Tab>("activity");
+  // A routine line in the chat asked for this panel: show the tab that lists routines.
+  const focus = useNukoRoutineFocus(props.threadRef);
+  const [shownFocusAt, setShownFocusAt] = useState(0);
+  if (focus !== null && focus.at !== shownFocusAt) {
+    setShownFocusAt(focus.at);
+    setTab("activity");
+  }
   if (bot?.botConfig == null) return null;
   const title = bot.botConfig.title;
   const tabs: ReadonlyArray<{ value: Tab; label: string }> = [

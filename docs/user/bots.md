@@ -22,6 +22,19 @@ workers stay out of the thread list.
   workflow runs too.
 - The chat holds what the Bot says to you. Work it does on its own, such as following up on a
   worker, stays out of the chat unless it has something you need to know.
+- What the Bot did that you would otherwise ask about shows as one line in its chat: a routine it
+  created, changed or paused, work it handed to another Bot, a worker it started, and what it
+  saved to memory. Click a line to open the routine, the other Bot's chat or the worker.
+- When the Bot saves something to memory in a turn you started, the line shows the text and
+  **Undo**. Undo removes that save from Hindsight and Graphiti. It cannot take back what the Bot
+  already told you or other Bots, and a fact Graphiti marked as no longer true because of the save
+  keeps that date.
+- A Bot can suggest a change to its own instructions. The suggestion shows the lines it would
+  remove and add, with **Update** and **Not now**. Nothing changes until you pick **Update**. If you
+  changed the instructions after it suggested, the card says it no longer applies.
+- Hover a working Bot in the sidebar to see what it is doing now.
+- Each routine on the Bot's page lists its last runs with their time and result. A failed or
+  skipped run says why; click a run to open its thread.
 - Bots and their workers run in Auto or Full Access, so they can work without stopping for
   approvals.
 - The panel beside a Bot's conversation holds its avatar, instructions and notes, which you can

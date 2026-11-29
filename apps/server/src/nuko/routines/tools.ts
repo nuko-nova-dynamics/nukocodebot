@@ -1,5 +1,6 @@
 import {
   IsoDateTime,
+  NukoChatOutputFields,
   OrchestratorMcpFailure,
   ProjectId,
   RoutineResult,
@@ -93,7 +94,7 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
       }),
     ),
   }),
-  success: RoutineSummary,
+  success: Schema.Struct({ ...RoutineSummary.fields, ...NukoChatOutputFields }),
 })
   .annotate(Tool.Title, "Save a routine")
   .annotate(Tool.Readonly, false)

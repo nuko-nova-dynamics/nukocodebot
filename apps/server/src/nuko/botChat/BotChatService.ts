@@ -1,0 +1,334 @@
+import {
+  NukoBotChatError,
+  type NukoBotChatState,
+  type NukoInstructionsProposal,
+  type NukoMemorySave,
+  type NukoMemoryUndoInput,
+  type NukoProposalDecideInput,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
+import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+
+import * as BotService from "../../bots/BotService.ts";
+import * as ServerConfig from "../../config.ts";
+import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
+import { lineDiff, lines } from "../lineDiff.ts";
+import { nukoClip } from "./clip.ts";
+import { memoryEngines } from "../memory/BotMemory.ts";
+import { configuredSettings, type MemorySettings } from "../memory/config.ts";
+import type { EngineName, ForgetResult } from "../memory/engines.ts";
+import {
+  decideProposalRow,
+  ensureBotChatTables,
+  findProposal,
+  findSave,
+  insertProposal,
+  insertSave,
+  listProposals,
+  listSaves,
+  type ProposalRow,
+  type SaveRow,
+  supersedeOpenProposals,
+  updateSave,
+} from "./store.ts";
+
+/**
+ * The cards in a Bot's chat that wait on Julio: a change to its instructions it proposed, and
+ * what it saved to memory in a turn he started. Only Julio's clients decide them, through RPCs;
+ * no Bot tool can apply a proposal or undo a save.
+ */
+export class NukoBotChat extends Context.Service<
+  NukoBotChat,
+  {
+    readonly subscribe: (threadId: ThreadId) => Stream.Stream<NukoBotChatState, NukoBotChatError>;
+    /** Stores a proposal and closes the Bot's earlier open one. Returns its id. */
+    readonly propose: (input: {
+      readonly botThreadId: ThreadId;
+      readonly base: string;
+      readonly proposed: string;
+      readonly reason: string;
+    }) => Effect.Effect<string, NukoBotChatError>;
+    readonly decide: (
+      input: NukoProposalDecideInput,
+    ) => Effect.Effect<NukoInstructionsProposal, NukoBotChatError>;
+    /** A new id for a save, to pass to the engines and, when Julio can undo it, to record. */
+    readonly newSaveId: Effect.Effect<string, NukoBotChatError>;
+    readonly recordSave: (input: {
+      readonly saveId: string;
+      readonly botThreadId: ThreadId;
+      readonly memory: "own" | "shared";
+      readonly text: string;
+      readonly hindsightBank: string | undefined;
+      readonly destinations: ReadonlyArray<EngineName>;
+    }) => Effect.Effect<void, NukoBotChatError>;
+    readonly undo: (input: NukoMemoryUndoInput) => Effect.Effect<NukoMemorySave, NukoBotChatError>;
+  }
+>()("t3/nuko/botChat/BotChatService/NukoBotChat") {}
+
+// What a decided card lists; the proposal itself keeps every line.
+const MAX_CARD_LINES = 10;
+const MAX_CARD_LINE_CHARS = 300;
+
+const clipLines = (entries: ReadonlyArray<string>) =>
+  entries.slice(0, MAX_CARD_LINES).map((line) => nukoClip(line, MAX_CARD_LINE_CHARS));
+
+/**
+ * An open proposal carries every changed line in full, so Julio reads all of what Update would
+ * write. A decided one can no longer change anything; its card shows the start of the change.
+ */
+const proposalOf = (row: ProposalRow): NukoInstructionsProposal => {
+  const removed = parseList<string>(row.removed_json);
+  const added = parseList<string>(row.added_json);
+  const open = row.status === "open";
+  const clipped =
+    !open &&
+    (removed.length > MAX_CARD_LINES ||
+      added.length > MAX_CARD_LINES ||
+      [...removed, ...added].some((line) => line.length > MAX_CARD_LINE_CHARS));
+  return {
+    proposalId: row.proposal_id,
+    createdAt: row.created_at,
+    reason: row.reason,
+    removed: open ? removed : clipLines(removed),
+    added: open ? added : clipLines(added),
+    ...(clipped ? { clipped: true } : {}),
+    status: row.status,
+    decidedAt: row.decided_at,
+  };
+};
+
+const parseList = <T>(json: string | null): T[] => {
+  if (json === null) return [];
+  try {
+    const value: unknown = JSON.parse(json);
+    return Array.isArray(value) ? (value as T[]) : [];
+  } catch {
+    return [];
+  }
+};
+
+const saveOf = (row: SaveRow): NukoMemorySave => ({
+  saveId: row.save_id,
+  status: row.status,
+  removed: parseList(row.removed_json),
+  kept: parseList(row.kept_json),
+});
+
+const failure = (message: string) => new NukoBotChatError({ message });
+
+const ENGINE_LABELS = { hindsight: "Hindsight", honcho: "Honcho", graphiti: "Graphiti" } as const;
+
+export const make = Effect.fn("NukoBotChat.make")(function* (
+  settings: MemorySettings = configuredSettings,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const changed = yield* PubSub.unbounded<ThreadId>();
+  yield* ensureBotChatTables(sql);
+
+  const unreadable = () => failure("The Bot's chat cards could not be read.");
+  const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+  const newId = Effect.suspend(() => random.uuidV4()).pipe(
+    Effect.mapError(() => failure("Could not make an id.")),
+  );
+  const notify = (threadId: ThreadId) => PubSub.publish(changed, threadId).pipe(Effect.asVoid);
+
+  const state = Effect.fn("NukoBotChat.state")(function* (threadId: ThreadId) {
+    const [proposals, saves] = yield* Effect.all([
+      listProposals(sql, threadId),
+      listSaves(sql, threadId),
+    ]).pipe(Effect.mapError(unreadable));
+    return {
+      threadId,
+      proposals: proposals.map(proposalOf),
+      saves: saves.map(saveOf),
+    } satisfies NukoBotChatState;
+  });
+
+  const subscribe: NukoBotChat["Service"]["subscribe"] = (threadId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribe before the first read so a change in between is not lost.
+        const subscription = yield* PubSub.subscribe(changed);
+        return Stream.concat(
+          Stream.make(threadId),
+          Stream.fromSubscription(subscription).pipe(Stream.filter((id) => id === threadId)),
+        ).pipe(Stream.mapEffect(() => state(threadId)));
+      }),
+    );
+
+  // One Bot's proposals and decisions run one at a time, so a card decided on two devices, or a
+  // newer proposal filed while Julio decides, cannot write instructions its row no longer allows.
+  const botLocks = new Map<ThreadId, Semaphore.Semaphore>();
+  const oneAtATime =
+    (botThreadId: ThreadId) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+      let lock = botLocks.get(botThreadId);
+      if (lock === undefined) {
+        lock = Semaphore.makeUnsafe(1);
+        botLocks.set(botThreadId, lock);
+      }
+      return lock.withPermits(1)(effect);
+    };
+
+  const propose: NukoBotChat["Service"]["propose"] = (input) =>
+    proposeUnlocked(input).pipe(oneAtATime(input.botThreadId));
+
+  const proposeUnlocked = Effect.fn("NukoBotChat.propose")(function* (
+    input: Parameters<NukoBotChat["Service"]["propose"]>[0],
+  ) {
+    const proposalId = yield* newId;
+    const at = yield* now;
+    const diff = lineDiff(lines(input.base), lines(input.proposed));
+    yield* sql
+      .withTransaction(
+        supersedeOpenProposals(sql, input.botThreadId, at).pipe(
+          Effect.andThen(
+            insertProposal(sql, {
+              ...diff,
+              proposal_id: proposalId,
+              bot_thread_id: input.botThreadId,
+              created_at: at,
+              reason: input.reason,
+              base_text: input.base,
+              proposed_text: input.proposed,
+            }),
+          ),
+        ),
+      )
+      .pipe(Effect.mapError(() => failure("The proposal could not be saved.")));
+    yield* notify(input.botThreadId);
+    return proposalId;
+  });
+
+  const preferencesPath = (threadId: ThreadId) =>
+    path.join(
+      path.resolve(baseDir, "bots"),
+      BotService.memoryFolderName(threadId),
+      "preferences.md",
+    );
+
+  const decide: NukoBotChat["Service"]["decide"] = (input) =>
+    decideUnlocked(input).pipe(oneAtATime(input.threadId));
+
+  const decideUnlocked = Effect.fn("NukoBotChat.decide")(function* (
+    input: NukoProposalDecideInput,
+  ) {
+    const row = yield* findProposal(sql, input.proposalId).pipe(Effect.mapError(unreadable));
+    if (row === null || row.bot_thread_id !== input.threadId) {
+      return yield* failure("That proposal is not this Bot's.");
+    }
+    if (row.status !== "open") return proposalOf(row);
+    const at = yield* now;
+    let status: Exclude<NukoInstructionsProposal["status"], "open"> = "dismissed";
+    if (input.decision === "update") {
+      const written = yield* nukoStorePreferencesIf(
+        { fileSystem, path },
+        preferencesPath(input.threadId),
+        row.base_text,
+        row.proposed_text,
+      ).pipe(Effect.mapError(() => failure("The instructions could not be saved.")));
+      status = written ? "applied" : "outdated";
+    }
+    yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(Effect.mapError(unreadable));
+    yield* notify(input.threadId);
+    const decided = yield* findProposal(sql, row.proposal_id).pipe(Effect.mapError(unreadable));
+    return proposalOf(decided ?? row);
+  });
+
+  const recordSave: NukoBotChat["Service"]["recordSave"] = Effect.fn("NukoBotChat.recordSave")(
+    function* (input) {
+      yield* insertSave(sql, {
+        save_id: input.saveId,
+        bot_thread_id: input.botThreadId,
+        created_at: yield* now,
+        memory: input.memory,
+        text: input.text,
+        hindsight_bank: input.hindsightBank ?? null,
+        destinations: input.destinations,
+      }).pipe(Effect.mapError(() => failure("The save could not be recorded.")));
+      yield* notify(input.botThreadId);
+    },
+  );
+
+  const engines = memoryEngines(settings);
+
+  const undo: NukoBotChat["Service"]["undo"] = (input) =>
+    undoUnlocked(input).pipe(oneAtATime(input.threadId));
+
+  const undoUnlocked = Effect.fn("NukoBotChat.undo")(function* (input: NukoMemoryUndoInput) {
+    const row = yield* findSave(sql, input.saveId).pipe(Effect.mapError(unreadable));
+    if (row === null || row.bot_thread_id !== input.threadId) {
+      return yield* failure("That memory is not this Bot's.");
+    }
+    if (row.status === "removed") return saveOf(row);
+    const saved = {
+      saveId: row.save_id,
+      bot: ThreadId.make(row.bot_thread_id),
+      memory: row.memory,
+      text: row.text,
+      hindsightBank: row.hindsight_bank ?? undefined,
+    };
+    // Every engine the save went to answers for itself; one no longer configured here is kept.
+    const already = new Set(parseList<EngineName>(row.removed_json));
+    const destinations = parseList<EngineName>(row.destinations_json).filter(
+      (name) => !already.has(name),
+    );
+    const results = yield* Effect.forEach(
+      destinations,
+      (name): Effect.Effect<{ readonly name: EngineName; readonly result: ForgetResult }> => {
+        const forget = engines.find((engine) => engine.name === name)?.forget;
+        return forget === undefined
+          ? Effect.succeed({
+              name,
+              result: {
+                removed: false,
+                reason: `${ENGINE_LABELS[name]} is not configured on this server now, so its copy could not be removed.`,
+              },
+            })
+          : forget(saved).pipe(Effect.map((result) => ({ name, result })));
+      },
+      { concurrency: "unbounded" },
+    );
+    const removed = [
+      ...already,
+      ...results.flatMap(({ name, result }) => (result.removed ? [name] : [])),
+    ];
+    const kept = results.flatMap(({ name, result }) =>
+      result.removed ? [] : [{ engine: name, reason: result.reason }],
+    );
+    const next: NukoMemorySave = {
+      saveId: row.save_id,
+      status: kept.length === 0 ? "removed" : removed.length === 0 ? "saved" : "partly_removed",
+      removed,
+      kept,
+    };
+    yield* updateSave(sql, row.save_id, next).pipe(Effect.mapError(unreadable));
+    yield* notify(input.threadId);
+    return next;
+  });
+
+  return NukoBotChat.of({
+    subscribe,
+    propose,
+    decide,
+    newSaveId: newId,
+    recordSave,
+    undo,
+  });
+});
+
+export const layer = Layer.effect(NukoBotChat, make());

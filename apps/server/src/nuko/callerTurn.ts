@@ -1,0 +1,22 @@
+import type { ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
+import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { nukoIsJulioMessage } from "./julioMessage.ts";
+
+/**
+ * The caller's active run and whether Julio typed every message that started it. The MCP scope
+ * names no run, so this is read when the call starts, while its own run is the active one.
+ */
+export const nukoCallerTurn = Effect.fn("Nuko.callerTurn")(function* (
+  threads: ThreadManagementService.ThreadManagementService["Service"],
+  threadId: ThreadId,
+) {
+  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  const runId = shell?.activeRunId ?? null;
+  if (runId === null) return { runId, byJulio: false };
+  const { messages } = yield* threads
+    .getThreadRecords(threadId, ["messages"], { messageRunIds: [runId], messageRoles: ["user"] })
+    .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+  return { runId, byJulio: messages.length > 0 && messages.every(nukoIsJulioMessage) };
+});

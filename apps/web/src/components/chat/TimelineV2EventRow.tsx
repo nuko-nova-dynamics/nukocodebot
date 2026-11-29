@@ -17,10 +17,13 @@ import { LinkRequestCard } from "./LinkRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { subagentGroupTiming } from "./TimelineV2EventRow.logic";
+import { NukoBotActionTimelineRow, nukoBotActionOf } from "~/nuko/botUi/NukoBotActions"; // nuko:
 
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
   const { item, visibility } = row.projectedItem;
+  if (ctx.bot !== null && nukoBotActionOf(item) !== null)
+    return <NukoBotActionTimelineRow item={item} />; // nuko:
   if (item.type === "subagent" && (row.subagents?.length ?? 1) > 1) {
     return <V2SubagentGroup key={row.id} row={row} />;
   }

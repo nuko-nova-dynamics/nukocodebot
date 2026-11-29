@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import { NukoChatOutputFields } from "./nuko/botChat.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
@@ -579,6 +580,7 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  ...NukoChatOutputFields, // nuko: a hand-off line in the sending Bot's chat
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 

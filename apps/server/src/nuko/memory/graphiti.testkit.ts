@@ -17,6 +17,7 @@ interface Episode {
 async function startGraphiti() {
   const searches: { group: string; query: string; limit: number }[] = [];
   const episodes: Episode[] = [];
+  const deletes: { group: string; id: string }[] = [];
   const facts = new Map<string, object[]>([
     [
       "nuko-bot-bot-acme",
@@ -82,6 +83,13 @@ async function startGraphiti() {
       response.end(JSON.stringify({ facts: facts.get(body.group) ?? [] }));
       return;
     }
+    if (request.url === "/v1/episodes/delete") {
+      deletes.push(body);
+      const index = episodes.findIndex(({ group, id }) => group === body.group && id === body.id);
+      if (index !== -1) episodes.splice(index, 1);
+      response.end(JSON.stringify({ deleted: true }));
+      return;
+    }
     // The service skips an episode id it already holds.
     const held = episodes.some(({ group, id }) => group === body.group && id === body.id);
     if (!held) episodes.push(body);
@@ -100,6 +108,7 @@ async function startGraphiti() {
     config,
     searches,
     episodes,
+    deletes,
     /** Settles when the first request reaches the server. */
     requested,
     /** Settles when the next episode write is answered. */

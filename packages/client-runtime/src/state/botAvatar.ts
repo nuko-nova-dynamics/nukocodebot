@@ -245,6 +245,24 @@ export function botHasUnseenMessage(bot: {
 }
 
 /**
+ * What a working Bot says it is doing now: the latest progress line of its running turn, or null
+ * when no turn runs or the line belongs to an earlier one.
+ */
+export function botProgressLine(bot: {
+  readonly botConfig?:
+    | { readonly progress?: { readonly runId: string; readonly text: string } | undefined }
+    | null
+    | undefined;
+  readonly runtime?: { readonly activeRunId: string | null } | null | undefined;
+}): string | null {
+  const progress = bot.botConfig?.progress;
+  const runId = bot.runtime?.activeRunId ?? null;
+  return progress !== undefined && runId !== null && progress.runId === runId
+    ? progress.text
+    : null;
+}
+
+/**
  * What a Bot's avatar shows. Worker failures wake the Bot to handle them; only the Bot's own
  * failure stops it. The Bot replying thinks (dots); only its workers running shows them at work.
  */

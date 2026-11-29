@@ -1,0 +1,377 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Serve Hindsight responses on a loopback socket.
+import { assert, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { NukoBotChatEvent, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as NodeHttp from "node:http";
+
+import * as BotService from "../../bots/BotService.ts";
+import * as ServerConfig from "../../config.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as BotMemory from "../memory/BotMemory.ts";
+import { readMemoryConfig, type MemorySettings } from "../memory/config.ts";
+import { graphitiFixture } from "../memory/graphiti.testkit.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as NukoBotChat from "./BotChatService.ts";
+import { nukoMemorySaved } from "./chatEvents.ts";
+import { nukoClip } from "./clip.ts";
+
+const botId = ThreadId.make("bot-acme");
+const isChatEvent = Schema.is(NukoBotChatEvent);
+const bot: ThreadBotConfig = { enabled: true, muteChildren: false };
+
+const withChat = (settings: MemorySettings = {}) =>
+  Effect.provide(
+    Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make(settings)).pipe(
+      Layer.provideMerge(SqlitePersistence.layerMemory),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-chat-test-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
+  );
+
+const preferences = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const file = path.join(baseDir, "bots", BotService.memoryFolderName(botId), "preferences.md");
+  return {
+    read: fileSystem.readFileString(file),
+    write: (text: string) =>
+      fileSystem
+        .makeDirectory(path.dirname(file), { recursive: true })
+        .pipe(Effect.andThen(fileSystem.writeFileString(file, text))),
+  };
+});
+
+const before = "Look after acme/web.\nSend a summary every evening.\n";
+const after = "Look after acme/web.\nSend a summary on Friday mornings.\n";
+
+it.effect("changes the instructions only when Julio picks Update, and Not now keeps them", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const file = yield* preferences;
+    yield* file.write(before);
+    const reason = "You have not opened an evening summary in weeks.";
+
+    const declined = yield* chat.propose({
+      botThreadId: botId,
+      base: before,
+      proposed: after,
+      reason,
+    });
+    assert.strictEqual(yield* file.read, before);
+    const notNow = yield* chat.decide({
+      threadId: botId,
+      proposalId: declined,
+      decision: "dismiss",
+    });
+    assert.strictEqual(notNow.status, "dismissed");
+    assert.strictEqual(yield* file.read, before);
+
+    const accepted = yield* chat.propose({
+      botThreadId: botId,
+      base: before,
+      proposed: after,
+      reason,
+    });
+    const updated = yield* chat.decide({
+      threadId: botId,
+      proposalId: accepted,
+      decision: "update",
+    });
+    assert.strictEqual(updated.status, "applied");
+    assert.deepStrictEqual(
+      { removed: updated.removed, added: updated.added },
+      { removed: ["Send a summary every evening."], added: ["Send a summary on Friday mornings."] },
+    );
+    assert.strictEqual(yield* file.read, after);
+    // A decided card stays decided, from any device.
+    const again = yield* chat.decide({ threadId: botId, proposalId: declined, decision: "update" });
+    assert.strictEqual(again.status, "dismissed");
+    assert.strictEqual(yield* file.read, after);
+  }).pipe(withChat()),
+);
+
+it.effect("does not apply a proposal after the instructions changed under it", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const file = yield* preferences;
+    yield* file.write(before);
+    const proposalId = yield* chat.propose({
+      botThreadId: botId,
+      base: before,
+      proposed: after,
+      reason: "",
+    });
+    const edited = `${before}Reply in Spanish.\n`;
+    yield* file.write(edited);
+    const decided = yield* chat.decide({ threadId: botId, proposalId, decision: "update" });
+    assert.strictEqual(decided.status, "outdated");
+    assert.strictEqual(yield* file.read, edited);
+  }).pipe(withChat()),
+);
+
+it.effect("never writes instructions a card ends up not allowing, however clicks interleave", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const file = yield* preferences;
+    for (let round = 0; round < 20; round += 1) {
+      yield* file.write(before);
+      const proposalId = yield* chat.propose({
+        botThreadId: botId,
+        base: before,
+        proposed: after,
+        reason: "",
+      });
+      // Update on one device, Not now on another, and a newer proposal from the Bot, at once.
+      const [updated] = yield* Effect.all(
+        [
+          chat.decide({ threadId: botId, proposalId, decision: "update" }),
+          chat.decide({ threadId: botId, proposalId, decision: "dismiss" }),
+          chat.propose({ botThreadId: botId, base: before, proposed: before, reason: "" }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const final = (yield* chat.decide({ threadId: botId, proposalId, decision: "update" }))
+        .status;
+      assert.strictEqual(updated.status === "applied", final === "applied");
+      assert.strictEqual(yield* file.read, final === "applied" ? after : before);
+    }
+  }).pipe(withChat()),
+);
+
+/** A stand-in for Hindsight that keeps documents by id and deletes them. */
+async function startHindsight() {
+  const retained: { bank: string; documentId: string }[] = [];
+  const deleted: string[] = [];
+  const server = NodeHttp.createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    response.setHeader("content-type", "application/json");
+    const path = request.url ?? "";
+    const bank = path.split("/")[4] ?? "";
+    if (request.method === "DELETE") {
+      deleted.push(path);
+      response.end(JSON.stringify({ success: true, memory_units_deleted: 1 }));
+      return;
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    retained.push({ bank, documentId: body.items[0].document_id });
+    response.end(JSON.stringify({ success: true, bank_id: bank, items_count: 1, async: false }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("Expected a TCP server.");
+  const config = readMemoryConfig({
+    NUKO_HINDSIGHT_URL: `http://127.0.0.1:${address.port}`,
+    NUKO_HINDSIGHT_API_KEY: "test-fixture",
+    NUKO_HINDSIGHT_SHARED_BANK: "team",
+    NUKO_HINDSIGHT_BOT_BANKS: JSON.stringify({ [botId]: { own: "acme" } }),
+  });
+  if (config === undefined) throw new Error("Expected memory configuration.");
+  return {
+    config,
+    retained,
+    deleted,
+    [Symbol.asyncDispose]: () => {
+      server.closeAllConnections();
+      return server[Symbol.asyncDispose]();
+    },
+  };
+}
+
+it.live("Undo removes a save from Hindsight and Graphiti", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* Effect.acquireDisposable(Effect.promise(startHindsight));
+    const graphiti = yield* graphitiFixture;
+    const settings: MemorySettings = { hindsight: hindsight.config, graphiti: graphiti.config };
+    const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
+      background: (write) => write,
+    });
+    const text = "Julio ships on Thursdays.";
+    const { hindsightBank, destinations } = yield* memory.remember(botId, text, "save-1");
+    assert.deepStrictEqual(
+      graphiti.episodes.map(({ id }) => id),
+      [`saved-${botId}-save-1`],
+    );
+
+    yield* Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      yield* chat.recordSave({
+        saveId: "save-1",
+        botThreadId: botId,
+        memory: "own",
+        text,
+        hindsightBank,
+        destinations,
+      });
+      const undone = yield* chat.undo({ threadId: botId, saveId: "save-1" });
+      assert.deepStrictEqual(undone, {
+        saveId: "save-1",
+        status: "removed",
+        removed: ["hindsight", "graphiti"],
+        kept: [],
+      });
+    }).pipe(withChat(settings));
+    assert.deepStrictEqual(hindsight.deleted, [
+      "/v1/default/banks/acme/documents/nuko-save-save-1",
+    ]);
+    assert.deepStrictEqual(graphiti.episodes, []);
+  }),
+);
+
+it.live("Undo of a shared save leaves the same text another save keeps", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* Effect.acquireDisposable(Effect.promise(startHindsight));
+    const settings: MemorySettings = { hindsight: hindsight.config };
+    const memory = BotMemory.make(settings, () => Effect.succeed(bot));
+    const text = "Releases ship on Thursdays.";
+    // An earlier save with no Undo card, then one in a turn Julio started.
+    yield* memory.share(botId, text);
+    const { hindsightBank, destinations } = yield* memory.share(botId, text, "save-2");
+    const [earlier, undoable] = hindsight.retained;
+    assert.strictEqual(earlier?.bank, "team");
+    assert.notStrictEqual(earlier?.documentId, undoable?.documentId);
+
+    yield* Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      yield* chat.recordSave({
+        saveId: "save-2",
+        botThreadId: botId,
+        memory: "shared",
+        text,
+        hindsightBank,
+        destinations,
+      });
+      yield* chat.undo({ threadId: botId, saveId: "save-2" });
+    }).pipe(withChat(settings));
+    assert.deepStrictEqual(hindsight.deleted, [
+      `/v1/default/banks/team/documents/${undoable?.documentId}`,
+    ]);
+  }),
+);
+
+it.live(
+  "Undo asks Graphiti to delete a save whose send was tried, even if it is queued again",
+  () =>
+    Effect.gen(function* () {
+      const graphiti = yield* graphitiFixture;
+      const settings: MemorySettings = { graphiti: graphiti.config };
+      const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
+        background: (write) => write,
+      });
+      // The write fails on the way, so it stays queued; Graphiti may still have received it.
+      graphiti.setMode("down");
+      yield* memory.remember(botId, "Julio ships on Thursdays.", "save-3");
+      graphiti.setMode("up");
+      const [graphitiEngine] = BotMemory.memoryEngines(settings);
+      const result = yield* graphitiEngine!.forget!({
+        saveId: "save-3",
+        bot: botId,
+        memory: "own",
+        text: "Julio ships on Thursdays.",
+      });
+      assert.deepStrictEqual(result, { removed: true });
+      assert.deepStrictEqual(graphiti.deletes, [
+        { group: `nuko-bot-${botId}`, id: `saved-${botId}-save-3` },
+      ]);
+    }),
+);
+
+it.effect("offers Undo for a save only in a turn Julio started", () =>
+  Effect.gen(function* () {
+    const saved = (byJulio: boolean) =>
+      nukoMemorySaved(botId, "own", "Julio ships on Thursdays.", () =>
+        Effect.succeed({ hindsightBank: undefined, destinations: [] }),
+      ).pipe(
+        Effect.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed({ activeRunId: "run-1" } as never),
+            getThreadRecords: () =>
+              Effect.succeed({
+                messages: [
+                  byJulio
+                    ? { createdBy: "user", creationSource: "web" }
+                    : { createdBy: "user", creationSource: "server", senderThreadId: "worker-1" },
+                ],
+              } as never),
+          }),
+        ),
+      );
+    assert.isString((yield* saved(true)).saveId);
+    assert.isUndefined((yield* saved(false)).saveId);
+  }).pipe(withChat()),
+);
+
+it("clips chat text to the UTF-16 length the event schema counts, keeping emoji whole", () => {
+  const clipped = nukoClip(`😀${"a".repeat(305)}`, 300);
+  assert.strictEqual(clipped.length, 300);
+  assert.isTrue(clipped.startsWith("😀a"));
+  // A cut that would land inside a surrogate pair drops the whole character.
+  const atPair = nukoClip(`${"a".repeat(298)}😀${"b".repeat(10)}`, 300);
+  assert.strictEqual(atPair, `${"a".repeat(298)}…`);
+  assert.isTrue(
+    isChatEvent({
+      kind: "memory",
+      memory: "own",
+      text: nukoClip(`😀${"a".repeat(2_000)}`, 1_000),
+    }),
+  );
+});
+
+it.live(
+  "Undo reports an engine the save went to that is no longer configured as still holding it",
+  () =>
+    Effect.gen(function* () {
+      const hindsight = yield* Effect.acquireDisposable(Effect.promise(startHindsight));
+      const graphiti = yield* graphitiFixture;
+      const atSave: MemorySettings = { hindsight: hindsight.config, graphiti: graphiti.config };
+      const memory = BotMemory.make(atSave, () => Effect.succeed(bot), {
+        background: (write) => write,
+      });
+      const text = "Julio ships on Thursdays.";
+      const receipt = yield* memory.remember(botId, text, "save-4");
+      assert.deepStrictEqual(receipt.destinations, ["hindsight", "graphiti"]);
+      const record = { saveId: "save-4", botThreadId: botId, memory: "own" as const, text };
+
+      // The server restarts without Graphiti: Undo removes what it can and says what it could not.
+      const first = yield* Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        yield* chat.recordSave({ ...record, ...receipt });
+        return yield* chat.undo({ threadId: botId, saveId: "save-4" });
+      }).pipe(withChat({ hindsight: hindsight.config }));
+      assert.strictEqual(first.status, "partly_removed");
+      assert.deepStrictEqual(first.removed, ["hindsight"]);
+      assert.deepStrictEqual(
+        first.kept.map(({ engine }) => engine),
+        ["graphiti"],
+      );
+      assert.deepStrictEqual(graphiti.deletes, []);
+    }),
+);
+
+it.effect("Undo with no engine configured removes nothing and says so", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    yield* chat.recordSave({
+      saveId: "save-5",
+      botThreadId: botId,
+      memory: "shared",
+      text: "Releases ship on Thursdays.",
+      hindsightBank: "team",
+      destinations: ["hindsight", "graphiti"],
+    });
+    const undone = yield* chat.undo({ threadId: botId, saveId: "save-5" });
+    assert.strictEqual(undone.status, "saved");
+    assert.deepStrictEqual(undone.removed, []);
+    assert.deepStrictEqual(
+      undone.kept.map(({ engine }) => engine),
+      ["hindsight", "graphiti"],
+    );
+  }).pipe(withChat()),
+);

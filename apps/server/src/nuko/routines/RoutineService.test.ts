@@ -380,3 +380,39 @@ it.effect("pauses a Bot's routines while it is archived and turns them off when 
     }),
   );
 });
+
+it.effect("lists a routine's latest runs, newest first, saying why one was skipped", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const runThread = world.launched.at(-1)!.threadId!;
+      world.finishRun(runThread, "completed", "CI on main is red.");
+      yield* routines.reconcile();
+      yield* insertOccurrence(sql, {
+        occurrenceId: commandFor(routine.task.id, "later"),
+        taskId: routine.task.id,
+        threadId: null,
+        messageId: null,
+        state: "skipped",
+        startedAt: "2030-01-01T00:00:00.000Z",
+        skipReason: "The last run was still working.",
+      });
+      const runs = (yield* routineOf(routine.task.id)).recentRuns ?? [];
+      assert.deepStrictEqual(
+        runs.map((entry) => [entry.state, entry.resultKind, entry.text, entry.threadId]),
+        [
+          ["skipped", null, "The last run was still working.", null],
+          ["settled", "attention", "CI on main is red.", runThread],
+        ],
+      );
+    }),
+  );
+});

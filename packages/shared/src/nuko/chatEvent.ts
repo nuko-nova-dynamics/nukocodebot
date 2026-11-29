@@ -1,0 +1,52 @@
+import { NUKO_CHAT_OUTPUT_KEY, NukoBotChatEvent } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+const decodeEvent = Schema.decodeUnknownOption(NukoBotChatEvent);
+
+/**
+ * Keeps a Bot tool's chat event through the compaction every stored tool result goes through.
+ * `output` is upstream's compact output, which declares no Nuko field.
+ */
+export function nukoCompactChatOutput(
+  data: { readonly [key: PropertyKey]: unknown },
+  output: object,
+): void {
+  const event = Option.getOrUndefined(decodeEvent(data[NUKO_CHAT_OUTPUT_KEY]));
+  if (event !== undefined) (output as { nukoChat?: NukoBotChatEvent }).nukoChat = event;
+}
+
+/** The tools whose results may carry a chat event. */
+const NUKO_CHAT_TOOLS: ReadonlySet<string> = new Set([
+  "t3_bot_routine_save",
+  "t3_bot_remember",
+  "t3_bot_share",
+  "t3_bot_instructions",
+  "t3_thread_send",
+]);
+
+// The spellings providers give T3 tools: `mcp__t3-code__x`, `t3-code.x`, or the bare name.
+const T3_TOOL_NAME =
+  /^(?:mcp__(?:t3-code|t3_code|t3code|t3-code-direct)__|(?:t3-code|t3_code|t3code|t3-code-direct)[.:/])?(?<tool>[a-z0-9_]+)$/iu;
+
+/** The T3 tool a provider's tool name calls, when it is one that may carry a chat event. */
+function nukoChatToolName(toolName: string | null | undefined): string | undefined {
+  const tool = toolName == null ? undefined : T3_TOOL_NAME.exec(toolName.trim())?.groups?.tool;
+  return tool !== undefined && NUKO_CHAT_TOOLS.has(tool) ? tool : undefined;
+}
+
+/**
+ * The chat event of a completed tool item, as clients receive it: the server already compacted
+ * its output. Only Nuko's Bot tools count, so no other tool can draw a line in a Bot's chat.
+ */
+export function nukoChatEventFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): NukoBotChatEvent | undefined {
+  if (nukoChatToolName(item.toolName) === undefined) return undefined;
+  const output = item.output;
+  if (typeof output !== "object" || output === null || Array.isArray(output)) return undefined;
+  const fields = output as { readonly [key: string]: unknown };
+  if (fields.isError === true) return undefined;
+  return Option.getOrUndefined(decodeEvent(fields[NUKO_CHAT_OUTPUT_KEY]));
+}

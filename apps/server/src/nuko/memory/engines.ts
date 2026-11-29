@@ -76,9 +76,24 @@ export interface MemoryEngine {
         memory: "own" | "shared",
         text: string,
         botName?: string,
+        saveId?: string,
       ) => Effect.Effect<void>)
     | undefined;
+  /** Removes what one save added, found again from what was saved. Never fails. */
+  readonly forget?: ((save: SavedMemory) => Effect.Effect<ForgetResult>) | undefined;
 }
+
+/** One save by a Bot's memory tools, as Undo finds it again. */
+export interface SavedMemory {
+  readonly saveId: string;
+  readonly bot: ThreadId;
+  readonly memory: "own" | "shared";
+  readonly text: string;
+  /** The Hindsight bank it was retained in; absent when Hindsight did not keep it. */
+  readonly hindsightBank?: string | undefined;
+}
+
+export type ForgetResult = { readonly removed: true } | { readonly removed: false; reason: string };
 
 const NOTHING: EngineRecall = { groups: [], unavailable: [], down: false };
 
@@ -100,8 +115,8 @@ export function guardSecrets(engine: MemoryEngine): MemoryEngine {
       }),
     save:
       save &&
-      ((bot, memory, text, botName) =>
-        holdsSecret(text) ? Effect.void : save(bot, memory, text, botName)),
+      ((bot, memory, text, botName, saveId) =>
+        holdsSecret(text) ? Effect.void : save(bot, memory, text, botName, saveId)),
   };
 }
 

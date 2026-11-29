@@ -13,9 +13,12 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { describe } from "vite-plus/test";
 
 import * as BotService from "../bots/BotService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as NukoBotChat from "./botChat/BotChatService.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -233,6 +236,40 @@ describe("t3_bot_instructions", () => {
     assert.include(long, "+ Deploy without asking.");
     assert.match(long, /… and \d+ more/u);
     assert.isAtMost(long.length, 4_000);
+  });
+
+  it.effect("proposes a change as a card and leaves the instructions as they are", () => {
+    const { asBot, provide } = world(worker);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({
+        threadId: botId,
+        contents: "Send a summary every evening.\n",
+      });
+      const proposed = yield* asBot(
+        nukoBotInstructionsAction({
+          action: "propose",
+          text: "Send a summary on Friday mornings.",
+          reason: "You skip the evening ones.",
+        }),
+      );
+      assert.strictEqual(proposed.nukoChat?.kind, "instructions");
+      assert.isUndefined(proposed.sentMessage);
+      const { preferences } = yield* bots.readFiles({ threadId: botId });
+      assert.strictEqual(preferences, "Send a summary every evening.\n");
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+      const card = state._tag === "Some" ? state.value.proposals[0] : undefined;
+      assert.strictEqual(card?.status, "open");
+      assert.deepStrictEqual(card?.added, ["Send a summary on Friday mornings."]);
+    }).pipe(
+      Effect.provide(
+        Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+          Layer.provide(SqlitePersistence.layerMemory),
+        ),
+      ),
+      provide,
+    );
   });
 
   it.effect("lists only the newest 20 versions", () => {

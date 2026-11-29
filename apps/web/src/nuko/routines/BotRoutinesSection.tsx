@@ -3,10 +3,18 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   NEW_ROUTINE_DRAFT,
   routineLastSkip,
+  routineRunStatus,
+  type RoutineRunStatus,
   routineSaveInput,
   routinesForBot,
 } from "@t3tools/client-runtime/nuko/routines";
-import type { EnvironmentId, Routine, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  Routine,
+  RoutineRun,
+  ScopedThreadRef,
+  ThreadId,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { CalendarClockIcon, CopyIcon, PencilIcon, PlayIcon, PlusIcon } from "lucide-react";
@@ -57,6 +65,7 @@ import {
   type TriggerKind,
   triggerDraftFor,
 } from "./routineTrigger.logic";
+import { useNukoRoutineFocus } from "../botUi/botPanelFocus";
 import { RoutinePendingChangeBlock } from "./RoutinePendingChangeBlock";
 import { routineEnvironment } from "./state";
 
@@ -80,12 +89,105 @@ function useResultLabel() {
           : gt("Finished", { $context: "routine run result" });
 }
 
+const RUN_DOT_CLASS: Record<RoutineRunStatus, string> = {
+  running: "bg-info",
+  nothing: "bg-muted-foreground/40",
+  attention: "bg-warning",
+  failed: "bg-destructive",
+  skipped: "bg-muted-foreground/40",
+  abandoned: "bg-destructive",
+  finished: "bg-muted-foreground/40",
+};
+
+function useRunStatusLabel() {
+  const gt = useGT();
+  const resultLabel = useResultLabel();
+  return (status: RoutineRunStatus) =>
+    status === "running"
+      ? gt("Running", { $context: "routine run state" })
+      : status === "skipped"
+        ? gt("Skipped", { $context: "routine run state" })
+        : status === "abandoned"
+          ? gt("Did not finish", { $context: "routine run state" })
+          : resultLabel(status);
+}
+
+/**
+ * A routine's latest runs, newest first: when each ran, what it came to, and why a run failed,
+ * was skipped or did not finish. A run with a thread opens it; the newest run shows its result.
+ */
+function RoutineRuns(props: {
+  title: string;
+  runs: ReadonlyArray<RoutineRun>;
+  onOpenRun: (threadId: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const statusLabel = useRunStatusLabel();
+  return (
+    <ol
+      aria-label={gt("Recent runs of {title}", { title: props.title })}
+      className="m-0 list-none p-0"
+    >
+      {props.runs.map((run, index) => {
+        const { status, reason } = routineRunStatus(run);
+        const detail =
+          reason ??
+          (index === 0 && (status === "attention" || status === "nothing") && run.text.trim() !== ""
+            ? run.text
+            : null);
+        const body = (
+          <>
+            <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+              <span
+                aria-hidden
+                className={cn("size-1.5 shrink-0 rounded-full", RUN_DOT_CLASS[status])}
+              />
+              <span className="font-medium text-foreground/80">{statusLabel(status)}</span>
+              <RelativeTime timestamp={run.startedAt} />
+            </span>
+            {detail === null ? null : (
+              <span
+                className={cn(
+                  "whitespace-pre-line",
+                  index === 0 ? "line-clamp-3" : "line-clamp-2",
+                  reason === null ? "text-foreground/80" : "text-muted-foreground",
+                )}
+              >
+                {detail}
+              </span>
+            )}
+          </>
+        );
+        const threadId = run.threadId;
+        return (
+          <li key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}>
+            {threadId === null ? (
+              <div className="ml-4 flex min-w-0 flex-col gap-0.5 px-1.5 py-1 text-xs">{body}</div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => props.onOpenRun(threadId)}
+                className="ml-4 flex w-[calc(100%-1rem)] min-w-0 flex-col gap-0.5 rounded-md px-1.5 py-1 text-left text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                aria-label={gt("Open the run of {title}", { title: props.title })}
+              >
+                {body}
+              </button>
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 function RoutineRow(props: {
   environmentId: EnvironmentId;
   routine: Routine;
   timeZone: string | undefined;
   canOperate: boolean;
   busy: boolean;
+  /** A line in the Bot's chat asked the panel to show this routine. */
+  focused: boolean;
   onEdit: () => void;
   onToggle: (enabled: boolean) => void;
   onRun: () => void;
@@ -109,10 +211,16 @@ function RoutineRow(props: {
     task.lastRunError !== null &&
     (lastResult === null || (task.lastRunAt !== null && lastResult.at < task.lastRunAt));
   const webhookUrl = task.webhook?.url ?? null;
+  // Servers before run history send none; they still show the last result alone.
+  const runs = props.routine.recentRuns;
   return (
     <li
+      ref={(node) => {
+        if (node !== null && props.focused) node.scrollIntoView({ block: "nearest" });
+      }}
+      data-focused={props.focused ? "" : undefined}
       className={cn(
-        "flex flex-col gap-0.5 rounded-lg py-1.5",
+        "flex flex-col gap-0.5 rounded-lg py-1.5 data-focused:bg-accent/50",
         THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
       )}
     >
@@ -247,7 +355,7 @@ function RoutineRow(props: {
           </T>
         )}
       </p>
-      {skip === null ? null : (
+      {skip === null || runs !== undefined ? null : (
         <p className="pl-5.5 text-2xs text-muted-foreground">
           <T>
             Skipped <RelativeTime timestamp={skip.at} />: <Var>{skip.reason}</Var>
@@ -269,7 +377,10 @@ function RoutineRow(props: {
             Could not start: <Var>{task.lastRunError}</Var>
           </T>
         </p>
-      ) : lastResult === null ? null : (
+      ) : null}
+      {runs !== undefined && runs.length > 0 ? (
+        <RoutineRuns title={task.title} runs={runs} onOpenRun={props.onOpenRun} />
+      ) : startFailed || lastResult === null ? null : (
         <button
           type="button"
           onClick={() => props.onOpenRun(lastResult.threadId)}
@@ -557,6 +668,7 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const routines = routinesForBot(query.data, threadId);
+  const focus = useNukoRoutineFocus(props.threadRef);
 
   const withBusy = async (id: string, action: () => Promise<unknown>) => {
     if (busyId !== null) return;
@@ -623,6 +735,7 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
                 timeZone={query.data?.timeZone}
                 canOperate={canOperate}
                 busy={busyId !== null}
+                focused={focus?.routineId === routine.task.id}
                 onEdit={() => setEditing({ kind: "edit", routine })}
                 onToggle={(enabled) =>
                   void withBusy(routine.task.id, () =>
