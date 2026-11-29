@@ -59,7 +59,10 @@ function receiveSharingEnabled(): boolean {
   if (Platform.OS !== "ios") {
     return false;
   }
-  return Constants.expoConfig?.extra?.iosPersonalTeamBuild !== true;
+  return (
+    Constants.expoConfig?.extra?.iosPersonalTeamBuild !== true &&
+    Constants.expoConfig?.extra?.nukoIosAdHoc !== true
+  ); // nuko: omit the share extension.
 }
 
 const getIncomingSharePayloads = createIncomingSharePayloadReader({

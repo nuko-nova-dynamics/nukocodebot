@@ -1,6 +1,7 @@
 import type { ExpoConfig } from "expo/config";
 
 import { nukoMobileVariants } from "./src/features/nuko/appVariant.ts"; // nuko: mobile install variants.
+import { nukoIosAdHocConfig } from "./src/features/nuko/iosAdHocConfig.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 
 type AppVariant = "development" | "preview" | "production";
@@ -455,4 +456,4 @@ const config: ExpoConfig = {
   },
 };
 
-export default config;
+export default nukoIosAdHocConfig(config, repoEnv); // nuko: local single-target iOS distribution.

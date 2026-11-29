@@ -180,7 +180,7 @@ function readRelayConfig(): { readonly url: string } | null {
 }
 
 function canRegisterRemoteLiveActivities(): boolean {
-  return Platform.OS === "ios";
+  return Platform.OS === "ios" && Constants.expoConfig?.extra?.nukoIosAdHoc !== true; // nuko: omit the widget extension.
 }
 
 function canRegisterPushNotifications(): boolean {

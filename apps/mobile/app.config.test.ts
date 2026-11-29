@@ -2,11 +2,48 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () =>
+    Object.fromEntries(
+      [
+        "APP_VARIANT",
+        "NUKO_IOS_AD_HOC",
+        "NUKO_EXPO_OWNER",
+        "NUKO_EAS_PROJECT_ID",
+        "T3CODE_RELAY_URL",
+      ]
+        .filter((key) => process.env[key] !== undefined)
+        .map((key) => [key, process.env[key]]),
+    ),
 }));
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+it("builds production Nuko with push and one app when local ad hoc distribution is selected", async () => {
+  vi.stubEnv("NUKO_IOS_AD_HOC", "1");
+  vi.stubEnv("NUKO_EXPO_OWNER", "example-owner");
+  vi.stubEnv("NUKO_EAS_PROJECT_ID", "example-project");
+  vi.stubEnv("T3CODE_RELAY_URL", "https://relay.example.test");
+  const config = await loadConfig("production");
+
+  expect(config.ios?.bundleIdentifier).toBe("com.nukonova.nuko");
+  expect(config.ios?.icon).toBe("../../assets/nuko/ios.png");
+  expect(config.ios?.associatedDomains).toBeUndefined();
+  expect(config.owner).toBeUndefined();
+  expect(config.extra?.eas.projectId).toBeUndefined();
+  expect(config.extra?.relay.url).toBeNull();
+  expect(config.updates).toEqual({ enabled: false });
+  expect(config.plugins).toContainEqual([
+    "expo-notifications",
+    expect.objectContaining({ mode: "production", enableBackgroundRemoteNotifications: true }),
+  ]);
+  const pluginNames = config.plugins?.map((plugin) =>
+    typeof plugin === "string" ? plugin : plugin[0],
+  );
+  expect(pluginNames).not.toContain("expo-sharing");
+  expect(pluginNames).not.toContain("expo-widgets");
+  expect(pluginNames).not.toContain("@clerk/expo");
 });
 
 async function loadConfig(variant: string | undefined) {

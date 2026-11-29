@@ -68,7 +68,7 @@ Omit these extension targets, Live Activity and widget features, and their app-g
 
 ## Build and install on registered iPhones
 
-These are commands for Julio to run after the implementation PRs. The normal production Expo config currently enables the extra targets. The build PR will add `NUKO_IOS_AD_HOC=1` to generate one app target and enable background push. In that mode, prebuild applies the profile and certificate from the variables below to the app target’s Release settings only. CocoaPods targets keep their own signing settings. Do not run the account commands to review this design. [Current local build scripts](../../apps/mobile/package.json) · [Current app config](../../apps/mobile/app.config.ts)
+The local ad hoc build uses one app target and enables background push. Prebuild configures manual signing on the app target’s Release build. [Build script](../../scripts/nuko/build-ios.sh) · [App config](../../apps/mobile/app.config.ts)
 
 Expo prebuild generates the iOS project. EAS is Expo’s hosted build and update service. The current build profiles use EAS environments, channels and remote versioning, and the app config accepts an Expo owner, EAS project ID and hosted update URL. Nuko leaves those unset. Use local Expo packages, CocoaPods and Xcode. Use a clean checkout with no root `.env` or `.env.local` supplying cloud settings, and a shell with no inherited Clerk, relay, Expo owner, EAS project or updates settings. This keeps over-the-air updates disabled and builds the JavaScript into the signed app. No Expo login, EAS build, push upload or EAS-managed credentials are needed. [EAS profiles](../../apps/mobile/eas.json) · [Expo config](../../apps/mobile/app.config.ts) · [Environment lookup](../../scripts/lib/public-config.ts) · [Expo local native builds](https://docs.expo.dev/guides/local-app-development/)
 
@@ -92,7 +92,7 @@ Use the bundle and device **resource IDs** from Apple’s responses. A device’
 asc devices register --name "$IPHONE_NAME" --udid "$IPHONE_UDID" --platform IOS
 ```
 
-Set `BUNDLE_RESOURCE_ID`, `DEVICE_RESOURCE_IDS` (comma-separated), and `APPLE_TEAM_ID` from Apple’s records. Set `CERT_ID` to an Apple Distribution certificate whose private key is already in this Mac’s keychain, if available. Otherwise create one with these commands. They make a private key and a certificate signing request (CSR). Run them with tracing off. [Apple ad hoc profiles](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/)
+Set `BUNDLE_RESOURCE_ID` and `DEVICE_RESOURCE_IDS` (comma-separated) from Apple’s records. Use an existing Apple Distribution certificate if you have its private key and certificate file. Otherwise create them with these commands. They make a private key and a certificate signing request (CSR). Run them with tracing off. [Apple ad hoc profiles](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/)
 
 ```sh
 umask 077
@@ -105,13 +105,11 @@ CERT_ID="$(jaq -er '.data.id' "$signing_dir/certificate.json")"
 jaq -er '.data.attributes.certificateContent' "$signing_dir/certificate.json" \
   | openssl base64 -d -A > "$signing_dir/distribution.cer"
 
-security import "$signing_dir/distribution.key" \
-  -k "$HOME/Library/Keychains/login.keychain-db" -t priv -f openssl -T /usr/bin/codesign
-security import "$signing_dir/distribution.cer" -k "$HOME/Library/Keychains/login.keychain-db"
-security find-identity -v -p codesigning
+export NUKO_IOS_DISTRIBUTION_KEY="$signing_dir/distribution.key"
+export NUKO_IOS_DISTRIBUTION_CERTIFICATE="$signing_dir/distribution.cer"
 ```
 
-Set `SIGNING_IDENTITY` to the fingerprint of the matching Apple Distribution identity from the last command. Keep the private signing files outside the checkout. For either certificate path, create and install the ad hoc profile:
+Keep the private signing files outside the checkout. Create and download the ad hoc profile:
 
 ```sh
 umask 077
@@ -124,46 +122,28 @@ asc profiles create --name "$profile_name" --profile-type IOS_APP_ADHOC \
 profile_id="$(jaq -er '.data.id' "$build_dir/profile.json")"
 asc profiles download --id "$profile_id" --output "$build_dir/Nuko.mobileprovision"
 asc profiles inspect --path "$build_dir/Nuko.mobileprovision" --entitlements --output table
-asc profiles local install --path "$build_dir/Nuko.mobileprovision"
+export NUKO_IOS_PROFILE_PATH="$build_dir/Nuko.mobileprovision"
 ```
 
 Check the profile’s app ID, team, certificate, device list and production push entitlement before archiving. A provisioning profile is Apple’s signed record tying those pieces together. The push key stays on the server.
 
 ### Generate, archive and export on the Mac
 
-From the repository root, use the Node pin in [package.json](../../package.json) and the repo’s Expo CLI. The archive is Xcode’s signed build output. An IPA is the packaged iPhone app exported from it.
+An IPA is the packaged iPhone app. Run the build from the repository root with the existing production profile, distribution private key and matching certificate:
 
 ```sh
 export PATH="$HOME/.local/share/vite-plus/bin:$PATH"
 mise exec node@26.13.1 -- vp install --frozen-lockfile
-export APP_VARIANT=production NUKO_IOS_AD_HOC=1 NUKO_APPLE_TEAM_ID="$APPLE_TEAM_ID"
-export NUKO_IOS_PROFILE_NAME="$profile_name" NUKO_IOS_SIGNING_IDENTITY="$SIGNING_IDENTITY"
-export EXPO_NO_TELEMETRY=1 EXPO_NO_GIT_STATUS=1
-export NODE_BINARY="$(mise which --tool node@26.13.1 node)"
-
-cd apps/mobile
-mise exec node@26.13.1 -- vp exec expo prebuild --platform ios --clean --no-install
-mise exec node@26.13.1 -- sh -c 'cd ios && pod install'
-xcodebuild -list -workspace ios/Nuko.xcworkspace
-xcodebuild archive -workspace ios/Nuko.xcworkspace -scheme Nuko \
-  -configuration Release -destination 'generic/platform=iOS' \
-  -archivePath "$build_dir/Nuko.xcarchive"
-
-asc xcode export-options generate --archive-path "$build_dir/Nuko.xcarchive" \
-  --method release-testing --signing-style manual --team-id "$APPLE_TEAM_ID" \
-  --output-path "$build_dir/ExportOptions.plist"
-xcodebuild -exportArchive -archivePath "$build_dir/Nuko.xcarchive" \
-  -exportPath "$build_dir/install" -exportOptionsPlist "$build_dir/ExportOptions.plist"
-
-unzip -q "$build_dir/install/Nuko.ipa" -d "$build_dir/unpacked"
-codesign -d --entitlements :- "$build_dir/unpacked/Payload/Nuko.app"
-asc profiles inspect --path "$build_dir/unpacked/Payload/Nuko.app/embedded.mobileprovision" \
-  --entitlements --output table
-xcrun devicectl device install app --device "$IPHONE_UDID" \
-  "$build_dir/unpacked/Payload/Nuko.app"
+scripts/nuko/build-ios.sh \
+  --profile "$NUKO_IOS_PROFILE_PATH" \
+  --identity "$NUKO_IOS_DISTRIBUTION_KEY" \
+  --certificate "$NUKO_IOS_DISTRIBUTION_CERTIFICATE" \
+  --output "$build_dir"
 ```
 
-Check the generated workspace and scheme with `xcodebuild -list` and confirm the exported app has the production push entitlement before installing it. Pair the phone with the Mac in Xcode’s Device Hub and enable Developer Mode. Device Hub or Apple Configurator can also install the exported IPA. These commands use Xcode’s `release-testing` export and stay local after signing assets are ready. [Apple registered-device distribution](https://developer.apple.com/documentation/xcode/distributing-your-app-to-registered-devices)
+The script runs Expo prebuild and CocoaPods, then archives and exports with Xcode. It loads the distribution identity into a temporary keychain through `asc signing run`. Use `--prepare-only` to generate the Xcode project and list its schemes before signing assets are available. Start from a checkout without a generated iOS project.
+
+The script prints the IPA path and an install command for each device in the profile. Pass `--device "$IPHONE_UDID"` to print only that iPhone’s command. Connect the phone and pair it with Xcode’s Device Hub. The install command uses the signed app unpacked from the IPA. Device Hub or Apple Configurator can also install the IPA. [Apple registered-device distribution](https://developer.apple.com/documentation/xcode/distributing-your-app-to-registered-devices)
 
 TestFlight can come later. It requires a separate App Store Connect app record, an `IOS_APP_STORE` profile and an `app-store-connect` export. With those in place, upload that export using `asc builds upload --app "$APP_STORE_CONNECT_APP_ID" --ipa "$APP_STORE_IPA" --wait`. Keep the ad hoc IPA for registered-device install.
 
