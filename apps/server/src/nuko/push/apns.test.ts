@@ -149,7 +149,7 @@ describe("Nuko APNs client", () => {
       alg: "ES256",
       kid: config.keyId,
     });
-    const issuedAt = Math.floor(now / 1_000 / (45 * 60)) * (45 * 60);
+    const issuedAt = Math.floor(now / 1_000);
     expect(claims && JSON.parse(Buffer.from(claims, "base64url").toString())).toEqual({
       iss: config.teamId,
       iat: issuedAt,
@@ -250,15 +250,46 @@ describe("Nuko APNs client", () => {
     expect(apns.sessionCount).toBe(2);
   });
 
-  it("cancels a stalled stream at the request deadline", async () => {
-    const received = Promise.withResolvers<void>();
-    await using apns = await fakeApns(() => received.resolve());
+  it("replaces an established connection that stops responding and retries immediately", async () => {
+    const stalled = Promise.withResolvers<void>();
+    await using apns = await fakeApns((stream, index) => {
+      if (index === 1) {
+        stalled.resolve();
+      } else {
+        stream.respond({ ":status": 200 });
+        stream.end();
+      }
+    });
+    await expect(apns.client.send(alert)).resolves.toMatchObject({ status: 200 });
+
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const rejects = expect(apns.client.send(alert)).rejects.toThrow(/^APNs request failed\.$/u);
-      await received.promise;
+      const result = apns.client.send(alert);
+      await stalled.promise;
+      expect(apns.sessionCount).toBe(1);
       await vi.advanceTimersByTimeAsync(10_000);
-      await rejects;
+      await expect(result).resolves.toEqual({ status: 200, reason: null, invalidAt: null });
+      expect(apns.sessionCount).toBe(2);
+      expect(apns.requests[2]).toEqual(apns.requests[1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops after the replacement connection also hits the deadline", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    await using apns = await fakeApns((_stream, index) => (index === 0 ? first : second).resolve());
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const rejected = expect(apns.client.send(alert)).rejects.toThrow(/^APNs request failed\.$/u);
+      await first.promise;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await second.promise;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await rejected;
+      expect(apns.requests).toHaveLength(2);
+      expect(apns.sessionCount).toBe(2);
     } finally {
       vi.useRealTimers();
     }

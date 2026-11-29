@@ -15,7 +15,7 @@ import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
-import { createApnsClient, readApnsConfig } from "./apns.ts";
+import { createApnsClient, isApnsDeadline, readApnsConfig } from "./apns.ts";
 import { runNukoPushEvents } from "./events.ts";
 import { createPushStore, isPairedIphone, setupPushStore, unregistered } from "./store.ts";
 
@@ -104,11 +104,17 @@ const make = Effect.gen(function* () {
                                 ? { collapseId: "nuko-needs-you" }
                                 : {}),
                             }),
-                          catch: () => null,
-                        }).pipe(Effect.option);
-                        if (result._tag === "None")
-                          return { delay: 60_000, now, expiration: delivery.expiration };
-                        const { status, reason, invalidAt } = result.value;
+                          catch: (error) => (isApnsDeadline(error) ? "deadline" : "transport"),
+                        }).pipe(
+                          Effect.map((response) => ({ response })),
+                          Effect.catch((failure) => Effect.succeed({ failure })),
+                        );
+                        if ("failure" in result) {
+                          return result.failure === "deadline"
+                            ? null
+                            : { delay: 60_000, now, expiration: delivery.expiration };
+                        }
+                        const { status, reason, invalidAt } = result.response;
                         const succeeded = status >= 200 && status < 300;
                         const stale =
                           status === 410 &&

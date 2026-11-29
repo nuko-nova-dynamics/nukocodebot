@@ -4,10 +4,12 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp2 from "node:http2";
 
-import { createApnsProviderTokenCache, validateApnsPrivateKey } from "@t3tools/shared/apnsJwt";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+
+import { createApnsProviderTokenCache, parseApnsPrivateKey } from "./apnsJwt.ts";
 
 const CONFIG_ERROR = "Invalid Nuko APNs configuration.";
 const REQUEST_ERROR = "APNs request failed.";
@@ -108,7 +110,7 @@ export async function readApnsConfig(
     const { bytesRead } = await file.read(bytes);
     if (bytesRead > MAX_KEY_BYTES) throw new Error(CONFIG_ERROR);
     const privateKey = Redacted.make(bytes.toString("utf8", 0, bytesRead));
-    validateApnsPrivateKey(privateKey);
+    parseApnsPrivateKey(privateKey);
     return { bundleId, environment, keyId, teamId, privateKey };
   } catch {
     throw new Error(CONFIG_ERROR);
@@ -158,10 +160,19 @@ function decodeResponse(status: number, body: string): ApnsResponse {
   return { status, reason: null, invalidAt: null };
 }
 
+class ApnsDeadlineError extends Schema.TaggedError<ApnsDeadlineError>()("ApnsDeadlineError", {}) {
+  override get message(): string {
+    return REQUEST_ERROR;
+  }
+}
+
+export const isApnsDeadline = Schema.is(ApnsDeadlineError);
+
 function sendRequest(
   session: NodeHttp2.ClientHttp2Session,
   headers: NodeHttp2.OutgoingHttpHeaders,
   payload: string,
+  disconnect: () => void,
 ): Promise<ApnsResponse> {
   const request = session.request(headers);
   return new Promise((resolve, reject) => {
@@ -171,12 +182,8 @@ function sendRequest(
     };
     // @effect-diagnostics-next-line globalTimers:off -- The deadline owns the raw stream cancellation.
     const timeout = setTimeout(() => {
-      fail();
-      if (session.connecting) {
-        session.destroy();
-      } else {
-        request.close(NodeHttp2.constants.NGHTTP2_CANCEL);
-      }
+      reject(new ApnsDeadlineError({}));
+      disconnect();
     }, DEADLINE_MS);
     let status: number | undefined;
     let responseBytes = 0;
@@ -216,7 +223,8 @@ export function createApnsClient(config: ApnsConfig, testOrigin?: string) {
     throw new Error("APNs test origin must use a loopback HTTP port.");
   }
 
-  const providerTokens = createApnsProviderTokenCache();
+  const providerTokens = createApnsProviderTokenCache(config);
+  const timedOutSessions = new WeakSet<NodeHttp2.ClientHttp2Session>();
   const sessions = new Set<NodeHttp2.ClientHttp2Session>();
   let session: NodeHttp2.ClientHttp2Session | undefined;
   let closed = false;
@@ -249,32 +257,39 @@ export function createApnsClient(config: ApnsConfig, testOrigin?: string) {
       const payload = JSON.stringify(input.payload);
       if (!payload || Buffer.byteLength(payload) > MAX_PAYLOAD_BYTES)
         throw new Error(REQUEST_ERROR);
-      const jwt = Effect.runSync(
-        Clock.currentTimeMillis.pipe(
-          Effect.flatMap((now) =>
-            providerTokens.getJwt({ ...config, issuedAtUnixSeconds: Math.floor(now / 1_000) }),
-          ),
-        ),
-      );
-      return await sendRequest(
-        getSession(),
-        {
-          ":method": "POST",
-          ":path": `/3/device/${input.token}`,
-          authorization: `bearer ${jwt}`,
-          "apns-topic": config.bundleId,
-          "apns-push-type": input.kind,
-          "apns-priority": input.kind === "background" ? "5" : "10",
-          "content-type": "application/json",
-          ...(input.expiration === undefined
-            ? {}
-            : { "apns-expiration": String(input.expiration) }),
-          ...(input.collapseId === undefined ? {} : { "apns-collapse-id": input.collapseId }),
-          [NodeHttp2.sensitiveHeaders]: [":path", "authorization"],
-        },
-        payload,
-      );
-    } catch {
+      const jwt = providerTokens.getJwt(Effect.runSync(Clock.currentTimeMillis));
+      const headers: NodeHttp2.OutgoingHttpHeaders = {
+        ":method": "POST",
+        ":path": `/3/device/${input.token}`,
+        authorization: `bearer ${jwt}`,
+        "apns-topic": config.bundleId,
+        "apns-push-type": input.kind,
+        "apns-priority": input.kind === "background" ? "5" : "10",
+        "content-type": "application/json",
+        ...(input.expiration === undefined ? {} : { "apns-expiration": String(input.expiration) }),
+        ...(input.collapseId === undefined ? {} : { "apns-collapse-id": input.collapseId }),
+        [NodeHttp2.sensitiveHeaders]: [":path", "authorization"],
+      };
+      const attempt = async () => {
+        const connection = getSession();
+        try {
+          return await sendRequest(connection, headers, payload, () => {
+            timedOutSessions.add(connection);
+            connection.destroy();
+          });
+        } catch (error) {
+          if (timedOutSessions.has(connection)) throw new ApnsDeadlineError({});
+          throw error;
+        }
+      };
+      try {
+        return await attempt();
+      } catch (error) {
+        if (!closed && isApnsDeadline(error)) return await attempt();
+        throw error;
+      }
+    } catch (error) {
+      if (isApnsDeadline(error)) throw error;
       throw new Error(REQUEST_ERROR);
     }
   }
