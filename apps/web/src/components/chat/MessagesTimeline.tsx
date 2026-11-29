@@ -109,6 +109,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { BotReplyHeader, BotTypingTimelineRow } from "../bot/BotTimelineRows";
+import { nukoBotTimeAbove } from "~/nuko/botUi/NukoBotChat"; // nuko:
 import {
   type TimelineBot,
   type TimelineRowSharedState,
@@ -1751,6 +1752,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
+      {nukoBotTimeAbove(row) /* nuko: the time between groups of a Bot's chat */}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
       {row.kind === "message" && row.botAvatar ? <BotReplyHeader /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (

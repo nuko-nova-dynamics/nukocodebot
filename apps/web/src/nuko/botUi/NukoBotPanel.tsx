@@ -1,0 +1,94 @@
+import { Tabs } from "@base-ui/react/tabs";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useGT } from "gt-react";
+import { useState, type ReactNode } from "react";
+
+import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
+import { useQuietThreadShell } from "~/state/entities";
+import { NukoBotProjectsSection } from "../NukoBotProjectsSection";
+import { BotNotificationsSection } from "../notifications/BotNotificationsSection";
+import { BotRoutinesSection } from "../routines/BotRoutinesSection";
+import { NukoBotStandby } from "../standby/NukoBotStandby";
+import { NukoBotAvatarPicker } from "./NukoBotAvatarPicker";
+import { NukoBotLibrary } from "./NukoBotLibrary";
+
+type Tab = "activity" | "library" | "settings";
+
+const AVATAR_PX = 64;
+
+/**
+ * A Bot's panel: its avatar and name, then what it does (routines, where it runs, workers), what
+ * it has made (pages and media), and how it is set up (instructions, chain, projects, alerts).
+ */
+export function NukoBotPanel(props: {
+  threadRef: ScopedThreadRef;
+  /** The Bot's instructions, notes and chain settings. */
+  notes: ReactNode;
+  /** Its workers, or null when it has none. */
+  workers: ReactNode;
+}) {
+  const gt = useGT();
+  const bot = useQuietThreadShell(props.threadRef);
+  const [tab, setTab] = useState<Tab>("activity");
+  if (bot?.botConfig == null) return null;
+  const title = bot.botConfig.title;
+  const tabs: ReadonlyArray<{ value: Tab; label: string }> = [
+    { value: "activity", label: gt("Activity", { $context: "tab: what a Bot does" }) },
+    { value: "library", label: gt("Library", { $context: "tab: pages and media a Bot made" }) },
+    { value: "settings", label: gt("Settings", { $context: "tab: how a Bot is set up" }) },
+  ];
+  return (
+    <>
+      <div className="flex flex-col items-center gap-2 px-4 pt-5 pb-2">
+        <NukoBotAvatarPicker
+          threadRef={props.threadRef}
+          choice={bot.botConfig.avatar}
+          size={AVATAR_PX}
+        />
+        <div className="flex max-w-full min-w-0 flex-col items-center">
+          <h2 className="max-w-full truncate text-base font-semibold">{bot.title}</h2>
+          {title === undefined ? null : (
+            <p className="max-w-full truncate text-xs text-muted-foreground">{title}</p>
+          )}
+        </div>
+      </div>
+      {/* Every tab stays mounted, so a draft in one survives a visit to another. */}
+      <Tabs.Root value={tab} onValueChange={(value: Tab) => setTab(value)}>
+        <Tabs.List aria-label={gt("Bot panel")} className="mb-1 flex justify-center gap-1 px-4">
+          {tabs.map(({ value, label }) => (
+            <Tabs.Tab
+              key={value}
+              value={value}
+              className="h-7 rounded-full px-3 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-active:bg-input/64 data-active:text-foreground"
+            >
+              {label}
+            </Tabs.Tab>
+          ))}
+        </Tabs.List>
+        <Tabs.Panel value="activity" keepMounted>
+          <BotRoutinesSection threadRef={props.threadRef} />
+          <ThreadDetailsSection headingId="bot-board-computer" title={gt("Computer")}>
+            <div className="px-2.5">
+              <NukoBotStandby threadRef={props.threadRef} />
+            </div>
+          </ThreadDetailsSection>
+          {props.workers}
+        </Tabs.Panel>
+        <Tabs.Panel value="library" keepMounted>
+          <NukoBotLibrary threadRef={props.threadRef} />
+        </Tabs.Panel>
+        <Tabs.Panel value="settings" keepMounted>
+          <ThreadDetailsSection
+            headingId="bot-board-notes"
+            title={gt("Instructions & notes")}
+            separated={false}
+          >
+            {props.notes}
+          </ThreadDetailsSection>
+          <NukoBotProjectsSection threadRef={props.threadRef} />
+          <BotNotificationsSection threadRef={props.threadRef} />
+        </Tabs.Panel>
+      </Tabs.Root>
+    </>
+  );
+}

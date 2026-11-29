@@ -18,11 +18,11 @@ import { botFilesEnvironment } from "~/state/botFiles";
 import { BotAvatar } from "../bot/BotAvatar";
 import { type BotAvatarState, botLiveMomentMs, resolveBotStatus } from "../bot/botStatus";
 import { openNewBotDialog } from "../chat/NewBotDialog";
-import { Badge } from "../ui/badge";
 import { ThreadRenameInput } from "./SidebarThreadRow";
-import { nukoBotTreeOf } from "@t3tools/client-runtime/nuko/bot-chain"; // nuko:
-import { NukoBotTitle, nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
-import { NukoStandbyOnlyRows, NukoStandbyRowLabel } from "~/nuko/standby/NukoStandbyChat"; // nuko:
+import { nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
+import { NukoStandbyOnlyRows } from "~/nuko/standby/NukoStandbyChat"; // nuko:
+import * as NukoBotRow from "~/nuko/botUi/NukoSidebarBotRow"; // nuko: rows with a message line, the chief as a tile
+import { nukoSidebarBotTree } from "~/nuko/botUi/sidebarBotTree.logic"; // nuko:
 
 // Long enough for a state change to read as the Bot reacting, short enough not to keep painting.
 // Now and then each avatar comes alive for a moment, then settles; never a running loop.
@@ -52,12 +52,12 @@ function BotRow(props: {
   bot: EnvironmentThreadShell;
   board: BotWorkersBoard<EnvironmentThreadShell>;
   depth?: number; // nuko:
+  tile?: boolean; // nuko:
   isActive: boolean;
   rename: SidebarRename;
   onNavigate: (threadRef: ScopedThreadRef) => void;
   onContextMenu: ThreadContextMenuHandler;
 }) {
-  const gt = useGT();
   const threadRef = scopeThreadRef(props.bot.environmentId, props.bot.id);
   const status = resolveBotStatus(props.bot, props.board);
   const [hovered, setHovered] = useState(false);
@@ -103,7 +103,7 @@ function BotRow(props: {
       choice={props.bot.botConfig?.avatar}
       state={status.state}
       mood={status.mood}
-      size={20}
+      size={NukoBotRow.nukoBotAvatarSize(props.tile)} // nuko:
       live={hovered || reactingTo !== null || fidgeting}
     />,
   );
@@ -140,37 +140,22 @@ function BotRow(props: {
           );
         }}
         className={cn(
-          ROW_CLASS,
+          NukoBotRow.nukoBotRowClass(props.tile), // nuko:
           props.isActive
             ? "bg-sidebar-row-active text-sidebar-foreground"
             : "text-sidebar-foreground hover:bg-sidebar-row-hover",
         )}
       >
-        {avatar}
-        <span className="min-w-0 flex-1 truncate">{props.bot.title}</span>
         {
-          // nuko:
-          <NukoBotTitle bot={props.bot} />
+          // nuko: avatar, name, title, standby mark, status and the start of the last message.
+          <NukoBotRow.NukoSidebarBotRowBody
+            bot={props.bot}
+            threadRef={threadRef}
+            avatar={avatar}
+            status={status}
+            tile={props.tile}
+          />
         }
-        {
-          // nuko:
-          <NukoStandbyRowLabel threadRef={threadRef} />
-        }
-        {status.needsYou > 0 ? (
-          <Badge variant="warning" size="sm">
-            {gt("{count, plural, one {Needs you} other {{count} need you}}", {
-              count: status.needsYou,
-            })}
-          </Badge>
-        ) : status.state === "blocked" ? (
-          <span className="shrink-0 text-2xs text-destructive-foreground">
-            <T>Stopped</T>
-          </span>
-        ) : status.state === "working" || status.state === "thinking" ? (
-          <span className="shrink-0 text-2xs text-sidebar-muted-foreground">
-            <T>Working</T>
-          </span>
-        ) : null}
       </button>
     </li>
   );
@@ -209,7 +194,7 @@ export function SidebarBotBlock(props: {
   const gt = useGT();
   return (
     <ul aria-label={gt("Bots")} className="mb-2 flex flex-col gap-px">
-      {nukoBotTreeOf(props.botGroups.bots).map(({ bot, depth }) => {
+      {nukoSidebarBotTree(props.botGroups.bots).map(({ bot, depth, tile }) => {
         // nuko:
         const key = scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id));
         const board = botWorkersBoard(props.botGroups, key);
@@ -228,6 +213,7 @@ export function SidebarBotBlock(props: {
             bot={bot}
             board={board}
             depth={depth} // nuko:
+            tile={tile} // nuko:
             isActive={isActive}
             rename={props.rename}
             onNavigate={props.onNavigate}

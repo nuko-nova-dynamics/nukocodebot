@@ -18,9 +18,7 @@ import {
 } from "../chat/threadDetailsPanelStyles";
 import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
 import { BotNotes } from "./BotNotes";
-import { BotRoutinesSection } from "~/nuko/routines/BotRoutinesSection"; // nuko: routines
-import { NukoBotProjectsSection } from "~/nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
-import { BotNotificationsSection } from "~/nuko/notifications/BotNotificationsSection"; // nuko:
+import { NukoBotPanel } from "~/nuko/botUi/NukoBotPanel"; // nuko: header, Activity, Library and Settings tabs
 import { useBotBoard } from "./useBotBoard";
 
 const STATUS_DOT = {
@@ -139,22 +137,18 @@ export function BotBoardPanel(
       contentKey="bot-board"
     >
       {() => (
-        <>
-          <ThreadDetailsSection headingId="bot-board-notes" title={gt("Instructions & notes")}>
-            <BotNotes threadRef={props.threadRef} />
-          </ThreadDetailsSection>
-          {/* // nuko: the Bot's routines. */}
-          <BotRoutinesSection threadRef={props.threadRef} />
-          {/* // nuko: the Bot's projects. */}
-          <NukoBotProjectsSection threadRef={props.threadRef} />
-          {/* // nuko: what reaches Julio from the Bot. */}
-          <BotNotificationsSection threadRef={props.threadRef} />
-          {workerCount === 0 ? null : (
-            <ThreadDetailsSection headingId="bot-board-workers" title={gt("Workers")}>
-              <BotWorkers board={board} onOpen={open} />
-            </ThreadDetailsSection>
-          )}
-        </>
+        // nuko: the Bot's sections arranged under a header and tabs.
+        <NukoBotPanel
+          threadRef={props.threadRef}
+          notes={<BotNotes threadRef={props.threadRef} />}
+          workers={
+            workerCount === 0 ? null : (
+              <ThreadDetailsSection headingId="bot-board-workers" title={gt("Workers")}>
+                <BotWorkers board={board} onOpen={open} />
+              </ThreadDetailsSection>
+            )
+          }
+        />
       )}
     </ThreadDetailsCard>
   );

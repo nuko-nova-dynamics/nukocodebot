@@ -13,6 +13,28 @@ export * from "./nuko/botProjects.ts";
 export * from "./nuko/notifications.ts";
 
 export const NUKO_BOT_TITLE_MAX_CHARS = 80;
+const NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS = 140;
+
+/** One plain line from the start of what a Bot last told Julio, for lists of Bots. */
+export const NukoBotMessagePreview = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS),
+);
+
+/** The preview of a Bot's message: markdown reduced to its words, cut at a word. Null when empty. */
+export function nukoBotMessagePreview(text: string): string | null {
+  const plain = text
+    .replace(/```[\s\S]*?(```|$)/g, " ")
+    .replace(/!?\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, "$1")
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
+    .replace(/\*\*|__|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain === "") return null;
+  if (plain.length <= NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS) return plain;
+  const cut = plain.slice(0, NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
 
 /** A label Julio gives a Bot, such as "Head of security". It carries no built-in powers. */
 export const NukoBotTitle = TrimmedNonEmptyString.check(
@@ -33,6 +55,8 @@ export const NukoBotChainFields = {
   notifications: Schema.optional(NukoBotNotifications),
   /** Set with `messagedAt` when that message reported a failed night. */
   messagedKind: Schema.optional(Schema.Literal("failedNight")),
+  /** Set with `messagedAt`: the start of that message, so a list of Bots can show it. */
+  messagePreview: Schema.optional(NukoBotMessagePreview),
   /** The projects it looks after. Absent: none, and the Bot behaves as one without a list. */
   projects: Schema.optional(Schema.Array(NukoBotProject)),
 };
@@ -49,6 +73,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   notifications: Schema.optional(Schema.NullOr(NukoBotNotifications)),
   /** Only the server sets it, together with `messagedAt`. */
   messagedKind: Schema.optional(Schema.NullOr(Schema.Literal("failedNight"))),
+  /** Only the server sets it, together with `messagedAt`. */
+  messagePreview: Schema.optional(Schema.NullOr(NukoBotMessagePreview)),
   addProject: Schema.optional(NukoBotProject),
   removeProject: Schema.optional(NukoBotProject),
 });
@@ -60,6 +86,7 @@ export interface NukoChainConfig {
   readonly chief?: true | undefined;
   readonly notifications?: NukoBotNotifications | undefined;
   readonly messagedKind?: "failedNight" | undefined;
+  readonly messagePreview?: string | undefined;
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
 }
 
@@ -148,6 +175,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     chief: oldChief,
     notifications: oldNotifications,
     messagedKind: oldMessagedKind,
+    messagePreview: oldMessagePreview,
     projects: oldProjects,
     ...rest
   } = config;
@@ -158,6 +186,8 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const notifications =
     update.notifications === undefined ? oldNotifications : update.notifications;
   const messagedKind = update.messagedKind === undefined ? oldMessagedKind : update.messagedKind;
+  const messagePreview =
+    update.messagePreview === undefined ? oldMessagePreview : update.messagePreview;
   const projects = nukoBotProjectsAfter(oldProjects, {
     add: update.addProject,
     remove: update.removeProject,
@@ -169,6 +199,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(chief === true ? { chief } : {}),
     ...(notifications == null ? {} : { notifications }),
     ...(messagedKind == null ? {} : { messagedKind }),
+    ...(messagePreview == null ? {} : { messagePreview }),
     ...(projects.length === 0 ? {} : { projects }),
   } as unknown as C;
 }

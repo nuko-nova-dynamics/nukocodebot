@@ -7,17 +7,11 @@ import {
   type TimelineRow,
 } from "../chat/timelineRowContext";
 import { BotAvatar } from "./BotAvatar";
+import { NukoBotReplyMark } from "~/nuko/botUi/NukoBotChat"; // nuko:
 
-/** The Bot's name and avatar above the first reply of its turn. */
+/** Marks the Bot's reply, which Nuko sets in a bubble; the chat header names the Bot. */
 export function BotReplyHeader() {
-  const { bot } = use(TimelineRowCtx);
-  if (bot === null) return null;
-  return (
-    <div className="flex items-center gap-2 px-1 pb-1 text-xs font-medium text-foreground/80">
-      <BotAvatar threadId={bot.threadId} choice={bot.avatar} state="idle" size={20} />
-      <span className="min-w-0 truncate">{bot.name}</span>
-    </div>
-  );
+  return <NukoBotReplyMark />;
 }
 
 export function BotTypingTimelineRow({

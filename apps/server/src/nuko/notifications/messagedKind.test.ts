@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { nukoShownText } from "./messagedKind.ts";
+
+describe("nukoShownText", () => {
+  it("keeps a routine's or wake's reply private and previews what it sent", () => {
+    expect(
+      nukoShownText({
+        chatTurn: false,
+        replies: [{ text: "Private wrap-up for myself.", at: 30 }],
+        sent: [{ text: "The nightly merge failed.", at: 20 }],
+      }),
+    ).toBe("The nightly merge failed.");
+  });
+
+  it("previews the final reply of a turn Julio started, or a later send", () => {
+    const replies = [
+      { text: "Looking.", at: 10 },
+      { text: "Done: the build is green.", at: 40 },
+      { text: "", at: 50 },
+    ];
+    expect(nukoShownText({ chatTurn: true, replies, sent: [] })).toBe("Done: the build is green.");
+    expect(
+      nukoShownText({ chatTurn: true, replies, sent: [{ text: "One more thing.", at: 60 }] }),
+    ).toBe("One more thing.");
+  });
+
+  it("has nothing to preview when the run showed nothing", () => {
+    expect(nukoShownText({ chatTurn: false, replies: [], sent: [] })).toBeUndefined();
+  });
+});

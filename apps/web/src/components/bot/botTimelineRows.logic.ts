@@ -7,6 +7,7 @@ import {
   type MessagesTimelineRow,
   type MessagesTimelineRowsInput,
 } from "../chat/MessagesTimeline.logic";
+import { nukoMarkTimeGaps } from "~/nuko/botUi/botChatTimes.logic"; // nuko:
 
 export type BotTimelineRowsInput = Pick<
   MessagesTimelineRowsInput,
@@ -32,33 +33,17 @@ export function deriveBotTimelineRows(
   input: BotTimelineRowsInput,
   greeting: BotGreeting | null = null,
 ): MessagesTimelineRow[] {
-  const setupPromptId =
-    greeting === null
-      ? input.timelineEntries.find(
-          (entry) => entry.kind === "message" && entry.message.role === "user",
-        )?.id
-      : undefined;
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
     ? deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null)
     : null;
-  // A turn's reply is its last message with text: models often end on an empty one after tools.
-  const lastReplyByRun = new Map<string, string>();
-  for (const entry of input.timelineEntries) {
-    if (entry.kind !== "message" || entry.message.role !== "assistant") continue;
-    if (entry.message.text.trim() === "") continue;
-    lastReplyByRun.set(entry.message.runId ?? entry.id, entry.message.id);
-  }
-  const finalReplyIds = new Set(lastReplyByRun.values());
-  // Turns the user did not start answer only through `send_to_user`.
-  const chatRunIds = new Set<string>();
-  for (const entry of input.timelineEntries) {
-    if (entry.kind !== "message" || entry.message.role !== "user" || entry.message.runId === null)
-      continue;
-    if (entry.id === setupPromptId || isBotChatMessage(chatSender(entry.message))) {
-      chatRunIds.add(entry.message.runId);
-    }
-  }
+  const rules = botChatRules(
+    input.timelineEntries.flatMap((entry) =>
+      entry.kind === "message" ? [chatSender(entry.message)] : [],
+    ),
+    greeting !== null,
+  );
+  const { setupPromptId, chatRunIds } = rules;
   const rows: MessagesTimelineRow[] = greeting === null ? [] : [greetingRow(greeting)];
   for (const entry of input.timelineEntries) {
     if (entry.id === setupPromptId) continue;
@@ -68,13 +53,7 @@ export function deriveBotTimelineRows(
       entry.message.scheduledTaskId !== undefined
     )
       continue;
-    const row = botRow(
-      entry,
-      finalReplyIds,
-      chatRunIds,
-      activeRunId,
-      input.pendingApprovalRequestIds,
-    );
+    const row = botRow(entry, rules, activeRunId, input.pendingApprovalRequestIds);
     if (row !== null) rows.push(row);
   }
   // A private turn types nothing to the user; the avatar still shows the Bot thinking.
@@ -92,7 +71,7 @@ export function deriveBotTimelineRows(
       ...(detail === undefined ? {} : { detail }),
     });
   }
-  return groupOwnUserMessages(rows);
+  return nukoMarkTimeGaps(groupOwnUserMessages(rows)); // nuko: times between groups
 }
 
 function greetingRow(greeting: BotGreeting): MessagesTimelineRow {
@@ -133,6 +112,53 @@ function botMessageRow(
   };
 }
 
+/** A message of a Bot's thread, as far as the chat's rules need it. */
+export interface BotChatLine {
+  readonly id: string;
+  readonly role: "user" | "assistant" | "system";
+  readonly runId: string | null;
+  readonly text: string;
+  readonly createdBy: string;
+  readonly scheduledTaskId?: string | undefined;
+  readonly senderThreadId?: string | undefined;
+  readonly linkedSender?: unknown;
+}
+
+/**
+ * Which replies the Bot's chat shows: a turn's final reply with words, only for turns the user or
+ * another agent started (and the setup prompt's). Turns the user did not start answer only through
+ * `send_to_user`. The Library reads links with the same rules.
+ */
+export function botChatRules(lines: ReadonlyArray<BotChatLine>, greets: boolean) {
+  const setupPromptId = greets ? undefined : lines.find((line) => line.role === "user")?.id;
+  // A turn's reply is its last message with text: models often end on an empty one after tools.
+  const lastReplyByRun = new Map<string, string>();
+  const chatRunIds = new Set<string>();
+  for (const line of lines) {
+    if (line.role === "assistant" && line.text.trim() !== "") {
+      lastReplyByRun.set(line.runId ?? line.id, line.id);
+    }
+    if (line.role === "user" && line.runId !== null) {
+      if (line.id === setupPromptId || isBotChatMessage(line)) chatRunIds.add(line.runId);
+    }
+  }
+  return { setupPromptId, finalReplyIds: new Set(lastReplyByRun.values()), chatRunIds };
+}
+
+/** Whether the chat shows this assistant message as the Bot's reply. */
+export function botChatShowsReply(
+  line: Pick<BotChatLine, "id" | "runId">,
+  rules: ReturnType<typeof botChatRules>,
+  activeRunId: string | null,
+): boolean {
+  return (
+    rules.finalReplyIds.has(line.id) &&
+    line.runId !== null &&
+    line.runId !== activeRunId &&
+    rules.chatRunIds.has(line.runId)
+  );
+}
+
 /** Messages from before `createdBy` was recorded were the user's own. */
 function chatSender(message: Extract<TimelineEntry, { kind: "message" }>["message"]) {
   return { ...message, createdBy: message.createdBy ?? "user" };
@@ -140,8 +166,7 @@ function chatSender(message: Extract<TimelineEntry, { kind: "message" }>["messag
 
 function botRow(
   entry: TimelineEntry,
-  finalReplyIds: ReadonlySet<string>,
-  chatRunIds: ReadonlySet<string>,
+  rules: ReturnType<typeof botChatRules>,
   activeRunId: string | null,
   pendingApprovalRequestIds: MessagesTimelineRowsInput["pendingApprovalRequestIds"],
 ): MessagesTimelineRow | null {
@@ -149,14 +174,7 @@ function botRow(
     case "message": {
       const { message } = entry;
       const reply = message.role === "assistant";
-      if (
-        reply &&
-        (!finalReplyIds.has(message.id) ||
-          message.runId === activeRunId ||
-          message.runId === null ||
-          !chatRunIds.has(message.runId))
-      )
-        return null;
+      if (reply && !botChatShowsReply(message, rules, activeRunId)) return null;
       return {
         kind: "message",
         id: entry.id,

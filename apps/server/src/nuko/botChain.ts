@@ -74,13 +74,14 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   if (update === undefined) return;
   if (thread.botConfig == null)
     return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
-  const { messagedKind, ...settings } = update;
+  const { messagedKind, messagePreview, ...settings } = update;
   if (
     command.botMuteChildren !== undefined ||
     command.botAvatar !== undefined ||
     (command.botMessagedAt !== undefined &&
       Object.values(settings).some((value) => value !== undefined)) ||
-    (messagedKind !== undefined && command.botMessagedAt === undefined)
+    ((messagedKind !== undefined || messagePreview !== undefined) &&
+      command.botMessagedAt === undefined)
   ) {
     return yield* Effect.fail("Change a Bot's place in the chain on its own.");
   }

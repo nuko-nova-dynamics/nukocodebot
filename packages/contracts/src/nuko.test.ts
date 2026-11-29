@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { nukoBotTree, nukoDirectReports, nukoReportsTo } from "./nuko.ts";
+import { nukoBotMessagePreview, nukoBotTree, nukoDirectReports, nukoReportsTo } from "./nuko.ts";
 
 const bot = (id: string, botConfig: { reportsTo?: string; chief?: true } = {}) => ({
   id,
@@ -40,5 +40,26 @@ describe("Nuko reporting chain", () => {
   it("still lists every Bot when stored data holds a cycle", () => {
     const bots = [bot("ada", { reportsTo: "bea" }), bot("bea", { reportsTo: "ada" })];
     expect(nukoBotTree(bots).map(({ bot }) => bot.id)).toEqual(["ada", "bea"]);
+  });
+});
+
+describe("nukoBotMessagePreview", () => {
+  it("keeps the words of links, including URLs with parentheses", () => {
+    expect(
+      nukoBotMessagePreview(
+        "Here is [Mercury](https://en.wikipedia.org/wiki/Mercury_(planet)) and ![a chart](https://x.example/c.png).",
+      ),
+    ).toBe("Here is Mercury and a chart.");
+  });
+
+  it("cuts a long message at a word and drops markdown marks", () => {
+    const preview = nukoBotMessagePreview(`## Status\n\n**All good.** ${"word ".repeat(60)}`);
+    expect(preview?.startsWith("Status All good. word")).toBe(true);
+    expect(preview?.endsWith("word…")).toBe(true);
+    expect(preview!.length).toBeLessThanOrEqual(140);
+  });
+
+  it("returns null for an empty message", () => {
+    expect(nukoBotMessagePreview("  \n")).toBeNull();
   });
 });
