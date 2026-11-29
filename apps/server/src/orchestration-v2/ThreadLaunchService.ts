@@ -1,3 +1,4 @@
+import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -96,6 +97,8 @@ export interface ThreadLaunchInitialMessage {
   readonly messageId?: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
+  readonly nukoBotTurnNote?: string; // nuko:
+  readonly linkedSender?: import("@t3tools/contracts").OrchestrationV2LinkedSender; // nuko:
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
@@ -1561,9 +1564,13 @@ const make = Effect.gen(function* () {
                 ...(input.initialMessage.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: input.initialMessage.scheduledTaskId }),
+                ...(input.initialMessage.linkedSender === undefined // nuko:
+                  ? {} // nuko:
+                  : { linkedSender: input.initialMessage.linkedSender }), // nuko:
                 ...(input.initialMessage.senderThreadId === undefined
                   ? {}
                   : { senderThreadId: input.initialMessage.senderThreadId }),
+                ...nukoCopyBotTurn(input.initialMessage), // nuko:
                 attachments: input.initialMessage.attachments,
                 ...(input.initialMessage.context ? { context: input.initialMessage.context } : {}),
                 ...(input.initialMessage.outputSchema === undefined

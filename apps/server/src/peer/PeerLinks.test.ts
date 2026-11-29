@@ -3,7 +3,11 @@ import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - A peer with a certificate this machine does not trust.
 import * as NodeHttps from "node:https";
 import { NodeHttpServer } from "@effect/platform-node";
-import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  type ExecutionEnvironmentDescriptor,
+  OrchestratorMcpFailure,
+  ThreadId,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -45,7 +49,12 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 
 /** What B's probe saw: the calling client and the modes it may start work with. */
-const Probe = Schema.Struct({ caller: Schema.String, modes: Schema.String });
+const Probe = Schema.Struct({
+  caller: Schema.String,
+  modes: Schema.String,
+  senderEnvironment: Schema.optionalKey(Schema.String),
+  attestation: Schema.optionalKey(Schema.String),
+});
 
 const ProbeToolkit = Toolkit.make(
   Tool.make("probe", {
@@ -71,6 +80,16 @@ const probeHandlers = McpToolAccess.toLayer(ProbeToolkit, {
         return {
           caller: scope.client?.label ?? "none",
           modes: `${modes.runtimeMode}/${modes.interactionMode}`,
+          ...(scope.client?.senderThread === undefined
+            ? {}
+            : {
+                senderEnvironment: scope.client.senderThread.environmentId,
+                ...(scope.client.senderThread.nukoBotTurnNote === undefined
+                  ? {}
+                  : {
+                      attestation: scope.client.senderThread.nukoBotTurnNote,
+                    }),
+              }),
         };
       }),
     ),
@@ -160,6 +179,36 @@ it.effect("routes peer reads to readers and sees uncommitted link updates", () =
     expect(yield* links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: false });
     expect(yield* links.list).toEqual([]);
   }),
+);
+
+it.effect("uses the approved peer session identity for a linked Bot attestation", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveB(box);
+      const a = yield* makeA(laptop);
+      const pairing = yield* b.auth.issuePairingCredential({
+        access: "full-access",
+        purpose: "peer-link",
+      });
+      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "full-access" });
+      const note = "This Bot's turn was not started by a message from the person.";
+      const result = yield* a.peer.call({
+        environmentId: box.environmentId,
+        tool: "probe",
+        arguments: {},
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        sender: {
+          environmentId: box.environmentId,
+          threadId: ThreadId.make("sender"),
+          title: "Bot",
+          nukoBotTurnNote: note,
+        },
+        success: Probe,
+      });
+      expect(result.senderEnvironment).toBe(laptop.environmentId);
+      expect(result.attestation).toBe(note);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("links with a pairing code, and the peer holds its agents to the limits they carry", () =>

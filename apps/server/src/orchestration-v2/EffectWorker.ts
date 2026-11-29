@@ -1,3 +1,4 @@
+import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { CommandId, type RunId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -461,6 +462,7 @@ export const layerExecutor: Layer.Layer<
                         ...(message.linkedSender === undefined
                           ? {}
                           : { linkedSender: message.linkedSender }),
+                        ...nukoCopyBotTurn(message), // nuko:
                       })
                       .pipe(
                         // A disabled instance cannot retry this completed turn; its result stands.

@@ -68,6 +68,8 @@ import { standbyReplyPrompt } from "../../apps/server/src/nuko/standby/replyProm
 import { standbySummaryPrompt } from "../../apps/server/src/nuko/standby/summaryPrompt.ts"; // nuko:
 import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
+import { nukoWorkerTurnInstructions } from "../../packages/provider-core/src/nuko/workerInstructions.ts"; // nuko:
+import { nukoRenderBotTurnNote } from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
 import { withBotInstructions } from "../../apps/server/src/bots/botInstructions.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
@@ -370,6 +372,8 @@ export const McpToolUseCase = Schema.Struct({
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
+    nukoBotTurnNote: Schema.optional(Schema.String), // nuko: Replay a recorded sender envelope.
+    nukoWorkerInstructions: Schema.optional(Schema.Literal(true)), // nuko:
     priorTurns: Schema.optional(
       Schema.Array(
         Schema.Struct({
@@ -1268,6 +1272,10 @@ export const buildMessages = (sample: Sample) => {
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,
     context,
+    ...(testCase.setup.nukoBotTurnNote !== undefined ||
+    testCase.setup.nukoWorkerInstructions === true
+      ? nukoWorkerTurnInstructions()
+      : []), // nuko:
   ];
   const reminders = base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
   push("user", ...reminders, ...notes.flatMap((note) => (note ? [reminder(note)] : [])));
@@ -1331,8 +1339,26 @@ export const buildMessages = (sample: Sample) => {
   const inlineHistory = sideChatContext ?? standbyContext;
   const prompt = inlineHistory === undefined ? botText : withInlineContext(inlineHistory, botText);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
-  if (testCase.prompt !== "")
-    push("user", text(role === "delegated-child" ? childPrompt() : prompt));
+  if (testCase.prompt !== "") {
+    const message = role === "delegated-child" ? childPrompt() : prompt;
+    push(
+      "user",
+      text(
+        testCase.setup.nukoBotTurnNote === undefined
+          ? message
+          : (nukoRenderBotTurnNote(
+              {
+                nukoBotTurnNote: testCase.setup.nukoBotTurnNote,
+                linkedSender: { environmentId: "home" },
+              },
+              true,
+              '[T3 Code: the agent in T3 thread "bot:release" on linked environment "home" sent this message, not the user.]',
+              message,
+              false,
+            ) ?? message),
+      ),
+    ); // nuko:
+  }
   // Claude Code gives a subagent its SubagentStart hooks' context as a reminder after the task.
   if (native && base.subagentContext) {
     push("user", reminder(`SubagentStart hook additional context: ${base.subagentContext}`));

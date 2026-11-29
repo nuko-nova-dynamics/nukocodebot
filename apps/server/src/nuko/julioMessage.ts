@@ -7,11 +7,17 @@ import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 export const nukoIsJulioMessage = (
   message: Pick<
     OrchestrationV2ConversationMessage,
-    "createdBy" | "creationSource" | "scheduledTaskId" | "senderThreadId" | "linkedSender"
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "senderThreadId"
+    | "linkedSender"
+    | "context"
   >,
 ): boolean =>
   message.createdBy === "user" &&
   message.creationSource !== "server" &&
   message.scheduledTaskId === undefined &&
+  message.context?.guest === undefined &&
   message.senderThreadId === undefined &&
   message.linkedSender === undefined;

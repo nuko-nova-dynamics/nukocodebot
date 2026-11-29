@@ -1,3 +1,5 @@
+import { nukoAgentText } from "@t3tools/contracts"; // nuko:
+import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import {
   CommandId,
   type RunId,
@@ -3094,7 +3096,8 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: nukoAgentText(taskPrompt(input)), // nuko:
+              ...(yield* nukoBotTurn(threadManagement, parent.thread)), // nuko:
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,
@@ -3452,7 +3455,8 @@ const make = Effect.gen(function* () {
                         requestKey: key,
                         index,
                       }),
-                      text: request.prompt,
+                      text: nukoAgentText(request.prompt), // nuko:
+                      ...(yield* nukoBotTurn(threadManagement, parent.thread)), // nuko:
                       attachments: [],
                     };
               const created = yield* threadManagement
@@ -3834,7 +3838,12 @@ const make = Effect.gen(function* () {
             ? { linkedSender: scope.client.senderThread }
             : {}),
           messageId,
-          text: input.message,
+          text: nukoAgentText(input.message), // nuko:
+          ...(yield* nukoIncomingBotTurn(
+            threadManagement,
+            parent?.thread,
+            scope.client?.senderThread,
+          )), // nuko:
           attachments: [],
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),

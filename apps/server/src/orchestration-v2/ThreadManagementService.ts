@@ -1,3 +1,4 @@
+import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import type {
   OrchestrationV2Notification,
   OrchestrationV2SearchThreadInput,
@@ -107,7 +108,7 @@ export function withCreationProvenance(
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
-      return { ...command, ...provenance };
+      return { ...nukoWithoutBotTurn(command), ...provenance }; // nuko:
     default:
       return command;
   }
@@ -161,6 +162,7 @@ export interface ThreadManagementSendInput {
   readonly messageId: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly senderThreadId?: ThreadId;
+  readonly nukoBotTurnNote?: string; // nuko:
   readonly linkedSender?: OrchestrationV2LinkedSender;
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
@@ -982,6 +984,7 @@ const make = Effect.gen(function* () {
       ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
+      ...nukoCopyBotTurn(input), // nuko:
       text: input.text,
       attachments: input.attachments,
       ...(input.notification === undefined ? {} : { notification: input.notification }),

@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts"; // nuko:
 import {
   AuthAccessTokenType,
   AuthAccessWriteScope,
@@ -102,6 +103,7 @@ export interface McpClientSession {
   readonly access: AuthMcpClientAccess;
   /** Another T3 Code environment's link, whose work here stays within it. */
   readonly peerLink: boolean;
+  readonly peerEnvironmentId?: EnvironmentId | undefined; // nuko:
   /** When a peer link's session ends unless it is used again; the linking side keeps this. */
   readonly linkExpiresAt?: DateTime.Utc;
 }
@@ -652,6 +654,7 @@ export class EnvironmentAuth extends Context.Service<
       readonly label: string;
       readonly access: AuthMcpClientAccess;
       readonly peerLink: boolean;
+      readonly peerEnvironmentId?: EnvironmentId | undefined; // nuko:
       readonly client: AuthClientMetadata;
       /**
        * `otherSessionRevocationCount` read before the sign-in was approved. The session is
@@ -1678,6 +1681,7 @@ export const make = Effect.gen(function* () {
               ? (session.runtimeModeCeiling ?? "approval-required")
               : "read-only",
             peerLink: session.peerLink === true,
+            peerEnvironmentId: session.peerEnvironmentId, // nuko:
           } satisfies McpClientSession;
           if (session.peerLink !== true || session.expiresAt === undefined) return client;
           return {
@@ -1717,6 +1721,7 @@ export const make = Effect.gen(function* () {
         ttl: MCP_CLIENT_SESSION_TTL,
         ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
         peerLink: input.peerLink,
+        peerEnvironmentId: input.peerEnvironmentId, // nuko:
         client: { ...input.client, label: input.label, deviceType: "bot" },
       })
       .pipe(

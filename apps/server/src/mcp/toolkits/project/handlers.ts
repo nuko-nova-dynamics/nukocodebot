@@ -1,3 +1,4 @@
+import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
 import {
   CommandId,
   MessageId,
@@ -503,7 +504,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 initialMessage: {
                   messageId,
                   ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-                  text: input.message ?? "",
+                  ...(yield* nukoAgentPrompt(
+                    caller,
+                    scope.client?.senderThread,
+                    input.message ?? "",
+                  )), // nuko:
                   attachments,
                   ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
                 },

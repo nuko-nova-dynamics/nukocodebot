@@ -1,3 +1,4 @@
+import type { RunId } from "@t3tools/contracts"; // nuko:
 import {
   type AgentFeedbackMode,
   type AuthMcpClientAccess,
@@ -51,6 +52,7 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
+  readonly peerEnvironmentId?: EnvironmentId | undefined; // nuko:
   /** When a peer link's session ends unless it is used again, answered as `T3-Link-Expires-At`. */
   readonly linkExpiresAt?: DateTime.Utc | undefined;
   /**
@@ -157,6 +159,7 @@ export interface McpInvocationScope {
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;
   readonly requestNamespace: string;
+  readonly nukoCallerRun?: { readonly id: RunId; readonly enteredAt: number } | null; // nuko:
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */

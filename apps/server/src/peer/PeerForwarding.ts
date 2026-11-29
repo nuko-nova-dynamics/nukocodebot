@@ -1,3 +1,4 @@
+import { nukoForwardBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import {
   type EnvironmentId,
   OrchestratorMcpFailure,
@@ -195,6 +196,7 @@ const make = Effect.gen(function* () {
             environmentId: scope.environmentId,
             threadId: caller.id,
             title: caller.title,
+            ...(yield* nukoForwardBotTurn(threads, caller, toolName)), // nuko:
           };
     return yield* peers.call({
       environmentId,

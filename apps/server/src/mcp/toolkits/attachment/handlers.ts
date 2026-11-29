@@ -1,3 +1,4 @@
+import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type ChatAttachment,
@@ -107,7 +108,7 @@ export const layer = McpToolAccess.toLayer(
               commandId,
               messageId,
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-              text: input.message ?? "",
+              ...(yield* nukoAgentPrompt(caller, undefined, input.message ?? "")), // nuko:
               attachments,
               mode: "auto",
               createdBy: "agent",

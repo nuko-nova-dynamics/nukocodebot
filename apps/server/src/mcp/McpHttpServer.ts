@@ -1,3 +1,4 @@
+import { nukoCaptureBotTurn, nukoReadPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 // nuko: MCP server display name.
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -282,9 +283,14 @@ const withSenderThread = (
   let decoded: Option.Option<OrchestrationV2LinkedSender>;
   try {
     decoded = decodeSenderThread({
-      environmentId: decodeURIComponent(environmentId),
+      environmentId: invocation.client.peerEnvironmentId ?? decodeURIComponent(environmentId), // nuko:
       threadId: decodeURIComponent(threadId),
       title: decodeURIComponent(title),
+      ...nukoReadPeerTurnHeader(
+        request.headers,
+        invocation.client.access,
+        invocation.client.peerEnvironmentId,
+      ), // nuko:
     });
   } catch {
     return invocation;
@@ -1356,6 +1362,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   registration: Effect.Effect<A, E, R>,
 ) {
   const server = yield* McpServer.McpServer;
+  const captureBotTurn = yield* nukoCaptureBotTurn; // nuko:
   const tracingServer = McpServer.McpServer.of({
     ...server,
     addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
@@ -1373,7 +1380,7 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            () => captureBotTurn(name, options.handle(payload)), // nuko:
           ),
       });
     }),

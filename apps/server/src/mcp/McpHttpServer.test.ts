@@ -2787,11 +2787,13 @@ it.effect("lists and runs Bot tools only for a Bot thread, deferred or not", () 
         "t3_bot_approval", // nuko: P10 lets a Bot answer its workers' approvals
         "t3_bot_avatar_set",
         "t3_bot_create", // nuko: P1 adds Bot creation to the Bot toolkit
+        "t3_bot_instructions", // nuko: Bots can manage their instructions
         "t3_bot_memory_read",
         "t3_bot_note_delete",
         "t3_bot_note_read",
         "t3_bot_note_search",
         "t3_bot_note_write",
+        "t3_bot_notifications", // nuko: Bots can change notification settings
         "t3_bot_preferences_append",
         "t3_bot_project_lookup", // nuko: P9 adds a Bot's projects
         "t3_bot_projects_update", // nuko: P9 adds a Bot's projects
