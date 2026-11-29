@@ -8,7 +8,7 @@ source "$config"
 : "${NUKO_DESKTOP_UPDATE_URL:?Set the tailnet update URL in the publisher configuration}"
 : "${NUKO_DESKTOP_UPDATE_DIRECTORY:?Set the local feed directory in the publisher configuration}"
 export NUKO_DESKTOP_SIGN_IDENTITY NUKO_DESKTOP_UPDATE_URL
-export PATH="$HOME/.local/bin:$HOME/.local/share/vite-plus/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.local/share/vite-plus/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 node_version=26.13.1
 arch=$(uname -m)
 [[ $arch != x86_64 ]] || arch=x64
