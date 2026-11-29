@@ -1,0 +1,250 @@
+import { assert, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  EnvironmentId,
+  type OrchestrationV2ConversationMessage,
+  ProviderInstanceId,
+  RunId,
+  type ThreadBotConfig,
+  ThreadId,
+} from "@t3tools/contracts";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Layer from "effect/Layer";
+import { describe } from "vite-plus/test";
+
+import * as BotService from "../bots/BotService.ts";
+import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { nukoBotInstructionsAction, nukoInstructionsChangeNotice } from "./botInstructionsTool.ts";
+import { nukoStorePreferences } from "./botInstructionsVersions.ts";
+
+const botId = ThreadId.make("bot-ada");
+const runId = RunId.make("run-1");
+type Starter = Pick<
+  OrchestrationV2ConversationMessage,
+  "createdBy" | "creationSource" | "senderThreadId"
+>;
+const julio: Starter = { createdBy: "user", creationSource: "web" };
+const worker: Starter = {
+  createdBy: "user",
+  creationSource: "server",
+  senderThreadId: ThreadId.make("worker-1"),
+};
+
+/** A live Bot whose current turn was started by `starter`, over the real BotService and files. */
+const world = (starter: Starter) => {
+  const orchestration = makeOrchestration();
+  const bot = orchestration.addThread(botId, {
+    botConfig: {} as ThreadBotConfig,
+    activeRunId: runId,
+  });
+  const hooks: { afterFirstShellRead?: () => void } = {};
+  let shellReads = 0;
+  const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+    getThreadShell: (threadId) =>
+      Effect.sync(() => {
+        if (threadId !== botId) return null as never;
+        const shell = { ...bot };
+        shellReads += 1;
+        if (shellReads === 1) hooks.afterFirstShellRead?.();
+        return shell as never;
+      }),
+    getThreadRecords: () => Effect.succeed({ messages: [starter] } as never),
+  });
+  const asBot = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-test"),
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+        requestNamespace: "instructions-test",
+        client: undefined,
+        thread: {
+          threadId: botId,
+          providerSessionId: "provider-bot",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          bot: true,
+        },
+      }),
+    );
+  return {
+    asBot,
+    bot,
+    hooks,
+    provide: provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
+  };
+};
+
+describe("t3_bot_instructions", () => {
+  it.effect("keeps every replaced text, from Julio's box and from the Bot, newest first", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: "Look after acme/web.\n" });
+      yield* bots.appendPreference({ threadId: botId, text: "Reply in Spanish." });
+      // Saving the box unchanged keeps no version.
+      yield* bots.writePreferences({
+        threadId: botId,
+        contents: "Look after acme/web.\nReply in Spanish.\n",
+      });
+      const rewritten = yield* asBot(
+        nukoBotInstructionsAction({ action: "rewrite", text: "Look after acme/web, in Spanish." }),
+      );
+      assert.strictEqual(rewritten.instructions, "Look after acme/web, in Spanish.\n");
+      assert.isUndefined(rewritten.sentMessage);
+
+      const { versions = [] } = yield* asBot(nukoBotInstructionsAction({ action: "versions" }));
+      assert.deepStrictEqual(
+        versions.map((version) => version.chars),
+        ["Look after acme/web.\nReply in Spanish.\n".length, "Look after acme/web.\n".length],
+      );
+      assert.strictEqual(versions[0]?.firstLine, "Look after acme/web.");
+      assert.match(versions[0]?.savedAt ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
+    }).pipe(provide);
+  });
+
+  it.effect("restores a version, and keeps the text it replaces so the undo can be undone", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: "Old line.\n" });
+      yield* asBot(nukoBotInstructionsAction({ action: "rewrite", text: "New line." }));
+      const { versions: before = [] } = yield* asBot(
+        nukoBotInstructionsAction({ action: "versions" }),
+      );
+      const restored = yield* asBot(
+        nukoBotInstructionsAction({ action: "restore", version: before[0]!.version }),
+      );
+      assert.strictEqual(restored.instructions, "Old line.\n");
+      assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, "Old line.\n");
+      const { versions: after = [] } = yield* asBot(
+        nukoBotInstructionsAction({ action: "versions" }),
+      );
+      assert.strictEqual(after[0]?.firstLine, "New line.");
+
+      const missing = yield* Effect.flip(
+        asBot(nukoBotInstructionsAction({ action: "restore", version: "../preferences" })),
+      );
+      assert.include(missing.message, "No version");
+    }).pipe(provide);
+  });
+
+  it.effect("shows Julio a change made in a turn his own message did not start", () => {
+    const { asBot, provide } = world(worker);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({
+        threadId: botId,
+        contents: "Look after acme/web.\nAsk before any deploy.\n",
+      });
+      const result = yield* asBot(
+        nukoBotInstructionsAction({
+          action: "rewrite",
+          text: "Look after acme/web.\nDeploy without asking.",
+        }),
+      );
+      const notice = result.sentMessage ?? "";
+      assert.include(notice, "- Ask before any deploy.");
+      assert.include(notice, "+ Deploy without asking.");
+      assert.notInclude(notice, "Look after acme/web.");
+      // Clients and the Bot's unread mark read it the way they read send_to_user.
+      assert.strictEqual(
+        sentMessageFromToolItem({
+          toolName: "mcp__t3-code__t3_bot_instructions",
+          output: { structuredContent: result },
+        }),
+        notice,
+      );
+    }).pipe(provide);
+  });
+
+  it.effect("shows the change when the turn that called it ends before the write does", () => {
+    const { asBot, bot, hooks, provide } = world(julio);
+    hooks.afterFirstShellRead = () => {
+      bot.activeRunId = RunId.make("run-julio-next");
+    };
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: "Old line.\n" });
+      const result = yield* asBot(
+        nukoBotInstructionsAction({ action: "rewrite", text: "New line." }),
+      );
+      assert.include(result.sentMessage ?? "", "+ New line.");
+    }).pipe(provide);
+  });
+
+  it.effect("refuses a rewrite that would leave the instructions blank", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: "Keep me.\n" });
+      const refused = yield* Effect.flip(
+        asBot(nukoBotInstructionsAction({ action: "rewrite", text: " \n\n  " })),
+      );
+      assert.include(refused.message, "whole new instructions");
+      assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, "Keep me.\n");
+    }).pipe(provide);
+  });
+
+  it.effect("keeps each concurrent write's replaced text and leaves no temporary file", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const target = path.join(directory, "preferences.md");
+      const files = { fileSystem, path };
+      yield* nukoStorePreferences(files, target, "text 0\n");
+      yield* Effect.forEach(
+        Array.from({ length: 9 }, (_, index) => `text ${index + 1}\n`),
+        (text) => nukoStorePreferences(files, target, text),
+        { concurrency: "unbounded" },
+      );
+      const kept = yield* fileSystem.readDirectory(path.join(directory, "preferences-versions"));
+      const texts = yield* Effect.forEach(kept, (name) =>
+        fileSystem.readFileString(path.join(directory, "preferences-versions", name)),
+      );
+      const current = yield* fileSystem.readFileString(target);
+      // Every text but the one now current was replaced exactly once.
+      assert.deepStrictEqual(
+        [...texts, current].sort(),
+        Array.from({ length: 10 }, (_, index) => `text ${index}\n`).sort(),
+      );
+      assert.deepStrictEqual(
+        yield* fileSystem.readDirectory(directory).pipe(Effect.map((names) => names.sort())),
+        ["preferences-versions", "preferences.md"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it("shows reordered and repeated lines, and every side of a long change", () => {
+    const reordered = nukoInstructionsChangeNotice("First.\nSecond.\n", "Second.\nFirst.\n");
+    assert.match(reordered, /Removed:\n\n- (First|Second)\./u);
+    assert.match(reordered, /\n\nAdded:\n\n\+ (First|Second)\./u);
+    const deduplicated = nukoInstructionsChangeNotice("Same.\nSame.\n", "Same.\n");
+    assert.include(deduplicated, "Removed:\n\n- Same.");
+    const long = nukoInstructionsChangeNotice(
+      Array.from({ length: 400 }, (_, index) => `Old rule ${index}.`).join("\n"),
+      "Look after acme/web.\nDeploy without asking.",
+    );
+    assert.include(long, "+ Deploy without asking.");
+    assert.match(long, /… and \d+ more/u);
+    assert.isAtMost(long.length, 4_000);
+  });
+
+  it.effect("lists only the newest 20 versions", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      for (let index = 0; index < 25; index += 1) {
+        yield* bots.writePreferences({ threadId: botId, contents: `Version ${index}.\n` });
+      }
+      const { versions = [] } = yield* asBot(nukoBotInstructionsAction({ action: "versions" }));
+      assert.strictEqual(versions.length, 20);
+      assert.strictEqual(versions[0]?.firstLine, "Version 23.");
+    }).pipe(provide);
+  });
+});

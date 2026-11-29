@@ -117,6 +117,14 @@ Replaying three days of upstream history showed conflicts on most nights, so the
 - A script builds a signed app for Julio's registered devices with the `asc` CLI (an ad hoc install, no App Store review) and prints how to put it on the phone. TestFlight can come later.
 - First find out and write down how upstream's app registers for push and what in it assumes T3 Connect, Clerk or the hosted relay (`apps/mobile/src/features/agent-awareness/`, `apps/mobile/modules/t3-agent-notifications/`, `apps/server/src/relay/`, `infra/relay/`), and reuse what fits.
 
+### P14. A bot revises its own instructions
+
+- `t3_bot_instructions` (bots only) rewrites the bot's `preferences.md` as a whole, so it can merge, reword and drop lines; it also lists the newest 20 saved versions and restores one. `t3_bot_preferences_append` stays for adding one line.
+- Every change to `preferences.md` (the tool, an append, a restore, Julio's Instructions box) first saves the text it replaces as `preferences-versions/<time>.md` beside it, then writes a temporary file and renames it over `preferences.md`, under one lock per file (`nukoStorePreferences`, called once from `BotService`). Versions are kept, and a restore is itself undoable. The standby copies only the current text.
+- The bot may rewrite in any turn. A text in a worker thread, a web page or a repo can steer a turn, so a rewrite or restore in a turn Julio's own message did not start comes back as a `sentMessage`: Julio sees it in the bot's chat as the bot's message, with the removed and added lines and how to undo it. Refusing those turns outright (as `t3_bot_notifications` does) would not stop the same text from reaching a turn Julio started, and would block a bot that notices on its own that a line is stale; showing every unprompted change catches both.
+- The rules ask the bot to revise when Julio corrects it, states a lasting preference, or a line no longer matches how he works, in his terms, and to tell him in one line what changed.
+- A "previous versions" control on the bot's page is a follow-up, after the panel redesign.
+
 ### Later packages (do not start)
 
 None listed.

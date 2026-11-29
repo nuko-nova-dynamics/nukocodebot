@@ -53,6 +53,7 @@ import {
   nukoWakesOnAnswer,
   nukoWorkerApprovalWake,
 } from "../nuko/approvalWake.ts"; // nuko:
+import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nuko:
 import { nukoMessagedKind } from "../nuko/notifications/messagedKind.ts"; // nuko:
 
 export interface BotWake {
@@ -449,6 +450,12 @@ const make = Effect.gen(function* () {
     if (contents.length > BOT_FILE_MAX_CHARS) {
       return yield* new BotError({ threadId, reason: "too_large" });
     }
+    // nuko: preferences.md keeps a version of the text each write replaces.
+    if (target === preferencesPath(threadId))
+      return yield* nukoStorePreferences({ fileSystem, path }, target, contents).pipe(
+        Effect.asVoid,
+        Effect.mapError(ioError(threadId)),
+      );
     yield* writeText(threadId, target, contents);
   });
 

@@ -1,5 +1,6 @@
 import { NukoBotApproval, nukoBotApprovalHandler } from "./botApprovalTool.ts";
 import { NukoBotCreate, nukoBotCreateHandler } from "./botCreateTool.ts";
+import { NukoBotInstructions, nukoBotInstructionsHandler } from "./botInstructionsTool.ts";
 import {
   NukoBotProjectLookup,
   NukoBotProjectsUpdate,
@@ -15,6 +16,7 @@ export const NukoBotTools = [
   NukoBotProjectsUpdate,
   NukoBotProjectLookup,
   NukoBotNotificationsTool,
+  NukoBotInstructions,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -23,4 +25,5 @@ export const nukoBotHandlers = {
   t3_bot_projects_update: nukoBotProjectsUpdateHandler,
   t3_bot_project_lookup: nukoBotProjectLookupHandler,
   t3_bot_notifications: nukoBotNotificationsHandler,
+  t3_bot_instructions: nukoBotInstructionsHandler,
 };

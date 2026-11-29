@@ -15,6 +15,7 @@ import {
   readMcpAppReference,
   type McpAppReference,
 } from "./mcpApp.ts";
+import { NUKO_SENDS_TO_USER } from "./nuko/toolPresentation.ts"; // nuko:
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
@@ -266,7 +267,8 @@ export function sentMessageFromToolItem(item: {
 }): string | undefined {
   if (
     item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
-    resolveT3McpToolId(item.toolName) !== SEND_TO_USER_TOOL_NAME
+    resolveT3McpToolId(item.toolName) !== SEND_TO_USER_TOOL_NAME &&
+    !NUKO_SENDS_TO_USER.has(resolveT3McpToolId(item.toolName) ?? "") // nuko:
   ) {
     return undefined;
   }

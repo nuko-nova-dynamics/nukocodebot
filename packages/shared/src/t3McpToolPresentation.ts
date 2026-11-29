@@ -1,3 +1,5 @@
+import { NUKO_T3_MCP_TOOLS } from "./nuko/toolPresentation.ts"; // nuko:
+
 export type T3McpToolLogo = "t3-code";
 
 export interface T3McpToolPresentation {
@@ -466,6 +468,7 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Stop watching", "Unwatching", "Stopped watching", "a thread or run"],
     "bot-watch-remove",
   ),
+  ...NUKO_T3_MCP_TOOLS, // nuko:
 };
 
 export const T3_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(T3_MCP_TOOLS));
