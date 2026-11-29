@@ -27,6 +27,14 @@ Results are in `~/.nuko/catch-up/last.json` and `~/.nuko/update/last.json`. Use 
 
 Run `nightly.sh --dry-run` to try the clean path in a disposable home without pushing, or `update.sh --dry-run` to test a build without switching links. Use `--sandbox /path/to/disposable-home --repo /path/to/checkout` for a complete rehearsal. Both remotes must be bare clones inside the sandbox. Combine `--dry-run` with `--sandbox` to run the catch-up phases separately without pushing. In sandbox mode an update can switch its test links without calling the host service manager.
 
+## Bot memory servers (installed on hermes-home)
+
+Nuko's Hindsight and Honcho run as separate systemd user services under the `hermes` account. The `nuko-memory-postgres.service` cluster stores both databases under `~/.nuko/memory/postgres` and accepts connections through a private Unix socket. The service units live in `~/.config/systemd/user`, and the settings are in `~/.nuko/memory/hindsight.env`, `~/.nuko/memory/honcho.env`, and `~/.nuko/memory/honcho/config.toml`. Keep all three configuration files at mode 600.
+
+For the Hindsight cutover, set `NUKO_HINDSIGHT_URL=http://127.0.0.1:8889` in `~/.nuko/service.env` and restart `nuko.service` when no thread is running. On this host, keep Nuko restarts outside 3:50–5:30 a.m. Eastern. The Honcho API is separately available at `http://127.0.0.1:8001`, with background processing in `nuko-honcho-deriver.service`. Setting the Hindsight URL connects Nuko's bot memory tools to Hindsight. Nuko's code does not read or write Honcho until its settings are added.
+
+Both engines use the Codex provider's subscription proxy for generation and the host's loopback embedding endpoint for vectors. The embedding endpoint computes vectors for both stacks. Nuko's banks, Honcho workspaces, and database cluster are separate from Hermes agent memory.
+
 ## Signed macOS disk image
 
 Run from the checkout on a Mac with Xcode command-line tools, the Developer ID Application identity in the local keychain, and `asc` 7 or later configured for the same team. Use the Node version pinned in `package.json`.
