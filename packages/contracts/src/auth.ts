@@ -1,3 +1,4 @@
+import { NukoPushStatus } from "./nuko/pushStatus.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 
@@ -399,6 +400,7 @@ export const AuthClientSession = Schema.Struct({
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtc),
   connected: Schema.Boolean,
   current: Schema.Boolean,
+  nukoPush: Schema.optionalKey(NukoPushStatus), // nuko:
 });
 export type AuthClientSession = typeof AuthClientSession.Type;
 

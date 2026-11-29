@@ -1,6 +1,7 @@
 import {
   CLIENT_GUARDED_RPC_SCOPES,
   NUKO_ROUTINE_RPC_SCOPES,
+  NUKO_PUSH_RPC_SCOPES, // nuko:
   NUKO_STANDBY_RPC_SCOPES, // nuko:
   NUKO_STANDBY_CHAT_RPC_SCOPES, // nuko:
   type DeviceListInput,
@@ -258,6 +259,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.subscribeAuthAccess]: AuthAccessReadScope,
   // nuko: routine RPCs.
   ...NUKO_ROUTINE_RPC_SCOPES,
+  ...NUKO_PUSH_RPC_SCOPES, // nuko:
   ...NUKO_STANDBY_RPC_SCOPES, // nuko:
   ...NUKO_STANDBY_CHAT_RPC_SCOPES, // nuko:
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;

@@ -1,4 +1,8 @@
-import type { OrchestrationV2RuntimeRequest, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import {
+  nukoApprovalIsForPerson,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
 
 import { credentialFloorMatch } from "./credentialFloor.ts";
 
@@ -128,7 +132,7 @@ const actionLines = (item: ApprovalItem) => (item.prompt ?? "").split("\n");
  */
 export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict {
   const { request, item, action } = facts;
-  if (request.kind === "mcp-elicitation" || item?.pushHooks !== undefined || item?.appName) {
+  if (nukoApprovalIsForPerson(request.kind, item)) {
     return {
       kind: "person",
       reason: "It asks for a person (an app, or Nuko itself), so only Julio answers it.",

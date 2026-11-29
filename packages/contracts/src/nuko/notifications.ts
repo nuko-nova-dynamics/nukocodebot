@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import type { ProviderApprovalOption } from "../providerPolicy.ts";
 
 /**
  * What can reach Julio from a Bot, one per kind of row the needs-you list holds: a message from
@@ -102,6 +103,16 @@ export function nukoInQuietHours(quietHours: NukoQuietHours | undefined, now: nu
  * Julio anyway, as when its wake failed or it is busy.
  */
 export const NUKO_BOT_APPROVAL_GRACE_MS = 3 * 60_000;
+
+export const nukoApprovalIsForPerson = (
+  kind: string,
+  item?: { readonly pushHooks?: unknown; readonly appName?: string | undefined },
+) => kind === "mcp-elicitation" || item?.pushHooks !== undefined || Boolean(item?.appName);
+
+export const nukoApprovalOffers = (
+  options: ReadonlyArray<Pick<ProviderApprovalOption, "decision">> | undefined,
+  decision: "accept" | "decline",
+) => options === undefined || options.some((option) => option.decision === decision);
 
 /**
  * When a worker's approval becomes Julio's (epoch milliseconds): at once when its Bot asked him or

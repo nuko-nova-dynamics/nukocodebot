@@ -131,6 +131,12 @@ import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as BotService from "./bots/BotService.ts";
+import {
+  captureNukoPush,
+  nukoPushAuthChanges,
+  nukoPushRpcHandlers,
+  withNukoPushSessions,
+} from "./nuko/push/rpc.ts"; // nuko:
 import { routineRpcHandlers } from "./nuko/routines/routineRpc.ts";
 import { captureStandbyRpc, standbyRpcHandlers } from "./nuko/standby/rpc.ts"; // nuko:
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -1867,7 +1873,7 @@ export const layerWsRpc = (
       const loadAuthAccessSnapshot = () =>
         Effect.all({
           pairingLinks: serverAuth.listPairingLinks(),
-          clientSessions: serverAuth.listClientSessions(currentSessionId),
+          clientSessions: withNukoPushSessions(serverAuth.listClientSessions(currentSessionId)), // nuko:
           connectDevices: serverAuth.listConnectDevices(),
         }).pipe(
           Effect.mapError(
@@ -2731,6 +2737,7 @@ export const layerWsRpc = (
         [WS_METHODS.botCreate]: (input) => bots.create(input),
         // nuko: routine RPCs.
         ...(yield* routineRpcHandlers(currentSession.scopes)),
+        ...(yield* nukoPushRpcHandlers(currentSession)), // nuko:
         ...(yield* standbyRpcHandlers), // nuko:
         [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
@@ -3779,7 +3786,8 @@ export const layerWsRpc = (
                 { startImmediately: true },
               );
               yield* Effect.forkScoped(
-                Stream.runForEach(sessions.streamChanges, (change) =>
+                Stream.runForEach(yield* nukoPushAuthChanges(sessions.streamChanges), (change) =>
+                  // nuko:
                   Queue.offer(liveBuffer, change),
                 ),
                 { startImmediately: true },
@@ -3861,6 +3869,7 @@ export const layer = Layer.unwrap(
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+    const pushRpc = yield* captureNukoPush; // nuko:
     const standbyRpc = yield* captureStandbyRpc; // nuko:
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
@@ -3939,6 +3948,7 @@ export const layer = Layer.unwrap(
               readSettingsClient(url.value),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
+              Layer.provide(pushRpc), // nuko:
               Layer.provide(standbyRpc), // nuko:
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
