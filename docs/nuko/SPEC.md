@@ -74,6 +74,29 @@ Two separate jobs, because a server cannot restart itself from one of its own th
 - Server-side floor that the rules cannot talk a bot out of: an approval whose command reads credential stores or secret files is never accepted by a bot. It goes to Julio.
 - Eval cases for each outcome in `evals/mcp-tool-use/cases/nuko.ndjson`.
 
+### P8. What notifies Julio, per bot
+
+- Julio decides, per bot, what reaches him and how. Nothing about who may notify him is fixed in code beyond the defaults, and the defaults keep today's behavior.
+- For each bot and each kind of thing the needs-Julio list can hold (a message from the bot, a question, an approval it passed up, a routine waiting for approval, a failed night reported by the chief): **notify** (a notification and the list), **list only**, or **off** (not even the list, except approvals and questions, which can never go below list only: something waiting on Julio is never invisible).
+- Quiet hours per bot, in Julio's time zone: inside them, notify becomes list only.
+- Where he sets it: a Notifications section on the bot's page (web and mobile), and by telling the bot or the chief in chat. A bots-only tool reads and changes the calling bot's settings; the chief may change another bot's; both only in a turn Julio's own typed message started.
+- The settings decide at every place a client or the push relay raises a notification for a bot or its workers. Find those places and route them through one function in a `nuko` folder.
+
+### P9. The projects a bot looks after
+
+- A bot has a list of projects it looks after. A project can be on several bots' lists; a bot can have none. Nothing is owned and nothing is locked.
+- The bot's page (web and mobile) shows the list with add and remove. A project's page shows which bots look after it.
+- A bot reads its list, and the chief reads every bot's, in the output of the bot memory read tool. The rules gain one line: work in a listed project is yours to start; for a project on another bot's list, hand the work to that bot; for a project on nobody's list, do it and say so.
+- A bot can add or remove a project on its own list when Julio asks, with a tool, in a turn Julio's own typed message started.
+
+### P7. A home and a standby for each bot
+
+- **Home** is the machine whose Nuko runs the bot's turns. **Standby** is a second machine Julio picks for that bot. Both are settings on the bot's page; a bot with no standby behaves as today.
+- While home is reachable, the standby keeps a current copy of what the bot needs to stand in: its name, title and place in the reporting chain, its instructions and notes, its routines, its notification and project settings, and a running summary of its chat (rewritten as the chat grows, not the whole transcript). Bot memory lives in the memory service and needs no copy.
+- When home has been unreachable for a set time, the standby starts answering as that bot: Julio sees the same bot in the same place, marked as running on its standby, and its routines run there. Work that was in flight on home is not resumed; the stand-in says what it knows was in progress.
+- When home comes back, the stand-in stops, and home receives a summary of what the stand-in did, the messages Julio sent it, and any routine results, before it answers anything new. Two copies of one bot never answer at the same time: if the machines disagree about who is active, the standby yields.
+- This needs two Nuko servers that are linked. Build on upstream's linked environments; say what a machine must have (Nuko as a service, the link, the same memory service settings) and refuse to set a standby that lacks it.
+
 ### Later packages (do not start)
 
-P6 our notification relay and the iPhone app. P7 home and standby machine per bot. P8 notification settings per bot. P9 a bot's list of projects.
+P6 our notification relay and the iPhone app (needs Julio once in his Apple developer account).
