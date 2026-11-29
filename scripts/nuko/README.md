@@ -74,6 +74,24 @@ The publisher fetches `origin/main` and builds in a disposable checkout. It chec
 
 An existing copy without an update feed needs a one-time bootstrap. Install the notarized app from the publisher’s ZIP, or install a signed, notarized disk image built with `NUKO_DESKTOP_UPDATE_URL` set. Once bootstrapped, Nuko downloads new versions from the feed and offers to restart.
 
+## Nightly iPhone builds through TestFlight
+
+The iOS publisher builds `origin/main` on the same Mac and uploads it to TestFlight, so the iPhone updates over the internet. It needs Xcode, CocoaPods, `asc` signed in to the Apple team, and the files the [iPhone guide](../../docs/nuko/iphone-and-push.md#updates-through-testflight) describes: the App Store Connect app record, an internal tester group, an App Store provisioning profile, and the Apple Distribution private key and certificate.
+
+Put these settings in a private file outside the checkout with mode 600. Keep the key, certificate and profile outside the checkout too.
+
+```sh
+NUKO_IOS_APP_ID='App Store Connect app ID'
+NUKO_IOS_TESTFLIGHT_GROUP='internal TestFlight group ID'
+NUKO_IOS_APP_STORE_PROFILE="$HOME/.nuko/keys/Nuko_App_Store.mobileprovision"
+NUKO_IOS_DISTRIBUTION_KEY="$HOME/.nuko/keys/nuko-ios-dist.key"
+NUKO_IOS_DISTRIBUTION_CERTIFICATE="$HOME/.nuko/keys/nuko-ios-dist.cer"
+```
+
+Install the login agent with `scripts/nuko/install-ios-publisher-mac.sh /path/to/nuko /path/to/config`. It runs at 9:30 a.m. local time, an hour after the desktop publisher. Use `launchctl kickstart "gui/$(id -u)/com.nukonova.nuko.ios-publisher"` to run it on demand. Status goes to `~/Library/Application Support/Nuko iOS Publisher/publisher.log` and redacted diagnostics to the `runs` folder beside it.
+
+A run does nothing when `origin/main` is at the commit it last uploaded, unless that upload is 60 days old; TestFlight builds expire after 90. Otherwise it checks the upstream acceptance record, builds in a disposable checkout with the next free build number, uploads with the commit in the What to Test note, waits for Apple to finish processing and checks that the build reached the group. The group must have access to all builds; Apple then adds each build to it and refuses adding one by hand. Before uploading it notes the commit and build number. If a run stops after Apple has the file, the next run finishes that build instead of uploading the same commit again; if Apple never received it, the next run builds again. `build-ios.sh` lets one App Store build sign at a time and removes its temporary keychain and profile when stopped.
+
 ## Windows
 
 Use a permanent checkout and run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/nuko/install-service.ps1` as the user who will run Nuko. First extract the official Windows Node ZIP for the checkout's exact `engines.node` and architecture into `%USERPROFILE%\.nuko\tools`, keeping its `node-v<version>-win-<arch>` folder. Install a new pinned Node version there before an update that requires it.

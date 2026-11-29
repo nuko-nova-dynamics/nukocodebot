@@ -26,12 +26,20 @@ export function nukoIosAdHocConfig(config: ExpoConfig, env: Environment): ExpoCo
       ];
     },
   );
+  const buildNumber = env.NUKO_IOS_BUILD_NUMBER;
+  if (buildNumber !== undefined && !/^[1-9]\d{0,8}$/.test(buildNumber)) {
+    throw new Error("NUKO_IOS_BUILD_NUMBER must be a positive integer.");
+  }
   const extra = Object.fromEntries(
     Object.entries(config.extra ?? {}).filter(([key]) => !key.startsWith("EXPO_PUBLIC_CLERK_")),
   );
   return {
     ...app,
-    ios: { ...config.ios, associatedDomains: undefined },
+    ios: {
+      ...config.ios,
+      associatedDomains: undefined,
+      ...(buildNumber ? { buildNumber } : {}),
+    },
     updates: { enabled: false },
     plugins: [
       ...plugins,

@@ -7,6 +7,7 @@ vi.mock("../../scripts/lib/public-config.ts", () => ({
       [
         "APP_VARIANT",
         "NUKO_IOS_AD_HOC",
+        "NUKO_IOS_BUILD_NUMBER",
         "NUKO_EXPO_OWNER",
         "NUKO_EAS_PROJECT_ID",
         "T3CODE_RELAY_URL",
@@ -44,6 +45,17 @@ it("builds production Nuko with push and one app when local ad hoc distribution 
   expect(pluginNames).not.toContain("expo-sharing");
   expect(pluginNames).not.toContain("expo-widgets");
   expect(pluginNames).not.toContain("@clerk/expo");
+});
+
+it("stamps the TestFlight build number and rejects one App Store Connect would refuse", async () => {
+  vi.stubEnv("NUKO_IOS_AD_HOC", "1");
+  vi.stubEnv("NUKO_IOS_BUILD_NUMBER", "42");
+  expect((await loadConfig("production")).ios?.buildNumber).toBe("42");
+
+  vi.stubEnv("NUKO_IOS_BUILD_NUMBER", "4.2");
+  await expect(loadConfig("production")).rejects.toThrow(
+    "NUKO_IOS_BUILD_NUMBER must be a positive integer.",
+  );
 });
 
 async function loadConfig(variant: string | undefined) {

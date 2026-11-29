@@ -145,7 +145,32 @@ The script runs Expo prebuild and CocoaPods, then archives and exports with Xcod
 
 The script prints the IPA path and an install command for each device in the profile. Pass `--device "$IPHONE_UDID"` to print only that iPhone’s command. Connect the phone and pair it with Xcode’s Device Hub. The install command uses the signed app unpacked from the IPA. Device Hub or Apple Configurator can also install the IPA. [Apple registered-device distribution](https://developer.apple.com/documentation/xcode/distributing-your-app-to-registered-devices)
 
-TestFlight can come later. It requires a separate App Store Connect app record, an `IOS_APP_STORE` profile and an `app-store-connect` export. With those in place, upload that export using `asc builds upload --app "$APP_STORE_CONNECT_APP_ID" --ipa "$APP_STORE_IPA" --wait`. Keep the ad hoc IPA for registered-device install.
+## Updates through TestFlight
+
+The ad hoc build updates only over a cable. TestFlight, Apple’s beta distribution service, delivers new builds over the internet instead. A job on the Mac uploads each new version of `main`, and the TestFlight app on the iPhone installs it. [Publisher](../../scripts/nuko/README.md#nightly-iphone-builds-through-testflight) · [Apple TestFlight overview](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview)
+
+Julio is the only tester, through internal testing: testers must be users of the App Store Connect team, up to 100 of them. Internal builds go to testers without App Review, and nothing is submitted to the App Store. [Apple on internal testers](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers)
+
+What the Apple account holds for it:
+
+| Item                     | Value                                                                                                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App Store Connect app    | `Nuko Nova`, app ID `6840545585`, bundle ID `com.nukonova.nuko`. App Store names are unique across all developers and `Nuko` was taken. The iPhone still shows the app as Nuko. |
+| Internal group           | `Julio`, with access to all builds                                                                                                                                              |
+| App Store profile        | `Nuko App Store`, an `IOS_APP_STORE` profile for the same Apple Distribution certificate as the ad hoc profile, with production push                                            |
+| Export compliance answer | The app declares `ITSAppUsesNonExemptEncryption` as false: it uses only the operating system’s encryption, such as HTTPS. Change it if the app adds its own encryption.         |
+
+Apple’s rules the publisher follows:
+
+- **Build numbers.** Each upload needs a new `CFBundleVersion`. The publisher asks App Store Connect for the next free number, counting uploads still processing, and passes it to `build-ios.sh --build-number`. The version shown to Julio stays the app’s marketing version. [CFBundleVersion](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion)
+- **Processing.** Apple processes each upload before testers can install it. The publisher waits for that and fails the run if the build ends in any state but valid. [Build statuses](https://developer.apple.com/help/app-store-connect/reference/app-uploads/app-build-statuses)
+- **Expiry.** A tester can install a build for 90 days. When `main` has not moved for 60 days, the publisher uploads the same commit again.
+
+`build-ios.sh` exports for TestFlight when given the App Store profile, because that profile lists no devices. The same script and app configuration produce the ad hoc build, so the TestFlight app keeps the production push entitlement and the paired servers keep sending to it.
+
+### Moving the iPhone from the ad hoc build
+
+Install TestFlight from the App Store and accept the invitation from App Store Connect, in email or in TestFlight itself. Installing Nuko from TestFlight replaces the ad hoc copy as an update, because both builds have the same bundle ID and team. iOS keeps the app’s data and its keychain items, so the paired servers stay paired. Both builds use production push. Apple can issue a new device token when the app changes, and the app sends the current token to each paired server whenever it returns to the foreground, so open Nuko once after installing. From then on TestFlight installs new builds automatically if its automatic updates setting is on. To return to the ad hoc build, install it over the cable as before.
 
 ## Implementation pull requests
 
@@ -155,4 +180,4 @@ TestFlight can come later. It requires a separate App Store Connect app record, 
 | iPhone registration and notification handling | Use the iOS Simulator with a throwaway server and injected payloads to check pairing, refresh, taps on a running or cold app, and Yes and No against the exact approval. Test a stale request, an offline server and two paired servers. Injection proves the app’s handling of that payload. Supported simulator setups can also receive real sandbox pushes. Use a physical registered iPhone to prove production APNs registration and delivery, Lock Screen actions and background refresh with the signed ad hoc build. [Apple’s simulator support](https://developer.apple.com/documentation/xcode-release-notes/xcode-14-release-notes) |
 | Build script                                  | Generate the one-target iOS project, archive, export and inspect the signed IPA and embedded profile. Print the path and the command to install it. Julio supplies the signing assets and installs on a registered iPhone for the first production push check.                                                                                                                                                                                                                                                                                                                                                                                 |
 
-Keep the first cut to direct iPhone alerts, silent refresh and exact approval actions. Leave the notification service extension, Live Activities, widgets, share extension, Android direct push and TestFlight for later.
+Keep the first cut to direct iPhone alerts, silent refresh and exact approval actions. Leave the notification service extension, Live Activities, widgets, share extension and Android direct push for later.
