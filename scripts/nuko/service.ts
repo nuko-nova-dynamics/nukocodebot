@@ -3,6 +3,15 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
+  acceptanceRefspec,
+  fetchUpstream,
+  firstAccepted,
+  readAcceptance,
+  upstreamUrl,
+  verifyUpdate,
+} from "./acceptance.ts";
+import { installCatchUpRoutine } from "./install-routine.ts";
+import {
   args,
   assertIdle,
   assertRemote,
@@ -55,6 +64,8 @@ function placeJobs() {
     "maintenance.ts",
     "catch-up.ts",
     "merge.ts",
+    "acceptance.ts",
+    "install-routine.ts",
     "test-baseline.ts",
     "upstream-test-failures.json",
   ];
@@ -103,13 +114,17 @@ function placeJobs() {
     ]) {
       const file = `${label}.plist`;
       const target = NodePath.join(folder, file);
-      NodeFS.writeFileSync(
-        target,
-        NodeFS.readFileSync(NodePath.join(import.meta.dirname, "launchd", file), "utf8").replaceAll(
-          "@HOME@",
-          home,
-        ),
-      );
+      const content = NodeFS.readFileSync(
+        NodePath.join(import.meta.dirname, "launchd", file),
+        "utf8",
+      ).replaceAll("@HOME@", home);
+      const refresh =
+        label === "com.nukonova.nuko.catch-up" &&
+        NodeFS.existsSync(target) &&
+        NodeFS.readFileSync(target, "utf8") !== content;
+      NodeFS.writeFileSync(target, content);
+      if (refresh && run(repo, "launchctl", ["print", `${domain}/${label}`]).status === 0)
+        checked(repo, "launchctl", ["bootout", `${domain}/${label}`]);
       if (run(repo, "launchctl", ["print", `${domain}/${label}`]).status !== 0) {
         checked(repo, "launchctl", ["bootstrap", domain, target]);
       }
@@ -150,15 +165,15 @@ await job(
   async ({ result, step, note, once }) => {
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
-    git(repo, "fetch", "--no-tags", "origin", refspec("main"));
+    git(repo, "fetch", "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
     const commit = git(repo, "rev-parse", "origin/main");
     result.commit = commit;
-    if (action === "update") once(commit);
     const active = existingBuild(root, "current");
     const older = existingBuild(root, "previous");
     if (action === "install" && active && !dryRun && !sandbox) {
       step("Install service and timers");
       placeJobs();
+      if (options.values["catch-up"]) await installCatchUpRoutine(repo, root);
       return;
     }
     if (action === "update" && !active && !dryRun) throw new Error("Install Nuko before updating.");
@@ -174,6 +189,14 @@ await job(
     ) {
       throw new Error("Nuko main was rewritten. Inspect the installed build before updating.");
     }
+    step("Check accepted upstream history");
+    const hasRemote = run(repo, "git", ["remote", "get-url", "upstream"]).status === 0;
+    if (hasRemote) assertRemote(repo, "upstream", sandbox);
+    if (sandbox && !hasRemote) throw new Error("Configure a sandbox upstream bare clone.");
+    const tips = fetchUpstream(repo, hasRemote ? "upstream" : upstreamUrl);
+    result.upstream = tips;
+    verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
+    if (action === "update") once(commit);
     step("Check for running threads");
     if (action === "update") assertIdle(root, dryRun);
     const candidate = worktree(repo, NodePath.join(root, "builds"), commit);
@@ -219,10 +242,12 @@ await job(
       }
       if (active) pointLink(previous, active);
       if (older && older !== active) removeWorktree(repo, older);
+      if (action === "install" && options.values["catch-up"] && !sandbox)
+        await installCatchUpRoutine(repo, root);
       note(`Active build ${commit}`);
     } finally {
       if (!keep) removeWorktree(repo, candidate);
     }
   },
-  action === "update",
+  { alertOnFailure: action === "update", record: () => !dryRun },
 );

@@ -178,6 +178,7 @@ export type Result = {
   logPath: string;
   commit: string | null;
   upstream: { bots: string | null; main: string | null };
+  threadId?: string | undefined;
 };
 
 export class Skip extends Error {}
@@ -192,7 +193,15 @@ export async function job(
     note: (message: string) => void;
     once: (key: string) => void;
   }) => Promise<void>,
-  alertOnFailure = true,
+  {
+    alertOnFailure = true,
+    record = () => true,
+    observe,
+  }: {
+    alertOnFailure?: boolean;
+    record?: (result: Result) => boolean;
+    observe?: (result: Result) => void;
+  } = {},
 ) {
   const folder = NodePath.join(root, kind);
   NodeFS.mkdirSync(folder, { mode: 0o700, recursive: true });
@@ -265,13 +274,15 @@ export async function job(
       fail(error);
     }
     note(`${result.status}${result.reason ? `: ${result.reason}` : ""}`);
-    atomicJson(NodePath.join(folder, "last.json"), result);
-    if (alertOnFailure && result.status === "failed") {
+    observe?.(result);
+    const persist = record(result);
+    if (persist) atomicJson(NodePath.join(folder, "last.json"), result);
+    if (persist && alertOnFailure && result.status === "failed") {
       const pending = NodePath.join(root, "maintenance-failures");
       NodeFS.mkdirSync(pending, { mode: 0o700, recursive: true });
       atomicJson(NodePath.join(pending, `${id}.json`), { ...result, kind });
     }
-    if (key !== undefined && result.status !== "skipped") {
+    if (persist && key !== undefined && result.status !== "skipped") {
       completed.keys.push(key);
       atomicJson(completedFile, completed);
     }
@@ -279,7 +290,7 @@ export async function job(
     fail(error);
     note(result.reason!);
   }
-  if (result.status === "failed" && result.reason) console.error(result.reason);
+  if (result.reason) console.error([result.step, result.reason].filter(Boolean).join(": "));
   console.log(logPath);
 }
 
@@ -303,15 +314,16 @@ export function databasePath(root: string) {
   return NodePath.join(root, "userdata", "statev2.sqlite");
 }
 
-export function assertIdle(root: string, allowMissing: boolean) {
+export function assertIdle(root: string, allowMissing: boolean, routineThread?: string) {
   const file = databasePath(root);
   if (allowMissing && !NodeFS.existsSync(file)) return;
   using db = new NodeSqlite.DatabaseSync(file, { readOnly: true, timeout: 2_000 });
   if (
     db
       .prepare(`SELECT 1 FROM orchestration_v2_projection_runs
-    WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting') LIMIT 1`)
-      .get()
+    WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+      AND thread_id IS NOT ? LIMIT 1`)
+      .get(routineThread ?? null)
   ) {
     throw new Skip("A thread has an active or queued run.");
   }

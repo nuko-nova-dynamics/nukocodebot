@@ -17,6 +17,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -75,11 +76,11 @@ const setup = Effect.fnUntraced(function* () {
   ]);
   const requests = new Map<RuntimeRequestId, ProjectionStore.ProjectionRuntimeResponseContext>();
 
-  yield* runNukoPushEvents((item) => Queue.offer(deliveries, item).pipe(Effect.asVoid)).pipe(
-    Effect.provideService(Orchestrator.OrchestratorV2, {
+  const services = Layer.merge(
+    Layer.mock(Orchestrator.OrchestratorV2)({
       streamDomainEvents: Stream.fromQueue(stream),
-    } as Orchestrator.OrchestratorV2["Service"]),
-    Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+    }),
+    Layer.mock(ProjectionStore.ProjectionStoreV2)({
       getThreadShell: (id) => Effect.sync(() => shells.get(id) ?? null),
       getRuntimeResponseContext: (_threadId, requestId) =>
         Effect.sync(
@@ -91,7 +92,10 @@ const setup = Effect.fnUntraced(function* () {
               session: undefined,
             },
         ),
-    } as ProjectionStore.ProjectionStoreV2["Service"]),
+    }),
+  );
+  yield* runNukoPushEvents((item) => Queue.offer(deliveries, item).pipe(Effect.asVoid)).pipe(
+    Effect.provide(services),
     Effect.provideService(RoutineEvents, { changed: changes, ownersChanged: changes }),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
       getEnvironmentId: Effect.succeed(environmentId),
