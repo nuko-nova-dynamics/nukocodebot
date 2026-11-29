@@ -6,7 +6,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as BotMemory from "./BotMemory.ts";
 import type { BankDenied } from "./banks.ts";
-import { configuredMemory } from "./config.ts";
+import { configuredHoncho, configuredMemory, type MemorySettings } from "./config.ts";
 import type { MemoryUnavailable } from "./hindsight.ts";
 import { BotMemoryToolkit } from "./tools.ts";
 
@@ -57,9 +57,9 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
 
 export function registerBotMemoryTools(
   register: typeof import("../../mcp/McpHttpServer.ts").toolkitRegistration,
-  config = configuredMemory,
+  settings: MemorySettings = { hindsight: configuredMemory, honcho: configuredHoncho },
 ) {
-  return config === undefined
+  return settings.hindsight === undefined && settings.honcho === undefined
     ? Layer.empty
-    : register(BotMemoryToolkit, handlers).pipe(Layer.provide(BotMemory.layer(config)));
+    : register(BotMemoryToolkit, handlers).pipe(Layer.provide(BotMemory.layer(settings)));
 }

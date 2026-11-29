@@ -1,9 +1,20 @@
+import type { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Digest from "effect/crypto/Digest";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import { banksForBot } from "./banks.ts";
 import type { MemoryConfig } from "./config.ts";
+import {
+  type MemoryEngine,
+  type MemoryMatch,
+  interleave,
+  type RecallBudget,
+  type RecallScope,
+  withinDeadline,
+} from "./engines.ts";
+import { sendJson } from "./http.ts";
 
 export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
   "MemoryUnavailable",
@@ -27,39 +38,52 @@ const RetainResponse = Schema.Struct({
 const isRecallResponse = Schema.is(RecallResponse);
 const isRetainResponse = Schema.is(RetainResponse);
 
-const post = Effect.fn("Hindsight.post")(function* (
+const post = (
   config: MemoryConfig,
   bank: string,
   recall: boolean,
   body: object,
   timeoutMs: number,
+) =>
+  sendJson({
+    url: new URL(
+      `v1/default/banks/${encodeURIComponent(bank)}/memories${recall ? "/recall" : ""}`,
+      config.url,
+    ),
+    key: config.key,
+    body,
+    timeoutMs,
+    // A bank exists only after its first save; recalling from one that was never written is empty.
+    ...(recall ? { emptyOn404: { results: [] } } : {}),
+  }).pipe(Effect.mapError(() => new MemoryUnavailable()));
+
+interface BankRecall {
+  readonly bank: string;
+  readonly matches: readonly string[] | undefined;
+}
+
+/** Recalls each bank once under one deadline; a bank that fails or is late has no matches. */
+const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
+  config: MemoryConfig,
+  banks: readonly string[],
+  query: string,
+  maxTokens: number,
+  budget: Pick<RecallBudget, "timeoutMs" | "concurrency">,
 ) {
-  const endpoint = new URL(
-    `v1/default/banks/${encodeURIComponent(bank)}/memories${recall ? "/recall" : ""}`,
-    config.url,
+  const unique = [...new Set(banks)];
+  const results = yield* withinDeadline(
+    unique,
+    (bank, timeoutMs) =>
+      post(config, bank, true, { query, budget: "low", max_tokens: maxTokens }, timeoutMs).pipe(
+        Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()),
+        Effect.map((body) => body.results.map(({ text }) => text)),
+      ),
+    budget,
   );
-  const request = HttpClientRequest.post(endpoint);
-  return yield* (
-    config.key === undefined ? request : HttpClientRequest.bearerToken(request, config.key)
-  ).pipe(
-    HttpClientRequest.bodyJson(body),
-    Effect.flatMap((request) =>
-      HttpClient.HttpClient.use((http) => HttpClient.withScope(http).execute(request)),
-    ),
-    Effect.flatMap((response) =>
-      // A bank exists only after its first save; recalling from one that was never written is empty.
-      recall && response.status === 404
-        ? Effect.succeed<unknown>({ results: [] })
-        : HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json)),
-    ),
-    Effect.scoped,
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-    Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
-    Effect.timeout(timeoutMs),
-    // The remote error or response can contain memory text or credentials.
-    Effect.mapError(() => new MemoryUnavailable()),
-  );
+  return unique.map((bank, index): BankRecall => ({
+    bank,
+    matches: Option.getOrUndefined(results[index] ?? Option.none()),
+  }));
 });
 
 export interface RecallResult {
@@ -67,6 +91,7 @@ export interface RecallResult {
   readonly unavailableBanks: readonly string[];
 }
 
+/** One list across banks, for callers that need no labels beyond the bank. */
 export const recallBanks = Effect.fn("Hindsight.recallBanks")(function* (
   config: MemoryConfig,
   banks: readonly string[],
@@ -74,42 +99,78 @@ export const recallBanks = Effect.fn("Hindsight.recallBanks")(function* (
   maxTokens: number,
   timeoutMs: number,
 ) {
-  const results = yield* Effect.forEach(
-    new Set(banks),
-    (bank) =>
-      post(config, bank, true, { query, budget: "low", max_tokens: maxTokens }, timeoutMs).pipe(
-        Effect.flatMap((body) =>
-          isRecallResponse(body)
-            ? Effect.succeed(body.results.map(({ text }) => ({ bank, text })))
-            : Effect.fail(new MemoryUnavailable()),
-        ),
-        Effect.match({
-          onSuccess: (matches) => ({ bank, matches }),
-          onFailure: () => ({ bank, matches: undefined }),
-        }),
-      ),
-    { concurrency: "unbounded" },
-  );
-  const unavailableBanks: string[] = [];
-  const groups: Array<RecallResult["matches"]> = [];
-  for (const { bank, matches } of results) {
-    if (matches === undefined) unavailableBanks.push(bank);
-    else groups.push(matches);
-  }
-  // Keep each bank's ranking and give each bank a turn before taking its next hit.
-  // The service can return one fact as both a fact and an observation with the same text.
-  const seen = new Set<string>();
-  const matches: Array<RecallResult["matches"][number]> = [];
-  for (let rank = 0; groups.some((group) => rank < group.length); rank++) {
-    for (const group of groups) {
-      const match = group[rank];
-      if (match === undefined || seen.has(match.text)) continue;
-      seen.add(match.text);
-      matches.push(match);
-    }
-  }
-  return { matches, unavailableBanks };
+  const results = yield* recallEachBank(config, banks, query, maxTokens, {
+    timeoutMs,
+    concurrency: Math.max(1, banks.length),
+  });
+  return {
+    matches: interleave(
+      results.map(({ bank, matches }) => (matches ?? []).map((text) => ({ bank, text }))),
+    ),
+    unavailableBanks: results.flatMap(({ bank, matches }) => (matches === undefined ? [bank] : [])),
+  } satisfies RecallResult;
 });
+
+interface LabeledBank {
+  readonly bank: string;
+  readonly memory: MemoryMatch["memory"];
+  readonly bot?: ThreadId | undefined;
+}
+
+export function hindsightEngine(config: MemoryConfig): MemoryEngine {
+  const recall = Effect.fn("Hindsight.recall")(function* (
+    scope: RecallScope,
+    query: string,
+    budget: RecallBudget,
+  ) {
+    // A broken bank map reads nothing, not even the shared bank.
+    if (banksForBot(config, scope.caller) === undefined) {
+      return { groups: [], unavailable: [], down: false };
+    }
+    const labeled = new Map<string, LabeledBank>();
+    const add = (entry: LabeledBank) => {
+      if (!labeled.has(entry.bank)) labeled.set(entry.bank, entry);
+    };
+    for (const bot of scope.own) {
+      const own = banksForBot(config, bot)?.own;
+      if (own !== undefined) add({ bank: own, memory: "own", bot });
+    }
+    if (scope.shared && config.shared !== undefined) add({ bank: config.shared, memory: "shared" });
+    if (scope.archives) {
+      for (const bank of banksForBot(config, scope.caller)?.archives ?? []) {
+        add({ bank, memory: "archive", bot: scope.caller });
+      }
+    }
+    if (labeled.size === 0) return { groups: [], unavailable: [], down: false };
+    const results = yield* recallEachBank(
+      config,
+      [...labeled.keys()],
+      query,
+      budget.maxTokens,
+      budget,
+    );
+    const groups: MemoryMatch[][] = [];
+    const unavailable: string[] = [];
+    for (const { bank, matches } of results) {
+      const label = labeled.get(bank);
+      if (label === undefined) continue;
+      if (matches === undefined) {
+        unavailable.push(`hindsight: ${bank}`);
+        continue;
+      }
+      groups.push(
+        matches.map((text) => ({
+          engine: "hindsight" as const,
+          memory: label.memory,
+          ...(label.bot === undefined ? {} : { bot: label.bot }),
+          text,
+        })),
+      );
+    }
+    return { groups, unavailable, down: unavailable.length === labeled.size };
+  });
+  return { name: "hindsight", recall };
+}
 
 function documentKeyBytes(bank: string, content: string) {
   return new TextEncoder().encode(JSON.stringify([bank, content]));

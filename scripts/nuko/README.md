@@ -14,6 +14,9 @@ The installer creates `~/.nuko/service.env` with mode 600 and preserves any exis
 - Set `NUKO_NODE` to override the Node executable. Nuko requires the exact version in the checkout's `engines.node` and looks on PATH, in mise, and in fnm's installed versions. For a custom fnm location, set `FNM_DIR`.
 - Set `VITE_PLUS_BIN_DIR` if `vp` is outside `~/.local/share/vite-plus/bin`.
 - Set `NUKO_HINDSIGHT_URL` for the memory endpoint, `NUKO_HINDSIGHT_SHARED_BANK` for shared memory, and `NUKO_HINDSIGHT_BANK_PREFIX` for default bot banks. `NUKO_HINDSIGHT_BOT_BANKS` accepts a JSON object for explicit bot bank assignments. Set `NUKO_HINDSIGHT_API_KEY` if the endpoint requires it.
+- Set `NUKO_HONCHO_URL` for the Honcho server that models Julio, and `NUKO_HONCHO_API_KEY` if it requires a key. `NUKO_HONCHO_WORKSPACE` (default `nuko`) and `NUKO_HONCHO_USER_PEER` (default `julio`) name the workspace and Julio's peer; use letters, digits, `_` and `-`. Bots share the workspace, so every machine whose bots should know the same things about Julio uses the same values.
+- On the Honcho server, set `DERIVER_FLUSH_ENABLED=true`. Without it Honcho waits for 512 tokens of new chat, or 30 minutes, before it learns from a message.
+- The memory servers listen on loopback on the host that runs them. To use them from another machine, publish each one to the tailnet from that host with `tailscale serve --bg --https=<port> http://127.0.0.1:<port>`, require an API key on it, and put its `https://<host>.<tailnet>.ts.net:<port>` address and key in this machine's `service.env`.
 
 For phone access, run the built CLI with Tailscale Serve enabled. Use the one-time pairing token or scan the QR code printed by `pair` on your phone.
 

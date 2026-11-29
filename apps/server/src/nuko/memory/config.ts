@@ -10,6 +10,7 @@ const BotBanks = Schema.Record(
 export const isBankId = Schema.is(BankId);
 const decodeBotBanks = Schema.decodeUnknownOption(Schema.fromJsonString(BotBanks));
 
+/** Hindsight: facts, decisions, and what a bot did and learned. */
 export interface MemoryConfig {
   readonly url: URL;
   readonly key?: Redacted.Redacted<string> | undefined;
@@ -20,15 +21,29 @@ export interface MemoryConfig {
   readonly validBanks: boolean;
 }
 
-export function readMemoryConfig(
+/** Honcho: a model of Julio, built from his conversations with every bot. */
+export interface HonchoConfig {
+  readonly url: URL;
+  readonly key?: Redacted.Redacted<string> | undefined;
+  readonly workspace: string;
+  readonly userPeer: string;
+}
+
+export interface MemorySettings {
+  readonly hindsight?: MemoryConfig | undefined;
+  readonly honcho?: HonchoConfig | undefined;
+}
+
+function readServiceUrl(
   env: NodeJS.ProcessEnv,
-  warn?: (message: string) => void,
-): MemoryConfig | undefined {
-  const rawAddress = env.NUKO_HINDSIGHT_URL;
+  name: string,
+  warn: ((message: string) => void) | undefined,
+) {
+  const rawAddress = env[name];
   if (rawAddress === undefined) return undefined;
 
   const rejectAddress = (reason: string) => {
-    warn?.(`Ignoring NUKO_HINDSIGHT_URL because ${reason}.`);
+    warn?.(`Ignoring ${name} because ${reason}.`);
     return undefined;
   };
 
@@ -42,8 +57,21 @@ export function readMemoryConfig(
     return rejectAddress("it contains a query or fragment");
   }
   url.pathname = url.pathname.replace(/\/*$/u, "/");
+  return url;
+}
 
-  const key = env.NUKO_HINDSIGHT_API_KEY?.trim();
+const readKey = (value: string | undefined) => {
+  const key = value?.trim();
+  return key ? Redacted.make(key) : undefined;
+};
+
+export function readMemoryConfig(
+  env: NodeJS.ProcessEnv,
+  warn?: (message: string) => void,
+): MemoryConfig | undefined {
+  const url = readServiceUrl(env, "NUKO_HINDSIGHT_URL", warn);
+  if (url === undefined) return undefined;
+
   const shared = env.NUKO_HINDSIGHT_SHARED_BANK?.trim() || undefined;
   const prefix = env.NUKO_HINDSIGHT_BANK_PREFIX?.trim() || undefined;
   const configured = decodeBotBanks(env.NUKO_HINDSIGHT_BOT_BANKS ?? "{}");
@@ -64,7 +92,7 @@ export function readMemoryConfig(
   }
   return {
     url,
-    key: key ? Redacted.make(key) : undefined,
+    key: readKey(env.NUKO_HINDSIGHT_API_KEY),
     shared,
     prefix,
     bots,
@@ -73,6 +101,32 @@ export function readMemoryConfig(
   };
 }
 
+/** Honcho names peers and sessions with letters, digits, `_` and `-`. */
+const isHonchoName = (value: string) => /^[A-Za-z0-9_-]{1,100}$/u.test(value);
+
+export function readHonchoConfig(
+  env: NodeJS.ProcessEnv,
+  warn?: (message: string) => void,
+): HonchoConfig | undefined {
+  const url = readServiceUrl(env, "NUKO_HONCHO_URL", warn);
+  if (url === undefined) return undefined;
+  const workspace = env.NUKO_HONCHO_WORKSPACE?.trim() || "nuko";
+  const userPeer = env.NUKO_HONCHO_USER_PEER?.trim() || "julio";
+  for (const [name, value] of [
+    ["NUKO_HONCHO_WORKSPACE", workspace],
+    ["NUKO_HONCHO_USER_PEER", userPeer],
+  ] as const) {
+    if (!isHonchoName(value)) {
+      warn?.(`Ignoring NUKO_HONCHO_URL because ${name} may hold only letters, digits, _ and -.`);
+      return undefined;
+    }
+  }
+  return { url, key: readKey(env.NUKO_HONCHO_API_KEY), workspace, userPeer };
+}
+
 export const configuredMemory = readMemoryConfig(process.env, (message) =>
+  process.emitWarning(message),
+);
+export const configuredHoncho = readHonchoConfig(process.env, (message) =>
   process.emitWarning(message),
 );

@@ -1,6 +1,5 @@
 import {
   NukoBotTitle,
-  type OrchestrationV2ConversationMessage,
   OrchestratorMcpFailure,
   ThreadId,
   TrimmedNonEmptyString,
@@ -13,6 +12,7 @@ import * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { nukoIsJulioMessage } from "./julioMessage.ts";
 
 const Section = (max: number) => TrimmedNonEmptyString.check(Schema.isMaxLength(max));
 
@@ -50,21 +50,7 @@ export const NukoBotCreate = Tool.make("t3_bot_create", {
 const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-/**
- * Julio typed it: not a wake, a scheduled task, a message from another thread or machine, or one
- * the server wrote in his name, such as a new Bot's first message (`creationSource: "server"`).
- */
-export const nukoIsJulioMessage = (
-  message: Pick<
-    OrchestrationV2ConversationMessage,
-    "createdBy" | "creationSource" | "scheduledTaskId" | "senderThreadId" | "linkedSender"
-  >,
-): boolean =>
-  message.createdBy === "user" &&
-  message.creationSource !== "server" &&
-  message.scheduledTaskId === undefined &&
-  message.senderThreadId === undefined &&
-  message.linkedSender === undefined;
+export { nukoIsJulioMessage };
 
 const notFromJulio = failure(
   "Only a turn Julio's own message started can create a Bot. Ask Julio in your reply, and create it when he says yes.",

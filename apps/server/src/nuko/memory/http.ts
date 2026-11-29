@@ -1,0 +1,43 @@
+import * as Effect from "effect/Effect";
+import type * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+
+export class MemoryServiceUnreachable extends Schema.TaggedError<MemoryServiceUnreachable>()(
+  "MemoryServiceUnreachable",
+  {},
+) {}
+
+/**
+ * Sends a JSON request to a memory service and returns the JSON body of a 2xx response.
+ * `emptyOn404` stands in for the body of a 404.
+ */
+export const sendJson = Effect.fn("NukoMemory.sendJson")(function* (request: {
+  readonly url: URL;
+  readonly key: Redacted.Redacted<string> | undefined;
+  readonly body: object;
+  readonly timeoutMs: number;
+  readonly emptyOn404?: unknown;
+}) {
+  const base = HttpClientRequest.post(request.url);
+  return yield* (
+    request.key === undefined ? base : HttpClientRequest.bearerToken(base, request.key)
+  ).pipe(
+    HttpClientRequest.bodyJson(request.body),
+    Effect.flatMap((http) =>
+      HttpClient.HttpClient.use((client) => HttpClient.withScope(client).execute(http)),
+    ),
+    Effect.flatMap((response) =>
+      request.emptyOn404 !== undefined && response.status === 404
+        ? Effect.succeed<unknown>(request.emptyOn404)
+        : HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json)),
+    ),
+    Effect.scoped,
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+    Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+    Effect.timeout(request.timeoutMs),
+    // The remote error or response can contain memory text or credentials.
+    Effect.mapError(() => new MemoryServiceUnreachable()),
+  );
+});

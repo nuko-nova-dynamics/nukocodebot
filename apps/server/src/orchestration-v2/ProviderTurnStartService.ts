@@ -1351,9 +1351,10 @@ export const layer: Layer.Layer<
         projection.thread.botConfig != null && !plainCommand
           ? yield* withBotMemory(
               projection.thread.id,
-              providerMessage.text,
+              providerMessage,
+              projection.messages,
               withBotInstructions(promptText),
-            ) // nuko: recall bot memory before sending the prompt
+            ) // nuko: recall bot memory, and let memory learn from Julio, before sending the prompt
           : promptText;
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
