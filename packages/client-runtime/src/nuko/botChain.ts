@@ -97,6 +97,7 @@ export interface NukoNeedsYouItem<T> {
   readonly since: string;
   /** The Bot's question to the user about its worker's approval. */
   readonly question?: string;
+  readonly machine?: string;
   /** For a worker's approval: when it became the user's (epoch ms), for notifying once. */
   readonly surfacedAt?: number;
   /** The worker's approval the row stands for, so its Yes and No answer that exact request. */
@@ -270,6 +271,53 @@ export function createNukoBotsWorkerRequestsAtom(
  * asked about shows its question and answers that request; one it has not handled shows once
  * `NUKO_BOT_APPROVAL_GRACE_MS` passed. `nextChangeAt` is when a waiting one will show.
  */
+export function nukoLinkedWorkerApprovalItems<T extends EnvironmentThreadShell>(
+  groups: BotGroups<T>,
+  threads: ReadonlyArray<T>,
+  now: number,
+): { readonly items: ReadonlyArray<NukoNeedsYouItem<T>>; readonly nextChangeAt: number | null } {
+  const shells = new Map(threads.map((thread) => [keyOf(thread), thread]));
+  const items = new Map<string, NukoNeedsYouItem<T>>();
+  let nextChangeAt: number | null = null;
+  for (const bot of groups.bots) {
+    for (const work of bot.botConfig?.openWork ?? []) {
+      if (work.environmentId === undefined || work.environmentId === bot.environmentId) continue;
+      if (work.state !== "running" && work.state !== "needsInput") continue;
+      const worker = shells.get(scopedThreadKey(scopeThreadRef(work.environmentId, work.threadId)));
+      const request = worker?.source.pendingRuntimeRequest;
+      if (worker === undefined || !worker.hasPendingApprovals || request == null) continue;
+      const key = `${keyOf(worker)}:${request.id}`;
+      if (items.has(key)) continue;
+      const asked = bot.botConfig?.approvalQuestions?.find(
+        (question) =>
+          question.environmentId === worker.environmentId &&
+          question.threadId === worker.id &&
+          question.requestId === request.id,
+      );
+      const createdAt = DateTime.toEpochMillis(request.createdAt);
+      const due = nukoApprovalSurfacesAt({
+        asked: asked !== undefined,
+        forPerson: nukoApprovalIsForPerson(request.kind),
+        createdAt,
+      });
+      if (now < due) {
+        nextChangeAt = Math.min(nextChangeAt ?? due, due);
+        continue;
+      }
+      items.set(key, {
+        key,
+        bot,
+        worker,
+        kind: "approval",
+        since: asked?.askedAt ?? DateTime.formatIso(request.createdAt),
+        ...(work.machine === undefined ? {} : { machine: work.machine }),
+        ...(asked === undefined ? {} : { question: asked.question }),
+      });
+    }
+  }
+  return { items: [...items.values()], nextChangeAt };
+}
+
 export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
   groups: BotGroups<T>,
   requests: ReadonlyArray<NukoBotWorkerRequest>,

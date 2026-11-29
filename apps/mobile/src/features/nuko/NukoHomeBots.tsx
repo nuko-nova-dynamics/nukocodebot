@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   createNukoBotsWorkerRequestsAtom,
   nukoNeedsYou,
+  nukoLinkedWorkerApprovalItems,
   type NukoNeedsYouItem,
   nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
@@ -144,7 +145,7 @@ export function NeedsYouRow(props: {
         interactionOpacity={appearance.interactionOpacity}
         className={appearance.className}
         accessibilityRole="button"
-        accessibilityLabel={`${bot.title}, ${detail}`}
+        accessibilityLabel={[bot.title, detail, props.item.machine].filter(Boolean).join(", ")}
         onPress={() => props.onSelect(opens)}
       >
         <View
@@ -167,6 +168,7 @@ export function NeedsYouRow(props: {
               numberOfLines={props.item.question === undefined ? 1 : 3}
             >
               {detail}
+              {props.item.machine === undefined ? null : ` · ${props.item.machine}`}
             </Text>
           </View>
           <Text className={cn("shrink-0 text-xs", appearance.mutedForegroundClassName)}>
@@ -207,7 +209,8 @@ export function NukoNeedsYou(props: {
   readonly omitMessages?: boolean;
 }) {
   const gt = useGT();
-  const groups = groupBots(useAtomValue(environmentThreadShells.quietThreadShellsAtom));
+  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const groups = groupBots(shells);
   // Only machines with a Bot can hold a routine; sorted so the key is stable.
   const environmentIds = [...new Set(groups.bots.map((bot) => bot.environmentId))].sort();
   const approvals = useAtomValue(routineApprovalsAtom(JSON.stringify(environmentIds)));
@@ -215,10 +218,16 @@ export function NukoNeedsYou(props: {
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
   const now = useNow(nextChangeAt);
   const workerApprovals = nukoWorkerApprovalItems(groups, workerRequests, now);
-  if (workerApprovals.nextChangeAt !== nextChangeAt) setNextChangeAt(workerApprovals.nextChangeAt);
-  const items = nukoNeedsYou(groups, approvals, workerApprovals.items).filter(
-    (item) => !props.omitMessages || item.kind !== "message",
+  const linkedApprovals = nukoLinkedWorkerApprovalItems(groups, shells, now);
+  const deadlines = [workerApprovals.nextChangeAt, linkedApprovals.nextChangeAt].filter(
+    (time) => time !== null,
   );
+  const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
+  if (deadline !== nextChangeAt) setNextChangeAt(deadline);
+  const items = nukoNeedsYou(groups, approvals, [
+    ...workerApprovals.items,
+    ...linkedApprovals.items,
+  ]).filter((item) => !props.omitMessages || item.kind !== "message");
   if (items.length === 0) return null;
   return (
     <View>

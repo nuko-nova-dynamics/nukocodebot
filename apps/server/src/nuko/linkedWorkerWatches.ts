@@ -1,11 +1,14 @@
+import { NukoPeerWorkerApproval, pruneLinkedApprovalQuestions } from "./botApprovalTool.ts";
 import { LINKED_RETRY_LIMIT_MS, nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
   type EnvironmentId,
   type BotWatch,
   OrchestratorMcpFailure,
   type RunId,
+  type RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -36,6 +39,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   target: ThreadWatch,
   afterPosition = 0,
   openWork?: Pick<OpenWork.OpenWork["Service"], "linkedRead" | "linkedEnded">,
+  checkHandoffs?: (pendingRequestCount: number) => Effect.Effect<void>,
 ) {
   const read = (afterPosition: number) =>
     forwarding.readThread(scope, target.environmentId, {
@@ -121,7 +125,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
         "updated",
         item.type === "user_input_request"
           ? "Use t3_pending_request with the same threadId and environmentId to check for an open question. Answer what you can and ask Julio for input when needed."
-          : "Check whether the approval is still open. If it is, ask Julio to respond in the linked environment.",
+          : "Use t3_bot_approval with the same threadId and environmentId to list open approvals. Answer what you can and hand Julio the ones that are his.",
       );
     }
     if (!page.hasMore || page.nextPosition === null) break;
@@ -139,6 +143,8 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       waitingForInput: thread.pendingRequestCount > 0,
     });
   }
+
+  if (checkHandoffs !== undefined) yield* checkHandoffs(thread.pendingRequestCount);
 
   for (const settled of terminal) {
     const outcome =
@@ -191,6 +197,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
 
       const links = yield* PeerLinks.PeerLinks;
       const openWork = Option.getOrUndefined(yield* Effect.serviceOption(OpenWork.OpenWork));
+      const random = yield* SecureRandom.SecureRandom;
       const launches = yield* linkedWorkerLaunches(forwarding, bots, links, openWork);
       const retries = new Map<string, { since: number; delay: number; next: number }>();
       const positions = new WeakMap<ThreadWatch, number>();
@@ -229,6 +236,40 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       watch,
                       positions.get(watch),
                       openWork,
+                      (pendingRequestCount) =>
+                        Effect.gen(function* () {
+                          const observed = (bot.botConfig?.approvalQuestions ?? []).filter(
+                            (question) =>
+                              question.environmentId === watch.environmentId &&
+                              question.threadId === watch.threadId,
+                          );
+                          if (observed.length === 0) return;
+                          const pending = new Set<RuntimeRequestId>();
+                          if (pendingRequestCount > 0) {
+                            const page = yield* forwarding.call(
+                              scope,
+                              NukoPeerWorkerApproval,
+                              watch.environmentId,
+                              {
+                                action: "list",
+                                threadId: watch.threadId,
+                              },
+                            );
+                            if (!("approvals" in page)) return;
+                            for (const approval of page.approvals) pending.add(approval.requestId);
+                          }
+                          yield* pruneLinkedApprovalQuestions(
+                            botThreadId,
+                            watch.environmentId,
+                            watch.threadId,
+                            observed,
+                            pending,
+                          );
+                        }).pipe(
+                          Effect.provideService(ThreadManagement.ThreadManagementService, threads),
+                          Effect.provideService(SecureRandom.SecureRandom, random),
+                          Effect.ignore,
+                        ),
                     ).pipe(
                       Effect.tap(
                         Effect.fn("Nuko.recordLinkedWorkerRead")(function* (position) {

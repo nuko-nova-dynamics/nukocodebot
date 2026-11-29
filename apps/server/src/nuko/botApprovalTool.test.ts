@@ -1,7 +1,10 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  type BotWatch,
   type NukoApprovalQuestion,
   type OrchestrationV2ServerCommand,
   ProjectId,
@@ -19,10 +22,11 @@ import * as Schema from "effect/Schema";
 import * as BotService from "../bots/BotService.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../project/ProjectService.ts";
-import { NukoBotApproval, nukoApprovalActions } from "./botApprovalTool.ts";
+import { NukoBotApproval, nukoApprovalActions, nukoPeerApprovalAction } from "./botApprovalTool.ts";
 
 const botId = ThreadId.make("bot-ada");
 const workerId = ThreadId.make("worker-tests");
@@ -38,7 +42,7 @@ interface FakeShell {
   readonly worktreePath: string | null;
   botConfig: ThreadBotConfig | null;
   groupedUnderThreadId: ThreadId | null;
-  readonly archivedAt: null;
+  archivedAt: DateTime.Utc | null;
   readonly deletedAt: null;
   readonly pendingRuntimeRequest: { readonly id: RuntimeRequestId } | null;
 }
@@ -87,7 +91,8 @@ const command = (
   };
 };
 
-const makeWorld = () => {
+const makeWorld = (baseDir = "/nonexistent", linked = false) => {
+  const watches = new Map<ThreadId, ReadonlyArray<BotWatch>>();
   const shells = new Map<ThreadId, FakeShell>();
   const approvals = new Map<ThreadId, Array<FakeApproval>>();
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
@@ -104,6 +109,13 @@ const makeWorld = () => {
       archivedAt: null,
       deletedAt: null,
       pendingRuntimeRequest: null,
+      ...(linked && (id === workerId || id === otherWorkerId)
+        ? {
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkOrigin: { sessionId: "linked-session" },
+          }
+        : {}),
       ...fields,
     });
   const bot: ThreadBotConfig = { enabled: true, muteChildren: true };
@@ -135,9 +147,24 @@ const makeWorld = () => {
             turnItems: list.flatMap((entry) => (entry.action ? [entry.action] : [])),
           } as never;
         }),
-      getThreadRecords: () =>
+      getThreadRecords: (id) =>
         Effect.succeed({
-          messages: [{ text: "Fix the flaky login test in acme/app.", createdAt: at }],
+          messages: [
+            {
+              text: "Fix the flaky login test in acme/app.",
+              createdAt: at,
+              id,
+              ...(linked && id === workerId
+                ? {
+                    linkedSender: {
+                      threadId: botId,
+                      environmentId: "env-home",
+                      nukoBotTurnNote: "Bot turn",
+                    },
+                  }
+                : {}),
+            },
+          ],
         } as never),
       dispatch: (command) =>
         Effect.sync(() => {
@@ -161,6 +188,7 @@ const makeWorld = () => {
         }),
     }),
     Layer.mock(BotService.BotService)({
+      linkedWatches: Effect.succeed(watches),
       isBot: (threadId) => Effect.succeed(shells.get(threadId)?.botConfig != null),
     }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -175,6 +203,7 @@ const makeWorld = () => {
       getById: () => Effect.succeedSome({ workspaceRoot: workspace } as never),
     }),
     Layer.mock(ServerConfig.ServerConfig)({
+      baseDir,
       secretsDir: "/srv/nuko-home/userdata/secrets",
     } as never),
     NodeCrypto.layer,
@@ -196,7 +225,32 @@ const makeWorld = () => {
       }),
       Effect.provide(layer),
     );
+  const asPeer = <A, E, R>(effect: Effect.Effect<A, E, R>, sender = botId) =>
+    effect.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-remote"),
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+        requestNamespace: "peer-approval-test",
+        thread: undefined,
+        client: {
+          sessionId: "linked-session",
+          label: "Home",
+          access: "full-access",
+          linked: true,
+          peerEnvironmentId: EnvironmentId.make("env-home"),
+          senderThread: {
+            threadId: sender,
+            title: "Bot",
+            environmentId: EnvironmentId.make("env-home"),
+          },
+        },
+      }),
+      Effect.provide(layer),
+    );
   return {
+    asPeer,
+    watches,
     shells,
     dispatched,
     pending,
@@ -432,4 +486,94 @@ it.effect("7. drops a worker that moved to another Bot while its approvals were 
     });
     expect((yield* world.asBot(nukoApprovalActions.list())).approvals).toEqual([]);
   }),
+);
+
+it.effect("enforces launch ownership, the credential floor, and handoff on the linked server", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const world = makeWorld(directory, true);
+    world.pending(
+      workerId,
+      [
+        command("safe", "vp test run"),
+        command("handoff", "vp test run"),
+        command("secret", "cat .env"),
+        command("person", "app", { kind: "mcp-elicitation" }),
+      ],
+      botId,
+    );
+    world.pending(otherWorkerId, [command("other", "vp test run")], otherBotId);
+    const accept = (request: string, threadId = workerId) =>
+      nukoPeerApprovalAction({
+        action: "respond",
+        threadId,
+        requestId: RuntimeRequestId.make(request),
+        decision: "accept",
+      });
+    expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("safe"), otherBotId)))).toBe(true);
+    expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("other", otherWorkerId))))).toBe(
+      true,
+    );
+    expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("secret"))))).toBe(true);
+    expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("person"))))).toBe(true);
+    const ask = () =>
+      world.asPeer(
+        nukoPeerApprovalAction({
+          action: "ask",
+          threadId: workerId,
+          requestId: RuntimeRequestId.make("handoff"),
+          question: "Allow the test command?",
+        }),
+      );
+    expect(yield* ask()).toMatchObject({ asked: true });
+    expect(yield* ask()).toMatchObject({ asked: true });
+    const listing = yield* world.asPeer(
+      nukoPeerApprovalAction({ action: "list", threadId: workerId }),
+    );
+    expect(listing).toMatchObject({
+      approvals: expect.arrayContaining([
+        expect.objectContaining({
+          requestId: "handoff",
+          decisions: ["decline"],
+          askedJulio: "Allow the test command?",
+        }),
+      ]),
+    });
+    expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("handoff"))))).toBe(true);
+    expect(yield* world.asPeer(accept("safe"))).toEqual({ answered: true });
+    expect(world.dispatched).toHaveLength(1);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("lists approvals when a linked worker in the sweep was archived", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
+    const environmentId = EnvironmentId.make("env-remote");
+    world.pending(workerId, [command("safe", "vp test run")], botId);
+    world.pending(otherWorkerId, [command("archived", "vp test run")], botId);
+    world.shells.get(otherWorkerId)!.archivedAt = at;
+    world.watches.set(
+      botId,
+      [otherWorkerId, workerId].map((threadId) => ({
+        threadId,
+        environmentId,
+        reason: "launched",
+        addedAt: DateTime.formatIso(at),
+      })),
+    );
+    const result = yield* world
+      .asBot(nukoApprovalActions.list({ action: "list", environmentId }))
+      .pipe(
+        Effect.provide(
+          Layer.mock(PeerForwarding)({
+            call: (_scope, _tool, _environment, params) =>
+              world.asPeer(nukoPeerApprovalAction(params as never)) as never,
+          }),
+        ),
+      );
+    expect(result.approvals.map((approval) => approval.threadId)).toEqual([workerId]);
+    expect(result).toMatchObject({ skippedWorkers: [{ threadId: otherWorkerId }] });
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

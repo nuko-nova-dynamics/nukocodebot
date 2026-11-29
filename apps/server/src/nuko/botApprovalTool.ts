@@ -2,6 +2,7 @@ import * as NodeOS from "node:os";
 
 import {
   CommandId,
+  EnvironmentId,
   NUKO_APPROVAL_QUESTION_MAX_CHARS,
   NUKO_APPROVAL_QUESTIONS_MAX,
   type NukoApprovalQuestion,
@@ -14,6 +15,11 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -25,8 +31,10 @@ import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { dispatchFailure, newCommandId } from "../mcp/threadAccess.ts";
+import { PeerLinks } from "../peer/PeerLinks.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import * as Project from "../project/ProjectService.ts";
 import {
   type ApprovalAction,
@@ -36,6 +44,7 @@ import {
 } from "./approvalClassifier.ts";
 import { nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
 import { nukoBotApprovalCommandId } from "./botChain.ts";
+import { linkedApprovalLock, linkedApprovalQuestion } from "./linkedApprovalQuestions.ts";
 
 /** A Bot answers one request at a time: never a grant for the session or for good. */
 const BotDecision = Schema.Literals(["accept", "decline"]);
@@ -46,6 +55,7 @@ const ACTION_MAX_CHARS = 4_000;
 const Approval = Schema.Struct({
   threadId: ThreadId,
   title: Schema.String,
+  environmentId: Schema.optional(EnvironmentId),
   task: Schema.optional(Schema.String),
   requestId: RuntimeRequestId,
   kind: ProviderRequestKind,
@@ -62,6 +72,7 @@ type Approval = typeof Approval.Type;
 
 const Parameters = Schema.Struct({
   action: Schema.Literals(["list", "respond", "ask"]),
+  environmentId: Schema.optional(EnvironmentId),
   threadId: Schema.optional(ThreadId.annotate({ description: "respond, ask: the worker." })),
   requestId: Schema.optional(RuntimeRequestId),
   decision: Schema.optional(BotDecision),
@@ -95,7 +106,17 @@ export const NukoBotApproval = Tool.make("t3_bot_approval", {
     "Permission approvals your workers wait on. list: each with its worker, task, action, folder, reason and the decisions you may give. respond: accept or decline one; feedback only with decline where offered. ask: hand one to Julio with your Yes / No question; his list shows it with Yes and No, and you can no longer accept it.",
   parameters: Parameters,
   success: Schema.Union([
-    Schema.Struct({ approvals: Schema.Array(Approval) }),
+    Schema.Struct({
+      approvals: Schema.Array(Approval),
+      skippedWorkers: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            threadId: ThreadId,
+            reason: Schema.String,
+          }),
+        ),
+      ),
+    }),
     Schema.Struct({ answered: Schema.Literal(true) }),
     Schema.Struct({ asked: Schema.Literal(true), next: Schema.String }),
   ]),
@@ -156,7 +177,12 @@ const withQuestion = (
   questions: ReadonlyArray<NukoApprovalQuestion>,
   question: NukoApprovalQuestion,
 ): ReadonlyArray<NukoApprovalQuestion> => {
-  const others = questions.filter((open) => open.requestId !== question.requestId);
+  const others = questions.filter(
+    (open) =>
+      open.environmentId !== question.environmentId ||
+      open.threadId !== question.threadId ||
+      open.requestId !== question.requestId,
+  );
   return others.length >= NUKO_APPROVAL_QUESTIONS_MAX ? questions : [...others, question];
 };
 
@@ -316,8 +342,203 @@ const firstTask = Effect.fn("Nuko.approvalTask")(function* (worker: Orchestratio
   return first === undefined ? undefined : clip(first.text, TASK_MAX_CHARS);
 });
 
-const list = Effect.fn("Nuko.listWorkerApprovals")(function* () {
+const peerCaller = (scope: McpInvocationContext.McpInvocationScope | undefined) => {
+  const client = scope?.client;
+  return scope?.thread === undefined &&
+    client?.linked === true &&
+    client.access === "full-access" &&
+    client.peerEnvironmentId !== undefined &&
+    client.senderThread?.environmentId === client.peerEnvironmentId
+    ? client
+    : undefined;
+};
+
+export const NukoPeerWorkerApproval = Tool.make("t3_bot_linked_worker_approval", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    Project.ProjectService,
+    ServerConfig.ServerConfig,
+    SecureRandom.SecureRandom,
+    Digest.Digest,
+    FileSystem.FileSystem,
+    Path.Path,
+  ],
+  description: "Read or answer an approval on a worker your Bot launched over this link.",
+  parameters: Parameters,
+  success: NukoBotApproval.successSchema,
+}).annotate(McpSchema.EnabledWhen, () => {
+  const fiber = Fiber.getCurrent();
+  return (
+    peerCaller(
+      fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext),
+    ) !== undefined
+  );
+});
+
+const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
+  botId: ThreadId,
+  environmentId: EnvironmentId,
+  input: Parameters,
+) {
+  const bots = yield* BotService.BotService;
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const forwarding = yield* Effect.serviceOption(PeerForwarding);
+  if (Option.isNone(forwarding)) return yield* failure("Linked approvals are unavailable here.");
+  const watches = (yield* bots.linkedWatches).get(botId) ?? [];
+  const targets = watches.flatMap((watch) =>
+    "threadId" in watch &&
+    watch.environmentId === environmentId &&
+    watch.reason === "launched" &&
+    (input.threadId === undefined || input.threadId === watch.threadId)
+      ? [watch.threadId]
+      : [],
+  );
+  if (
+    input.action !== "list" &&
+    (input.threadId === undefined || !targets.includes(input.threadId))
+  ) {
+    return yield* failure(
+      "This Bot has no launch watch for that linked worker.",
+      "capability_denied",
+    );
+  }
+  const links = yield* Effect.serviceOption(PeerLinks);
+  const link = Option.isNone(links)
+    ? Option.none()
+    : yield* links.value.get(environmentId).pipe(Effect.orElseSucceed(Option.none));
+  const machine = Option.isSome(link) ? link.value.label : environmentId;
+  const fallback = `Tell Julio the approval is waiting on ${machine}, ask him to answer on that worker, and end your turn.`;
+  const send = (threadId: ThreadId) =>
+    forwarding.value
+      .call(scope, NukoPeerWorkerApproval, environmentId, { ...input, threadId })
+      .pipe(
+        Effect.mapError((error) =>
+          error.code === "orchestration_error" ||
+          error.message.includes(NukoPeerWorkerApproval.name)
+            ? failure(`${error.message} ${fallback}`, error.code)
+            : error,
+        ),
+      );
+  if (input.action !== "list") {
+    if (input.action === "ask") {
+      const requestId = yield* required(input.requestId, "requestId");
+      const question = yield* required(input.question, "question");
+      const askedAt = DateTime.formatIso(yield* DateTime.now);
+      const reservation = {
+        environmentId,
+        threadId: input.threadId!,
+        requestId,
+        question,
+        askedAt,
+      };
+      const matches = (open: NukoApprovalQuestion) =>
+        open.environmentId === environmentId &&
+        open.threadId === reservation.threadId &&
+        open.requestId === requestId;
+      const after = yield* changeQuestions(botId, (open) =>
+        open.some(matches) ? open : withQuestion(open, reservation),
+      );
+      const saved = after.find(matches);
+      if (saved === undefined) return yield* tooManyQuestions();
+      const result = yield* send(reservation.threadId);
+      return "asked" in result ? { ...result, next: fallback } : result;
+    }
+    const result = yield* send(input.threadId!);
+    yield* changeQuestions(botId, (open) =>
+      open.filter(
+        (question) =>
+          question.environmentId !== environmentId ||
+          question.threadId !== input.threadId ||
+          question.requestId !== input.requestId,
+      ),
+    );
+    return result;
+  }
+  const startedAt = DateTime.formatIso(yield* DateTime.now);
+  const pages = yield* Effect.forEach(
+    targets,
+    (threadId) =>
+      send(threadId).pipe(
+        Effect.result,
+        Effect.map((page) => ({ threadId, page })),
+      ),
+    { concurrency: 4 },
+  );
+  const approvals: Array<Approval> = [];
+  const skippedWorkers: Array<{ threadId: ThreadId; reason: string }> = [];
+  const checked = new Set<ThreadId>();
+  for (const { threadId, page } of pages) {
+    if (page._tag === "Failure") {
+      skippedWorkers.push({ threadId, reason: page.failure.message });
+    } else if ("approvals" in page.success) {
+      checked.add(threadId);
+      approvals.push(...page.success.approvals.map((approval) => ({ ...approval, environmentId })));
+    }
+  }
+  const result = { approvals, ...(skippedWorkers.length === 0 ? {} : { skippedWorkers }) };
+  const live = new Set(approvals.map((approval) => `${approval.threadId}\n${approval.requestId}`));
+  yield* changeQuestions(botId, (open) =>
+    open.filter(
+      (question) =>
+        question.environmentId !== environmentId ||
+        question.askedAt >= startedAt ||
+        !checked.has(question.threadId) ||
+        live.has(`${question.threadId}\n${question.requestId}`),
+    ),
+  );
+  return result;
+});
+
+const peerWorker = Effect.fn("Nuko.peerApprovalWorker")(function* (threadId: ThreadId) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const client = peerCaller(scope);
+  const denied = () =>
+    failure(
+      "Only the Bot that launched this worker over this link can answer its approvals.",
+      "capability_denied",
+    );
+  if (client === undefined) return yield* denied();
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const worker = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(unreadable));
+  if (
+    worker === null ||
+    worker.deletedAt !== null ||
+    worker.archivedAt !== null ||
+    worker.createdBy !== "agent" ||
+    worker.creationSource !== "mcp" ||
+    worker.linkOrigin?.sessionId !== client.sessionId ||
+    worker.botConfig != null
+  )
+    return yield* denied();
+  const { messages } = yield* threads
+    .getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["user"],
+    })
+    .pipe(Effect.mapError(unreadable));
+  // A launch uses the same command ID for the thread and its initial message.
+  const launch = messages.find((message) => String(message.id) === String(threadId));
+  if (
+    launch?.linkedSender?.threadId !== client.senderThread?.threadId ||
+    launch?.linkedSender?.environmentId !== client.peerEnvironmentId ||
+    launch?.linkedSender?.nukoBotTurnNote === undefined
+  )
+    return yield* denied();
+  return worker;
+});
+
+const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters) {
   const botId = yield* callerBot;
+  if (input?.environmentId !== undefined) {
+    const result = yield* linkedCall(botId, input.environmentId, input);
+    if ("approvals" in result) return result;
+    return yield* failure(
+      "The linked server did not return its approval list.",
+      "orchestration_error",
+    );
+  }
   const startedAt = DateTime.formatIso(yield* DateTime.now);
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -335,7 +556,10 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* () {
     const task = yield* firstTask(worker!);
     for (const { request, item, action, workspace, verdict } of pending) {
       const asked = questions.find(
-        (open) => open.threadId === worker!.id && open.requestId === request.id,
+        (open) =>
+          open.environmentId === undefined &&
+          open.threadId === worker!.id &&
+          open.requestId === request.id,
       );
       const command = action?.type === "command_execution" ? action.input : item?.prompt;
       const cwd = cwdInAction(item?.prompt) ?? workspace;
@@ -362,7 +586,9 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* () {
   yield* changeQuestions(botId, (open) =>
     open.filter(
       (question) =>
-        question.askedAt >= startedAt || live.has(`${question.threadId}\n${question.requestId}`),
+        question.environmentId !== undefined ||
+        question.askedAt >= startedAt ||
+        live.has(`${question.threadId}\n${question.requestId}`),
     ),
   );
   return { approvals };
@@ -392,12 +618,17 @@ const forPerson = (verdict: BotApprovalVerdict) =>
 
 const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Parameters) {
   const botId = yield* callerBot;
+  if (input.environmentId !== undefined)
+    return yield* linkedCall(botId, input.environmentId, input);
   const decision = yield* required(input.decision, "decision");
   const { worker, request, item, verdict } = yield* pendingApproval(botId, input);
   if (verdict.kind === "person") return yield* forPerson(verdict);
   const questions = yield* openQuestions(botId);
   const asked = questions.some(
-    (open) => open.threadId === worker.id && open.requestId === request.id,
+    (open) =>
+      open.environmentId === undefined &&
+      open.threadId === worker.id &&
+      open.requestId === request.id,
   );
   if (decision === "accept" && asked) {
     return yield* failure(
@@ -451,13 +682,17 @@ const respond = Effect.fn("Nuko.respondToWorkerApproval")(function* (input: Para
     })
     .pipe(Effect.mapError(dispatchFailure));
   yield* changeQuestions(botId, (open) =>
-    open.filter((question) => question.requestId !== request.id),
+    open.filter(
+      (question) => question.environmentId !== undefined || question.requestId !== request.id,
+    ),
   );
   return { answered: true as const };
 });
 
 const ask = Effect.fn("Nuko.askJulioAboutApproval")(function* (input: Parameters) {
   const botId = yield* callerBot;
+  if (input.environmentId !== undefined)
+    return yield* linkedCall(botId, input.environmentId, input);
   const question = yield* required(input.question, "question");
   const { worker, request, verdict } = yield* pendingApproval(botId, input);
   if (verdict.kind === "person") return yield* forPerson(verdict);
@@ -477,10 +712,119 @@ export const nukoApprovalActions = { list, respond, ask };
 
 export const nukoBotApprovalHandler = McpToolAccess.either(
   (input: Parameters) => input.action === "list",
-  McpToolAccess.readsAsCaller((_input: Parameters) => list()),
+  McpToolAccess.readsAsCaller((input: Parameters) => list(input)),
   McpToolAccess.either(
     (input: Parameters) => input.action === "ask",
     McpToolAccess.actsAsCaller(ask),
-    McpToolAccess.writesThreads((input: Parameters) => [input.threadId], respond),
+    McpToolAccess.writesThreads(
+      (input: Parameters) => [input.environmentId === undefined ? input.threadId : undefined],
+      respond,
+    ),
   ),
+);
+
+const linkedHandoffStorageError = () =>
+  failure("The linked server could not read or save the approval handoff.", "orchestration_error");
+
+export const pruneLinkedApprovalQuestions = (
+  botId: ThreadId,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  observed: ReadonlyArray<NukoApprovalQuestion>,
+  pending: ReadonlySet<RuntimeRequestId>,
+) =>
+  changeQuestions(botId, (open) =>
+    open.filter(
+      (question) =>
+        question.environmentId !== environmentId ||
+        question.threadId !== threadId ||
+        !observed.some(
+          (previous) =>
+            previous.requestId === question.requestId && previous.askedAt === question.askedAt,
+        ) ||
+        pending.has(question.requestId),
+    ),
+  );
+
+export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")(function* (
+  input: Parameters,
+) {
+  const worker = yield* peerWorker(yield* required(input.threadId, "threadId"));
+  const pending = yield* pendingApprovals(worker);
+  if (input.action === "list") {
+    const task = yield* firstTask(worker);
+    return {
+      approvals: yield* Effect.forEach(
+        pending,
+        Effect.fnUntraced(function* ({ request, item, action, workspace, verdict }) {
+          const handoff = yield* linkedApprovalQuestion(worker.id, request.id);
+          const asked = yield* handoff.read.pipe(Effect.mapError(linkedHandoffStorageError));
+          const command = action?.type === "command_execution" ? action.input : item?.prompt;
+          const cwd = cwdInAction(item?.prompt) ?? workspace;
+          return {
+            threadId: worker.id,
+            title: worker.title,
+            ...(task === undefined ? {} : { task }),
+            requestId: request.id,
+            kind: item?.requestKind ?? (request.kind as ProviderRequestKind),
+            ...(command === undefined ? {} : { action: clip(command, ACTION_MAX_CHARS) }),
+            ...(cwd === undefined ? {} : { cwd }),
+            ...(item?.reason === undefined ? {} : { reason: item.reason }),
+            decisions: botDecisions(verdict, item, asked !== undefined),
+            ...(asked === undefined ? {} : { askedJulio: asked }),
+            feedback: verdict.kind !== "person" && supportsFeedback(request),
+            ...(verdict.kind === "julio" ? { onlyJulio: verdict.reason } : {}),
+            ...(verdict.kind === "person" ? { forJulio: verdict.reason } : {}),
+          };
+        }),
+      ),
+    };
+  }
+  const requestId = yield* required(input.requestId, "requestId");
+  const found = pending.find(({ request }) => request.id === requestId);
+  if (found === undefined) return yield* failure("This approval is no longer pending.");
+  const { request, item, verdict } = found;
+  if (verdict.kind === "person") return yield* forPerson(verdict);
+  const question = yield* linkedApprovalQuestion(worker.id, requestId);
+  const asked = yield* question.read.pipe(Effect.mapError(linkedHandoffStorageError));
+  if (input.action === "ask") {
+    const text = yield* required(input.question, "question");
+    if (asked === undefined)
+      yield* question.write(text).pipe(Effect.mapError(linkedHandoffStorageError));
+    return {
+      asked: true as const,
+      next: "Tell Julio this approval waits on the linked worker, ask him to answer there, and end your turn.",
+    };
+  }
+  const decision = yield* required(input.decision, "decision");
+  if (decision === "accept" && asked !== undefined)
+    return yield* failure("You handed this approval to Julio.", "capability_denied");
+  if (decision === "accept" && verdict.kind === "julio") {
+    yield* question.write(verdict.reason).pipe(Effect.mapError(linkedHandoffStorageError));
+    return yield* failure(verdict.reason, "capability_denied");
+  }
+  if (!botDecisions(verdict, item, asked !== undefined).includes(decision)) {
+    return yield* failure(`This approval does not offer ${decision}.`, "capability_denied");
+  }
+  if (input.feedback !== undefined && (decision !== "decline" || !supportsFeedback(request))) {
+    return yield* failure("Feedback requires a decline on an approval that offers feedback.");
+  }
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  yield* threads
+    .dispatch({
+      type: "runtime-request.respond",
+      commandId: yield* newCommandId(),
+      threadId: worker.id,
+      requestId,
+      decision,
+      ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+    })
+    .pipe(Effect.mapError(dispatchFailure));
+  yield* question.clear.pipe(Effect.ignore);
+  return { answered: true as const };
+}, linkedApprovalLock.withPermits(1));
+
+export const nukoPeerWorkerApprovalHandler = McpToolAccess.writesThreads(
+  (input: Parameters) => [input.threadId],
+  nukoPeerApprovalAction,
 );

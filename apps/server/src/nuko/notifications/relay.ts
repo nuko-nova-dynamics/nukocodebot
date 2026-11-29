@@ -157,6 +157,7 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
   if (ownConfig != null) {
     // A Bot that asked Julio about a worker's approval: that worker's card can show now.
     for (const question of ownConfig.approvalQuestions ?? []) {
+      if ("environmentId" in question && question.environmentId !== undefined) continue;
       const key = `asked:${question.threadId}:${question.requestId}`;
       if (republishing.has(key)) continue;
       republishing.add(key);

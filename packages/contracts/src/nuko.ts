@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import {
+  EnvironmentId,
   IsoDateTime,
   RunId,
   RuntimeRequestId,
@@ -356,6 +357,7 @@ export const NUKO_APPROVAL_QUESTIONS_MAX = 20;
  * and the needs-Julio list shows the approval with the Bot's question until it is answered.
  */
 export const NukoApprovalQuestion = Schema.Struct({
+  environmentId: Schema.optional(EnvironmentId),
   threadId: ThreadId,
   requestId: RuntimeRequestId,
   question: TrimmedNonEmptyString.check(Schema.isMaxLength(NUKO_APPROVAL_QUESTION_MAX_CHARS)),

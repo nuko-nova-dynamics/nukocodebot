@@ -3,6 +3,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   createNukoBotsWorkerRequestsAtom,
   nukoNeedsYou,
+  nukoLinkedWorkerApprovalItems,
   type NukoNeedsYouItem,
   nukoUnreportedWork,
   nukoWorkerApprovalItems,
@@ -25,7 +26,7 @@ import { BotAvatar } from "~/components/bot/BotAvatar";
 import { RelativeTime } from "~/components/RelativeTime";
 import { Button } from "~/components/ui/button";
 import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
-import { botWorkerRequestsAtom, threadEnvironment } from "~/state/threads";
+import { botWorkerRequestsAtom, environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
 import { botChatEnvironment } from "./botUi/state";
@@ -199,6 +200,7 @@ function NeedsYouRow(props: {
             }
           >
             {detail}
+            {props.item.machine === undefined ? null : ` · ${props.item.machine}`}
           </span>
         </span>
       </button>
@@ -252,13 +254,22 @@ export function NukoNeedsYou(props: {
       AsyncResult.getOrElse(routineLists[index]!, () => null),
     ),
   );
+  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const workerRequests = useAtomValue(botsWorkerRequestsAtom(props.botGroups.bots));
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
   const now = useNow(nextChangeAt);
   const workerApprovals = nukoWorkerApprovalItems(props.botGroups, workerRequests, now);
-  if (workerApprovals.nextChangeAt !== nextChangeAt) setNextChangeAt(workerApprovals.nextChangeAt);
+  const linkedApprovals = nukoLinkedWorkerApprovalItems(props.botGroups, shells, now);
+  const deadlines = [workerApprovals.nextChangeAt, linkedApprovals.nextChangeAt].filter(
+    (time) => time !== null,
+  );
+  const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
+  if (deadline !== nextChangeAt) setNextChangeAt(deadline);
   const items = [
-    ...nukoNeedsYou(props.botGroups, approvals, workerApprovals.items),
+    ...nukoNeedsYou(props.botGroups, approvals, [
+      ...workerApprovals.items,
+      ...linkedApprovals.items,
+    ]),
     ...nukoUnreportedWork(props.botGroups),
   ].toSorted((left, right) => right.since.localeCompare(left.since));
   if (items.length === 0) return null;

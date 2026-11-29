@@ -1,4 +1,9 @@
-import { NukoBotApproval, nukoBotApprovalHandler } from "./botApprovalTool.ts";
+import {
+  NukoBotApproval,
+  nukoBotApprovalHandler,
+  NukoPeerWorkerApproval,
+  nukoPeerWorkerApprovalHandler,
+} from "./botApprovalTool.ts";
 import { NukoBotCreate, nukoBotCreateHandler } from "./botCreateTool.ts";
 import { NukoBotInstructions, nukoBotInstructionsHandler } from "./botInstructionsTool.ts";
 import {
@@ -19,6 +24,7 @@ import {
 export const NukoBotTools = [
   NukoBotCreate,
   NukoBotApproval,
+  NukoPeerWorkerApproval,
   NukoBotProjectsUpdate,
   NukoBotProjectLookup,
   NukoBotNotificationsTool,
@@ -30,6 +36,7 @@ export const NukoBotTools = [
 export const nukoBotHandlers = {
   t3_bot_create: nukoBotCreateHandler,
   t3_bot_approval: nukoBotApprovalHandler,
+  t3_bot_linked_worker_approval: nukoPeerWorkerApprovalHandler,
   t3_bot_projects_update: nukoBotProjectsUpdateHandler,
   t3_bot_project_lookup: nukoBotProjectLookupHandler,
   t3_bot_notifications: nukoBotNotificationsHandler,
