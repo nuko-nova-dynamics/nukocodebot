@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { NukoBotChainFields, NukoBotCreateChain } from "./nuko.ts"; // nuko:
+import { NukoBotApprovalFields, NukoBotChainFields, NukoBotCreateChain } from "./nuko.ts"; // nuko:
 
 /**
  * A Bot is a coordinator thread: it keeps notes, leads the workers grouped under it, and is woken
@@ -59,6 +59,7 @@ export const ThreadBotConfig = Schema.Struct({
    */
   messagedAt: Schema.optional(IsoDateTime),
   ...NukoBotChainFields, // nuko:
+  ...NukoBotApprovalFields, // nuko:
 });
 export type ThreadBotConfig = typeof ThreadBotConfig.Type;
 

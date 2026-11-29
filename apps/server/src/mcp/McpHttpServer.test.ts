@@ -75,6 +75,7 @@ import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
+import { nukoBotApprovalTestLayer } from "../nuko/botApprovalTool.testkit.ts"; // nuko:
 
 const environmentId = EnvironmentId.make("environment-mcp-test");
 const threadId = ThreadId.make("thread-mcp-test");
@@ -2715,6 +2716,7 @@ it.effect("lists and runs Bot tools only for a Bot thread, deferred or not", () 
           }),
         ),
         Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(nukoBotApprovalTestLayer), // nuko:
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
@@ -2782,6 +2784,7 @@ it.effect("lists and runs Bot tools only for a Bot thread, deferred or not", () 
         });
 
       const botTools = [
+        "t3_bot_approval", // nuko: P10 lets a Bot answer its workers' approvals
         "t3_bot_avatar_set",
         "t3_bot_create", // nuko: P1 adds Bot creation to the Bot toolkit
         "t3_bot_memory_read",

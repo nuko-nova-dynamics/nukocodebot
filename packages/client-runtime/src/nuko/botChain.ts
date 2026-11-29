@@ -3,6 +3,8 @@ import {
   type NukoBotChainUpdate,
   type NukoBotTreeEntry,
   nukoReportsTo,
+  type RuntimeRequestId,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -11,7 +13,7 @@ import { type UpdateThreadMetadataInput, updateThreadMetadata } from "../operati
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import type { NukoRoutineApproval } from "./routines.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
-import type { Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import {
@@ -21,6 +23,7 @@ import {
 } from "../state/runtime.ts";
 import type { createOptimisticThreadLifecycle } from "../state/threadLifecycle.ts";
 import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
+import type { BotWorkerRequest } from "../state/threadRequests.ts";
 
 type ChainThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "botConfig">;
 
@@ -80,6 +83,18 @@ export interface NukoNeedsYouItem<T> {
   readonly routine?: { readonly title: string };
   /** When the request or message arrived; the thread's last change when the shell has no time. */
   readonly since: string;
+  /** The Bot's question to the user about its worker's approval. */
+  readonly question?: string;
+  /** The worker's approval the row stands for, so its Yes and No answer that exact request. */
+  readonly approval?: {
+    readonly thread: ScopedThreadRef;
+    readonly requestId: RuntimeRequestId;
+    /** False when the provider can no longer take an answer. */
+    readonly live: boolean;
+    /** Whether the request offers a one-time accept (Yes) and a decline (No). */
+    readonly yes: boolean;
+    readonly no: boolean;
+  };
 }
 
 type WaitingThread = Pick<
@@ -96,12 +111,16 @@ const requestTime = (thread: WaitingThread) => {
   return request == null ? thread.updatedAt : DateTime.formatIso(request.createdAt);
 };
 
-/** What a thread waits on the user for, if anything. A worker's own questions are its Bot's. */
+/**
+ * What a thread waits on the user for, if anything. A worker's questions and approvals are its
+ * Bot's; its approvals reach the user through `nukoWorkerApprovalItems`.
+ */
 function waitingOn(
   thread: WaitingThread,
   asWorker: boolean,
 ): Pick<NukoNeedsYouItem<unknown>, "kind" | "since"> | null {
-  if (thread.hasPendingApprovals) return { kind: "approval", since: requestTime(thread) };
+  if (thread.hasPendingApprovals && !asWorker)
+    return { kind: "approval", since: requestTime(thread) };
   if (thread.hasPendingUserInput && !asWorker)
     return { kind: "question", since: requestTime(thread) };
   if (thread.pendingSubagentRequest != null) {
@@ -133,6 +152,7 @@ function nukoUnreadBotMessage(
 export function nukoNeedsYou<T extends EnvironmentThreadShell>(
   groups: BotGroups<T>,
   routineApprovals: ReadonlyArray<NukoRoutineApproval> = [],
+  workerApprovals: ReadonlyArray<NukoNeedsYouItem<T>> = [],
 ): ReadonlyArray<NukoNeedsYouItem<T>> {
   const items: Array<NukoNeedsYouItem<T>> = [];
   for (const approval of routineApprovals) {
@@ -162,7 +182,106 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
       if (waiting !== null) items.push({ key: keyOf(worker), bot, worker, ...waiting });
     }
   }
+  items.push(...workerApprovals);
   return items.sort((left, right) => right.since.localeCompare(left.since));
+}
+
+/**
+ * How long a Bot has to answer or ask about its worker's approval before the approval reaches the
+ * user anyway, as when its wake failed or it is busy. Shorter would flash rows the Bot handles.
+ */
+export const NUKO_BOT_APPROVAL_GRACE_MS = 3 * 60_000;
+
+/** A worker's open approval, with the Bot it belongs to. */
+export interface NukoBotWorkerRequest {
+  readonly botKey: string;
+  readonly request: BotWorkerRequest;
+}
+
+/** Every open approval of the given Bots' workers, from each Bot's own request atom. */
+export function createNukoBotsWorkerRequestsAtom(
+  botWorkerRequestsAtom: (
+    ref: ScopedThreadRef | null,
+  ) => Atom.Atom<ReadonlyArray<BotWorkerRequest>>,
+) {
+  const family = Atom.family((botKeys: string) =>
+    Atom.make((get): ReadonlyArray<NukoBotWorkerRequest> =>
+      (JSON.parse(botKeys) as Array<ScopedThreadRef>).flatMap((ref) =>
+        get(botWorkerRequestsAtom(ref)).map((request) => ({
+          botKey: scopedThreadKey(ref),
+          request,
+        })),
+      ),
+    ),
+  );
+  return <T extends Pick<EnvironmentThreadShell, "environmentId" | "id">>(bots: ReadonlyArray<T>) =>
+    family(JSON.stringify(bots.map((bot) => scopeThreadRef(bot.environmentId, bot.id))));
+}
+
+const offers = (options: BotWorkerRequest["approval"]["options"], decision: "accept" | "decline") =>
+  options === undefined || options.some((option) => option.decision === decision);
+
+/** An approval only a person answers: an app's or Nuko's own question, never the Bot's. */
+const forPerson = (request: BotWorkerRequest) =>
+  request.approval.requestKind === "mcp-elicitation" ||
+  request.approval.pushHooks !== undefined ||
+  request.approval.appName !== undefined;
+
+/**
+ * The needs-you rows for the Bots' workers' approvals, matched on worker and request: one the Bot
+ * asked about shows its question and answers that request; one it has not handled shows once
+ * `NUKO_BOT_APPROVAL_GRACE_MS` passed. `nextChangeAt` is when a waiting one will show.
+ */
+export function nukoWorkerApprovalItems<T extends EnvironmentThreadShell>(
+  groups: BotGroups<T>,
+  requests: ReadonlyArray<NukoBotWorkerRequest>,
+  now: number,
+): { readonly items: ReadonlyArray<NukoNeedsYouItem<T>>; readonly nextChangeAt: number | null } {
+  const items: Array<NukoNeedsYouItem<T>> = [];
+  let nextChangeAt: number | null = null;
+  for (const { botKey, request } of requests) {
+    const bot = groups.bots.find((candidate) => keyOf(candidate) === botKey);
+    if (bot === undefined) continue;
+    const board = botWorkersBoard(groups, botKey);
+    const worker = [...board.needsYou, ...board.working, ...board.done].find(
+      (candidate) =>
+        candidate.environmentId === request.thread.environmentId &&
+        candidate.id === request.thread.threadId,
+    );
+    if (worker === undefined) continue;
+    const { approval } = request;
+    const asked = bot.botConfig?.approvalQuestions?.find(
+      (open) => open.threadId === worker.id && open.requestId === approval.requestId,
+    );
+    const due = Date.parse(approval.createdAt) + NUKO_BOT_APPROVAL_GRACE_MS;
+    if (asked === undefined && !forPerson(request) && !(now >= due)) {
+      if (!Number.isNaN(due))
+        nextChangeAt = nextChangeAt === null ? due : Math.min(nextChangeAt, due);
+      continue;
+    }
+    items.push({
+      key: `${keyOf(worker)}:${approval.requestId}`,
+      bot,
+      worker,
+      kind: "approval",
+      since: asked?.askedAt ?? approval.createdAt,
+      ...(asked === undefined
+        ? {}
+        : {
+            question: asked.question,
+            approval: {
+              thread: request.thread,
+              requestId: approval.requestId,
+              live: approval.responseCapability === "live",
+              // A request that offers no one-time accept (only "always allow") gets no Yes: Julio
+              // answers it on the worker, where every choice it offers is shown.
+              yes: offers(approval.options, "accept"),
+              no: offers(approval.options, "decline"),
+            },
+          }),
+    });
+  }
+  return { items, nextChangeAt };
 }
 
 type OptimisticLifecycle = ReturnType<typeof createOptimisticThreadLifecycle>;

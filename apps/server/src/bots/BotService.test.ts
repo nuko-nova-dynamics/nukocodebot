@@ -178,7 +178,7 @@ it.effect(
         ],
       );
       assert.include(orchestration.sent[0]!.text, "waits for an approval");
-      assert.include(orchestration.sent[0]!.text, "do not mention it");
+      assert.include(orchestration.sent[0]!.text, "t3_bot_approval"); // nuko: the Bot answers it
       // The settled run's watch ended; workers stay watched with no watch at all.
       assert.deepStrictEqual(yield* bots.watches(leader.id), []);
 

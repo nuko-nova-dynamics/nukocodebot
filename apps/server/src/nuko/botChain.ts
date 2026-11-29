@@ -62,7 +62,7 @@ const liveRoster = (projectionStore: Store) =>
  * Refuses a reporting change the chain cannot take: a second chief, a cycle, a Bot that is not
  * live. Fails with the reason, which the orchestrator returns as the command's error.
  */
-export const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
+const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   command: MetadataUpdate,
   thread: Pick<OrchestrationV2AppThread, "botConfig">,
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
@@ -81,6 +81,30 @@ export const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   const bots = yield* liveRoster(projectionStore);
   const refusal = nukoBotChainRefusal({ botId: command.threadId, update, bots });
   if (refusal !== null) return yield* Effect.fail(refusal);
+});
+
+/**
+ * Nuko's checks for a metadata update: the reporting chain, and the approval questions a Bot keeps
+ * open for Julio. Each changes the Bot's config on its own, so no other config field is lost.
+ */
+export const nukoCheckUpdate = Effect.fn("Nuko.checkUpdate")(function* (
+  command: MetadataUpdate,
+  thread: Pick<OrchestrationV2AppThread, "botConfig">,
+  projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
+) {
+  if (command.nukoApprovalQuestions !== undefined) {
+    if (thread.botConfig == null)
+      return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
+    if (
+      command.nukoBotChain !== undefined ||
+      command.botMuteChildren !== undefined ||
+      command.botAvatar !== undefined ||
+      command.botMessagedAt !== undefined
+    ) {
+      return yield* Effect.fail("Change a Bot's approval questions on their own.");
+    }
+  }
+  yield* nukoCheckBotChain(command, thread, projectionStore);
 });
 
 /** The same check for a Bot created with chain fields: it joins the roster as it is born. */
@@ -102,18 +126,74 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
 });
 
 const changesChain = (command: OrchestrationV2ServerCommand) =>
-  (command.type === "thread.metadata.update" && command.nukoBotChain !== undefined) ||
+  (command.type === "thread.metadata.update" &&
+    (command.nukoBotChain !== undefined ||
+      command.groupedUnderThreadId !== undefined ||
+      command.nukoApprovalQuestions !== undefined)) ||
   (command.type === "thread.create" && command.botConfig !== undefined) ||
   command.type === "thread.unarchive";
 
+/** Metadata keys Nuko adds that arrange Bots without being activity on the thread. */
+export const NUKO_ORGANIZE_ONLY_KEYS = ["nukoBotChain", "nukoApprovalQuestions"] as const;
+
+const BOT_APPROVAL_PREFIX = "nuko-bot-approval:";
+
+/** The command id of a Bot's answer to a worker's approval, which names the Bot. */
+export const nukoBotApprovalCommandId = (botId: ThreadId, unique: string) =>
+  CommandId.make(`${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:${unique}`);
+
+const approvingBot = (command: OrchestrationV2ServerCommand) => {
+  if (command.type !== "runtime-request.respond") return undefined;
+  if (!command.commandId.startsWith(BOT_APPROVAL_PREFIX)) return undefined;
+  const encoded = command.commandId.slice(BOT_APPROVAL_PREFIX.length).split(":")[0] ?? "";
+  return ThreadId.make(decodeURIComponent(encoded));
+};
+
 /**
- * Runs every command that can change the chain behind one lock, from its check to its commit, so
- * two clients editing at once cannot each pass against the old roster. A Bot restored from the
- * archive gives up, under the same lock, a chief marker or a manager that would break the chain.
+ * Why a Bot's answer cannot go through now: the worker left it, the Bot is gone, or the Bot asked
+ * Julio about this request, which makes accepting it his alone. Null when it can.
  */
-export const nukoWithChainLock = <A, E, R>(
+const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
+  command: Extract<OrchestrationV2ServerCommand, { readonly type: "runtime-request.respond" }>,
+  botId: ThreadId,
+  projectionStore: Store,
+) {
+  const [bot, worker] = yield* Effect.all([
+    projectionStore.findThread(botId).pipe(Effect.orElseSucceed(() => null)),
+    projectionStore.findThread(command.threadId).pipe(Effect.orElseSucceed(() => null)),
+  ]);
+  if (
+    bot?.botConfig == null ||
+    bot.archivedAt !== null ||
+    bot.deletedAt !== null ||
+    worker === null ||
+    worker.id === botId ||
+    worker.botConfig != null ||
+    worker.deletedAt !== null ||
+    worker.groupedUnderThreadId !== botId
+  ) {
+    return `Thread ${command.threadId} is not this Bot's worker, so its approvals are not the Bot's to answer.`;
+  }
+  const asked = (bot.botConfig.approvalQuestions ?? []).some(
+    (open) => open.threadId === command.threadId && open.requestId === command.requestId,
+  );
+  if (command.decision !== "decline" && asked) {
+    return "The Bot asked Julio about this approval, so only he can accept it.";
+  }
+  return null;
+});
+
+/**
+ * One lock, check to commit, for every command that changes the chain or a Bot's workers, and for
+ * a Bot's answer to a worker's approval: a moved worker or a request handed to Julio cannot be
+ * answered by the old Bot in between. A restored Bot gives up what would break the chain.
+ */
+export const nukoWithChainLock = <A, E, R, E2>(
   dispatch: (command: OrchestrationV2ServerCommand) => Effect.Effect<A, E, R>,
   projectionStore: Store,
+  refuse: (
+    command: OrchestrationV2ServerCommand,
+  ) => <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) => Effect.Effect<X, E2, Z>,
 ) => {
   const lock = Semaphore.makeUnsafe(1);
   const repairRestored = Effect.fn("Nuko.repairRestored")(function* (
@@ -132,8 +212,18 @@ export const nukoWithChainLock = <A, E, R>(
       nukoBotChain: repair,
     });
   });
-  return (command: OrchestrationV2ServerCommand): Effect.Effect<A, E, R> =>
-    changesChain(command)
+  return (command: OrchestrationV2ServerCommand): Effect.Effect<A, E | E2, R> => {
+    const botId = approvingBot(command);
+    if (botId !== undefined && command.type === "runtime-request.respond") {
+      return lock.withPermits(1)(
+        Effect.gen(function* () {
+          const refusal = yield* botApprovalRefusal(command, botId, projectionStore);
+          if (refusal !== null) return yield* Effect.fail(refusal).pipe(refuse(command));
+          return yield* dispatch(command);
+        }),
+      );
+    }
+    return changesChain(command)
       ? lock.withPermits(1)(
           dispatch(command).pipe(
             Effect.tap(() =>
@@ -150,16 +240,26 @@ export const nukoWithChainLock = <A, E, R>(
           ),
         )
       : dispatch(command);
+  };
 };
 
-/** The botConfig a checked update leaves; nothing when the command does not touch the chain. */
-export const nukoBotChainPatch = (
+/** The botConfig a checked update leaves; nothing when the command touches no Nuko field. */
+export const nukoBotConfigPatch = (
   thread: Pick<OrchestrationV2AppThread, "botConfig">,
   command: MetadataUpdate,
-): { readonly botConfig?: ThreadBotConfig } =>
-  thread.botConfig == null || command.nukoBotChain === undefined
-    ? {}
-    : { botConfig: applyNukoBotChainUpdate(thread.botConfig, command.nukoBotChain) };
+): { readonly botConfig?: ThreadBotConfig } => {
+  if (thread.botConfig == null) return {};
+  if (command.nukoBotChain !== undefined)
+    return { botConfig: applyNukoBotChainUpdate(thread.botConfig, command.nukoBotChain) };
+  if (command.nukoApprovalQuestions === undefined) return {};
+  const { approvalQuestions: _old, ...rest } = thread.botConfig;
+  return {
+    botConfig:
+      command.nukoApprovalQuestions.length === 0
+        ? rest
+        : { ...rest, approvalQuestions: command.nukoApprovalQuestions },
+  };
+};
 
 const ChainBot = Schema.Struct({
   threadId: ThreadId,

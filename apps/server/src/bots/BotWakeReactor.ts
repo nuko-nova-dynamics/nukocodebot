@@ -9,6 +9,7 @@ import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
+import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
 import * as BotService from "./BotService.ts";
 
 /**
@@ -64,7 +65,7 @@ const make = Effect.gen(function* () {
 
   const start: BotWakeReactor["Service"]["start"] = Effect.fn("BotWakeReactor.start")(function* () {
     const events = yield* hub.subscribe({
-      types: BotService.BOT_WAKING_MILESTONES,
+      types: [...BotService.BOT_WAKING_MILESTONES, ...NUKO_WAKE_MILESTONES], // nuko:
       includeSubagentChildren: false,
     });
     yield* forkParked(

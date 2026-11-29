@@ -52,7 +52,7 @@ import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { BotAvatarChoice, ThreadBotConfig } from "./bots.ts";
-import { NukoBotChainUpdate } from "./nuko.ts"; // nuko:
+import { NukoApprovalQuestionsUpdate, NukoBotChainUpdate } from "./nuko.ts"; // nuko:
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import {
   OrchestrationSearchThreadsInput,
@@ -3534,7 +3534,8 @@ export const OrchestrationV2Command = Schema.Union([
     botAvatar: Schema.optional(BotAvatarChoice),
     /** Records that a Bot told the user something; refused for a thread that is not a Bot. */
     botMessagedAt: Schema.optional(IsoDateTime),
-    nukoBotChain: Schema.optional(NukoBotChainUpdate), // nuko:
+    nukoBotChain: Schema.optional(NukoBotChainUpdate), // nuko: reporting chain
+    nukoApprovalQuestions: Schema.optional(NukoApprovalQuestionsUpdate), // nuko:
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.link"),

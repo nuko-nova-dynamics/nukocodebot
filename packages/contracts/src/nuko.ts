@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, RuntimeRequestId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const NUKO_BOT_TITLE_MAX_CHARS = 80;
 
@@ -212,3 +212,31 @@ export function nukoRestoreRepair(
   }
   return Object.keys(repair).length === 0 ? null : repair;
 }
+
+export const NUKO_APPROVAL_QUESTION_MAX_CHARS = 1_000;
+/** A Bot keeps at most this many approval questions open for Julio; the oldest go first. */
+export const NUKO_APPROVAL_QUESTIONS_MAX = 20;
+
+/**
+ * An approval of one of a Bot's workers that the Bot asked Julio about. The worker keeps waiting,
+ * and the needs-Julio list shows the approval with the Bot's question until it is answered.
+ */
+export const NukoApprovalQuestion = Schema.Struct({
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(NUKO_APPROVAL_QUESTION_MAX_CHARS)),
+  askedAt: IsoDateTime,
+});
+export type NukoApprovalQuestion = typeof NukoApprovalQuestion.Type;
+
+/** Optional on a Bot's config, so an upstream Bot has none and reads the same. */
+export const NukoBotApprovalFields = {
+  approvalQuestions: Schema.optional(
+    Schema.Array(NukoApprovalQuestion).check(Schema.isMaxLength(NUKO_APPROVAL_QUESTIONS_MAX)),
+  ),
+};
+
+/** The approval questions a Bot still has open. Replaces the list; empty clears it. */
+export const NukoApprovalQuestionsUpdate = Schema.Array(NukoApprovalQuestion).check(
+  Schema.isMaxLength(NUKO_APPROVAL_QUESTIONS_MAX),
+);

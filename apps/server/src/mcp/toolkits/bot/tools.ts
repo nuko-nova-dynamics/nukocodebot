@@ -15,6 +15,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as BotService from "../../../bots/BotService.ts";
 import { NukoMemoryReadFields } from "../../../nuko/botChain.ts"; // nuko:
+import { NukoBotApproval } from "../../../nuko/botApprovalTool.ts"; // nuko:
 import { NukoBotCreate } from "../../../nuko/botCreateTool.ts"; // nuko:
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -200,4 +201,5 @@ export const BotToolkit = Toolkit.make(
   WatchAdd,
   WatchRemove,
   NukoBotCreate, // nuko:
+  NukoBotApproval, // nuko:
 );

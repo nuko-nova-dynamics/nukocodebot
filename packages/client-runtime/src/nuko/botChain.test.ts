@@ -1,16 +1,28 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import { groupBots } from "../state/threadGrouping.ts";
-import { nukoBotTreeOf, nukoNeedsYou } from "./botChain.ts";
+import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
+import {
+  NUKO_BOT_APPROVAL_GRACE_MS,
+  type NukoBotWorkerRequest,
+  nukoBotTreeOf,
+  nukoNeedsYou,
+  nukoWorkerApprovalItems,
+} from "./botChain.ts";
 
 function shell(
   id: string,
   options: {
     readonly environment?: string;
-    readonly bot?: { readonly reportsTo?: string; readonly chief?: true };
+    readonly bot?: {
+      readonly reportsTo?: string;
+      readonly chief?: true;
+      /** Workers whose approval the Bot asked the user about, with when it asked. */
+      readonly asked?: Readonly<Record<string, string>>;
+    };
     readonly under?: string;
     readonly approval?: boolean;
     readonly question?: boolean;
@@ -39,6 +51,16 @@ function shell(
             ...(options.bot.reportsTo === undefined
               ? {}
               : { reportsTo: ThreadId.make(options.bot.reportsTo) }),
+            ...(options.bot.asked === undefined
+              ? {}
+              : {
+                  approvalQuestions: Object.entries(options.bot.asked).map(([worker, askedAt]) => ({
+                    threadId: ThreadId.make(worker),
+                    requestId: `request-${worker}`,
+                    question: `Allow ${worker}? Yes / No`,
+                    askedAt,
+                  })),
+                }),
           },
     settledOverride: null,
     archivedAt: null,
@@ -83,7 +105,9 @@ describe("nukoBotTreeOf", () => {
   it("nests each Bot under its manager on its own machine", () => {
     expect(
       order([
-        shell("ada", { bot: { reportsTo: "nico" } }),
+        shell("ada", {
+          bot: { reportsTo: "nico", asked: { "force-push": "2026-11-07T00:00:00.000Z" } },
+        }),
         shell("far", { bot: {}, environment: "vps" }),
         shell("nico", { bot: { chief: true } }),
       ]),
@@ -104,7 +128,9 @@ describe("nukoNeedsYou", () => {
         requestedAt: "2026-11-02T00:00:00.000Z",
         updatedAt: "2026-11-09T00:00:00.000Z",
       }),
-      shell("ada", { bot: { reportsTo: "nico" } }),
+      shell("ada", {
+        bot: { reportsTo: "nico", asked: { "force-push": "2026-11-07T00:00:00.000Z" } },
+      }),
       // Never opened: its first message is unread.
       shell("bea", { bot: {}, messagedAt: "2026-11-05T00:00:00.000Z", lastVisitedAt: null }),
       shell("old-news", { bot: {}, messagedAt: "2026-11-01T06:00:00.000Z" }),
@@ -113,6 +139,12 @@ describe("nukoNeedsYou", () => {
         approval: true,
         requestedAt: "2026-11-03T00:00:00.000Z",
         updatedAt: "2026-11-10T00:00:00.000Z",
+      }),
+      // A worker's approval is its Bot's to answer, until the Bot asks the user about it.
+      shell("force-push", {
+        under: "ada",
+        approval: true,
+        requestedAt: "2026-11-03T12:00:00.000Z",
       }),
       shell("guest-chat", { under: "ada", guests: 1, updatedAt: "2026-11-04T00:00:00.000Z" }),
       // A worker's question is its Bot's to answer.
@@ -123,12 +155,111 @@ describe("nukoNeedsYou", () => {
       }),
     ]);
     expect(
-      nukoNeedsYou(groups).map((item) => [item.bot.id, item.worker?.id ?? null, item.kind]),
+      nukoNeedsYou(
+        groups,
+        [],
+        nukoWorkerApprovalItems(
+          groups,
+          [request("ada", "force-push", "2026-11-03T12:00:00.000Z")],
+          NOW,
+        ).items,
+      ).map((item) => [item.bot.id, item.worker?.id ?? null, item.kind, item.question ?? null]),
     ).toEqual([
-      ["bea", null, "message"],
-      ["ada", "guest-chat", "guest"],
-      ["ada", "fix-login", "approval"],
-      ["nico", null, "question"],
+      ["ada", "force-push", "approval", "Allow force-push? Yes / No"],
+      ["bea", null, "message", null],
+      ["ada", "guest-chat", "guest", null],
+      ["nico", null, "question", null],
     ]);
+  });
+});
+
+const NOW = Date.parse("2026-11-28T10:00:00.000Z");
+
+/** An open approval of `worker`, grouped under `bot`, as the Bot's request atom reports it. */
+function request(
+  bot: string,
+  worker: string,
+  createdAt: string,
+  options: {
+    readonly requestId?: string;
+    readonly kind?: string;
+    readonly decisions?: ReadonlyArray<string>;
+  } = {},
+): NukoBotWorkerRequest {
+  return {
+    botKey: scopedThreadKey(scopeThreadRef(EnvironmentId.make("home"), ThreadId.make(bot))),
+    request: {
+      thread: { environmentId: EnvironmentId.make("home"), threadId: ThreadId.make(worker) },
+      title: worker,
+      approval: {
+        requestId: RuntimeRequestId.make(options.requestId ?? `request-${worker}`),
+        requestKind: (options.kind ?? "command") as never,
+        createdAt,
+        responseCapability: "live",
+        ...(options.decisions === undefined
+          ? {}
+          : {
+              options: options.decisions.map((decision) => ({
+                decision: decision as never,
+                label: decision,
+              })),
+            }),
+      },
+    },
+  };
+}
+
+describe("nukoWorkerApprovalItems", () => {
+  const groups = groupBots([
+    shell("ada", { bot: { asked: { "force-push": "2026-11-28T09:59:00.000Z" } } }),
+    shell("force-push", { under: "ada", approval: true }),
+    shell("run-tests", { under: "ada", approval: true }),
+  ]);
+  const rows = (requests: ReadonlyArray<NukoBotWorkerRequest>, now = NOW) =>
+    nukoWorkerApprovalItems(groups, requests, now);
+
+  it("5. shows the Bot's question only on the request it asked about, and answers that one", () => {
+    const fresh = "2026-11-28T09:59:30.000Z";
+    expect(rows([request("ada", "force-push", fresh)]).items).toMatchObject([
+      {
+        worker: { id: "force-push" },
+        question: "Allow force-push? Yes / No",
+        since: "2026-11-28T09:59:00.000Z",
+        approval: { requestId: "request-force-push", live: true },
+      },
+    ]);
+    // A later request on the same worker is not the one the Bot asked about.
+    expect(rows([request("ada", "force-push", fresh, { requestId: "request-b" })]).items).toEqual(
+      [],
+    );
+    // Once the asked request is no longer pending, nothing shows its question.
+    expect(rows([]).items).toEqual([]);
+  });
+
+  it("offers Yes only when the request has a one-time accept", () => {
+    const fresh = "2026-11-28T09:59:30.000Z";
+    expect(rows([request("ada", "force-push", fresh)]).items[0]?.approval).toMatchObject({
+      yes: true,
+      no: true,
+    });
+    // Kiro's "always allow" alone: Julio answers it on the worker, with its own label.
+    expect(
+      rows([request("ada", "force-push", fresh, { decisions: ["acceptForSession", "decline"] })])
+        .items[0]?.approval,
+    ).toMatchObject({ yes: false, no: true });
+  });
+
+  it("6. shows an approval the Bot has not handled once its time runs out, and not before", () => {
+    const createdAt = "2026-11-28T09:58:00.000Z";
+    const waiting = rows([request("ada", "run-tests", createdAt)]);
+    expect(waiting.items).toEqual([]);
+    expect(waiting.nextChangeAt).toBe(Date.parse(createdAt) + NUKO_BOT_APPROVAL_GRACE_MS);
+    const due = rows([request("ada", "run-tests", createdAt)], waiting.nextChangeAt!);
+    expect(due.items).toMatchObject([{ worker: { id: "run-tests" }, kind: "approval" }]);
+    expect(due.items[0]?.question).toBeUndefined();
+    // An approval meant for a person never waits on the Bot.
+    expect(
+      rows([request("ada", "run-tests", createdAt, { kind: "mcp-elicitation" })]).items,
+    ).toHaveLength(1);
   });
 });

@@ -47,6 +47,12 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import {
+  nukoAnsweredNotification,
+  nukoAnsweredWake,
+  nukoWakesOnAnswer,
+  nukoWorkerApprovalWake,
+} from "../nuko/approvalWake.ts"; // nuko:
 
 export interface BotWake {
   readonly botThreadId: ThreadId;
@@ -188,8 +194,10 @@ const describeMilestone = (
         return `${thread}: waits for ${event.kind === "approval" ? "an approval" : "an answer"}.`;
       // A worker's approval is a card the user answers in the Bot's chat; its questions are the Bot's.
       return event.kind === "approval"
-        ? `${thread}: waits for an approval. The user answers it in your chat; do not mention it.`
+        ? nukoWorkerApprovalWake(thread, event.threadId) // nuko:
         : `${thread}: asks a question. Read it with t3_pending_request (action read, threadId ${event.threadId}) and answer it, or ask the user first if the decision is theirs.`;
+    case "thread.input_resolved": // nuko:
+      return nukoAnsweredWake(thread, event, isWorker); // nuko:
     case "workflow.run_ended":
       return `Workflow ${event.workflow} run ${event.workflowRunId}: ${event.outcome}.${event.detail ? ` ${event.detail}` : ""}`;
     case "workflow.run_paused":
@@ -254,6 +262,8 @@ const wakeNotification = (
         summary: `Workflow ${event.workflow} asks a question`,
         detail,
       };
+    case "thread.input_resolved": // nuko:
+      return nukoAnsweredNotification(name, detail); // nuko:
     case "pr.watch_wake":
       return {
         source: { kind: "monitor" },
@@ -716,7 +726,8 @@ const make = Effect.gen(function* () {
   // Untraced: runs for every milestone, and most return before doing anything.
   const handleMilestone: BotService["Service"]["handleMilestone"] = Effect.fnUntraced(
     function* (event) {
-      if (!WAKING.has(event.type)) return;
+      const nukoAnswered = yield* nukoWakesOnAnswer(event, projectionStore, threads); // nuko:
+      if (!WAKING.has(event.type) && !nukoAnswered) return; // nuko:
       const environmentId = yield* environment.getEnvironmentId;
       const ends = new Map<ThreadId, Array<BotWatchTarget>>();
       const thread =

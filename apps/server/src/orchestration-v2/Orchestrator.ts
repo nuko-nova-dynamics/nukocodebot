@@ -234,9 +234,10 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ServerSettings from "../serverSettings.ts";
 import { BOT_RELEASED_QUESTION_ANSWER } from "../bots/botInstructions.ts";
 import {
-  nukoBotChainPatch,
-  nukoCheckBotChain,
+  NUKO_ORGANIZE_ONLY_KEYS,
+  nukoBotConfigPatch,
   nukoCheckBotCreate,
+  nukoCheckUpdate,
   nukoWithChainLock,
 } from "../nuko/botChain.ts"; // nuko:
 
@@ -866,7 +867,7 @@ const ORGANIZE_ONLY_METADATA_KEYS: ReadonlySet<string> = new Set([
   "groupedUnderThreadId",
   "botMuteChildren",
   "botAvatar",
-  "nukoBotChain", // nuko:
+  ...NUKO_ORGANIZE_ONLY_KEYS, // nuko:
 ]);
 
 function isOrganizeOnlyMetadataUpdate(
@@ -4744,7 +4745,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* refuse(`Thread ${command.threadId} is not a Bot.`);
       }
-      yield* nukoCheckBotChain(command, thread, projectionStore).pipe(Effect.mapError(refuse)); // nuko:
+      yield* nukoCheckUpdate(command, thread, projectionStore).pipe(Effect.mapError(refuse)); // nuko:
       const leaderId = command.groupedUnderThreadId;
       if (leaderId != null && leaderId !== thread.groupedUnderThreadId) {
         if (leaderId === command.threadId) {
@@ -5491,7 +5492,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                       : { messagedAt: command.botMessagedAt }),
                   },
                 }),
-            ...nukoBotChainPatch(thread, command), // nuko:
+            ...nukoBotConfigPatch(thread, command), // nuko:
             // Grouping and worker muting arrange the sidebar; they are not activity on the thread.
             updatedAt: isOrganizeOnlyMetadataUpdate(command) ? thread.updatedAt : now,
           };
@@ -17818,7 +17819,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
-    dispatch: nukoWithChainLock(dispatchWithReceipt, projectionStore), // nuko:
+    dispatch: nukoWithChainLock(dispatchWithReceipt, projectionStore, mapDispatchError), // nuko:
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

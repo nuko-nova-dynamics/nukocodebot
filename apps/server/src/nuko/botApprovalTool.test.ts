@@ -1,0 +1,435 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  type NukoApprovalQuestion,
+  type OrchestrationV2ServerCommand,
+  ProjectId,
+  ProviderInstanceId,
+  RuntimeRequestId,
+  type ThreadBotConfig,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+
+import * as BotService from "../bots/BotService.ts";
+import * as ServerConfig from "../config.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as Project from "../project/ProjectService.ts";
+import { NukoBotApproval, nukoApprovalActions } from "./botApprovalTool.ts";
+
+const botId = ThreadId.make("bot-ada");
+const workerId = ThreadId.make("worker-tests");
+const otherBotId = ThreadId.make("bot-bea");
+const otherWorkerId = ThreadId.make("worker-of-bea");
+const workspace = "/code/app";
+const at = DateTime.makeUnsafe("2026-11-28T10:00:00Z");
+
+interface FakeShell {
+  readonly id: ThreadId;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly worktreePath: string | null;
+  botConfig: ThreadBotConfig | null;
+  groupedUnderThreadId: ThreadId | null;
+  readonly archivedAt: null;
+  readonly deletedAt: null;
+  readonly pendingRuntimeRequest: { readonly id: RuntimeRequestId } | null;
+}
+
+interface FakeApproval {
+  readonly request: Record<string, unknown> & { readonly id: RuntimeRequestId };
+  readonly item: Record<string, unknown>;
+  readonly action?: Record<string, unknown>;
+}
+
+/** A pending command approval with the command item the provider reported under the same id. */
+const command = (
+  id: string,
+  input: string,
+  extra: { options?: ReadonlyArray<string>; kind?: string; prompt?: string } = {},
+): FakeApproval => {
+  const native = { driver: "codex", nativeId: `item-${id}` };
+  return {
+    request: {
+      id: RuntimeRequestId.make(id),
+      kind: extra.kind ?? "command",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId: "session-1", supportsFeedback: true },
+      createdAt: at,
+    },
+    item: {
+      type: "approval_request",
+      requestId: RuntimeRequestId.make(id),
+      requestKind: extra.kind ?? "command",
+      prompt: extra.prompt ?? input,
+      reason: "Runs outside the sandbox",
+      runId: "run-1",
+      providerTurnId: "turn-1",
+      nativeItemRef: native,
+      ...(extra.options === undefined
+        ? {}
+        : { options: extra.options.map((decision) => ({ decision, label: decision })) }),
+    },
+    action: {
+      type: "command_execution",
+      input,
+      runId: "run-1",
+      providerTurnId: "turn-1",
+      nativeItemRef: native,
+    },
+  };
+};
+
+const makeWorld = () => {
+  const shells = new Map<ThreadId, FakeShell>();
+  const approvals = new Map<ThreadId, Array<FakeApproval>>();
+  const dispatched: Array<OrchestrationV2ServerCommand> = [];
+  /** Runs after a worker's approvals are read, to move it mid-call. */
+  let afterRead: (() => void) | undefined;
+  const add = (id: ThreadId, fields: Partial<FakeShell>) =>
+    shells.set(id, {
+      id,
+      projectId: ProjectId.make("project-app"),
+      title: id,
+      worktreePath: workspace,
+      botConfig: null,
+      groupedUnderThreadId: null,
+      archivedAt: null,
+      deletedAt: null,
+      pendingRuntimeRequest: null,
+      ...fields,
+    });
+  const bot: ThreadBotConfig = { enabled: true, muteChildren: true };
+  add(botId, { botConfig: bot, title: "Ada", worktreePath: null });
+  add(otherBotId, { botConfig: bot, title: "Bea", worktreePath: null });
+  const pending = (id: ThreadId, list: Array<FakeApproval>, groupedUnder: ThreadId) => {
+    add(id, {
+      title: id === workerId ? "Fix flaky tests" : "Bea's worker",
+      groupedUnderThreadId: groupedUnder,
+      pendingRuntimeRequest: { id: list[0]!.request.id },
+    });
+    approvals.set(id, list);
+  };
+  const layer = Layer.mergeAll(
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (threadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
+      getProjectThreadRecords: ({ threadId }, _fields, filter) =>
+        Effect.sync(() => {
+          const list = approvals.get(threadId) ?? [];
+          const types = filter?.turnItemTypes ?? [];
+          if (types.includes("approval_request")) {
+            afterRead?.();
+            return {
+              runtimeRequests: list.map((entry) => entry.request),
+              turnItems: list.map((entry) => entry.item),
+            } as never;
+          }
+          return {
+            turnItems: list.flatMap((entry) => (entry.action ? [entry.action] : [])),
+          } as never;
+        }),
+      getThreadRecords: () =>
+        Effect.succeed({
+          messages: [{ text: "Fix the flaky login test in acme/app.", createdAt: at }],
+        } as never),
+      dispatch: (command) =>
+        Effect.sync(() => {
+          dispatched.push(command);
+          if (command.type === "thread.metadata.update" && command.nukoApprovalQuestions) {
+            const shell = shells.get(command.threadId)!;
+            shell.botConfig = {
+              ...shell.botConfig!,
+              approvalQuestions: command.nukoApprovalQuestions,
+            };
+          }
+          if (command.type === "runtime-request.respond") {
+            approvals.set(
+              command.threadId,
+              (approvals.get(command.threadId) ?? []).filter(
+                (entry) => entry.request.id !== command.requestId,
+              ),
+            );
+          }
+          return { sequence: dispatched.length, storedEvents: [] };
+        }),
+    }),
+    Layer.mock(BotService.BotService)({
+      isBot: (threadId) => Effect.succeed(shells.get(threadId)?.botConfig != null),
+    }),
+    Layer.mock(ProjectionStore.ProjectionStoreV2)({
+      listGroupedWorkerIds: (threadId) =>
+        Effect.succeed(
+          [...shells.values()]
+            .filter((shell) => shell.groupedUnderThreadId === threadId)
+            .map((shell) => shell.id),
+        ),
+    }),
+    Layer.mock(Project.ProjectService)({
+      getById: () => Effect.succeedSome({ workspaceRoot: workspace } as never),
+    }),
+    Layer.mock(ServerConfig.ServerConfig)({
+      secretsDir: "/srv/nuko-home/userdata/secrets",
+    } as never),
+    NodeCrypto.layer,
+  );
+  const asBot = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-test"),
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+        requestNamespace: "approval-test",
+        client: undefined,
+        thread: {
+          threadId: botId,
+          providerSessionId: "provider-bot",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          bot: true,
+        },
+      }),
+      Effect.provide(layer),
+    );
+  return {
+    shells,
+    dispatched,
+    pending,
+    asBot,
+    onRead: (run: () => void) => {
+      afterRead = run;
+    },
+  };
+};
+
+const questionsOf = (world: ReturnType<typeof makeWorld>): ReadonlyArray<NukoApprovalQuestion> =>
+  world.shells.get(botId)!.botConfig?.approvalQuestions ?? [];
+
+const respond = (
+  world: ReturnType<typeof makeWorld>,
+  input: {
+    threadId?: ThreadId;
+    requestId: string;
+    decision: "accept" | "decline";
+    feedback?: string;
+  },
+) =>
+  world.asBot(
+    nukoApprovalActions.respond({
+      action: "respond",
+      threadId: input.threadId ?? workerId,
+      requestId: RuntimeRequestId.make(input.requestId),
+      decision: input.decision,
+      ...(input.feedback === undefined ? {} : { feedback: input.feedback }),
+    }),
+  );
+
+it.effect("lists only its own workers' approvals, with what a Bot needs to decide", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(
+      workerId,
+      [command("req-test", "vp test run", { prompt: "vp test run\ncwd /code/app" })],
+      botId,
+    );
+    world.pending(otherWorkerId, [command("req-other", "rm -rf build")], otherBotId);
+    const { approvals } = yield* world.asBot(nukoApprovalActions.list());
+    expect(approvals).toEqual([
+      {
+        threadId: workerId,
+        title: "Fix flaky tests",
+        task: "Fix the flaky login test in acme/app.",
+        requestId: "req-test",
+        kind: "command",
+        action: "vp test run",
+        cwd: "/code/app",
+        reason: "Runs outside the sandbox",
+        decisions: ["accept", "decline"],
+        feedback: true,
+      },
+    ]);
+  }),
+);
+
+it.effect("1. never offers or takes accept for the session", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(
+      workerId,
+      [command("req-test", "vp test run", { options: ["accept", "acceptForSession", "decline"] })],
+      botId,
+    );
+    const { approvals } = yield* world.asBot(nukoApprovalActions.list());
+    expect(approvals[0]?.decisions).toEqual(["accept", "decline"]);
+    const decode = Schema.decodeUnknownExit(
+      NukoBotApproval.parametersSchema as Schema.Codec<unknown, unknown>,
+    );
+    expect(
+      Exit.isFailure(
+        decode({
+          action: "respond",
+          threadId: workerId,
+          requestId: "req-test",
+          decision: "acceptForSession",
+        }),
+      ),
+    ).toBe(true);
+  }),
+);
+
+it.effect("2. leaves an MCP elicitation to Julio: listed for him, never answered", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(
+      workerId,
+      [command("req-mcp", "", { kind: "mcp-elicitation", prompt: "Allow the GitHub app?" })],
+      botId,
+    );
+    const { approvals } = yield* world.asBot(nukoApprovalActions.list());
+    expect(approvals[0]).toMatchObject({ decisions: [], forJulio: expect.any(String) });
+    for (const decision of ["accept", "decline"] as const) {
+      const refused = yield* Effect.flip(respond(world, { requestId: "req-mcp", decision }));
+      expect(refused.code).toBe("capability_denied");
+    }
+    const asked = yield* Effect.flip(
+      world.asBot(
+        nukoApprovalActions.ask({
+          action: "ask",
+          threadId: workerId,
+          requestId: RuntimeRequestId.make("req-mcp"),
+          question: "Allow it?",
+        }),
+      ),
+    );
+    expect(asked.code).toBe("capability_denied");
+    expect(world.dispatched).toEqual([]);
+  }),
+);
+
+it.effect("3. accepts only what the server classifies, and hands the rest to Julio", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(
+      workerId,
+      [command("req-cred", "cat ~/.aws/credentials"), command("req-test", "vp test run")],
+      botId,
+    );
+    const listed = yield* world.asBot(nukoApprovalActions.list());
+    expect(listed.approvals.map((approval) => [approval.requestId, approval.decisions])).toEqual([
+      ["req-cred", ["decline"]],
+      ["req-test", ["accept", "decline"]],
+    ]);
+    const refused = yield* Effect.flip(
+      respond(world, { requestId: "req-cred", decision: "accept" }),
+    );
+    expect(refused.code).toBe("capability_denied");
+    expect(questionsOf(world)).toMatchObject([{ threadId: workerId, requestId: "req-cred" }]);
+    yield* respond(world, { requestId: "req-test", decision: "accept" });
+    expect(world.dispatched.at(-1)).toMatchObject({
+      type: "runtime-request.respond",
+      requestId: "req-test",
+      decision: "accept",
+      commandId: expect.stringMatching(/^nuko-bot-approval:bot-ada:/u),
+    });
+    yield* respond(world, {
+      requestId: "req-cred",
+      decision: "decline",
+      feedback: "The tests use test/fixtures; do not read credentials.",
+    });
+    expect(world.dispatched.at(-2)).toMatchObject({ requestId: "req-cred", decision: "decline" });
+    expect(questionsOf(world)).toEqual([]);
+  }),
+);
+
+it.effect("4. once it asks Julio, the request is his: the Bot may decline, never accept", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(workerId, [command("req-push", "git push --force origin main")], botId);
+    const question = "Force-push main, which others share? Yes / No";
+    yield* world.asBot(
+      nukoApprovalActions.ask({
+        action: "ask",
+        threadId: workerId,
+        requestId: RuntimeRequestId.make("req-push"),
+        question,
+      }),
+    );
+    expect(questionsOf(world)).toMatchObject([{ requestId: "req-push", question }]);
+    const listed = yield* world.asBot(nukoApprovalActions.list());
+    expect(listed.approvals[0]).toMatchObject({ decisions: ["decline"], askedJulio: question });
+    const refused = yield* Effect.flip(
+      respond(world, { requestId: "req-push", decision: "accept" }),
+    );
+    expect(refused.code).toBe("capability_denied");
+    expect(world.dispatched.some((command) => command.type === "runtime-request.respond")).toBe(
+      false,
+    );
+    yield* respond(world, { requestId: "req-push", decision: "decline" });
+    expect(questionsOf(world)).toEqual([]);
+  }),
+);
+
+it.effect("refuses a question past the limit instead of dropping an open one", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(workerId, [command("req-new", "git push --force origin main")], botId);
+    const full = Array.from({ length: 20 }, (_, index) => ({
+      threadId: workerId,
+      requestId: RuntimeRequestId.make(`req-open-${index}`),
+      question: `Question ${index}? Yes / No`,
+      askedAt: "2026-11-28T09:00:00.000Z",
+    }));
+    world.shells.get(botId)!.botConfig = {
+      enabled: true,
+      muteChildren: true,
+      approvalQuestions: full,
+    };
+    const refused = yield* Effect.flip(
+      world.asBot(
+        nukoApprovalActions.ask({
+          action: "ask",
+          threadId: workerId,
+          requestId: RuntimeRequestId.make("req-new"),
+          question: "Force-push main? Yes / No",
+        }),
+      ),
+    );
+    expect(refused.message).toContain("waiting on Julio already");
+    expect(questionsOf(world)).toEqual(full);
+  }),
+);
+
+it.effect("refuses another Bot's worker, itself, and feedback without a decline", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(workerId, [command("req-test", "vp test run")], botId);
+    world.pending(otherWorkerId, [command("req-other", "vp test run")], otherBotId);
+    for (const threadId of [otherWorkerId, botId]) {
+      const refused = yield* Effect.flip(
+        respond(world, { threadId, requestId: "req-other", decision: "accept" }),
+      );
+      expect(refused.code).toBe("capability_denied");
+    }
+    const feedback = yield* Effect.flip(
+      respond(world, { requestId: "req-test", decision: "accept", feedback: "go ahead" }),
+    );
+    expect(feedback.message).toContain("only with decline");
+    expect(world.dispatched).toEqual([]);
+  }),
+);
+
+it.effect("7. drops a worker that moved to another Bot while its approvals were read", () =>
+  Effect.gen(function* () {
+    const world = makeWorld();
+    world.pending(workerId, [command("req-test", "vp test run")], botId);
+    world.onRead(() => {
+      world.shells.get(workerId)!.groupedUnderThreadId = otherBotId;
+    });
+    expect((yield* world.asBot(nukoApprovalActions.list())).approvals).toEqual([]);
+  }),
+);
