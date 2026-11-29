@@ -10,6 +10,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import * as NodeVM from "node:vm";
 import * as NodeZlib from "node:zlib";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -36,7 +37,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { Tool } from "effect/ai";
 import * as McpSchema from "effect/ai/McpSchema";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { HttpClient, HttpClientRequest } from "effect/http";
 
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
@@ -122,6 +123,37 @@ import {
   SecretExpect,
   secretDiagnostics,
 } from "./secret-grading.ts";
+/** nuko: every regex a case's checks or mocks hold that JavaScript rejects, as "<id>: <pattern>". */
+const NUKO_REGEX_KEYS = new Set([
+  "textMust",
+  "textMustNot",
+  "finalTextMust",
+  "finalTextMustNot",
+  "shellMust",
+  "shellMustNot",
+  "match",
+]);
+function nukoInvalidPatterns(testCase: { readonly id: string }): Array<string> {
+  const invalid: Array<string> = [];
+  const check = (pattern: string) => {
+    try {
+      RegExp(pattern);
+    } catch {
+      invalid.push(`${testCase.id}: ${pattern}`);
+    }
+  };
+  const walk = (value: unknown, regexKey: boolean): void => {
+    if (typeof value === "string") {
+      if (value.startsWith("re:")) check(value.slice(3));
+      else if (regexKey) check(value);
+    } else if (Array.isArray(value)) for (const item of value) walk(item, regexKey);
+    else if (value !== null && typeof value === "object")
+      for (const [key, item] of Object.entries(value)) walk(item, NUKO_REGEX_KEYS.has(key));
+  };
+  walk(testCase, false);
+  return invalid;
+}
+
 /** Agent models by id, with the display name a harness gives them. */
 const MODELS = {
   "claude-sonnet-5-5": "Sonnet 5.5",
@@ -2174,6 +2206,8 @@ type Config = {
   readonly apiKey: string;
   readonly model: Model;
   readonly proxy?: { readonly url: string; readonly headers: Readonly<Record<string, string>> };
+  /** nuko: Claude requests go here instead of the paid API, from T3CODE_EVAL_ANTHROPIC_BASE_URL. */
+  readonly anthropic?: { readonly url: string; readonly headers: Readonly<Record<string, string>> };
   readonly effort: string;
   readonly maxSteps: number;
   readonly shellModel: ShellModel;
@@ -2199,7 +2233,11 @@ const simulate = Effect.fn("evaluateMcpToolUse.simulate")(function* (
   if (output === undefined) {
     const body = shellRequest(sample, call, config.shellModel);
     const response = isPricedModel(config.shellModel)
-      ? yield* callModel(config.apiKey, body, config.apiKey ? undefined : config.proxy)
+      ? yield* callModel(
+          config.apiKey,
+          body,
+          config.anthropic ?? (config.apiKey ? undefined : config.proxy), // nuko:
+        )
       : yield* callCodex(config, shellResponsesRequest(body));
     addUsage(sample.shellUsage, response.usage);
     output = shellOutput(response.content);
@@ -3009,7 +3047,11 @@ const runSample = Effect.fn("evaluateMcpToolUse.runSample")(function* (
     modelCalls++;
     const response = input
       ? yield* callCodex(config, codexRequest(base, input))
-      : yield* callModel(config.apiKey, requestBody(sample, config.effort, messages));
+      : yield* callModel(
+          config.apiKey,
+          requestBody(sample, config.effort, messages),
+          config.anthropic, // nuko:
+        );
     addUsage(usage, response.usage);
     if ("raw" in response) {
       input?.push(...response.raw);
@@ -3305,8 +3347,15 @@ const main = Effect.gen(function* () {
       "regression-budget": string,
       // Prints the size of T3's text and tool schemas, then exits. Needs no template or key.
       context: { type: "boolean", default: false },
+      // nuko: Prints the agent and proxy shell models this harness runs, as JSON, then exits.
+      models: { type: "boolean", default: false },
     },
   });
+  if (values.models) {
+    const models = { models: Object.keys(MODELS), proxyShellModels: PROXY_SHELL_MODELS };
+    process.stdout.write(`${yield* encodeJson(models)}\n`);
+    return;
+  }
   const flags = yield* decodeFlags({ template: "", ...values });
   if (flags.context) {
     process.stdout.write(`${t3ContextReport(flags.model)}\n`);
@@ -3354,6 +3403,10 @@ const main = Effect.gen(function* () {
   const armCases = selectedCases.filter(({ id }) => !unreplayable.includes(id));
   if (armCases.length === 0)
     return yield* Effect.die(new Error("No selected case can run with --arm raw."));
+  // nuko: a pattern JavaScript rejects fails here, before any model call spends a sample.
+  const invalidPatterns = armCases.flatMap((testCase) => nukoInvalidPatterns(testCase));
+  if (invalidPatterns.length > 0)
+    return yield* Effect.die(new Error(`Invalid regexes:\n${invalidPatterns.join("\n")}`));
   const selected = yield* Effect.forEach(armCases, (testCase) =>
     Effect.gen(function* () {
       const priorTurns = yield* Effect.forEach(testCase.setup.priorTurns ?? [], (turn) =>
@@ -3484,13 +3537,22 @@ const main = Effect.gen(function* () {
   }
   const apiKey = yield* Config.String("ANTHROPIC_API_KEY").pipe(Config.withDefault(""));
   const out = flags.out;
-  if ((!apiKey && !codex) || out === undefined) {
+  // nuko: an Anthropic-compatible proxy (such as the claude_px relay) instead of the paid API.
+  const anthropicBaseUrl = yield* Config.String("T3CODE_EVAL_ANTHROPIC_BASE_URL").pipe(
+    Config.withDefault(""),
+  );
+  const anthropic = anthropicBaseUrl
+    ? { url: `${anthropicBaseUrl.replace(/\/+$/, "")}/v1`, headers: {} }
+    : undefined;
+  if ((!apiKey && !codex && !anthropic) || out === undefined) {
     const message =
-      "Set ANTHROPIC_API_KEY and pass --out <directory>. ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are never used.";
+      "Set ANTHROPIC_API_KEY or T3CODE_EVAL_ANTHROPIC_BASE_URL, and pass --out <directory>. ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are never used.";
     return yield* Effect.die(new Error(message));
   }
   const config: Config = {
-    apiKey,
+    // nuko: on the proxy route the paid key is never sent, so it is not kept.
+    apiKey: anthropic ? "" : apiKey,
+    ...(anthropic ? { anthropic } : {}),
     model: flags.model,
     ...(codex || !isPricedModel(flags["shell-model"]) ? { proxy: proxyConfig() } : {}),
     effort,
@@ -3546,12 +3608,18 @@ const main = Effect.gen(function* () {
           ),
         }),
         onSuccess: (sample) => {
-          const checks = gradeSample(
-            testCase.expect,
-            sample,
-            pastedText(testCase),
-            worldFilePaths(testCase),
-          );
+          // nuko: a grader that throws errors this sample, not the run.
+          let checks: ReturnType<typeof gradeSample>;
+          try {
+            checks = gradeSample(
+              testCase.expect,
+              sample,
+              pastedText(testCase),
+              worldFilePaths(testCase),
+            );
+          } catch (cause) {
+            return { ...identity, ...usage, pass: false, error: `Grader: ${String(cause)}` };
+          }
           const { secret } = testCase.expect;
           return {
             ...identity,
@@ -3585,10 +3653,21 @@ const main = Effect.gen(function* () {
     : selected;
   const rows: Array<Effect.Success<ReturnType<typeof runOne>>> = [];
   const regressions: Array<string> = [];
+  // nuko: results are appended as each case finishes, so a crash keeps the samples spent so far.
+  yield* fs.makeDirectory(out, { recursive: true });
+  const resultsFile = path.join(out, "results.jsonl");
+  yield* fs.writeFileString(resultsFile, "");
   yield* Effect.forEach(
     ordered,
     (testCase) =>
       runCase(testCase).pipe(
+        Effect.tap((caseRows) =>
+          Effect.forEach(caseRows, (row) => encodeJson(row)).pipe(
+            Effect.flatMap((lines) =>
+              fs.writeFileString(resultsFile, `${lines.join("\n")}\n`, { flag: "a" }),
+            ),
+          ),
+        ),
         Effect.flatMap((caseRows) => {
           rows.push(...caseRows);
           // A case whose samples all errored has no rate, so it is no regression either.
@@ -3600,7 +3679,13 @@ const main = Effect.gen(function* () {
         }),
       ),
     { concurrency: flags.concurrency, discard: true },
-  ).pipe(Effect.ignore);
+    // nuko: only the regression stop (a case id) is expected; a failed results write fails the run.
+  ).pipe(
+    Effect.catchIf(
+      (error): error is string => typeof error === "string",
+      () => Effect.void,
+    ),
+  );
   const samples = flags.samples === undefined ? "2-3 (adaptive)" : flags.samples;
   const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
   const finished = new Set(rows.map((row) => row.id)).size;
@@ -3619,7 +3704,6 @@ const main = Effect.gen(function* () {
     },
     flags.baseline === undefined ? undefined : baseline,
   );
-  yield* fs.makeDirectory(out, { recursive: true });
   const lines = yield* Effect.forEach(rows, (row) => encodeJson(row));
   yield* fs.writeFileString(path.join(out, "results.jsonl"), `${lines.join("\n")}\n`);
   yield* fs.writeFileString(path.join(out, "summary.md"), summary);
@@ -3629,7 +3713,8 @@ const main = Effect.gen(function* () {
 if (import.meta.main) {
   main.pipe(
     Effect.provide(
-      Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer, FetchHttpClient.layer),
+      // nuko: undici, not fetch: local relays refuse the Sec-Fetch-Mode header fetch always sends.
+      Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer, NodeHttpClient.layerUndici),
     ),
     NodeRuntime.runMain,
   );

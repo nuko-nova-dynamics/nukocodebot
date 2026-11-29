@@ -12,7 +12,8 @@ const decodeProxyConfig = Schema.decodeUnknownSync(
 );
 /**
  * Reads the CLIProxyAPI provider from `$CODEX_HOME/config.toml` (default `~/.codex`): the one
- * `T3CODE_EVAL_MODEL_PROVIDER` names, else `model_provider` when it is custom, else `vibeproxy`.
+ * `T3CODE_EVAL_MODEL_PROVIDER` names, else `model_provider` when it is custom, else the built-in
+ * provider's `openai_base_url` with the ChatGPT sign-in in `auth.json`, else `vibeproxy`.
  */
 export const proxyConfig = () => {
   const config = decodeProxyConfig(
@@ -34,6 +35,15 @@ providers = config.get('model_providers', {})
 override = os.environ.get('T3CODE_EVAL_MODEL_PROVIDER')
 name = override or (config.get('model_provider') if config.get('model_provider') in providers else 'vibeproxy')
 if override and name not in providers: fail(f'T3CODE_EVAL_MODEL_PROVIDER names {name!r}, but {path} has no [model_providers.{name}].')
+# nuko: Codex's built-in provider with openai_base_url (a local relay to the proxy) and a ChatGPT sign-in.
+auth = home / 'auth.json'
+if not override and name not in providers and config.get('model_provider', 'openai') == 'openai' and config.get('openai_base_url') and auth.is_file():
+  tokens = json.loads(auth.read_text()).get('tokens') or {}
+  if not tokens.get('access_token'): fail(f'{auth} has no ChatGPT sign-in for openai_base_url.')
+  h = {'Authorization': 'Bearer ' + tokens['access_token']}
+  if tokens.get('account_id'): h['chatgpt-account-id'] = tokens['account_id']
+  print(json.dumps({'url': config['openai_base_url'].rstrip('/'), 'headers': h}))
+  sys.exit()
 if name not in providers: fail(f'{path} has no custom model provider to use (model_provider is {config.get("model_provider", "unset")!r}).')
 p = providers[name]
 if not p.get('base_url'): fail(f'[model_providers.{name}] in {path} has no base_url.')
