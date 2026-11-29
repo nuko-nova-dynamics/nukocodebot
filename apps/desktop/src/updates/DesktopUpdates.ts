@@ -1,4 +1,9 @@
 import {
+  canOfferNukoUpdate,
+  downloadNukoUpdate,
+  isPackagedNukoUpdateFeed,
+} from "../nuko/desktopUpdateFeed.ts"; // nuko: private desktop updates.
+import {
   DESKTOP_UPDATE_RESTART_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
@@ -413,16 +418,26 @@ export const make = Effect.gen(function* () {
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
   const releaseFloorRef = yield* Ref.make(Option.none<string>());
-  const offerable = (version: string, state: DesktopUpdateState) =>
-    Ref.get(releaseFloorRef).pipe(
-      Effect.map(
-        (floor) =>
-          desktopUpdateChannelOf(version) === state.channel &&
-          (Option.isSome(floor)
-            ? compareSemverVersions(version, floor.value) >= 0
-            : desktopUpdateChannelOf(environment.appVersion) === state.channel),
-      ),
+  const usesNukoFeed = Ref.get(appUpdateYmlConfigRef).pipe(
+    Effect.map((config) =>
+      isPackagedNukoUpdateFeed(Option.getOrUndefined(config), policy.feedUrl, mockUpdates),
+    ),
+  ); // nuko: both tracks use the private release stream.
+  const offerable = Effect.fn("desktop.updates.offerable")(function* (
+    version: string,
+    state: DesktopUpdateState,
+  ) {
+    const floor = yield* Ref.get(releaseFloorRef);
+    if (yield* usesNukoFeed) {
+      return canOfferNukoUpdate(version, environment.appVersion, Option.getOrUndefined(floor)); // nuko: one forward-only stream.
+    }
+    return (
+      desktopUpdateChannelOf(version) === state.channel &&
+      (Option.isSome(floor)
+        ? compareSemverVersions(version, floor.value) >= 0
+        : desktopUpdateChannelOf(environment.appVersion) === state.channel)
     );
+  });
   const updateStateRef = yield* Ref.make<DesktopUpdateState>(
     createInitialDesktopUpdateState(
       environment.appVersion,
@@ -595,7 +610,7 @@ export const make = Effect.gen(function* () {
     allowDowngrade: boolean,
   ) {
     const restoreDowngrade = yield* electronUpdater.allowDowngrade;
-    if (allowDowngrade) yield* electronUpdater.setAllowDowngrade(true);
+    if (allowDowngrade && !(yield* usesNukoFeed)) yield* electronUpdater.setAllowDowngrade(true); // nuko: one forward-only stream.
     return yield* electronUpdater.checkForUpdates.pipe(
       Effect.ensuring(electronUpdater.setAllowDowngrade(restoreDowngrade).pipe(Effect.ignore)),
     );
@@ -1389,7 +1404,18 @@ export const make = Effect.gen(function* () {
         );
       });
       yield* electronUpdater.on("update-available", (info: unknown) => {
-        runEffect(handleUpdateAvailable(info));
+        runEffect(
+          handleUpdateAvailable(info).pipe(
+            Effect.andThen(
+              downloadNukoUpdate(
+                Option.getOrUndefined(appUpdateYmlConfig),
+                policy.feedUrl,
+                !mockUpdates && policy.mode === "auto",
+                downloadAvailableUpdate(false),
+              ),
+            ), // nuko: download private updates before offering a restart.
+          ),
+        );
       });
       yield* electronUpdater.on("update-not-available", () => {
         runEffect(handleUpdateNotAvailable);

@@ -3,6 +3,7 @@
 
 import { NUKO_ICON_PNG, NUKO_ICON_ICO } from "./lib/nuko/brandAssets.ts"; // nuko: build icons.
 import { resolveNukoMacSignIdentity, nukoMacSigningOptions } from "./lib/nuko/macSigning.ts"; // nuko: Developer ID signing.
+import { resolveNukoMacUpdateFeed } from "./lib/nuko/macUpdateFeed.ts"; // nuko: private desktop releases.
 import {
   NUKO_APP_ID,
   NUKO_NAME,
@@ -2854,7 +2855,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
   if (!isDesktopPreviewVersion(version)) {
-    const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
+    const publishConfig =
+      (yield* resolveNukoMacUpdateFeed(platform, nukoMacSignIdentity)) ?? // nuko: private desktop releases.
+      (yield* resolveGitHubPublishConfig(updateChannel));
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
     } else if (mockUpdates) {
@@ -3953,7 +3956,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: options.platform === "mac" ? NUKO_SCHEME : "t3code", // nuko: own the macOS updater cache.
     ...(options.platform === "mac" ? { productName: NUKO_NAME } : {}), // nuko: isolate the macOS keychain entry before Electron starts.
     version: appVersion,
     buildVersion: appVersion,

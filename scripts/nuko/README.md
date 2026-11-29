@@ -32,7 +32,7 @@ Run `nightly.sh --dry-run` to try the clean path in a disposable home without pu
 Run from the checkout on a Mac with Xcode command-line tools, the Developer ID Application identity in the local keychain, and `asc` 7 or later configured for the same team. Use the Node version pinned in `package.json`.
 
 ```sh
-PATH="$HOME/.local/share/vite-plus/bin:$PATH" NUKO_DESKTOP_SIGN_IDENTITY='Developer ID Application: Nuko Nova Dynamics LLC (8NTMP8848J)' mise exec node@26.13.1 -- vp run dist:desktop:dmg
+PATH="$HOME/.local/share/vite-plus/bin:$PATH" NUKO_DESKTOP_SIGN_IDENTITY="$LOCAL_DEVELOPER_ID_IDENTITY" mise exec node@26.13.1 -- vp run dist:desktop:dmg
 scripts/nuko/notarize-mac.sh release/Nuko-0.1.13-arm64.dmg
 ```
 
@@ -41,3 +41,21 @@ Use the `.dmg` filename printed by your build. Omit `NUKO_DESKTOP_SIGN_IDENTITY`
 The notarization command waits up to 30 minutes per submission. It staples the app inside the image, then signs, submits, and staples the finished image. It verifies both and writes the distributable DMG to `release/notarized/` beside the original build artifacts.
 
 Packaged Nuko on macOS uses the `Nuko Safe Storage` keychain entry. If an older build encrypted saved pairings with a different entry, pair those environments again after upgrading.
+
+## Nightly macOS desktop updates
+
+Run the publisher on one signed-in Mac with Tailscale running. The Mac serves the feed over [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve), so it can publish a large update without uploading it to another machine. Other tailnet Macs can download while the publisher is online.
+
+Put these settings in a private shell file outside the checkout and restrict it to your account with `chmod 600`. Use the publisher's Tailscale DNS name and set the URL suffix to `arm64` or `x64`, depending on the architecture.
+
+```sh
+NUKO_DESKTOP_SIGN_IDENTITY='your local Developer ID Application identity'
+NUKO_DESKTOP_UPDATE_URL='https://your-host.your-tailnet.ts.net:9443/arm64/'
+NUKO_DESKTOP_UPDATE_DIRECTORY="$HOME/Library/Application Support/Nuko Desktop Publisher/feed"
+```
+
+Install the publisher and feed login agents with `scripts/nuko/install-desktop-publisher-mac.sh /path/to/nuko /path/to/config`. The feed listens on loopback and Tailscale serves it over HTTPS on port 9443. The publisher runs at 8:30 a.m. local time. Use `launchctl kickstart "gui/$(id -u)/com.nukonova.nuko.desktop-publisher"` to run it on demand. The publisher writes status to `~/Library/Application Support/Nuko Desktop Publisher/publisher.log` and redacted diagnostics to the `runs` folder beside it.
+
+The publisher fetches `origin/main` and builds in a disposable checkout. It checks the same upstream acceptance record as the server updater before building. It keeps the version increasing even if the feed is lost, makes the manifest visible after the stapled ZIP is in place, and retains the two newest ZIPs. Stable and Nightly read the same private release stream. A run for the same published commit skips the build.
+
+An existing copy without an update feed needs a one-time bootstrap. Install the notarized app from the publisher’s ZIP, or install a signed, notarized disk image built with `NUKO_DESKTOP_UPDATE_URL` set. Once bootstrapped, Nuko downloads new versions from the feed and offers to restart.

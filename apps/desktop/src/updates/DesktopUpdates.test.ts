@@ -1459,6 +1459,45 @@ describe("DesktopUpdates under a managed policy", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect.each(["latest", "nightly"] as const)(
+    "downloads from the packaged tailnet feed with %s selected",
+    (savedChannel) => {
+      const harness = makeHarness({
+        appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+        env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+        savedChannel,
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          harness.emit("update-available", { version: "1.2.4" });
+          yield* flushCallbacks;
+
+          assert.equal(harness.downloadCount(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
+  it.effect("downloads an offered tailnet update in auto mode", () => {
+    const harness = makeHarness({
+      policy: managed({ feedUrl: "https://updates.example.ts.net/arm64/" }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        assert.equal(harness.downloadCount(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("refuses the nightly channel without nightly", () => {
     const harness = makeHarness({ policy: managed({ allowNightly: false }) });
 

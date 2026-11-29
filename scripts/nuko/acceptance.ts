@@ -77,3 +77,17 @@ export function verifyUpdate(
     }
   }
 }
+
+if (import.meta.main) {
+  const [repo, commit, root] = process.argv.slice(2);
+  if (!repo || !commit || !root) throw new Error("Supply the checkout, commit and Nuko data path.");
+
+  try {
+    git(repo, "fetch", "--no-tags", "--prune", "origin", acceptanceRefspec);
+    const tips = fetchUpstream(repo, upstreamUrl);
+    verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}
