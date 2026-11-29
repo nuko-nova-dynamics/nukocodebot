@@ -135,9 +135,11 @@ export const nukoForwardBotTurn = (
   caller: Parameters<typeof nukoBotTurn>[1],
   tool: string,
 ) =>
-  tool === "t3_thread_launch" || tool === "t3_thread_send"
-    ? nukoBotTurn(threads, caller)
-    : Effect.succeed({});
+  tool === "t3_bot_linked_run" && caller?.botConfig != null
+    ? Effect.succeed({ nukoBotTurnNote: UNATTESTED })
+    : tool === "t3_thread_launch" || tool === "t3_thread_send"
+      ? nukoBotTurn(threads, caller)
+      : Effect.succeed({});
 
 const BOT_TURN_HEADER = "x-nuko-bot-turn";
 

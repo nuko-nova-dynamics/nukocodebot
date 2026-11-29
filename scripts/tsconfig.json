@@ -5,5 +5,10 @@
     "types": ["node"],
     "lib": ["ESNext", "esnext.disposable"]
   },
-  "include": ["**/*.ts"]
+  "include": [
+    "**/*.ts",
+    "../apps/server/src/nuko/linkedCommandProcess.ts",
+    "../apps/server/src/nuko/memory/secrets.ts",
+    "../apps/server/src/nuko/credentialFloor.ts"
+  ]
 }

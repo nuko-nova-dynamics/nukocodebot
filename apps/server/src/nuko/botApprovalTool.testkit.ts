@@ -1,3 +1,4 @@
+import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 
@@ -11,4 +12,5 @@ export const nukoBotApprovalTestLayer = Layer.mergeAll(
   Layer.mock(Project.ProjectService)({}),
   Layer.mock(ServerConfig.ServerConfig)({ secretsDir: "/nonexistent/secrets" } as never),
   NodeCrypto.layer,
+  Sqlite.layer({ filename: ":memory:" }),
 );

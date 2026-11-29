@@ -8,6 +8,12 @@ import * as NodePath from "node:path";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
+import * as NodeFSP from "node:fs/promises";
+import {
+  maskCommandText,
+  runLinkedCommand,
+} from "../../../apps/server/src/nuko/linkedCommandProcess.ts";
+
 import { minimalEnvironment, requireLocalRelay } from "../providerSettings.ts";
 import {
   drainRuns,
@@ -305,3 +311,101 @@ NodeTest.describe("drainRuns", () => {
     },
   );
 });
+
+const runCommand = (
+  command: string,
+  cwd = NodeOS.tmpdir(),
+  timeout = 4_000,
+  signal = new AbortController().signal,
+  environment = process.env,
+) => runLinkedCommand(command, cwd, timeout, environment, signal);
+
+NodeTest.test("returns exit code and separate output with closed stdin", async () => {
+  const result = await runCommand("read ignored || echo out; echo err >&2");
+  NodeAssert.equal(result.exitCode, 0);
+  NodeAssert.equal(result.stdout, "out\n");
+  NodeAssert.equal(result.stderr, "err\n");
+  NodeAssert.equal(result.timedOut, false);
+});
+
+NodeTest.test("returns nonzero exit codes", async () => {
+  NodeAssert.equal((await runCommand("exit 7")).exitCode, 7);
+});
+
+NodeTest.test("keeps the end of large output", async () => {
+  const result = await runCommand("printf '%025000dEND' 0");
+  NodeAssert.equal(result.outputCharacters, 25003);
+  NodeAssert.equal(result.stdout.length, 20000);
+  NodeAssert.match(result.stdout, /END$/u);
+  NodeAssert.match(result.note ?? "", /cut/u);
+});
+
+NodeTest.test("keeps stdout when stderr is noisy", async () => {
+  const result = await runCommand("echo answer; printf '%025000dEND' 0 >&2");
+  NodeAssert.equal(result.stdout, "answer\n");
+  NodeAssert.equal(result.stderr.length, 20000 - result.stdout.length);
+  NodeAssert.match(result.stderr, /END$/u);
+  NodeAssert.match(result.note ?? "", /cut/u);
+});
+
+NodeTest.test("preserves PATH and drops service and provider credentials", async () => {
+  const result = await runCommand("env", undefined, undefined, undefined, {
+    PATH: "/usr/bin:/bin",
+    NUKO_MEMORY_KEY: "example",
+    T3CODE_FIXTURE: "example",
+    OPENAI_API_KEY: "example",
+    CLAUDE_CODE_OAUTH_TOKEN: "example",
+  });
+  NodeAssert.match(result.stdout, /^PATH=\/usr\/bin:\/bin$/mu);
+  NodeAssert.doesNotMatch(
+    result.stdout,
+    /^(?:NUKO_|T3CODE_|OPENAI_API_KEY=|CLAUDE_CODE_OAUTH_TOKEN=)/mu,
+  );
+});
+
+NodeTest.test("withholds credential-shaped command and output text", async () => {
+  const command = "printf 'api_key=abcdef123456'";
+  NodeAssert.equal(maskCommandText(command), "[Credential text withheld]");
+  NodeAssert.equal((await runCommand(command)).stdout, "[Credential text withheld]");
+});
+
+for (const stop of ["timeout", "cancel", "exit"]) {
+  NodeTest.test(`ends the grandchild on ${stop}`, async () => {
+    const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "nuko-command-proof-"));
+    const abort = new AbortController();
+    try {
+      const delayed = "(sh -c 'sleep 2; touch survived' & echo ready > ready; wait) &";
+      const command = `${delayed} ${stop === "exit" ? "while [ ! -f ready ]; do sleep 0.01; done" : "wait"}`;
+      const execution = runCommand(command, dir, 1_000, abort.signal);
+      if (stop === "cancel") {
+        for (;;) {
+          try {
+            if ((await NodeFSP.readFile(NodePath.join(dir, "ready"), "utf8")).trim() === "ready")
+              break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          }
+          if (
+            await Promise.race([
+              execution.then(() => true),
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 10)),
+            ])
+          ) {
+            NodeAssert.fail("Command exited before signalling readiness.");
+          }
+        }
+        abort.abort();
+      }
+      NodeAssert.equal((await execution).timedOut, stop === "timeout");
+      NodeAssert.equal(
+        (await NodeFSP.readFile(NodePath.join(dir, "ready"), "utf8")).trim(),
+        "ready",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 2_100));
+      await NodeAssert.rejects(NodeFSP.stat(NodePath.join(dir, "survived")), { code: "ENOENT" });
+    } finally {
+      abort.abort();
+      await NodeFSP.rm(dir, { force: true, recursive: true });
+    }
+  });
+}

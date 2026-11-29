@@ -1,0 +1,148 @@
+import { it as effectIt } from "@effect/vitest";
+import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as SqlClient from "effect/sql/SqlClient";
+import { EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import * as BotService from "../bots/BotService.ts";
+import * as Mcp from "../mcp/McpInvocationContext.ts";
+import { PeerForwarding } from "../peer/PeerForwarding.ts";
+import { linkedCommandRefusal } from "./linkedCommandAuthorization.ts";
+import { nukoBotRunHandler, nukoPeerRunHandler } from "./linkedCommandTool.ts";
+
+const home = EnvironmentId.make("home");
+const bot = ThreadId.make("bot-1");
+const client = {
+  sessionId: "link",
+  label: "Home",
+  linked: true,
+  peerEnvironmentId: home,
+  access: "full-access",
+  senderThread: { environmentId: home, threadId: bot, title: "Bot", nukoBotTurnNote: "Bot call" },
+} as const;
+const scope: Mcp.McpInvocationScope = {
+  client,
+  thread: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+  requestNamespace: "link",
+  environmentId: EnvironmentId.make("destination"),
+};
+
+describe("linked command authorization", () => {
+  it("accepts a forwarded Bot on an existing full-access link", () => {
+    expect(linkedCommandRefusal(scope)).toBeUndefined();
+  });
+
+  it("checks the access of the authenticated link", () => {
+    expect(linkedCommandRefusal({ ...scope, client: { ...client, access: "auto" } })).toContain(
+      "full-access",
+    );
+  });
+
+  it("requires the home server's Bot provenance", () => {
+    expect(
+      linkedCommandRefusal({
+        ...scope,
+        client: { ...client, senderThread: undefined },
+      }),
+    ).toContain("forwarded Bot");
+  });
+
+  it("requires full access under the Bot's ceiling and the receiving policy", () => {
+    const narrowed = {
+      ...client,
+      narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
+    } as const;
+    expect(linkedCommandRefusal({ ...scope, client: narrowed })).toContain("Start a worker");
+    expect(linkedCommandRefusal({ ...scope, runtimeModeCeiling: "auto" })).toContain(
+      "Start a worker",
+    );
+  });
+});
+
+effectIt.effect(
+  "tells the Bot what to do when the peer lacks the command tool",
+  Effect.fnUntraced(function* () {
+    const error = yield* nukoBotRunHandler({
+      command: "pwd",
+      environmentId: scope.environmentId,
+    }).pipe(
+      Effect.provideService(Mcp.McpInvocationContext, {
+        ...scope,
+        client: undefined,
+        thread: {
+          threadId: bot,
+          providerSessionId: "fixture",
+          providerInstanceId: "fixture" as never,
+          bot: true,
+        },
+      }),
+      Effect.provideService(
+        BotService.BotService,
+        BotService.BotService.of({
+          isBot: () => Effect.succeed(true),
+        } as never),
+      ),
+      Effect.provideService(
+        PeerForwarding,
+        PeerForwarding.of({
+          call: () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Tool 't3_bot_linked_run' not found",
+              }),
+            ),
+        } as never),
+      ),
+      Effect.flip,
+    );
+    expect(error.message).toContain("did not offer Bot commands");
+  }),
+);
+
+vi.mock(import("./linkedCommandProcess.ts"), async (original) => ({
+  ...(await original()),
+  runLinkedCommand: () =>
+    Promise.resolve({
+      exitCode: 7,
+      timedOut: false,
+      stdout: "done",
+      stderr: "",
+      outputCharacters: 4,
+    }),
+}));
+
+effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command audit", (it) => {
+  it.effect("records origin, cwd and exit code with credential text withheld", () =>
+    Effect.gen(function* () {
+      const db = yield* SqlClient.SqlClient;
+      const result = yield* nukoPeerRunHandler({
+        command: "echo api_key=abcdef123456",
+        cwd: "/work",
+      }).pipe(
+        Effect.provideService(Mcp.McpInvocationContext, scope),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provide(Path.layer),
+      );
+      expect(result.exitCode).toBe(7);
+      const rows = yield* db`
+        SELECT home_environment_id, bot_thread_id, command, cwd, exit_code
+        FROM nuko_linked_command_runs
+      `;
+      expect(rows).toEqual([
+        {
+          home_environment_id: "home",
+          bot_thread_id: "bot-1",
+          command: "[Credential text withheld]",
+          cwd: "/work",
+          exit_code: 7,
+        },
+      ]);
+    }),
+  );
+});

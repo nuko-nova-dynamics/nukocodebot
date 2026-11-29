@@ -2799,6 +2799,7 @@ it.effect("lists and runs Bot tools only for a Bot thread, deferred or not", () 
         "t3_bot_preferences_append",
         "t3_bot_project_lookup", // nuko: P9 adds a Bot's projects
         "t3_bot_projects_update", // nuko: P9 adds a Bot's projects
+        "t3_bot_run", // nuko: short commands on linked machines
         "t3_bot_watch_add",
         "t3_bot_watch_remove",
       ];
