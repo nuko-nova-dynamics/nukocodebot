@@ -44,7 +44,8 @@ export function isHostedStaticApp(url?: URL): boolean {
     return false;
   }
 
-  const hostedOrigin = originFromUrl(configuredHostedAppUrl());
+  const explicitHostedAppUrl = import.meta.env.VITE_HOSTED_APP_URL?.trim();
+  const hostedOrigin = explicitHostedAppUrl ? originFromUrl(explicitHostedAppUrl) : null; // nuko: loopback fallback is a local server.
   return hostedOrigin !== null && (url ?? new URL(window.location.href)).origin === hostedOrigin;
 }
 

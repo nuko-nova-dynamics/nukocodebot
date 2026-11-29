@@ -58,7 +58,7 @@ it.effect("authenticates each release page until the requested channel is found"
     const httpClient = HttpClient.make((request) => {
       const url = new URL(request.url);
       assert.equal(url.origin, "https://api.github.com");
-      assert.equal(url.pathname, "/repos/pingdotgg/t3code/releases");
+      assert.equal(url.pathname, "/repos/nuko-nova-dynamics/nuko/releases");
       assert.equal(request.headers.accept, "application/vnd.github+json");
       assert.equal(request.headers.authorization, "Bearer gh-token");
       const page = url.searchParams.get("page") ?? "";
@@ -158,7 +158,7 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
   it.effect("refuses to update when updates are off", () =>
     Effect.gen(function* () {
       const error = yield* runWithPolicy({ mode: "off" });
-      assert.equal(error.message, "Example Corp manages T3 Code updates.");
+      assert.equal(error.message, "Example Corp manages Nuko updates.");
     }),
   );
 
@@ -175,7 +175,7 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
       for (const error of [byChannel, byVersion]) {
         assert.equal(
           error.message,
-          "Example Corp manages T3 Code updates. Only stable releases can be installed.",
+          "Example Corp manages Nuko updates. Only stable releases can be installed.",
         );
       }
     }),
@@ -617,6 +617,9 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
         allowDowngrade: false,
         assumeYes: false,
       }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_RELEASE_BASE_URL: "https://release.example/download",
+        }),
         Effect.andThen(TestConsole.logLines),
         Effect.map((lines) => lines.join("\n")),
         Effect.provide(
@@ -656,7 +659,7 @@ it.layer(NodeServices.layer)("t3 update with a service whose home it cannot read
       yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
       yield* fs.writeFileString(runtime.entryPath, "");
       yield* fs.writeFileString(runtime.sentinelPath, `${targetVersion}\n`);
-      const unitPath = path.join(baseDir, "t3code.service");
+      const unitPath = path.join(baseDir, "nuko.service");
       // A unit that names no home T3 Code can read, such as a quoted Environment= line.
       const service = Layer.mock(BootService.BootService, {
         status: Effect.succeed<BootService.BootServiceStatus>({
@@ -717,7 +720,10 @@ it.layer(NodeServices.layer)("t3 update with a service whose home it cannot read
       );
     }).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HostProcess.Environment, { PATH: "" }),
+      Effect.provideService(HostProcess.Environment, {
+        PATH: "",
+        T3CODE_RELEASE_BASE_URL: "https://release.example/download",
+      }),
     ),
   );
 });
@@ -819,6 +825,9 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
         allowDowngrade: true,
         assumeYes: true,
       }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_RELEASE_BASE_URL: "https://release.example/download",
+        }),
         Effect.exit,
         Effect.provide(
           Layer.mergeAll(

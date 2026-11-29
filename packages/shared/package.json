@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./nuko/identity": "./src/nuko/identity.ts",
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

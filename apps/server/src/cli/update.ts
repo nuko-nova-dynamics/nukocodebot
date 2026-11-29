@@ -327,7 +327,7 @@ const belongsToBootService = Effect.fn("cli.update.belongs_to_boot_service")(fun
   const runner = yield* ProcessRunner.ProcessRunner;
   if (platform === "linux") {
     const cgroup = yield* fs.readFileString(`/proc/${pid}/cgroup`).pipe(Effect.option);
-    return Option.isSome(cgroup) && cgroup.value.includes("/t3code.service");
+    return Option.isSome(cgroup) && cgroup.value.includes("/nuko.service");
   }
   if (platform === "darwin") {
     const parent = yield* runner
@@ -383,6 +383,14 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   if (input.requestedVersion !== undefined && !isExactServiceVersion(input.requestedVersion)) {
     return yield* new CliUpdateError({
       reason: `'${input.requestedVersion}' is not an exact t3 version.`,
+    });
+  }
+  // nuko: never discover or download builds from upstream by default.
+  const releaseBaseUrl = mirror?.feedUrl ?? environment[CLI_RELEASE_BASE_URL_ENV]?.trim();
+  if (!releaseBaseUrl || (mirror === undefined && input.requestedVersion === undefined)) {
+    return yield* new CliUpdateError({
+      reason:
+        "Nuko updates require a configured update mirror, or an exact version with T3CODE_RELEASE_BASE_URL.",
     });
   }
   const progress = createUpdateProgress();
@@ -468,8 +476,8 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       : executableCurrent
         ? `Updating the background service ${serviceVersion ?? "(unknown version)"} -> ${targetVersion} (${targetChannel}).`
         : alreadyOnDisk
-          ? "Switching T3 Code"
-          : "Updating T3 Code",
+          ? "Switching Nuko"
+          : "Updating Nuko",
     executableCurrent
       ? ""
       : `${currentVersion} → ${targetVersion}${targetChannel === "stable" ? "" : ` (${targetChannel})`}`,
@@ -505,7 +513,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     httpClient,
     platform,
     arch,
-    releaseBaseUrl: mirror?.feedUrl ?? (environment[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined),
+    releaseBaseUrl,
     requirePublishedRelease: mirror !== undefined,
     validate: (runtime) =>
       runStagedServicePreflight({
@@ -599,7 +607,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     });
   }
 
-  progress.success(`Installed T3 Code ${targetVersion}`);
+  progress.success(`Installed Nuko ${targetVersion}`);
   if (Option.isSome(repointed)) {
     yield* Console.log("  Run t3 to get started.\n");
   } else {

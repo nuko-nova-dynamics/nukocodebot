@@ -109,6 +109,8 @@ const WHOLE_TEXT_NAMES = new Set([
 
 // Names shown as-is in every language. Removed from the text before looking for words.
 const PROPER_NOUNS = [
+  "Nuko Connect", // nuko: product names are literal in every locale.
+  "Nuko",
   "T3 Code",
   "T3 Connect",
   "T3 Chat",

@@ -615,7 +615,7 @@ it("stays busy while setup saves after an import with nothing to open", async ()
   expect(state.createProject).toHaveBeenCalledOnce();
 });
 
-it("leaves projects already in T3 Code out of the default import, unless the box is checked", async () => {
+it("leaves projects already in Nuko out of the default import, unless the box is checked", async () => {
   using _now = setup();
   const existing = ProjectId.make("existing");
   const justAdded = ProjectId.make("just-added");
@@ -809,12 +809,12 @@ it("says the phone is set up only once this computer is shared with the signed-i
       session([AuthOrchestrationOperateScope, AuthRelayReadScope, AuthRelayWriteScope]),
     ),
   );
-  state.linkError = "Could not read T3 Connect link state.";
+  state.linkError = "Could not read Nuko Connect link state.";
   await using _screen = await mountWelcome();
   await click("Set up");
   // A failed read says so instead of asking to share the computer again.
-  await vi.waitFor(() => expect(pageText()).toContain("Could not check T3 Connect."));
-  expect(pageText()).not.toContain("Set up T3 Connect");
+  await vi.waitFor(() => expect(pageText()).toContain("Could not check Nuko Connect."));
+  expect(pageText()).not.toContain("Set up Nuko Connect");
 
   state.linkError = null;
   await act(async () =>
@@ -827,7 +827,7 @@ it("says the phone is set up only once this computer is shared with the signed-i
     }),
   );
   // Signed in, but "Not now" on the share step left this computer unreachable.
-  await vi.waitFor(() => expect(pageText()).toContain("Set up T3 Connect"));
+  await vi.waitFor(() => expect(pageText()).toContain("Set up Nuko Connect"));
 
   const share = (reachability: EnvironmentCloudLinkStateResult["reachability"]) =>
     act(async () =>
@@ -851,12 +851,12 @@ it("says the phone is set up only once this computer is shared with the signed-i
     cause: "connector_not_running",
     reason: "The tunnel is not running.",
     hint: null,
-    fix: "Turn T3 Connect off and on.",
+    fix: "Turn Nuko Connect off and on.",
   });
-  await vi.waitFor(() => expect(pageText()).toContain("Check T3 Connect"));
+  await vi.waitFor(() => expect(pageText()).toContain("Check Nuko Connect"));
   expect(pageText()).not.toContain("Your phone can reach this computer.");
 
   await share({ status: "reachable", checkedAt, readyConnections: 4, protocol: "quic" });
   await vi.waitFor(() => expect(pageText()).toContain("Your phone can reach this computer."));
-  expect(pageText()).not.toContain("Check T3 Connect");
+  expect(pageText()).not.toContain("Check Nuko Connect");
 });

@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 import { Argument, Command, Flag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { developmentClientMetroUrl, iosDevelopmentProject } from "./lib/nuko/mobileNativeClient.ts"; // nuko: use Expo's Nuko development identity.
 
 export type NativePlatform = "ios" | "android";
 const NativeClientRecord = Schema.Struct({ fingerprint: Schema.String, binary: Schema.String });
@@ -135,7 +136,7 @@ export const hashBundle = Effect.fn("hashBundle")(function* (root: string) {
 });
 type FileSystemError = import("effect/PlatformError").PlatformError;
 
-const bundleId = "com.t3tools.t3code.dev";
+const bundleId = "com.nukonova.nuko.dev"; // nuko: install the matching dev variant.
 const roots = Effect.gen(function* () {
   const path = yield* Path.Path;
   const repo = yield* path.fromFileUrl(new URL("../", import.meta.url));
@@ -743,9 +744,9 @@ const build = Effect.fn("nativeClient.build")(function* (
         [
           "xcodebuild",
           "-workspace",
-          path.join(mobile, "ios/T3CodeDev.xcworkspace"),
+          path.join(mobile, "ios", iosDevelopmentProject.workspace), // nuko: match the prebuilt project.
           "-scheme",
-          "T3CodeDev",
+          iosDevelopmentProject.scheme,
           "-configuration",
           "Debug",
           "-destination",
@@ -759,7 +760,7 @@ const build = Effect.fn("nativeClient.build")(function* (
         true,
       );
       yield* command("ditto", [
-        path.join(output, "Build/Products/Debug-iphonesimulator", artifactNames.ios),
+        path.join(output, "Build/Products/Debug-iphonesimulator", iosDevelopmentProject.product),
         path.join(staging, artifactNames.ios),
       ]);
     } else {
@@ -1186,16 +1187,9 @@ const installIntoSession = Effect.fn("nativeClient.installIntoSession")(function
         return local;
       });
   if (metro) {
-    const url = encodeURIComponent(metro);
     yield* command(
       node,
-      [
-        agentDevice,
-        "open",
-        bundleId,
-        `t3code-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
-        ...target,
-      ],
+      [agentDevice, "open", bundleId, developmentClientMetroUrl(metro), ...target], // nuko: open the registered scheme.
       true,
       workspace,
       agentDeviceEnvironment,

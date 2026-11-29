@@ -1,3 +1,4 @@
+import { NUKO_HOME_DIRECTORY } from "@t3tools/shared/nuko/identity"; // nuko: install identity.
 import * as Option from "effect/Option";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;
@@ -15,8 +16,9 @@ export function resolveDesktopBaseDir(input: {
   readonly joinPath: JoinPath;
   readonly t3Home: Option.Option<string>;
 }): string {
-  return Option.getOrElse(normalizeConfiguredBaseDir(input.t3Home), () =>
-    input.joinPath(input.homeDirectory, ".t3"),
+  return Option.getOrElse(
+    normalizeConfiguredBaseDir(input.t3Home),
+    () => input.joinPath(input.homeDirectory, NUKO_HOME_DIRECTORY), // nuko: install identity.
   );
 }
 

@@ -1,3 +1,4 @@
+import * as Config from "effect/Config"; // nuko: optional model catalog URL.
 import {
   ModelCapabilities,
   TrimmedNonEmptyString,
@@ -25,8 +26,9 @@ import {
 } from "./providerCompatibility.ts";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 
-const MODEL_MANIFEST_URL =
-  "https://raw.githubusercontent.com/pingdotgg/t3code/main/apps/server/src/provider/model-manifest.json";
+const modelManifestUrlConfig = Config.String("NUKO_MODEL_MANIFEST_URL").pipe(
+  Config.withDefault(""),
+); // nuko: bundled catalog by default.
 
 const MANIFEST_TTL_MS = 60 * 60 * 1000;
 
@@ -210,6 +212,9 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig;
+  const modelManifestUrl = (yield* modelManifestUrlConfig.pipe(
+    Effect.orElseSucceed(() => ""),
+  )).trim(); // nuko: use the bundled manifest without a configured URL.
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const httpClient = yield* HttpClient.HttpClient;
   const serviceScope = yield* Effect.scope;
@@ -253,8 +258,9 @@ export const make = Effect.gen(function* () {
     );
     if (settings !== null && !settings.enableProviderUpdateChecks) return manifest;
 
+    if (modelManifestUrl === "") return manifest;
     lastAttemptMs = now;
-    const fetched = yield* httpClient.get(MODEL_MANIFEST_URL).pipe(
+    const fetched = yield* httpClient.get(modelManifestUrl).pipe(
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap((response) => response.json),
       Effect.flatMap((json) => decodeManifest(json)),

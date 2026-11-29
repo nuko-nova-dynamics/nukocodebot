@@ -41,9 +41,16 @@
 
 - Run around 4 AM when idle. Fetch both refs, record their SHAs, and compare
   each with the previous accepted SHA so the job detects a rewritten branch.
-- Run both merges in an isolated worktree. Regenerate catalogs and the lockfile
-  from merged inputs. Send source conflicts and changed migration IDs or names
-  through one repair attempt.
+- Run both merges in an isolated worktree. If a conflicted source file differs
+  on the Nuko side only because of the generated product name, take upstream's
+  version. Send other source conflicts and changed migration IDs or names through
+  one repair attempt. Preserve hand-written identity and service defaults.
+- After the merges, run `vp run nuko:rebrand`, then
+  `vp test run scripts/lib/nuko/rebrand.test.ts`. The test runs the rebrand command
+  in check mode across the checkout. Update the adjacent rules file when an
+  upstream reference needs an exception.
+- Regenerate the web, mobile, and desktop catalogs and the lockfile from the
+  merged inputs. Preserve translations from both sides and run `vp run i18n:check`.
 - Run the changed-file checks, Bot tests, and the old-to-new database smoke
   test. Build only after validation. If the attempt fails, keep yesterday's
   build active and have the chief report the failed step and the upstream SHAs.

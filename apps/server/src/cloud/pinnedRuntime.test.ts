@@ -139,6 +139,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       );
       const firstChunk = yield* Deferred.make<void>();
       const install = yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -208,6 +209,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       const requests: string[] = [];
       const gatewayTimeoutServed = yield* Deferred.make<void>();
       const install = yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -274,6 +276,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       const total = archiveBytes.length;
       const heldBytes = "wholeArchive" in row ? archiveBytes : archiveBytes.slice(0, 4);
       const install = yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -394,6 +397,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-offline-" });
       let requests = 0;
       const error = yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -423,6 +427,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-archive-bad-" });
       const commands: string[] = [];
       const error = yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -449,6 +454,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       let validatedDirectory = "";
 
       const installed = yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -480,6 +486,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       const finalPaths = pinnedRuntimePaths(path, baseDir, version, "linux");
 
       yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -512,6 +519,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       yield* fs.writeFileString(path.join(finalPaths.versionDir, "partial"), "incomplete\n");
 
       yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -577,6 +585,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       let validations = 0;
       const requests: string[] = [];
       yield* ensurePinnedRuntimeInstalled({
+        releaseBaseUrl: "https://release.example/download",
         baseDir,
         version,
         fs,
@@ -810,6 +819,7 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
       if (linkedHome) yield* fs.symlink(baseDir, home);
 
       // The launch agent puts the running runtime's own directory on PATH.
+      const runtimePathOnPath = linkedHome ? yield* fs.realPath(ownDir) : ownDir;
       const removed = yield* prunePinnedRuntimes({ baseDir: home, keep: ["2.0.0"] }).pipe(
         Effect.provideService(
           ProcessRunner.ProcessRunner,
@@ -818,7 +828,7 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
         Effect.provideService(HostProcess.Platform, "darwin"),
         Effect.provideService(HostProcess.Environment, {
           T3CODE_INSTALL_BIN_DIR: binDir,
-          PATH: onPath ? `${ownDir}:/usr/bin:/bin` : "/usr/bin:/bin",
+          PATH: onPath ? `${runtimePathOnPath}:/usr/bin:/bin` : "/usr/bin:/bin",
         }),
       );
       assert.deepEqual(removed, ["1.0.0"]);

@@ -1074,7 +1074,7 @@ export const make = Effect.gen(function* () {
         if (hasRelayRoute(entry)) {
           return yield* new ConnectionBlockedError({
             reason: "unsupported",
-            ...translatableDetail(msg("T3 Connect environments cannot be renamed here.")),
+            ...translatableDetail(msg("Nuko Connect environments cannot be renamed here.")),
           });
         }
         const routes = connectionRoutes(entry);
