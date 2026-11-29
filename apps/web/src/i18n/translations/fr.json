@@ -3589,6 +3589,7 @@
   "ea8fec0f7052e43e": "Saisissez votre propre réponse, ou laissez vide pour utiliser l’option sélectionnée",
   "56d9080d3ab28e39": "Choisissez un projet ci-dessus pour démarrer un fil",
   "6d66186eedd8009b": "Activez un fournisseur dans les Paramètres pour envoyer un message",
+  "5a3b1510146cdaa2": "Message à {name}",
   "98e9e63a4e9bdd45": "Utiliser le prompt suggéré",
   "977ead973131917d": "Transcription en direct",
   "412187d16dc11adf": [
@@ -13188,6 +13189,7 @@
   "51fdc8323e1628d3": "{count, plural, one {Vous attend} other {{count} vous attendent}}",
   "7cda14a9e8aaefb0": "Arrêté",
   "ff1728d6a7065373": "En cours",
+  "bc975d9ae412d9e4": "Nouveau message",
   "a03113a6dd2a55e4": "Notify",
   "8e4e4b3b80f657a4": "List only",
   "34a9debb2a31a4c1": "Off",

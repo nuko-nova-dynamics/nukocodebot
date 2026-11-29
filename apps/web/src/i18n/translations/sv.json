@@ -3589,6 +3589,7 @@
   "ea8fec0f7052e43e": "Skriv ditt eget svar eller lämna tomt för att använda det valda alternativet",
   "56d9080d3ab28e39": "Välj ett projekt ovan för att starta en tråd",
   "6d66186eedd8009b": "Aktivera en leverantör i Inställningar för att skicka ett meddelande",
+  "5a3b1510146cdaa2": "Meddelande till {name}",
   "98e9e63a4e9bdd45": "Använd föreslagen prompt",
   "977ead973131917d": "Live-transkribering",
   "412187d16dc11adf": [
@@ -13196,6 +13197,7 @@
   "51fdc8323e1628d3": "{count, plural, one {Behöver dig} other {{count} behöver dig}}",
   "7cda14a9e8aaefb0": "Stoppad",
   "ff1728d6a7065373": "Arbetar",
+  "bc975d9ae412d9e4": "Nytt meddelande",
   "a03113a6dd2a55e4": "Notify",
   "8e4e4b3b80f657a4": "List only",
   "34a9debb2a31a4c1": "Off",

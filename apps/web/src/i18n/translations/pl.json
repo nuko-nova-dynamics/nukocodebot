@@ -3589,6 +3589,7 @@
   "ea8fec0f7052e43e": "Wpisz własną odpowiedź albo zostaw puste, aby użyć wybranej opcji",
   "56d9080d3ab28e39": "Wybierz projekt powyżej, aby rozpocząć wątek",
   "6d66186eedd8009b": "Włącz dostawcę w Ustawieniach, aby wysłać wiadomość",
+  "5a3b1510146cdaa2": "Wiadomość do {name}",
   "98e9e63a4e9bdd45": "Użyj sugerowanego promptu",
   "977ead973131917d": "Transkrypcja na żywo",
   "412187d16dc11adf": [
@@ -13197,6 +13198,7 @@
   "51fdc8323e1628d3": "{count, plural, one {Needs you} other {{count} need you}}",
   "7cda14a9e8aaefb0": "Stopped",
   "ff1728d6a7065373": "Working",
+  "bc975d9ae412d9e4": "Nowa wiadomość",
   "a03113a6dd2a55e4": "Notify",
   "8e4e4b3b80f657a4": "List only",
   "34a9debb2a31a4c1": "Off",

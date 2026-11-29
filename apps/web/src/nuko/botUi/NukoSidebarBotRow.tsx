@@ -1,3 +1,4 @@
+import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
@@ -56,6 +57,19 @@ function StatusMark(props: { status: BotStatus; tile: boolean }) {
   return null;
 }
 
+/** A dot for a Bot that told Julio something he has not opened yet. */
+function UnreadDot(props: { className?: string }) {
+  return (
+    <span
+      className={cn("size-2 shrink-0 rounded-full bg-primary ring-2 ring-sidebar", props.className)}
+    >
+      <span className="sr-only">
+        <T>New message</T>
+      </span>
+    </span>
+  );
+}
+
 /** What a Bot's sidebar entry shows: its avatar, name, title and the start of its last message. */
 export function NukoSidebarBotRowBody(props: {
   bot: EnvironmentThreadShell;
@@ -65,6 +79,8 @@ export function NukoSidebarBotRowBody(props: {
   tile: boolean | undefined;
 }) {
   const preview = props.bot.botConfig?.messagePreview;
+  // A Bot waiting on Julio already says so louder; the dot is for news he can read later.
+  const unread = props.status.needsYou === 0 && botHasUnseenMessage(props.bot);
   if (props.tile === true) {
     return (
       <>
@@ -74,10 +90,16 @@ export function NukoSidebarBotRowBody(props: {
             <span className="absolute -end-1.5 -top-1">
               <StatusMark status={props.status} tile />
             </span>
+          ) : unread ? (
+            <UnreadDot className="absolute -end-0.5 -top-0.5 size-2.5" />
           ) : null}
         </span>
         <span className="flex max-w-full min-w-0 flex-col items-center">
-          <span className="max-w-full truncate text-xs font-medium">{props.bot.title}</span>
+          <span
+            className={cn("max-w-full truncate text-xs", unread ? "font-semibold" : "font-medium")}
+          >
+            {props.bot.title}
+          </span>
           <NukoStandbyRowLabel threadRef={props.threadRef} />
           {props.status.needsYou > 0 ? null : <StatusMark status={props.status} tile />}
         </span>
@@ -89,13 +111,23 @@ export function NukoSidebarBotRowBody(props: {
       <span className={cn("flex shrink-0", NUKO_AVATAR_EDGE_CLASS)}>{props.avatar}</span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-center gap-2">
-          <span className="min-w-0 flex-1 truncate font-medium">{props.bot.title}</span>
+          <span className={cn("min-w-0 flex-1 truncate", unread ? "font-semibold" : "font-medium")}>
+            {props.bot.title}
+          </span>
           <NukoBotTitle bot={props.bot} />
           <NukoStandbyRowLabel threadRef={props.threadRef} />
           <StatusMark status={props.status} tile={false} />
+          {unread ? <UnreadDot /> : null}
         </span>
         {preview === undefined ? null : (
-          <span className="truncate text-xs text-sidebar-muted-foreground">{preview}</span>
+          <span
+            className={cn(
+              "truncate text-xs",
+              unread ? "text-sidebar-foreground" : "text-sidebar-muted-foreground",
+            )}
+          >
+            {preview}
+          </span>
         )}
       </span>
     </>

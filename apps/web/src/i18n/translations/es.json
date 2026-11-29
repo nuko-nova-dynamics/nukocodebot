@@ -3589,6 +3589,7 @@
   "ea8fec0f7052e43e": "Escribe tu propia respuesta o déjalo en blanco para usar la opción seleccionada",
   "56d9080d3ab28e39": "Elige un proyecto arriba para iniciar un hilo",
   "6d66186eedd8009b": "Activa un proveedor en Ajustes para enviar un mensaje",
+  "5a3b1510146cdaa2": "Mensaje para {name}",
   "98e9e63a4e9bdd45": "Usar el prompt sugerido",
   "977ead973131917d": "Transcripción en directo",
   "412187d16dc11adf": [
@@ -13183,6 +13184,7 @@
   "51fdc8323e1628d3": "{count, plural, one {Te necesita} other {{count} te necesitan}}",
   "7cda14a9e8aaefb0": "Detenido",
   "ff1728d6a7065373": "Trabajando",
+  "bc975d9ae412d9e4": "Mensaje nuevo",
   "a03113a6dd2a55e4": "Notify",
   "8e4e4b3b80f657a4": "List only",
   "34a9debb2a31a4c1": "Off",

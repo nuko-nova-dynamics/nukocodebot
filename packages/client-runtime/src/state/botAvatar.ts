@@ -230,14 +230,16 @@ export interface BotAvatarStatus {
 
 /**
  * Whether the Bot told the user something they have not seen. A finished run is not news: turns
- * the user did not start reach them only through what the server stamps as `messagedAt`.
+ * the user did not start reach them only through what the server stamps as `messagedAt`. A chat
+ * never opened (a Bot another Bot created) holds whatever it was sent.
  */
 export function botHasUnseenMessage(bot: {
   readonly botConfig?: { readonly messagedAt?: string | undefined } | null | undefined;
   readonly lastVisitedAt?: string | null | undefined;
 }): boolean {
   const messagedAt = Date.parse(bot.botConfig?.messagedAt ?? "");
-  if (Number.isNaN(messagedAt) || !bot.lastVisitedAt) return false;
+  if (Number.isNaN(messagedAt)) return false;
+  if (!bot.lastVisitedAt) return true;
   const lastVisitedAt = Date.parse(bot.lastVisitedAt);
   return Number.isNaN(lastVisitedAt) || messagedAt > lastVisitedAt;
 }
