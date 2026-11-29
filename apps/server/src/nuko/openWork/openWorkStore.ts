@@ -57,6 +57,16 @@ export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(functi
  * `reported` and `closed` are settled: the Bot owes nothing. The others are open; `ended` is
  * open until the Bot tells Julio the outcome and marks it, or closes it.
  */
+/** `by_julio`: who asked for the work. Rows from before 2 existed hold only 0 and 1. */
+export const OPEN_WORK_NOT_JULIO = 0;
+export const OPEN_WORK_BY_JULIO = 1;
+/** The attestation could not tell, so it may be Julio's request. */
+export const OPEN_WORK_ORIGIN_UNKNOWN = 2;
+export type OpenWorkOrigin =
+  | typeof OPEN_WORK_NOT_JULIO
+  | typeof OPEN_WORK_BY_JULIO
+  | typeof OPEN_WORK_ORIGIN_UNKNOWN;
+
 export type OpenWorkRowState = "running" | "needsInput" | "ended" | "reported" | "closed";
 
 export interface OpenWorkRow {
@@ -68,7 +78,7 @@ export interface OpenWorkRow {
   readonly run_id: string | null;
   readonly title: string;
   readonly machine: string | null;
-  readonly by_julio: number;
+  readonly by_julio: OpenWorkOrigin;
   readonly state: OpenWorkRowState;
   readonly outcome: NukoOpenWorkOutcome | null;
   readonly close_reason: string | null;
@@ -127,14 +137,15 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
     input: {
       readonly runId: string | null;
       readonly machine: string | null;
-      readonly byJulio: boolean;
+      /** Null keeps the item's origin, as a follow-up does. */
+      readonly byJulio: OpenWorkOrigin | null;
       readonly at: string;
     },
   ) {
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         run_id = ${input.runId}, machine = COALESCE(${input.machine}, machine),
-        by_julio = ${input.byJulio ? 1 : 0}, state = 'running', outcome = NULL,
+        by_julio = COALESCE(${input.byJulio}, by_julio), state = 'running', outcome = NULL,
         close_reason = NULL, closed_by = NULL, report_run_id = NULL, round = round + 1,
         changed_at = ${input.at}, ended_at = NULL, last_activity_at = ${input.at},
         last_read_at = NULL, unreported_woken = 0, stalled_woken = 0, escalated_at = NULL
@@ -157,7 +168,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly runId: string | null;
       readonly title: string;
       readonly machine: string | null;
-      readonly byJulio: boolean;
+      readonly byJulio: OpenWorkOrigin;
       readonly at: string;
     },
     kind: "assignment" | "followUp",
@@ -173,7 +184,7 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
             state, round, started_at, changed_at, last_activity_at
           ) VALUES (
             ${input.id}, ${input.botThreadId}, ${input.environmentId}, ${input.threadId},
-            ${input.runId}, ${input.title}, ${input.machine}, ${input.byJulio ? 1 : 0},
+            ${input.runId}, ${input.title}, ${input.machine}, ${input.byJulio},
             'running', 1, ${input.at}, ${input.at}, ${input.at}
           )
           ON CONFLICT (bot_thread_id, environment_id, thread_id) DO NOTHING
@@ -186,7 +197,10 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       // launch of work that already ended, was reported or was dismissed) changes nothing.
       if (input.runId !== null && existing.run_id === input.runId) return false;
       if (kind === "followUp" && !OPEN.includes(existing.state)) return false;
-      if (yield* reopen(existing, input)) return true;
+      // A follow-up keeps who asked for the work; Julio's own follow-up makes it his.
+      const byJulio =
+        kind === "assignment" || input.byJulio === OPEN_WORK_BY_JULIO ? input.byJulio : null;
+      if (yield* reopen(existing, { ...input, byJulio })) return true;
     }
     return false;
   });

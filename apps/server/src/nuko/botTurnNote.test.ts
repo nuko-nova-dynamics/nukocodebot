@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
@@ -228,6 +229,26 @@ it.effect("withholds approval from a late call just after an interrupted run", (
         nukoCallerRun: { ...scope.nukoCallerRun, enteredAt: DateTime.toEpochMillis(at) + 1000 },
       }),
     );
+    expect(render(metadata)).toContain("The server could not attest which run made this call.");
+    expect(render(metadata)).not.toContain(typed.text);
+  }),
+);
+
+it.effect("withholds the quote for a call at tool entry within the window after a run ended", () =>
+  Effect.gen(function* () {
+    const ended = { id: RunId.make("old"), ordinal: 1, startedAt: at, completedAt: at };
+    const currentRun = { id: typed.runId, ordinal: 2, startedAt: at, userMessageId: typed.id };
+    const service = {
+      ...threads(typed),
+      getThreadRecords: () => Effect.succeed({ messages: [typed], runs: [ended, currentRun] }),
+    } as unknown as ThreadManagement.ThreadManagementService["Service"];
+    const { nukoCallerRun: _run, ...unstamped } = scope;
+    // A wake starts the next run as soon as the last one settles; the call comes a second later.
+    yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
+    const metadata = yield* nukoCaptureWithThreads(service)(
+      "t3_thread_send",
+      nukoBotTurn(service, caller),
+    ).pipe(Effect.provideService(McpInvocationContext, unstamped));
     expect(render(metadata)).toContain("The server could not attest which run made this call.");
     expect(render(metadata)).not.toContain(typed.text);
   }),

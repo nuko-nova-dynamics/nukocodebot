@@ -224,6 +224,19 @@ const nukoBotTurnInputs = Effect.fn("Nuko.botTurnInputs")(function* (
   return { starter, steers, priorBotText };
 });
 
+/** Who started the Bot's run `runId`, by the same attestation; "unknown" when it cannot tell. */
+export const nukoBotTurnOrigin = (
+  threads: ThreadManagement.ThreadManagementService["Service"],
+  threadId: ThreadId,
+  runId: RunId,
+  enteredAt: number,
+) =>
+  nukoBotTurnInputs(threads, threadId, runId, enteredAt).pipe(
+    Effect.map((turn) =>
+      turn === undefined ? "unknown" : turn.starter === undefined ? "other" : "julio",
+    ),
+  );
+
 /** Whether the person's own message started the Bot's run `runId`, by the same attestation. */
 export const nukoBotTurnByPerson = (
   threads: ThreadManagement.ThreadManagementService["Service"],
@@ -231,8 +244,8 @@ export const nukoBotTurnByPerson = (
   runId: RunId,
   enteredAt: number,
 ) =>
-  nukoBotTurnInputs(threads, threadId, runId, enteredAt).pipe(
-    Effect.map((turn) => turn?.starter !== undefined),
+  nukoBotTurnOrigin(threads, threadId, runId, enteredAt).pipe(
+    Effect.map((origin) => origin === "julio"),
   );
 
 const nukoPriorBotText = Effect.fn("Nuko.priorBotText")(function* (
@@ -269,21 +282,21 @@ export const nukoCaptureBotTurn = Effect.gen(function* () {
   return nukoCaptureWithThreads(service._tag === "Some" ? service.value : undefined);
 });
 
+// Tools that read the caller's run: the quote and open-work tools, and the open-work mark.
+const CALLER_RUN_TOOLS = new Set([
+  "t3_thread_send",
+  "t3_thread_send_attachments",
+  "t3_thread_launch",
+  "create_threads",
+  "delegate_task",
+  "t3_bot_open_work_reported",
+]);
+
 export const nukoCaptureWithThreads = (
   threads: ThreadManagement.ThreadManagementService["Service"] | undefined,
 ) =>
   function <A, E, R>(tool: string, effect: Effect.Effect<A, E, R>) {
-    if (
-      threads === undefined ||
-      ![
-        "t3_thread_send",
-        "t3_thread_send_attachments",
-        "t3_thread_launch",
-        "create_threads",
-        "delegate_task",
-      ].includes(tool)
-    )
-      return effect;
+    if (threads === undefined || !CALLER_RUN_TOOLS.has(tool)) return effect;
     return Effect.gen(function* () {
       const context = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       if (context._tag === "None" || context.value.thread?.bot !== true) return yield* effect;

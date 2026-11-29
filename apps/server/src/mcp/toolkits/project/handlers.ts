@@ -1,4 +1,5 @@
 import { nukoAgentPrompt } from "../../../nuko/botTurnNote.ts"; // nuko:
+import { nukoLinkedBotLaunch } from "../../../nuko/linkedBotLaunchMode.ts"; // nuko:
 import {
   CommandId,
   MessageId,
@@ -470,7 +471,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
               "A Bot's workers run in auto or full-access. Omit runtimeMode to inherit yours.",
           });
         let startedRuntimeMode =
-          projectDefaults !== undefined && input.runtimeMode === undefined && !botLaunch
+          projectDefaults !== undefined &&
+          input.runtimeMode === undefined &&
+          !botLaunch &&
+          !nukoLinkedBotLaunch(scope) // nuko:
             ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
                 Effect.orElseSucceed(() => runtimeMode),
               )

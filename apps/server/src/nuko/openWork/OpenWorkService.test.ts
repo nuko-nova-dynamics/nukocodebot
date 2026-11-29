@@ -15,10 +15,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as BotService from "../../bots/BotService.ts";
+import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
 import * as OpenWork from "./OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
@@ -109,6 +111,8 @@ const world = () => {
   const refuseWakes = { now: false };
   /** Bot runs Julio's own message started, as PR #34's attestation reads them. */
   const julioRuns = new Set<string>();
+  /** Bot runs a watch update started, attested as not Julio's. */
+  const wakeRuns = new Set<string>();
 
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
@@ -118,7 +122,8 @@ const world = () => {
       filter: { messageRunIds?: ReadonlyArray<RunId> } = {},
     ) => {
       const run = filter.messageRunIds?.[0];
-      if (run === undefined || !julioRuns.has(run))
+      const woken = run !== undefined && wakeRuns.has(run);
+      if (run === undefined || (!julioRuns.has(run) && !woken))
         return Effect.succeed({ runs: [], turnItems: [], messages: [] } as never);
       return Effect.succeed({
         runs: [{ id: run, ordinal: 1, startedAt: DateTime.makeUnsafe(START), completedAt: null }],
@@ -128,8 +133,8 @@ const world = () => {
         messages: [
           {
             id: `m-${run}`,
-            createdBy: "user",
-            creationSource: "web",
+            createdBy: woken ? "agent" : "user",
+            creationSource: woken ? "server" : "web",
             text: "How did it go?",
             attachments: [],
             createdAt: DateTime.makeUnsafe(START),
@@ -229,7 +234,19 @@ const world = () => {
       Effect.flatMap(use),
       Effect.provide(OpenWork.layer.pipe(Layer.provide(dependencies))),
     );
-  return { shells, runs, starts, sent, replies, wakes, messaged, refuseWakes, julioRuns, start };
+  return {
+    shells,
+    runs,
+    starts,
+    sent,
+    replies,
+    wakes,
+    messaged,
+    refuseWakes,
+    julioRuns,
+    wakeRuns,
+    start,
+  };
 };
 
 const sendMessage = (sender: ThreadId, target: ThreadId, runId: RunId, id = "message-1") =>
@@ -325,6 +342,61 @@ it.effect("reminds with the id, refuses a mark Julio never heard, and settles a 
           }),
           { status: "reported" },
         );
+        assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("checks a mark made in a watch-woken turn against what reached Julio", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    const scope = {
+      environmentId: EnvironmentId.make("env-home"),
+      capabilities: new Set<never>(),
+      issuedAt: 0,
+      requestNamespace: "test",
+      thread: { bot: true, threadId: bot, providerSessionId: "s", providerInstanceId: "claude" },
+      client: undefined,
+    } as unknown as McpInvocationContext["Service"];
+    const shells = {
+      getThreadShell: (threadId: ThreadId) => Effect.succeed(w.shells.get(threadId) ?? null),
+    } as unknown as ThreadManagementService.ThreadManagementService["Service"];
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        // As the MCP intake runs the tool: the scope carries the Bot's run from tool entry.
+        const mark = (botThreadId: ThreadId, id: string) =>
+          nukoCaptureWithThreads(shells)(
+            "t3_bot_open_work_reported",
+            McpInvocationContext.pipe(
+              Effect.flatMap(({ nukoCallerRun }) =>
+                service.markReported({ botThreadId, id, callerRun: nukoCallerRun ?? null }),
+              ),
+            ),
+          ).pipe(Effect.provideService(McpInvocationContext, scope));
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        const id = openWorkOf(w.shells.get(bot))[0]!.id;
+        assert.include((yield* mark(bot, id)) as { refused: string }, {
+          refused: "It has not ended yet. Mark it once it ends and Julio has the outcome.",
+        });
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        yield* service.onMilestone(settled(worker, workerRun));
+        // The worker's result wakes the Bot as soon as its last turn settled.
+        const wakeRun = RunId.make("run-bot-wake");
+        w.shells.get(bot)!.activeRunId = wakeRun;
+        w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "completed" });
+        w.runs.set(`${bot}:${wakeRun}`, { ordinal: 2, status: "running" });
+        yield* TestClock.adjust(1000);
+        assert.include((yield* mark(bot, id)) as { refused: string }, {
+          refused:
+            "Julio has not heard the outcome from you in this turn. Tell him with send_to_user first, then mark it.",
+        });
+        assert.include((yield* mark(other, id)) as { refused: string }, {
+          refused: `You have no open item "${id}".`,
+        });
+        w.sent.set(`${bot}:${wakeRun}`, [{ text: "The login test is fixed.", at: START + 1000 }]);
+        assert.deepStrictEqual(yield* mark(bot, id), { status: "reported" });
         assert.deepStrictEqual(openWorkOf(w.shells.get(bot)), []);
       }),
     );
@@ -675,5 +747,44 @@ it.effect("keeps a local worker waiting while another of its requests is still o
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
       }),
     );
+  }).pipe(provideSql),
+);
+
+it.effect("reminds as Julio's request unless the work was attested as someone else's", () =>
+  Effect.gen(function* () {
+    const reminder = Effect.fnUntraced(function* (origin: "julio" | "wake" | "unknown") {
+      const w = world();
+      if (origin === "julio") w.julioRuns.add(botRun);
+      if (origin === "wake") w.wakeRuns.add(botRun);
+      yield* TestClock.setTime(START);
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          yield* service.onMilestone(settled(worker, workerRun));
+          // A wake leads the Bot to a follow-up on the same worker, in a turn Julio did not start.
+          const wakeRun = RunId.make("run-bot-wake");
+          const nextRun = RunId.make("run-worker-2");
+          w.shells.get(bot)!.activeRunId = wakeRun;
+          w.wakeRuns.add(wakeRun);
+          w.runs.set(`${worker}:${nextRun}`, { ordinal: 2, status: "running" });
+          yield* service.onDomainEvent(sendMessage(bot, worker, nextRun, "message-2"));
+          w.runs.set(`${worker}:${nextRun}`, { ordinal: 2, status: "completed" });
+          yield* service.onMilestone(settled(worker, nextRun));
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* service.sweep;
+        }),
+      );
+      assert.lengthOf(w.wakes, 1);
+      return w.wakes[0]!.text;
+    });
+    const julio = yield* reminder("julio");
+    assert.include(julio, "Julio asked for it");
+    assert.notInclude(julio, "t3_bot_open_work_close");
+    const unknown = yield* reminder("unknown");
+    assert.notInclude(unknown, "Julio asked for it");
+    assert.notInclude(unknown, "t3_bot_open_work_close");
+    assert.include(unknown, "Tell him the outcome with send_to_user");
+    assert.include(yield* reminder("wake"), "A routine result nobody asked for");
   }).pipe(provideSql),
 );
