@@ -13,7 +13,7 @@ import { nukoIsJulioMessage } from "../botCreateTool.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { acme, botId, commandFor, makeRoutineWorld, model, scratch } from "./RoutineTestkit.ts";
-import { insertOccurrence } from "./routineStore.ts";
+import { insertOccurrence, lastStartedAt } from "./routineStore.ts";
 import { routineLaunches } from "./routineTasks.ts";
 
 const fifteenMinutes = { type: "interval", everyMs: 15 * 60_000 } as const;
@@ -412,6 +412,207 @@ it.effect("lists a routine's latest runs, newest first, saying why one was skipp
           ["skipped", null, "The last run was still working.", null],
           ["settled", "attention", "CI on main is red.", runThread],
         ],
+      );
+    }),
+  );
+});
+
+it.effect("takes a run's result only once its background work has reported back (#85)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      world.threads.get(worker)!.pendingBackgroundTasks = [{ taskId: "verify", kind: "command" }];
+      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+      assert.isTrue(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: first.id,
+          outcome: "completed",
+        }),
+      );
+      // A restart while the work runs records nothing either.
+      yield* routines.reconcile();
+      assert.isNull((yield* routineOf(routine.task.id)).lastResult);
+      assert.lengthOf(world.sent, 0);
+
+      // The report's turn ends while the server is down; the restart reads that turn.
+      world.threads.get(worker)!.pendingBackgroundTasks = [];
+      world.startReportRun(worker);
+      world.finishRun(worker, "completed", "The merge failed.");
+      yield* routines.reconcile();
+      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.text, "The merge failed.");
+      assert.lengthOf(world.sent, 1);
+      assert.include(world.sent[0]!.text, "The merge failed.");
+    }),
+  );
+});
+
+it.effect("lets a later turn of the run replace its recorded result (#85)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.kind, "attention");
+
+      const report = world.startReportRun(worker, "delegated");
+      world.finishRun(worker, "completed", "Merged and verified.\nNOTHING TO REPORT");
+      // The Bot continues the run before the report's end is handled; the report still counts,
+      // even while the Bot's turn runs.
+      world.startReportRun(worker, { kind: "system" });
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: report.id,
+        outcome: "completed",
+      });
+      world.finishRun(worker, "completed", "Looked into it.");
+      // A replayed end of the first turn does not bring its stale result back.
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+      const result = (yield* routineOf(routine.task.id)).lastResult;
+      assert.strictEqual(result?.kind, "nothing");
+      assert.strictEqual(result?.text, "Merged and verified.");
+      assert.lengthOf(world.sent, 1);
+    }),
+  );
+});
+
+it.effect("leaves a turn someone else started in the run to the Bot", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      const first = world.finishRun(worker, "completed", "CI on main is red.");
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+      const followUp = world.startReportRun(worker, { kind: "system" });
+      world.finishRun(worker, "completed", "Fixed it.");
+      assert.isFalse(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: followUp.id,
+          outcome: "completed",
+        }),
+      );
+      // Nor is the report of work the follow-up started.
+      const report = world.startReportRun(worker);
+      world.finishRun(worker, "completed", "Its tests passed.");
+      assert.isFalse(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: report.id,
+          outcome: "completed",
+        }),
+      );
+      assert.strictEqual(
+        (yield* routineOf(routine.task.id)).lastResult?.text,
+        "CI on main is red.",
+      );
+    }),
+  );
+});
+
+it.effect("ends a waiting run without a result once the Bot continues it", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      world.threads.get(worker)!.pendingBackgroundTasks = [{ taskId: "verify", kind: "command" }];
+      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+
+      world.threads.get(worker)!.pendingBackgroundTasks = [];
+      world.startReportRun(worker, { kind: "system" });
+      world.finishRun(worker, "completed", "Looked into it.");
+      yield* routines.reconcile();
+      const after = yield* routineOf(routine.task.id);
+      assert.isNull(after.lastResult);
+      assert.strictEqual(
+        after.lastSkip?.reason,
+        "Someone else continued this run before it had a result.",
+      );
+      // Its worker started, so it still counts toward a webhook routine's hourly limit.
+      assert.isNotNull(yield* lastStartedAt(yield* SqlClient.SqlClient, routine.task.id));
+    }),
+  );
+});
+
+it.effect("records no result for a turn handled after the Bot continued the run", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+      world.startReportRun(worker, { kind: "system" });
+      world.finishRun(worker, "completed", "Looked into it.");
+      assert.isTrue(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: first.id,
+          outcome: "completed",
+        }),
+      );
+      assert.isNull((yield* routineOf(routine.task.id)).lastResult);
+      assert.lengthOf(world.sent, 0);
+    }),
+  );
+});
+
+it.effect("records a result past a pull request watch whose checks finished", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Open the PR." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      world.threads.get(worker)!.pendingBackgroundTasks = [
+        { taskId: "pull-request-watch:github.com/acme/app#1", kind: "monitor" },
+      ];
+      const first = world.finishRun(worker, "completed", "Opened PR #1; its checks passed.");
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+      assert.strictEqual(
+        (yield* routineOf(routine.task.id)).lastResult?.text,
+        "Opened PR #1; its checks passed.",
       );
     }),
   );

@@ -5,6 +5,8 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationV2CreationSource,
+  type OrchestrationV2Notification,
+  type OrchestrationV2PendingBackgroundTask,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -50,11 +52,15 @@ interface FakeThread {
   deletedAt: string | null;
   modelSelection: ModelSelection;
   runtimeMode: "full-access";
+  activeRunId: RunId | null;
+  pendingBackgroundTasks: Array<OrchestrationV2PendingBackgroundTask>;
 }
 
 interface FakeRun {
   readonly id: RunId;
+  readonly ordinal: number;
   readonly userMessageId: MessageId;
+  readonly startedAt: DateTime.Utc | null;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
 }
 
@@ -67,6 +73,8 @@ interface FakeMessage {
   readonly createdBy: "user" | "agent";
   readonly creationSource: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId;
+  readonly notification?: OrchestrationV2Notification;
+  readonly delegatedCompletion?: { readonly parentRunId: RunId };
 }
 
 /** Threads, runs and messages the routine code reads and writes, kept in memory. */
@@ -98,6 +106,8 @@ export const makeRoutineWorld = () => {
       deletedAt: null,
       modelSelection: model,
       runtimeMode: "full-access",
+      activeRunId: null,
+      pendingBackgroundTasks: [],
       ...fields,
     };
     threads.set(id, thread);
@@ -114,14 +124,16 @@ export const makeRoutineWorld = () => {
     messages.set(threadId, list);
   };
 
-  /** A worker's turn ends with `reply`, without anyone being told yet. */
+  /** A worker's latest turn ends with `reply`, without anyone being told yet. */
   const finishRun = (
     threadId: ThreadId,
     status: FakeRun["status"],
     reply: string | null,
   ): FakeRun => {
-    const run = (runs.get(threadId) ?? [])[0]!;
+    const run = (runs.get(threadId) ?? []).at(-1)!;
     run.status = status;
+    const thread = threads.get(threadId);
+    if (thread?.activeRunId === run.id) thread.activeRunId = null;
     if (reply !== null) {
       addMessage(threadId, {
         id: MessageId.make(`reply:${threadId}:${clock}`),
@@ -132,6 +144,39 @@ export const makeRoutineWorld = () => {
         creationSource: "provider",
       });
     }
+    return run;
+  };
+
+  /**
+   * Background work reports back into the worker and starts its next turn; "delegated" is an
+   * async delegate's completion, which carries no notification.
+   */
+  const startReportRun = (
+    threadId: ThreadId,
+    source: OrchestrationV2Notification["source"] | "delegated" = { kind: "command" },
+  ): FakeRun => {
+    const list = runs.get(threadId)!;
+    const messageId = MessageId.make(`report:${threadId}:${clock}`);
+    const run: FakeRun = {
+      id: RunId.make(`run:${threadId}:${list.length + 1}`),
+      ordinal: list.length + 1,
+      userMessageId: messageId,
+      startedAt: DateTime.makeUnsafe(clock),
+      status: "running",
+    };
+    list.push(run);
+    threads.get(threadId)!.activeRunId = run.id;
+    addMessage(threadId, {
+      id: messageId,
+      runId: run.id,
+      role: "user",
+      text: "Command finished",
+      createdBy: "agent",
+      creationSource: "server",
+      ...(source === "delegated"
+        ? { delegatedCompletion: { parentRunId: list[0]!.id } }
+        : { notification: { source, outcome: "completed", summary: "Command finished" } }),
+    });
     return run;
   };
 
@@ -148,7 +193,15 @@ export const makeRoutineWorld = () => {
           });
           const messageId = input.initialMessage!.messageId!;
           const runId = RunId.make(`run:${threadId}`);
-          runs.set(threadId, [{ id: runId, userMessageId: messageId, status: "running" }]);
+          runs.set(threadId, [
+            {
+              id: runId,
+              ordinal: 1,
+              userMessageId: messageId,
+              startedAt: DateTime.makeUnsafe(clock),
+              status: "running",
+            },
+          ]);
           addMessage(threadId, {
             id: messageId,
             runId,
@@ -262,6 +315,7 @@ export const makeRoutineWorld = () => {
     bot,
     addThread,
     finishRun,
+    startReportRun,
     setDeliverWakes: (value: boolean) => {
       deliverWakes = value;
     },

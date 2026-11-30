@@ -2,6 +2,7 @@ import { nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2Notification,
   type OrchestrationV2Run,
   type ProjectId,
   type Routine,
@@ -17,6 +18,7 @@ import {
   type ScheduledTaskUpsertSchedule,
   type ThreadId,
 } from "@t3tools/contracts";
+import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -53,6 +55,7 @@ import {
 import {
   ensureRoutineTables,
   findOccurrence,
+  HANDED_OFF_REASON,
   findOccurrenceByThread,
   findRoutineOwner,
   insertRoutineOwner,
@@ -95,6 +98,14 @@ const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
 
 // Clients keep runs this recent quiet; a run's thread finishes long before.
 const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
+
+const BACKGROUND_REPORT_SOURCES = new Set<OrchestrationV2Notification["source"]["kind"]>([
+  "command",
+  "monitor",
+  "background_task",
+  "subagent",
+  "delegated_task",
+]);
 
 export class RoutineService extends Context.Service<
   RoutineService,
@@ -400,10 +411,10 @@ const make = Effect.gen(function* () {
       bot.archivedAt !== null
     ) {
       // Upstream does not wake an archived Bot either.
-      yield* markWake(sql, occurrenceId, "dropped");
+      yield* markWake(sql, occurrence, "dropped");
       return;
     }
-    const wakeId = `routine-wake:${occurrenceId}`;
+    const wakeId = occurrence.wakeId;
     yield* (
       threads
         .sendToThread({
@@ -432,16 +443,69 @@ const make = Effect.gen(function* () {
         messageIds: [MessageId.make(wakeId)],
       })
       .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-    if (messages.length > 0) yield* markWake(sql, occurrenceId, "sent");
+    if (messages.length > 0) yield* markWake(sql, occurrence, "sent");
   });
+
+  /**
+   * The turns that make up a routine run, oldest first: the one its prompt started, then each one
+   * its own background work started by reporting back, until a turn someone else started, such as
+   * the Bot following up (`handedOff`). A report that never started a turn brings nothing.
+   */
+  const ownRuns = Effect.fn("RoutineService.ownRuns")(function* (occurrence: Occurrence) {
+    const none = { own: [] as Array<OrchestrationV2Run>, handedOff: false };
+    if (occurrence.threadId === null) return none;
+    const { runs } = yield* threads.getThreadRecords(occurrence.threadId, ["runs"]);
+    const sorted = runs.toSorted((left, right) => left.ordinal - right.ordinal);
+    const first = sorted.findIndex((run) => run.userMessageId === occurrence.messageId);
+    if (first === -1) return none;
+    const { messages } = yield* threads.getThreadRecords(occurrence.threadId, ["messages"], {
+      messageIds: sorted.slice(first + 1).map((run) => run.userMessageId),
+    });
+    const starts = new Map(messages.map((message) => [message.id, message]));
+    const own = [sorted[first]!];
+    for (const run of sorted.slice(first + 1)) {
+      if (run.startedAt === null) continue;
+      const start = starts.get(run.userMessageId);
+      const source = start?.notification?.source.kind;
+      if (
+        start?.delegatedCompletion === undefined &&
+        (source === undefined || !BACKGROUND_REPORT_SOURCES.has(source))
+      )
+        return { own, handedOff: true };
+      own.push(run);
+    }
+    return { own, handedOff: false };
+  });
+
+  /** A run someone else continued before it had a result ends without one. */
+  const abandonHandedOff = (occurrence: Occurrence) =>
+    markOccurrence(sql, occurrence.occurrenceId, "abandoned", HANDED_OFF_REASON).pipe(
+      Effect.andThen(notify),
+    );
 
   const finish = Effect.fn("RoutineService.finish")(function* (
     occurrence: Occurrence,
     run: OrchestrationV2Run,
     outcome: "completed" | "failed" | "interrupted" | "cancelled",
+    /** False once someone else continued the run: no later turn of the run is coming. */
+    awaitLaterTurns = true,
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    // Work the run left running reports back in a later turn, and that turn brings the result.
+    if (
+      awaitLaterTurns &&
+      shell !== null &&
+      shell.deletedAt === null &&
+      shell.archivedAt === null &&
+      ((shell.activeRunId != null && shell.activeRunId !== run.id) ||
+        // A pull request watch stays listed after its checks finish; it holds only while awaited.
+        (shell.pendingBackgroundTasks ?? []).some(
+          (task) => task.awaited === true || !isPullRequestWatchTask(task),
+        ))
+    )
+      return;
     const { messages: replies } = yield* threads.getThreadRecords(threadId, ["messages"], {
       messageRunIds: [run.id],
       messageRoles: ["assistant"],
@@ -455,11 +519,12 @@ const make = Effect.gen(function* () {
         )
         .at(-1)?.text ?? null;
     const result = classifyRoutineRun({ outcome, finalReply });
-    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     const title = shell?.title ?? "A routine";
     const environmentId = yield* environment.getEnvironmentId;
+    // A replaced result wakes the Bot itself: the night's failure notice is already written.
     const reported =
       result.kind !== "nothing" &&
+      occurrence.state !== "settled" &&
       Option.isSome(maintenance) &&
       (yield* sql`
         SELECT 1 FROM scheduled_tasks
@@ -488,6 +553,7 @@ const make = Effect.gen(function* () {
             outcome: result,
           });
     const settled = yield* settleOccurrence(sql, occurrence, {
+      runOrdinal: run.ordinal,
       kind: result.kind,
       text: result.text,
       at: DateTime.formatIso(yield* DateTime.now),
@@ -504,7 +570,7 @@ const make = Effect.gen(function* () {
     yield* threads
       .dispatch({
         type: "thread.visit",
-        commandId: CommandId.make(`routine-visit:${occurrence.occurrenceId}`),
+        commandId: CommandId.make(`routine-visit:${occurrence.occurrenceId}:${run.ordinal}`),
         threadId,
         visitedAt: DateTime.formatIso(yield* DateTime.now),
       })
@@ -519,12 +585,15 @@ const make = Effect.gen(function* () {
     function* ({ threadId, runId, outcome }) {
       const occurrence = yield* findOccurrenceByThread(sql, threadId);
       if (occurrence === null) return false;
-      const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
-      const run = runs[0];
-      // A later turn in the worker, such as the Bot following up, is upstream's to report.
-      if (run === undefined || run.userMessageId !== occurrence.messageId) return false;
-      // Replays and the reconcile pass record nothing twice; the run is still handled.
-      yield* finish(occurrence, run, outcome);
+      // A later turn someone else started, such as the Bot following up, is upstream's to report.
+      const { own, handedOff } = yield* ownRuns(occurrence);
+      if (handedOff) yield* abandonHandedOff(occurrence);
+      const run = own.find((candidate) => candidate.id === runId);
+      if (run === undefined) return false;
+      // Replays and the reconcile pass record nothing twice; the run is still handled. Once
+      // someone else continued the run, only a run that already has a result takes a newer one.
+      if (!handedOff || occurrence.state === "settled")
+        yield* finish(occurrence, run, outcome, !handedOff);
       return true;
     },
     (effect) =>
@@ -657,12 +726,13 @@ const make = Effect.gen(function* () {
         occurrence = (yield* findOccurrence(sql, occurrence.occurrenceId)) ?? occurrence;
       }
       if (occurrence.state === "running" && occurrence.threadId !== null) {
-        const { runs } = yield* threads
-          .getThreadRecords(occurrence.threadId, ["runs"])
-          .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-        const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
+        const { own, handedOff } = yield* ownRuns(occurrence).pipe(
+          Effect.orElseSucceed(() => ({ own: [], handedOff: false })),
+        );
+        const run = own.at(-1);
+        if (handedOff) yield* abandonHandedOff(occurrence);
         // Settled while the server was down, or just before its end was recorded.
-        if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
+        else if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
           yield* finish(occurrence, run, terminalOutcome(run.status));
         }
       }
