@@ -56,3 +56,18 @@ export function nukoPresentsWith(
   if (kind === null) return true;
   return nukoNotifyDecision({ settings: bot.botConfig.notifications, kind, now }) === "notify";
 }
+
+/**
+ * A Bot's message notification names the Bot and shows the start of what it said; null leaves any
+ * other notification as it was. `body` is null when the server kept no preview (empty, or it
+ * opened with a secret).
+ */
+export function nukoBotMessageWords(
+  thread: NukoBotCandidate<{ readonly messagePreview?: string | undefined }> & {
+    readonly title: string;
+  },
+  notification: "input" | "completion",
+): { readonly title: string; readonly body: string | null } | null {
+  if (notification !== "completion" || !nukoIsBot(thread)) return null;
+  return { title: thread.title, body: thread.botConfig.messagePreview ?? null };
+}

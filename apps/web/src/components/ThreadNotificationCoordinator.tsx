@@ -44,6 +44,9 @@ import {
 import { toastManager } from "./ui/toast";
 import { isQuietRoutineRun } from "../nuko/routines/routineNotifications"; // nuko:
 import { nukoPresents } from "../nuko/notifications/threadNotifications"; // nuko:
+import { nukoBotMessageWords } from "../nuko/notifications/threadNotifications.logic"; // nuko:
+import { BotAvatar } from "./bot/BotAvatar"; // nuko:
+import { nukoBotNotificationIcon } from "../nuko/notifications/botNotificationIcon"; // nuko:
 
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
@@ -147,8 +150,10 @@ export function startThreadNotifications(
     if (!nukoPresents(registry, environmentId, state.raw, kind, status)) return; // nuko:
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
+    const botWords = nukoBotMessageWords(state.raw, kind); // nuko:
     const title =
-      kind === "completion"
+      botWords?.title ?? // nuko:
+      (kind === "completion"
         ? m(msg("Thread completed"))
         : status === "approval"
           ? m(msg("Approval needed"))
@@ -158,7 +163,8 @@ export function startThreadNotifications(
               ? m(msg("Thread failed"))
               : status === "request"
                 ? m(msg("Guest request"))
-                : m(msg("Input needed"));
+                : m(msg("Input needed")));
+    const body = botWords === null ? thread.title : (botWords.body ?? m(msg("Sent you a message"))); // nuko:
     if (hasNotificationSound(mode)) {
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
@@ -175,11 +181,18 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: body,
         data: {
           hideCopyButton: true,
           leadingIcon:
-            kind === "completion" ? (
+            botWords !== null ? ( // nuko:
+              <BotAvatar
+                threadId={thread.id}
+                choice={state.raw.botConfig?.avatar}
+                state="idle"
+                size={16}
+              />
+            ) : kind === "completion" ? (
               <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
             ) : status === "approval" ? (
               <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
@@ -212,27 +225,34 @@ export function startThreadNotifications(
       Notification.permission !== "granted"
     )
       return;
-    try {
-      const notification = new Notification(title, {
-        body: thread.title,
-        tag: threadNotificationTag(environmentId, thread.id),
-        silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
-      });
-      trackNotification(environmentId, thread.id, notification);
-      notification.addEventListener("click", () => {
-        notification.close();
-        window.focus();
-        void window.desktopBridge?.revealWindow().catch(() => undefined);
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: thread.id },
+    const show = (icon: string | undefined) => {
+      // The icon can take a moment; a window focused meanwhile already shows the thread.
+      if (document.visibilityState === "visible" && document.hasFocus()) return;
+      try {
+        const notification = new Notification(title, {
+          body,
+          ...(icon === undefined ? {} : { icon }),
+          tag: threadNotificationTag(environmentId, thread.id),
+          silent: true,
+          // Windows drops clicks after a toast moves into Notification Center.
+          requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
         });
-      });
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
-    }
+        trackNotification(environmentId, thread.id, notification);
+        notification.addEventListener("click", () => {
+          notification.close();
+          window.focus();
+          void window.desktopBridge?.revealWindow().catch(() => undefined);
+          void router.navigate({
+            to: "/$environmentId/$threadId",
+            params: { environmentId, threadId: thread.id },
+          });
+        });
+      } catch {
+        // Some browsers expose Notification but reject desktop presentation.
+      }
+    };
+    if (botWords === null) show(undefined);
+    else void nukoBotNotificationIcon(thread.id, state.raw.botConfig?.avatar).then(show); // nuko:
   };
 
   const observeThreads = (
