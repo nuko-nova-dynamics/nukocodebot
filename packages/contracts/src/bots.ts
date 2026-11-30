@@ -52,6 +52,54 @@ export const BotAvatarChoice = Schema.Struct({
 });
 export type BotAvatarChoice = typeof BotAvatarChoice.Type;
 
+/**
+ * Set on a linked sender that is a Bot, so a client paired only to the receiving server can show it
+ * as that Bot. Its name is the sender's `title`.
+ */
+export const NukoLinkedBot = Schema.Struct({
+  avatar: Schema.optional(BotAvatarChoice),
+});
+export type NukoLinkedBot = typeof NukoLinkedBot.Type;
+
+/** A Bot as a chat shows it: its name and avatar. */
+export interface NukoBotIdentity {
+  readonly threadId: ThreadId;
+  readonly name: string;
+  readonly avatar: BotAvatarChoice | null;
+}
+
+/** The Bot a linked sender says it is, or null when it does not say. */
+export function nukoLinkedBotIdentity(sender: {
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly nukoBot?: NukoLinkedBot | undefined;
+}): NukoBotIdentity | null {
+  return sender.nukoBot === undefined
+    ? null
+    : { threadId: sender.threadId, name: sender.title, avatar: sender.nukoBot.avatar ?? null };
+}
+
+/**
+ * Whether a message's sender is a Bot: its thread shell decides when this client has it, and
+ * otherwise what its linked server said.
+ */
+export function nukoSenderBot(
+  shell:
+    | {
+        readonly id: ThreadId;
+        readonly title: string;
+        readonly botConfig?: { readonly avatar?: BotAvatarChoice | undefined } | null | undefined;
+      }
+    | null
+    | undefined,
+  linked: NukoBotIdentity | null,
+): NukoBotIdentity | null {
+  if (shell == null) return linked;
+  return shell.botConfig == null
+    ? null
+    : { threadId: shell.id, name: shell.title, avatar: shell.botConfig.avatar ?? null };
+}
+
 export const ThreadBotConfig = Schema.Struct({
   enabled: Schema.Literal(true),
   /** Worker threads surface only when they need input; their other updates stay quiet. */

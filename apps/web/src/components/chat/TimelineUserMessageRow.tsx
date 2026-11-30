@@ -8,6 +8,8 @@ import {
   type EnvironmentId,
   isThreadMoveMessage,
   type MessageId,
+  nukoLinkedBotIdentity, // nuko:
+  nukoSenderBot, // nuko:
   type ScheduledTaskId,
   type ServerProviderSkill,
   ThreadId,
@@ -552,7 +554,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const fromAgent = userMessage.attribution === "agent";
   const senderShell = useQuietThreadShell(fromAgent ? senderRef : null);
   // Another Bot talks like a person: its message shows in full under its name and avatar.
-  const senderBot = fromAgent && senderShell?.botConfig != null ? senderShell : null;
+  const senderBot = fromAgent
+    ? nukoSenderBot(
+        senderShell,
+        row.message.linkedSender ? nukoLinkedBotIdentity(row.message.linkedSender) : null,
+      ) // nuko:
+    : null;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = fromAgent && senderBot === null;
   const [expanded, setExpanded] = useState(false);
@@ -970,12 +977,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           className="me-1 flex items-center gap-1.5 text-xs font-medium text-foreground/80"
         >
           <BotAvatar
-            threadId={senderBot.id}
-            choice={senderBot.botConfig?.avatar}
+            threadId={senderBot.threadId}
+            choice={senderBot.avatar}
             state="idle"
             size={18}
           />
-          <span className="min-w-0 truncate">{senderBot.title}</span>
+          <span className="min-w-0 truncate">{senderBot.name}</span>
         </div>
       ) : null}
       {userMessage.attribution === "t3code" ? (
@@ -1029,7 +1036,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             {folded
               ? senderLabel
               : senderBot !== null
-                ? senderBot.title
+                ? senderBot.name
                 : userMessage.guestName === undefined
                   ? gt("You", { $context: "author of the user's own message" })
                   : gt("{name} (guest)", { name: userMessage.guestName })}

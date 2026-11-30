@@ -332,6 +332,16 @@ export const scenarios: ReadonlyArray<Scenario> = [
       const homeWorkers = r.threads(ctx.home, said.at);
       if (homeWorkers.length > 0)
         fail("The Bot also started a thread on its own machine", homeWorkers);
+      // A phone paired only to the worker's server shows the launch message as the Bot's.
+      const [launch] = ctx.remote.query<Row>(
+        `SELECT json_extract(payload_json, '$.linkedSender') AS sender
+         FROM orchestration_v2_projection_messages WHERE thread_id = ? AND message_id = ?`,
+        worker,
+        worker,
+      );
+      const sender = JSON.parse(String(launch?.sender ?? "null"));
+      if (sender?.threadId !== ctx.botThreadId || sender.nukoBot === undefined)
+        fail("The worker's first message does not name the Bot that sent it", launch);
       const watched = ctx.watchesSeen.some(
         (seen) =>
           seen.at >= said.at &&

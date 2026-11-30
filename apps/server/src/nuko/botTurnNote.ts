@@ -1,4 +1,9 @@
-import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
+import {
+  type BotAvatarChoice,
+  nukoIsBot,
+  NukoLinkedBot,
+  type NukoBotCandidate,
+} from "@t3tools/contracts";
 import {
   isBotChatMessage,
   MessageId,
@@ -13,6 +18,8 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
@@ -297,6 +304,24 @@ export const nukoForwardBotTurn = Effect.fn("Nuko.forwardBotTurn")(function* (
 
 const BOT_TURN_HEADER = "x-nuko-bot-turn";
 const WORKER_TURN_HEADER = "x-nuko-bot-worker-turn";
+const BOT_SENDER_HEADER = "x-nuko-bot-sender";
+
+/** Marks a forwarded call's sender as a Bot, so the other server's clients can show it as one. */
+export const nukoLinkedBot = (
+  caller: NukoBotCandidate<{ readonly avatar?: BotAvatarChoice | undefined }> | undefined,
+): { readonly nukoBot?: NukoLinkedBot } =>
+  nukoIsBot(caller, true)
+    ? { nukoBot: caller.botConfig.avatar === undefined ? {} : { avatar: caller.botConfig.avatar } }
+    : {};
+
+const decodeLinkedBot = Schema.decodeUnknownOption(Schema.fromJsonString(NukoLinkedBot));
+
+function readPeerBot(headers: Readonly<Record<string, string | undefined>>) {
+  const encoded = headers[BOT_SENDER_HEADER];
+  if (encoded === undefined || !/^[a-z0-9_-]{1,512}$/iu.test(encoded)) return {};
+  const bot = decodeLinkedBot(Buffer.from(encoded, "base64url").toString());
+  return Option.isSome(bot) ? { nukoBot: bot.value } : {};
+}
 
 function withoutWorkerContext(note: string): string {
   const origin = nukoHasStandingAuthority(note) ? note.slice(ACTS_FOR_ME_NOTE.length + 1) : note;
@@ -305,11 +330,18 @@ function withoutWorkerContext(note: string): string {
   return origin;
 }
 
-export const nukoPeerTurnHeader = (sender: Parameters<typeof nukoCopyBotTurn>[0]) => {
+export const nukoPeerTurnHeader = (
+  sender: Parameters<typeof nukoCopyBotTurn>[0] & { readonly nukoBot?: NukoLinkedBot | undefined },
+) => {
+  const bot =
+    sender.nukoBot === undefined
+      ? {}
+      : { [BOT_SENDER_HEADER]: Buffer.from(JSON.stringify(sender.nukoBot)).toString("base64url") };
   const note = sender.nukoBotTurnNote;
-  if (note === undefined) return {};
+  if (note === undefined) return bot;
   const base = withoutWorkerContext(note);
   return {
+    ...bot,
     [BOT_TURN_HEADER]: Buffer.from(base).toString("base64url"),
     ...(base === note ? {} : { [WORKER_TURN_HEADER]: Buffer.from(note).toString("base64url") }),
   };
@@ -320,11 +352,13 @@ export function nukoReadPeerTurnHeader(
   access: string,
   environmentId: EnvironmentId | undefined,
 ) {
-  if (access !== "full-access" || environmentId === undefined) return {};
+  // Whether the sender is a Bot only changes how clients show its message, so any link may say it.
+  const bot = readPeerBot(headers);
+  if (access !== "full-access" || environmentId === undefined) return bot;
   const encoded = headers[WORKER_TURN_HEADER] ?? headers[BOT_TURN_HEADER];
-  if (encoded === undefined || !/^[a-z0-9_-]{1,8192}$/iu.test(encoded)) return {};
+  if (encoded === undefined || !/^[a-z0-9_-]{1,8192}$/iu.test(encoded)) return bot;
   const note = Buffer.from(encoded, "base64url").toString();
-  if (note.length > 2048 || /[\r\n\v\f\u0085\u2028\u2029]/u.test(note)) return {};
+  if (note.length > 2048 || /[\r\n\v\f\u0085\u2028\u2029]/u.test(note)) return bot;
   const origin = nukoHasStandingAuthority(note) ? note.slice(ACTS_FOR_ME_NOTE.length + 1) : note;
   const prefix = [
     `${NOT_PERSON} ${STEER_CONTEXT} `,
@@ -336,8 +370,8 @@ export function nukoReadPeerTurnHeader(
     /^The person's own message to "(?:[^"\\]|\\.)*"(?: \[truncated\])? at [0-9T:.Z-]+(?<body>.*)$/u.exec(
       quote,
     );
-  if (holdsSecretValue(message?.groups?.body ?? quote)) return {};
-  return { nukoBotTurnNote: note };
+  if (holdsSecretValue(message?.groups?.body ?? quote)) return bot;
+  return { ...bot, nukoBotTurnNote: note };
 }
 
 export function nukoWithoutBotTurn<T extends object>(input: T): T {

@@ -23,6 +23,7 @@ import {
   nukoCaptureWithThreads,
   nukoForwardBotTurn,
   nukoIncomingBotTurn,
+  nukoLinkedBot,
   nukoPeerTurnHeader,
   nukoReadPeerTurnHeader,
 } from "./botTurnNote.ts";
@@ -573,3 +574,19 @@ it.effect("does not relay a bare yes without a visible Bot message", () =>
     expect(note.nukoBotTurnNote).not.toContain('"yes"');
   }),
 );
+
+it("tells a linked server its sender is a Bot, with the avatar, whatever the link's access", () => {
+  const avatar = { shape: "cat", color: "#ff8800" } as const;
+  const sender = nukoLinkedBot({ ...caller, botConfig: { avatar } });
+  expect(sender).toEqual({ nukoBot: { avatar } });
+  expect(nukoLinkedBot({ ...caller, lineage: { parentThreadId: "nico" } })).toEqual({});
+  const headers = nukoPeerTurnHeader(sender);
+  expect(nukoReadPeerTurnHeader(headers, "read-only", scope.environmentId)).toEqual(sender);
+  expect(
+    nukoReadPeerTurnHeader(
+      { "x-nuko-bot-sender": Buffer.from('{"avatar":{"shape":"x"}}').toString("base64url") },
+      "full-access",
+      scope.environmentId,
+    ),
+  ).toEqual({});
+});
