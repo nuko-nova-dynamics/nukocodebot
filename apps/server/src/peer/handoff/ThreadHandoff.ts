@@ -568,6 +568,8 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const NUKO_BOT_STAYS = "A Bot stays on its machine. Move one of its workers instead."; // nuko:
+
   const notFound = () =>
     new ThreadHandoffError({ reason: "not_found", message: "The thread was not found." });
 
@@ -654,6 +656,10 @@ const make = Effect.gen(function* () {
       if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
         return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
       }
+      // nuko: a move carries no Bot settings, so the destination would get a plain thread.
+      if (thread.botConfig != null) {
+        return yield* new ThreadHandoffError({ reason: "refused", message: NUKO_BOT_STAYS });
+      }
       const current = thread.handoff?.state ?? null;
       if (current === "pending" || current === "departing" || current === "departed") {
         return yield* new ThreadHandoffError({
@@ -721,6 +727,10 @@ const make = Effect.gen(function* () {
       // Moving on over a broader link would shed the limit this thread arrived with.
       if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
         return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
+      }
+      // nuko: a move carries no Bot settings, so the destination would get a plain thread.
+      if (thread.botConfig != null) {
+        return yield* new ThreadHandoffError({ reason: "refused", message: NUKO_BOT_STAYS });
       }
       const current = thread.handoff?.state ?? null;
       if (current === "pending" || current === "departing" || current === "departed") {

@@ -924,7 +924,8 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
     ),
   );
 
-  it.effect("suggests rerunning with --github-token when an unauthenticated release 404s", () =>
+  // nuko: Nuko never downloads upstream's GitHub releases, so it refuses before any request.
+  it.effect("refuses an exact version without a Nuko release source", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -970,7 +971,7 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
 
       assert.equal(
         error.message,
-        "No release archive was found for t3@99.0.0. If it's behind auth, run `t3 update 99.0.0 --yes --github-token $(gh auth token)`.",
+        "Nuko updates require a configured update mirror, or an exact version with T3CODE_RELEASE_BASE_URL.",
       );
     }).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),
