@@ -650,11 +650,11 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       }
       // nuko: the download came from this source without a GitHub token, so GitHub advice can't help.
       if (releaseBaseUrl) {
-        // A signed source URL carries its token in the query or user info: show neither.
+        // A signed source URL can carry its token in user info, path or query: show only the host.
         const source = URL.parse(releaseBaseUrl);
         return Effect.fail(
           new CliUpdateError({
-            reason: `No release archive was found for t3@${targetVersion}${source === null ? "" : ` at ${source.origin}${source.pathname}`}.`,
+            reason: `No release archive was found for t3@${targetVersion}${source === null ? "" : ` at ${source.origin}`}.`,
           }),
         );
       }

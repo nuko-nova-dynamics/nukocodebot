@@ -1026,7 +1026,7 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
 
       assert.include(
         error.message,
-        "No release archive was found for t3@99.0.0 at https://release.example/download.",
+        "No release archive was found for t3@99.0.0 at https://release.example.",
       );
       assert.notInclude(error.message, "GitHub");
       assert.notInclude(error.message, "github-token");
@@ -1038,7 +1038,7 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
         PATH: "",
         GH_TOKEN: "gh-secret",
         T3CODE_RELEASE_BASE_URL:
-          "https://user:source-secret@release.example/download?sig=source-secret",
+          "https://user:source-secret@release.example/source-secret/download?sig=source-secret",
       }),
     ),
   );
