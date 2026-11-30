@@ -1,3 +1,4 @@
+import { nukoQuestionDispatch } from "../../../nuko/botQuestionAnswer.ts"; // nuko:
 import {
   type CommandId,
   type RuntimeRequestId,
@@ -286,7 +287,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         const { threads, projection } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
-        });
+        }).pipe(nukoQuestionDispatch); // nuko:
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",

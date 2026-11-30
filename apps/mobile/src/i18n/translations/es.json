@@ -2753,6 +2753,8 @@
   "238165089411e488": "Por ejemplo, Jefe de seguridad",
   "b13ba4128570c310": "Jefe",
   "e6ce476b62c3e42a": "{name} es el jefe",
+  "7785f6db67ad4845": "Actúa por mí",
+  "0f843d30f54604b6": "Permite que este bot responda las preguntas de sus agentes y apruebe comandos y cambios de archivos permitidos en su espacio de trabajo, en sus propias carpetas temporales y en los proyectos asignados al bot. Las rutas protegidas y los permisos más amplios aún requieren tu aprobación. El servidor comprueba el comando y las rutas indicadas. Los scripts del espacio de trabajo conservan su acceso habitual.",
   "a3161ee9d04eb235": "Reporta a",
   "fc6e51a54537a50a": "Nadie",
   "6cb42af803489edd": "{name} (jefe)",

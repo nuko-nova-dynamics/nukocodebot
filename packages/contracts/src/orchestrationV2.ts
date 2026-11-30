@@ -1,4 +1,8 @@
-import { nukoBotTurnFields, nukoRenderBotTurnNote } from "./nuko/botTurnNote.ts"; // nuko:
+import {
+  nukoBotLaunchOriginFields,
+  nukoBotTurnFields,
+  nukoRenderBotTurnNote,
+} from "./nuko/botTurnNote.ts"; // nuko:
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
@@ -131,6 +135,7 @@ export const OrchestrationV2LinkOrigin = Schema.Struct({
   sessionId: TrimmedNonEmptyString,
   label: Schema.String,
   access: Schema.optional(AuthMcpClientAccess),
+  ...nukoBotLaunchOriginFields, // nuko:
 });
 export type OrchestrationV2LinkOrigin = typeof OrchestrationV2LinkOrigin.Type;
 

@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
 
+import { ThreadId } from "../baseSchemas.ts";
+
+export const nukoBotLaunchOriginFields = {
+  nukoBotThreadId: Schema.optional(ThreadId),
+};
+
 export const nukoBotTurnFields = {
   nukoBotTurnNote: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
 };

@@ -196,7 +196,7 @@ const make = Effect.gen(function* () {
             environmentId: scope.environmentId,
             threadId: caller.id,
             title: caller.title,
-            ...(yield* nukoForwardBotTurn(threads, caller, toolName)), // nuko:
+            ...(yield* nukoForwardBotTurn(threads, caller, toolName, args)), // nuko:
           };
     return yield* peers.call({
       environmentId,

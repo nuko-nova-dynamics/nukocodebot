@@ -1,3 +1,4 @@
+import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import type {
@@ -12241,6 +12242,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
         });
       }
+      const answerContext = yield* nukoQuestionAnswerContext(answers, providerSession?.driver); // nuko:
       if (runtimeRequest.responseCapability.type === "message") {
         if (resolvedNodeStatus === "cancelled") return;
         let dispatchMode: Extract<
@@ -12285,6 +12287,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
           createdBy: "user" as const,
           creationSource: "server" as const,
+          ...answerContext.message(replies.join("\n\n")), // nuko:
           dispatchMode,
         };
         yield* dispatchMessage(answer, events, effects);
@@ -12318,6 +12321,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...(command.decision === undefined ? {} : { decision: command.decision }),
             ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
             ...(answers === undefined ? {} : { answers }),
+            ...(answerContext.live === undefined ? {} : { answers: answerContext.live }), // nuko:
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);

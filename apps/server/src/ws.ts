@@ -1,3 +1,4 @@
+import { nukoClientAuthorityEditor } from "./nuko/actsForMe.ts"; // nuko:
 import {
   AgentToolsListError,
   GitCommandError,
@@ -2113,7 +2114,10 @@ export const layerWsRpc = (
                             currentSession.scopes.includes(AuthProvidersManageScope),
                         },
                       )
-                  ).pipe(Effect.provide(intakeContext)),
+                  ).pipe(
+                    nukoClientAuthorityEditor(currentSession.scopes),
+                    Effect.provide(intakeContext),
+                  ), // nuko:
                 )
                 .pipe(
                   Effect.tap((result) =>

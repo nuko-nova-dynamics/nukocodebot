@@ -68,6 +68,7 @@ export const NukoBotTitle = TrimmedNonEmptyString.check(
  * none of them and reads the same. Reporting is its own relation, apart from worker grouping.
  */
 export const NukoBotChainFields = {
+  actsForMe: Schema.optional(Schema.Literal(true)),
   /** The Bot this one reports to. Absent: it reports to the chief, if there is one. */
   reportsTo: Schema.optional(ThreadId),
   title: Schema.optional(NukoBotTitle),
@@ -94,6 +95,7 @@ export const NukoBotChainFields = {
  * `removeProject` change one entry of its projects, so two edits at once cannot undo each other.
  */
 export const NukoBotChainUpdate = Schema.Struct({
+  actsForMe: Schema.optional(Schema.Boolean),
   reportsTo: Schema.optional(Schema.NullOr(ThreadId)),
   title: Schema.optional(Schema.NullOr(NukoBotTitle)),
   chief: Schema.optional(Schema.Boolean),
@@ -115,6 +117,7 @@ export const NukoBotChainUpdate = Schema.Struct({
 export type NukoBotChainUpdate = typeof NukoBotChainUpdate.Type;
 
 export interface NukoChainConfig {
+  readonly actsForMe?: true | undefined;
   readonly reportsTo?: string | undefined;
   readonly title?: string | undefined;
   readonly chief?: true | undefined;
@@ -226,6 +229,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   update: NukoBotChainUpdate,
 ): C {
   const {
+    actsForMe: oldActsForMe,
     reportsTo: oldReportsTo,
     title: oldTitle,
     chief: oldChief,
@@ -260,6 +264,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(reportsTo == null ? {} : { reportsTo }),
     ...(title == null ? {} : { title }),
     ...(chief === true ? { chief } : {}),
+    ...((update.actsForMe ?? oldActsForMe) === true ? { actsForMe: true } : {}),
     ...(notifications == null ? {} : { notifications }),
     ...(messagedKind == null ? {} : { messagedKind }),
     ...(messagePreview == null ? {} : { messagePreview }),

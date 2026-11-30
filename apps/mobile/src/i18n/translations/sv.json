@@ -2757,6 +2757,8 @@
   "238165089411e488": "Till exempel Säkerhetschef",
   "b13ba4128570c310": "Chef",
   "e6ce476b62c3e42a": "{name} är chef",
+  "7785f6db67ad4845": "Agerar åt mig",
+  "0f843d30f54604b6": "Den här boten kan svara på sina arbetares frågor och godkänna tillåtna kommandon och filändringar i deras arbetsyta, deras egna tillfälliga mappar och botens tilldelade projekt. Skyddade sökvägar och bredare behörigheter kräver fortfarande ditt godkännande. Servern kontrollerar kommandot och de angivna sökvägarna. Skript i arbetsytan behåller sin vanliga åtkomst.",
   "a3161ee9d04eb235": "Rapporterar till",
   "fc6e51a54537a50a": "Ingen",
   "6cb42af803489edd": "{name} (chef)",

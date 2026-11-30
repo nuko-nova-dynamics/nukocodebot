@@ -2757,6 +2757,8 @@
   "238165089411e488": "Such as Head of security",
   "b13ba4128570c310": "Chief",
   "e6ce476b62c3e42a": "{name} is the chief",
+  "7785f6db67ad4845": "Acts for me",
+  "0f843d30f54604b6": "Lets this Bot answer its workers' questions and approve eligible commands and file changes in their workspace, their own scratch or temporary folders, and its assigned projects. Protected paths and broader permissions still need you. The server checks the command and named paths. Workspace scripts keep their usual access.",
   "a3161ee9d04eb235": "Reports to",
   "fc6e51a54537a50a": "No one",
   "6cb42af803489edd": "{name}, the chief",

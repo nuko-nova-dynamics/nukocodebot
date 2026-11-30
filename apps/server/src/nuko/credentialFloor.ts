@@ -9,7 +9,11 @@ const START = String.raw`(?:^|[\s'"=:(@<>|;&])`;
 // A shell variable whose name says it holds a secret, such as $GITHUB_TOKEN or ${DB_PASSWORD}.
 const SECRET_VARIABLE = String.raw`\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?)[A-Z0-9_]*\}?`;
 // The last part of a path, when its name says it holds a token or credentials.
-const SECRET_FILE_NAME = String.raw`[^\s'"/]*(?:token|credential|secret|auth|session|cookie|api[_-]?key|password|passwd)[^\s'"/]*(?=$|[\s'"|;&)>])`;
+const SECRET_FILE_STEM = String.raw`(?:token|credential|secret|auth|session|cookie|api[_-]?key|password|passwd)`;
+const SECRET_FILE_NAME = String.raw`[^\s'"/]*${SECRET_FILE_STEM}[^\s'"/]*(?=$|[\s'"|;&)>])`;
+const SECRET_BASENAME = new RegExp(SECRET_FILE_STEM, "iu");
+
+export const namesCredentialFile = (path: string) => SECRET_BASENAME.test(path.split("/").at(-1)!);
 const NETWORK_TOOL = String.raw`\b(?:curl|wget|nc|ncat|netcat|socat|scp|sftp|rsync|ftp|telnet|ssh|http|https|xh)\b`;
 
 const OP_COMMAND = String.raw`(?:^|[;&|(]\s*|\bsudo\s+|/)op\s+`;

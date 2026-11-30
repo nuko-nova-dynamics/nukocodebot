@@ -2757,6 +2757,8 @@
   "238165089411e488": "Etwa Leitung Sicherheit",
   "b13ba4128570c310": "Chef",
   "e6ce476b62c3e42a": "{name} ist der Chef",
+  "7785f6db67ad4845": "Handelt für mich",
+  "0f843d30f54604b6": "Dieser Bot darf Fragen seiner Worker beantworten und zulässige Befehle und Dateiänderungen im Arbeitsbereich der Worker, in deren eigenen temporären Ordnern und in zugewiesenen Projekten genehmigen. Geschützte Pfade und weitergehende Berechtigungen erfordern weiterhin deine Zustimmung. Der Server prüft den Befehl und die genannten Pfade. Skripte im Arbeitsbereich behalten ihre üblichen Zugriffsrechte.",
   "a3161ee9d04eb235": "Berichtet an",
   "fc6e51a54537a50a": "Niemand",
   "6cb42af803489edd": "{name} (Chef)",

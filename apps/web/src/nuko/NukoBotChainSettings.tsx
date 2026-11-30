@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import {
+  AuthSettingsWriteScope,
   NUKO_BOT_TITLE_MAX_CHARS,
   type NukoBotChainUpdate,
   nukoBotTree,
@@ -14,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
+import { useEnvironmentScope } from "~/state/session";
 
 import { Input } from "~/components/ui/input";
 import { Label } from "~/components/ui/label";
@@ -36,6 +38,10 @@ const NO_ONE = "";
 /** A Bot's title, whom it reports to, and whether it is the chief, on its page. */
 export function NukoBotChainSettings(props: { threadRef: ScopedThreadRef; canWrite: boolean }) {
   const gt = useGT();
+  const canChangeAuthority = useEnvironmentScope(
+    props.threadRef.environmentId,
+    AuthSettingsWriteScope,
+  );
   const shells = useQuietThreadShells();
   const setChain = useOrchestrationCommand(threadEnvironment.setNukoBotChain, {
     reportFailure: false,
@@ -128,6 +134,24 @@ export function NukoBotChainSettings(props: { threadRef: ScopedThreadRef; canWri
               : undefined
           }
           onCheckedChange={(checked) => save({ chief: checked })}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="nuko-bot-acts-for-me">{gt("Acts for me")}</Label>
+          <p id="nuko-bot-acts-for-me-description" className="text-muted-foreground text-xs">
+            {gt(
+              "Lets this Bot answer its workers' questions and approve eligible commands and file changes in their workspace, their own scratch or temporary folders, and its assigned projects. Protected paths and broader permissions still need you. The server checks the command and named paths. Workspace scripts keep their usual access.",
+            )}
+          </p>
+        </div>
+        <Switch
+          id="nuko-bot-acts-for-me"
+          aria-describedby="nuko-bot-acts-for-me-description"
+          size="sm"
+          checked={self.botConfig?.actsForMe === true}
+          disabled={!props.canWrite || !canChangeAuthority}
+          onCheckedChange={(actsForMe) => save({ actsForMe })}
         />
       </div>
       {isChief ? null : (

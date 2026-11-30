@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import {
+  AuthSettingsWriteScope,
   NUKO_BOT_TITLE_MAX_CHARS,
   type NukoBotChainUpdate,
   nukoBotTree,
@@ -15,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react-native";
 import { useState } from "react";
+import { useEnvironmentScope } from "../../state/session";
 
 import { AppTextInput as TextInput } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
@@ -31,6 +33,10 @@ export function NukoBotChainSection(props: {
   readonly canWrite: boolean;
 }) {
   const gt = useGT();
+  const canChangeAuthority = useEnvironmentScope(
+    props.threadRef.environmentId,
+    AuthSettingsWriteScope,
+  );
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const setChain = useAtomCommand(threadEnvironment.setNukoBotChain, { reportFailure: false });
   const bots = groupBots(shells).bots.filter(
@@ -107,6 +113,17 @@ export function NukoBotChainSection(props: {
           value={isChief}
           disabled={!props.canWrite || (chief !== undefined && !isChief)}
           onValueChange={(checked) => save({ chief: checked })}
+        />
+      </ListSection>
+      <ListSection>
+        <ListToggleRow
+          label={gt("Acts for me")}
+          description={gt(
+            "Lets this Bot answer its workers' questions and approve eligible commands and file changes in their workspace, their own scratch or temporary folders, and its assigned projects. Protected paths and broader permissions still need you. The server checks the command and named paths. Workspace scripts keep their usual access.",
+          )}
+          value={self.botConfig?.actsForMe === true}
+          disabled={!props.canWrite || !canChangeAuthority}
+          onValueChange={(actsForMe) => save({ actsForMe })}
         />
       </ListSection>
       {isChief ? null : (

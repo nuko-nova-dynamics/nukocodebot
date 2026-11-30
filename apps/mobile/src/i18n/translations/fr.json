@@ -2753,6 +2753,8 @@
   "238165089411e488": "Par exemple, Responsable sécurité",
   "b13ba4128570c310": "Chef",
   "e6ce476b62c3e42a": "{name} est le chef",
+  "7785f6db67ad4845": "Agit pour moi",
+  "0f843d30f54604b6": "Ce bot peut répondre aux questions de ses agents et approuver les commandes et modifications de fichiers autorisées dans leur espace de travail, dans leurs propres dossiers temporaires et dans les projets qui lui sont attribués. Les chemins protégés et les autorisations plus larges nécessitent toujours votre accord. Le serveur vérifie la commande et les chemins indiqués. Les scripts de l’espace de travail conservent leurs accès habituels.",
   "a3161ee9d04eb235": "Rend compte à",
   "fc6e51a54537a50a": "Personne",
   "6cb42af803489edd": "{name} (chef)",

@@ -26,6 +26,7 @@ import type * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { NukoAuthorityEditor } from "./actsForMe.ts";
 import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 
@@ -63,6 +64,11 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   if (update === undefined) return;
   if (!nukoIsBot(thread, true))
     return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
+  if (update.actsForMe !== undefined) {
+    const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
+    if (editor._tag === "None" || !editor.value)
+      return yield* Effect.fail("Only Julio can change Acts for me from the Bot page.");
+  }
   const { messagedKind, messagePreview, progress, openWork, openWorkHidden, ...settings } = update;
   if (
     progress !== undefined &&
@@ -138,6 +144,8 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
   command: ThreadCreate,
   projectionStore: Store,
 ) {
+  if (command.botConfig?.actsForMe === true)
+    return yield* Effect.fail("Set Acts for me after creating the Bot.");
   const update = command.botConfig === undefined ? null : nukoChainOfConfig(command.botConfig);
   if (update === null) return;
   const bots = yield* liveRoster(projectionStore);
@@ -181,8 +189,10 @@ export const NUKO_ORGANIZE_ONLY_KEYS = ["nukoBotChain", "nukoApprovalQuestions"]
 const BOT_APPROVAL_PREFIX = "nuko-bot-approval:";
 
 /** The command id of a Bot's answer to a worker's approval, which names the Bot. */
-export const nukoBotApprovalCommandId = (botId: ThreadId, unique: string) =>
-  CommandId.make(`${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:${unique}`);
+export const nukoBotApprovalCommandId = (botId: ThreadId, unique: string, needsAuthority = false) =>
+  CommandId.make(
+    `${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:${needsAuthority ? "authority:" : ""}${unique}`,
+  );
 
 const approvingBot = (command: OrchestrationV2ServerCommand) => {
   if (command.type !== "runtime-request.respond") return undefined;
@@ -219,6 +229,13 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
   const asked = (bot.botConfig.approvalQuestions ?? []).some(
     (open) => open.threadId === command.threadId && open.requestId === command.requestId,
   );
+  if (
+    command.decision === "accept" &&
+    command.commandId.startsWith(`${BOT_APPROVAL_PREFIX}${encodeURIComponent(botId)}:authority:`) &&
+    bot.botConfig.actsForMe !== true
+  ) {
+    return "Julio turned off Acts for me before this approval was accepted.";
+  }
   if (command.decision !== "decline" && asked) {
     return "The Bot asked Julio about this approval, so only he can accept it.";
   }
@@ -319,6 +336,7 @@ const ChainBot = Schema.Struct({
 
 /** What t3_bot_memory_read adds: the Bot's own title, its place in the chain, and its projects. */
 export const NukoMemoryReadFields = {
+  actsForMe: Schema.optional(Schema.Literal(true)),
   title: Schema.optional(Schema.String),
   chief: Schema.optional(Schema.Boolean),
   reportsTo: Schema.optional(ChainBot),
@@ -366,5 +384,6 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
     ...(reports.length === 0 ? {} : { reportsToYou: reports.map(chainBot) }),
     ...(yield* nukoMemoryReadProjects(me, roster, scope.environmentId)),
     ...nukoMemoryReadOpenWork(me.botConfig?.openWork),
+    ...(me.botConfig?.actsForMe === true ? { actsForMe: true as const } : {}),
   };
 });

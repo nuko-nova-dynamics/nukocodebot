@@ -108,7 +108,12 @@ export const layer = McpToolAccess.toLayer(
               commandId,
               messageId,
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-              ...(yield* nukoAgentPrompt(caller, undefined, input.message ?? "")), // nuko:
+              ...(yield* nukoAgentPrompt(
+                caller,
+                undefined,
+                input.message ?? "",
+                projection.thread,
+              )), // nuko:
               attachments,
               mode: "auto",
               createdBy: "agent",

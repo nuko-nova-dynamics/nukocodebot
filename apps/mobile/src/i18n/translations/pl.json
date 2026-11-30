@@ -2757,6 +2757,8 @@
   "238165089411e488": "Na przykład Szef bezpieczeństwa",
   "b13ba4128570c310": "Szef",
   "e6ce476b62c3e42a": "{name} jest szefem",
+  "7785f6db67ad4845": "Działa w moim imieniu",
+  "0f843d30f54604b6": "Ten bot może odpowiadać na pytania swoich agentów oraz zatwierdzać dozwolone polecenia i zmiany plików w ich obszarze roboczym, ich własnych folderach tymczasowych oraz w przydzielonych mu projektach. Chronione ścieżki i szersze uprawnienia nadal wymagają Twojej zgody. Serwer sprawdza polecenie i wskazane ścieżki. Skrypty w obszarze roboczym zachowują swoje zwykłe uprawnienia.",
   "a3161ee9d04eb235": "Podlega",
   "fc6e51a54537a50a": "Nikt",
   "6cb42af803489edd": "{name} (szef)",

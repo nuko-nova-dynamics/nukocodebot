@@ -3843,6 +3843,7 @@ const make = Effect.gen(function* () {
             threadManagement,
             parent?.thread,
             scope.client?.senderThread,
+            target.thread,
           )), // nuko:
           attachments: [],
           mode,

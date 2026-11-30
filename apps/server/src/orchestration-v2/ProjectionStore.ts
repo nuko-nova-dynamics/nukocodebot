@@ -1,3 +1,4 @@
+import { type NukoBotQuoteFilter, nukoResolveBotQuoteFilter } from "../nuko/botQuoteProjection.ts"; // nuko:
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import { NUKO_CHAT_OUTPUT_KEY } from "@t3tools/contracts"; // nuko:
 import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
@@ -386,7 +387,8 @@ const PROMPT_NARROWING_BLOCKING_FILTERS = [
   "turnItemStatuses",
 ] as const satisfies ReadonlyArray<keyof ProjectionRecordFilter>;
 
-export interface ProjectionRecordFilter {
+export interface ProjectionRecordFilter extends NukoBotQuoteFilter {
+  // nuko:
   readonly providerThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly providerTurnIds?: ReadonlyArray<ProviderTurnId>;
   readonly providerTurnAttemptIds?: ReadonlyArray<RunAttemptId>;
@@ -7202,16 +7204,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       fields,
       filter,
     ) =>
-      sql.withTransaction(readCanonicalProjection(threadId, undefined, fields, filter)).pipe(
-        Effect.map(
-          (projection) =>
-            Object.fromEntries([
-              ["thread", projection.thread],
-              ...fields.map((field) => [field, projection[field]]),
-            ]) as ProjectionRecords<(typeof fields)[number]>,
-        ),
-        Effect.mapError(controlReadError(threadId)),
-      );
+      sql
+        .withTransaction(
+          nukoResolveBotQuoteFilter(sql, threadId, filter).pipe(
+            // nuko:
+            Effect.flatMap((resolved) =>
+              readCanonicalProjection(threadId, undefined, fields, resolved),
+            ),
+          ),
+        )
+        .pipe(
+          Effect.map(
+            (projection) =>
+              Object.fromEntries([
+                ["thread", projection.thread],
+                ...fields.map((field) => [field, projection[field]]),
+              ]) as ProjectionRecords<(typeof fields)[number]>,
+          ),
+          Effect.mapError(controlReadError(threadId)),
+        );
 
     const getRunProviderRecords: ProjectionStoreV2Shape["getRunProviderRecords"] = Effect.fn(
       "ProjectionStore.getRunProviderRecords",

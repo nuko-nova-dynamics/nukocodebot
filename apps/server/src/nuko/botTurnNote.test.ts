@@ -196,12 +196,13 @@ it.effect("carries the source Bot turn over the linked sender header", () =>
   Effect.gen(function* () {
     const source = yield* capture(nukoForwardBotTurn(threads(typed), caller, "t3_thread_send"));
     const headers = nukoPeerTurnHeader(source);
-    const received = yield* nukoIncomingBotTurn(
-      threads(typed),
-      undefined,
-      nukoReadPeerTurnHeader(headers, "full-access", scope.environmentId),
-    );
-    expect(received).toEqual(source);
+    const received = yield* nukoIncomingBotTurn(threads(typed), undefined, {
+      environmentId: scope.environmentId,
+      threadId: caller.id,
+      title: caller.title,
+      ...nukoReadPeerTurnHeader(headers, "full-access", scope.environmentId),
+    });
+    expect(received.nukoBotTurnNote).toBe(source.nukoBotTurnNote);
     expect(render(received)).toContain('"Mmm ok $auto-gone-fishing"');
   }),
 );
@@ -370,3 +371,205 @@ it("keeps both ends of a capped prior Bot reply with a marked gap", () => {
   const note = nukoBotTurnNote(caller.title, typed, [], prior);
   expect(note).toMatch(/Plan start.*\[truncated\].*Should I merge #42 and deploy\?/u);
 });
+
+const incidentRun = RunId.make("run-38");
+const relayRun = RunId.make("run-41");
+const utc = (time: string) => DateTime.makeUnsafe(`2026-11-30T${time}Z`);
+const yes = {
+  ...typed,
+  runId: incidentRun,
+  createdAt: utc("05:08:42"),
+  updatedAt: utc("05:08:42"),
+  text: "yes",
+};
+const question = "Should I delete the Coder workspace setup on vostro and buypower too? Yes / No";
+const incidentThreads = (
+  steer: typeof yes | undefined,
+  relayed = false,
+  options: {
+    streaming?: boolean;
+    queued?: typeof yes;
+    oldQuestion?: boolean;
+    noQuestion?: boolean;
+  } = {},
+) => {
+  const runId = relayed ? relayRun : incidentRun;
+  const service = {
+    getThreadShell: () => Effect.succeed({ activeRunId: runId } as never),
+    getThreadRecords: (_id, _fields, filter) =>
+      Effect.succeed({
+        runs:
+          filter?.nukoQuotePreviousRun !== undefined
+            ? [{ id: incidentRun, completedAt: utc(options.oldQuestion ? "04:59:00" : "05:10:00") }]
+            : [
+                {
+                  id: RunId.make("run-37"),
+                  ordinal: 37,
+                  startedAt: utc("05:00:00"),
+                  completedAt: utc("05:08:03"),
+                },
+                {
+                  id: incidentRun,
+                  ordinal: 38,
+                  startedAt: utc("05:08:04"),
+                  completedAt: utc("05:10:00"),
+                },
+                ...(relayed
+                  ? [{ id: relayRun, ordinal: 41, startedAt: utc("05:11:00"), completedAt: null }]
+                  : []),
+              ],
+        messages:
+          filter?.nukoQuoteTimeRange !== undefined
+            ? [options.queued, relayed ? steer : undefined].filter(
+                (message) => message !== undefined,
+              )
+            : filter?.messageRunIds?.includes(incidentRun)
+              ? [
+                  steer,
+                  {
+                    ...yes,
+                    id: MessageId.make("private"),
+                    role: "assistant",
+                    createdAt: utc("05:08:38"),
+                    updatedAt: utc("05:08:39"),
+                    streaming: options.streaming ?? false,
+                    text: "Should I delete a different folder?",
+                  },
+                ].filter((message) => message !== undefined)
+              : [],
+        turnItems: filter?.turnItemTypes?.includes("dynamic_tool")
+          ? options.noQuestion || filter.turnItemRunId !== incidentRun
+            ? []
+            : [
+                {
+                  type: "dynamic_tool",
+                  status: "completed",
+                  toolName: "mcp__t3-code__send_to_user",
+                  output: JSON.stringify({ sentMessage: question }),
+                  completedAt: utc(options.oldQuestion ? "04:58:35" : "05:08:35"),
+                },
+              ]
+          : [
+              { type: "notification", ordinal: 0 },
+              ...(steer && !relayed
+                ? [
+                    {
+                      type: "user_message",
+                      inputIntent: "steer",
+                      ordinal: 1,
+                      messageId: steer.id,
+                    },
+                  ]
+                : []),
+            ],
+      } as never),
+  } satisfies Pick<
+    ThreadManagement.ThreadManagementServiceShape,
+    "getThreadShell" | "getThreadRecords"
+  >;
+  const contextAt = (time: string) => ({
+    ...scope,
+    nukoCallerRun: { id: runId, enteredAt: DateTime.toEpochMillis(utc(time)) },
+  });
+  return { service, contextAt };
+};
+
+it.effect(
+  "attests Julio's 05:08:42 steer on a notification run at the launch 23 seconds later",
+  () =>
+    Effect.gen(function* () {
+      const { service, contextAt } = incidentThreads(yes);
+      const source = yield* nukoForwardBotTurn(service, caller, "t3_thread_launch").pipe(
+        Effect.provideService(McpInvocationContext, contextAt("05:09:05")),
+      );
+      expect(source.nukoBotTurnNote).not.toContain("different folder");
+      expect(source.nukoBotTurnNote).toBe(
+        `This Bot's turn was not started by a message from the person. The person steered this run before the call. The person's own message to "Nico" at 2026-11-30T05:08:42.000Z: "yes" The Bot had said: "${question}".`,
+      );
+      expect(
+        nukoReadPeerTurnHeader(nukoPeerTurnHeader(source), "full-access", scope.environmentId),
+      ).toEqual(source);
+    }),
+);
+
+it.effect("omits late and foreign steers from a known notification run", () =>
+  Effect.gen(function* () {
+    for (const steer of [
+      undefined,
+      { ...yes, createdAt: utc("05:09:06") },
+      { ...yes, threadId: ThreadId.make("different") },
+      { ...yes, senderThreadId: ThreadId.make("other-bot") },
+      { ...yes, runId: relayRun },
+    ]) {
+      const { service, contextAt } = incidentThreads(steer);
+      const note = yield* nukoBotTurn(service, caller).pipe(
+        Effect.provideService(McpInvocationContext, contextAt("05:09:05")),
+      );
+      expect(note.nukoBotTurnNote).toBe(
+        "This Bot's turn was not started by a message from the person.",
+      );
+    }
+  }),
+);
+
+it.effect("labels a prior run's recent yes as context and expires it after five minutes", () =>
+  Effect.gen(function* () {
+    const { service, contextAt } = incidentThreads(yes, true);
+    const note = yield* nukoBotTurn(service, { ...caller, botConfig: { actsForMe: true } }).pipe(
+      Effect.provideService(McpInvocationContext, contextAt("05:11:24")),
+    );
+    expect(note.nukoBotTurnNote).toMatch(/^Julio gave this Bot standing authority/u);
+    expect(note.nukoBotTurnNote).toContain("not necessarily about this request");
+    expect(note.nukoBotTurnNote).toContain(`"yes" The Bot had said: "${question}".`);
+    expect(
+      nukoReadPeerTurnHeader(nukoPeerTurnHeader(note), "full-access", scope.environmentId),
+    ).toEqual(note);
+    const expired = yield* nukoBotTurn(service, caller).pipe(
+      Effect.provideService(McpInvocationContext, contextAt("05:13:43")),
+    );
+    expect(expired.nukoBotTurnNote).toBe(
+      "This Bot's turn was not started by a message from the person.",
+    );
+  }),
+);
+
+it.effect("a streaming private reply cannot erase the question Julio saw", () =>
+  Effect.gen(function* () {
+    const { service, contextAt } = incidentThreads(yes, false, { streaming: true });
+    const note = yield* nukoBotTurn(service, caller).pipe(
+      Effect.provideService(McpInvocationContext, contextAt("05:09:05")),
+    );
+    expect(note.nukoBotTurnNote).toContain(`"yes" The Bot had said: "${question}".`);
+  }),
+);
+
+it.effect(
+  "looks up a visible question older than five minutes and uses a newer queued answer",
+  () =>
+    Effect.gen(function* () {
+      const no = {
+        ...yes,
+        id: MessageId.make("queued-no"),
+        runId: RunId.make("queued-42"),
+        createdAt: utc("05:10:35"),
+        text: "no",
+      };
+      const { service, contextAt } = incidentThreads(yes, true, { queued: no, oldQuestion: true });
+      const note = yield* nukoBotTurn(service, caller).pipe(
+        Effect.provideService(McpInvocationContext, contextAt("05:11:24")),
+      );
+      expect(note.nukoBotTurnNote).toContain(`"no" The Bot had said: "${question}".`);
+      expect(note.nukoBotTurnNote).not.toContain('"yes"');
+    }),
+);
+
+it.effect("does not relay a bare yes without a visible Bot message", () =>
+  Effect.gen(function* () {
+    const { service, contextAt } = incidentThreads(yes, true, { noQuestion: true });
+    const note = yield* nukoBotTurn(service, caller).pipe(
+      Effect.provideService(McpInvocationContext, contextAt("05:11:24")),
+    );
+    expect(note.nukoBotTurnNote).not.toContain("last five minutes");
+    expect(note.nukoBotTurnNote).not.toContain('"yes"');
+  }),
+);

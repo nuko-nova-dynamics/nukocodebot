@@ -202,7 +202,10 @@ const makeWorld = (baseDir = "/nonexistent", linked = false) => {
         ),
     }),
     Layer.mock(Project.ProjectService)({
-      getById: () => Effect.succeedSome({ workspaceRoot: workspace } as never),
+      getById: (id) =>
+        Effect.succeedSome({
+          workspaceRoot: id === "assigned-project" ? "/home/user/assigned" : workspace,
+        } as never),
     }),
     Layer.mock(ServerConfig.ServerConfig)({
       baseDir,
@@ -500,24 +503,29 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
       [
         command("safe", "vp test run"),
         command("handoff", "vp test run"),
-        command("secret", "cat .env"),
+        command("secret", "cat /home/user/other/.env"),
+        command("outside", "ls /home/user/other"),
+        command("assigned", "ls /home/user/assigned"),
         command("person", "app", { kind: "mcp-elicitation" }),
       ],
       botId,
     );
     world.pending(otherWorkerId, [command("other", "vp test run")], otherBotId);
-    const accept = (request: string, threadId = workerId) =>
+    const accept = (request: string, threadId = workerId, projectIds?: ReadonlyArray<ProjectId>) =>
       nukoPeerApprovalAction({
         action: "respond",
         threadId,
         requestId: RuntimeRequestId.make(request),
         decision: "accept",
+        ...(projectIds === undefined ? {} : { approvalProjectIds: projectIds }),
       });
     expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("safe"), otherBotId)))).toBe(true);
     expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("other", otherWorkerId))))).toBe(
       true,
     );
-    expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("secret"))))).toBe(true);
+    expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("secret", workerId, []))))).toBe(
+      true,
+    );
     expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("person"))))).toBe(true);
     const ask = () =>
       world.asPeer(
@@ -544,7 +552,17 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
     });
     expect(Exit.isFailure(yield* Effect.exit(world.asPeer(accept("handoff"))))).toBe(true);
     expect(yield* world.asPeer(accept("safe"))).toEqual({ answered: true });
-    expect(world.dispatched).toHaveLength(1);
+    expect(
+      Exit.isFailure(
+        yield* Effect.exit(
+          world.asPeer(accept("outside", workerId, [ProjectId.make("assigned-project")])),
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      yield* world.asPeer(accept("assigned", workerId, [ProjectId.make("assigned-project")])),
+    ).toEqual({ answered: true });
+    expect(world.dispatched).toHaveLength(2);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

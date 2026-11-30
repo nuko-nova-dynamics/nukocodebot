@@ -1,3 +1,4 @@
+import { nukoClientAuthorityEditor } from "./actsForMe.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
@@ -266,5 +267,23 @@ it.effect("keeps a Bot's projects through the chain update, one entry at a time"
     yield* t.chain(named("ada"), { removeProject: infra });
     // An empty list leaves the field out, so the Bot reads as an upstream Bot again.
     assert.deepEqual(yield* t.configOf(named("ada")), bot);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("only a settings-capable client can give or revoke Bot standing authority", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const id = named("nico");
+    yield* t.create(id, bot);
+    assert.isUndefined((yield* t.configOf(id))?.actsForMe);
+    assert.isTrue(yield* t.chain(id, { actsForMe: true }).pipe(Effect.isFailure));
+    assert.isTrue(
+      yield* t.chain(id, { actsForMe: true }).pipe(nukoClientAuthorityEditor([]), Effect.isFailure),
+    );
+    yield* t.chain(id, { actsForMe: true }).pipe(nukoClientAuthorityEditor(["settings:write"]));
+    assert.isTrue((yield* t.configOf(id))?.actsForMe);
+    assert.isTrue(yield* t.chain(id, { actsForMe: false }).pipe(Effect.isFailure));
+    yield* t.chain(id, { actsForMe: false }).pipe(nukoClientAuthorityEditor(["settings:write"]));
+    assert.isUndefined((yield* t.configOf(id))?.actsForMe);
   }).pipe(Effect.provide(layerTest)),
 );

@@ -3189,6 +3189,8 @@
   "468e82b826a3db17": "Cargo",
   "238165089411e488": "Por exemplo, Chefe de segurança",
   "e6ce476b62c3e42a": "{name} é o chefe",
+  "7785f6db67ad4845": "Age por mim",
+  "0f843d30f54604b6": "Permite que este bot responda às perguntas de seus agentes e aprove comandos e alterações de arquivos permitidos na área de trabalho dos agentes, em suas próprias pastas temporárias e nos projetos atribuídos ao bot. Caminhos protegidos e permissões mais amplas ainda precisam da sua aprovação. O servidor verifica o comando e os caminhos indicados. Os scripts da área de trabalho mantêm o acesso habitual.",
   "a3161ee9d04eb235": "Reporta a",
   "dac3791f861ea433": "Chefe",
   "b29677cc65608038": "Reporta a",

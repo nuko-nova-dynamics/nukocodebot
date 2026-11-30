@@ -1,3 +1,4 @@
+import { nukoLinkedWorkerOrigin } from "../nuko/botTurnNote.ts"; // nuko:
 import {
   linkOriginIsFenced,
   OrchestratorMcpFailure,
@@ -25,6 +26,7 @@ export const callerLinkOrigin = (
         sessionId: caller.scope.client.sessionId,
         label: caller.scope.client.label,
         access: caller.scope.client.access,
+        ...nukoLinkedWorkerOrigin(caller.scope.client), // nuko:
       }
     : undefined);
 
