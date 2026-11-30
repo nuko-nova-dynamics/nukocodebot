@@ -56,7 +56,7 @@ import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
-import { BotAvatarChoice, ThreadBotConfig } from "./bots.ts";
+import { BotAvatarChoice, NukoLinkedBot, ThreadBotConfig } from "./bots.ts";
 import { NukoApprovalQuestionsUpdate, NukoBotChainUpdate } from "./nuko.ts"; // nuko:
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
@@ -170,6 +170,7 @@ export const OrchestrationV2LinkedSender = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   title: Schema.String,
+  nukoBot: Schema.optional(NukoLinkedBot), // nuko:
   ...nukoBotTurnFields, // nuko:
 });
 export type OrchestrationV2LinkedSender = typeof OrchestrationV2LinkedSender.Type;

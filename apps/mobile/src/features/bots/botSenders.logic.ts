@@ -1,0 +1,31 @@
+import {
+  type EnvironmentId,
+  type NukoBotIdentity,
+  nukoLinkedBotIdentity,
+  type ThreadId,
+} from "@t3tools/contracts";
+
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import type { ThreadFeedEntry } from "../../lib/threadActivity";
+
+/** Who wrote a message, and the Bot its linked server said it is, for when no shell is here. */
+export type BotSenderRef = readonly [EnvironmentId, ThreadId, NukoBotIdentity | null];
+
+/** The agents whose messages are in the feed, once each by scoped thread key. */
+export function botSenderRefs(
+  environmentId: EnvironmentId,
+  feed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlyArray<BotSenderRef> {
+  const refs = new Map<string, BotSenderRef>();
+  for (const entry of feed) {
+    if (entry.type !== "message" || entry.message.role !== "user") continue;
+    const { linkedSender, senderThreadId } = entry.message;
+    const ref: BotSenderRef | null = linkedSender
+      ? [linkedSender.environmentId, linkedSender.threadId, nukoLinkedBotIdentity(linkedSender)]
+      : senderThreadId
+        ? [environmentId, senderThreadId, null]
+        : null;
+    if (ref !== null) refs.set(scopedThreadKey(ref[0], ref[1]), ref);
+  }
+  return [...refs.values()];
+}

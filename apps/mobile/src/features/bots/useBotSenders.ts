@@ -1,34 +1,26 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { BotAvatarChoice, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { type EnvironmentId, type NukoBotIdentity, nukoSenderBot } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 import { environmentThreadShells } from "../../state/threads";
+import { type BotSenderRef, botSenderRefs } from "./botSenders.logic";
 
-/** A Bot as a chat shows it: its name and avatar. */
-export interface BotIdentity {
-  readonly threadId: ThreadId;
-  readonly name: string;
-  readonly avatar: BotAvatarChoice | null;
-}
+export type BotIdentity = NukoBotIdentity;
 
 const NO_BOT_SENDERS: ReadonlyMap<string, BotIdentity> = new Map();
 
 // Keyed by the senders' thread refs, so a feed subscribes only to the shells of who wrote to it.
 const botSendersAtom = Atom.family((key: string) => {
-  const refs = JSON.parse(key) as ReadonlyArray<[EnvironmentId, ThreadId]>;
+  const refs = JSON.parse(key) as ReadonlyArray<BotSenderRef>;
   let previous = NO_BOT_SENDERS;
   return Atom.make((get) => {
     const next = new Map<string, BotIdentity>();
-    for (const [environmentId, threadId] of refs) {
+    for (const [environmentId, threadId, linked] of refs) {
       const shell = get(environmentThreadShells.quietThreadShellAtom({ environmentId, threadId }));
-      if (shell?.botConfig == null) continue;
-      next.set(scopedThreadKey(environmentId, threadId), {
-        threadId: shell.id,
-        name: shell.title,
-        avatar: shell.botConfig.avatar ?? null,
-      });
+      const bot = nukoSenderBot(shell, linked);
+      if (bot !== null) next.set(scopedThreadKey(environmentId, threadId), bot);
     }
     const unchanged =
       next.size === previous.size &&
@@ -53,16 +45,5 @@ export function useBotSenders(
   environmentId: EnvironmentId,
   feed: ReadonlyArray<ThreadFeedEntry>,
 ): ReadonlyMap<string, BotIdentity> {
-  const refs = new Map<string, [EnvironmentId, ThreadId]>();
-  for (const entry of feed) {
-    if (entry.type !== "message" || entry.message.role !== "user") continue;
-    const { linkedSender, senderThreadId } = entry.message;
-    const ref: [EnvironmentId, ThreadId] | null = linkedSender
-      ? [linkedSender.environmentId, linkedSender.threadId]
-      : senderThreadId
-        ? [environmentId, senderThreadId]
-        : null;
-    if (ref !== null) refs.set(scopedThreadKey(...ref), ref);
-  }
-  return useAtomValue(botSendersAtom(JSON.stringify([...refs.values()])));
+  return useAtomValue(botSendersAtom(JSON.stringify(botSenderRefs(environmentId, feed))));
 }
