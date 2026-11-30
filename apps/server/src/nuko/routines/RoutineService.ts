@@ -2,6 +2,7 @@ import { nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2Notification,
   type OrchestrationV2Run,
   type ProjectId,
   type Routine,
@@ -95,6 +96,14 @@ const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
 
 // Clients keep runs this recent quiet; a run's thread finishes long before.
 const QUIET_RUN_WINDOW_MS = 7 * 24 * 60 * 60_000;
+
+const BACKGROUND_REPORT_SOURCES = new Set<OrchestrationV2Notification["source"]["kind"]>([
+  "command",
+  "monitor",
+  "background_task",
+  "subagent",
+  "delegated_task",
+]);
 
 export class RoutineService extends Context.Service<
   RoutineService,
@@ -403,7 +412,7 @@ const make = Effect.gen(function* () {
       yield* markWake(sql, occurrenceId, "dropped");
       return;
     }
-    const wakeId = `routine-wake:${occurrenceId}`;
+    const wakeId = occurrence.wakeId;
     yield* (
       threads
         .sendToThread({
@@ -435,6 +444,23 @@ const make = Effect.gen(function* () {
     if (messages.length > 0) yield* markWake(sql, occurrenceId, "sent");
   });
 
+  /**
+   * The turns that make up a routine run: the one its prompt started, and each one its own
+   * background work started by reporting back. A report that never started a turn brings nothing.
+   */
+  const isOwnRun = Effect.fn("RoutineService.isOwnRun")(function* (
+    occurrence: Occurrence,
+    run: OrchestrationV2Run,
+  ) {
+    if (run.userMessageId === occurrence.messageId) return true;
+    if (occurrence.threadId === null || run.startedAt === null) return false;
+    const { messages } = yield* threads.getThreadRecords(occurrence.threadId, ["messages"], {
+      messageIds: [run.userMessageId],
+    });
+    const source = messages[0]?.notification?.source.kind;
+    return source !== undefined && BACKGROUND_REPORT_SOURCES.has(source);
+  });
+
   const finish = Effect.fn("RoutineService.finish")(function* (
     occurrence: Occurrence,
     run: OrchestrationV2Run,
@@ -442,6 +468,16 @@ const make = Effect.gen(function* () {
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    // Work the run left running reports back in a later turn, and that turn brings the result.
+    if (
+      shell !== null &&
+      shell.deletedAt === null &&
+      shell.archivedAt === null &&
+      ((shell.activeRunId != null && shell.activeRunId !== run.id) ||
+        (shell.pendingBackgroundTasks ?? []).length > 0)
+    )
+      return;
     const { messages: replies } = yield* threads.getThreadRecords(threadId, ["messages"], {
       messageRunIds: [run.id],
       messageRoles: ["assistant"],
@@ -455,7 +491,6 @@ const make = Effect.gen(function* () {
         )
         .at(-1)?.text ?? null;
     const result = classifyRoutineRun({ outcome, finalReply });
-    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     const title = shell?.title ?? "A routine";
     const environmentId = yield* environment.getEnvironmentId;
     const reported =
@@ -488,6 +523,7 @@ const make = Effect.gen(function* () {
             outcome: result,
           });
     const settled = yield* settleOccurrence(sql, occurrence, {
+      runOrdinal: run.ordinal,
       kind: result.kind,
       text: result.text,
       at: DateTime.formatIso(yield* DateTime.now),
@@ -504,7 +540,7 @@ const make = Effect.gen(function* () {
     yield* threads
       .dispatch({
         type: "thread.visit",
-        commandId: CommandId.make(`routine-visit:${occurrence.occurrenceId}`),
+        commandId: CommandId.make(`routine-visit:${occurrence.occurrenceId}:${run.ordinal}`),
         threadId,
         visitedAt: DateTime.formatIso(yield* DateTime.now),
       })
@@ -521,8 +557,8 @@ const make = Effect.gen(function* () {
       if (occurrence === null) return false;
       const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
       const run = runs[0];
-      // A later turn in the worker, such as the Bot following up, is upstream's to report.
-      if (run === undefined || run.userMessageId !== occurrence.messageId) return false;
+      // A later turn someone else started, such as the Bot following up, is upstream's to report.
+      if (run === undefined || !(yield* isOwnRun(occurrence, run))) return false;
       // Replays and the reconcile pass record nothing twice; the run is still handled.
       yield* finish(occurrence, run, outcome);
       return true;
@@ -660,7 +696,13 @@ const make = Effect.gen(function* () {
         const { runs } = yield* threads
           .getThreadRecords(occurrence.threadId, ["runs"])
           .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-        const run = runs.find((candidate) => candidate.userMessageId === occurrence.messageId);
+        let run: OrchestrationV2Run | undefined;
+        for (const candidate of runs.toSorted((left, right) => right.ordinal - left.ordinal)) {
+          if (yield* isOwnRun(occurrence, candidate)) {
+            run = candidate;
+            break;
+          }
+        }
         // Settled while the server was down, or just before its end was recorded.
         if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
           yield* finish(occurrence, run, terminalOutcome(run.status));

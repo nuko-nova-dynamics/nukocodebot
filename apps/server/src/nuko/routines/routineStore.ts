@@ -23,6 +23,10 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["disabled_reason", "TEXT"],
   ["paused_with_bot", "INTEGER NOT NULL DEFAULT 0"],
 ];
+const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ["result_run_ordinal", "INTEGER"],
+  ["wake_id", "TEXT"],
+];
 
 export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(function* (
   sql: SqlClient.SqlClient,
@@ -63,6 +67,16 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
       wake_summary TEXT
     )
   `;
+  const runColumns = new Set(
+    (yield* sql<{ name: string }>`PRAGMA table_info(nuko_routine_runs)`).map(
+      (column) => column.name,
+    ),
+  );
+  for (const [name, type] of RUN_COLUMNS) {
+    if (!runColumns.has(name)) {
+      yield* sql.unsafe(`ALTER TABLE nuko_routine_runs ADD COLUMN ${name} ${type}`);
+    }
+  }
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_task ON nuko_routine_runs (task_id, started_at)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_thread ON nuko_routine_runs (thread_id)`;
 });
@@ -188,6 +202,7 @@ interface OccurrenceRow {
   readonly wake_state: WakeState;
   readonly wake_text: string | null;
   readonly wake_summary: string | null;
+  readonly wake_id: string | null;
 }
 
 export interface Occurrence {
@@ -202,6 +217,8 @@ export interface Occurrence {
   readonly wakeState: WakeState;
   readonly wakeText: string | null;
   readonly wakeSummary: string | null;
+  /** The Bot-thread message id the wake is sent under. */
+  readonly wakeId: string;
 }
 
 const occurrenceFromRow = (row: OccurrenceRow): Occurrence => ({
@@ -216,6 +233,7 @@ const occurrenceFromRow = (row: OccurrenceRow): Occurrence => ({
   wakeState: row.wake_state,
   wakeText: row.wake_text,
   wakeSummary: row.wake_summary,
+  wakeId: row.wake_id ?? `routine-wake:${row.occurrence_id}`,
 });
 
 export const insertOccurrence = (
@@ -320,13 +338,15 @@ export const markOccurrence = (
   `.pipe(Effect.asVoid);
 
 /**
- * Records an occurrence's result once. False when it was already recorded, so a second report
- * of the same run (a replayed milestone, a restart's reconcile) does nothing.
+ * Records an occurrence's result, from the turn with ordinal `runOrdinal`. False when that turn's
+ * result or a later turn's is already recorded, so a second report of the same run (a replayed
+ * milestone, a restart's reconcile) does nothing, while a later turn's result replaces it.
  */
 export const settleOccurrence = (
   sql: SqlClient.SqlClient,
   occurrence: Occurrence,
   result: {
+    readonly runOrdinal: number;
     readonly kind: RoutineResultKind;
     readonly text: string;
     readonly at: string;
@@ -339,10 +359,15 @@ export const settleOccurrence = (
       const settled = yield* sql<{ occurrence_id: string }>`
         UPDATE nuko_routine_runs
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
-            result_text = ${result.text},
+            result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             wake_state = ${result.wakeText === null ? "none" : "pending"},
-            wake_text = ${result.wakeText}, wake_summary = ${result.wakeSummary}
-        WHERE occurrence_id = ${occurrence.occurrenceId} AND state IN ('launching', 'running')
+            wake_text = ${result.wakeText}, wake_summary = ${result.wakeSummary},
+            -- A replaced result's wake is a new message; the first one's id is already used.
+            wake_id = CASE WHEN state = 'settled'
+              THEN ${`routine-wake:${occurrence.occurrenceId}:${result.runOrdinal}`} ELSE wake_id END
+        WHERE occurrence_id = ${occurrence.occurrenceId}
+          AND (state IN ('launching', 'running')
+            OR (state = 'settled' AND result_run_ordinal < ${result.runOrdinal}))
         RETURNING occurrence_id
       `;
       if (settled.length === 0) return false;

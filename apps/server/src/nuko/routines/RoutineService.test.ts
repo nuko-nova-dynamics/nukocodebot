@@ -416,3 +416,105 @@ it.effect("lists a routine's latest runs, newest first, saying why one was skipp
     }),
   );
 });
+
+it.effect("takes a run's result only once its background work has reported back (#85)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      world.threads.get(worker)!.pendingBackgroundTasks = [{ taskId: "verify", kind: "command" }];
+      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+      assert.isTrue(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: first.id,
+          outcome: "completed",
+        }),
+      );
+      // A restart while the work runs records nothing either.
+      yield* routines.reconcile();
+      assert.isNull((yield* routineOf(routine.task.id)).lastResult);
+      assert.lengthOf(world.sent, 0);
+
+      // The report's turn ends while the server is down; the restart reads that turn.
+      world.threads.get(worker)!.pendingBackgroundTasks = [];
+      world.startReportRun(worker);
+      world.finishRun(worker, "completed", "The merge failed.");
+      yield* routines.reconcile();
+      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.text, "The merge failed.");
+      assert.lengthOf(world.sent, 1);
+      assert.include(world.sent[0]!.text, "The merge failed.");
+    }),
+  );
+});
+
+it.effect("lets a later turn of the run replace its recorded result (#85)", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.kind, "attention");
+
+      const report = world.startReportRun(worker);
+      world.finishRun(worker, "completed", "Merged and verified.\nNOTHING TO REPORT");
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: report.id,
+        outcome: "completed",
+      });
+      // A replayed end of the first turn does not bring its stale result back.
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+      const result = (yield* routineOf(routine.task.id)).lastResult;
+      assert.strictEqual(result?.kind, "nothing");
+      assert.strictEqual(result?.text, "Merged and verified.");
+      assert.lengthOf(world.sent, 1);
+    }),
+  );
+});
+
+it.effect("leaves a turn someone else started in the run to the Bot", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      const first = world.finishRun(worker, "completed", "CI on main is red.");
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+      const followUp = world.startReportRun(worker, { kind: "system" });
+      world.finishRun(worker, "completed", "Fixed it.");
+      assert.isFalse(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: followUp.id,
+          outcome: "completed",
+        }),
+      );
+      assert.strictEqual(
+        (yield* routineOf(routine.task.id)).lastResult?.text,
+        "CI on main is red.",
+      );
+    }),
+  );
+});
