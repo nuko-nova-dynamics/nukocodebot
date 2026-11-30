@@ -486,12 +486,15 @@ const make = Effect.gen(function* () {
     occurrence: Occurrence,
     run: OrchestrationV2Run,
     outcome: "completed" | "failed" | "interrupted" | "cancelled",
+    /** False once someone else continued the run: no later turn of the run is coming. */
+    awaitLaterTurns = true,
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     // Work the run left running reports back in a later turn, and that turn brings the result.
     if (
+      awaitLaterTurns &&
       shell !== null &&
       shell.deletedAt === null &&
       shell.archivedAt === null &&
@@ -585,7 +588,8 @@ const make = Effect.gen(function* () {
       if (run === undefined) return false;
       // Replays and the reconcile pass record nothing twice; the run is still handled. Once
       // someone else continued the run, only a run that already has a result takes a newer one.
-      if (!handedOff || occurrence.state === "settled") yield* finish(occurrence, run, outcome);
+      if (!handedOff || occurrence.state === "settled")
+        yield* finish(occurrence, run, outcome, !handedOff);
       return true;
     },
     (effect) =>
