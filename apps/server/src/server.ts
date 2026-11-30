@@ -14,6 +14,7 @@ import * as BotService from "./bots/BotService.ts";
 import * as BotWakeReactor from "./bots/BotWakeReactor.ts";
 import { withRoutines } from "./nuko/routines/routineWakes.ts";
 import { withCatchUpRoutine } from "./nuko/catchUpRoutine.ts"; // nuko:
+import { startNukoIdleCompaction } from "./nuko/idleCompactionRecovery.ts"; // nuko:
 import * as NukoPush from "./nuko/push/service.ts"; // nuko:
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
@@ -688,7 +689,7 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
-  IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
+  IdleCompactionService.make.pipe(Effect.flatMap(startNukoIdleCompaction)), // nuko:
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
 const layerThreadPullRequestWorker = Layer.effectDiscard(

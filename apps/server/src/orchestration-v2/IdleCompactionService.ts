@@ -22,8 +22,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 /**
  * Beta: when a run completes on a Claude instance set to compact before the
  * cache expires, waits until shortly before its prompt cache expires and sends
- * `/compact` as a visible T3 Code turn. Timers live in
- * memory, so a server restart skips compactions that were still waiting.
+ * `/compact` as a visible T3 Code turn.
  */
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -138,6 +137,9 @@ export const make = Effect.gen(function* () {
           : Effect.void,
       ),
     );
+    // nuko: Recovery arms the same timer as a live completion.
+    return (threadId: ThreadId, runId: RunId) =>
+      FiberMap.run(timers, threadId, compactWhenDue(threadId, runId));
   });
   return { start };
 });
