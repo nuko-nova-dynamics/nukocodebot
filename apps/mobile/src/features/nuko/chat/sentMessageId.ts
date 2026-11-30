@@ -25,3 +25,13 @@ export function nukoFeedHoldsSentMessage(
       entry.type === "sent-message" && nukoSentMessageItemId(entry.id, threadId) === messageId,
   );
 }
+
+/** The `send_to_user` messages of Bots' chats, by their message object, which feed rows share. */
+const sentMessages = new WeakSet<object>();
+
+export function nukoMarkSentMessage(message: object): void {
+  sentMessages.add(message);
+}
+
+export const nukoIsSentMessage = (message: object | undefined): boolean =>
+  message !== undefined && sentMessages.has(message);

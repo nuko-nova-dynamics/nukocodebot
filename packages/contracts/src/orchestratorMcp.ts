@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { NukoChatOutputFields } from "./nuko/botChat.ts"; // nuko:
+import { NukoChatOutputFields, NukoMessageSeenFields } from "./nuko/botChat.ts"; // nuko:
 import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -524,6 +524,7 @@ export const OrchestratorMcpThreadRun = Schema.Struct({
 export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
+  ...NukoMessageSeenFields, // nuko:
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,

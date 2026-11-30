@@ -1,5 +1,12 @@
-import { NUKO_BOT_CHAT_WS_METHODS } from "@t3tools/contracts";
-import type { Atom } from "effect/reactivity";
+// @effect-diagnostics globalDate:off globalTimers:off - A sighting is stamped and retried where the client sees it, outside an Effect runtime.
+import {
+  type EnvironmentId,
+  NUKO_BOT_CHAT_WS_METHODS,
+  type NukoMessageSeenClient,
+  type ThreadId,
+  type TurnItemId,
+} from "@t3tools/contracts";
+import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";
@@ -7,6 +14,7 @@ import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
+  runAtomCommand,
 } from "../state/runtime.ts";
 
 /**
@@ -41,6 +49,10 @@ export function createBotChatEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.saveId]),
       },
     }),
+    recordSeen: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:record-seen",
+      tag: NUKO_BOT_CHAT_WS_METHODS.recordSeen,
+    }),
     dismissOpenWork: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:dismiss-open-work",
       tag: NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork,
@@ -50,5 +62,51 @@ export function createBotChatEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.itemId]),
       },
     }),
+  };
+}
+
+export interface NukoSeenMessage {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly itemId: TurnItemId;
+}
+
+const RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
+
+/**
+ * Reports each `send_to_user` bubble once per app run, when the user can see it. A failed report
+ * (a dropped connection, an older server) is sent again a few times with its first time, then
+ * forgotten, so the next sighting tries again.
+ */
+export function createNukoMessageSeenReporter(input: {
+  readonly command: ReturnType<typeof createBotChatEnvironmentAtoms>["recordSeen"];
+  readonly client: NukoMessageSeenClient;
+  readonly appVersion: string;
+}) {
+  const reported = new Set<string>();
+  return (registry: AtomRegistry.AtomRegistry, message: NukoSeenMessage) => {
+    const key = JSON.stringify([message.environmentId, message.threadId, message.itemId]);
+    if (reported.has(key)) return;
+    reported.add(key);
+    const target = {
+      environmentId: message.environmentId,
+      input: {
+        threadId: message.threadId,
+        itemId: message.itemId,
+        client: input.client,
+        appVersion: input.appVersion,
+        seenAt: new Date().toISOString(),
+      },
+    };
+    const send = (attempt: number) =>
+      void runAtomCommand(registry, input.command, target, { reportFailure: false }).then(
+        (result) => {
+          if (!AsyncResult.isFailure(result)) return;
+          const delay = RETRY_DELAYS_MS[attempt];
+          if (delay === undefined) reported.delete(key);
+          else setTimeout(() => send(attempt + 1), delay);
+        },
+      );
+    send(0);
   };
 }

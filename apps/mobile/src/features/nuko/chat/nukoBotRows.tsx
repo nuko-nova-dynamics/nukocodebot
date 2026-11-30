@@ -1,8 +1,9 @@
-import type {
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2ProjectedTurnItem,
-  ThreadId,
+import {
+  type EnvironmentId,
+  type MessageId,
+  type OrchestrationV2ProjectedTurnItem,
+  type ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import {
   Children,
@@ -23,6 +24,8 @@ import { NukoBotBubble } from "./NukoBotBubble";
 import { nukoReplyKind } from "./bubbleMenu";
 import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
 import { NukoChatTime } from "./NukoChatTime";
+import { NukoSentMessageSeen } from "./NukoMessageSeen";
+import { nukoIsSentMessage } from "./sentMessageId";
 
 type ContextRecords = Parameters<typeof writeComposerContextClipboard>[1]["records"];
 
@@ -48,6 +51,8 @@ interface FeedRow {
 
 interface RowProps {
   readonly bot: BotIdentity | null;
+  /** The mounted feed, from `useNukoFeed`. */
+  readonly nukoFeed?: string | undefined;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly threadTitle: string;
@@ -175,6 +180,19 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
       ]);
     }
   }
+  if (props.nukoFeed !== undefined && nukoIsSentMessage(row.message)) {
+    shaped = (
+      <Fragment>
+        {shaped}
+        <NukoSentMessageSeen
+          feed={props.nukoFeed}
+          environmentId={props.environmentId}
+          threadId={props.threadId}
+          itemId={TurnItemId.make(row.message.id)}
+        />
+      </Fragment>
+    );
+  }
   return botFeedOpensTimeGroup(row.id) ? (
     <Fragment>
       <NukoChatTime createdAt={row.createdAt} />
@@ -189,7 +207,9 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
 export function nukoBotRows<
   Info extends { readonly item: { readonly type: string; readonly id: string } },
   Props extends RowProps,
->(render: (info: Info, props: Props) => ReactNode): (info: Info, props: Props) => ReactNode {
+>(
+  render: (info: Info, props: Props) => ReactNode,
+): (info: Info, props: Props & { readonly nukoFeed: string }) => ReactNode {
   return (info, props) => {
     const rendered = render(info, props);
     // Only message rows are reshaped, and those carry every field `FeedRow` reads.

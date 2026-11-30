@@ -2,6 +2,8 @@ import type { NukoInstructionsProposal, NukoMemorySave, ThreadId } from "@t3tool
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { ensureMessageSeenTable } from "./seen.ts";
+
 /**
  * A Bot's proposed instructions waiting for Julio, and the memory saves he can undo. Nuko's own
  * tables, created here rather than by a numbered migration, like the routine tables.
@@ -39,6 +41,7 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     )
   `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_memory_saves_bot ON nuko_memory_saves (bot_thread_id, created_at)`;
+  yield* ensureMessageSeenTable(sql);
 });
 
 // A chat's newest cards carry their state; older ones show without it. Bounds what each update sends.
