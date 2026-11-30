@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import * as BotService from "../bots/BotService.ts";
 import * as Mcp from "../mcp/McpInvocationContext.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
-import { linkedCommandRefusal } from "./linkedCommandAuthorization.ts";
+import { LINKED_COMMAND, linkedBotCallRefusal } from "./linkedCommandAuthorization.ts";
 import { nukoBotRunHandler, nukoPeerRunHandler } from "./linkedCommandTool.ts";
 
 const home = EnvironmentId.make("home");
@@ -34,21 +34,24 @@ const scope: Mcp.McpInvocationScope = {
 
 describe("linked command authorization", () => {
   it("accepts a forwarded Bot on an existing full-access link", () => {
-    expect(linkedCommandRefusal(scope)).toBeUndefined();
+    expect(linkedBotCallRefusal(scope, LINKED_COMMAND)).toBeUndefined();
   });
 
   it("checks the access of the authenticated link", () => {
-    expect(linkedCommandRefusal({ ...scope, client: { ...client, access: "auto" } })).toContain(
-      "full-access",
-    );
+    expect(
+      linkedBotCallRefusal({ ...scope, client: { ...client, access: "auto" } }, LINKED_COMMAND),
+    ).toContain("full-access");
   });
 
   it("requires the home server's Bot provenance", () => {
     expect(
-      linkedCommandRefusal({
-        ...scope,
-        client: { ...client, senderThread: undefined },
-      }),
+      linkedBotCallRefusal(
+        {
+          ...scope,
+          client: { ...client, senderThread: undefined },
+        },
+        LINKED_COMMAND,
+      ),
     ).toContain("forwarded Bot");
   });
 
@@ -57,10 +60,12 @@ describe("linked command authorization", () => {
       ...client,
       narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
     } as const;
-    expect(linkedCommandRefusal({ ...scope, client: narrowed })).toContain("Start a worker");
-    expect(linkedCommandRefusal({ ...scope, runtimeModeCeiling: "auto" })).toContain(
+    expect(linkedBotCallRefusal({ ...scope, client: narrowed }, LINKED_COMMAND)).toContain(
       "Start a worker",
     );
+    expect(
+      linkedBotCallRefusal({ ...scope, runtimeModeCeiling: "auto" }, LINKED_COMMAND),
+    ).toContain("Start a worker");
   });
 });
 

@@ -40,6 +40,10 @@ workers stay out of the thread list.
   Bot is reminded; if it is still quiet after an hour, it shows under **Needs you** as finished,
   not reported, and your phone notifies you as it would for a message from that Bot. Open the
   work, open the Bot to ask, or dismiss it.
+- A Bot reads text files and lists folders itself, on its own machine or on a machine linked with
+  full access, so it can read a report a worker wrote to a file. It reads a large file in parts. It
+  never opens keys, `.env` files, tools' token files or browser profiles, and it hides secrets it
+  finds in the text.
 - Each routine on the Bot's page lists its last runs with their time and result. A failed or
   skipped run says why; click a run to open its thread.
 - Bots and their workers run in Auto or Full Access, so they can work without stopping for

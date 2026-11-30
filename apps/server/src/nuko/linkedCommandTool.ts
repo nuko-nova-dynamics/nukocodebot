@@ -14,7 +14,7 @@ import * as BotService from "../bots/BotService.ts";
 import * as Mcp from "../mcp/McpInvocationContext.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
-import { linkedCommandRefusal } from "./linkedCommandAuthorization.ts";
+import { LINKED_COMMAND, linkedBotCallRefusal } from "./linkedCommandAuthorization.ts";
 import { nukoLinkedBotLaunch } from "./linkedBotLaunchMode.ts";
 import { maskCommandText, runLinkedCommand } from "./linkedCommandProcess.ts";
 
@@ -102,7 +102,7 @@ export const nukoPeerRunHandler = Effect.fn("Nuko.runLinkedCommand")(function* (
   input: typeof NukoPeerRun.parametersSchema.Type,
 ) {
   const scope = yield* Mcp.McpInvocationContext;
-  const refusal = linkedCommandRefusal(scope);
+  const refusal = linkedBotCallRefusal(scope, LINKED_COMMAND);
   if (refusal !== undefined) return yield* failure(refusal);
   if ((yield* HostProcess.Platform) === "win32") {
     return yield* failure(

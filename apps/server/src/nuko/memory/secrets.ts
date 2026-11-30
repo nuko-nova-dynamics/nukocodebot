@@ -16,3 +16,53 @@ const SECRET_SHAPES = [
  */
 export const holdsSecret = (text: string): boolean =>
   SECRET_SHAPES.some((shape) => shape.test(text)) || credentialFloorMatch([text]) !== undefined;
+
+const SECRET_MASK = "[secret withheld]";
+
+// A private key's whole block, not only the header line the shape above finds.
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu;
+const GLOBAL_SHAPES = SECRET_SHAPES.map((shape) => new RegExp(shape.source, `${shape.flags}g`));
+
+type Span = readonly [start: number, end: number];
+
+/**
+ * Where `text` holds a secret: a value the shapes above find, a private key's block, or a line
+ * the credential check flags (a command or path that reads a credential store).
+ */
+const secretSpans = (text: string): ReadonlyArray<Span> => {
+  const spans: Array<Span> = [];
+  for (const shape of [PRIVATE_KEY_BLOCK, ...GLOBAL_SHAPES])
+    for (const match of text.matchAll(shape))
+      spans.push([match.index, match.index + match[0].length]);
+  let at = 0;
+  for (const line of text.split("\n")) {
+    if (credentialFloorMatch([line]) !== undefined) spans.push([at, at + line.length]);
+    at += line.length + 1;
+  }
+  return spans;
+};
+
+/**
+ * `text` from `from` to `to`, with each secret found in the whole of `text` replaced by
+ * `SECRET_MASK`, so text around the range decides what inside it is a secret.
+ */
+export const maskSecretsIn = (text: string, from = 0, to = text.length) => {
+  const clipped = secretSpans(text)
+    .map(([start, end]): Span => [Math.max(start, from), Math.min(end, to)])
+    .filter(([start, end]) => start < end)
+    .toSorted((left, right) => left[0] - right[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of clipped) {
+    const last = merged.at(-1);
+    if (last !== undefined && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  let masked = "";
+  let at = from;
+  for (const [start, end] of merged) {
+    masked += text.slice(at, start) + SECRET_MASK;
+    at = end;
+  }
+  return { text: masked + text.slice(at, to), masked: merged.length };
+};
