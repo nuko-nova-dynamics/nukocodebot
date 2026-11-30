@@ -24,5 +24,12 @@ export function nukoBubbleOnScreen(entry: {
   const visible = entry.intersectionRect.height;
   if (visible <= 0) return false;
   const view = entry.rootBounds?.height ?? Number.POSITIVE_INFINITY;
-  return visible >= Math.min(entry.boundingClientRect.height, view) / 2;
+  // A pixel of slack: the observer fires at the threshold, which subpixel layout can round below.
+  return visible + 1 >= Math.min(entry.boundingClientRect.height, view) / 2;
+}
+
+/** The share of a bubble that must show for `nukoBubbleOnScreen`, as an observer threshold. */
+export function nukoSeenRatio(bubbleHeight: number, viewHeight: number | undefined): number {
+  if (bubbleHeight <= 0 || viewHeight === undefined) return 0.5;
+  return Math.min(0.5, viewHeight / (2 * bubbleHeight));
 }

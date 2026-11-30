@@ -10,7 +10,7 @@ import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowC
 import { APP_VERSION } from "~/branding";
 import { isElectron } from "~/env";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
-import { nukoBubbleOnScreen, nukoIsSentMessageRow } from "./sentMessageRows.logic";
+import { nukoBubbleOnScreen, nukoIsSentMessageRow, nukoSeenRatio } from "./sentMessageRows.logic";
 import { botChatEnvironment } from "./state";
 
 const report = createNukoMessageSeenReporter({
@@ -19,7 +19,15 @@ const report = createNukoMessageSeenReporter({
   appVersion: APP_VERSION,
 });
 
-const STEPS = Array.from({ length: 21 }, (_, step) => step / 20);
+const STEPS = [0, 0.5, 1];
+
+function scrollPaneOf(element: HTMLElement): HTMLElement | null {
+  for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
+    const { overflowY } = getComputedStyle(parent);
+    if (overflowY === "auto" || overflowY === "scroll") return parent;
+  }
+  return null;
+}
 
 function SeenWatcher(props: { readonly message: NukoSeenMessage }) {
   const marker = useRef<HTMLSpanElement>(null);
@@ -36,6 +44,8 @@ function SeenWatcher(props: { readonly message: NukoSeenMessage }) {
         report(registry, { environmentId, threadId, itemId });
       }
     };
+    // The chat's own scroll pane, which can be shorter than the window.
+    const root = scrollPaneOf(row);
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries.at(-1);
@@ -43,7 +53,7 @@ function SeenWatcher(props: { readonly message: NukoSeenMessage }) {
         onScreen = nukoBubbleOnScreen(entry);
         check();
       },
-      { threshold: STEPS },
+      { root, threshold: [...STEPS, nukoSeenRatio(row.offsetHeight, root?.clientHeight)] },
     );
     observer.observe(row);
     const stop = subscribeDocumentActivity(check);

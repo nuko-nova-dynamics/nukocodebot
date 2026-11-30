@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import { BotService } from "../../bots/BotService.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
@@ -22,6 +23,7 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
   // Optional, so servers and tests built without it still serve every other RPC.
   const service = yield* Effect.serviceOption(NukoBotChat);
   const openWork = yield* Effect.serviceOption(OpenWork);
+  const bots = yield* Effect.serviceOption(BotService);
   const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
   return {
     [NUKO_BOT_CHAT_WS_METHODS.subscribe]: (input: NukoBotChatStateInput) =>
@@ -42,8 +44,16 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
             })
             .pipe(Effect.map((closed) => ({ closed }))),
     [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: (input: NukoMessageSeenInput) =>
-      Option.isNone(service)
+      Option.isNone(service) || Option.isNone(bots)
         ? Effect.fail(unavailable)
-        : service.value.recordSeen(session.sessionId, input),
+        : bots.value
+            .isBot(input.threadId)
+            .pipe(
+              Effect.flatMap((isBot) =>
+                isBot
+                  ? service.value.recordSeen(session.sessionId, input)
+                  : Effect.fail(new NukoBotChatError({ message: "That thread is not a Bot." })),
+              ),
+            ),
   } as const;
 });

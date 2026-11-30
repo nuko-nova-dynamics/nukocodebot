@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off - A sighting is stamped where the client sees it, outside an Effect runtime.
+// @effect-diagnostics globalDate:off globalTimers:off - A sighting is stamped and retried where the client sees it, outside an Effect runtime.
 import {
   type EnvironmentId,
   NUKO_BOT_CHAT_WS_METHODS,
@@ -71,9 +71,12 @@ export interface NukoSeenMessage {
   readonly itemId: TurnItemId;
 }
 
+const RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
+
 /**
  * Reports each `send_to_user` bubble once per app run, when the user can see it. A failed report
- * (an older server, a dropped connection) is forgotten, so the next sighting tries again.
+ * (a dropped connection, an older server) is sent again a few times with its first time, then
+ * forgotten, so the next sighting tries again.
  */
 export function createNukoMessageSeenReporter(input: {
   readonly command: ReturnType<typeof createBotChatEnvironmentAtoms>["recordSeen"];
@@ -85,22 +88,25 @@ export function createNukoMessageSeenReporter(input: {
     const key = JSON.stringify([message.environmentId, message.threadId, message.itemId]);
     if (reported.has(key)) return;
     reported.add(key);
-    void runAtomCommand(
-      registry,
-      input.command,
-      {
-        environmentId: message.environmentId,
-        input: {
-          threadId: message.threadId,
-          itemId: message.itemId,
-          client: input.client,
-          appVersion: input.appVersion,
-          seenAt: new Date().toISOString(),
-        },
+    const target = {
+      environmentId: message.environmentId,
+      input: {
+        threadId: message.threadId,
+        itemId: message.itemId,
+        client: input.client,
+        appVersion: input.appVersion,
+        seenAt: new Date().toISOString(),
       },
-      { reportFailure: false },
-    ).then((result) => {
-      if (AsyncResult.isFailure(result)) reported.delete(key);
-    });
+    };
+    const send = (attempt: number) =>
+      void runAtomCommand(registry, input.command, target, { reportFailure: false }).then(
+        (result) => {
+          if (!AsyncResult.isFailure(result)) return;
+          const delay = RETRY_DELAYS_MS[attempt];
+          if (delay === undefined) reported.delete(key);
+          else setTimeout(() => send(attempt + 1), delay);
+        },
+      );
+    send(0);
   };
 }

@@ -3816,7 +3816,7 @@ const make = Effect.gen(function* () {
       return {
         thread,
         recentRuns,
-        items: yield* nukoMessageSeenOnItems(target.thread.id, page, items), // nuko:
+        items: yield* nukoMessageSeenOnItems(target.thread, page, items), // nuko:
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,

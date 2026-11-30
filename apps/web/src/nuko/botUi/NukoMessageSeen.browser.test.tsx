@@ -38,14 +38,18 @@ const intersectionsDelivered = (element: Element) =>
     observer.observe(element);
   });
 
-function Chat(props: { readonly itemId: string; readonly offset: number }) {
+function Chat(props: {
+  readonly itemId: string;
+  readonly offset: number;
+  readonly bubbleHeight?: number;
+}) {
   const row = nukoMarkSentMessageRow({ kind: "message", id: props.itemId }) as TimelineRow;
   return (
     <AppAtomRegistryProvider>
       <TimelineRowCtx value={{ threadRef } as never}>
         <div data-testid="scroller" style={{ height: 200, overflowY: "auto" }}>
           <div style={{ height: props.offset }} />
-          <div style={{ height: 80 }}>
+          <div style={{ height: props.bubbleHeight ?? 80 }}>
             Sent message
             {nukoSentMessageSeen(row)}
           </div>
@@ -83,4 +87,18 @@ it("waits for the window to have focus before reporting a bubble on screen", asy
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(reportedItems()).toEqual(["item-unfocused"]));
   focus.mockRestore();
+});
+
+it("counts a bubble taller than the chat pane once it fills half the pane", async () => {
+  setup();
+  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  // The pane is 200 px in a taller window, so half the window would never fit in it.
+  await using screen = await render(<Chat itemId="item-tall" offset={1000} bubbleHeight={1000} />);
+  const bubble = screen.getByText("Sent message").element();
+
+  await intersectionsDelivered(bubble);
+  expect(reportedItems()).toEqual([]);
+
+  screen.getByTestId("scroller").element().scrollTop = 1000;
+  await vi.waitFor(() => expect(reportedItems()).toEqual(["item-tall"]));
 });

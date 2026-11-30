@@ -81,7 +81,7 @@ it.effect("keeps each app's first sighting of a sent message, with the session's
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("tells a thread read where each sent message was seen, and when nowhere", () =>
+it.effect("tells a Bot's thread read where each sent message was seen, and when nowhere", () =>
   Effect.gen(function* () {
     const sql = yield* setup;
     const unseen = TurnItemId.make("item-unseen");
@@ -93,17 +93,26 @@ it.effect("tells a thread read where each sent message was seen, and when nowher
       { itemId: unseen, item: tool("t3-code.send_to_user", { sentMessage: "Deployed." }) },
       { itemId: other, item: tool("t3-code.t3_thread_read", {}) },
     ];
-    const items = yield* nukoMessageSeenOnItems(
-      bot,
-      rows.map((row) => ({ sourceThreadId: bot, sourceItemId: row.itemId, item: row.item })),
-      rows.map(
-        (row) => ({ sourceThreadId: bot, itemId: row.itemId }) as OrchestratorMcpThreadTimelineItem,
-      ),
-    );
+    const read = (botConfig: object | null) =>
+      nukoMessageSeenOnItems(
+        { id: bot, botConfig, lineage: { parentThreadId: null } },
+        rows.map((row) => ({ sourceThreadId: bot, sourceItemId: row.itemId, item: row.item })),
+        rows.map(
+          (row) =>
+            ({ sourceThreadId: bot, itemId: row.itemId }) as OrchestratorMcpThreadTimelineItem,
+        ),
+      );
 
+    const items = yield* read({ enabled: true, muteChildren: false });
     assert.deepStrictEqual(
       items.map((item) => item.seen?.map((entry) => entry.session)),
       [["julios-mac-nuko"], [], undefined],
+    );
+    // A coding thread's sent messages are not tracked, so its read says nothing about them.
+    const coding = yield* read(null);
+    assert.deepStrictEqual(
+      coding.map((item) => item.seen),
+      [undefined, undefined, undefined],
     );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

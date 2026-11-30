@@ -1,3 +1,4 @@
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import type {
   AuthSessionId,
   NukoMessageSeen,
@@ -52,7 +53,7 @@ export const recordMessageSeen = Effect.fn("NukoMessageSeen.record")(function* (
     WHERE EXISTS (
       SELECT 1 FROM orchestration_v2_projection_turn_items
       WHERE turn_item_id = ${input.itemId} AND thread_id = ${input.threadId}
-        AND type = 'dynamic_tool'
+        AND type = 'dynamic_tool' AND status = 'completed'
     )
     ON CONFLICT DO NOTHING
     RETURNING item_id
@@ -91,14 +92,14 @@ export const readMessageSeen = Effect.fn("NukoMessageSeen.read")(function* (
 });
 
 /**
- * Adds `seen` to each `send_to_user` item on a `t3_thread_read` page of the thread's own: every
- * client that showed it, or an empty list when none did. A server whose table cannot be read
+ * Adds `seen` to each `send_to_user` item on a `t3_thread_read` page of a Bot's own thread:
+ * every client that showed it, or an empty list when none did. A server whose table cannot be read
  * leaves the items as they are.
  */
 export const nukoMessageSeenOnItems = Effect.fn("NukoMessageSeen.onItems")(function* <
   Item extends OrchestratorMcpThreadTimelineItem,
 >(
-  threadId: ThreadId,
+  thread: NukoBotCandidate<object> & { readonly id: ThreadId },
   rows: ReadonlyArray<{
     readonly sourceThreadId: ThreadId;
     readonly sourceItemId: TurnItemId;
@@ -106,6 +107,9 @@ export const nukoMessageSeenOnItems = Effect.fn("NukoMessageSeen.onItems")(funct
   }>,
   items: ReadonlyArray<Item>,
 ) {
+  // Only a Bot's chat reports sightings; elsewhere "seen by nobody" would mislead.
+  if (!nukoIsBot(thread)) return items;
+  const threadId = thread.id;
   const sent = new Set(
     rows.flatMap((row) =>
       row.sourceThreadId === threadId &&

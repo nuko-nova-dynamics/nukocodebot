@@ -285,6 +285,7 @@ import { createBotFeedDeriver, type BotFeedInput } from "../bots/botFeed.logic";
 import { BotNameLine, BotTypingRow } from "../bots/BotFeedRows";
 import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
 import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
+import { nukoRowViewAmount } from "../nuko/chat/NukoMessageSeen"; // nuko:
 import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
 import {
   NukoBotFeedRow,
@@ -1262,7 +1263,13 @@ function ThreadMediaVisibility(props: {
   const { rowId, setRetainedRowId } = props;
   const [visible, setVisible] = useState(false);
   useViewabilityAmount<ThreadFeedEntry>(
-    useCallback((token) => setVisible(token.sizeVisible > 0), []),
+    useCallback(
+      (token) => {
+        setVisible(token.sizeVisible > 0);
+        nukoRowViewAmount(rowId, token); // nuko: a Bot's sent message reports when it is seen
+      },
+      [rowId],
+    ),
   );
   const retain = useCallback(
     (retained: boolean) =>
