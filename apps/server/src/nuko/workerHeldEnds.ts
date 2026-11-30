@@ -73,6 +73,7 @@ export const openWorkerDeliveryOwners = (sql: SqlClient, threadId: ThreadId, run
   sql<{ runId: RunId }>`
     SELECT run_id AS runId FROM orchestration_v2_projection_runs
     WHERE thread_id = ${threadId} AND run_id <> ${runId}
+      AND status <> 'rolled_back'
       AND json_extract(payload_json, '$.delegatedCompletion.disposition') = 'open'
       AND json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
   `;
