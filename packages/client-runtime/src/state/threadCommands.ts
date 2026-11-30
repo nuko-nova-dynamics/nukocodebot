@@ -392,23 +392,28 @@ export function createThreadEnvironmentAtoms<R, E>(
     }),
     setGroup: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-group",
-      execute: (
-        input: UpdateThreadMetadataInput & { readonly groupedUnderThreadId: ThreadId | null },
-      ) => updateThreadMetadata(input),
+      execute: withShellReceipt(
+        (input: UpdateThreadMetadataInput & { readonly groupedUnderThreadId: ThreadId | null }) =>
+          updateThreadMetadata(input),
+      ),
       scheduler,
       concurrency,
     }),
     setBotMuteChildren: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-bot-mute-children",
-      execute: (input: UpdateThreadMetadataInput & { readonly botMuteChildren: boolean }) =>
-        updateThreadMetadata(input),
+      execute: withShellReceipt(
+        (input: UpdateThreadMetadataInput & { readonly botMuteChildren: boolean }) =>
+          updateThreadMetadata(input),
+      ),
       scheduler,
       concurrency,
     }),
     setBotAvatar: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-bot-avatar",
-      execute: (input: UpdateThreadMetadataInput & { readonly botAvatar: BotAvatarChoice }) =>
-        updateThreadMetadata(input),
+      execute: withShellReceipt(
+        (input: UpdateThreadMetadataInput & { readonly botAvatar: BotAvatarChoice }) =>
+          updateThreadMetadata(input),
+      ),
       scheduler,
       concurrency,
     }),
@@ -660,7 +665,7 @@ export function createThreadEnvironmentAtoms<R, E>(
   };
   return {
     ...commands,
-    ...nukoThreadCommands({ runtime, scheduler, concurrency, optimistic }), // nuko:
+    ...nukoThreadCommands({ runtime, scheduler, concurrency, optimistic, withShellReceipt }), // nuko:
     regenerateTitle,
     rowActionsAtom,
     mcpSignedInAtom,
