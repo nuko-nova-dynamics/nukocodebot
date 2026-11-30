@@ -74,10 +74,9 @@ import {
   isSlashCommandMessage,
   withInlineContext,
 } from "./ContextHandoffDelivery.ts";
-import { withBotInstructions } from "../bots/botInstructions.ts";
 import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
-import { withBotMemory } from "../nuko/memory/turnMemory.ts";
+import { nukoTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1348,15 +1347,13 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || plainCommand
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
-      const userText =
-        projection.thread.botConfig != null && !plainCommand
-          ? yield* withBotMemory(
-              projection.thread.id,
-              providerMessage,
-              recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
-              withBotInstructions(promptText),
-            ) // nuko: recall bot memory, and let memory learn from Julio, before sending the prompt
-          : promptText;
+      const userText = yield* nukoTurnPrompt(
+        projection.thread,
+        plainCommand,
+        providerMessage,
+        recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
+        promptText,
+      ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,
@@ -2267,7 +2264,7 @@ export const layer: Layer.Layer<
       const standbyDelivery = prepareStandbyDelivery({
         sql,
         threadId,
-        botConfig: projection.thread.botConfig,
+        thread: projection.thread,
         slashCommand,
         plainCommand,
         nativeResume: manualResume && unsentResumeMessage === undefined,

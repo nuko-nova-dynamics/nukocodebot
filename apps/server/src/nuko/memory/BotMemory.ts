@@ -1,3 +1,5 @@
+import { nukoBotRoster } from "../botRoster.ts";
+import { nukoIsBot } from "@t3tools/contracts";
 import { type ThreadBotConfig, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -245,14 +247,16 @@ export function layer(settings: MemorySettings) {
           const thread = yield* projection
             .findThread(threadId)
             .pipe(Effect.orElseSucceed(() => null));
-          return thread?.deletedAt === null && (includeArchived || thread.archivedAt === null)
+          return nukoIsBot(thread) &&
+            thread.deletedAt === null &&
+            (includeArchived || thread.archivedAt === null)
             ? (thread.botConfig ?? undefined)
             : undefined;
         }),
         {
           listBots: () =>
-            projection.listBots().pipe(
-              Effect.map((bots) => bots.map(({ threadId }) => threadId)),
+            nukoBotRoster(projection).pipe(
+              Effect.map((bots) => bots.map(({ id }) => id)),
               Effect.orElseSucceed(() => []),
             ),
           botName: (threadId) =>

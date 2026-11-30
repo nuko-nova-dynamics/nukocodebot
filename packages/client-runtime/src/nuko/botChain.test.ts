@@ -44,6 +44,7 @@ function shell(
   const pending = options.approval === true || options.question === true;
   return {
     id: ThreadId.make(id),
+    lineage: { rootThreadId: ThreadId.make(id), parentThreadId: null, relationshipToParent: null },
     environmentId: EnvironmentId.make(options.environment ?? "home"),
     title: id,
     groupedUnderThreadId: options.under === undefined ? null : ThreadId.make(options.under),
@@ -331,4 +332,28 @@ describe("nukoWorkerApprovalItems", () => {
     expect(person.items).toHaveLength(1);
     expect(person.items[0]?.surfacedAt).toBe(Date.parse(createdAt));
   });
+});
+
+it("lists only the chief Bot and its unread message when a child inherited both", () => {
+  const chief = shell("Nico", { bot: { chief: true }, messagedAt: "2026-11-30T05:07:13.000Z" });
+  const child = {
+    ...chief,
+    id: ThreadId.make("secret-tool"),
+    title: "t3-code/request_secret",
+    lineage: {
+      parentThreadId: chief.id,
+      rootThreadId: chief.id,
+      relationshipToParent: "subagent" as const,
+    },
+  };
+  const waitingChief = { ...chief, pendingSubagentRequest: "user_input" as const };
+  const groups = groupBots([child, chief]);
+  expect(groups.bots.map(({ id }) => id)).toEqual([chief.id]);
+  expect(order([child, chief])).toEqual([[chief.id, 0]]);
+  expect(nukoNeedsYou(groups).map(({ bot, kind }) => [bot.id, kind])).toEqual([
+    [chief.id, "message"],
+  ]);
+  expect(
+    nukoNeedsYou(groupBots([child, waitingChief])).map(({ bot, kind }) => [bot.id, kind]),
+  ).toEqual([[chief.id, "question"]]);
 });

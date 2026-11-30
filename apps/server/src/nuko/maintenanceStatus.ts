@@ -1,3 +1,4 @@
+import { nukoBotRoster } from "./botRoster.ts";
 import {
   CommandId,
   MessageId,
@@ -164,7 +165,7 @@ const handlers = McpToolAccess.toLayer(NukoMaintenanceToolkit, {
 
 const FAILURE_RETRY_MS = 15 * 60_000;
 
-const checkFailures = Effect.fn("NukoMaintenance.checkFailures")(function* (
+export const checkFailures = Effect.fn("NukoMaintenance.checkFailures")(function* (
   retryAfter: Map<string, number>,
 ) {
   const { baseDir } = yield* ServerConfig.ServerConfig;
@@ -179,12 +180,8 @@ const checkFailures = Effect.fn("NukoMaintenance.checkFailures")(function* (
 
   const projection = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const roster = yield* Effect.forEach(
-    yield* projection.listBots(),
-    ({ threadId }) => projection.findThread(threadId),
-    { concurrency: 8 },
-  );
-  const chief = nukoChief(roster.filter((thread) => thread !== null && thread !== undefined));
+  const roster = yield* nukoBotRoster(projection);
+  const chief = nukoChief(roster);
   if (chief?.botConfig?.enabled !== true || chief.archivedAt !== null || chief.deletedAt !== null)
     return;
 

@@ -1,7 +1,9 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
 import type { BotGroups, GroupableThread, GroupedThreads } from "../state/threadGrouping.ts";
 
-const isStandIn = (thread: GroupableThread) => thread.botConfig?.standbyOf !== undefined;
+const isStandIn = (thread: GroupableThread) =>
+  nukoIsBot(thread, true) && thread.botConfig.standbyOf !== undefined;
 
 export const withVisibleThreadGroups =
   (group: <T extends GroupableThread>(threads: readonly T[]) => GroupedThreads<T>) =>

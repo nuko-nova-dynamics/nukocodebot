@@ -25,6 +25,7 @@ function thread(
 ): GroupableThread {
   return {
     id: ThreadId.make(id),
+    lineage: { rootThreadId: ThreadId.make(id), parentThreadId: null, relationshipToParent: null },
     environmentId:
       options.environment === undefined ? environmentId : EnvironmentId.make(options.environment),
     groupedUnderThreadId: options.under === undefined ? null : ThreadId.make(options.under),

@@ -41,7 +41,9 @@ describe("A Bot's projects", () => {
     const projects = Array.from({ length: NUKO_BOT_PROJECTS_MAX }, (_, index) =>
       project("laptop", `p${index}`),
     );
-    const bots = [{ id: "ada", name: "Ada", botConfig: { projects } }];
+    const bots = [
+      { id: "ada", name: "Ada", lineage: { parentThreadId: null }, botConfig: { projects } },
+    ];
     expect(nukoBotChainRefusal({ botId: "ada", update: { addProject: infra }, bots })).toMatch(
       /Remove one first/u,
     );

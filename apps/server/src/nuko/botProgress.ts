@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   nukoBotMessagePreview,
@@ -43,7 +44,7 @@ export const makeNukoBotProgress = (
     const known = isBot.get(threadId);
     if (known !== undefined) return known;
     const thread = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
-    const bot = thread?.botConfig != null && thread.lineage.parentThreadId === null;
+    const bot = nukoIsBot(thread, true);
     if (isBot.size >= KNOWN_THREADS_LIMIT) isBot.clear();
     isBot.set(threadId, bot);
     return bot;
@@ -81,7 +82,7 @@ export const makeNukoBotProgress = (
     if (isBot.get(threadId) === false) return;
     written.delete(threadId);
     const thread = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
-    if (thread?.botConfig?.progress?.runId !== runId) return;
+    if (!nukoIsBot(thread, true) || thread.botConfig.progress?.runId !== runId) return;
     yield* engine.dispatch({
       type: "thread.metadata.update",
       commandId: CommandId.make(`nuko-bot-progress-clear:${runId}`),

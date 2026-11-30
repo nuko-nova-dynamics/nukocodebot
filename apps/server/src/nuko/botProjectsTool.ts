@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   EnvironmentId,
@@ -173,7 +174,7 @@ export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(
 
       const targetId = input.botThreadId ?? callerId;
       if (targetId !== callerId) {
-        if (caller.botConfig?.chief !== true) {
+        if (!nukoIsBot(caller) || caller.botConfig.chief !== true) {
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
             message: "Only the chief changes another Bot's projects. Change your own.",
@@ -200,7 +201,9 @@ export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(
         .pipe(Effect.mapError((error) => failure(error.message)));
       const target = yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
       const describe = yield* makeProjectDescriber(scope.environmentId);
-      return { projects: yield* describe(target?.botConfig?.projects ?? []) };
+      return {
+        projects: yield* describe(nukoIsBot(target) ? (target.botConfig.projects ?? []) : []),
+      };
     }),
 );
 
@@ -219,7 +222,7 @@ export const nukoBotProjectLookupHandler = McpToolAccess.readsAsCaller(
         ({ threadId, name }) =>
           threads.getThreadShell(threadId).pipe(
             Effect.map((shell) => {
-              const config = shell?.botConfig;
+              const config = nukoIsBot(shell) ? shell.botConfig : undefined;
               if (!(config?.projects ?? []).some((listed) => nukoSameProject(listed, project)))
                 return [];
               return [

@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts";
 
 // Claude Code reads text after `/compact` as instructions for its summary. The stored message
@@ -19,16 +20,13 @@ export const NUKO_BOT_COMPACTION_PROMPT = `/compact ${NUKO_BOT_COMPACTION_INSTRU
 /** Idle compaction's floor for a Bot's chat; other threads keep upstream's. */
 const NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS = 100_000;
 
-const isBotThread = (thread: Pick<OrchestrationV2AppThread, "botConfig">): boolean =>
-  thread.botConfig != null;
-
 /**
  * The prompt text Claude receives: Nuko's instructions after `/compact` when the server started
  * the compaction on a Bot's thread, otherwise the turn's own text. The turn context keeps the
  * plain `/compact`, so the adapter's own compaction checks still match it.
  */
 export const nukoClaudeCompactionText = (input: {
-  readonly appThread: Pick<OrchestrationV2AppThread, "botConfig">;
+  readonly appThread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">;
   readonly message: {
     readonly text: string;
     readonly attachments: ReadonlyArray<unknown>;
@@ -36,7 +34,7 @@ export const nukoClaudeCompactionText = (input: {
     readonly creationSource: string;
   };
 }): string =>
-  isBotThread(input.appThread) &&
+  nukoIsBot(input.appThread, true) &&
   input.message.text === "/compact" &&
   input.message.attachments.length === 0 &&
   input.message.createdBy === "agent" &&
@@ -45,6 +43,6 @@ export const nukoClaudeCompactionText = (input: {
     : input.message.text;
 
 export const nukoIdleCompactionMinTokens = (
-  thread: Pick<OrchestrationV2AppThread, "botConfig">,
+  thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
   upstreamMinTokens: number,
-): number => (isBotThread(thread) ? NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS : upstreamMinTokens);
+): number => (nukoIsBot(thread, true) ? NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS : upstreamMinTokens);

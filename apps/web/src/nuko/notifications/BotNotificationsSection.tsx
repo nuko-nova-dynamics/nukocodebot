@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -47,8 +48,8 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
   const setChain = useOrchestrationCommand(threadEnvironment.setNukoBotChain, {
     reportFailure: false,
   });
-  const botConfig = bot?.botConfig;
-  if (botConfig == null) return null;
+  if (!nukoIsBot(bot)) return null;
+  const botConfig = bot.botConfig;
   const settings = botConfig.notifications;
   const save = (change: NukoBotNotificationsChange) =>
     void setChain({

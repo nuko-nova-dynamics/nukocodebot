@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   type MilestoneEvent,
@@ -74,7 +75,7 @@ export const nukoWakesOnAnswer = Effect.fnUntraced(function* <E, R>(
   let asked = false;
   yield* nukoChangeApprovalQuestions(
     projectionStore.findThread(botId).pipe(
-      Effect.map((bot) => bot?.botConfig?.approvalQuestions ?? []),
+      Effect.map((bot) => (nukoIsBot(bot) ? (bot.botConfig.approvalQuestions ?? []) : [])),
       Effect.orElseSucceed(() => []),
     ),
     (rest) =>

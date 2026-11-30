@@ -181,7 +181,7 @@ it.effect("marks a forwarded call from a Bot so the linked server can tell", () 
   Effect.gen(function* () {
     const sent = yield* nukoForwardBotTurn(
       {} as never,
-      { id: botId, title: "Nico", botConfig: { enabled: true } },
+      { id: botId, title: "Nico", lineage: { parentThreadId: null }, botConfig: { enabled: true } },
       "t3_bot_file_read",
     );
     expect("nukoBotTurnNote" in sent && sent.nukoBotTurnNote).toBeTruthy();

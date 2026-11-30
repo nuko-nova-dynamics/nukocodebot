@@ -1,7 +1,13 @@
-import type { OrchestrationV2ConversationMessage, ThreadId } from "@t3tools/contracts";
+import {
+  nukoIsBot,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
+import { withBotInstructions } from "../../bots/botInstructions.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
@@ -160,4 +166,15 @@ export function makeTurnMemory(
   });
 }
 
-export const withBotMemory = makeTurnMemory(configuredSettings);
+const withBotMemory = makeTurnMemory(configuredSettings);
+
+export const nukoTurnPrompt = Effect.fn("Nuko.turnPrompt")(function* (
+  thread: Pick<OrchestrationV2AppThread, "id" | "lineage" | "botConfig">,
+  plainCommand: boolean,
+  message: TurnMessage,
+  history: History,
+  prompt: string,
+) {
+  if (plainCommand || !nukoIsBot(thread, true)) return prompt;
+  return yield* withBotMemory(thread.id, message, history, withBotInstructions(prompt));
+});

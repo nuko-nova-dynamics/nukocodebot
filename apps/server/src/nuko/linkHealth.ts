@@ -1,3 +1,4 @@
+import { nukoBotRoster } from "./botRoster.ts";
 import { nukoChief } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -115,12 +116,8 @@ export const checkLinkHealth = Effect.fn("Nuko.checkLinkHealth")(function* () {
     Option.isNone(projections)
   )
     return;
-  const roster = yield* Effect.forEach(
-    yield* projections.value.listBots(),
-    ({ threadId }) => projections.value.findThread(threadId),
-    { concurrency: 8 },
-  );
-  const chief = nukoChief(roster.filter((thread) => thread != null));
+  const roster = yield* nukoBotRoster(projections.value);
+  const chief = nukoChief(roster);
   if (chief === undefined) return;
   const health = yield* readLinkHealth(links.value, sql.value);
   const now = yield* Clock.currentTimeMillis;

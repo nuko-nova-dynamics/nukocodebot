@@ -1,3 +1,4 @@
+import { nukoBotRoster } from "../botRoster.ts";
 import {
   BotError,
   BotNote,
@@ -12,6 +13,7 @@ import {
   ThreadId,
   isLiveSubagentShell,
   nukoChief,
+  nukoIsBot,
   nukoDirectReports,
   nukoReportsTo,
 } from "@t3tools/contracts";
@@ -78,13 +80,29 @@ export const StandbySnapshot = Schema.Struct({
 });
 export type StandbySnapshot = typeof StandbySnapshot.Type;
 
+export const archivedStandbyBots = Effect.fn("Standby.archivedBots")(function* () {
+  const projection = yield* ProjectionStoreV2;
+  const sql = yield* SqlClient.SqlClient;
+  const candidates = yield* sql<{
+    id: string;
+  }>`SELECT thread_id AS id FROM orchestration_v2_projection_threads
+    WHERE deleted_at IS NULL AND archived_at IS NOT NULL
+      AND json_extract(payload_json,'$.botConfig') IS NOT NULL`;
+  const archived = yield* Effect.forEach(
+    candidates,
+    ({ id }) => projection.findThread(ThreadId.make(id)),
+    { concurrency: 8 },
+  );
+  return archived.filter((bot) => nukoIsBot(bot));
+});
+
 export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function* (
   botThreadId: ThreadId,
   previousSummary: StandbySummary | null,
 ) {
   const projection = yield* ProjectionStoreV2;
   const thread = yield* projection.findThread(botThreadId);
-  if (!thread?.botConfig || thread.deletedAt)
+  if (!nukoIsBot(thread) || thread.deletedAt)
     return yield* new BotError({ threadId: botThreadId, reason: "not_a_bot" });
   const botConfig = thread.botConfig;
   const homeEnvironmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
@@ -99,13 +117,7 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
     message: "Home cannot resolve this bot’s memory banks.",
   });
   if (!config || !banks?.own || !banks.shared) return yield* missingBanks;
-  const rosterIds = yield* projection.listBots();
-  const roster = yield* Effect.forEach(
-    rosterIds,
-    ({ threadId }) => projection.findThread(threadId),
-    { concurrency: 8 },
-  );
-  const bots = roster.filter((bot) => bot !== null).filter((bot) => bot.botConfig != null);
+  const bots = yield* nukoBotRoster(projection);
   const identity = (bot: typeof thread) => ({
     threadId: bot.id,
     name: bot.title,
@@ -117,12 +129,7 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
   const chiefOwnBanks: Array<{ botThreadId: ThreadId; own: string }> = [];
   if (botConfig.chief) {
     // Chief recall also accepts archived bots that use prefix-derived banks.
-    const archived = yield* sql<{
-      id: string;
-    }>`SELECT thread_id AS id FROM orchestration_v2_projection_threads
-      WHERE deleted_at IS NULL AND archived_at IS NOT NULL
-        AND json_extract(payload_json,'$.botConfig') IS NOT NULL
-        AND json_extract(payload_json,'$.botConfig.standbyOf') IS NULL`;
+    const archived = yield* archivedStandbyBots();
     const ids = new Set([
       ...config.bots.keys(),
       ...bots.map((bot) => bot.id),

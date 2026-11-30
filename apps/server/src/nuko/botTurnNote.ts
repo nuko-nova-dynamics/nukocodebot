@@ -1,3 +1,4 @@
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import {
   isBotChatMessage,
   nukoAgentText,
@@ -88,11 +89,9 @@ export function nukoBotTurnNote(
 
 export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
   threads: ThreadManagement.ThreadManagementService["Service"],
-  caller:
-    | { readonly id: ThreadId; readonly title: string; readonly botConfig?: unknown }
-    | undefined,
+  caller: (NukoBotCandidate & { readonly id: ThreadId; readonly title: string }) | undefined,
 ) {
-  if (caller?.botConfig == null) return {};
+  if (!nukoIsBot(caller, true)) return {};
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   const captured = scope._tag === "Some" ? scope.value.nukoCallerRun : undefined;
   if (captured == null) return { nukoBotTurnNote: UNATTESTED };
@@ -142,7 +141,7 @@ export const nukoForwardBotTurn = (
     tool === "t3_bot_file_write" ||
     tool === "t3_environment_read" ||
     tool === "t3_peer_worker_move") &&
-  caller?.botConfig != null
+  nukoIsBot(caller, true)
     ? Effect.succeed({ nukoBotTurnNote: UNATTESTED })
     : tool === "t3_thread_launch" || tool === "t3_thread_send"
       ? nukoBotTurn(threads, caller)

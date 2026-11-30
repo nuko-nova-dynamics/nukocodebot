@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -113,7 +114,7 @@ export function NukoBotProjectsSection(props: {
       shell.environmentId === props.threadRef.environmentId &&
       shell.id === props.threadRef.threadId,
   );
-  if (bot?.botConfig == null) return null;
+  if (!nukoIsBot(bot)) return null;
   const listed = bot.botConfig.projects ?? [];
   const machineOf = (environmentId: string) =>
     environments.find((environment) => environment.environmentId === environmentId)?.label ?? null;

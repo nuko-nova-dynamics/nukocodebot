@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   createNukoBotsWorkerRequestsAtom,
   nukoWorkerApprovalItems,
@@ -123,9 +124,7 @@ function watchEnvironment(
   const botOf = (threadId: string) => {
     const shell = registry.get(shellAtom);
     return Option.isSome(shell.snapshot)
-      ? shell.snapshot.value.threads.find(
-          (thread) => thread.id === threadId && thread.botConfig != null,
-        )
+      ? shell.snapshot.value.threads.find((thread) => thread.id === threadId && nukoIsBot(thread))
       : undefined;
   };
   // Changes already waiting when the list first arrives were there before this app started.
@@ -143,7 +142,7 @@ function watchEnvironment(
       if (known.has(key)) continue;
       known.add(key);
       const bot = botOf(approval.botThreadId);
-      if (bot?.botConfig == null) continue;
+      if (!nukoIsBot(bot)) continue;
       const level = nukoNotifyDecision({
         settings: bot.botConfig.notifications,
         kind: "routine",
@@ -164,7 +163,7 @@ function watchEnvironment(
     shellAtom,
     (shell) => {
       if (stopRoutines !== null || Option.isNone(shell.snapshot)) return;
-      if (!shell.snapshot.value.threads.some((thread) => thread.botConfig != null)) return;
+      if (!shell.snapshot.value.threads.some((thread) => nukoIsBot(thread))) return;
       stopRoutines = registry.subscribe(
         routineEnvironment.live({ environmentId, input: {} }),
         onRoutines,

@@ -1,3 +1,4 @@
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 /**
@@ -7,12 +8,9 @@ import * as DateTime from "effect/DateTime";
  * return. Null for a thread that is not a Bot or has not written to the user yet.
  */
 export function nukoBotMarkUnreadAfter(
-  shell:
-    | { readonly botConfig?: { readonly messagedAt?: string | undefined } | null | undefined }
-    | null
-    | undefined,
+  shell: NukoBotCandidate<{ readonly messagedAt?: string | undefined }> | null | undefined,
 ): DateTime.Utc | null {
-  const messagedAt = shell?.botConfig?.messagedAt;
+  const messagedAt = nukoIsBot(shell, true) ? shell.botConfig.messagedAt : undefined;
   if (messagedAt === undefined) return null;
   const at = DateTime.make(messagedAt);
   return at._tag === "Some" ? at.value : null;

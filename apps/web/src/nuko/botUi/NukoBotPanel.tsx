@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import { Tabs } from "@base-ui/react/tabs";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
@@ -40,7 +41,7 @@ export function NukoBotPanel(props: {
     setShownFocusAt(focus.at);
     setTab("activity");
   }
-  if (bot?.botConfig == null) return null;
+  if (!nukoIsBot(bot)) return null;
   const title = bot.botConfig.title;
   const tabs: ReadonlyArray<{ value: Tab; label: string }> = [
     { value: "activity", label: gt("Activity", { $context: "tab: what a Bot does" }) },

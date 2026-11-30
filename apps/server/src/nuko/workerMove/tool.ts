@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import { EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -651,7 +652,7 @@ export const recoverWorkerMove = Effect.fn("Nuko.recoverWorkerMove")(function* (
 ) {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const shell = yield* threads.getThreadShell(entry.bot_thread_id);
-  const orphaned = shell === null || shell.deletedAt !== null || shell.botConfig == null;
+  const orphaned = !nukoIsBot(shell) || shell.deletedAt !== null;
   const scope = orphaned
     ? moveRecoveryScope(environment, entry.move_id)
     : linkedWorkerScope(environment, entry.bot_thread_id, shell.providerInstanceId);

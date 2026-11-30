@@ -2,6 +2,8 @@ import {
   nukoApprovalIsForPerson,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
+  nukoIsBot,
+  type NukoBotCandidate,
   type NukoNotifyBotConfig,
   type NukoNotifyKind,
   nukoNotifyDecision,
@@ -28,9 +30,8 @@ interface RelayBotConfig extends NukoNotifyBotConfig {
     | undefined;
 }
 
-interface RelayThread {
+interface RelayThread extends NukoBotCandidate<RelayBotConfig> {
   readonly id: ThreadId;
-  readonly botConfig?: RelayBotConfig | null | undefined;
   readonly pendingRuntimeRequest?: {
     readonly id: string;
     readonly kind: string;
@@ -53,16 +54,6 @@ function nukoRelayKind(
 // A shell that cannot be read, for any reason, leaves the relay's snapshot as it was.
 const readShell = (threads: Threads, threadId: ThreadId) =>
   threads.getThreadShell(threadId).pipe(Effect.catchCause(() => Effect.succeed(null)));
-
-const configOf = (thread: { readonly botConfig?: unknown } | null | undefined) =>
-  thread?.botConfig as RelayBotConfig | null | undefined;
-
-/** A Bot that is gone for these settings: none, archived, or a standby's stand-in. */
-const ownerIsGone = (bot: { readonly archivedAt?: unknown; readonly botConfig?: unknown } | null) =>
-  bot == null ||
-  configOf(bot) == null ||
-  bot.archivedAt != null ||
-  configOf(bot)?.standbyOf !== undefined;
 
 /** Whether an approval asks for a person (an app, or Nuko itself), as the Bot's rules read it. */
 const forPerson = (threads: Threads, threadId: ThreadId, request: { id: string; kind: string }) =>
@@ -150,9 +141,10 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
   const hidden = { ...snapshot, state: null, subagentWait: null };
   const shell = yield* readShell(threads, thread.value.id);
   // The awareness snapshot carries no Bot config, so the shell is read for it.
-  const ownConfig = configOf(shell) ?? thread.value.botConfig;
+  const source = shell ?? thread.value;
   // A standby's stand-in is hidden from the lists, and raises nothing either.
-  if (ownConfig?.standbyOf !== undefined) return hidden;
+  if (nukoIsBot(source, true) && source.botConfig.standbyOf !== undefined) return hidden;
+  const ownConfig = nukoIsBot(source) ? source.botConfig : undefined;
   const now = yield* Clock.currentTimeMillis;
   if (ownConfig != null) {
     // A Bot that asked Julio about a worker's approval: that worker's card can show now.
@@ -200,8 +192,8 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
     if (botId == null) return snapshot;
     const bot = yield* readShell(threads, botId);
     // With its Bot gone, the worker's request takes the ordinary path.
-    if (ownerIsGone(bot)) return snapshot;
-    botConfig = configOf(bot);
+    if (!nukoIsBot(bot) || bot.archivedAt != null) return snapshot;
+    botConfig = bot.botConfig;
     const request = thread.value.pendingRuntimeRequest;
     if (botConfig != null && phase === "waiting_for_approval" && request != null) {
       const asked = (botConfig.approvalQuestions ?? []).some(

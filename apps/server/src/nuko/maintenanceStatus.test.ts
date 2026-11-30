@@ -34,6 +34,12 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as RoutineService from "./routines/RoutineService.ts";
+import { ensureRoutine } from "./catchUpRoutine.ts";
+import { catchUpPromptPath } from "./catchUpRoutinePrompt.ts";
+import { checkFailures } from "./maintenanceStatus.ts";
 import { deliverMaintenanceFailures, registerNukoMaintenance } from "./maintenanceStatus.ts";
 
 it.live("returns both maintenance results only to a bot caller", () =>
@@ -393,4 +399,97 @@ it.effect("marks a newly accepted notice when its send reports a projection erro
     const { messages } = yield* orchestrator.getThreadRecords(chief.id, ["messages"]);
     expect(messages.map(({ id }) => id)).toEqual([`nuko-maintenance:${night}-catch-up`]);
   }).pipe(Effect.provide(layerReplay)),
+);
+
+const rosterWithChild = () => {
+  const root = McpToolAccessTestkit.idleThreadProjection(
+    McpToolAccessTestkit.liveThreadShell(chief.id),
+  ).thread;
+  const realChief = {
+    ...root,
+    ...chief,
+    botConfig: { enabled: true, muteChildren: false, chief: true } as const,
+  };
+  const child = {
+    ...realChief,
+    id: ThreadId.make("secret-tool-child"),
+    title: "t3-code/request_secret",
+    lineage: {
+      rootThreadId: chief.id,
+      parentThreadId: chief.id,
+      relationshipToParent: "subagent" as const,
+    },
+  };
+  return Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    listBots: () =>
+      Effect.succeed([child, realChief].map(({ id, title }) => ({ threadId: id, title }))),
+    findThread: (id) =>
+      Effect.succeed(id === child.id ? child : id === realChief.id ? realChief : null),
+    getMessagesById: () => Effect.succeed(new Map()),
+  });
+};
+
+it.effect("sends maintenance failures to the root chief even when the child is listed first", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-chief-" });
+    const queue = path.join(home, "maintenance-failures");
+    yield* fs.makeDirectory(queue);
+    yield* writeFailure(queue, 1);
+    const sent: ThreadId[] = [];
+    yield* checkFailures(new Map()).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          rosterWithChild(),
+          ServerConfig.layerTest(home, home),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: ({ threadId }) =>
+              Effect.sync(() => {
+                sent.push(threadId);
+                return {} as never;
+              }),
+          }),
+        ),
+      ),
+    );
+    expect(sent).toEqual([chief.id]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "sets up the catch-up routine for the root chief even when the child is listed first",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const checkout = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-catch-up-" });
+      const prompt = path.join(checkout, catchUpPromptPath);
+      yield* fs.makeDirectory(path.dirname(prompt), { recursive: true });
+      yield* fs.writeFileString(prompt, "");
+      const saved: ThreadId[] = [];
+      yield* ensureRoutine(checkout).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            rosterWithChild(),
+            Layer.mock(WorkspacePaths.WorkspacePaths)({
+              normalizeWorkspaceRoot: () => Effect.succeed(checkout),
+            }),
+            Layer.mock(ProjectService.ProjectService)({
+              snapshot: Effect.succeed({ projects: [], updatedAt: "2026-11-30T00:00:00.000Z" }),
+              create: () => Effect.succeed({} as never),
+            }),
+            Layer.mock(RoutineService.RoutineService)({
+              list: () => Effect.succeed({ routines: [], runThreadIds: [] }),
+              save: ({ botThreadId }) =>
+                Effect.sync(() => {
+                  saved.push(botThreadId);
+                  return { task: { id: "test-routine" } } as never;
+                }),
+            }),
+          ),
+        ),
+      );
+      expect(saved).toEqual([chief.id]);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

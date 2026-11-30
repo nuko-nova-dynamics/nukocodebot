@@ -7,6 +7,7 @@ import {
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
   nukoNotifyLevel,
+  nukoIsBot,
   nukoReportsTo,
   type RuntimeRequestId,
   type ScopedThreadRef,
@@ -30,7 +31,7 @@ import type { createOptimisticThreadLifecycle } from "../state/threadLifecycle.t
 import { type BotGroups, botWorkersBoard } from "../state/threadGrouping.ts";
 import type { BotWorkerRequest } from "../state/threadRequests.ts";
 
-type ChainThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "botConfig">;
+type ChainThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "botConfig" | "lineage">;
 
 const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
@@ -41,8 +42,9 @@ const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
  * machine. With no chief and no reporting links the order is exactly the one given.
  */
 export function nukoBotTreeOf<T extends ChainThread>(
-  bots: ReadonlyArray<T>,
+  candidates: ReadonlyArray<T>,
 ): ReadonlyArray<NukoBotTreeEntry<T>> {
+  const bots = candidates.filter((bot) => nukoIsBot(bot));
   const linked = bots.some(
     (bot) => bot.botConfig?.chief === true || bot.botConfig?.reportsTo !== undefined,
   );
@@ -402,10 +404,9 @@ export function nukoThreadCommands<R, ER>(input: {
   return {
     setNukoBotChain: input.optimistic.wrap(setNukoBotChain, (thread, command) => ({
       ...thread,
-      botConfig:
-        thread.botConfig == null
-          ? thread.botConfig
-          : applyNukoBotChainUpdate(thread.botConfig, command.nukoBotChain),
+      botConfig: !nukoIsBot(thread, true)
+        ? thread.botConfig
+        : applyNukoBotChainUpdate(thread.botConfig, command.nukoBotChain),
     })),
   };
 }

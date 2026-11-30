@@ -43,6 +43,7 @@ interface FakeThread {
   readonly id: ThreadId;
   title: string;
   projectId: ProjectId;
+  lineage: { readonly parentThreadId: null };
   botConfig: { readonly enabled: true; readonly muteChildren: false } | null;
   groupedUnderThreadId: ThreadId | null;
   archivedAt: string | null;
@@ -90,6 +91,7 @@ export const makeRoutineWorld = () => {
       id,
       title: String(id),
       projectId: scratch,
+      lineage: { parentThreadId: null },
       botConfig: null,
       groupedUnderThreadId: null,
       archivedAt: null,

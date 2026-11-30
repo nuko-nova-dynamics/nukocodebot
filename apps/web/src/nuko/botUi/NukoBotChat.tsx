@@ -1,3 +1,4 @@
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useState, useSyncExternalStore } from "react";
 
@@ -69,7 +70,7 @@ function subscribeToTheme(onChange: () => void): () => void {
   };
 }
 
-type ChatBot = { readonly title: string; readonly botConfig?: object | null };
+type ChatBot = NukoBotCandidate & { readonly title: string };
 
 /**
  * A Bot chat's own styles, mounted in its header, which stays put while the message list mounts
@@ -112,7 +113,7 @@ export function nukoBotComposerPlaceholder(
   gt: ReturnType<typeof useGT>,
   thread: ChatBot | null | undefined,
 ): string | null {
-  if (thread?.botConfig == null) return null;
+  if (!nukoIsBot(thread, true)) return null;
   return gt("Message {name}", {
     name: thread.title,
     $context: "composer placeholder in a Bot's chat",

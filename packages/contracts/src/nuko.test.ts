@@ -1,10 +1,18 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { nukoBotMessagePreview, nukoBotTree, nukoDirectReports, nukoReportsTo } from "./nuko.ts";
+import {
+  nukoBotMessagePreview,
+  nukoBotTree,
+  nukoChief,
+  nukoDirectReports,
+  nukoIsBot,
+  nukoReportsTo,
+} from "./nuko.ts";
 
 const bot = (id: string, botConfig: { reportsTo?: string; chief?: true } = {}) => ({
   id,
   botConfig,
+  lineage: { parentThreadId: null as string | null },
 });
 
 describe("Nuko reporting chain", () => {
@@ -66,5 +74,29 @@ describe("nukoBotMessagePreview", () => {
   it("never cuts an emoji in half", () => {
     const preview = nukoBotMessagePreview(`${"a".repeat(138)}😀!`);
     expect(preview).toBe(`${"a".repeat(138)}…`);
+  });
+});
+
+describe("Nuko Bot identity", () => {
+  it("requires a configured root and includes a standby only when requested", () => {
+    const root = bot("chief", { chief: true });
+    const child = { ...root, lineage: { parentThreadId: root.id } };
+    const standby = {
+      ...root,
+      botConfig: { ...root.botConfig, standbyOf: { botThreadId: root.id } },
+    };
+    expect(nukoIsBot(root)).toBe(true);
+    expect(nukoIsBot({ ...root, botConfig: null })).toBe(false);
+    expect(nukoIsBot(child, true)).toBe(false);
+    expect(nukoIsBot(standby)).toBe(false);
+    expect(nukoIsBot(standby, true)).toBe(true);
+  });
+
+  it("chooses the real chief with a child older or newer than it", () => {
+    const chief = { ...bot("chief", { chief: true }), createdAt: "2026-11-29" };
+    const child = { ...chief, id: "child", lineage: { parentThreadId: chief.id } };
+    expect(nukoChief([{ ...child, createdAt: "2026-11-28" }, chief])).toBe(chief);
+    expect(nukoChief([chief, { ...child, createdAt: "2026-11-30" }])).toBe(chief);
+    expect(nukoChief([child])).toBeUndefined();
   });
 });

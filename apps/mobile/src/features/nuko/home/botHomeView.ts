@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import { contrastRatio, parseCssColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
 
@@ -44,11 +45,12 @@ export function nukoBotRowView(row: HomeBotRow, progress?: string | null): NukoB
 }
 
 /** The chief leads the home on its own; every other Bot keeps its place in the reporting tree. */
-export function nukoSplitChief(rows: ReadonlyArray<HomeBotRow>): {
+export function nukoSplitChief(candidates: ReadonlyArray<HomeBotRow>): {
   readonly chief: HomeBotRow | null;
   readonly others: ReadonlyArray<HomeBotRow>;
 } {
-  const chief = rows.find((row) => row.bot.botConfig?.chief === true) ?? null;
+  const rows = candidates.filter(({ bot }) => nukoIsBot(bot));
+  const chief = rows.find(({ bot }) => bot.botConfig?.chief === true) ?? null;
   return { chief, others: chief === null ? rows : rows.filter((row) => row !== chief) };
 }
 

@@ -34,6 +34,11 @@ const nodeId = NodeId.make("root-node");
 const instanceId = ProviderInstanceId.make("claudeAgent");
 const providerThreadId = ProviderThreadId.make("provider-thread");
 const modelSelection = { instanceId, model: "claude-opus-5-5" };
+const lineage = {
+  rootThreadId: ThreadId.make("bot"),
+  parentThreadId: null,
+  relationshipToParent: null,
+};
 const botConfig = { enabled: true as const, muteChildren: false };
 
 function records(input: {
@@ -155,24 +160,29 @@ const serverCompaction = {
 
 describe("Nuko Bot compaction", () => {
   it("sends the Bot's instructions for a server compaction on a Bot thread only", () => {
-    expect(nukoClaudeCompactionText({ appThread: { botConfig }, message: serverCompaction })).toBe(
-      NUKO_BOT_COMPACTION_PROMPT,
-    );
+    expect(
+      nukoClaudeCompactionText({ appThread: { botConfig, lineage }, message: serverCompaction }),
+    ).toBe(NUKO_BOT_COMPACTION_PROMPT);
     expect(NUKO_BOT_COMPACTION_PROMPT.startsWith("/compact ")).toBe(true);
     expect(
-      nukoClaudeCompactionText({ appThread: { botConfig: null }, message: serverCompaction }),
+      nukoClaudeCompactionText({
+        appThread: { botConfig: null, lineage },
+        message: serverCompaction,
+      }),
     ).toBe("/compact");
-    expect(nukoClaudeCompactionText({ appThread: {}, message: serverCompaction })).toBe("/compact");
+    expect(nukoClaudeCompactionText({ appThread: { lineage }, message: serverCompaction })).toBe(
+      "/compact",
+    );
     expect(
       nukoClaudeCompactionText({
-        appThread: { botConfig },
+        appThread: { botConfig, lineage },
         message: { ...serverCompaction, createdBy: "user", creationSource: "web" },
       }),
     ).toBe("/compact");
     // Any other prompt on a Bot thread, even one the server sent, passes unchanged.
     expect(
       nukoClaudeCompactionText({
-        appThread: { botConfig },
+        appThread: { botConfig, lineage },
         message: { ...serverCompaction, text: "Open work update." },
       }),
     ).toBe("Open work update.");

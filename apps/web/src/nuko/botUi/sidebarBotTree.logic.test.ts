@@ -6,6 +6,7 @@ import { nukoSidebarBotTree } from "./sidebarBotTree.logic";
 const bot = (env: string, id: string, config: { chief?: true; reportsTo?: string } = {}) => ({
   environmentId: EnvironmentId.make(env),
   id: ThreadId.make(id),
+  lineage: { rootThreadId: ThreadId.make(id), parentThreadId: null, relationshipToParent: null },
   botConfig: {
     ...(config.chief ? { chief: true as const } : {}),
     ...(config.reportsTo ? { reportsTo: ThreadId.make(config.reportsTo) } : {}),

@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import type { NukoBotChatEvent, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
@@ -22,7 +23,7 @@ export const nukoMarkHandoff = Effect.fn("Nuko.markHandoff")(function* <
   const target = yield* threads
     .getThreadShell(sent.threadId)
     .pipe(Effect.orElseSucceed(() => null));
-  if (target?.botConfig == null) return sent;
+  if (!nukoIsBot(target, true)) return sent;
   const nukoChat: NukoBotChatEvent = {
     kind: "handoff",
     threadId: target.id,

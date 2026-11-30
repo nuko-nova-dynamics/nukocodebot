@@ -1,3 +1,4 @@
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import {
   nukoBotMessageKind,
   type NukoNotifyBotConfig,
@@ -5,14 +6,16 @@ import {
   nukoNotifyDecision,
 } from "@t3tools/contracts";
 
-export interface NotifyThread {
+export interface NotifyThread extends NukoBotCandidate<
+  NukoNotifyBotConfig & { readonly standbyOf?: unknown }
+> {
   readonly id: string;
-  readonly botConfig?: (NukoNotifyBotConfig & { readonly standbyOf?: unknown }) | null | undefined;
   readonly groupedUnderThreadId?: string | null | undefined;
   readonly archivedAt?: unknown;
 }
 
-const isStandIn = (thread: NotifyThread) => thread.botConfig?.standbyOf !== undefined;
+const isStandIn = (thread: NotifyThread) =>
+  nukoIsBot(thread, true) && thread.botConfig.standbyOf !== undefined;
 
 /** Which setting governs a thread's notification; null when none does. */
 function notifyKind(
@@ -42,13 +45,12 @@ export function nukoPresentsWith(
   now: number,
 ): boolean {
   if (isStandIn(thread)) return false;
-  const bot =
-    thread.botConfig != null
-      ? thread
-      : thread.groupedUnderThreadId == null
-        ? undefined
-        : findThread(thread.groupedUnderThreadId);
-  if (bot?.botConfig == null || bot.archivedAt != null || isStandIn(bot)) return true;
+  const bot = nukoIsBot(thread)
+    ? thread
+    : thread.groupedUnderThreadId == null
+      ? undefined
+      : findThread(thread.groupedUnderThreadId);
+  if (!nukoIsBot(bot) || bot.archivedAt != null) return true;
   if (bot.id !== thread.id && notification === "input" && status === "approval") return false;
   const kind = notifyKind(thread, bot, notification, status);
   if (kind === null) return true;

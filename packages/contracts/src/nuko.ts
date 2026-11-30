@@ -127,13 +127,30 @@ export interface NukoChainConfig {
   readonly openWorkHidden?: number | undefined;
 }
 
-export interface NukoChainBot {
+export interface NukoBotCandidate<C extends object = object> {
+  readonly botConfig?: C | null | undefined;
+  readonly lineage: { readonly parentThreadId: string | null };
+}
+
+export function nukoIsBot<C extends object>(
+  thread: NukoBotCandidate<C> | null | undefined,
+  includeStandby = false,
+): thread is NukoBotCandidate<C> & { readonly botConfig: C } {
+  return (
+    thread?.botConfig != null &&
+    thread.lineage.parentThreadId === null &&
+    (includeStandby ||
+      !("standbyOf" in thread.botConfig) ||
+      thread.botConfig.standbyOf === undefined)
+  );
+}
+
+export interface NukoChainBot extends NukoBotCandidate<NukoChainConfig> {
   readonly id: string;
-  readonly botConfig?: NukoChainConfig | null | undefined;
 }
 
 export function nukoChief<T extends NukoChainBot>(bots: ReadonlyArray<T>): T | undefined {
-  return bots.find((bot) => bot.botConfig?.chief === true);
+  return bots.find((bot) => nukoIsBot(bot) && bot.botConfig.chief === true);
 }
 
 /**
@@ -144,9 +161,10 @@ export function nukoReportsTo<T extends NukoChainBot>(
   bot: NukoChainBot,
   bots: ReadonlyArray<T>,
 ): T | undefined {
-  if (bot.botConfig?.chief === true) return undefined;
+  if (!nukoIsBot(bot) || bot.botConfig.chief === true) return undefined;
   const named = bot.botConfig?.reportsTo;
-  const explicit = named === undefined ? undefined : bots.find((other) => other.id === named);
+  const explicit =
+    named === undefined ? undefined : bots.find((other) => other.id === named && nukoIsBot(other));
   if (explicit !== undefined && explicit.id !== bot.id) return explicit;
   const chief = nukoChief(bots);
   return chief === undefined || chief.id === bot.id ? undefined : chief;
@@ -170,8 +188,9 @@ export interface NukoBotTreeEntry<T> {
  * A cycle in stored data cannot hide a Bot: what the walk misses is listed at the top level.
  */
 export function nukoBotTree<T extends NukoChainBot>(
-  bots: ReadonlyArray<T>,
+  candidates: ReadonlyArray<T>,
 ): ReadonlyArray<NukoBotTreeEntry<T>> {
+  const bots = candidates.filter((bot) => nukoIsBot(bot));
   const children = new Map<string, T[]>();
   const roots: T[] = [];
   for (const bot of bots) {
@@ -258,18 +277,16 @@ export function nukoBotChainRefusal(input: {
   readonly bots: ReadonlyArray<NukoNamedChainBot>;
 }): string | null {
   const bot = input.bots.find((candidate) => candidate.id === input.botId);
-  if (bot === undefined) return `Thread ${input.botId} is not a live Bot.`;
+  if (!nukoIsBot(bot)) return `Thread ${input.botId} is not a live Bot.`;
   const notificationsRefusal = nukoNotificationsRefusal(input.update.notifications);
   if (notificationsRefusal !== null) return notificationsRefusal;
-  const updated = { ...bot, botConfig: applyNukoBotChainUpdate(bot.botConfig ?? {}, input.update) };
+  const updated = { ...bot, botConfig: applyNukoBotChainUpdate(bot.botConfig, input.update) };
   if (input.update.chief === true) {
-    const other = input.bots.find(
-      (candidate) => candidate.id !== bot.id && candidate.botConfig?.chief === true,
-    );
+    const other = nukoChief(input.bots.filter((candidate) => candidate.id !== bot.id));
     if (other !== undefined) return `${other.name} is the chief already. Unmark it first.`;
   }
   const added = input.update.addProject;
-  const listed = bot.botConfig?.projects ?? [];
+  const listed = bot.botConfig.projects ?? [];
   if (
     added !== undefined &&
     listed.length >= NUKO_BOT_PROJECTS_MAX &&
@@ -282,8 +299,7 @@ export function nukoBotChainRefusal(input: {
   if (target === bot.id) return "A Bot cannot report to itself.";
   if (updated.botConfig.chief === true) return "The chief reports to no one.";
   const manager = input.bots.find((candidate) => candidate.id === target);
-  if (manager === undefined)
-    return `Thread ${target} is not a live Bot, so no Bot can report to it.`;
+  if (!nukoIsBot(manager)) return `Thread ${target} is not a live Bot, so no Bot can report to it.`;
   const after = input.bots.map((candidate) => (candidate.id === bot.id ? updated : candidate));
   let current: NukoNamedChainBot | undefined = manager;
   for (let step = 0; current !== undefined && step <= after.length; step += 1) {
@@ -323,17 +339,17 @@ export function nukoRestoreRepair(
   bots: ReadonlyArray<NukoChainBot>,
 ): NukoBotChainUpdate | null {
   const bot = bots.find((candidate) => candidate.id === botId);
-  if (bot?.botConfig == null) return null;
+  if (!nukoIsBot(bot)) return null;
   const repair: { chief?: boolean; reportsTo?: null } = {};
   if (
     bot.botConfig.chief === true &&
-    bots.some((other) => other.id !== botId && other.botConfig?.chief === true)
+    nukoChief(bots.filter((other) => other.id !== botId)) !== undefined
   ) {
     repair.chief = false;
   }
   const named = bot.botConfig.reportsTo;
   if (named !== undefined) {
-    const manager = bots.find((candidate) => candidate.id === named);
+    const manager = bots.find((candidate) => candidate.id === named && nukoIsBot(candidate));
     let closesCycle = false;
     let current: NukoChainBot | undefined = manager;
     for (let step = 0; current !== undefined && step <= bots.length; step += 1) {

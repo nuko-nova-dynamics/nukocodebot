@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   type EnvironmentId,
   isListedThreadLineage,
@@ -144,7 +145,7 @@ const isLiveThread = (
   thread !== null && thread.archivedAt === null && thread.deletedAt === null;
 
 const isActiveBot = (thread: OrchestrationV2ThreadShell | null): thread is Bot =>
-  isLiveThread(thread) && thread.botConfig != null && thread.botConfig.standbyOf === undefined;
+  isLiveThread(thread) && nukoIsBot(thread);
 
 const isUserRequest = (kind: OrchestrationV2RuntimeRequest["kind"]) =>
   kind !== "auth_refresh" && kind !== "dynamic_tool_call";
@@ -365,12 +366,17 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       const id = parent.lineage.parentThreadId;
       if (parent.lineage.workflowStep === true || id === null || ancestors.has(id)) return null;
       const shell = yield* projection.getThreadShell(id);
-      if (!isLiveThread(shell) || shell.botConfig?.standbyOf !== undefined) return null;
+      if (
+        !isLiveThread(shell) ||
+        (nukoIsBot(shell, true) && shell.botConfig.standbyOf !== undefined)
+      )
+        return null;
       ancestors.add(id);
       parent = shell;
     }
-    const botId = parent.botConfig != null ? parent.id : parent.groupedUnderThreadId;
-    if (botId == null || thread.botConfig?.standbyOf !== undefined) return null;
+    const botId = nukoIsBot(parent) ? parent.id : parent.groupedUnderThreadId;
+    if (botId == null || (nukoIsBot(thread, true) && thread.botConfig.standbyOf !== undefined))
+      return null;
     const bot = botId === parent.id ? parent : yield* projection.getThreadShell(botId);
     if (!isActiveBot(bot)) return null;
     if (parent.id !== bot.id && (yield* isRoutineRunThread(sql, parent.id))) return null;
@@ -490,8 +496,13 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         event.type === "turn-item.updated" ||
         event.type === "thread.metadata-updated",
     ),
-    Stream.mapEffect((event) =>
-      Clock.currentTimeMillis.pipe(Effect.map((now) => eventCandidates(event, startedAt, now))),
+    Stream.mapEffect(
+      Effect.fnUntraced(function* (event) {
+        const candidates = eventCandidates(event, startedAt, yield* Clock.currentTimeMillis);
+        if (event.type !== "thread.metadata-updated" || candidates.length === 0) return candidates;
+        const source = yield* projection.getThreadShell(event.threadId);
+        return isActiveBot(source) ? candidates : [];
+      }),
     ),
     Stream.flattenIterable,
     Stream.tapError(() => Effect.logWarning("Could not read Nuko push activity events.")),

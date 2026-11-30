@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
@@ -53,13 +54,13 @@ export const withStandbyRunReceipt =
 export function prepareStandbyDelivery(input: {
   readonly sql: SqlClient;
   readonly threadId: ThreadId;
-  readonly botConfig: OrchestrationV2ThreadProjection["thread"]["botConfig"];
+  readonly thread: OrchestrationV2ThreadProjection["thread"];
   readonly slashCommand: boolean;
   readonly plainCommand: boolean;
   readonly nativeResume: boolean;
 }) {
   const eligible =
-    input.botConfig != null && !input.slashCommand && !input.plainCommand && !input.nativeResume;
+    nukoIsBot(input.thread) && !input.slashCommand && !input.plainCommand && !input.nativeResume;
   const pending = () => eligible && hasPendingHandBack(input.sql, input.threadId);
   let receivedThrough: number | undefined;
   return {

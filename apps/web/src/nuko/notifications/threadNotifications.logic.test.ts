@@ -5,11 +5,17 @@ import { type NotifyThread, nukoPresentsWith } from "./threadNotifications.logic
 const noon = Date.parse("2026-11-28T17:00:00.000Z");
 const bot = (extra: Partial<NotifyThread> = {}): NotifyThread => ({
   id: "bot",
+  lineage: { parentThreadId: null },
   botConfig: { notifications: { question: "list" } },
   archivedAt: null,
   ...extra,
 });
-const worker: NotifyThread = { id: "worker", botConfig: null, groupedUnderThreadId: "bot" };
+const worker: NotifyThread = {
+  id: "worker",
+  lineage: { parentThreadId: null },
+  botConfig: null,
+  groupedUnderThreadId: "bot",
+};
 const presents = (thread: NotifyThread, owner: NotifyThread | undefined, status: string) =>
   nukoPresentsWith(thread, () => owner, "input", status, noon);
 

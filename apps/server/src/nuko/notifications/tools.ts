@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   applyNukoBotNotificationsChange,
   CommandId,
@@ -118,7 +119,7 @@ export const nukoBotNotificationsHandler = McpToolAccess.actsAsCaller(
       if (caller === null) return yield* unreadable();
       const targetId = botThreadId ?? callerId;
       if (targetId !== callerId) {
-        if (caller.botConfig?.chief !== true)
+        if (!nukoIsBot(caller) || caller.botConfig.chief !== true)
           return yield* denied("Only the chief reads or changes another Bot's settings.");
         if (!(yield* bots.isBot(targetId)))
           return yield* failure(`Thread ${targetId} is not a live Bot.`);
@@ -127,7 +128,7 @@ export const nukoBotNotificationsHandler = McpToolAccess.actsAsCaller(
         targetId === callerId
           ? caller
           : yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
-      if (target?.botConfig == null) return yield* unreadable();
+      if (!nukoIsBot(target)) return yield* unreadable();
       const chief = target.botConfig.chief === true;
       const current = target.botConfig.notifications;
       const now = yield* Clock.currentTimeMillis;

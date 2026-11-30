@@ -42,6 +42,7 @@ const START = Date.UTC(2026, 10, 29, 14);
 interface Shell {
   id: ThreadId;
   title: string;
+  lineage: { parentThreadId: null };
   botConfig: {
     enabled: true;
     reportsTo?: ThreadId;
@@ -68,6 +69,7 @@ const world = () => {
     [
       bot,
       {
+        lineage: { parentThreadId: null },
         id: bot,
         title: "Nico",
         botConfig: { enabled: true },
@@ -79,6 +81,7 @@ const world = () => {
     [
       other,
       {
+        lineage: { parentThreadId: null },
         id: other,
         title: "Ana",
         botConfig: { enabled: true },
@@ -90,6 +93,7 @@ const world = () => {
     [
       worker,
       {
+        lineage: { parentThreadId: null },
         id: worker,
         title: "Fix flaky login test",
         botConfig: null,
@@ -168,6 +172,7 @@ const world = () => {
       })) as never,
   });
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    findThread: (id) => Effect.succeed((shells.get(id) ?? null) as never),
     listBots: () =>
       Effect.succeed(
         [...shells.values()]

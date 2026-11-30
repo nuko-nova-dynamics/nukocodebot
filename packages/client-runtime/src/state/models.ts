@@ -1,3 +1,4 @@
+import { presentNukoBotConfig } from "../nuko/botConfig.ts"; // nuko:
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestsOf } from "../threadPullRequests.ts";
 import type {
@@ -394,7 +395,7 @@ export function presentThreadShell(
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
     groupedUnderThreadId: thread.groupedUnderThreadId ?? null,
-    botConfig: thread.botConfig ?? null,
+    botConfig: presentNukoBotConfig(thread), // nuko:
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
     ...(thread.lastVisitedAt === undefined

@@ -26,6 +26,7 @@ import { nukoRelaySnapshot } from "./relay.ts";
 const botId = ThreadId.make("thread:nico");
 const bot = (notifications?: NukoBotNotifications, asked: ReadonlyArray<string> = []) => ({
   id: botId,
+  lineage: { parentThreadId: null },
   botConfig: {
     enabled: true,
     muteChildren: false,
@@ -40,6 +41,7 @@ const bot = (notifications?: NukoBotNotifications, asked: ReadonlyArray<string> 
 });
 const worker = (requestId = "req-1", createdAt = "2026-11-28T17:00:00.000Z") => ({
   id: ThreadId.make("thread:fix-login"),
+  lineage: { parentThreadId: null },
   botConfig: null,
   pendingRuntimeRequest: {
     id: requestId,
@@ -171,7 +173,7 @@ it.effect(
     Effect.gen(function* () {
       yield* TestClock.setTime(noon);
       // The relay's snapshot of the Bot has no botConfig; its shell has message at list only.
-      const snapshotOnly = { id: botId, botConfig: null };
+      const snapshotOnly = { id: botId, lineage: { parentThreadId: null }, botConfig: null };
       const finished = yield* nukoRelaySnapshot(
         threadsWith({ message: "list" }),
         Option.some(snapshotOnly),

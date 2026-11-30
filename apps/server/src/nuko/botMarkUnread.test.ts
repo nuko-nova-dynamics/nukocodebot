@@ -6,10 +6,13 @@ import { nukoBotMarkUnreadAfter } from "./botMarkUnread.ts";
 describe("nukoBotMarkUnreadAfter", () => {
   it("marks a Bot unread against its last message, not its later silent runs", () => {
     const after = nukoBotMarkUnreadAfter({
+      lineage: { parentThreadId: null },
       botConfig: { messagedAt: "2026-11-29T08:00:00.000Z" },
     });
     expect(after === null ? null : DateTime.formatIso(after)).toBe("2026-11-29T08:00:00.000Z");
-    expect(nukoBotMarkUnreadAfter({ botConfig: {} })).toBeNull();
-    expect(nukoBotMarkUnreadAfter({ botConfig: null })).toBeNull();
+    expect(nukoBotMarkUnreadAfter({ lineage: { parentThreadId: null }, botConfig: {} })).toBeNull();
+    expect(
+      nukoBotMarkUnreadAfter({ lineage: { parentThreadId: null }, botConfig: null }),
+    ).toBeNull();
   });
 });

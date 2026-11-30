@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   ScheduledTaskError,
@@ -72,7 +73,7 @@ export const routineLaunches = Layer.effect(
       const bot = yield* projections
         .findThread(owner.botThreadId)
         .pipe(Effect.orElseSucceed(() => null));
-      if (bot === null || bot.deletedAt !== null || bot.botConfig == null) {
+      if (!nukoIsBot(bot) || bot.deletedAt !== null) {
         return "The routine's Bot was deleted.";
       }
       if (bot.archivedAt !== null) return "The routine's Bot is archived.";

@@ -1,3 +1,5 @@
+import { nukoBotRoster } from "../nuko/botRoster.ts";
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   BOT_FILE_MAX_CHARS,
   BOT_NOTE_MAX_COUNT,
@@ -461,8 +463,7 @@ const make = Effect.gen(function* () {
       thread !== null &&
       thread.deletedAt === null &&
       thread.archivedAt === null &&
-      thread.botConfig != null &&
-      thread.botConfig.standbyOf === undefined // nuko:
+      nukoIsBot(thread)
     );
   });
 
@@ -695,10 +696,10 @@ const make = Effect.gen(function* () {
 
   const otherBots: BotService["Service"]["otherBots"] = Effect.fn("BotService.otherBots")(
     function* (botThreadId) {
-      const all = yield* projectionStore.listBots().pipe(Effect.orElseSucceed(() => []));
+      const all = yield* nukoBotRoster(projectionStore).pipe(Effect.orElseSucceed(() => []));
       return all
-        .filter((bot) => bot.threadId !== botThreadId)
-        .map((bot) => ({ threadId: bot.threadId, name: bot.title }));
+        .filter((bot) => bot.id !== botThreadId)
+        .map((bot) => ({ threadId: bot.id, name: bot.title }));
     },
   );
 
@@ -811,7 +812,7 @@ const make = Effect.gen(function* () {
           : yield* projectionStore
               .findThread(event.threadId)
               .pipe(Effect.orElseSucceed(() => null));
-      if (event.type === "thread.run_settled" && thread?.botConfig != null) {
+      if (event.type === "thread.run_settled" && nukoIsBot(thread)) {
         yield* noteMessaged(thread.id, event.runId, event.occurredAt).pipe(
           Effect.ignoreCause({ log: true }),
         );
@@ -860,7 +861,7 @@ const make = Effect.gen(function* () {
     if (thread.lineage.parentThreadId !== null) {
       return yield* cannot("A Bot starts only from a top-level thread.");
     }
-    if (thread.botConfig != null) {
+    if (nukoIsBot(thread, true)) {
       return yield* cannot("That thread is a Bot already.");
     }
     const lastRun = source.runs.reduce<(typeof source.runs)[number] | undefined>(

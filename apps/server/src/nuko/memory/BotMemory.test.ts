@@ -30,7 +30,7 @@ import { readHonchoConfig, readMemoryConfig } from "./config.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
 import { registerBotMemoryTools } from "./register.ts";
-import { makeTurnMemory } from "./turnMemory.ts";
+import { makeTurnMemory, nukoTurnPrompt } from "./turnMemory.ts";
 
 const threadId = ThreadId.make("bot-acme");
 const otherId = ThreadId.make("bot-other");
@@ -57,6 +57,28 @@ function julioSays(text: string, runId: string | null = null) {
     creationSource: "web" as const,
   };
 }
+
+it.effect("starts a child turn with the original prompt when the child copied a Bot's config", () =>
+  Effect.gen(function* () {
+    const prompt = "Check the worker's build.";
+    const prepared = yield* nukoTurnPrompt(
+      {
+        id: ThreadId.make("thread:subagent:worker"),
+        lineage: {
+          rootThreadId: threadId,
+          parentThreadId: threadId,
+          relationshipToParent: "subagent",
+        },
+        botConfig: chief,
+      },
+      false,
+      julioSays(prompt),
+      [],
+      prompt,
+    );
+    expect(prepared).toBe(prompt);
+  }),
+);
 
 async function startHindsight() {
   const calls: { path: string; method?: string | undefined; body: unknown }[] = [];

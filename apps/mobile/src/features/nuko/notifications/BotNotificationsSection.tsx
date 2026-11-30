@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -43,8 +44,8 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
   const [picker, setPicker] = useState<"start" | "end" | null>(null);
   // iOS's spinner reports every turn of the wheel, so its pick is saved when the picker closes.
   const [draft, setDraft] = useState<string | null>(null);
-  const botConfig = bot?.botConfig;
-  if (botConfig == null) return null;
+  if (!nukoIsBot(bot)) return null;
+  const botConfig = bot.botConfig;
   const settings = botConfig.notifications;
   const save = (change: NukoBotNotificationsChange) =>
     void setChain({

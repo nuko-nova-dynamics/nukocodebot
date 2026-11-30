@@ -1,3 +1,4 @@
+import { nukoBotRoster } from "./botRoster.ts";
 import {
   AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
@@ -37,7 +38,7 @@ class CatchUpSetupError extends Schema.TaggedError<
 
 const isCatchUpSetupError = Schema.is(CatchUpSetupError);
 
-const ensureRoutine = Effect.fn("NukoCatchUp.ensureRoutine")(function* (checkout: string) {
+export const ensureRoutine = Effect.fn("NukoCatchUp.ensureRoutine")(function* (checkout: string) {
   const projects = yield* ProjectService.ProjectService;
   const projection = yield* ProjectionStore.ProjectionStoreV2;
   const routines = yield* RoutineService.RoutineService;
@@ -53,12 +54,8 @@ const ensureRoutine = Effect.fn("NukoCatchUp.ensureRoutine")(function* (checkout
   const existingProject = (yield* projects.snapshot).projects.find(
     (project) => project.deletedAt === null && project.workspaceRoot === workspaceRoot,
   );
-  const roster = yield* Effect.forEach(
-    yield* projection.listBots(),
-    ({ threadId }) => projection.findThread(threadId),
-    { concurrency: 8 },
-  );
-  const chief = nukoChief(roster.filter((thread) => thread != null));
+  const roster = yield* nukoBotRoster(projection);
+  const chief = nukoChief(roster);
   if (chief?.botConfig?.enabled !== true || chief.archivedAt !== null || chief.deletedAt !== null)
     return yield* new CatchUpSetupError({
       message: "Mark an active Bot as chief before setting up the Nuko catch-up routine.",

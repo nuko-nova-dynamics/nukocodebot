@@ -443,3 +443,22 @@ it.effect("raises unreported work as a message from its Bot, under the Bot's mes
     assert.strictEqual((yield* (yield* next).read)?.kind, "background");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("does not send the child's inherited Bot message", () =>
+  Effect.gen(function* () {
+    const { setBot, next, shells, emit } = yield* setup();
+    const configuration = botConfig({ chief: true, messagedAt: timeText(baseTime) });
+    const child = createShell(ThreadId.make("secret-tool-child"), {
+      botConfig: configuration,
+      lineage: { rootThreadId: botId, parentThreadId: botId, relationshipToParent: "subagent" },
+    });
+    shells.set(child.id, child);
+    yield* emit(child.id, "thread.metadata-updated", child);
+    yield* setBot(configuration);
+    const item = yield* next;
+    const alert = yield* item.read;
+    assert.equal(alert?.kind, "alert");
+    if (alert?.kind !== "alert") throw new Error("Expected an alert");
+    assert.equal(alert.payload.body.botThreadId, botId);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

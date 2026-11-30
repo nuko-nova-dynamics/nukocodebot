@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 // @effect-diagnostics nodeBuiltinImport:off - Prepare throwaway Git worktrees inside this server's data directory.
 import {
   CommandId,
@@ -142,7 +143,7 @@ export const runPeerMove = Effect.fn("Nuko.runPeerWorkerMove")(function* (
       shell === null ||
       shell.deletedAt !== null ||
       shell.archivedAt !== null ||
-      shell.botConfig != null ||
+      nukoIsBot(shell, true) ||
       shell.lineage.parentThreadId !== null ||
       shell.worktreePath === null
     ) {

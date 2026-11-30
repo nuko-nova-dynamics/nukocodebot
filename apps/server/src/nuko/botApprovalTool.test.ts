@@ -37,6 +37,7 @@ const at = DateTime.makeUnsafe("2026-11-28T10:00:00Z");
 
 interface FakeShell {
   readonly id: ThreadId;
+  readonly lineage: { readonly parentThreadId: null };
   readonly projectId: ProjectId;
   readonly title: string;
   readonly worktreePath: string | null;
@@ -101,6 +102,7 @@ const makeWorld = (baseDir = "/nonexistent", linked = false) => {
   const add = (id: ThreadId, fields: Partial<FakeShell>) =>
     shells.set(id, {
       id,
+      lineage: { parentThreadId: null },
       projectId: ProjectId.make("project-app"),
       title: id,
       worktreePath: workspace,

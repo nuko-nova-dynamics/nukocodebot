@@ -27,7 +27,12 @@ import {
   nukoReadPeerTurnHeader,
 } from "./botTurnNote.ts";
 
-const caller = { id: ThreadId.make("nico"), title: "Nico", botConfig: {} };
+const caller = {
+  id: ThreadId.make("nico"),
+  title: "Nico",
+  botConfig: {},
+  lineage: { parentThreadId: null },
+};
 const at = DateTime.makeUnsafe("2026-11-29T12:00:00Z");
 const typed: OrchestrationV2ConversationMessage = {
   id: MessageId.make("typed"),

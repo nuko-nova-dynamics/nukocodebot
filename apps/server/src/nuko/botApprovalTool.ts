@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import * as NodeOS from "node:os";
 
 import {
@@ -212,7 +213,7 @@ const isWorkerOf = (botId: ThreadId, shell: OrchestrationV2ThreadShell | null) =
   shell.deletedAt === null &&
   shell.archivedAt === null &&
   shell.id !== botId &&
-  shell.botConfig == null &&
+  !nukoIsBot(shell, true) &&
   shell.groupedUnderThreadId === botId;
 
 /** A thread grouped under this Bot. Never the Bot itself, another Bot, or another Bot's worker. */
@@ -305,7 +306,7 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
 const openQuestions = Effect.fn("Nuko.openApprovalQuestions")(function* (botId: ThreadId) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const bot = yield* threads.getThreadShell(botId).pipe(Effect.mapError(unreadable));
-  return bot?.botConfig?.approvalQuestions ?? [];
+  return nukoIsBot(bot) ? (bot.botConfig.approvalQuestions ?? []) : [];
 });
 
 const saveQuestions = Effect.fn("Nuko.saveApprovalQuestions")(function* (
@@ -510,7 +511,7 @@ const peerWorker = Effect.fn("Nuko.peerApprovalWorker")(function* (threadId: Thr
     worker.createdBy !== "agent" ||
     worker.creationSource !== "mcp" ||
     worker.linkOrigin?.sessionId !== client.sessionId ||
-    worker.botConfig != null
+    nukoIsBot(worker, true)
   )
     return yield* denied();
   const { messages } = yield* threads

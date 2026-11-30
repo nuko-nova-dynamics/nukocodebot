@@ -1,3 +1,5 @@
+import { nukoBotRoster } from "../botRoster.ts";
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   type EnvironmentId,
@@ -268,7 +270,7 @@ const make = Effect.gen(function* () {
   /** Puts the Bot's open items on its config, for its panel, Julio's list and the standby. */
   const syncConfig = Effect.fn("OpenWork.syncConfig")(function* (botThreadId: ThreadId) {
     const shell = yield* threads.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null));
-    if (shell?.botConfig == null || shell.deletedAt !== null) return;
+    if (!nukoIsBot(shell) || shell.deletedAt !== null) return;
     const now = yield* Clock.currentTimeMillis;
     const rows = (yield* store.openForBot(botThreadId)).toSorted(
       (left, right) => rank(left) - rank(right) || right.changed_at.localeCompare(left.changed_at),
@@ -503,8 +505,8 @@ const make = Effect.gen(function* () {
       threads.getThreadShell(sender).pipe(Effect.orElseSucceed(() => null)),
       threads.getThreadShell(receiver).pipe(Effect.orElseSucceed(() => null)),
     ]);
-    if (to?.botConfig == null) return false;
-    const reportsTo = from?.botConfig?.reportsTo;
+    if (!nukoIsBot(to) || !nukoIsBot(from)) return false;
+    const reportsTo = from.botConfig.reportsTo;
     if (reportsTo === receiver || (reportsTo === undefined && to.botConfig.chief === true))
       return true;
     const owed = yield* store.byKey(receiver, HOME, sender);
@@ -552,7 +554,7 @@ const make = Effect.gen(function* () {
       const run = yield* projections
         .getRun(message.threadId, message.runId)
         .pipe(Effect.orElseSucceed(() => undefined));
-      const kind = target?.botConfig != null || run?.ordinal === 1 ? "assignment" : "followUp";
+      const kind = nukoIsBot(target) || run?.ordinal === 1 ? "assignment" : "followUp";
       yield* openItem(
         {
           botThreadId: sender,
@@ -894,7 +896,7 @@ const make = Effect.gen(function* () {
           .getThreadShell(ThreadId.make(row.bot_thread_id))
           .pipe(Effect.orElseSucceed(() => null));
         bot =
-          shell === null || shell.deletedAt !== null || shell.botConfig == null
+          !nukoIsBot(shell) || shell.deletedAt !== null
             ? "gone"
             : (yield* bots.isBot(ThreadId.make(row.bot_thread_id)))
               ? "live"
@@ -929,8 +931,8 @@ const make = Effect.gen(function* () {
       OPEN_WORK_THRESHOLDS.keepSettledPerBot,
     );
     // Every live Bot, so one whose last item was pruned or closed also loses its copy.
-    const live = yield* projections.listBots().pipe(Effect.orElseSucceed(() => []));
-    yield* changed([...touched, ...live.map((bot) => bot.threadId)]);
+    const live = yield* nukoBotRoster(projections).pipe(Effect.orElseSucceed(() => []));
+    yield* changed([...touched, ...live.map((bot) => bot.id)]);
   }).pipe(
     Effect.withSpan("OpenWork.sweep"),
     Effect.ignoreCause({ log: true }),

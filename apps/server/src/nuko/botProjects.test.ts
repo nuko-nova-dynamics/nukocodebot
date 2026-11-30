@@ -35,6 +35,7 @@ it.effect("names this machine's projects, marks deleted ones gone, and keeps oth
     const ada = {
       id: "ada",
       name: "Ada",
+      lineage: { parentThreadId: null },
       botConfig: { projects: [listed(here, "app"), listed(here, "old"), listed(there, "infra")] },
     };
     const fields = yield* nukoMemoryReadProjects(ada, [ada], here);
@@ -51,10 +52,25 @@ it.effect("names this machine's projects, marks deleted ones gone, and keeps oth
 it.effect("shows the chief a count and the first few of each other Bot's projects", () =>
   Effect.gen(function* () {
     const many = Array.from({ length: 8 }, (_, index) => listed(there, `p${index}`));
-    const nico = { id: "nico", name: "Nico", botConfig: { chief: true as const } };
-    const ada = { id: "ada", name: "Ada", botConfig: { projects: [listed(here, "app")] } };
-    const bea = { id: "bea", name: "Bea", botConfig: { projects: [listed(here, "app"), ...many] } };
-    const cal = { id: "cal", name: "Cal", botConfig: {} };
+    const nico = {
+      id: "nico",
+      name: "Nico",
+      lineage: { parentThreadId: null },
+      botConfig: { chief: true as const },
+    };
+    const ada = {
+      id: "ada",
+      name: "Ada",
+      lineage: { parentThreadId: null },
+      botConfig: { projects: [listed(here, "app")] },
+    };
+    const bea = {
+      id: "bea",
+      name: "Bea",
+      lineage: { parentThreadId: null },
+      botConfig: { projects: [listed(here, "app"), ...many] },
+    };
+    const cal = { id: "cal", name: "Cal", lineage: { parentThreadId: null }, botConfig: {} };
     const roster = [nico, ada, bea, cal];
     reads = 0;
     const fields = yield* nukoMemoryReadProjects(nico, roster, here);
@@ -75,7 +91,7 @@ it.effect("shows the chief a count and the first few of each other Bot's project
 
 it.effect("needs no project service when no Bot has a list", () =>
   Effect.gen(function* () {
-    const ada = { id: "ada", name: "Ada", botConfig: {} };
+    const ada = { id: "ada", name: "Ada", lineage: { parentThreadId: null }, botConfig: {} };
     assert.deepEqual(yield* nukoMemoryReadProjects(ada, [ada], here), {});
   }),
 );

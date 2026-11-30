@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { nukoIsBot, type ScopedThreadRef } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
@@ -64,8 +64,9 @@ function RequestReview(props: { readonly target: PushRequest; readonly openThrea
   const projection = Option.getOrNull(live.value.data);
   const pending = projection === null ? null : checkPushRequest(target, projection);
   if (pending === null) return <ReviewFallback status="resolved" openChat={openChat} />;
-  if (!bot || !worker) return <ReviewFallback status="unavailable" openChat={openChat} />;
-  const asked = bot.botConfig?.approvalQuestions?.find(
+  if (!nukoIsBot(bot) || !worker)
+    return <ReviewFallback status="unavailable" openChat={openChat} />;
+  const asked = bot.botConfig.approvalQuestions?.find(
     (question) => question.threadId === threadId && question.requestId === requestId,
   );
   const question = asked?.question ?? pending.question;
@@ -107,7 +108,7 @@ function RoutineReview(props: { readonly target: PushRoutine; readonly openThrea
   if (pending == null) return <ReviewFallback status="resolved" openChat={openChat} />;
   return (
     <>
-      {bot ? (
+      {nukoIsBot(bot) ? (
         <NeedsYouRow
           item={{
             key: routineTaskId,

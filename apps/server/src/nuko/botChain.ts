@@ -5,6 +5,7 @@ import {
   nukoBotChainRefusal,
   nukoChainOfConfig,
   nukoChief,
+  nukoIsBot,
   nukoDirectReports,
   nukoNotificationsRefusal,
   nukoReportsTo,
@@ -25,42 +26,28 @@ import type * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
 type ThreadCreate = Extract<OrchestrationV2Command, { readonly type: "thread.create" }>;
 type Store = ProjectionStore.ProjectionStoreV2["Service"];
 
-/** The live Bots of this server with their configs, oldest first. */
-const loadRoster = <E, R>(
-  ids: ReadonlyArray<{ readonly threadId: ThreadId; readonly name: string }>,
-  configOf: (threadId: ThreadId) => Effect.Effect<ThreadBotConfig | null | undefined, E, R>,
-) =>
-  Effect.forEach(
-    ids,
-    ({ threadId, name }) =>
-      configOf(threadId).pipe(
-        Effect.map((botConfig): NukoNamedChainBot => ({ id: threadId, name, botConfig })),
-      ),
-    { concurrency: 8 },
-  );
-
 const unreadable = () => "The Bots could not be read.";
 
-/** The live Bots with their configs, oldest first. */
-const liveRoster = (projectionStore: Store) =>
-  projectionStore.listBots().pipe(
+const namedBot = (
+  thread: Pick<OrchestrationV2AppThread, "id" | "title" | "lineage" | "botConfig">,
+): NukoNamedChainBot => ({
+  id: thread.id,
+  name: thread.title,
+  lineage: thread.lineage,
+  botConfig: thread.botConfig,
+});
+
+const liveRoster = (projection: Store) =>
+  nukoBotRoster(projection).pipe(
+    Effect.map((threads) => threads.map(namedBot)),
     Effect.mapError(unreadable),
-    Effect.flatMap((listed) =>
-      loadRoster(
-        listed.map((bot) => ({ threadId: bot.threadId, name: bot.title })),
-        (threadId) =>
-          projectionStore.findThread(threadId).pipe(
-            Effect.map((found) => found?.botConfig),
-            Effect.mapError(unreadable),
-          ),
-      ),
-    ),
   );
 
 /**
@@ -69,12 +56,12 @@ const liveRoster = (projectionStore: Store) =>
  */
 const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   command: MetadataUpdate,
-  thread: Pick<OrchestrationV2AppThread, "botConfig">,
+  thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
 ) {
   const update = command.nukoBotChain;
   if (update === undefined) return;
-  if (thread.botConfig == null)
+  if (!nukoIsBot(thread, true))
     return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
   const { messagedKind, messagePreview, progress, openWork, openWorkHidden, ...settings } = update;
   if (
@@ -128,11 +115,11 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
  */
 export const nukoCheckUpdate = Effect.fn("Nuko.checkUpdate")(function* (
   command: MetadataUpdate,
-  thread: Pick<OrchestrationV2AppThread, "botConfig">,
+  thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
 ) {
   if (command.nukoApprovalQuestions !== undefined) {
-    if (thread.botConfig == null)
+    if (!nukoIsBot(thread, true))
       return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
     if (
       command.nukoBotChain !== undefined ||
@@ -155,7 +142,12 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
   if (update === null) return;
   const bots = yield* liveRoster(projectionStore);
   // It joins with no chain fields; the update below is what it asks for.
-  const newborn: NukoNamedChainBot = { id: command.threadId, name: command.title, botConfig: {} };
+  const newborn: NukoNamedChainBot = {
+    id: command.threadId,
+    name: command.title,
+    lineage: { parentThreadId: null },
+    botConfig: {},
+  };
   const refusal = nukoBotChainRefusal({
     botId: command.threadId,
     update,
@@ -213,12 +205,12 @@ const botApprovalRefusal = Effect.fn("Nuko.botApprovalRefusal")(function* (
     projectionStore.findThread(command.threadId).pipe(Effect.orElseSucceed(() => null)),
   ]);
   if (
-    bot?.botConfig == null ||
+    !nukoIsBot(bot) ||
     bot.archivedAt !== null ||
     bot.deletedAt !== null ||
     worker === null ||
     worker.id === botId ||
-    worker.botConfig != null ||
+    nukoIsBot(worker, true) ||
     worker.deletedAt !== null ||
     worker.groupedUnderThreadId !== botId
   ) {
@@ -252,7 +244,7 @@ export const nukoWithChainLock = <A, E, R, E2>(
     const thread = yield* projectionStore
       .findThread(command.threadId)
       .pipe(Effect.orElseSucceed(() => null));
-    if (thread?.botConfig == null) return;
+    if (!nukoIsBot(thread)) return;
     const repair = nukoRestoreRepair(command.threadId, yield* liveRoster(projectionStore));
     if (repair === null) return;
     yield* dispatch({
@@ -295,10 +287,10 @@ export const nukoWithChainLock = <A, E, R, E2>(
 
 /** The botConfig a checked update leaves; nothing when the command touches no Nuko field. */
 export const nukoBotConfigPatch = (
-  thread: Pick<OrchestrationV2AppThread, "botConfig">,
+  thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
   command: MetadataUpdate,
 ): { readonly botConfig?: ThreadBotConfig } => {
-  if (thread.botConfig == null) return {};
+  if (!nukoIsBot(thread, true)) return {};
   if (command.nukoBotChain !== undefined)
     return {
       // The check lets only `messagedAt` arrive with a Nuko change, so it is kept here.
@@ -355,16 +347,15 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   threads: ThreadManagementService.ThreadManagementService["Service"],
 ) {
   const self = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  if (!nukoIsBot(self)) return {};
   const others = yield* bots.otherBots(threadId);
-  const roster = yield* loadRoster([{ threadId, name: self?.title ?? "" }, ...others], (id) =>
-    id === threadId
-      ? Effect.succeed(self?.botConfig)
-      : threads.getThreadShell(id).pipe(
-          Effect.map((shell) => shell?.botConfig),
-          Effect.orElseSucceed(() => undefined),
-        ),
+  const shells = yield* Effect.forEach(
+    others,
+    ({ threadId: id }) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+    { concurrency: 8 },
   );
-  const me = roster[0]!;
+  const me = namedBot(self);
+  const roster = [me, ...shells.filter((shell) => nukoIsBot(shell)).map(namedBot)];
   const manager = nukoReportsTo(me, roster);
   const reports = nukoDirectReports(me, roster);
   const scope = yield* McpInvocationContext.McpInvocationContext;

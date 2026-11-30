@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   MessageId,
@@ -242,12 +243,7 @@ const make = Effect.gen(function* () {
 
   const liveBot = Effect.fn("RoutineService.liveBot")(function* (botThreadId: ThreadId) {
     const bot = yield* projections.findThread(botThreadId).pipe(Effect.orElseSucceed(() => null));
-    if (
-      bot === null ||
-      bot.botConfig == null ||
-      bot.archivedAt !== null ||
-      bot.deletedAt !== null
-    ) {
+    if (bot === null || !nukoIsBot(bot) || bot.archivedAt !== null || bot.deletedAt !== null) {
       return yield* fail("Routines belong to a live Bot; this thread is not one.");
     }
     return bot;
@@ -399,7 +395,7 @@ const make = Effect.gen(function* () {
     if (
       owner === null ||
       bot === null ||
-      bot.botConfig == null ||
+      !nukoIsBot(bot) ||
       bot.deletedAt !== null ||
       bot.archivedAt !== null
     ) {
@@ -557,7 +553,7 @@ const make = Effect.gen(function* () {
           yield* projects.getById(task.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
         );
       const gone =
-        bot === null || bot.deletedAt !== null || bot.botConfig == null
+        bot === null || bot.deletedAt !== null || !nukoIsBot(bot)
           ? "The routine's Bot was deleted."
           : projectGone
             ? "The routine's project was deleted."

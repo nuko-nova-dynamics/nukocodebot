@@ -1,3 +1,4 @@
+import { nukoIsBot } from "@t3tools/contracts";
 import { withVisibleThreadGroups, withVisibleBotGroups } from "../nuko/standbyGrouping.ts"; // nuko:
 import type { EnvironmentThreadShell } from "./models.ts";
 import { threadRuntimeIsActive } from "./models.ts";
@@ -9,6 +10,7 @@ export type GroupableThread = Pick<
   | "id"
   | "groupedUnderThreadId"
   | "botConfig"
+  | "lineage"
   | "settledOverride"
   | "runtime"
   | "hasPendingApprovals"
@@ -65,7 +67,7 @@ function groupThreadRows<T extends GroupableThread>(threads: ReadonlyArray<T>): 
     if (
       leader === undefined ||
       leader.groupedUnderThreadId != null ||
-      (leader.settledOverride === "settled" && leader.botConfig == null)
+      (leader.settledOverride === "settled" && !nukoIsBot(leader))
     ) {
       continue;
     }
@@ -82,7 +84,7 @@ function groupThreadRows<T extends GroupableThread>(threads: ReadonlyArray<T>): 
       leader,
       workers,
       live: workers.some((member) => workerStatus(member) !== "idle"),
-      muted: leader.botConfig?.muteChildren === true,
+      muted: nukoIsBot(leader) && leader.botConfig.muteChildren === true,
     });
   }
   return {
@@ -151,7 +153,7 @@ function groupBotRows<
   T extends GroupableThread & Pick<EnvironmentThreadShell, "archivedAt" | "createdAt">,
 >(threads: ReadonlyArray<T>): BotGroups<T> {
   const bots = threads
-    .filter((thread) => thread.botConfig != null && thread.archivedAt === null)
+    .filter((thread) => nukoIsBot(thread) && thread.archivedAt === null)
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   const boards = new Map<string, { needsYou: T[]; working: T[]; done: T[] }>(
     bots.map((bot) => [keyOf(bot), { needsYou: [], working: [], done: [] }] as const),

@@ -1,3 +1,4 @@
+import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ScheduledTaskId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
@@ -81,17 +82,15 @@ export function useNukoRoutineFocus(botRef: ScopedThreadRef | null): Focus | nul
 
 /** Opens the open thread's Bot page when a row in its chat asks for one of the Bot's routines. */
 export function useNukoOpenBotPageOnRoutine(
-  thread: {
-    readonly environmentId: EnvironmentId;
-    readonly id: ThreadId;
-    readonly botConfig?: unknown;
-  } | null,
+  thread:
+    | (NukoBotCandidate & {
+        readonly environmentId: EnvironmentId;
+        readonly id: ThreadId;
+      })
+    | null,
   openBotPage: () => void,
 ): void {
-  const botRef =
-    thread === null || thread.botConfig == null
-      ? null
-      : scopeThreadRef(thread.environmentId, thread.id);
+  const botRef = !nukoIsBot(thread) ? null : scopeThreadRef(thread.environmentId, thread.id);
   const asked = useNukoRoutineFocus(botRef)?.at ?? null;
   const open = useEffectEvent(openBotPage);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the request comes from a chat row outside this screen's state
