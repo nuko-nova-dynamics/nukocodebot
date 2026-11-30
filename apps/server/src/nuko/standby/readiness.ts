@@ -37,7 +37,8 @@ export const checkStandbyReadiness = Effect.fn("StandbyCopy.checkReadiness")(fun
     ...expected.archives,
     ...expected.chiefOwnBanks.map(({ own }) => own),
   ];
-  const checked = yield* recallBanks(config, allBanks, "Nuko standby connection check", 1, 3_000);
+  // A large bank answers a recall in 3 to 4 seconds; this only proves the standby can read it.
+  const checked = yield* recallBanks(config, allBanks, "Nuko standby connection check", 1, 12_000);
   if (checked.unavailableBanks.length > 0) {
     return yield* standbyError("The standby could not read the configured Hindsight banks.");
   }

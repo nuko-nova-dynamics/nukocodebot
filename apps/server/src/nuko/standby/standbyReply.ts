@@ -132,7 +132,7 @@ export const generateStandbyReply = Effect.fn("StandbyChat.generateReply")(
       assigned?.own === copy.banks.own &&
       assigned.shared === copy.banks.shared &&
       copy.banks.archives.every((bank) => assigned.archives.includes(bank))
-        ? yield* recallBanks(configuredMemory, bankIds, text.slice(0, 4000), 250, 3000)
+        ? yield* recallBanks(configuredMemory, bankIds, text.slice(0, 4000), 250, 8_000)
         : { matches: [], unavailableBanks: bankIds };
     const memoryUnavailable = recalled.unavailableBanks.length > 0;
     const prompt = standbyReplyPrompt(
