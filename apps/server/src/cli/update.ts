@@ -648,6 +648,14 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
           }),
         );
       }
+      // nuko: the download came from this source without a GitHub token, so GitHub advice can't help.
+      if (releaseBaseUrl) {
+        return Effect.fail(
+          new CliUpdateError({
+            reason: `No release archive was found for t3@${targetVersion} at ${releaseBaseUrl}.`,
+          }),
+        );
+      }
       if (githubToken === undefined) {
         return Effect.fail(
           new CliUpdateError({
