@@ -1,4 +1,5 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { NUKO_BRANCH_NAME_TIMEOUT } from "../nuko/branchNameTimeout.ts"; // nuko:
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -76,7 +77,7 @@ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
-const BRANCH_NAME_TIMEOUT = "20 seconds";
+const BRANCH_NAME_TIMEOUT = NUKO_BRANCH_NAME_TIMEOUT; // nuko:
 
 export type ThreadLaunchWorkspaceStrategy =
   | { readonly type: "root"; readonly branch?: string | undefined }
