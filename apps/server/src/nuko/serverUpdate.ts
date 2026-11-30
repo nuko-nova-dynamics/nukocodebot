@@ -16,6 +16,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ProcessRunner from "../processRunner.ts";
 
 const commitPattern = /^[0-9a-f]{40}$/;
+// An app's own package version, such as 0.1.21 or 0.1.22-nightly.3, means "this server's newest".
+const packageVersionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const requestPattern = /^nuko-[a-f0-9-]{36}$/;
 const resultSchema = Schema.Struct({
   status: Schema.Literals(["ok", "failed", "skipped"]),
@@ -54,6 +56,27 @@ export function nukoUpdateOutcome(
               .join(". ") || "Nuko main changed during the update. Check for updates again.",
         }),
   };
+}
+
+export type NukoStartPlan =
+  | { readonly kind: "current" }
+  | { readonly kind: "start"; readonly commit: string }
+  | { readonly kind: "unreachable" }
+  | { readonly kind: "refuse" };
+
+/** `tipAfter` is the tip this request's refresh confirmed, undefined when GitHub could not be
+ * reached; a cached tip alone never starts an update. A package version means "the newest". */
+export function planNukoStart(
+  requested: string,
+  installed: string,
+  tipBefore: string | undefined,
+  tipAfter: string | undefined,
+): NukoStartPlan {
+  const commit = commitPattern.test(requested);
+  if (!commit && !packageVersionPattern.test(requested)) return { kind: "refuse" };
+  if (tipAfter === undefined) return { kind: "unreachable" };
+  if (commit && requested !== tipBefore && requested !== tipAfter) return { kind: "refuse" };
+  return tipAfter === installed ? { kind: "current" } : { kind: "start", commit: tipAfter };
 }
 
 export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function* (baseDir: string) {
@@ -230,12 +253,27 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
   );
 
   let pending = false;
-  const start = Effect.fn("NukoServerUpdate.start")(function* (targetVersion: string) {
-    if (!commitPattern.test(targetVersion) || targetVersion !== tip) {
+  const start = Effect.fn("NukoServerUpdate.start")(function* (
+    requested: string,
+    serverVersion: string,
+  ) {
+    const tipBefore = tip;
+    const plan = planNukoStart(requested, commit, tipBefore, yield* refreshTip);
+    if (plan.kind === "unreachable") {
+      return yield* new ServerSelfUpdateError({
+        reason: "This server could not reach GitHub to check for the newest Nuko. Try again later.",
+      });
+    }
+    if (plan.kind === "refuse") {
       return yield* new ServerSelfUpdateError({
         reason: "Check for Nuko updates again before starting the update.",
       });
     }
+    // Every client already treats this answer as "nothing to restart".
+    if (plan.kind === "current") {
+      return { targetVersion: serverVersion, method: "desktop-app" as const };
+    }
+    const targetVersion = plan.commit;
     const uuid = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
       Effect.provide(SecureRandom.layerWebCrypto),
     );

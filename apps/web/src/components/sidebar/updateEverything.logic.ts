@@ -1,3 +1,4 @@
+import { nukoServerUpdate } from "~/nuko/serverUpdate"; // nuko:
 import {
   managedNightlyDeniedMessage,
   managedUpdatesDenial,
@@ -94,9 +95,12 @@ export function collectServerUpdateTargets(
   for (const machine of machines) {
     const config = machine.serverConfig;
     if (machine.hostedByThisApp) continue;
+    const nuko = nukoServerUpdate(config, resolve); // nuko:
     if (
       config !== null &&
-      resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+      (nuko === undefined // nuko:
+        ? resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+        : nuko.status === "current") // nuko:
     ) {
       continue;
     }
@@ -107,6 +111,10 @@ export function collectServerUpdateTargets(
       skip(unavailable ?? resolve(msg("not connected")));
       continue;
     }
+    if (nuko?.status === "unknown") {
+      skip(nuko.reason);
+      continue;
+    } // nuko:
     const selfUpdate = resolveServerSelfUpdateCapability(config);
     const managedDenial = managedMachineUpdateDenial(
       config,
@@ -130,6 +138,7 @@ export function collectServerUpdateTargets(
     // A desktop app installs its own track's newest release. Nightly builds run ahead of Stable, so a
     // Nightly host behind a Stable target has something newer; a Stable host may not.
     if (
+      nuko === undefined && // nuko: a Nuko server follows commits, not package channels.
       serverChannel !== cliReleaseChannelOf(targetVersion) &&
       (selfUpdate !== "desktop-managed" || serverChannel === "stable")
     ) {
@@ -142,7 +151,7 @@ export function collectServerUpdateTargets(
       selfUpdate,
       installation: config.environment.capabilities.serverInstallation,
       desktopAppUpdate,
-      targetVersion,
+      targetVersion: nuko?.status === "behind" ? nuko.targetVersion : targetVersion, // nuko:
     };
     targets.push(target);
   }
@@ -547,10 +556,13 @@ export function resolveRestoredRetry(
   const current = machines.find(({ environmentId }) => environmentId === machine.environmentId);
   if (current === undefined) return null;
   const config = current.serverConfig;
+  const nuko = nukoServerUpdate(config, m, targetVersion); // nuko:
   if (
     current.connected &&
     config !== null &&
-    resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+    (nuko === undefined // nuko:
+      ? resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
+      : nuko.status === "current") // nuko:
   ) {
     return "current";
   }

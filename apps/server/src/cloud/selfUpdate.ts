@@ -189,7 +189,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       if (input.stageOnly || input.channel !== undefined)
         return yield* failWith("Nuko updates install directly from main.");
       yield* reportProgress("installing");
-      return yield* nuko.start(input.targetVersion);
+      return yield* nuko.start(input.targetVersion, packageJson.version); // nuko:
     }
     if (capability === "desktop-managed") {
       const unsafeCrossing = input.channel === undefined ? null : crossesTrackUnsafely(input);

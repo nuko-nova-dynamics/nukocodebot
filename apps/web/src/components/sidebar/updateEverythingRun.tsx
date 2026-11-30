@@ -21,6 +21,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { desktopUpdateStateAtom } from "~/state/desktopUpdate";
 import { serverEnvironment } from "~/state/server";
 import { resolveVersionMismatch } from "~/versionSkew";
+import { nukoRetryTarget, nukoServerUpdate } from "~/nuko/serverUpdate"; // nuko:
 import type { ServerUpdateOutcome, ServerUpdateTarget } from "../ServerUpdateAction";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -76,6 +77,8 @@ export function settleUpdateRunMachine(
 }
 
 function runsVersion(config: ServerConfig | null, targetVersion: string): boolean {
+  const nuko = nukoServerUpdate(config, m, targetVersion); // nuko:
+  if (nuko !== undefined) return nuko.status === "current"; // nuko:
   return (
     config !== null &&
     resolveVersionMismatch(config.environment.serverVersion, targetVersion) === null
@@ -116,7 +119,12 @@ export function retryFailedUpdateRunServers(
     ) {
       settleUpdateRunMachine(environmentId, providerFailure, { serverUpdated: true });
     } else if (target !== "current") {
-      pending.push({ target, providerFailure });
+      // nuko: a Nuko server retries with its own newest commit, and not while that is unknown.
+      const retry = nukoRetryTarget(
+        target,
+        appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId)),
+      );
+      if (retry !== null) pending.push({ target: retry, providerFailure }); // nuko:
     }
   }
   const retried = new Map(pending.map(({ target }) => [target.environmentId, target]));

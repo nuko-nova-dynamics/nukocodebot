@@ -214,7 +214,8 @@ describe("retryFailedUpdateRunServers", () => {
       .spyOn(serverEnvironment, "configValueAtom")
       .mockImplementation((environmentId) =>
         Atom.make({
-          environment: { serverVersion: serverVersions.get(environmentId!) },
+          // nuko: the update checks read capabilities.
+          environment: { serverVersion: serverVersions.get(environmentId!), capabilities: {} },
         } as unknown as ServerConfig),
       );
     const rejection = "Remote updates must select a newer server version.";
@@ -271,7 +272,10 @@ describe("retryFailedUpdateRunServers", () => {
     const staleId = EnvironmentId.make("restored-stale");
     using _config = vi.spyOn(serverEnvironment, "configValueAtom").mockImplementation((id) =>
       Atom.make({
-        environment: { serverVersion: id === currentId ? "9.9.9" : "9.9.8" },
+        environment: {
+          serverVersion: id === currentId ? "9.9.9" : "9.9.8",
+          capabilities: {}, // nuko:
+        },
       } as unknown as ServerConfig),
     );
     setUpdateEverythingRun(() => ({

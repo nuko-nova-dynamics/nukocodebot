@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { nukoUpdateOutcome } from "./serverUpdate.ts";
+import { nukoUpdateOutcome, planNukoStart } from "./serverUpdate.ts";
 
 describe("Nuko maintenance results", () => {
   const id = "nuko-00000000-0000-4000-8000-000000000001";
@@ -33,5 +33,41 @@ describe("Nuko maintenance results", () => {
         step: null,
       }),
     ).toMatchObject({ status: "failed", reason: "The scheduler refused the update." });
+  });
+});
+
+describe("Nuko update start", () => {
+  const installed = "a".repeat(40);
+  const tip = "b".repeat(40);
+  const moved = "c".repeat(40);
+
+  it("answers up to date when an app sends its package version to a current server", () => {
+    expect(planNukoStart("0.1.21", installed, installed, installed)).toEqual({ kind: "current" });
+  });
+
+  it("updates to its tip when an app sends its package version to a server behind main", () => {
+    expect(planNukoStart("0.1.21", installed, tip, tip)).toEqual({ kind: "start", commit: tip });
+  });
+
+  it("updates to the new tip when main moved after the app read the old one", () => {
+    expect(planNukoStart(tip, installed, tip, moved)).toEqual({ kind: "start", commit: moved });
+    expect(planNukoStart("d".repeat(40), installed, tip, moved)).toEqual({ kind: "refuse" });
+  });
+
+  it("does not start from a cached tip when GitHub cannot be reached", () => {
+    expect(planNukoStart("0.1.21", installed, tip, undefined)).toEqual({ kind: "unreachable" });
+    expect(planNukoStart(tip, installed, tip, undefined)).toEqual({ kind: "unreachable" });
+    expect(planNukoStart("0.1.21", installed, installed, undefined)).toEqual({
+      kind: "unreachable",
+    });
+  });
+
+  it("refuses a target that is neither a commit nor a package version", () => {
+    expect(planNukoStart("latest", installed, tip, tip)).toEqual({ kind: "refuse" });
+    expect(planNukoStart("main", installed, tip, tip)).toEqual({ kind: "refuse" });
+    expect(planNukoStart("0.1.22-nightly.3", installed, tip, tip)).toEqual({
+      kind: "start",
+      commit: tip,
+    });
   });
 });

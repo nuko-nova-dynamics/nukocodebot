@@ -3219,6 +3219,7 @@
   "07016f7d291eb4c9": "Asks you something",
   "d25661576338fcf0": "Needs you",
   "1b7c524fccf06537": "Needs you",
+  "f29809bb44fc8989": "has not checked for updates yet",
   "9c867852bab1ce60": "Clipboard API is unavailable while copying error-report.",
   "a270f51c3f95de49": "Failed to copy error-report to the clipboard.",
   "09675b4ac9f858dc": "An unexpected router error occurred.",
