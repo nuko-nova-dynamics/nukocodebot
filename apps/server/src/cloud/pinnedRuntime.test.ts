@@ -678,6 +678,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         validate: () => Effect.void,
       }).pipe(Effect.flip);
 
+      assert.instanceOf(error, PinnedRuntimeInstallError);
       assert.equal(error.step, "downloading Nuko without a configured release source");
       assert.deepEqual(requests, []);
     }),
@@ -707,6 +708,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         validate: () => Effect.void,
       }).pipe(Effect.flip);
 
+      assert.instanceOf(error, PinnedRuntimeInstallError);
       assert.equal(error.step, "downloading Nuko without a configured release source");
     }),
   );
