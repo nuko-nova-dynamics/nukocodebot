@@ -2,6 +2,8 @@ import {
   type EnvironmentId,
   NUKO_STANDBY_WS_METHODS,
   type PeerLinkSummary,
+  type StandbyApproval,
+  type StandbyEnrollment,
   type StandbySetInput,
   type StandbyStatus,
   type ThreadId,
@@ -102,6 +104,129 @@ export function standbyStatusLabel(
     case "not-ready":
       return resolve(msg("Standby not ready"));
   }
+}
+
+/**
+ * How long an approval home heard stays recent enough to call the standby ready. Home asks the
+ * standby about once a minute; past this, the line says the approval is only the last one known.
+ */
+const standbyApprovalFreshMs = 3 * 60_000;
+
+/** What a client signed in to the standby reads there itself. */
+export interface StandbyOwnView {
+  /** The standby's request for the enrollment home reports, matched by its id. */
+  readonly request: Pick<StandbyEnrollment, "status" | "decidedAt"> | undefined;
+  /** Linked environments is on there; the standby refuses every approval while it is off. */
+  readonly linksEnabled: boolean;
+  /** The session there may change its settings, so it may answer the request. */
+  readonly canDecide: boolean;
+}
+
+/**
+ * The standby's own request for the enrollment home reports. A Bot whose standby was removed and
+ * chosen again has a new enrollment; the old one's answer must never stand in for it, so a home
+ * that does not name its enrollment matches nothing.
+ */
+export function standbyOwnRequest<T extends Pick<StandbyEnrollment, "enrollmentId">>(
+  enrollments: ReadonlyArray<T>,
+  enrollmentId: string | undefined,
+): T | undefined {
+  if (enrollmentId === undefined) return undefined;
+  return enrollments.find((entry) => entry.enrollmentId === enrollmentId);
+}
+
+/** What to offer while the standby waits: a button, a setting to turn on, or where to go. */
+export type StandbyApprovalPrompt = "approve" | "enable-links" | "hint";
+
+/** The status line under Standby, and what to offer when the standby still waits for approval. */
+export interface StandbyStatusLine {
+  readonly label: string;
+  readonly ready: boolean;
+  readonly approval: StandbyApproval | null;
+  readonly prompt: StandbyApprovalPrompt | null;
+  /** Words for `enable-links` and `hint`; the client labels its own Approve button. */
+  readonly promptText: string | null;
+  /** When home last heard the approval shown, if the line rests on what home heard. */
+  readonly checkedAt: string | null;
+}
+
+const timeOf = (iso: string | null | undefined) => {
+  if (iso === null || iso === undefined) return null;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? null : ms;
+};
+
+/**
+ * "Standby ready" needs a current copy and a recent approval. Home's answer and the standby's own
+ * (`own`) are stamped with when they were true, and the newer wins, so a cached answer never hides
+ * a later revocation. A failing copy comes ahead of any approval prompt.
+ */
+export function standbyStatusLine(
+  input: {
+    readonly status: Pick<
+      StandbyStatus,
+      "status" | "reason" | "approval" | "approvalCheckedAt" | "copyReady"
+    >;
+    readonly standbyName: string;
+    readonly own?: StandbyOwnView | undefined;
+    readonly now: number;
+  },
+  resolve: MFunctionType = mFallback,
+): StandbyStatusLine {
+  const { status, reason, approval: reported, approvalCheckedAt } = input.status;
+  const name = input.standbyName;
+  const own = input.own;
+  // An older home sends no `copyReady`: then a current copy waiting for approval reads not-ready
+  // with no reason, and an older one sends no approval at all.
+  const copyReady =
+    input.status.copyReady ??
+    (reason === null &&
+      (status === "ready" ||
+        (status === "not-ready" && (reported === "pending" || reported === "declined"))));
+  const reportedAt = timeOf(approvalCheckedAt);
+  const live = own?.request;
+  const liveAt = timeOf(live?.decidedAt);
+  const liveWins =
+    live !== undefined &&
+    (reported === undefined || reportedAt === null || (liveAt !== null && liveAt > reportedAt));
+  const approval = liveWins ? live.status : (reported ?? null);
+  const checkedAt = liveWins || reported === undefined ? null : (approvalCheckedAt ?? null);
+  const recent =
+    liveWins || (reportedAt !== null && input.now - reportedAt <= standbyApprovalFreshMs);
+
+  const waiting = approval === "pending" || approval === "declined";
+  const prompt: StandbyApprovalPrompt | null = !waiting
+    ? null
+    : own?.canDecide === true && live !== undefined
+      ? own.linksEnabled
+        ? "approve"
+        : "enable-links"
+      : "hint";
+  const promptText =
+    prompt === "hint"
+      ? resolve(msg("Approve it in Settings, Environments on {name}.", { name }))
+      : prompt === "enable-links"
+        ? resolve(msg("Turn on Linked environments on {name} to approve it.", { name }))
+        : null;
+  const line = (label: string, ready = false): StandbyStatusLine => ({
+    label,
+    ready,
+    approval,
+    prompt,
+    promptText,
+    checkedAt,
+  });
+
+  if (status === "none") return line(standbyStatusLabel("none", resolve));
+  if (reason !== null) return line(standbyStatusLabel("not-ready", resolve));
+  if (approval === "pending") return line(resolve(msg("Waiting for approval on {name}", { name })));
+  if (approval === "declined") return line(resolve(msg("Declined on {name}", { name })));
+  if (!copyReady) return line(standbyStatusLabel("not-ready", resolve));
+  if (approval === "approved")
+    return recent
+      ? line(standbyStatusLabel("ready", resolve), true)
+      : line(resolve(msg("Approved on {name} when last checked", { name })));
+  return line(resolve(msg("Copy ready, approval on {name} unknown", { name })));
 }
 
 /**

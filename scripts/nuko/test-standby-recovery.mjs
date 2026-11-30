@@ -269,11 +269,16 @@ try {
   await home.rpc("bot.files.write", { threadId, contents: "Home instructions used in P7 proof." });
   const choose = { botThreadId, standbyEnvironmentId: s, serviceInstalled: true };
   await link(standby, home, homeRoute.url);
-  const ready = await home.rpc("nuko.standby.set", choose);
-  NodeAssert.equal(ready.status, "ready");
-  NodeAssert.equal(ready.homeEnvironmentId, h);
-  NodeAssert.equal(ready.standbyEnvironmentId, s);
-  NodeAssert.ok(ready.lastCopiedAt);
+  const chosen = await home.rpc("nuko.standby.set", choose);
+  NodeAssert.equal(chosen.status, "not-ready");
+  NodeAssert.equal(chosen.approval, "pending");
+  NodeAssert.equal(chosen.reason, null);
+  NodeAssert.equal(chosen.copyReady, true);
+  NodeAssert.ok(chosen.enrollmentId);
+  NodeAssert.ok(chosen.approvalCheckedAt);
+  NodeAssert.equal(chosen.homeEnvironmentId, h);
+  NodeAssert.equal(chosen.standbyEnvironmentId, s);
+  NodeAssert.ok(chosen.lastCopiedAt);
   const db = new NodeSqlite.DatabaseSync(
     NodePath.join(standby.base, "userdata", "statev2.sqlite"),
     { readOnly: true },
@@ -289,6 +294,15 @@ try {
     approved: true,
   });
   NodeAssert.equal(approval.status, "approved");
+  // Home hears the approval in the standby's answer to its next copy check, once a minute.
+  const ready = await until(async () => {
+    const status = await home.rpc("nuko.standby.get", { botThreadId });
+    return status.status === "ready" && status.approval === "approved" ? status : false;
+  }, 75000);
+  NodeAssert.equal(ready.reason, null);
+  NodeAssert.equal(ready.enrollmentId, chosen.enrollmentId);
+  NodeAssert.ok(Date.parse(ready.approvalCheckedAt) > Date.parse(approval.decidedAt));
+  console.log("Verified home reports the standby ready only after the standby approves it.");
   await NodeAssert.rejects(standby.rpc("nuko.standby.chat.send", message), /waiting/i);
   NodeAssert.equal((await home.rpc("nuko.standby.chat.get", ref)).state, "home");
   homeRoute.setMode("bad-gateway");

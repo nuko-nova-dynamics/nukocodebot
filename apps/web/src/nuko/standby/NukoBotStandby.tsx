@@ -1,16 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
   homeName,
   standbyCandidates,
+  standbyOwnRequest,
   standbySetInput,
-  standbyStatusLabel,
+  type StandbyStatusLine,
+  standbyStatusLine,
 } from "@t3tools/client-runtime/nuko/standby";
+import { enrollmentDecision } from "@t3tools/client-runtime/nuko/standby-enrollments";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, type ScopedThreadRef, type StandbyStatus } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
@@ -42,13 +46,15 @@ import { peerLinkEnvironment, useLinkedEnvironments } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { cn } from "~/lib/utils";
+import { standbyEnrollmentEnvironment } from "./enrollmentsState";
 import { standbyEnvironment } from "./state";
 
 const NONE = "";
 
 /**
  * A Bot's home and standby on its page. Home always answers on its own; the standby holds a copy
- * the Bot can be read from, and the server says why it is not ready.
+ * the Bot can be read from, and the server says why it is not ready. The standby answers only once
+ * its owner approves the Bot there; a client signed in to the standby can approve it from here.
  */
 export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
@@ -73,6 +79,22 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
   const [busy, setBusy] = useState(false);
 
   const standbyId = status.data?.standbyEnvironmentId ?? null;
+  // The approval is the standby's own decision; only a session there that may change its settings
+  // reads the request or answers it, with the call its Settings use.
+  const canApprove = useAtomValue(standbyEnrollmentEnvironment.decide.permissionAtom(standbyId));
+  const requests = useEnvironmentQuery(
+    canApprove && standbyId !== null
+      ? standbyEnrollmentEnvironment.list({ environmentId: standbyId, input: {} })
+      : null,
+    messages,
+  );
+  const standbyMachine = environments.find((entry) => entry.environmentId === standbyId);
+  const standbyConnected = standbyMachine?.connection.phase === "connected";
+  const request = standbyConnected
+    ? standbyOwnRequest(requests.data?.enrollments ?? [], status.data?.enrollmentId)
+    : undefined;
+  const decide = useAtomCommand(standbyEnrollmentEnvironment.decide, { reportFailure: false });
+  const [approving, setApproving] = useState(false);
   const homeLabel = homeName(
     environmentId,
     environments.find((environment) => environment.environmentId === environmentId)?.label,
@@ -102,10 +124,45 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
     });
   };
 
+  const approve = async () => {
+    if (standbyId === null || request === undefined) return;
+    setApproving(true);
+    const result = await decide({
+      environmentId: standbyId,
+      input: enrollmentDecision(request, "approve"),
+    });
+    setApproving(false);
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    toastManager.add({
+      type: "error",
+      title: gt("Failed to update standby request"),
+      description:
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+    });
+  };
+
   const current = standbyId ?? NONE;
   const statusKind = status.data?.status ?? "none";
   const reason = status.data?.reason ?? null;
   const lastCopiedAt = status.data?.lastCopiedAt ?? null;
+  const line =
+    status.data === null || standbyId === null
+      ? null
+      : standbyStatusLine(
+          {
+            status: status.data,
+            standbyName: nameOf(standbyId),
+            own: standbyConnected
+              ? {
+                  request,
+                  linksEnabled: offersLinkedEnvironments(standbyMachine?.serverConfig),
+                  canDecide: canApprove,
+                }
+              : undefined,
+            now: DateTime.makeUnsafe(nowMinute).epochMilliseconds,
+          },
+          messages,
+        );
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -154,34 +211,23 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
           </SelectPopup>
         </Select>
       </div>
-      {statusKind === "none" ? (
+      {statusKind === "none" || line === null ? (
         <p className="text-xs text-muted-foreground">
           {status.error ?? <T>Home keeps answering with or without a standby.</T>}
         </p>
       ) : (
-        <p
-          className={cn(
-            "text-xs",
-            statusKind === "ready" ? "text-muted-foreground" : "text-warning-foreground",
-          )}
-          role="status"
-        >
-          {standbyStatusLabel(statusKind, messages)}
-          {lastCopiedAt === null ? null : (
-            <>
-              {" · "}
-              <T>
-                Last copy <RelativeTime timestamp={lastCopiedAt} />
-              </T>
-            </>
-          )}
-          {reason === null ? null : (
-            <>
-              {" · "}
-              <Var>{reason}</Var>
-            </>
-          )}
-        </p>
+        <NukoStandbyStatus
+          line={line}
+          lastCopiedAt={lastCopiedAt}
+          reason={reason}
+          approveLabel={
+            line.prompt === "approve" && standbyId !== null
+              ? gt("Approve on {name}", { name: nameOf(standbyId) })
+              : null
+          }
+          approving={approving}
+          onApprove={() => void approve()}
+        />
       )}
       <AlertDialog
         open={confirming !== null}
@@ -220,5 +266,65 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
         </AlertDialogPopup>
       </AlertDialog>
     </div>
+  );
+}
+
+/**
+ * The line under Standby: its state, then any copy failure, then what to do about approval. With
+ * `approveLabel` the client can approve the Bot on the standby itself.
+ */
+export function NukoStandbyStatus(props: {
+  readonly line: StandbyStatusLine;
+  readonly lastCopiedAt: StandbyStatus["lastCopiedAt"];
+  readonly reason: string | null;
+  readonly approveLabel: string | null;
+  readonly approving: boolean;
+  readonly onApprove: () => void;
+}) {
+  const { line, lastCopiedAt, reason, approveLabel } = props;
+  return (
+    <>
+      <p
+        className={cn("text-xs", line.ready ? "text-muted-foreground" : "text-warning-foreground")}
+        role="status"
+      >
+        {line.label}
+        {lastCopiedAt === null ? null : (
+          <>
+            {" · "}
+            <T>
+              Last copy <RelativeTime timestamp={lastCopiedAt} />
+            </T>
+          </>
+        )}
+        {line.checkedAt === null ? null : (
+          <>
+            {" · "}
+            <T>
+              Approval checked <RelativeTime timestamp={line.checkedAt} />
+            </T>
+          </>
+        )}
+        {reason === null ? null : (
+          <>
+            {" · "}
+            <Var>{reason}</Var>
+          </>
+        )}
+        {line.promptText === null ? null : (
+          <>
+            {" · "}
+            <Var>{line.promptText}</Var>
+          </>
+        )}
+      </p>
+      {approveLabel === null ? null : (
+        <div className="flex justify-end">
+          <Button size="xs" disabled={props.approving} onClick={props.onApprove}>
+            {approveLabel}
+          </Button>
+        </div>
+      )}
+    </>
   );
 }

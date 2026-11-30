@@ -40,16 +40,24 @@ it.layer(Layer.merge(Sqlite.layer({ filename: ":memory:" }), links))(
             [["Fixture bot", "Home fixture", "pending"]],
           );
 
+          assert.equal(yield* approval.approvalOf(enrollmentId), "pending");
+          assert.isUndefined(initial.enrollments[0]?.decidedAt);
+
           const decision = { homeEnvironmentId, botThreadId, enrollmentId, approved: true };
           yield* approval
             .decide({ ...decision, botThreadId: ThreadId.make("other") })
             .pipe(Effect.flip);
           assert.equal((yield* approval.list()).enrollments[0]?.status, "pending");
-          assert.equal((yield* approval.decide(decision)).status, "approved");
+          const approved = yield* approval.decide(decision);
+          assert.equal(approved.status, "approved");
+          assert.isString(approved.decidedAt);
+          assert.equal((yield* approval.list()).enrollments[0]?.decidedAt, approved.decidedAt);
+          assert.equal(yield* approval.approvalOf(enrollmentId), "approved");
           assert.equal(
             (yield* approval.decide({ ...decision, approved: false })).status,
             "declined",
           );
+          assert.equal(yield* approval.approvalOf(enrollmentId), "declined");
           assert.equal((yield* approval.list()).enrollments[0]?.status, "declined");
         }),
     );

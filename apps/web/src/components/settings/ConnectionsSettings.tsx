@@ -6,8 +6,8 @@ import { SessionPermissions } from "./SessionPermissions";
 import { useSearch } from "@tanstack/react-router";
 import { ChevronRightIcon, EllipsisIcon } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
-import { Fragment, type ReactNode, useState } from "react";
-import { NukoStandbyEnrollments } from "~/nuko/standby/NukoStandbyEnrollments"; // nuko:
+import { type ReactNode, useState } from "react";
+import { NukoStandbyRequests } from "~/nuko/standby/NukoStandbyEnrollments"; // nuko:
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   AuthAccessReadScope,
@@ -1991,19 +1991,15 @@ function ConnectionsSettingsContent({
       ) : null}
       {environmentsView === "list"
         ? peerLinkHosts.map((environment, index) => (
-            <Fragment key={environment.environmentId}>
-              <LinkedEnvironmentsSettings
-                environmentId={environment.environmentId}
-                environmentLabel={peerLinkHosts.length > 1 ? environment.label : null}
-                isSearchTarget={index === 0}
-              />
-              <NukoStandbyEnrollments // nuko: this machine's standby requests
-                environmentId={environment.environmentId}
-                environmentLabel={peerLinkHosts.length > 1 ? environment.label : null}
-              />
-            </Fragment>
+            <LinkedEnvironmentsSettings
+              key={environment.environmentId}
+              environmentId={environment.environmentId}
+              environmentLabel={peerLinkHosts.length > 1 ? environment.label : null}
+              isSearchTarget={index === 0}
+            />
           ))
         : null}
+      <NukoStandbyRequests hosts={peerLinkHosts} /* nuko: in the map and the list */ />
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
     </SettingsPageContainer>

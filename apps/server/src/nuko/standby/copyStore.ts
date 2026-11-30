@@ -15,6 +15,14 @@ export const ensureCopyTables = Effect.fn("StandbyCopy.ensureTables")(function* 
       reverse_session_id TEXT NOT NULL
     )
   `;
+  // The standby's last answer about approval and when home heard it; no row means it has not said.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_standby_home_approval (
+      enrollment_id TEXT PRIMARY KEY,
+      approval TEXT NOT NULL,
+      checked_at TEXT NOT NULL
+    )
+  `;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_standby_copy (
       enrollment_id TEXT PRIMARY KEY,
@@ -51,6 +59,8 @@ export interface HomeCopyRow {
   readonly last_copied_at: string | null;
   readonly reason: string | null;
   readonly reverse_session_id: string;
+  readonly approval?: string | null;
+  readonly approval_checked_at?: string | null;
 }
 
 export interface StandbyCopyRow {

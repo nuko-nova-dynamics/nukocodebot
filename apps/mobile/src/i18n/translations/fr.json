@@ -596,6 +596,12 @@
   "ffbf1ff8108860e4": "Aucun secours",
   "835bab1b9a4eae1a": "Secours prêt",
   "342e48439eda009e": "Secours non prêt",
+  "ffd08af42be62bc9": "Approuvez-le dans Paramètres, Environnements sur {name}.",
+  "b583e86075fe6146": "Activez Environnements associés sur {name} pour l’approuver.",
+  "fe5f11aa30844aab": "En attente d’approbation sur {name}",
+  "9759fa3b57b0cdde": "Refusé sur {name}",
+  "291fbbc076acdb2b": "Approuvé sur {name} lors de la dernière vérification",
+  "244bd65de42b3a95": "Copie prête, approbation sur {name} inconnue",
   "0deab477a35ada15": "Fonctionne sur le secours",
   "e207bac50310b487": "Répondu sur le secours",
   "02c62df6616ba151": "En attente d'une réponse",
@@ -5820,8 +5826,10 @@
   "bc5d9b7e40c0e6d8": "Utiliser {name} comme secours ?",
   "2f3f3216e3ef0105": "Nuko sur {name} doit être installé comme service pour redémarrer après un redémarrage. Il reçoit une copie du nom, des notes et des routines de ce bot. Il n'en exécute rien, et la machine principale continue de répondre.",
   "9b4373573886b255": "Nuko y est installé comme service",
+  "e7c9224775c51ef1": "Échec de la mise à jour de la demande de secours",
   "b59ae4e033c69836": "Secours",
   "5fc272490036b8ac": "Aucun",
+  "973164200317e47d": "Approuver sur {name}",
   "94830ede5f454927": [
     "Principal : ",
     {
@@ -5839,6 +5847,14 @@
       "v": "rt"
     }
   ],
+  "f538ef664ef3725c": [
+    "Approbation vérifiée ",
+    {
+      "i": 1,
+      "k": "_gt_time_1",
+      "v": "rt"
+    }
+  ],
   "b4f52b555933eec5": "Retour à la vue principale",
   "2be3c145c385ed81": "État de la conversation à la dernière copie de la machine principale",
   "e4defb2c3cd42206": "Envoi en cours",
@@ -5850,7 +5866,6 @@
   "52562756238726a2": "Utiliser le secours",
   "bec14ee983f31602": "Conversation de secours",
   "f44e36b81ae05c9f": "Brouillon de secours",
-  "e7c9224775c51ef1": "Échec de la mise à jour de la demande de secours",
   "0537ed986906fe15": "Bots qui utilisent cette machine comme secours",
   "1a1043ac34408841": "Principal : {home} · {status}",
   "e22770ce28512784": "Mises à jour des serveurs",

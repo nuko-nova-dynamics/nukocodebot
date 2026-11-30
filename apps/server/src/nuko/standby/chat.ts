@@ -435,6 +435,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
     retire,
     cleanup,
     enrollments: approvals.list,
+    approvalOf: approvals.approvalOf,
     decideEnrollment,
   };
 });

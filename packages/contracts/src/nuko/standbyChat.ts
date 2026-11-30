@@ -79,6 +79,8 @@ export const StandbyEnrollment = Schema.Struct({
   name: Schema.String,
   homeLabel: Schema.String,
   status: Schema.Literals(["pending", "approved", "declined"]),
+  // When the owner last decided; absent while pending and on older standbys.
+  decidedAt: Schema.optionalKey(IsoDateTime),
 });
 export type StandbyEnrollment = typeof StandbyEnrollment.Type;
 

@@ -1,4 +1,10 @@
-import { EnvironmentId, StandbyError, StandbyHandBack, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  StandbyApproval,
+  StandbyError,
+  StandbyHandBack,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
 import * as DateTime from "effect/DateTime";
@@ -57,6 +63,11 @@ export type Enrollment = Pick<CopyRequest, "home" | "standby" | "bot" | "enrollm
 
 const CopyFailure = Schema.Struct({ reason: Schema.String.check(Schema.isMaxLength(240)) });
 
+/** What the standby says back. An older standby says nothing; an older home ignores it. */
+export const CopyAnswer = Schema.Struct({ approval: Schema.optionalKey(StandbyApproval) });
+export type CopyAnswer = typeof CopyAnswer.Type;
+const noAnswer: CopyAnswer = {};
+
 class StandbyPeerError extends Schema.TaggedError<StandbyPeerError>()("StandbyPeerError", {
   kind: Schema.Literals(["unreachable", "rejected"]),
   message: Schema.String,
@@ -91,7 +102,7 @@ export const openCopyConnection = Effect.fn("StandbyCopy.connect")(function* (
       HttpClientRequest.setHeaders({ authorization: `Bearer ${link.token}` }),
       HttpClientRequest.bodyJsonUnsafe({ ...input, chatProtocol: 1 }),
     );
-    const expiresAt = yield* Effect.gen(function* () {
+    const { expiresAt, answer } = yield* Effect.gen(function* () {
       const response = yield* HttpClient.withScope(http).execute(request);
       if (response.status === 200) {
         if (requireChat && response.headers[standbyChatProtocolHeader] !== "1") {
@@ -100,7 +111,13 @@ export const openCopyConnection = Effect.fn("StandbyCopy.connect")(function* (
             message: "Update home to a Nuko version that supports standby chat.",
           });
         }
-        return response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER];
+        return {
+          expiresAt: response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER],
+          answer: yield* response.json.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(CopyAnswer)),
+            Effect.orElseSucceed(() => noAnswer),
+          ),
+        };
       }
       const reason = yield* response.json.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(CopyFailure)),
@@ -132,6 +149,7 @@ export const openCopyConnection = Effect.fn("StandbyCopy.connect")(function* (
 
     const expiry = Option.flatMap(Option.fromNullishOr(expiresAt), DateTime.make);
     if (Option.isSome(expiry)) yield* links.recordExpiry(target, expiry.value);
+    return answer;
   });
 });
 

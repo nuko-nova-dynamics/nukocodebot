@@ -38,6 +38,7 @@ import {
 } from "./environmentsMap.logic";
 import { peerLinkStatusText, useForgetPeerLink } from "./LinkedEnvironmentsSettings";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
+import { NukoStandbyRequestsNotice } from "~/nuko/standby/NukoStandbyEnrollments"; // nuko:
 
 type GT = ReturnType<typeof useGT>;
 
@@ -273,6 +274,7 @@ function FleetSummary({
             )
           : gt("{machines, plural, one {# machine} other {# machines}}", { machines })}
       </Heading>
+      <NukoStandbyRequestsNotice /* nuko: standby requests waiting on this machine */ />
     </div>
   );
 }

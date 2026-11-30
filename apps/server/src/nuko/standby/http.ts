@@ -57,23 +57,20 @@ export const standbyCopyRouteLayer = Layer.unwrap(
         return yield* service.receive(decoded.value, peer.sessionId, digest).pipe(
           Effect.match({
             onFailure: (error) => response(409, error.message),
-            onSuccess: () =>
-              HttpServerResponse.jsonUnsafe(
-                {},
-                {
-                  headers: {
-                    "cache-control": "no-store",
-                    [standbyChatProtocolHeader]: "1",
-                    ...(peer.linkExpiresAt === undefined
-                      ? {}
-                      : {
-                          [McpInvocationContext.LINK_EXPIRES_AT_HEADER]: DateTime.formatIso(
-                            peer.linkExpiresAt,
-                          ),
-                        }),
-                  },
+            onSuccess: (answer) =>
+              HttpServerResponse.jsonUnsafe(answer, {
+                headers: {
+                  "cache-control": "no-store",
+                  [standbyChatProtocolHeader]: "1",
+                  ...(peer.linkExpiresAt === undefined
+                    ? {}
+                    : {
+                        [McpInvocationContext.LINK_EXPIRES_AT_HEADER]: DateTime.formatIso(
+                          peer.linkExpiresAt,
+                        ),
+                      }),
                 },
-              ),
+              }),
           }),
         );
       }),

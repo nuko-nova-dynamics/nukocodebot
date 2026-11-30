@@ -1,11 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
   homeName,
   standbyCandidates,
+  standbyOwnRequest,
   standbySetInput,
-  standbyStatusLabel,
+  standbyStatusLine,
 } from "@t3tools/client-runtime/nuko/standby";
+import { enrollmentDecision } from "@t3tools/client-runtime/nuko/standby-enrollments";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -18,6 +21,7 @@ import { useState } from "react";
 import { RelativeTime } from "../../../components/RelativeTime";
 import { AppText as Text } from "../../../components/ui/AppText";
 import * as Dialog from "../../../components/ui/Dialog";
+import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../../components/ui/ListChoiceRow";
 import { ListSection } from "../../../components/ui/ListSection";
 import { m } from "../../../i18n/messages";
@@ -26,11 +30,13 @@ import { useEnvironments } from "../../../state/environments";
 import { peerLinkEnvironment, useLinkedEnvironments } from "../../../state/peerLinks";
 import { useEnvironmentQuery } from "../../../state/query";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { standbyEnrollmentEnvironment } from "./enrollmentsState";
 import { standbyEnvironment } from "./standbyState";
 
 /**
  * A Bot's home and standby on its page. Home always answers on its own; the standby holds a copy
- * the Bot can be read from, and the server says why it is not ready.
+ * the Bot can be read from, and the server says why it is not ready. The standby answers only once
+ * its owner approves the Bot there; a phone signed in to the standby can approve it from here.
  */
 export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
@@ -52,6 +58,21 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
   const [busy, setBusy] = useState(false);
 
   const standbyId = status.data?.standbyEnvironmentId ?? null;
+  // The approval is the standby's own decision; only a session there that may change its settings
+  // reads the request or answers it, with the call its Settings use.
+  const canApprove = useAtomValue(standbyEnrollmentEnvironment.decide.permissionAtom(standbyId));
+  const requests = useEnvironmentQuery(
+    canApprove && standbyId !== null
+      ? standbyEnrollmentEnvironment.list({ environmentId: standbyId, input: {} })
+      : null,
+  );
+  const standbyMachine = environments.find((entry) => entry.environmentId === standbyId);
+  const standbyConnected = standbyMachine?.connection.phase === "connected";
+  const request = standbyConnected
+    ? standbyOwnRequest(requests.data?.enrollments ?? [], status.data?.enrollmentId)
+    : undefined;
+  const decide = useAtomCommand(standbyEnrollmentEnvironment.decide, { reportFailure: false });
+  const [approving, setApproving] = useState(false);
   const homeLabel = homeName(
     environmentId,
     environments.find((environment) => environment.environmentId === environmentId)?.label,
@@ -94,9 +115,42 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
       onConfirm: () => void save(target.environmentId),
     });
 
+  const approve = async () => {
+    if (standbyId === null || request === undefined) return;
+    setApproving(true);
+    const result = await decide({
+      environmentId: standbyId,
+      input: enrollmentDecision(request, "approve"),
+    });
+    setApproving(false);
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    Dialog.alert(
+      gt("Failed to update standby request"),
+      errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+    );
+  };
+
   const statusKind = status.data?.status ?? "none";
   const reason = status.data?.reason ?? null;
   const lastCopiedAt = status.data?.lastCopiedAt ?? null;
+  const line =
+    status.data === null || standbyId === null
+      ? null
+      : standbyStatusLine(
+          {
+            status: status.data,
+            standbyName: nameOf(standbyId),
+            own: standbyConnected
+              ? {
+                  request,
+                  linksEnabled: offersLinkedEnvironments(standbyMachine?.serverConfig),
+                  canDecide: canApprove,
+                }
+              : undefined,
+            now: nowMs,
+          },
+          messages,
+        );
 
   return (
     <ListSection title={gt("Standby")}>
@@ -127,16 +181,24 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
         />
       ))}
       <Text textRole="footnote" className="px-4 py-2 text-foreground-muted">
-        {statusKind === "none" ? (
+        {statusKind === "none" || line === null ? (
           (status.error ?? <T>Home keeps answering with or without a standby.</T>)
         ) : (
           <>
-            {standbyStatusLabel(statusKind, messages)}
+            {line.label}
             {lastCopiedAt === null ? null : (
               <>
                 {" · "}
                 <T>
                   Last copy <RelativeTime timestamp={lastCopiedAt} />
+                </T>
+              </>
+            )}
+            {line.checkedAt === null ? null : (
+              <>
+                {" · "}
+                <T>
+                  Approval checked <RelativeTime timestamp={line.checkedAt} />
                 </T>
               </>
             )}
@@ -146,9 +208,23 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
                 <Var>{reason}</Var>
               </>
             )}
+            {line.promptText === null ? null : (
+              <>
+                {" · "}
+                <Var>{line.promptText}</Var>
+              </>
+            )}
           </>
         )}
       </Text>
+      {line?.prompt === "approve" && standbyId !== null ? (
+        <ListActionRow
+          label={gt("Approve on {name}", { name: nameOf(standbyId) })}
+          disabled={approving}
+          loading={approving}
+          onPress={() => void approve()}
+        />
+      ) : null}
     </ListSection>
   );
 }

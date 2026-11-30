@@ -23,12 +23,23 @@ export const StandbySetInput = Schema.Struct({
 });
 export type StandbySetInput = typeof StandbySetInput.Type;
 
+/** The standby owner's answer to a Bot's request. A standby answers only for an approved one. */
+export const StandbyApproval = Schema.Literals(["pending", "approved", "declined"]);
+export type StandbyApproval = typeof StandbyApproval.Type;
+
 export const StandbyStatus = Schema.Struct({
   homeEnvironmentId: EnvironmentId,
   standbyEnvironmentId: Schema.NullOr(EnvironmentId),
   status: Schema.Literals(["none", "ready", "not-ready"]),
   lastCopiedAt: Schema.NullOr(IsoDateTime),
   reason: Schema.NullOr(Schema.String),
+  // What the standby last told home and when; absent when it has not said (an older standby).
+  approval: Schema.optionalKey(StandbyApproval),
+  approvalCheckedAt: Schema.optionalKey(IsoDateTime),
+  // The request the approval belongs to, so a client matches the standby's own list by it.
+  enrollmentId: Schema.optionalKey(Schema.String),
+  // The standby acknowledged the current copy and home's last check of it succeeded.
+  copyReady: Schema.optionalKey(Schema.Boolean),
 });
 export type StandbyStatus = typeof StandbyStatus.Type;
 
