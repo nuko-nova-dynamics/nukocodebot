@@ -18,6 +18,7 @@ import {
   type ScheduledTaskUpsertSchedule,
   type ThreadId,
 } from "@t3tools/contracts";
+import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -410,7 +411,7 @@ const make = Effect.gen(function* () {
       bot.archivedAt !== null
     ) {
       // Upstream does not wake an archived Bot either.
-      yield* markWake(sql, occurrenceId, "dropped");
+      yield* markWake(sql, occurrence, "dropped");
       return;
     }
     const wakeId = occurrence.wakeId;
@@ -442,7 +443,7 @@ const make = Effect.gen(function* () {
         messageIds: [MessageId.make(wakeId)],
       })
       .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-    if (messages.length > 0) yield* markWake(sql, occurrenceId, "sent");
+    if (messages.length > 0) yield* markWake(sql, occurrence, "sent");
   });
 
   /**
@@ -499,7 +500,10 @@ const make = Effect.gen(function* () {
       shell.deletedAt === null &&
       shell.archivedAt === null &&
       ((shell.activeRunId != null && shell.activeRunId !== run.id) ||
-        (shell.pendingBackgroundTasks ?? []).length > 0)
+        // A pull request watch stays listed after its checks finish; it holds only while awaited.
+        (shell.pendingBackgroundTasks ?? []).some(
+          (task) => task.awaited === true || !isPullRequestWatchTask(task),
+        ))
     )
       return;
     const { messages: replies } = yield* threads.getThreadRecords(threadId, ["messages"], {

@@ -394,10 +394,17 @@ export const settleOccurrence = (
     }),
   );
 
-export const markWake = (sql: SqlClient.SqlClient, occurrenceId: string, state: WakeState) =>
-  sql`UPDATE nuko_routine_runs SET wake_state = ${state} WHERE occurrence_id = ${occurrenceId}`.pipe(
-    Effect.asVoid,
-  );
+/** Marks the wake read from `occurrence`; a replacement wake recorded since keeps its own state. */
+export const markWake = (
+  sql: SqlClient.SqlClient,
+  occurrence: Pick<Occurrence, "occurrenceId" | "wakeId">,
+  state: WakeState,
+) =>
+  sql`
+    UPDATE nuko_routine_runs SET wake_state = ${state}
+    WHERE occurrence_id = ${occurrence.occurrenceId}
+      AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${occurrence.wakeId}
+  `.pipe(Effect.asVoid);
 
 /** Per routine: the latest occurrence that did not run, and the run in progress. */
 export const occurrenceSummaries = Effect.fn("RoutineStore.occurrenceSummaries")(function* (

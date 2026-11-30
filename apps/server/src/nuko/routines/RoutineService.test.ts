@@ -592,3 +592,28 @@ it.effect("records no result for a turn handled after the Bot continued the run"
     }),
   );
 });
+
+it.effect("records a result past a pull request watch whose checks finished", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Open the PR." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      world.threads.get(worker)!.pendingBackgroundTasks = [
+        { taskId: "pull-request-watch:github.com/acme/app#1", kind: "monitor" },
+      ];
+      const first = world.finishRun(worker, "completed", "Opened PR #1; its checks passed.");
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+      assert.strictEqual(
+        (yield* routineOf(routine.task.id)).lastResult?.text,
+        "Opened PR #1; its checks passed.",
+      );
+    }),
+  );
+});
