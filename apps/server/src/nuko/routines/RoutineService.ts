@@ -583,9 +583,9 @@ const make = Effect.gen(function* () {
       if (handedOff) yield* abandonHandedOff(occurrence);
       const run = own.find((candidate) => candidate.id === runId);
       if (run === undefined) return false;
-      // Replays and the reconcile pass record nothing twice; the run is still handled. A turn
-      // handled after someone else continued the run brings no result.
-      if (!handedOff) yield* finish(occurrence, run, outcome);
+      // Replays and the reconcile pass record nothing twice; the run is still handled. Once
+      // someone else continued the run, only a run that already has a result takes a newer one.
+      if (!handedOff || occurrence.state === "settled") yield* finish(occurrence, run, outcome);
       return true;
     },
     (effect) =>

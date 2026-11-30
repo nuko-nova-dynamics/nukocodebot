@@ -473,6 +473,9 @@ it.effect("lets a later turn of the run replace its recorded result (#85)", () =
 
       const report = world.startReportRun(worker, "delegated");
       world.finishRun(worker, "completed", "Merged and verified.\nNOTHING TO REPORT");
+      // The Bot continues the run before the report's end is handled; the report still counts.
+      world.startReportRun(worker, { kind: "system" });
+      world.finishRun(worker, "completed", "Looked into it.");
       yield* routines.handleRunSettled({
         threadId: worker,
         runId: report.id,
