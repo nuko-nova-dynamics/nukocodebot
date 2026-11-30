@@ -188,6 +188,29 @@ function CardTitle(props: { readonly icon: AppSymbolName; readonly children: Rea
   );
 }
 
+/** A memory save from a turn Julio did not start: two lines that open to the whole text. */
+function MemoryLine(props: { readonly label: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      accessibilityState={{ expanded: open }}
+      onPress={() => setOpen((value) => !value)}
+      className="mb-2 min-h-9 flex-row items-start gap-2 px-1"
+    >
+      <SymbolView name="brain" size={13} tintColorClassName="accent-icon-muted" type="monochrome" />
+      <Text
+        selectable={open}
+        className="min-w-0 flex-1 font-sans text-sm text-foreground-muted"
+        numberOfLines={open ? undefined : 2}
+      >
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}
+
 /** "Saved to memory" with the text, and Undo when Julio started the turn. */
 function MemoryCard(props: {
   readonly environmentId: EnvironmentId;
@@ -433,11 +456,7 @@ export function NukoBotActionRow(props: {
         action.memory === "shared"
           ? gt("Saved to shared memory: {text}", { text: action.text })
           : gt("Saved to memory: {text}", { text: action.text });
-      return (
-        <ActionLine icon="brain" label={label}>
-          {label}
-        </ActionLine>
-      );
+      return <MemoryLine label={label} />;
     }
     case "instructions":
       return (

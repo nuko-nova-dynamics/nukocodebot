@@ -25,6 +25,7 @@ import { use, useState, type ReactNode } from "react";
 
 import { TimelineRowCtx } from "~/components/chat/timelineRowContext";
 import { Button } from "~/components/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
@@ -54,6 +55,33 @@ function ActionLine(props: { icon: LucideIcon; children: ReactNode; onOpen?: () 
     >
       {body}
     </button>
+  );
+}
+
+/** A memory save from a turn Julio did not start: one line that opens to the whole text. */
+function MemoryLine(props: { text: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const line = (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={() => setOpen((value) => !value)}
+      className="flex max-w-full min-w-0 items-start gap-2 rounded-md px-1 py-0.5 text-left text-xs text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    >
+      <BookmarkIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-icon-muted" />
+      <span className={cn("min-w-0", open ? "whitespace-pre-line" : "truncate")}>
+        {props.children}
+      </span>
+    </button>
+  );
+  if (open) return line;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={line} />
+      <TooltipPopup side="top" className="max-w-md whitespace-pre-line">
+        {props.text}
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -332,7 +360,7 @@ export function NukoBotActionTimelineRow(props: { item: OrchestrationV2TurnItem 
       );
     case "memory":
       return action.saveId === undefined ? (
-        <ActionLine icon={BookmarkIcon}>
+        <MemoryLine text={action.text}>
           {action.memory === "shared" ? (
             <T>
               Saved to shared memory: <Var>{action.text}</Var>
@@ -342,7 +370,7 @@ export function NukoBotActionTimelineRow(props: { item: OrchestrationV2TurnItem 
               Saved to memory: <Var>{action.text}</Var>
             </T>
           )}
-        </ActionLine>
+        </MemoryLine>
       ) : (
         <MemoryCard environmentId={environmentId} botThreadId={bot.threadId} event={action} />
       );
