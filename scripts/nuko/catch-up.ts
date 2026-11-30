@@ -18,6 +18,7 @@ import {
   checked,
   databasePath,
   git,
+  gitFetch,
   job,
   migrationFile,
   json,
@@ -135,7 +136,7 @@ await job(
         step("Fetch Nuko main and upstream main");
         assertRemote(repo, "origin", sandbox);
         assertRemote(repo, "upstream", sandbox);
-        git(repo, "fetch", "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
+        gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
         const base = git(repo, "rev-parse", "origin/main");
         const tips = fetchUpstream(repo, "upstream");
         result.upstream = tips;

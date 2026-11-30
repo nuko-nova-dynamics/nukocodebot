@@ -135,17 +135,58 @@ export function run(cwd: string, command: string, args: readonly string[], env =
   });
 }
 
+// Remote URLs, headers and tokens in a command line or its output can carry credentials.
+export function maskSecrets(text: string) {
+  return text
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@")
+    .replace(/\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{8,}/g, "***")
+    .replace(/(\bauthorization:\s*(?:bearer|basic|token)\s+)\S+/gi, "$1***");
+}
+
+const tail = (text: string | null | undefined, lines = 80) =>
+  maskSecrets((text ?? "").trimEnd().split("\n").slice(-lines).join("\n"));
+
+/** The command line and output a failed `checked` call leaves for the run's log. */
+export function commandLog(error: unknown) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause !== null && typeof cause === "object" && "commandLog" in cause
+    ? String(cause.commandLog)
+    : undefined;
+}
+
 export function checked(cwd: string, command: string, args: readonly string[], env = process.env) {
   const result = run(cwd, command, args, env);
-  if (result.status !== 0)
-    throw new Error(
-      `${command} failed (${(result.error as NodeJS.ErrnoException | undefined)?.code ?? result.status ?? result.signal}).`,
-    );
-  return result.stdout.trim();
+  if (result.status === 0) return result.stdout.trim();
+  const code =
+    (result.error as NodeJS.ErrnoException | undefined)?.code ?? result.status ?? result.signal;
+  const stderr = tail(result.stderr);
+  const stdout = tail(result.stdout);
+  const last = (stderr || stdout || "").split("\n").findLast((line) => line.trim() !== "");
+  throw new Error(`${command} failed (${code})${last ? `: ${last.trim()}` : "."}`, {
+    cause: {
+      commandLog: [
+        `$ ${maskSecrets([command, ...args].join(" "))} (in ${cwd})`,
+        ...(stderr ? ["stderr:", stderr] : []),
+        ...(stdout ? ["stdout:", stdout] : []),
+      ].join("\n"),
+    },
+  });
 }
 
 export function git(cwd: string, ...args: string[]) {
   return checked(cwd, "git", args);
+}
+
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// One-off fetch failures happen when another job fetches into the same checkout at once.
+export function gitFetch(repo: string, ...args: string[]) {
+  try {
+    return git(repo, "fetch", ...args);
+  } catch {
+    pause(NodeCrypto.randomInt(2_000, 5_000));
+    return git(repo, "fetch", ...args);
+  }
 }
 
 export const refspec = (branch: string) => `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
@@ -377,6 +418,8 @@ export async function job(
       error instanceof Error && (error.constructor === Error || error instanceof Skip)
         ? error.message
         : "See the last recorded step.";
+    const details = commandLog(error);
+    if (details) note(details);
     if (result.status === "failed") process.exitCode = 1;
   };
 

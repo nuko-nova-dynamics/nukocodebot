@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Standalone maintenance tooling.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { git, json, run } from "./maintenance.ts";
+import { git, gitFetch, json, run } from "./maintenance.ts";
 import { ancestor } from "./merge.ts";
 
 export const firstAccepted = {
@@ -17,7 +17,7 @@ export const upstreamUrl = "https://github.com/pingdotgg/t3code.git";
 
 export function fetchUpstream(repo: string, remote: string): UpstreamTips {
   const ref = "refs/remotes/upstream/main";
-  git(repo, "fetch", "--no-tags", remote, `+refs/heads/main:${ref}`);
+  gitFetch(repo, "--no-tags", remote, `+refs/heads/main:${ref}`);
   return { main: git(repo, "rev-parse", ref) };
 }
 
@@ -63,7 +63,7 @@ if (import.meta.main) {
   if (!repo || !commit || !root) throw new Error("Supply the checkout, commit and Nuko data path.");
 
   try {
-    git(repo, "fetch", "--no-tags", "--prune", "origin", acceptanceRefspec);
+    gitFetch(repo, "--no-tags", "--prune", "origin", acceptanceRefspec);
     const tips = fetchUpstream(repo, upstreamUrl);
     verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
   } catch (error) {

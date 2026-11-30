@@ -21,6 +21,7 @@ import {
   databasePath,
   existingBuild,
   git,
+  gitFetch,
   job,
   loadWindowsServiceEnv,
   json,
@@ -178,7 +179,7 @@ await job(
   async ({ result, step, note, once }) => {
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
-    git(repo, "fetch", "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
+    gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
     const commit = git(repo, "rev-parse", "origin/main");
     result.commit = commit;
     if (request && commit !== target) throw new Skip("Nuko main changed. Check for updates again.");
