@@ -46,6 +46,11 @@ workers stay out of the thread list.
   finds in the text.
 - Each routine on the Bot's page lists its last runs with their time and result. A failed or
   skipped run says why; click a run to open its thread.
+- On Claude with **Compact idle threads** set to **Before the cache expires**, a Bot's chat
+  compacts from 100,000 tokens instead of 200,000, because its lasting knowledge is in notes and
+  memory. The summary keeps your unanswered questions, its open work, pending approvals and what
+  it promised to tell you. Idle compaction runs only on Claude, and Codex's compaction takes no
+  instructions.
 - Bots and their workers run in Auto or Full Access, so they can work without stopping for
   approvals.
 - The panel beside a Bot's conversation holds its avatar, instructions and notes, which you can

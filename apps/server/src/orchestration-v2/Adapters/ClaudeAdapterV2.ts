@@ -1,4 +1,5 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { nukoClaudeCompactionText } from "../../nuko/botCompaction.ts"; // nuko:
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -14772,7 +14773,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               persistAttachmentBudget(nativeThreadId),
             );
             const promptText = applyClaudePromptEffortPrefix(
-              turnInput.message.text,
+              nukoClaudeCompactionText(turnInput), // nuko:
               compileClaudeModelSelection(turnInput.modelSelection, modelCatalog).promptEffort,
             );
             const appContext = turnInput.appContext ?? [];
