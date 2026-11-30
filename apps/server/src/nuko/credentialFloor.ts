@@ -12,6 +12,19 @@ const SECRET_VARIABLE = String.raw`\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSW
 const SECRET_FILE_NAME = String.raw`[^\s'"/]*(?:token|credential|secret|auth|session|cookie|api[_-]?key|password|passwd)[^\s'"/]*(?=$|[\s'"|;&)>])`;
 const NETWORK_TOOL = String.raw`\b(?:curl|wget|nc|ncat|netcat|socat|scp|sftp|rsync|ftp|telnet|ssh|http|https|xh)\b`;
 
+const OP_COMMAND = String.raw`(?:^|[;&|(]\s*|\bsudo\s+|/)op\s+`;
+const OP_FIELD = String.raw`(?:concealed|password|passwd|passphrase|(?:api|access|private)[ _-]?key|(?:access[ _-]?)?token|secret|pin|otp)`;
+const OP_SECRET_READS = [
+  new RegExp(String.raw`${OP_COMMAND}read\b(?![^|;&)\n]*\|\s*[^|;&)\s])`, "im"),
+  new RegExp(String.raw`${OP_COMMAND}item\s+get\b[^;&|]*\s--(?:reveal|otp)\b`, "im"),
+  new RegExp(
+    String.raw`${OP_COMMAND}item\s+get\b[^;&|]*\s--fields(?:=|\s+)(?:"[^"\n]*\b${OP_FIELD}\b[^"\n]*"|'[^'\n]*\b${OP_FIELD}\b[^'\n]*'|[^\s"';&|]*\b${OP_FIELD}\b)`,
+    "im",
+  ),
+  new RegExp(String.raw`${OP_COMMAND}signin\b[^;&|]*\s--raw\b`, "im"),
+  new RegExp(String.raw`${OP_COMMAND}document\s+get\b`, "im"),
+];
+
 export interface CredentialPatternFamily {
   readonly family: string;
   /** Completes "Only Julio can accept this approval: it ...". */
@@ -108,7 +121,7 @@ export const CREDENTIAL_PATTERN_FAMILIES: ReadonlyArray<CredentialPatternFamily>
     family: "password-managers",
     reason: "reads a password manager or secret store",
     patterns: [
-      /(?:^|[;&|(]\s*|\bsudo\s+)op\s+(?:read|inject|run|item\s+get|document\s+get|signin)\b/i,
+      ...OP_SECRET_READS,
       /(?:^|[;&|(]\s*)bw\s+(?:get|list|export|unlock|serve)\b/i,
       /\blpass\s+(?:show|ls|export)\b/i,
       /(?:^|[;&|(]\s*)(?:pass|gopass)\s+(?:show|ls|grep|otp|cat)?\s*\S/i,
@@ -171,7 +184,7 @@ export function credentialFloorMatch(
     return CREDENTIAL_PATTERN_FAMILIES.find((family) => family.family === "app-secrets");
   }
   // A quoted or escaped path (`"~/.ssh/id_rsa"`, `~/.s\sh`) reads the same file once unquoted.
-  const unquoted = text.replace(/\\(.)/gu, "$1").replace(/["'`]/gu, "");
+  const unquoted = unquoteCommand(text);
   // A Windows path (`C:\Users\j\.aws\credentials`, `%USERPROFILE%\.ssh`) names the same files.
   const slashed = text
     .replace(/["'`]/gu, "")
@@ -183,3 +196,8 @@ export function credentialFloorMatch(
     ),
   );
 }
+
+const unquoteCommand = (text: string) => text.replace(/\\(.)/gu, "$1").replace(/["'`]/gu, "");
+
+export const printsOnePasswordSecret = (command: string) =>
+  OP_SECRET_READS.some((pattern) => pattern.test(unquoteCommand(command)));

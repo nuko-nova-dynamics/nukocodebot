@@ -91,6 +91,12 @@ const cases: Record<string, { readonly refused: string[]; readonly allowed: stri
     refused: [
       "op read op://Private/GitHub/token",
       "op item get GitHub --fields password",
+      "op item get GitHub --fields='label=username,label=API key'",
+      "op item get GitHub --fields type=concealed",
+      "op item get GitHub --reveal",
+      "op item get GitHub --otp",
+      "op signin --raw",
+      "op read op://Private/GitHub/token || exit 1",
       "bw get password github",
       "lpass show github",
       "pass show github/token",
@@ -101,7 +107,17 @@ const cases: Record<string, { readonly refused: string[]; readonly allowed: stri
       "sops -d secrets.enc.yaml",
       "cat ~/Vault.kdbx",
     ],
-    allowed: ["vp run test --pass-with-no-tests", "echo password-reset flow works"],
+    allowed: [
+      "vp run test --pass-with-no-tests",
+      "echo password-reset flow works",
+      "op read op://Private/GitHub/token | ./use-stdin",
+      'op item get GitHub --fields username --vault "Secret Work"',
+      "op signin",
+      "op run -- ./consume",
+      "op inject -i config.tpl -o config",
+      "op item list",
+      "op vault list",
+    ],
   },
   "home-token-files": {
     refused: [

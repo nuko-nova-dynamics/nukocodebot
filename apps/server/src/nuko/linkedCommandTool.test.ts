@@ -4,11 +4,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SqlClient from "effect/sql/SqlClient";
 import { EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import * as BotService from "../bots/BotService.ts";
 import * as Mcp from "../mcp/McpInvocationContext.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { LINKED_COMMAND, linkedBotCallRefusal } from "./linkedCommandAuthorization.ts";
 import { nukoBotRunHandler, nukoPeerRunHandler } from "./linkedCommandTool.ts";
@@ -104,6 +106,7 @@ effectIt.effect(
             ),
         } as never),
       ),
+      Effect.provide(Layer.mock(ThreadManagementService)({})),
       Effect.flip,
     );
     expect(error.message).toContain("did not offer Bot commands");

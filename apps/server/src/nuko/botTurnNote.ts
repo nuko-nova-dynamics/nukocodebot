@@ -135,7 +135,10 @@ export const nukoForwardBotTurn = (
   caller: Parameters<typeof nukoBotTurn>[1],
   tool: string,
 ) =>
-  (tool === "t3_bot_linked_run" || tool === "t3_bot_file_read" || tool === "t3_bot_file_write") &&
+  (tool === "t3_bot_linked_run" ||
+    tool === "t3_bot_linked_secret_run" ||
+    tool === "t3_bot_file_read" ||
+    tool === "t3_bot_file_write") &&
   caller?.botConfig != null
     ? Effect.succeed({ nukoBotTurnNote: UNATTESTED })
     : tool === "t3_thread_launch" || tool === "t3_thread_send"

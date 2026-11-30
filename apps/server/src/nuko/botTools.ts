@@ -2,8 +2,10 @@ import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import {
   NukoBotRun,
   NukoPeerRun,
+  NukoPeerSecretRun,
   nukoBotRunHandler,
   nukoPeerRunHandler,
+  nukoPeerSecretRunHandler,
 } from "./linkedCommandTool.ts";
 import {
   NukoBotApproval,
@@ -34,6 +36,7 @@ export const NukoBotTools = [
   NukoBotCreate,
   NukoBotRun,
   NukoPeerRun,
+  NukoPeerSecretRun,
   NukoBotApproval,
   NukoPeerWorkerApproval,
   NukoBotProjectsUpdate,
@@ -49,6 +52,9 @@ export const NukoBotTools = [
 export const nukoBotHandlers = {
   t3_bot_run: McpToolAccess.actsAsCaller(nukoBotRunHandler),
   t3_bot_linked_run: McpToolAccess.writes(nukoPeerRunHandler, { linkedCallers: "allowed" }),
+  t3_bot_linked_secret_run: McpToolAccess.writes(nukoPeerSecretRunHandler, {
+    linkedCallers: "allowed",
+  }),
   t3_bot_create: nukoBotCreateHandler,
   t3_bot_approval: nukoBotApprovalHandler,
   t3_bot_linked_worker_approval: nukoPeerWorkerApprovalHandler,

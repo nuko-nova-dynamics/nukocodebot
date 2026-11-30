@@ -13,10 +13,22 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as BotService from "../bots/BotService.ts";
 import * as Mcp from "../mcp/McpInvocationContext.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
+import { assertFullAccess, readCaller } from "../mcp/threadAccess.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { LINKED_COMMAND, linkedBotCallRefusal } from "./linkedCommandAuthorization.ts";
 import { nukoLinkedBotLaunch } from "./linkedBotLaunchMode.ts";
-import { maskCommandText, runLinkedCommand } from "./linkedCommandProcess.ts";
+import {
+  makeCommandSecretMask,
+  maskCommandText,
+  runLinkedCommand,
+} from "./linkedCommandProcess.ts";
+import {
+  LinkedCommandSecrets,
+  LinkedSecretReferences,
+  NUKO_LINKED_SECRET_RUN,
+  readLinkedCommandSecrets,
+  resolveLinkedCommandSecrets,
+} from "./linkedCommandSecrets.ts";
 
 const commandFields = {
   command: TrimmedNonEmptyString.check(
@@ -26,6 +38,7 @@ const commandFields = {
   cwd: Schema.optional(Schema.String),
   timeoutSeconds: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 45 }))),
 };
+const encodeSecretNames = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const result = Schema.Struct({
   exitCode: Schema.NullOr(Schema.Int),
   timedOut: Schema.Boolean,
@@ -42,28 +55,36 @@ const common = {
 const failure = (message: string, code: OrchestratorMcpFailure["code"] = "capability_denied") =>
   new OrchestratorMcpFailure({ code, message });
 
-export const NukoPeerRun = Tool.make("t3_bot_linked_run", {
-  ...common,
-  description: "Run a short command for a Bot over its full-access link.",
-  dependencies: [
-    Mcp.McpInvocationContext,
-    SqlClient.SqlClient,
-    Path.Path,
-    Threads.ThreadManagementService,
-  ],
-  parameters: Schema.Struct(commandFields),
-}).annotate(McpSchema.EnabledWhen, () => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, Mcp.McpInvocationContext);
-  return scope !== undefined && nukoLinkedBotLaunch(scope);
-});
+const peerRun = <Name extends "t3_bot_linked_run" | typeof NUKO_LINKED_SECRET_RUN>(name: Name) =>
+  Tool.make(name, {
+    ...common,
+    description: "Run a short command for a Bot over its full-access link.",
+    dependencies: [
+      Mcp.McpInvocationContext,
+      SqlClient.SqlClient,
+      Path.Path,
+      Threads.ThreadManagementService,
+    ],
+    parameters: Schema.Struct(commandFields),
+  }).annotate(McpSchema.EnabledWhen, () => {
+    const fiber = Fiber.getCurrent();
+    const scope = fiber && Context.getOrUndefined(fiber.context, Mcp.McpInvocationContext);
+    return scope !== undefined && nukoLinkedBotLaunch(scope);
+  });
+
+export const NukoPeerRun = peerRun("t3_bot_linked_run");
+export const NukoPeerSecretRun = peerRun(NUKO_LINKED_SECRET_RUN);
 
 export const NukoBotRun = Tool.make("t3_bot_run", {
   ...common,
   description:
-    "Run one non-interactive shell command on a linked machine with a 30-second default and 45-second maximum. Use a worker for longer work or anything that needs to keep running.",
+    "Run one non-interactive shell command on a linked machine with a 30-second default and 45-second maximum. Use a worker for longer work or anything that needs to keep running. With 1Password access, secrets maps up to 8 environment variable names to op://vault/item/field references.",
   dependencies: [Mcp.McpInvocationContext, BotService.BotService, Threads.ThreadManagementService],
-  parameters: Schema.Struct({ environmentId: EnvironmentId, ...commandFields }),
+  parameters: Schema.Struct({
+    environmentId: EnvironmentId,
+    ...commandFields,
+    secrets: Schema.optional(LinkedSecretReferences),
+  }),
 })
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
@@ -85,11 +106,29 @@ export const nukoBotRunHandler = Effect.fn("Nuko.forwardLinkedCommand")(function
   const forwarding = yield* Effect.serviceOption(PeerForwarding);
   if (scope.linkedEnvironments === false || Option.isNone(forwarding))
     return yield* failure("Linked environments are unavailable here.");
+  const { secrets, environmentId, ...command } = input;
+  if (secrets !== undefined && Object.keys(secrets).length > 0) {
+    yield* assertFullAccess(
+      yield* readCaller(),
+      "This Bot cannot run linked commands at its current mode. Start a worker thread instead.",
+    );
+    const values = yield* resolveLinkedCommandSecrets(secrets);
+    return yield* forwarding.value.call(scope, NukoPeerSecretRun, environmentId, command).pipe(
+      Effect.provideService(LinkedCommandSecrets, values),
+      Effect.mapError((error) =>
+        peerLacksTool(error)
+          ? failure(
+              "This linked machine does not support commands with 1Password secrets. Update it before trying again.",
+            )
+          : error,
+      ),
+    );
+  }
   return yield* forwarding.value
-    .call(scope, NukoPeerRun, input.environmentId, input)
+    .call(scope, NukoPeerRun, environmentId, command)
     .pipe(
       Effect.mapError((error) =>
-        /unknown tool|tool .*not found|no tool (?:named|found)/iu.test(error.message)
+        peerLacksTool(error)
           ? failure(
               "This linked machine did not offer Bot commands. Check the link or start a worker thread instead.",
             )
@@ -98,12 +137,17 @@ export const nukoBotRunHandler = Effect.fn("Nuko.forwardLinkedCommand")(function
     );
 });
 
-export const nukoPeerRunHandler = Effect.fn("Nuko.runLinkedCommand")(function* (
+const peerLacksTool = (error: OrchestratorMcpFailure) =>
+  /unknown tool|tool .*not found|no tool (?:named|found)/iu.test(error.message);
+
+const runPeerCommand = Effect.fn("Nuko.runLinkedCommand")(function* (
   input: typeof NukoPeerRun.parametersSchema.Type,
+  withSecrets: boolean,
 ) {
   const scope = yield* Mcp.McpInvocationContext;
   const refusal = linkedBotCallRefusal(scope, LINKED_COMMAND);
   if (refusal !== undefined) return yield* failure(refusal);
+  const secrets = withSecrets ? yield* readLinkedCommandSecrets : {};
   if ((yield* HostProcess.Platform) === "win32") {
     return yield* failure(
       "Linked commands require POSIX process groups. Start a worker thread on Windows.",
@@ -124,22 +168,28 @@ export const nukoPeerRunHandler = Effect.fn("Nuko.runLinkedCommand")(function* (
   const startedAt = yield* Clock.currentTimeMillis;
   const auditFailure = () =>
     failure("The command audit record could not be written.", "orchestration_error");
-  yield* db`
-    CREATE TABLE IF NOT EXISTS nuko_linked_command_runs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, started_at_ms INTEGER NOT NULL,
-      home_environment_id TEXT NOT NULL, bot_thread_id TEXT NOT NULL, command TEXT NOT NULL,
-      cwd TEXT NOT NULL, exit_code INTEGER, duration_ms INTEGER
-    )
-  `.pipe(Effect.mapError(auditFailure));
+  const redact = makeCommandSecretMask(secrets);
   return yield* Effect.acquireUseRelease(
     db
       .withTransaction(
         Effect.gen(function* () {
+          yield* db`
+            CREATE TABLE IF NOT EXISTS nuko_linked_command_runs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, started_at_ms INTEGER NOT NULL,
+              home_environment_id TEXT NOT NULL, bot_thread_id TEXT NOT NULL, command TEXT NOT NULL,
+              cwd TEXT NOT NULL, exit_code INTEGER, duration_ms INTEGER, secret_names TEXT
+            )
+          `;
+          const columns = yield* db<{ name: string }>`PRAGMA table_info(nuko_linked_command_runs)`;
+          if (!columns.some((column) => column.name === "secret_names")) {
+            yield* db`ALTER TABLE nuko_linked_command_runs ADD COLUMN secret_names TEXT`;
+          }
           const [row] = yield* db<{ id: number }>`
         INSERT INTO nuko_linked_command_runs
-          (started_at_ms, home_environment_id, bot_thread_id, command, cwd)
+          (started_at_ms, home_environment_id, bot_thread_id, command, cwd, secret_names)
         VALUES (${startedAt}, ${sender.environmentId}, ${sender.threadId},
-                ${maskCommandText(input.command)}, ${cwd})
+                ${maskCommandText(redact(input.command).text)}, ${redact(cwd).text},
+                ${withSecrets ? encodeSecretNames(Object.keys(secrets)) : null})
         RETURNING id
       `;
           yield* db`
@@ -163,6 +213,7 @@ export const nukoPeerRunHandler = Effect.fn("Nuko.runLinkedCommand")(function* (
             (input.timeoutSeconds ?? 30) * 1000,
             environment,
             signal,
+            secrets,
           );
           return run.execution;
         },
@@ -181,3 +232,9 @@ export const nukoPeerRunHandler = Effect.fn("Nuko.runLinkedCommand")(function* (
       }),
   );
 });
+
+export const nukoPeerRunHandler = (input: typeof NukoPeerRun.parametersSchema.Type) =>
+  runPeerCommand(input, false);
+
+export const nukoPeerSecretRunHandler = (input: typeof NukoPeerSecretRun.parametersSchema.Type) =>
+  runPeerCommand(input, true);

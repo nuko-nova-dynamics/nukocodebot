@@ -13,6 +13,7 @@ import {
   maskCommandText,
   runLinkedCommand,
 } from "../../../apps/server/src/nuko/linkedCommandProcess.ts";
+import { readOnePasswordField } from "../../../apps/server/src/nuko/linkedCommandOp.ts";
 
 import { minimalEnvironment, requireLocalRelay } from "../providerSettings.ts";
 import {
@@ -426,3 +427,109 @@ for (const stop of ["timeout", "cancel", "exit"]) {
     }
   });
 }
+
+const fixtureSecret = "sample + / é field";
+const fixtureReference = "op://Test Vault/Test Login/password";
+
+const withFakeOp = (dir: string) => {
+  NodeFS.writeFileSync(
+    NodePath.join(dir, "op"),
+    `#!/bin/sh
+if [ "$1" = read ] && [ "$2" = "op://Vault/Item/field" ]; then
+  printf '%s' '${fixtureSecret}'
+  exit 0
+fi
+[ "$1" = --cache=false ] && [ "$2" = read ] && [ "$3" = --no-newline ] || exit 2
+[ "$OP_SERVICE_ACCOUNT_TOKEN" = fixture-account ] && [ -z "$OP_CONNECT_TOKEN" ] || exit 3
+case "$4" in
+  "op://Test Vault/Test Login/password") printf '%s' '${fixtureSecret}' ;;
+  "op://Test Vault/Test Login/short") printf 'short' ;;
+  "op://Test Vault/Test Login/slow") exec sleep 30 ;;
+  *) printf '%s' 'CLI debug: ${fixtureSecret}' >&2; exit 1 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  return {
+    PATH: `${dir}:/usr/bin:/bin`,
+    OP_SERVICE_ACCOUNT_TOKEN: "fixture-account",
+    OP_CONNECT_TOKEN: "fixture-connect",
+  };
+};
+
+const readFixture = (reference: string, environment: NodeJS.ProcessEnv) =>
+  readOnePasswordField("DEMO_LOGIN", reference, environment, new AbortController().signal);
+
+NodeTest.test(
+  "reads an op reference, passes only the field to the child, and masks each output form",
+  async () => {
+    const dir = tempDir();
+    const environment = withFakeOp(dir);
+    const values = { DEMO_LOGIN: await readFixture(fixtureReference, environment) };
+    const result = await runLinkedCommand(
+      `"${process.execPath}" -e 'const v = process.env.DEMO_LOGIN; if (!v || process.env.OP_SERVICE_ACCOUNT_TOKEN || process.env.OP_CONNECT_TOKEN) process.exit(2); const forms = [v, encodeURIComponent(v), Buffer.from(v).toString("base64")]; console.log(forms.join("\\n")); console.error(forms.join("\\n"));'`,
+      dir,
+      4_000,
+      environment,
+      new AbortController().signal,
+      values,
+    );
+    NodeAssert.equal(result.exitCode, 0);
+    NodeAssert.equal(result.stdout, "[OP DEMO_LOGIN]\n".repeat(3));
+    NodeAssert.equal(result.stderr, result.stdout);
+  },
+);
+
+NodeTest.test(
+  "refuses short, unreadable, and unconfigured op references without echoing CLI output",
+  async () => {
+    const environment = withFakeOp(tempDir());
+    for (const [field, message] of [
+      ["short", /too short to protect/u],
+      ["missing", /could not read the reference/u],
+    ] as const) {
+      await NodeAssert.rejects(
+        readFixture(`op://Test Vault/Test Login/${field}`, environment),
+        (error: Error) => message.test(error.message) && !error.message.includes(fixtureSecret),
+      );
+    }
+    await NodeAssert.rejects(readFixture(fixtureReference, { PATH: environment.PATH }), {
+      message: "This Bot has no 1Password access.",
+    });
+  },
+);
+
+NodeTest.test("masks a value that crosses the output cutoff", async () => {
+  const result = await runLinkedCommand(
+    "printf '%s%019990d' \"$LOGIN\" 0",
+    tempDir(),
+    4_000,
+    { PATH: "/usr/bin:/bin" },
+    new AbortController().signal,
+    { LOGIN: "cutoff-example:!" },
+  );
+  NodeAssert.ok(result.stdout.startsWith("[OP LOGIN]"));
+  NodeAssert.equal(result.stdout.length, 20_000);
+});
+
+NodeTest.test("withholds output when a linked command directly reads an op value", async () => {
+  const dir = tempDir();
+  const environment = withFakeOp(dir);
+  // The status proves the stand-in ran even though neither stream is returned.
+  const result = await runCommand(
+    "op read 'op://Vault/Item/field'",
+    dir,
+    undefined,
+    undefined,
+    environment,
+  );
+  NodeAssert.equal(result.exitCode, 0);
+  NodeAssert.equal(result.stdout, "[Credential text withheld]");
+  NodeAssert.equal(result.stderr, "[Credential text withheld]");
+});
+
+NodeTest.test("times out a stalled op invocation", async () => {
+  await NodeAssert.rejects(readFixture("op://Test Vault/Test Login/slow", withFakeOp(tempDir())), {
+    message: "1Password timed out reading DEMO_LOGIN.",
+  });
+});

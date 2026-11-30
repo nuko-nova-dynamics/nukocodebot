@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStringDecoder from "node:string_decoder";
 
+import { printsOnePasswordSecret } from "./credentialFloor.ts";
 import { maskSecretsIn, startsPrivateKey } from "./memory/secrets.ts";
 
 const OUTPUT_LIMIT = 20_000;
@@ -19,6 +20,8 @@ const PROVIDER_CREDENTIALS = new Set([
   "KIRO_API_KEY",
   "META_API_KEY",
   "OPENCODE_API_KEY",
+  "OP_SERVICE_ACCOUNT_TOKEN",
+  "OP_CONNECT_TOKEN",
   "OPENAI_API_KEY",
   "T3_MCP_BEARER_TOKEN",
   "XAI_API_KEY",
@@ -39,7 +42,41 @@ const MASK_CONTEXT = 2_000;
 export const maskCommandText = (text: string) =>
   startsPrivateKey(text) ? "[Credential text withheld]" : maskSecretsIn(text).text;
 
-const capture = () => {
+export function makeCommandSecretMask(secrets: Readonly<Record<string, string>>) {
+  const markers = new Map<string, string>();
+  for (const [name, value] of Object.entries(secrets)) {
+    const encoded = encodeURIComponent(value.toWellFormed());
+    const base64 = Buffer.from(value).toString("base64");
+    for (const form of [value, encoded, base64]) {
+      markers.set(form, `[OP ${name}]`);
+    }
+  }
+  const forms = [...markers.keys()].sort((a, b) => b.length - a.length);
+  const pattern =
+    forms.length === 0
+      ? undefined
+      : new RegExp(forms.map((form) => RegExp.escape(form)).join("|"), "gu");
+
+  return (text: string, from = 0) => {
+    let start = from;
+    const masked =
+      pattern === undefined
+        ? text
+        : text.replace(pattern, (match: string, offset: number) => {
+            const marker = markers.get(match)!;
+            if (offset + match.length <= from) start += marker.length - match.length;
+            else if (offset < from) start -= from - offset;
+            return marker;
+          });
+    return { text: masked, start };
+  };
+}
+
+const capture = (
+  redact: ReturnType<typeof makeCommandSecretMask>,
+  context: number,
+  withheld: boolean,
+) => {
   const decoder = new NodeStringDecoder.StringDecoder("utf8");
   let tail = "";
   let characters = 0;
@@ -49,20 +86,26 @@ const capture = () => {
     const window = tail + text;
     // A key's body is plain base64 once its first line has scrolled away, so the stream is
     // withheld whole. Other secret values are masked where they stand.
-    privateKey ||= startsPrivateKey(window);
-    tail = window.slice(-(OUTPUT_LIMIT + MASK_CONTEXT));
+    const discard = Math.max(0, window.length - OUTPUT_LIMIT - context);
+    if (!privateKey && discard > 0 && startsPrivateKey(window.slice(0, discard + MASK_CONTEXT))) {
+      const masked = redact(window, discard + MASK_CONTEXT);
+      privateKey = startsPrivateKey(masked.text.slice(0, masked.start));
+    }
+    tail = window.slice(discard);
   };
   return {
     write: (chunk: Buffer) => append(decoder.write(chunk)),
     result: () => {
       append(decoder.end());
       const from = Math.max(0, tail.length - OUTPUT_LIMIT);
+      const masked = redact(tail, from);
+      const hide = privateKey || withheld || startsPrivateKey(masked.text);
       return {
-        text: privateKey
+        text: hide
           ? "[Credential text withheld]"
-          : maskSecretsIn(tail, from, tail.length).text.toWellFormed(),
+          : maskSecretsIn(masked.text, masked.start).text.toWellFormed(),
         characters,
-        cut: !privateKey && characters > OUTPUT_LIMIT,
+        cut: !hide && characters > OUTPUT_LIMIT,
       };
     },
   };
@@ -74,6 +117,7 @@ export function runLinkedCommand(
   timeoutMs: number,
   environment: NodeJS.ProcessEnv,
   signal: AbortSignal,
+  secrets: Readonly<Record<string, string>> = {},
 ) {
   return new Promise<{
     exitCode: number | null;
@@ -85,12 +129,18 @@ export function runLinkedCommand(
   }>((resolve, reject) => {
     const child = NodeChildProcess.spawn("/bin/sh", ["-c", command], {
       cwd,
-      env: commandEnvironment(environment),
+      env: { ...commandEnvironment(environment), ...secrets },
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const stdout = capture();
-    const stderr = capture();
+    const withheld = printsOnePasswordSecret(command);
+    const redact = makeCommandSecretMask(secrets);
+    // Keep the longest possible encoding plus context for the existing shape masks.
+    const context =
+      MASK_CONTEXT +
+      Math.max(0, ...Object.values(secrets).map((value) => Buffer.byteLength(value) * 3));
+    const stdout = capture(redact, context, withheld);
+    const stderr = capture(redact, context, withheld);
     child.stdout.on("data", stdout.write);
     child.stderr.on("data", stderr.write);
     let timedOut = false;

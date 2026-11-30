@@ -1,3 +1,4 @@
+import { nukoPeerToolParams } from "../nuko/linkedCommandSecrets.ts"; // nuko:
 import { nukoPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 import {
   type EnvironmentId,
@@ -220,7 +221,7 @@ const make = Effect.gen(function* () {
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: input.tool, arguments: input.arguments },
+            params: nukoPeerToolParams(input.tool, input.arguments), // nuko:
           },
           {
             ...limitHeader,
