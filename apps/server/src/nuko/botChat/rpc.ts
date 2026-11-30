@@ -2,6 +2,7 @@ import {
   NUKO_BOT_CHAT_WS_METHODS,
   NukoBotChatError,
   type NukoBotChatStateInput,
+  type NukoMessageSeenInput,
   type NukoMemoryUndoInput,
   type NukoOpenWorkDismissInput,
   type NukoProposalDecideInput,
@@ -10,11 +11,14 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
 /** The WebSocket handlers for a Bot's chat cards. */
-export const nukoBotChatRpcHandlers = Effect.gen(function* () {
+export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(function* (
+  session: AuthenticatedSession,
+) {
   // Optional, so servers and tests built without it still serve every other RPC.
   const service = yield* Effect.serviceOption(NukoBotChat);
   const openWork = yield* Effect.serviceOption(OpenWork);
@@ -37,5 +41,9 @@ export const nukoBotChatRpcHandlers = Effect.gen(function* () {
               by: "julio",
             })
             .pipe(Effect.map((closed) => ({ closed }))),
+    [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: (input: NukoMessageSeenInput) =>
+      Option.isNone(service)
+        ? Effect.fail(unavailable)
+        : service.value.recordSeen(session.sessionId, input),
   } as const;
 });

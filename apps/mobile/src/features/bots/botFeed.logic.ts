@@ -13,7 +13,7 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
 } from "../../lib/threadActivity";
-import { nukoSentMessageItemId } from "../nuko/chat/sentMessageId";
+import { nukoMarkSentMessage, nukoSentMessageItemId } from "../nuko/chat/sentMessageId";
 
 /** One row at the end of a running Bot's chat, in place of its tools and progress. */
 export interface BotTypingFeedEntry {
@@ -239,6 +239,8 @@ export function createBotFeedDeriver() {
         entry.createdAt,
         entry.runId,
       );
+      // nuko: the bubble of the chat's own message reports when it is seen.
+      if (nukoSentMessageItemId(entry.id, threadId) !== null) nukoMarkSentMessage(row.message);
       sentRows.set(entry, row);
     }
     return row;

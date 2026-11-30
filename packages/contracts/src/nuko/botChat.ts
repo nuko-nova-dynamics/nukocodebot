@@ -6,7 +6,7 @@ import {
   AuthOrchestrationReadScope,
   EnvironmentAuthorizationError,
 } from "../auth.ts";
-import { IsoDateTime, ScheduledTaskId, ThreadId } from "../baseSchemas.ts";
+import { IsoDateTime, ScheduledTaskId, ThreadId, TurnItemId } from "../baseSchemas.ts";
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
 
 /**
@@ -116,6 +116,38 @@ export const NukoOpenWorkDismissInput = Schema.Struct({
 });
 export type NukoOpenWorkDismissInput = typeof NukoOpenWorkDismissInput.Type;
 
+/** The app that showed a Bot's `send_to_user` message. */
+export const NukoMessageSeenClient = Schema.Literals(["desktop", "web", "ios", "android"]);
+export type NukoMessageSeenClient = typeof NukoMessageSeenClient.Type;
+
+/** A client had the message's bubble on screen, in the foreground, with the Bot's chat open. */
+export const NukoMessageSeenInput = Schema.Struct({
+  threadId: ThreadId,
+  /** The `send_to_user` tool item. */
+  itemId: TurnItemId,
+  client: NukoMessageSeenClient,
+  appVersion: Schema.String.check(Schema.isMaxLength(64)),
+  /** The client's clock when the bubble became visible. */
+  seenAt: IsoDateTime,
+});
+export type NukoMessageSeenInput = typeof NukoMessageSeenInput.Type;
+
+/** One client's first sight of a message. `recordedAt` is the server's clock. */
+export const NukoMessageSeen = Schema.Struct({
+  client: NukoMessageSeenClient,
+  appVersion: Schema.String,
+  /** The paired session's label, such as the machine's name. */
+  session: Schema.NullOr(Schema.String),
+  seenAt: IsoDateTime,
+  recordedAt: IsoDateTime,
+});
+export type NukoMessageSeen = typeof NukoMessageSeen.Type;
+
+/** On a `t3_thread_read` item for a `send_to_user` call: where and when it was on screen. */
+export const NukoMessageSeenFields = {
+  seen: Schema.optional(Schema.Array(NukoMessageSeen)),
+};
+
 export class NukoBotChatError extends Schema.TaggedError<NukoBotChatError>()("NukoBotChatError", {
   message: Schema.String,
 }) {}
@@ -125,6 +157,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   decideProposal: "nuko.botChat.decideProposal",
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
+  recordSeen: "nuko.botChat.recordSeen",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -151,12 +184,19 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: Schema.Struct({ closed: Schema.Boolean }),
     error,
   }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.recordSeen, {
+    payload: NukoMessageSeenInput,
+    success: Schema.Void,
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
+  // Anyone who can read the chat can say they saw it.
+  [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: AuthOrchestrationReadScope,
 } as const;
 
 export const NUKO_BOT_CHAT_RPC_SCOPES = {
@@ -169,4 +209,5 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: "nukoBotChat",
 } as const;

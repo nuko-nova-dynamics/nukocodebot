@@ -1,6 +1,7 @@
 import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText } from "@t3tools/contracts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
 import {
   CommandId,
   type RunId,
@@ -3815,7 +3816,7 @@ const make = Effect.gen(function* () {
       return {
         thread,
         recentRuns,
-        items,
+        items: yield* nukoMessageSeenOnItems(target.thread.id, page, items), // nuko:
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,

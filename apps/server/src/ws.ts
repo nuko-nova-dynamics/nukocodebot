@@ -2766,7 +2766,7 @@ export const layerWsRpc = (
         ...(yield* routineRpcHandlers(currentSession.scopes)),
         ...(yield* nukoPushRpcHandlers(currentSession)), // nuko:
         ...(yield* standbyRpcHandlers), // nuko:
-        ...(yield* nukoBotChatRpcHandlers), // nuko:
+        ...(yield* nukoBotChatRpcHandlers(currentSession)), // nuko:
         [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
         [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
         [WS_METHODS.providerUploadFeedback]:

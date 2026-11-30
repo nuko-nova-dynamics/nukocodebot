@@ -1,8 +1,9 @@
-import type {
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2ProjectedTurnItem,
-  ThreadId,
+import {
+  type EnvironmentId,
+  type MessageId,
+  type OrchestrationV2ProjectedTurnItem,
+  type ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import {
   Children,
@@ -23,6 +24,8 @@ import { NukoBotBubble } from "./NukoBotBubble";
 import { nukoReplyKind } from "./bubbleMenu";
 import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
 import { NukoChatTime } from "./NukoChatTime";
+import { NukoSentMessageSeen } from "./NukoMessageSeen";
+import { nukoIsSentMessage } from "./sentMessageId";
 
 type ContextRecords = Parameters<typeof writeComposerContextClipboard>[1]["records"];
 
@@ -174,6 +177,18 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
         </NukoBotBubble>,
       ]);
     }
+  }
+  if (nukoIsSentMessage(row.message)) {
+    shaped = (
+      <Fragment>
+        {shaped}
+        <NukoSentMessageSeen
+          environmentId={props.environmentId}
+          threadId={props.threadId}
+          itemId={TurnItemId.make(row.message.id)}
+        />
+      </Fragment>
+    );
   }
   return botFeedOpensTimeGroup(row.id) ? (
     <Fragment>

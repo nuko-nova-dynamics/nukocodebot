@@ -9,6 +9,7 @@ import {
 } from "../chat/MessagesTimeline.logic";
 import { nukoMarkTimeGaps } from "~/nuko/botUi/botChatTimes.logic"; // nuko:
 import { nukoBotActionEventRow } from "~/nuko/botUi/botActions.logic"; // nuko:
+import { nukoMarkSentMessageRow } from "~/nuko/botUi/sentMessageRows.logic"; // nuko:
 
 export type BotTimelineRowsInput = Pick<
   MessagesTimelineRowsInput,
@@ -233,12 +234,8 @@ function botRow(
         htmlRender: entry.htmlRender,
       };
     case "sent-message":
-      return botMessageRow(
-        MessageId.make(entry.id),
-        entry.text,
-        entry.createdAt,
-        entry.runId,
-        true,
+      return nukoMarkSentMessageRow(
+        botMessageRow(MessageId.make(entry.id), entry.text, entry.createdAt, entry.runId, true),
       );
     case "mcp-app":
       return {

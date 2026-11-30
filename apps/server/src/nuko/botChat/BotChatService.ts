@@ -1,6 +1,8 @@
 import {
+  type AuthSessionId,
   NukoBotChatError,
   type NukoBotChatState,
+  type NukoMessageSeenInput,
   type NukoInstructionsProposal,
   type NukoMemorySave,
   type NukoMemoryUndoInput,
@@ -24,6 +26,7 @@ import * as ServerConfig from "../../config.ts";
 import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { nukoClip } from "./clip.ts";
+import { recordMessageSeen } from "./seen.ts";
 import { memoryEngines } from "../memory/BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "../memory/config.ts";
 import type { EngineName, ForgetResult } from "../memory/engines.ts";
@@ -72,6 +75,11 @@ export class NukoBotChat extends Context.Service<
       readonly destinations: ReadonlyArray<EngineName>;
     }) => Effect.Effect<void, NukoBotChatError>;
     readonly undo: (input: NukoMemoryUndoInput) => Effect.Effect<NukoMemorySave, NukoBotChatError>;
+    /** A client had a `send_to_user` bubble on screen; only the first sighting is kept. */
+    readonly recordSeen: (
+      sessionId: AuthSessionId,
+      input: NukoMessageSeenInput,
+    ) => Effect.Effect<void, NukoBotChatError>;
   }
 >()("t3/nuko/botChat/BotChatService/NukoBotChat") {}
 
@@ -321,6 +329,15 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     return next;
   });
 
+  const recordSeen = Effect.fn("NukoBotChat.recordSeen")(function* (
+    sessionId: AuthSessionId,
+    input: NukoMessageSeenInput,
+  ) {
+    yield* recordMessageSeen(sql, sessionId, input).pipe(
+      Effect.mapError(() => failure("Could not record that the message was seen.")),
+    );
+  });
+
   return NukoBotChat.of({
     subscribe,
     propose,
@@ -328,6 +345,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     newSaveId: newId,
     recordSave,
     undo,
+    recordSeen,
   });
 });
 

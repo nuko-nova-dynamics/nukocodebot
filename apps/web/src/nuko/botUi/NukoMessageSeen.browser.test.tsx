@@ -1,0 +1,86 @@
+import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { expect, it, vi } from "vite-plus/test";
+
+import { render } from "../../../test/render";
+import { TimelineRowCtx, type TimelineRow } from "../../components/chat/timelineRowContext";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+
+const mocks = vi.hoisted(() => ({ report: vi.fn() }));
+
+// The reporter's own once-per-message rule is the client runtime's; here each sighting counts.
+vi.mock(import("@t3tools/client-runtime/nuko/bot-chat"), async (original) => ({
+  ...(await original()),
+  createNukoMessageSeenReporter: () => mocks.report,
+}));
+
+import { nukoSentMessageSeen } from "./NukoMessageSeen";
+import { nukoMarkSentMessageRow } from "./sentMessageRows.logic";
+
+const threadRef: ScopedThreadRef = {
+  environmentId: EnvironmentId.make("environment-seen"),
+  threadId: ThreadId.make("bot-seen"),
+};
+
+function setup() {
+  mocks.report.mockReset();
+}
+
+const reportedItems = () =>
+  mocks.report.mock.calls.map(([, message]) => (message as { itemId: string }).itemId);
+
+/** Resolves after the next intersection update, which delivers the watcher's observer first. */
+const intersectionsDelivered = (element: Element) =>
+  new Promise<void>((resolve) => {
+    const observer = new IntersectionObserver(() => {
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(element);
+  });
+
+function Chat(props: { readonly itemId: string; readonly offset: number }) {
+  const row = nukoMarkSentMessageRow({ kind: "message", id: props.itemId }) as TimelineRow;
+  return (
+    <AppAtomRegistryProvider>
+      <TimelineRowCtx value={{ threadRef } as never}>
+        <div data-testid="scroller" style={{ height: 200, overflowY: "auto" }}>
+          <div style={{ height: props.offset }} />
+          <div style={{ height: 80 }}>
+            Sent message
+            {nukoSentMessageSeen(row)}
+          </div>
+          <div style={{ height: 400 }} />
+        </div>
+      </TimelineRowCtx>
+    </AppAtomRegistryProvider>
+  );
+}
+
+it("reports a sent bubble once it scrolls on screen, and not while it is off screen", async () => {
+  setup();
+  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await using screen = await render(<Chat itemId="item-scrolled" offset={1000} />);
+  const scroller = screen.getByTestId("scroller").element();
+  const bubble = screen.getByText("Sent message").element();
+
+  await intersectionsDelivered(bubble);
+  expect(reportedItems()).toEqual([]);
+
+  scroller.scrollTop = 950;
+  await vi.waitFor(() => expect(reportedItems()).toEqual(["item-scrolled"]));
+});
+
+it("waits for the window to have focus before reporting a bubble on screen", async () => {
+  setup();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  await using screen = await render(<Chat itemId="item-unfocused" offset={0} />);
+  window.dispatchEvent(new Event("blur"));
+
+  await intersectionsDelivered(screen.getByText("Sent message").element());
+  expect(reportedItems()).toEqual([]);
+
+  focus.mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(reportedItems()).toEqual(["item-unfocused"]));
+  focus.mockRestore();
+});
