@@ -24,7 +24,11 @@ export const CREDENTIAL_PATTERN_FAMILIES: ReadonlyArray<CredentialPatternFamily>
   {
     family: "app-secrets",
     reason: "reads Nuko's own secrets",
-    patterns: [/\.(?:t3|nuko)\/[^\s'"]*\bsecrets\b/i],
+    patterns: [
+      /\.(?:t3|nuko)\/[^\s'"]*\bsecrets\b/i,
+      // The server browser's profiles hold cookies of every site a Bot or Julio signed in to.
+      /\.(?:t3|nuko)\/[^\s'"]*\bserver-browser\b/i,
+    ],
   },
   {
     family: "ssh-and-private-keys",

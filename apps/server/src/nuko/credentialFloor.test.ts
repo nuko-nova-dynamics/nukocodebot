@@ -127,8 +127,13 @@ const cases: Record<string, { readonly refused: string[]; readonly allowed: stri
     allowed: ["find src -name '*.test.ts'", "rg -n TODO src"],
   },
   "app-secrets": {
-    refused: ["ls ~/.t3/userdata/secrets", "cat ~/.nuko/userdata/secrets/github"],
-    allowed: ["ls ~/.nuko/dev/logs"],
+    refused: [
+      "ls ~/.t3/userdata/secrets",
+      "cat ~/.nuko/userdata/secrets/github",
+      "sqlite3 ~/.nuko/userdata/server-browser/profiles/bot-1/Default/Cookies .dump",
+      "tar czf p.tgz ~/.t3/userdata/server-browser",
+    ],
+    allowed: ["ls ~/.nuko/dev/logs", "rg server-browser apps/server/src"],
   },
   "secret-variables": {
     refused: [

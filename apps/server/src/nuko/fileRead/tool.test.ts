@@ -236,6 +236,8 @@ it.effect("refuses each class of credential store, also through a symlink", () =
       write(".nuko/keys/push.p8", "k"),
       write(".nuko/userdata/secrets/token", "k"),
       write(".t3/userdata/secrets/token", "k"),
+      write(".nuko/userdata/server-browser/profiles/bot-1/Default/Cookies", "c"),
+      write(".t3/userdata/server-browser/profiles/default/Default/Cookies", "c"),
       write("custom-data/secrets/token", "k"),
       write("Library/Application Support/Google/Chrome/Default/Cookies", "c"),
       write(".mozilla/firefox/profile/logins.json", "c"),

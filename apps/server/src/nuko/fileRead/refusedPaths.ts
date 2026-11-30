@@ -101,6 +101,9 @@ export const refusedPathReason = (
   const appData = parts.findIndex((part) => APPS.has(part));
   if (appData !== -1 && parts.slice(appData + 1).includes("secrets"))
     return "it is a Nuko or T3 Code secrets folder";
+  // The server's own browser keeps each profile's cookies and site storage here.
+  if (appData !== -1 && parts.slice(appData + 1).includes("server-browser"))
+    return "it holds the server browser's signed-in sessions";
   if (extraFolders.some((folder) => isWithin(fold(folder), resolved)))
     return "it is this server's secrets folder";
   const foldedHome = fold(home);
