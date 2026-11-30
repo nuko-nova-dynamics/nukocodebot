@@ -30,6 +30,7 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -1062,7 +1063,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     !canOperateThread;
   const canShareWithGuest = useCanShareWithGuest(thread.environmentId);
   const canContinueElsewhere =
-    useCanMoveThreads(thread.environmentId) && threadCanStartHandoff(thread.handoff);
+    useCanMoveThreads(thread.environmentId) &&
+    threadCanStartHandoff(thread.handoff) &&
+    !nukoIsBot(thread, true); // nuko: a Bot stays on its machine
   const navigation = useNavigation();
   const handleRegenerateTitle = useCallback(
     () => onRegenerateThreadTitle(thread),

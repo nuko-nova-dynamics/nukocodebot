@@ -68,6 +68,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import {
   resolveListedAncestorThreadRef,
   type OlderSettledScope,
@@ -2863,6 +2864,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ),
               canContinueElsewhere:
                 threadCanStartHandoff(thread.handoff) &&
+                !nukoIsBot(thread, true) && // nuko: a Bot stays on its machine
                 readCanMoveThreads(threadRef.environmentId),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
               canRename: !fromSearch,

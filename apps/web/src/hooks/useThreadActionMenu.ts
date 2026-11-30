@@ -15,6 +15,7 @@ import {
   type ThreadId,
   type ContextMenuSource,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
@@ -161,7 +162,9 @@ export function useThreadActionMenu(input: {
       snoozePresets,
       canShareWithGuest,
       canContinueElsewhere:
-        threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+        threadCanStartHandoff(thread.handoff) &&
+        !nukoIsBot(thread, true) && // nuko: a Bot stays on its machine
+        readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       grouping: threadGroupingMenuState(thread),
     });

@@ -11,6 +11,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-search";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import {
   foldSearchQuery,
   PALETTE_MESSAGE_LIMIT,
@@ -432,6 +433,7 @@ export function CommandPalette(props: {
         canMoveThreads &&
         activeThread != null &&
         threadCanStartHandoff(activeThread.handoff) &&
+        !nukoIsBot(activeThread, true) && // nuko: a Bot stays on its machine
         threadRuntimeCanArchive(activeThread.runtime)
       ) {
         actions.push({

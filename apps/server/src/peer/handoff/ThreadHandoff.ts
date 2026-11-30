@@ -15,6 +15,7 @@ import {
   type ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -657,7 +658,7 @@ const make = Effect.gen(function* () {
         return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
       }
       // nuko: a move carries no Bot settings, so the destination would get a plain thread.
-      if (thread.botConfig != null) {
+      if (nukoIsBot(thread, true)) {
         return yield* new ThreadHandoffError({ reason: "refused", message: NUKO_BOT_STAYS });
       }
       const current = thread.handoff?.state ?? null;
@@ -729,7 +730,7 @@ const make = Effect.gen(function* () {
         return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
       }
       // nuko: a move carries no Bot settings, so the destination would get a plain thread.
-      if (thread.botConfig != null) {
+      if (nukoIsBot(thread, true)) {
         return yield* new ThreadHandoffError({ reason: "refused", message: NUKO_BOT_STAYS });
       }
       const current = thread.handoff?.state ?? null;

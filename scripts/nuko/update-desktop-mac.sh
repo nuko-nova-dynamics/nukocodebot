@@ -65,6 +65,7 @@ mount="$work/mount"
 
 fetch=(git -C "$repo" fetch --no-tags origin refs/heads/main:refs/remotes/origin/main)
 # One retry: another job fetching into the same checkout at once can fail this fetch.
+printf '$ %s\n' "${fetch[*]}" | log_details
 "${fetch[@]}" 2>&1 | log_details || { sleep $((2 + RANDOM % 4)); "${fetch[@]}" 2>&1 | log_details; }
 commit=$(git -C "$repo" rev-parse 'origin/main^{commit}')
 if ! git -C "$repo" cat-file -e "$commit:scripts/lib/nuko/macUpdateFeed.ts" 2>/dev/null; then
