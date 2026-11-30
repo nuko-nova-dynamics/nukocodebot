@@ -13,13 +13,17 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Atom } from "effect/reactivity";
+import { SocketErrorReason } from "effect/socket/Socket";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
+import type { SupervisorConnectionState } from "../connection/model.ts";
 import { EnvironmentRegistry } from "../connection/registry.ts";
-import { request, requestGuarded } from "../rpc/client.ts";
+import { isRpcClientError, request, requestGuarded } from "../rpc/client.ts";
 import {
   type AtomCommandResult,
   createEnvironmentRpcCommand,
@@ -33,7 +37,7 @@ export const standbyIdentityKey = (ref: StandbyBotRef) =>
 
 /** How long a client waits for home to answer a direct check before it counts as unreachable. */
 const HOME_PROBE_TIMEOUT_MS = 5_000;
-const HOME_PROBE_INTERVAL_MS = 10_000;
+const HOME_PROBE_INTERVAL_MS = 5_000;
 /** Replies arrive on the standby's schedule; the poll is short while the chat is in use. */
 const STANDBY_POLL_MS = 3_000;
 /** Home only learns of imported exchanges when the standby hands them back. */
@@ -54,28 +58,56 @@ export function classifyHomeProbeFailure(error: unknown): HomeProbe {
   const tag =
     typeof error === "object" && error !== null && "_tag" in error ? String(error._tag) : "";
   if (tag === "StandbyError") return "reachable";
-  if (tag === "EnvironmentRpcUnavailableError") return "unreachable";
+  if (
+    tag === "EnvironmentRpcUnavailableError" ||
+    (isRpcClientError(error) && isSocketErrorReason(error.reason))
+  )
+    return "unreachable";
   return "unknown";
 }
 
-/**
- * Ask home itself, not the cached connection state: nudge a lapsed connection, wait for it within
- * the bound, then make one authenticated call.
- */
+const isSocketErrorReason = Schema.is(SocketErrorReason);
+
+function hasInconclusiveFailure(state: SupervisorConnectionState): boolean {
+  const failure = state.lastFailure;
+  if (failure === null) return false;
+  if (failure._tag === "ConnectionBlockedError") {
+    return (
+      failure.reason !== "configuration" ||
+      failure.httpStatus === undefined ||
+      failure.httpStatus < 500 ||
+      failure.httpStatus >= 600
+    );
+  }
+  return failure.reason === "approval-pending" || failure.reason === "session-pending";
+}
+
+/** Ask home itself over its existing authenticated connection. */
 const probeHome = Effect.fn("StandbyChat.probeHome")(function* (
   homeEnvironmentId: EnvironmentId,
   botThreadId: ThreadId,
 ) {
   const registry = yield* EnvironmentRegistry;
+  let latest: SupervisorConnectionState | undefined;
+  const canProbe = (state: SupervisorConnectionState) =>
+    state.desired && !(state.phase === "blocked" && hasInconclusiveFailure(state));
+
   const answer = yield* Effect.gen(function* () {
-    const state = yield* registry.state(homeEnvironmentId);
-    if (state.phase !== "connected") {
-      yield* registry.retryNow(homeEnvironmentId);
-      yield* registry.stateChanges(homeEnvironmentId).pipe(
-        Stream.filter((next) => next.phase === "connected"),
-        Stream.take(1),
-        Stream.runDrain,
+    latest = yield* registry.state(homeEnvironmentId);
+    if (!canProbe(latest)) return "unknown" as const;
+    if (latest.phase !== "connected") {
+      // RetryNow cancels an in-flight connection attempt.
+      if (latest.phase !== "connecting") yield* registry.retryNow(homeEnvironmentId);
+      const next = yield* registry.stateChanges(homeEnvironmentId).pipe(
+        Stream.tap((state) =>
+          Effect.sync(() => {
+            latest = state;
+          }),
+        ),
+        Stream.filter((state) => state.phase === "connected" || !canProbe(state)),
+        Stream.runHead,
       );
+      if (Option.isNone(next) || !canProbe(next.value)) return "unknown" as const;
     }
     yield* registry.run(
       homeEnvironmentId,
@@ -86,11 +118,11 @@ const probeHome = Effect.fn("StandbyChat.probeHome")(function* (
     Effect.catch((error) => Effect.succeed(classifyHomeProbeFailure(error))),
     Effect.timeoutOption(HOME_PROBE_TIMEOUT_MS),
   );
-  if (Option.isSome(answer)) return answer.value;
-  const state = yield* registry.state(homeEnvironmentId).pipe(Effect.option);
-  return Option.isNone(state) || state.value.lastFailure?._tag === "ConnectionBlockedError"
-    ? ("unknown" as const)
-    : ("unreachable" as const);
+  return Option.getOrElse(answer, (): HomeProbe =>
+    latest === undefined || !latest.desired || hasInconclusiveFailure(latest)
+      ? "unknown"
+      : "unreachable",
+  );
 });
 
 /** Which chat the client shows for a bot. Home reachable always wins. */
@@ -387,18 +419,13 @@ export function createStandbyChatEnvironmentAtoms<R, E>(
   });
   const probeResults = Atom.family((key: string) => {
     const [homeEnvironmentId, botThreadId] = JSON.parse(key) as [EnvironmentId, ThreadId];
-    const probe = runtime.atom(() => probeHome(homeEnvironmentId, botThreadId));
-    return Atom.transform(
-      probe,
-      (get) => {
-        const value = get(probe);
-        // @effect-diagnostics-next-line globalTimers:off - Mirrors the query refresh, outside an Effect runtime.
-        const handle = setTimeout(() => get.refresh(probe), HOME_PROBE_INTERVAL_MS);
-        get.addFinalizer(() => clearTimeout(handle));
-        return value;
-      },
-      { initialValueTarget: probe },
-    ).pipe(Atom.setIdleTTL(30_000), Atom.withLabel(`nuko:standby:probe:${key}`));
+    return runtime
+      .atom(() =>
+        Stream.fromEffect(probeHome(homeEnvironmentId, botThreadId)).pipe(
+          Stream.repeat(Schedule.spaced(HOME_PROBE_INTERVAL_MS)),
+        ),
+      )
+      .pipe(Atom.withLabel(`nuko:standby:probe:${key}`));
   });
   const homeProbe = (ref: StandbyBotRef) =>
     probeResults(JSON.stringify([ref.homeEnvironmentId, ref.botThreadId]));

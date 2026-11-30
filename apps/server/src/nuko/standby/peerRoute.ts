@@ -1,6 +1,13 @@
 import { type EnvironmentId, PeerLinkError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as HttpClientError from "effect/http/HttpClientError";
+
+export const isStandbyGatewayStatus = (status: number | undefined): boolean =>
+  status === 502 || status === 503 || status === 504;
+
+export const isStandbyGatewayFailure = (error: unknown): boolean =>
+  HttpClientError.isHttpClientError(error) && isStandbyGatewayStatus(error.response?.status);
 
 export function resolveStandbyRoute<Peer extends { readonly environmentId: EnvironmentId }>(
   route: string | undefined,

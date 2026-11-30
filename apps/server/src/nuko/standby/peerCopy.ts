@@ -9,6 +9,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { isStandbyGatewayStatus } from "./peerRoute.ts";
 
 export const copyRoute = "/api/nuko/standby/copy/v1";
 export const copyChunkChars = 64 * 1024;
@@ -109,7 +110,10 @@ export const openCopyConnection = Effect.fn("StandbyCopy.connect")(function* (
             "The other machine does not accept this standby link. Check both links and Nuko versions.",
         ),
       );
-      return yield* new StandbyPeerError({ kind: "rejected", message: reason });
+      return yield* new StandbyPeerError({
+        kind: isStandbyGatewayStatus(response.status) ? "unreachable" : "rejected",
+        message: reason,
+      });
     }).pipe(
       Effect.scoped,
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),

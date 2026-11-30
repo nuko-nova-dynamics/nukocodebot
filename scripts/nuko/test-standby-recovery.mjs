@@ -208,6 +208,10 @@ async function makeProxy(target) {
       const bytes = Buffer.concat(parts);
       const copy = req.url.includes("/api/nuko/standby/copy/v1");
       const operation = copy ? JSON.parse(bytes.toString()).op : null;
+      if (mode === "bad-gateway") {
+        res.writeHead(502).end("Bad Gateway");
+        return;
+      }
       if (
         mode === "offline" ||
         (mode === "one-confirm" && copy && (operation !== "confirm" || oneConfirm))
@@ -287,17 +291,19 @@ try {
   NodeAssert.equal(approval.status, "approved");
   await NodeAssert.rejects(standby.rpc("nuko.standby.chat.send", message), /waiting/i);
   NodeAssert.equal((await home.rpc("nuko.standby.chat.get", ref)).state, "home");
-  homeRoute.setMode("offline");
+  homeRoute.setMode("bad-gateway");
   standbyRoute.setMode("offline");
   const homeExited = NodeEvents.once(home.child, "exit");
   home.child.kill("SIGTERM");
   await homeExited;
   const initialWait = await standby.rpc("nuko.standby.chat.get", ref);
   NodeAssert.equal(initialWait.state, "waiting");
-  await until(
-    async () => (await standby.rpc("nuko.standby.chat.get", ref)).state === "ready",
-    52000,
-  );
+  await until(async () => {
+    const view = await standby.rpc("nuko.standby.chat.get", ref);
+    NodeAssert.notEqual(view.state, "unavailable", view.reason);
+    return view.state === "ready";
+  }, 52000);
+  console.log("Verified the standby becomes ready behind an HTTP 502 after the admission window.");
   const receipts = await Promise.all([
     standby.rpc("nuko.standby.chat.send", message),
     standby.rpc("nuko.standby.chat.send", message),

@@ -40,7 +40,7 @@ import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassifi
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { resolveStandbyRoute } from "../nuko/standby/peerRoute.ts"; // nuko:
+import { isStandbyGatewayFailure, resolveStandbyRoute } from "../nuko/standby/peerRoute.ts"; // nuko:
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.metadata)
@@ -228,6 +228,7 @@ const probeFailure = (
       code === undefined ? `${origin} did not answer.` : `${origin} did not answer (${code}).`,
     );
   }
+  if (isStandbyGatewayFailure(error)) return unreachable(`${origin} did not answer.`); // nuko:
   return new PeerLinkError({
     reason: "not_a_t3_environment",
     message: `${origin} answered, but not as a T3 Code environment this version understands.`,
