@@ -22,6 +22,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { NukoBotTools } from "../../../nuko/machineTools.ts"; // nuko:
 
 const PreferenceFields = {
   defaultThreadEnvMode: ServerSettings.fields.defaultThreadEnvMode,
@@ -76,6 +77,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     preferences: Schema.Struct(PreferenceFields),
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
+    botTools: Schema.optionalKey(NukoBotTools), // nuko: a Bot's view of the tools here
   }),
 })
   .annotate(Tool.Readonly, true)

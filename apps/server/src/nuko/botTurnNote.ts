@@ -14,6 +14,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { holdsSecretValue } from "./memory/secrets.ts";
+import { nukoImageResult } from "./fileRead/imageResult.ts";
 
 const jsonLine = (value: unknown): string =>
   JSON.stringify(value).replace(
@@ -138,7 +139,8 @@ export const nukoForwardBotTurn = (
   (tool === "t3_bot_linked_run" ||
     tool === "t3_bot_linked_secret_run" ||
     tool === "t3_bot_file_read" ||
-    tool === "t3_bot_file_write") &&
+    tool === "t3_bot_file_write" ||
+    tool === "t3_environment_read") &&
   caller?.botConfig != null
     ? Effect.succeed({ nukoBotTurnNote: UNATTESTED })
     : tool === "t3_thread_launch" || tool === "t3_thread_send"
@@ -302,6 +304,9 @@ export const nukoCaptureWithThreads = (
   threads: ThreadManagement.ThreadManagementService["Service"] | undefined,
 ) =>
   function <A, E, R>(tool: string, effect: Effect.Effect<A, E, R>) {
+    // This hook wraps every tool call, so a Bot's file read also turns an image into image content.
+    if (tool === "t3_bot_file_read")
+      return effect.pipe(Effect.flatMap(nukoImageResult)) as Effect.Effect<A, E, R>;
     if (threads === undefined || !CALLER_RUN_TOOLS.has(tool)) return effect;
     return Effect.gen(function* () {
       const context = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);

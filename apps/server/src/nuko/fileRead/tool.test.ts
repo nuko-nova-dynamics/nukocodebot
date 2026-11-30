@@ -20,7 +20,12 @@ import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { PeerForwarding } from "../../peer/PeerForwarding.ts";
 import { nukoForwardBotTurn } from "../botTurnNote.ts";
-import { FILE_READ_MAX_BYTES, FOLDER_SCAN_MAX_ENTRIES, nukoBotFileRead } from "./tool.ts";
+import {
+  FILE_READ_MAX_BYTES,
+  FOLDER_SCAN_MAX_ENTRIES,
+  IMAGE_READ_MAX_BYTES,
+  nukoBotFileRead,
+} from "./tool.ts";
 
 const botId = ThreadId.make("bot-nico");
 const home = NodeFS.realpathSync(
@@ -275,14 +280,102 @@ it.effect("returns a line that only names credential files and commands", () =>
   }),
 );
 
-it.effect("refuses a binary file with its size and type", () =>
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
+
+it.effect("refuses a binary file that is not an image with its size and type", () =>
   Effect.gen(function* () {
-    write(
-      "images/chart.png",
-      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]),
+    write("docs/report.pdf", new Uint8Array([0x25, 0x50, 0x44, 0x46, 0, 0]));
+    const error = yield* refusal(bot(), { path: "~/docs/report.pdf" });
+    expect(error.message).toContain("is not text (PDF document, 6 bytes)");
+  }),
+);
+
+it.effect("returns a PNG, JPEG, WebP or GIF file whole, as an image", () =>
+  Effect.gen(function* () {
+    const webp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 4, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0]);
+    const images = [
+      ["shot.png", PNG, "image/png"],
+      ["shot.jpg", new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0]), "image/jpeg"],
+      ["shot.webp", webp, "image/webp"],
+      ["shot.gif", new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0]), "image/gif"],
+    ] as const;
+    for (const [name, bytes, mimeType] of images) {
+      const path = write(`images/${name}`, bytes);
+      const part = yield* run(bot(), { path: `~/images/${name}`, offset: 3 });
+      expect(part).toEqual({
+        kind: "image",
+        path,
+        size: bytes.length,
+        mimeType,
+        data: Buffer.from(bytes).toString("base64"),
+      });
+    }
+  }),
+);
+
+it.effect("reads a text file that starts like a GIF or WebP as text, with its secrets masked", () =>
+  Effect.gen(function* () {
+    for (const [name, start] of [
+      ["gif-notes.md", "GIF89a format notes"],
+      ["webp-notes.md", "RIFF1234WEBP notes"],
+    ] as const) {
+      const text = `${start}: token ghp_abcdefghijklmnop1234567890\n`;
+      write(`notes/${name}`, text);
+      const part = yield* run(bot(), { path: `~/notes/${name}` });
+      expect(part).toMatchObject({
+        kind: "file",
+        text: `${start}: token [secret withheld]\n`,
+        maskedSecrets: 1,
+      });
+    }
+  }),
+);
+
+it.effect("returns an image from a linked machine", () =>
+  Effect.gen(function* () {
+    write("linked/screen.png", PNG);
+    const part = yield* run(
+      bot(),
+      { path: "~/linked/screen.png", environmentId: EnvironmentId.make("env-mac") },
+      forwardingTo(peer()),
     );
-    const error = yield* refusal(bot(), { path: "~/images/chart.png" });
-    expect(error.message).toContain("is not text (PNG image, 10 bytes)");
+    expect(part).toMatchObject({ kind: "image", mimeType: "image/png", size: PNG.length });
+  }),
+);
+
+it.effect("refuses an image over the limit with its size", () =>
+  Effect.gen(function* () {
+    const big = new Uint8Array(IMAGE_READ_MAX_BYTES + 1);
+    big.set(PNG);
+    write("images/huge.png", big);
+    const error = yield* refusal(bot(), { path: "~/images/huge.png" });
+    expect(error.code).toBe("capability_denied");
+    expect(error.message).toContain("PNG image of 3,750,001 bytes, over the 3,750,000-byte limit");
+    expect(error.message).toContain("Take a smaller capture");
+  }),
+);
+
+it.effect("refuses an image inside a credential folder", () =>
+  Effect.gen(function* () {
+    write(".ssh/screen.png", PNG);
+    const error = yield* refusal(bot(), { path: "~/.ssh/screen.png" });
+    expect(error.message).toContain("A Bot never reads credentials");
+  }),
+);
+
+it.effect("passes on an older linked Nuko's refusal of an image", () =>
+  Effect.gen(function* () {
+    const message =
+      "/Users/julio/screen.png is not text (PNG image, 10 bytes), so it is not returned.";
+    const older = {
+      call: () => Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message })),
+    } as unknown as PeerForwarding["Service"];
+    const error = yield* refusal(
+      bot(),
+      { path: "~/screen.png", environmentId: EnvironmentId.make("env-mac") },
+      older,
+    );
+    expect(error.message).toBe(message);
   }),
 );
 

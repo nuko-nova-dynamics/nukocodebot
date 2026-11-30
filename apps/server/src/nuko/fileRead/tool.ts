@@ -31,6 +31,11 @@ const FOLDER_READ_MAX_ENTRIES = 500;
 /** A folder is read this far and no further, so one page never costs a huge folder's scan. */
 export const FOLDER_SCAN_MAX_ENTRIES = 10_000;
 const SNIFF_BYTES = 8_192;
+/**
+ * The largest image returned: its base64 (5,000,000 characters) stays under the 5 MB a model API
+ * takes per image, and the whole JSON answer of a forwarded call stays one plain HTTP response.
+ */
+export const IMAGE_READ_MAX_BYTES = 3_750_000;
 /** Text read around a part, so a secret or key block that crosses its edge is still found. */
 const MASK_CONTEXT_BYTES = 16_384;
 /** The widest UTF-8 character, so a part always advances by at least one. */
@@ -83,6 +88,16 @@ const FolderPart = Schema.Struct({
   truncated: Schema.optional(Schema.Literal(true)),
 });
 
+const ImagePart = Schema.Struct({
+  kind: Schema.Literal("image"),
+  path: Schema.String,
+  size: Schema.Number,
+  mimeType: Schema.Literals(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+  /** The bytes in base64; a Bot sees them as the image, not in this field. */
+  data: Schema.optionalKey(Schema.String),
+});
+type ImagePart = typeof ImagePart.Type;
+
 const enabledHere = () => {
   if (McpInvocationContext.hiddenFromNonBots()) return true;
   const fiber = Fiber.getCurrent();
@@ -102,9 +117,9 @@ export const NukoBotFileRead = Tool.make("t3_bot_file_read", {
     ServerConfig.ServerConfig,
   ],
   description:
-    "Read a text file, or list a folder, on this machine or a linked one, in parts: pass nextOffset as offset for the next part. Credential files are refused and secrets in the text are masked.",
+    "Read a text file or image, or list a folder, on this machine or a linked one, in parts: pass nextOffset as offset for the next part. Credential files are refused; secrets in text are masked.",
   parameters: Parameters,
-  success: Schema.Union([FilePart, FolderPart]),
+  success: Schema.Union([FilePart, FolderPart, ImagePart]),
 })
   .annotate(Tool.Title, "Read a file")
   .annotate(Tool.Readonly, true)
@@ -132,11 +147,31 @@ const fsFailure = (shown: string) => (cause: unknown) => {
 const fs = <A>(shown: string, run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: fsFailure(shown) });
 
+const IMAGES: ReadonlyArray<readonly [ReadonlyArray<number | undefined>, ImagePart["mimeType"]]> = [
+  [[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "image/png"],
+  [[0xff, 0xd8, 0xff], "image/jpeg"],
+  [[0x47, 0x49, 0x46, 0x38], "image/gif"],
+  // RIFF, a length, then WEBP.
+  [
+    [0x52, 0x49, 0x46, 0x46, undefined, undefined, undefined, undefined, 0x57, 0x45, 0x42, 0x50],
+    "image/webp",
+  ],
+];
+
+const imageType = (head: Uint8Array) =>
+  IMAGES.find(([bytes]) =>
+    bytes.every((byte, index) => byte === undefined || head[index] === byte),
+  )?.[1];
+
+const IMAGE_NAMES: Record<ImagePart["mimeType"], string> = {
+  "image/png": "PNG image",
+  "image/jpeg": "JPEG image",
+  "image/gif": "GIF image",
+  "image/webp": "WebP image",
+};
+
 const MAGIC: ReadonlyArray<readonly [ReadonlyArray<number>, string]> = [
   [[0x25, 0x50, 0x44, 0x46], "PDF document"],
-  [[0x89, 0x50, 0x4e, 0x47], "PNG image"],
-  [[0xff, 0xd8, 0xff], "JPEG image"],
-  [[0x47, 0x49, 0x46, 0x38], "GIF image"],
   [[0x50, 0x4b, 0x03, 0x04], "ZIP archive or Office document"],
   [[0x1f, 0x8b], "gzip archive"],
   [[0x53, 0x51, 0x4c, 0x69, 0x74, 0x65], "SQLite database"],
@@ -144,8 +179,13 @@ const MAGIC: ReadonlyArray<readonly [ReadonlyArray<number>, string]> = [
   [[0xcf, 0xfa, 0xed, 0xfe], "Mach-O program"],
 ];
 
-const binaryType = (head: Uint8Array) =>
-  MAGIC.find(([bytes]) => bytes.every((byte, index) => head[index] === byte))?.[1] ?? "binary data";
+const binaryType = (head: Uint8Array) => {
+  const image = imageType(head);
+  return image !== undefined
+    ? IMAGE_NAMES[image]
+    : (MAGIC.find(([bytes]) => bytes.every((byte, index) => head[index] === byte))?.[1] ??
+        "binary data");
+};
 
 /** The length of the bytes that end on a whole UTF-8 character. */
 const wholeCharacters = (bytes: Uint8Array) => {
@@ -193,10 +233,27 @@ const readFilePart = Effect.fn("Nuko.botFileReadPart")(function* (
       `${path} is not text (${binaryType(head)}, ${size} bytes), so it is not returned.`,
       "capability_denied",
     );
-  if (
-    asText(head.subarray(0, size > SNIFF_BYTES ? wholeCharacters(head) : head.length)) === undefined
-  )
-    return yield* refuseBinary();
+  const headIsText =
+    asText(head.subarray(0, size > SNIFF_BYTES ? wholeCharacters(head) : head.length)) !==
+    undefined;
+  // Only content that is not text is an image, so a note that starts with "GIF89a" stays text.
+  const image = headIsText ? undefined : imageType(head);
+  if (image !== undefined) {
+    if (size > IMAGE_READ_MAX_BYTES)
+      return yield* failure(
+        `${path} is a ${IMAGE_NAMES[image]} of ${size.toLocaleString("en-US")} bytes, over the ${IMAGE_READ_MAX_BYTES.toLocaleString("en-US")}-byte limit. Take a smaller capture (one window or region, or a lower scale) and read that.`,
+        "capability_denied",
+      );
+    const bytes = yield* read(size, 0);
+    return {
+      kind: "image" as const,
+      path,
+      size,
+      mimeType: image,
+      data: Buffer.from(bytes).toString("base64"),
+    };
+  }
+  if (!headIsText) return yield* refuseBinary();
   if (offset >= size) return { kind: "file" as const, path, size, offset, text: "" };
   // Three extra bytes, so an offset inside a character still leaves `limit` bytes after it.
   const read3 = yield* read(Math.min(limit + 3, size - offset), offset);

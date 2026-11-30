@@ -20,6 +20,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
+import { nukoEnvironmentBotTools } from "../../../nuko/machineTools.ts"; // nuko:
 
 export function preferences(settings: ServerSettings) {
   const {
@@ -233,6 +234,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         platform: descriptor.platform,
         preferences: preferences(current),
         machine: yield* machine,
+        ...(yield* nukoEnvironmentBotTools), // nuko: the tools a Bot can drive here
       };
     }),
   ),

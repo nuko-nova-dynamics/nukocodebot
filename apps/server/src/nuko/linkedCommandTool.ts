@@ -29,6 +29,7 @@ import {
   readLinkedCommandSecrets,
   resolveLinkedCommandSecrets,
 } from "./linkedCommandSecrets.ts";
+import { nukoLoginPath } from "./loginPath.ts";
 
 const commandFields = {
   command: TrimmedNonEmptyString.check(
@@ -164,7 +165,7 @@ const runPeerCommand = Effect.fn("Nuko.runLinkedCommand")(function* (
 
   const db = yield* SqlClient.SqlClient;
   const sender = scope.client!.senderThread!;
-  const environment = yield* HostProcess.Environment;
+  const environment = { ...(yield* HostProcess.Environment), PATH: yield* nukoLoginPath() };
   const startedAt = yield* Clock.currentTimeMillis;
   const auditFailure = () =>
     failure("The command audit record could not be written.", "orchestration_error");

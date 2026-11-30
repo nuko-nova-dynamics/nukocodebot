@@ -14,6 +14,7 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { LINKED_COMMAND, linkedBotCallRefusal } from "./linkedCommandAuthorization.ts";
 import { nukoBotRunHandler, nukoPeerRunHandler } from "./linkedCommandTool.ts";
+import { NukoLoginPathCache } from "./loginPath.ts";
 
 const home = EnvironmentId.make("home");
 const bot = ThreadId.make("bot-1");
@@ -113,16 +114,19 @@ effectIt.effect(
   }),
 );
 
+const started = vi.hoisted(() => [] as Array<NodeJS.ProcessEnv>);
 vi.mock(import("./linkedCommandProcess.ts"), async (original) => ({
   ...(await original()),
-  runLinkedCommand: () =>
-    Promise.resolve({
+  runLinkedCommand: (_command, _cwd, _timeout, environment) => {
+    started.push(environment);
+    return Promise.resolve({
       exitCode: 7,
       timedOut: false,
       stdout: "done",
       stderr: "",
       outputCharacters: 4,
-    }),
+    });
+  },
 }));
 
 effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command audit", (it) => {
@@ -135,9 +139,15 @@ effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command audit", (
       }).pipe(
         Effect.provideService(Mcp.McpInvocationContext, scope),
         Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, { PATH: "/usr/bin", NUKO_KEY: "x" }),
+        Effect.provideService(NukoLoginPathCache, {
+          value: { at: 0, path: "/opt/login/bin:/usr/bin" },
+        }),
         Effect.provide(Path.layer),
       );
       expect(result.exitCode).toBe(7);
+      // The process strips NUKO_* itself (scripts/nuko/acceptance/proof.ts proves it).
+      expect(started.at(-1)).toEqual({ PATH: "/opt/login/bin:/usr/bin", NUKO_KEY: "x" });
       const rows = yield* db`
         SELECT home_environment_id, bot_thread_id, command, cwd, exit_code
         FROM nuko_linked_command_runs
