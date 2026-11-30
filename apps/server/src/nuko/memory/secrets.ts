@@ -27,21 +27,21 @@ const GLOBAL_SHAPES = SECRET_SHAPES.map((shape) => new RegExp(shape.source, `${s
 type Span = readonly [start: number, end: number];
 
 /**
- * Where `text` holds a secret: a value the shapes above find, a private key's block, or a line
- * the credential check flags (a command or path that reads a credential store).
+ * Where `text` holds a secret value: one the shapes above find, or a private key's block. A line
+ * that only names a credential file or command (`~/.ssh`, `cat .env`) holds no value and stays:
+ * what a Bot reads back from a file or a command must still say which files and commands it means.
  */
 const secretSpans = (text: string): ReadonlyArray<Span> => {
   const spans: Array<Span> = [];
   for (const shape of [PRIVATE_KEY_BLOCK, ...GLOBAL_SHAPES])
     for (const match of text.matchAll(shape))
       spans.push([match.index, match.index + match[0].length]);
-  let at = 0;
-  for (const line of text.split("\n")) {
-    if (credentialFloorMatch([line]) !== undefined) spans.push([at, at + line.length]);
-    at += line.length + 1;
-  }
   return spans;
 };
+
+/** Whether `text` shows the start of a private key, whose body no shape recognizes line by line. */
+export const startsPrivateKey = (text: string): boolean =>
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(text);
 
 /**
  * `text` from `from` to `to`, with each secret found in the whole of `text` replaced by

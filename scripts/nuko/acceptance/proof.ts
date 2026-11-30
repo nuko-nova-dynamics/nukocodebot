@@ -363,9 +363,26 @@ NodeTest.test("preserves PATH and drops service and provider credentials", async
   );
 });
 
-NodeTest.test("withholds credential-shaped command and output text", async () => {
-  const command = "printf 'api_key=abcdef123456'";
-  NodeAssert.equal(maskCommandText(command), "[Credential text withheld]");
+NodeTest.test(
+  "masks a secret value in the command and its output, and keeps the rest",
+  async () => {
+    const command = "printf 'before api_key=abcdef123456 after'";
+    NodeAssert.equal(maskCommandText(command), "printf 'before [secret withheld] after'");
+    NodeAssert.equal((await runCommand(command)).stdout, "before [secret withheld] after");
+  },
+);
+
+NodeTest.test("returns output that only names credential files and commands", async () => {
+  const command = "printf '.ssh\\n.env\\n.npmrc\\ncat ~/.aws/credentials\\n'";
+  NodeAssert.equal(maskCommandText(command), command);
+  NodeAssert.equal(
+    (await runCommand(command)).stdout,
+    ".ssh\n.env\n.npmrc\ncat ~/.aws/credentials\n",
+  );
+});
+
+NodeTest.test("withholds a stream that prints a private key", async () => {
+  const command = "printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\nb3BlbnNzaA\\n'";
   NodeAssert.equal((await runCommand(command)).stdout, "[Credential text withheld]");
 });
 

@@ -123,7 +123,7 @@ vi.mock(import("./linkedCommandProcess.ts"), async (original) => ({
 }));
 
 effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command audit", (it) => {
-  it.effect("records origin, cwd and exit code with credential text withheld", () =>
+  it.effect("records origin, cwd and exit code with a secret value masked", () =>
     Effect.gen(function* () {
       const db = yield* SqlClient.SqlClient;
       const result = yield* nukoPeerRunHandler({
@@ -143,7 +143,7 @@ effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command audit", (
         {
           home_environment_id: "home",
           bot_thread_id: "bot-1",
-          command: "[Credential text withheld]",
+          command: "echo [secret withheld]",
           cwd: "/work",
           exit_code: 7,
         },

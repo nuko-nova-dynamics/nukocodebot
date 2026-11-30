@@ -263,6 +263,16 @@ it.effect("masks a credential in the text it returns", () =>
   }),
 );
 
+it.effect("returns a line that only names credential files and commands", () =>
+  Effect.gen(function* () {
+    const text = "The key is in ~/.ssh/id_ed25519.\nRun cat ~/.aws/credentials and check .env.\n";
+    write("notes/audit.md", text);
+    const part = yield* run(bot(), { path: "~/notes/audit.md" });
+    expect(part).toMatchObject({ kind: "file", text });
+    expect(part).not.toHaveProperty("maskedSecrets");
+  }),
+);
+
 it.effect("refuses a binary file with its size and type", () =>
   Effect.gen(function* () {
     write(

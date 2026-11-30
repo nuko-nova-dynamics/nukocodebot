@@ -2,7 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStringDecoder from "node:string_decoder";
 
-import { holdsSecret } from "./memory/secrets.ts";
+import { maskSecretsIn, startsPrivateKey } from "./memory/secrets.ts";
 
 const OUTPUT_LIMIT = 20_000;
 const HALF_OUTPUT_LIMIT = OUTPUT_LIMIT / 2;
@@ -32,28 +32,37 @@ const commandEnvironment = (environment: NodeJS.ProcessEnv) =>
     ),
   );
 
+// Kept before the returned tail, so a token that starts just before it is still seen whole.
+const MASK_CONTEXT = 2_000;
+
+/** A command line for the record, with any secret value in it masked. */
 export const maskCommandText = (text: string) =>
-  holdsSecret(text) ? "[Credential text withheld]" : text;
+  startsPrivateKey(text) ? "[Credential text withheld]" : maskSecretsIn(text).text;
 
 const capture = () => {
   const decoder = new NodeStringDecoder.StringDecoder("utf8");
   let tail = "";
   let characters = 0;
-  let secret = false;
+  let privateKey = false;
   const append = (text: string) => {
     characters += text.length;
     const window = tail + text;
-    secret ||= holdsSecret(window);
-    tail = window.slice(-OUTPUT_LIMIT);
+    // A key's body is plain base64 once its first line has scrolled away, so the stream is
+    // withheld whole. Other secret values are masked where they stand.
+    privateKey ||= startsPrivateKey(window);
+    tail = window.slice(-(OUTPUT_LIMIT + MASK_CONTEXT));
   };
   return {
     write: (chunk: Buffer) => append(decoder.write(chunk)),
     result: () => {
       append(decoder.end());
+      const from = Math.max(0, tail.length - OUTPUT_LIMIT);
       return {
-        text: secret ? "[Credential text withheld]" : tail.toWellFormed(),
+        text: privateKey
+          ? "[Credential text withheld]"
+          : maskSecretsIn(tail, from, tail.length).text.toWellFormed(),
         characters,
-        masked: secret,
+        cut: !privateKey && characters > OUTPUT_LIMIT,
       };
     },
   };
@@ -124,10 +133,7 @@ export function runLinkedCommand(
       const stdoutLimit = OUTPUT_LIMIT - Math.min(HALF_OUTPUT_LIMIT, err.text.length);
       const stderrLimit = OUTPUT_LIMIT - Math.min(HALF_OUTPUT_LIMIT, out.text.length);
       const clipped =
-        out.text.length > stdoutLimit ||
-        err.text.length > stderrLimit ||
-        (!out.masked && out.characters > out.text.length) ||
-        (!err.masked && err.characters > err.text.length);
+        out.text.length > stdoutLimit || err.text.length > stderrLimit || out.cut || err.cut;
       resolve({
         exitCode,
         timedOut,
