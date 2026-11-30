@@ -37,4 +37,10 @@ describe("nukoStoredPreview", () => {
     expect(nukoStoredPreview(`${"word ".repeat(26)}api_key=abcdef123456 is set.`)).toBeNull();
     expect(nukoStoredPreview(undefined)).toBeNull();
   });
+
+  it("keeps a message that only names a credential file or command", () => {
+    expect(nukoStoredPreview("Added the key to ~/.ssh/authorized_keys and updated .env.")).toBe(
+      "Added the key to ~/.ssh/authorized_keys and updated .env.",
+    );
+  });
 });

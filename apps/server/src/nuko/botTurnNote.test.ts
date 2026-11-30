@@ -156,6 +156,13 @@ it.effect("withholds the original text when a person forwards a guest message", 
   }),
 );
 
+it("quotes a message that only names a credential file or command", () => {
+  const text = "Yes, add the key to ~/.ssh/authorized_keys and read the .env file.";
+  const note = nukoBotTurnNote(caller.title, { ...typed, text });
+  expect(note).toContain("add the key to ~/.ssh/authorized_keys");
+  expect(note).not.toContain("withheld");
+});
+
 it("checks the whole message for credentials before applying the cap", () => {
   const text = "x".repeat(1400) + " password=synthetic-secret";
   const note = nukoBotTurnNote(caller.title, { ...typed, text });

@@ -10,7 +10,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { holdsSecret } from "../memory/secrets.ts";
+import { holdsSecretValue } from "../memory/secrets.ts";
 
 /** How much of a message's start is checked for a secret before its preview is kept. */
 const PREVIEW_SECRET_SCAN_CHARS = 600;
@@ -102,7 +102,7 @@ const latestShownText = Effect.fnUntraced(function* (
  * the value.
  */
 export const nukoStoredPreview = (text: string | undefined): string | null =>
-  text === undefined || holdsSecret(text.slice(0, PREVIEW_SECRET_SCAN_CHARS))
+  text === undefined || holdsSecretValue(text.slice(0, PREVIEW_SECRET_SCAN_CHARS))
     ? null
     : nukoBotMessagePreview(text);
 

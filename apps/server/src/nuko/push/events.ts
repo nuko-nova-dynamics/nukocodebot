@@ -33,7 +33,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { holdsSecret } from "../memory/secrets.ts";
+import { holdsSecretValue } from "../memory/secrets.ts";
 import { RoutineEvents } from "../routines/RoutineEvents.ts";
 import {
   findRoutineOwner,
@@ -229,7 +229,7 @@ const LINE_BY_KIND: Record<NukoNotifyKind, string> = {
  */
 function alertText(item: CurrentItem): { readonly subtitle?: string; readonly body: string } {
   const text = item.text == null ? null : nukoBotMessagePreview(item.text);
-  if (text === null || holdsSecret(item.text ?? "")) return { body: LINE_BY_KIND[item.kind] };
+  if (text === null || holdsSecretValue(item.text ?? "")) return { body: LINE_BY_KIND[item.kind] };
   return item.kind === "message"
     ? { body: text }
     : { subtitle: LINE_BY_KIND[item.kind], body: text };

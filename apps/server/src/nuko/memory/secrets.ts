@@ -15,7 +15,16 @@ const SECRET_SHAPES = [
  * path the credential check flags.
  */
 export const holdsSecret = (text: string): boolean =>
-  SECRET_SHAPES.some((shape) => shape.test(text)) || credentialFloorMatch([text]) !== undefined;
+  holdsSecretValue(text) || credentialFloorMatch([text]) !== undefined;
+
+/**
+ * Text that shows a secret's value. Text that only names a credential file or command holds
+ * none, so what Julio reads (a preview, an alert, a progress line) and the quote of his words a
+ * worker receives are judged by this, not by `holdsSecret`.
+ */
+export function holdsSecretValue(text: string): boolean {
+  return SECRET_SHAPES.some((shape) => shape.test(text));
+}
 
 const SECRET_MASK = "[secret withheld]";
 

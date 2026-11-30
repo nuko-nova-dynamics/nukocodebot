@@ -13,7 +13,7 @@ import * as Effect from "effect/Effect";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { holdsSecret } from "./memory/secrets.ts";
+import { holdsSecretValue } from "./memory/secrets.ts";
 
 const jsonLine = (value: unknown): string =>
   JSON.stringify(value).replace(
@@ -63,7 +63,7 @@ export function nukoBotTurnNote(
       "name" in attachment && typeof attachment.name === "string" ? [attachment.name] : [],
     ),
   );
-  if (messages.some(({ text }) => holdsSecret(text)) || names.some(holdsSecret)) {
+  if (messages.some(({ text }) => holdsSecretValue(text)) || names.some(holdsSecretValue)) {
     return `${origin} was withheld because it may contain credentials.`;
   }
   const attachmentNote =
@@ -71,7 +71,7 @@ export function nukoBotTurnNote(
   const priorNote =
     priorBotText === undefined
       ? ""
-      : holdsSecret(priorBotText)
+      : holdsSecretValue(priorBotText)
         ? " The Bot's prior message was withheld because it may contain credentials."
         : ` The Bot had said: ${cappedJson(priorBotText, 500, true)}.`;
   if (steers.length === 0)
@@ -162,7 +162,7 @@ export function nukoReadPeerTurnHeader(
     /^The person's own message to "(?:[^"\\]|\\.)*"(?: \[truncated\])? at [0-9T:.Z-]+(?<body>.*)$/u.exec(
       note,
     );
-  if (holdsSecret(message?.groups?.body ?? note)) return {};
+  if (holdsSecretValue(message?.groups?.body ?? note)) return {};
   return { nukoBotTurnNote: note };
 }
 

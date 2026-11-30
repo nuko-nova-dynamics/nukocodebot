@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { holdsSecret } from "./memory/secrets.ts";
+import { holdsSecretValue } from "./memory/secrets.ts";
 
 /**
  * The last line of a progress message as plain words: what the Bot says it is doing now. The same
@@ -55,7 +55,7 @@ export const makeNukoBotProgress = (
     const message = event.payload;
     if (message.role !== "assistant" || message.streaming || message.runId === null) return;
     const text = nukoProgressLine(message.text);
-    if (text === null || holdsSecret(text)) return;
+    if (text === null || holdsSecretValue(text)) return;
     const key = `${message.runId}\n${text}`;
     if (written.get(message.threadId) === key) return;
     if (!(yield* botThread(message.threadId))) return;
