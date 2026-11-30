@@ -35,6 +35,17 @@ describe("a message from a Bot on a linked server", () => {
     expect(nukoSenderBot(undefined, ref![2])).toEqual({ threadId: sender, name: "Nico", avatar });
   });
 
+  it("stays that Bot beside a later message from it that does not say so", () => {
+    const later = structuredClone(fromLinkedBot) as Extract<ThreadFeedEntry, { type: "message" }>;
+    const { nukoBot: _bot, ...unmarked } = later.message.linkedSender!;
+    const refs = botSenderRefs(here, [
+      fromLinkedBot,
+      { ...later, message: { ...later.message, linkedSender: unmarked } },
+    ]);
+    expect(refs).toHaveLength(1);
+    expect(refs[0]![2]).toEqual({ threadId: sender, name: "Nico", avatar });
+  });
+
   it("follows the sender's shell when this phone has one", () => {
     const [ref] = botSenderRefs(here, [fromLinkedBot]);
     const shell = { id: sender, title: "Nico", botConfig: null };

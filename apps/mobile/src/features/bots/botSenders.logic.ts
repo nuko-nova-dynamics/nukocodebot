@@ -25,7 +25,10 @@ export function botSenderRefs(
       : senderThreadId
         ? [environmentId, senderThreadId, null]
         : null;
-    if (ref !== null) refs.set(scopedThreadKey(ref[0], ref[1]), ref);
+    if (ref === null) continue;
+    const key = scopedThreadKey(ref[0], ref[1]);
+    // A message from before linked senders said they were Bots does not undo another one's word.
+    if (ref[2] !== null || refs.get(key)?.[2] == null) refs.set(key, ref);
   }
   return [...refs.values()];
 }
