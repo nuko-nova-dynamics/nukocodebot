@@ -610,7 +610,8 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     }),
   );
 
-  it.effect("downloads draft preview release assets via the GitHub API when authenticated", () =>
+  // nuko: Nuko never downloads upstream GitHub releases, even with a token.
+  it.effect("sends no GitHub API request for a preview release without a Nuko release source", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -664,7 +665,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         return Effect.die(`unexpected url ${request.url}`);
       });
 
-      const paths = yield* ensurePinnedRuntimeInstalled({
+      const error = yield* ensurePinnedRuntimeInstalled({
         baseDir,
         version: previewVersion,
         fs,
@@ -675,30 +676,15 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         githubToken: "gh-secret",
         runner: extractingRunner(fs, path),
         validate: () => Effect.void,
-      });
+      }).pipe(Effect.flip);
 
-      assert.equal(paths.entryPath, path.join(paths.versionDir, "t3"));
-      assert.deepEqual(requests, [
-        {
-          url: "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page=1",
-          accept: "application/vnd.github+json",
-          authorization: "Bearer gh-secret",
-        },
-        {
-          url: "https://api.github.com/repos/pingdotgg/t3code/releases/assets/101",
-          accept: "application/octet-stream",
-          authorization: "Bearer gh-secret",
-        },
-        {
-          url: "https://api.github.com/repos/pingdotgg/t3code/releases/assets/102",
-          accept: "application/octet-stream",
-          authorization: "Bearer gh-secret",
-        },
-      ]);
+      assert.equal(error.step, "downloading Nuko without a configured release source");
+      assert.deepEqual(requests, []);
     }),
   );
 
-  it.effect("treats a missing preview release in the GitHub API as unpublished", () =>
+  // nuko: replaces upstream's GitHub API test; no release source means no download at all.
+  it.effect("refuses to download a preview release without a Nuko release source", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -721,7 +707,7 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
         validate: () => Effect.void,
       }).pipe(Effect.flip);
 
-      assert.isTrue(isUnpublishedRelease(error));
+      assert.equal(error.step, "downloading Nuko without a configured release source");
     }),
   );
 });
