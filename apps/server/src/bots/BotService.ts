@@ -1175,6 +1175,8 @@ const make = Effect.gen(function* () {
         if (message?.runId != null) {
           const deliveryRun = yield* projectionStore.getRun(threadId, message.runId);
           if (deliveryRun !== undefined) {
+            // A held queue waits for the user, for example after its provider instance was disabled.
+            if (deliveryRun.status === "queued" && deliveryRun.queueHeld === true) continue;
             if (
               ["queued", "preparing", "starting", "running", "waiting"].includes(deliveryRun.status)
             )
@@ -1502,6 +1504,9 @@ const make = Effect.gen(function* () {
       (event.type === "run.updated" &&
         event.payload.status === "cancelled" &&
         event.payload.startedAt === null) ||
+      ((event.type === "run.created" || event.type === "run.updated") &&
+        event.payload.status === "queued" &&
+        event.payload.queueHeld === true) ||
       event.type === "thread.pull-request-link-updated" ||
       (event.type === "turn-item.updated" && turnItemUpdateCanEndBackgroundWork(event.payload))
         ? workerEnd(event.threadId)
