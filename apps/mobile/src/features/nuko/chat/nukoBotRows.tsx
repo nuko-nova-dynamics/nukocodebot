@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   MessageId,
   OrchestrationV2ProjectedTurnItem,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
   Children,
@@ -19,7 +20,8 @@ import { BotNameLine } from "../../bots/BotFeedRows";
 import { botFeedOpensTimeGroup } from "../../bots/botFeed.logic";
 import type { BotIdentity } from "../../bots/useBotSenders";
 import { NukoBotBubble } from "./NukoBotBubble";
-import { NukoBubbleMenu } from "./NukoBubbleMenu";
+import { nukoReplyKind } from "./bubbleMenu";
+import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
 import { NukoChatTime } from "./NukoChatTime";
 
 type ContextRecords = Parameters<typeof writeComposerContextClipboard>[1]["records"];
@@ -47,7 +49,23 @@ interface FeedRow {
 interface RowProps {
   readonly bot: BotIdentity | null;
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
   readonly threadTitle: string;
+}
+
+function quoteOf(
+  props: RowProps,
+  message: { readonly role: string; readonly id: MessageId },
+  markdown: string,
+  fromBot: boolean,
+): NukoMessageQuote | undefined {
+  const kind = nukoReplyKind({ role: message.role, id: message.id, fromBot });
+  if (kind === null) return undefined;
+  return {
+    kind,
+    markdown,
+    source: { environmentId: props.environmentId, threadId: props.threadId, messageId: message.id },
+  };
 }
 
 const className = (node: ReactNode): string | undefined =>
@@ -125,6 +143,7 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
               environmentId={props.environmentId}
               onCopy={onCopy}
               sender={sender === null ? undefined : { ...sender, name: senderName }}
+              quote={quoteOf(props, { role: "user", id }, text, nameLine !== undefined)}
             >
               {part as ReactElement}
             </NukoBubbleMenu>
@@ -149,6 +168,7 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
           environmentId={props.environmentId}
           reply={row.message.projectedItem}
           threadTitle={props.threadTitle}
+          quote={quoteOf(props, row.message, row.message.text, false)}
         >
           {body}
         </NukoBotBubble>,

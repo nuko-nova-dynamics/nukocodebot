@@ -2,6 +2,7 @@ import { MessageId, RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";
+import { resolveCitationPhase } from "../chat/citationProcedure";
 import { computeStableMessagesTimelineRows } from "../chat/MessagesTimeline.logic";
 import { deriveBotTimelineRows } from "./botTimelineRows.logic";
 
@@ -101,6 +102,22 @@ describe("deriveBotTimelineRows", () => {
     });
     expect(sent.map((row) => row.id)).toEqual(["ask", "reply", "sent"]);
     expect(sent.at(-1)).toMatchObject({ botAvatar: true, message: { text: "PR merged." } });
+  });
+
+  it("lands a phone's quote of a send_to_user message on its bubble, by the tool item id", () => {
+    const timelineEntries: TimelineEntry[] = [
+      message("ask", "user", 0),
+      { id: "turn-item:tool:7", kind: "sent-message", createdAt: at(1), runId, text: "PR merged." },
+    ];
+    const rows = deriveBotTimelineRows({ timelineEntries, isWorking: false });
+    expect(
+      resolveCitationPhase({
+        history: { _tag: "found" },
+        messageId: "turn-item:tool:7",
+        entries: timelineEntries,
+        rows,
+      }),
+    ).toEqual({ _tag: "ready", rowId: "turn-item:tool:7" });
   });
 
   it("keeps a running turn's progress on the typing row, never in the chat", () => {

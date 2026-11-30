@@ -8,6 +8,7 @@ import {
   nukoBotFeedAction,
   nukoBotRowIsMeasured,
 } from "./botFeed.logic";
+import { nukoFeedHoldsSentMessage } from "../nuko/chat/sentMessageId";
 
 const runId = RunId.make("turn-1");
 const threadId = ThreadId.make("bot");
@@ -119,6 +120,22 @@ describe("createBotFeedDeriver", () => {
     );
     expect(rows.map((row) => row.id)).toEqual(["ask", "reply", "sent"]);
     expect(rows.at(-1)).toMatchObject({ message: { role: "assistant", text: "PR merged." } });
+  });
+
+  it("draws a send_to_user message under its tool item id, which a quote of it names", () => {
+    const sent: ThreadFeedEntry = {
+      type: "sent-message",
+      id: `sent-message:local:${threadId}:turn-item:tool:7`,
+      createdAt: at(2),
+      runId,
+      text: "PR merged.",
+    };
+    const feed = [message("ask", "user", 0), sent];
+    const { rows } = createBotFeedDeriver()(feed, settled);
+    const bubble = rows.at(-1);
+    expect(bubble).toMatchObject({ type: "message", id: "turn-item:tool:7" });
+    // The jump to a quote of it finds the row in the feed before the chat reshapes it.
+    expect(nukoFeedHoldsSentMessage(feed, threadId, bubble!.id)).toBe(true);
   });
 
   it("keeps a running turn's progress on the typing row, never in the chat", () => {

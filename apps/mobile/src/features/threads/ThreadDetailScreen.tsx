@@ -229,6 +229,8 @@ import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 import { nukoComposerPlaceholder } from "../nuko/chat/nukoComposer"; // nuko:
+import { useNukoComposerQuote } from "../nuko/chat/nukoComposerQuote"; // nuko:
+import { nukoFeedHoldsSentMessage } from "../nuko/chat/sentMessageId"; // nuko:
 
 export interface ThreadDetailScreenProps {
   readonly draftMode?: {
@@ -954,7 +956,9 @@ function ThreadDetailBody(
     pendingThreadMessageJump(selectedThreadKey),
   );
   const jumpMessageLoaded =
-    jumpMessageId !== null &&
+    (jumpMessageId !== null &&
+      // nuko: a Bot's send_to_user bubble, quoted by its tool item id
+      nukoFeedHoldsSentMessage(selectedThreadFeed, props.selectedThread.id, jumpMessageId)) ||
     selectedThreadFeed.some((entry) => entry.type === "message" && entry.id === jumpMessageId);
   const historyForJump = props.historyControls;
   // History down to the message in one request; another page if it is not
@@ -1446,6 +1450,12 @@ function ThreadDetailBody(
       voiceInputSession.ownerKey === props.composerDraftKey &&
       voiceInputBlocksSubmission(voiceInputSession.controller.currentState)
     );
+  // nuko: the Bot chat's Reply quotes into this composer while Cite could
+  useNukoComposerQuote(
+    selectedThreadKey,
+    canCiteAssistantText ? props.composerDraftKey : null,
+    composerEditorRef,
+  );
   const handleCiteAssistantText = (citation: AssistantCitation) => {
     if (!canCiteAssistantText || props.composerDraftKey === null) return;
     const target = captureComposerDraftInsertion(props.composerDraftKey);

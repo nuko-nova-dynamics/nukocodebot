@@ -13,6 +13,7 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
 } from "../../lib/threadActivity";
+import { nukoSentMessageItemId } from "../nuko/chat/sentMessageId";
 
 /** One row at the end of a running Bot's chat, in place of its tools and progress. */
 export interface BotTypingFeedEntry {
@@ -231,7 +232,8 @@ export function createBotFeedDeriver() {
     let row = sentRows.get(entry);
     if (row === undefined) {
       row = botMessage(
-        MessageId.make(entry.id),
+        // The tool item's id, as on web, so a quote of the bubble finds it again.
+        nukoSentMessageItemId(entry.id, threadId) ?? MessageId.make(entry.id),
         threadId,
         entry.text,
         entry.createdAt,

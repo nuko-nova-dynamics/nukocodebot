@@ -4,7 +4,7 @@ import { View } from "react-native";
 
 import { cn } from "../../../lib/cn";
 import type { BotIdentity } from "../../bots/useBotSenders";
-import { NukoBubbleMenu } from "./NukoBubbleMenu";
+import { NukoBubbleMenu, type NukoMessageQuote } from "./NukoBubbleMenu";
 
 /**
  * A Bot's reply in its own chat sits in a gray bubble on the left, as in a messaging app. Replies
@@ -13,11 +13,12 @@ import { NukoBubbleMenu } from "./NukoBubbleMenu";
 export function NukoBotBubble(props: {
   readonly bot: BotIdentity | null;
   readonly wide: boolean;
-  /** The reply's text and item, for its long-press menu (copy, share, fork). */
+  /** The reply's text and item, for its long-press menu (reply, copy, select, share, fork). */
   readonly text: string;
   readonly environmentId: EnvironmentId;
   readonly reply: OrchestrationV2ProjectedTurnItem | undefined;
   readonly threadTitle: string;
+  readonly quote: NukoMessageQuote | undefined;
   readonly children: ReactNode;
 }) {
   if (props.bot === null) return props.children;
@@ -26,6 +27,8 @@ export function NukoBotBubble(props: {
       bot={props.bot}
       text={props.text}
       environmentId={props.environmentId}
+      quote={props.quote}
+      selectable
       {...(props.reply === undefined
         ? {}
         : { reply: { item: props.reply, threadTitle: props.threadTitle } })}
