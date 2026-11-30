@@ -33,6 +33,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const EMPTY_PENDING_APPROVALS: ReadonlyArray<PendingApproval> = [];
 const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds"] = [];
+const EMPTY_BOT_CHAT_RUN_IDS: ReadonlySet<string> = new Set();
 
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
@@ -281,6 +282,8 @@ interface MessagesTimelineProps {
   turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   /** Set on a Bot's thread, whose transcript reads as a chat with the Bot. */
   bot?: TimelineBot | null;
+  /** `botChatRunIds` of the Bot thread, which reach above the loaded rows. */
+  botChatRunIds?: ReadonlySet<string>;
   routeThreadKey: string;
   displayThreadKey?: string;
   /** Off where another region already speaks the thread's status, like a subagent's bar. */
@@ -447,6 +450,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
   bot = null,
+  botChatRunIds = EMPTY_BOT_CHAT_RUN_IDS,
 }: MessagesTimelineProps) {
   const gt = useGT();
   const canvas = useChatCanvas();
@@ -720,7 +724,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       toolCallVisibility,
       revealedMessageId,
     },
-    bot === null ? null : { greeting: bot.greeting },
+    bot === null ? null : { greeting: bot.greeting, chatRunIds: botChatRunIds },
   );
   const rows = useStableRows(rawRows, listIdentityKey);
   const matchedApprovalRequestIds = new Set<string>();

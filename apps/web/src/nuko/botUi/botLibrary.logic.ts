@@ -40,6 +40,8 @@ export function nukoBotLibrarySources(
   items: ReadonlyArray<Pick<OrchestrationV2ProjectedTurnItem, "item">>,
   greets: boolean,
   activeRunId: string | null,
+  /** `botChatRunIds` of the thread, which reach above the loaded rows. */
+  chatRunIds?: ReadonlySet<string>,
 ): NukoLibrarySource[] {
   const lines: BotChatLine[] = [];
   for (const { item } of items) {
@@ -64,7 +66,7 @@ export function nukoBotLibrarySources(
       });
     }
   }
-  const rules = botChatRules(lines, greets);
+  const rules = botChatRules(lines, greets, chatRunIds);
   const sources: NukoLibrarySource[] = [];
   for (const { item } of items) {
     const at = DateTime.formatIso(item.completedAt ?? item.updatedAt);

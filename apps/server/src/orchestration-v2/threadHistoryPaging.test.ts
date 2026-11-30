@@ -776,6 +776,61 @@ describe("threadHistoryPaging", () => {
     );
   });
 
+  it("names the chat run of a turn the window starts inside, even when the window is full", () => {
+    // A private turn Julio's message joined, then 100 tool rows, then a later short wake.
+    const longRun = RunId.make("run-long");
+    const laterRun = RunId.make("run-later");
+    const inRun = (row: OrchestrationV2ProjectedTurnItem) =>
+      ({ ...row, item: { ...row.item, runId: longRun } }) as OrchestrationV2ProjectedTurnItem;
+    const joined = makeTurnStart(1, "user");
+    const rows = [
+      inRun(makeRow(0)),
+      inRun({ ...joined, item: { ...joined.item, inputIntent: "steer" } } as typeof joined),
+      ...Array.from({ length: 100 }, (_, index) =>
+        inRun(makeRow(index + 2, { outputBytes: 4_000 })),
+      ),
+    ];
+    const run = (id: RunId, ordinal: number) => ({
+      id,
+      ordinal,
+      status: "completed",
+      userMessageId: MessageId.make(`start-${ordinal}`),
+    });
+    const projection = {
+      ...makeProjection(rows),
+      runs: [run(longRun, 1), run(laterRun, 2)],
+      messages: [
+        {
+          id: MessageId.make("prompt-1"),
+          threadId: THREAD,
+          runId: longRun,
+          nodeId: null,
+          role: "user" as const,
+          text: "x".repeat(300_000),
+          attachments: [],
+          streaming: false,
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+      ],
+    } as unknown as ReturnType<typeof makeProjection>;
+
+    for (const maxEncodedBytes of [THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes, 100_000]) {
+      const bounded = buildBoundedThreadProjection({
+        projection,
+        snapshotSequence: 9,
+        policy: { ...THREAD_HISTORY_PAGE_POLICY, maxEncodedBytes },
+      });
+      expect(
+        bounded.projection.visibleTurnItems.some((row) => row.item.type === "user_message"),
+      ).toBe(false);
+      expect(bounded.projection.messages).toEqual([]);
+      expect(bounded.projection.nukoChatRunIds).toEqual([longRun]);
+    }
+  });
+
   it("keeps a workflow coordinator's script outside the bounded window", () => {
     const projection = makeProjection(Array.from({ length: 120 }, (_, index) => makeRow(index)));
     const message = (index: number, workflowScript?: boolean) => ({

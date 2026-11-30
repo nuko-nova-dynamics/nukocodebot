@@ -5,6 +5,7 @@ import type {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { botChatRunIds } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -680,8 +681,12 @@ export function buildBoundedThreadProjection(input: {
       latestTodoListOrdinal = ordinal;
     }
   }
+  const chatRuns = botChatRunIds(input.projection);
+  const chatRunIds = input.projection.runs.flatMap((run) => (chatRuns.has(run.id) ? [run.id] : []));
   const controlProjection = {
     ...input.projection,
+    // Charged with the control state, before the window takes its rows.
+    nukoChatRunIds: chatRunIds,
     plans: input.projection.plans.filter(
       (plan) => plan.status === "active" || plan.id === latestTodoList?.id,
     ),
@@ -770,13 +775,22 @@ export function buildBoundedThreadProjection(input: {
         : { ...handoff, summaryText: "", detailInTurnItem: true as const },
     );
 
+  const messages = messagesForBoundedProjection(controlProjection, turnItems);
+  // Only the window's runs whose chat message the window leaves out.
+  const windowRunIds = new Set(turnItems.map((item) => String(item.runId)));
+  const shownChatRunIds = botChatRunIds({ messages });
+  const { nukoChatRunIds: _all, ...control } = controlProjection;
+  const nukoChatRunIds = chatRunIds.filter(
+    (id) => windowRunIds.has(id) && !shownChatRunIds.has(id),
+  );
   const projection = {
-    ...controlProjection,
+    ...control,
     plans,
     contextHandoffs,
-    messages: messagesForBoundedProjection(controlProjection, turnItems),
+    messages,
     turnItems,
     visibleTurnItems,
+    ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
   };
   return {
     projection,

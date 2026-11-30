@@ -144,4 +144,11 @@ describe("nukoBotLibrarySources", () => {
     );
     expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual(["the plan"]);
   });
+
+  it("takes links from the reply of a turn whose chat message is above the loaded rows", () => {
+    const items = [reply("answer", "joined-run", "Here is [the plan](https://a.example/plan).")];
+    expect(nukoBotLibrarySources(items as never, true, null)).toEqual([]);
+    const sources = nukoBotLibrarySources(items as never, true, null, new Set(["joined-run"]));
+    expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual(["the plan"]);
+  });
 });

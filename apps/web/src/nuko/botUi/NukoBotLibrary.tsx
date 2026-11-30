@@ -4,7 +4,7 @@ import { FileTextIcon, ImageIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
-import { useQuietThreadShell, useThreadVisibleTurnItems } from "~/state/entities";
+import { useBotChatRunIds, useQuietThreadShell, useThreadVisibleTurnItems } from "~/state/entities";
 import {
   type NukoLibraryFilter,
   type NukoLibraryGroupKey,
@@ -16,8 +16,12 @@ import {
 
 type TurnItems = ReturnType<typeof useThreadVisibleTurnItems>;
 
-// Links are read once per set of turn items, so switching the filter or re-rendering reads none.
-const itemsBySet = new WeakMap<TurnItems, ReadonlyArray<NukoLibraryItem>>();
+// Links are read once per set of turn items and chat runs, so switching the filter or
+// re-rendering reads none.
+const itemsBySet = new WeakMap<
+  TurnItems,
+  { readonly chatRunIds: string; readonly items: ReadonlyArray<NukoLibraryItem> }
+>();
 
 function useLibraryItems(threadRef: ScopedThreadRef): ReadonlyArray<NukoLibraryItem> {
   const turnItems = useThreadVisibleTurnItems(threadRef);
@@ -27,12 +31,15 @@ function useLibraryItems(threadRef: ScopedThreadRef): ReadonlyArray<NukoLibraryI
     latestRun !== null && latestRun.completedAt === null && latestRun.turnEnded !== true
       ? latestRun.runId
       : null;
+  const chatRunIds = useBotChatRunIds(threadRef);
+  const chatRunIdKey = [...chatRunIds].join("\n");
   const cached = itemsBySet.get(turnItems);
-  if (cached !== undefined && activeRunId === null) return cached;
+  if (cached !== undefined && cached.chatRunIds === chatRunIdKey && activeRunId === null)
+    return cached.items;
   const items = nukoBotLibraryItems(
-    nukoBotLibrarySources(turnItems, bot?.botConfig?.greets === true, activeRunId),
+    nukoBotLibrarySources(turnItems, bot?.botConfig?.greets === true, activeRunId, chatRunIds),
   );
-  if (activeRunId === null) itemsBySet.set(turnItems, items);
+  if (activeRunId === null) itemsBySet.set(turnItems, { chatRunIds: chatRunIdKey, items });
   return items;
 }
 

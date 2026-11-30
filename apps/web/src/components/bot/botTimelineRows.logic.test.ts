@@ -166,6 +166,25 @@ describe("deriveBotTimelineRows", () => {
     expect(approval.map((row) => row.id)).toEqual(["ask", "approve"]);
   });
 
+  it("shows the reply and typing row of a turn whose chat message is above the loaded rows", () => {
+    // The history window starts inside a long turn Julio's message joined; the snapshot still
+    // names its run as a chat run.
+    const timelineEntries: TimelineEntry[] = [
+      work("read-thread", 1, {}),
+      message("reply", "assistant", 2),
+    ];
+    const settledTurn = { timelineEntries, isWorking: false };
+    expect(deriveBotTimelineRows(settledTurn, null).map((row) => row.id)).toEqual([]);
+    expect(deriveBotTimelineRows(settledTurn, null, new Set([runId])).map((row) => row.id)).toEqual(
+      ["reply"],
+    );
+
+    const runningTurn = { timelineEntries: [work("read-thread", 1, {})], ...running };
+    expect(deriveBotTimelineRows(runningTurn, null, new Set([runId])).map((row) => row.id)).toEqual(
+      ["bot-typing"],
+    );
+  });
+
   it("shows one line for what a Bot tool marked for the chat, and hides other tools", () => {
     const tool = (id: string, second: number, toolName: string, output: unknown) =>
       work(id, second, {

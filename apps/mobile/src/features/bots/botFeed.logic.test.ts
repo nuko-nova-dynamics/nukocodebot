@@ -155,6 +155,27 @@ describe("createBotFeedDeriver", () => {
     expect(nukoIsSentMessage(ask)).toBe(false);
   });
 
+  it("shows the reply and typing row of a turn whose chat message is above the loaded rows", () => {
+    // The history window starts inside a long turn Julio's message joined; the snapshot still
+    // names its run as a chat run.
+    const feed = [
+      group("tools", 1, [activity("read", 1, { type: "dynamic_tool" })]),
+      message("reply", "assistant", 2),
+    ];
+    expect(createBotFeedDeriver()(feed, settled).rows.map((row) => row.id)).toEqual([]);
+    const chatRunIds = new Set([runId]);
+    expect(
+      createBotFeedDeriver()(feed, { ...settled, chatRunIds }).rows.map((row) => row.id),
+    ).toEqual(["reply"]);
+
+    const runningTurn = createBotFeedDeriver()(feed.slice(0, 1), {
+      ...settled,
+      latestRun: running,
+      chatRunIds,
+    });
+    expect(runningTurn.typing).toMatchObject({ type: "bot-typing" });
+  });
+
   it("keeps a running turn's progress on the typing row, never in the chat", () => {
     const derive = createBotFeedDeriver();
     const toolsOnly = derive(
