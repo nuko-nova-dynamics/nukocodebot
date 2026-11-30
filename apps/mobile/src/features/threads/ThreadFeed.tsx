@@ -1269,7 +1269,7 @@ function ThreadMediaVisibility(props: {
         setVisible(token.sizeVisible > 0);
         nukoRowViewAmount(nukoFeed, rowId, token); // nuko: a Bot's sent message reports when it is seen
       },
-      [rowId, nukoFeed],
+      [rowId, nukoFeed], // nuko: nukoFeed
     ),
   );
   const retain = useCallback(
