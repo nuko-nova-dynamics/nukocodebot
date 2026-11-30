@@ -138,6 +138,28 @@ export function isBotChatMessage(message: {
   );
 }
 
+/**
+ * The runs whose last reply a Bot's chat shows: those a chat message started or joined. The
+ * history window can start inside a long turn and leave that message out, so a windowed snapshot
+ * also names those runs in `nukoChatRunIds`.
+ */
+export function botChatRunIds(projection: {
+  readonly messages: ReadonlyArray<
+    Parameters<typeof isBotChatMessage>[0] & {
+      readonly role: string;
+      readonly runId: string | null;
+    }
+  >;
+  readonly nukoChatRunIds?: ReadonlyArray<string> | undefined;
+}): Set<string> {
+  const runIds = new Set<string>(projection.nukoChatRunIds);
+  for (const message of projection.messages) {
+    if (message.role === "user" && message.runId !== null && isBotChatMessage(message))
+      runIds.add(message.runId);
+  }
+  return runIds;
+}
+
 export const BOT_FILE_MAX_CHARS = 64_000;
 export const BOT_NOTE_MAX_COUNT = 200;
 

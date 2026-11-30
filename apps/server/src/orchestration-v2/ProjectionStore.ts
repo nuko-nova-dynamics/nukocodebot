@@ -473,7 +473,7 @@ const inheritsForkConversation = ({
 
 export type ProjectionRecordField = Exclude<
   keyof OrchestrationV2ThreadProjection,
-  "thread" | "updatedAt" | "visibleTurnItems"
+  "thread" | "updatedAt" | "visibleTurnItems" | "nukoChatRunIds"
 >;
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
@@ -8553,16 +8553,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND item.thread_id = ${threadId}
               `,
             )).filter((item) => !retainedIds.has(item.id));
-            const windowProjection =
-              pendingCards.length === 0
-                ? projection
+            // The window can leave out the message that started or joined a run; a Bot's chat
+            // shows the run's reply only for a chat message. Mirrors isBotChatMessage.
+            const nukoChatRunIds = (yield* sql<{ readonly run_id: RunId }>`
+              SELECT DISTINCT message.run_id
+              FROM json_each(${encodeIdList(projection.runs.map((run) => run.id))}) AS wanted_run
+              CROSS JOIN orchestration_v2_projection_messages AS message
+                ON message.run_id = wanted_run.value
+              WHERE message.thread_id = ${threadId} AND message.role = 'user'
+                AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+                AND (json_extract(message.payload_json, '$.createdBy') = 'user'
+                  OR json_extract(message.payload_json, '$.senderThreadId') IS NOT NULL
+                  OR json_extract(message.payload_json, '$.linkedSender') IS NOT NULL)
+            `).map((row) => row.run_id);
+            const windowProjection = {
+              ...projection,
+              ...(pendingCards.length === 0
+                ? {}
                 : {
-                    ...projection,
                     turnItems: [...projection.turnItems, ...pendingCards].toSorted(
                       (left, right) =>
                         left.ordinal - right.ordinal || left.id.localeCompare(right.id),
                     ),
-                  };
+                  }),
+              ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
+            };
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence
               FROM orchestration_events

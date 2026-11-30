@@ -2474,6 +2474,11 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
   checkpoints: Schema.Array(OrchestrationV2Checkpoint),
   contextHandoffs: Schema.Array(OrchestrationV2ContextHandoff),
   contextTransfers: Schema.Array(OrchestrationV2ContextTransfer),
+  /**
+   * Set on a windowed snapshot: its runs that a chat message started or joined (see
+   * `botChatRunIds`), as the window can leave that message out.
+   */
+  nukoChatRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
   visibleTurnItems: projectedTurnItemArray(
     OrchestrationV2ProjectedTurnItem,
     OrchestrationV2ProjectedTurnItem.mapFields((fields) => ({

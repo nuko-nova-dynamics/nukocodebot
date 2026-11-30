@@ -22,6 +22,8 @@ export type BotTimelineRowsInput = Pick<
  * otherwise ask about (a routine, a hand-off, a worker, a memory). Its progress, other tools, wakes
  * and routine turns stay out; while it runs, one typing row shows its latest progress line.
  */
+const EMPTY_RUN_IDS: ReadonlySet<string> = new Set();
+
 /** The Bot's opening line, shown before the user's first message; no turn ever wrote it. */
 export interface BotGreeting {
   readonly text: string;
@@ -35,6 +37,8 @@ export interface BotGreeting {
 export function deriveBotTimelineRows(
   input: BotTimelineRowsInput,
   greeting: BotGreeting | null = null,
+  /** `botChatRunIds` of the thread, which reach above the loaded rows. */
+  knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -45,6 +49,7 @@ export function deriveBotTimelineRows(
       entry.kind === "message" ? [chatSender(entry.message)] : [],
     ),
     greeting !== null,
+    knownChatRunIds,
   );
   const { setupPromptId, chatRunIds } = rules;
   const rows: MessagesTimelineRow[] = greeting === null ? [] : [greetingRow(greeting)];
@@ -129,14 +134,19 @@ export interface BotChatLine {
 
 /**
  * Which replies the Bot's chat shows: a turn's final reply with words, only for turns the user or
- * another agent started (and the setup prompt's). Turns the user did not start answer only through
- * `send_to_user`. The Library reads links with the same rules.
+ * another agent started or joined (and the setup prompt's). Turns the user did not start answer
+ * only through `send_to_user`. The Library reads links with the same rules. `knownChatRunIds`
+ * adds the chat runs of messages above the loaded lines.
  */
-export function botChatRules(lines: ReadonlyArray<BotChatLine>, greets: boolean) {
+export function botChatRules(
+  lines: ReadonlyArray<BotChatLine>,
+  greets: boolean,
+  knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
+) {
   const setupPromptId = greets ? undefined : lines.find((line) => line.role === "user")?.id;
   // A turn's reply is its last message with text: models often end on an empty one after tools.
   const lastReplyByRun = new Map<string, string>();
-  const chatRunIds = new Set<string>();
+  const chatRunIds = new Set<string>(knownChatRunIds);
   for (const line of lines) {
     if (line.role === "assistant" && line.text.trim() !== "") {
       lastReplyByRun.set(line.runId ?? line.id, line.id);

@@ -55,6 +55,8 @@ export interface BotFeedInput {
   /** The Bot waits on the user's approval or answer, so it is not typing. */
   readonly awaitingUser: boolean;
   readonly greeting: BotGreeting | null;
+  /** `botChatRunIds` of the thread, which reach above the loaded rows. */
+  readonly chatRunIds?: ReadonlySet<string>;
 }
 
 type ActivityGroup = Extract<ThreadFeedEntry, { readonly type: "activity-group" }>;
@@ -260,8 +262,8 @@ export function createBotFeedDeriver() {
     const running = threadFeedRunIsUnsettled(input.latestRun) && input.latestRun.turnEnded !== true;
     const activeRunId = running ? (input.latestRun?.runId ?? null) : null;
     const replies = finalReplyIds(feed);
-    // Turns the user did not start answer only through `send_to_user`.
-    const chatRunIds = new Set<string>();
+    // Turns the user did not start or join answer only through `send_to_user`.
+    const chatRunIds = new Set<string>(input.chatRunIds);
     for (const entry of feed) {
       if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.runId)
         continue;
