@@ -471,7 +471,7 @@ it.effect("lets a later turn of the run replace its recorded result (#85)", () =
       yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
       assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.kind, "attention");
 
-      const report = world.startReportRun(worker);
+      const report = world.startReportRun(worker, "delegated");
       world.finishRun(worker, "completed", "Merged and verified.\nNOTHING TO REPORT");
       yield* routines.handleRunSettled({
         threadId: worker,
@@ -508,6 +508,16 @@ it.effect("leaves a turn someone else started in the run to the Bot", () => {
         yield* routines.handleRunSettled({
           threadId: worker,
           runId: followUp.id,
+          outcome: "completed",
+        }),
+      );
+      // Nor is the report of work the follow-up started.
+      const report = world.startReportRun(worker);
+      world.finishRun(worker, "completed", "Its tests passed.");
+      assert.isFalse(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: report.id,
           outcome: "completed",
         }),
       );

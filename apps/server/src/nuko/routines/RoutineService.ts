@@ -445,20 +445,33 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * The turns that make up a routine run: the one its prompt started, and each one its own
-   * background work started by reporting back. A report that never started a turn brings nothing.
+   * The turns that make up a routine run, oldest first: the one its prompt started, then each one
+   * its own background work started by reporting back, until a turn someone else started, such as
+   * the Bot following up. A report that never started a turn brings nothing.
    */
-  const isOwnRun = Effect.fn("RoutineService.isOwnRun")(function* (
-    occurrence: Occurrence,
-    run: OrchestrationV2Run,
-  ) {
-    if (run.userMessageId === occurrence.messageId) return true;
-    if (occurrence.threadId === null || run.startedAt === null) return false;
+  const ownRuns = Effect.fn("RoutineService.ownRuns")(function* (occurrence: Occurrence) {
+    if (occurrence.threadId === null) return [];
+    const { runs } = yield* threads.getThreadRecords(occurrence.threadId, ["runs"]);
+    const sorted = runs.toSorted((left, right) => left.ordinal - right.ordinal);
+    const first = sorted.findIndex((run) => run.userMessageId === occurrence.messageId);
+    if (first === -1) return [];
     const { messages } = yield* threads.getThreadRecords(occurrence.threadId, ["messages"], {
-      messageIds: [run.userMessageId],
+      messageIds: sorted.slice(first + 1).map((run) => run.userMessageId),
     });
-    const source = messages[0]?.notification?.source.kind;
-    return source !== undefined && BACKGROUND_REPORT_SOURCES.has(source);
+    const starts = new Map(messages.map((message) => [message.id, message]));
+    const own = [sorted[first]!];
+    for (const run of sorted.slice(first + 1)) {
+      if (run.startedAt === null) continue;
+      const start = starts.get(run.userMessageId);
+      const source = start?.notification?.source.kind;
+      if (
+        start?.delegatedCompletion === undefined &&
+        (source === undefined || !BACKGROUND_REPORT_SOURCES.has(source))
+      )
+        break;
+      own.push(run);
+    }
+    return own;
   });
 
   const finish = Effect.fn("RoutineService.finish")(function* (
@@ -493,8 +506,10 @@ const make = Effect.gen(function* () {
     const result = classifyRoutineRun({ outcome, finalReply });
     const title = shell?.title ?? "A routine";
     const environmentId = yield* environment.getEnvironmentId;
+    // A replaced result wakes the Bot itself: the night's failure notice is already written.
     const reported =
       result.kind !== "nothing" &&
+      occurrence.state !== "settled" &&
       Option.isSome(maintenance) &&
       (yield* sql`
         SELECT 1 FROM scheduled_tasks
@@ -555,10 +570,9 @@ const make = Effect.gen(function* () {
     function* ({ threadId, runId, outcome }) {
       const occurrence = yield* findOccurrenceByThread(sql, threadId);
       if (occurrence === null) return false;
-      const { runs } = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
-      const run = runs[0];
       // A later turn someone else started, such as the Bot following up, is upstream's to report.
-      if (run === undefined || !(yield* isOwnRun(occurrence, run))) return false;
+      const run = (yield* ownRuns(occurrence)).find((candidate) => candidate.id === runId);
+      if (run === undefined) return false;
       // Replays and the reconcile pass record nothing twice; the run is still handled.
       yield* finish(occurrence, run, outcome);
       return true;
@@ -693,16 +707,7 @@ const make = Effect.gen(function* () {
         occurrence = (yield* findOccurrence(sql, occurrence.occurrenceId)) ?? occurrence;
       }
       if (occurrence.state === "running" && occurrence.threadId !== null) {
-        const { runs } = yield* threads
-          .getThreadRecords(occurrence.threadId, ["runs"])
-          .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-        let run: OrchestrationV2Run | undefined;
-        for (const candidate of runs.toSorted((left, right) => right.ordinal - left.ordinal)) {
-          if (yield* isOwnRun(occurrence, candidate)) {
-            run = candidate;
-            break;
-          }
-        }
+        const run = (yield* ownRuns(occurrence).pipe(Effect.orElseSucceed(() => []))).at(-1);
         // Settled while the server was down, or just before its end was recorded.
         if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
           yield* finish(occurrence, run, terminalOutcome(run.status));

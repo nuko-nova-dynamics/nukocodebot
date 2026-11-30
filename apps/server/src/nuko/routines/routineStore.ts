@@ -367,7 +367,8 @@ export const settleOccurrence = (
               THEN ${`routine-wake:${occurrence.occurrenceId}:${result.runOrdinal}`} ELSE wake_id END
         WHERE occurrence_id = ${occurrence.occurrenceId}
           AND (state IN ('launching', 'running')
-            OR (state = 'settled' AND result_run_ordinal < ${result.runOrdinal}))
+            -- A result recorded before turns were numbered came from the first turn.
+            OR (state = 'settled' AND COALESCE(result_run_ordinal, 1) < ${result.runOrdinal}))
         RETURNING occurrence_id
       `;
       if (settled.length === 0) return false;

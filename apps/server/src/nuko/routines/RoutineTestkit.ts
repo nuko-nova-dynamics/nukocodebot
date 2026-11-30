@@ -74,6 +74,7 @@ interface FakeMessage {
   readonly creationSource: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
+  readonly delegatedCompletion?: { readonly parentRunId: RunId };
 }
 
 /** Threads, runs and messages the routine code reads and writes, kept in memory. */
@@ -146,10 +147,13 @@ export const makeRoutineWorld = () => {
     return run;
   };
 
-  /** Background work reports back into the worker and starts its next turn. */
+  /**
+   * Background work reports back into the worker and starts its next turn; "delegated" is an
+   * async delegate's completion, which carries no notification.
+   */
   const startReportRun = (
     threadId: ThreadId,
-    source: OrchestrationV2Notification["source"] = { kind: "command" },
+    source: OrchestrationV2Notification["source"] | "delegated" = { kind: "command" },
   ): FakeRun => {
     const list = runs.get(threadId)!;
     const messageId = MessageId.make(`report:${threadId}:${clock}`);
@@ -169,7 +173,9 @@ export const makeRoutineWorld = () => {
       text: "Command finished",
       createdBy: "agent",
       creationSource: "server",
-      notification: { source, outcome: "completed", summary: "Command finished" },
+      ...(source === "delegated"
+        ? { delegatedCompletion: { parentRunId: list[0]!.id } }
+        : { notification: { source, outcome: "completed", summary: "Command finished" } }),
     });
     return run;
   };
