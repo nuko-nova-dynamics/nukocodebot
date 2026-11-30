@@ -14,7 +14,7 @@ T3 Code (MIT) had an upstream branch, `feat/coordinators-v2`, that introduced Bo
 Build Nuko: our own build of T3 Code with bots as a first-class thing, run beside the official app.
 
 - Base it on T3 Code's Bots branch and add what Julio's meaning of a bot needs (see `GLOSSARY.md`): a chief and a reporting chain of any depth, bot memory plus shared memory, routines, a home and a standby machine per bot, one list of what needs Julio, and notifications he controls.
-- Where upstream's design and Julio's definition disagree, his wins. Known cases: a bot may do quick things itself (Grok Bot's rule: more than two rounds of tool use goes to a thread), and all bots share one memory.
+- Where upstream's design and Julio's definition disagree, his wins. Known cases: a bot does what its own tools cover itself, and only project work goes to a thread (Grok Bot's rule, which Nuko first copied: more than two rounds of tool use goes to a thread), and all bots share one memory.
 - Hermes is not the engine. What it did well is copied or reused: the memory services run on their own and are reused; the approval rules, the routing of coding work to threads and the behavior tests are carried over as design.
 - The family, PWNS and Jaqueline WhatsApp bots, the ADP jobs and Nico's Telegram, Discord and WhatsApp channels stay on Hermes untouched.
 - Nico is the chief in Nuko. He keeps the name and starts clean: new instructions, the shared memory, and his old memory as a searchable archive.
