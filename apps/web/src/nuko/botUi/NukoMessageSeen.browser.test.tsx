@@ -42,12 +42,13 @@ function Chat(props: {
   readonly itemId: string;
   readonly offset: number;
   readonly bubbleHeight?: number;
+  readonly paneHeight?: number;
 }) {
   const row = nukoMarkSentMessageRow({ kind: "message", id: props.itemId }) as TimelineRow;
   return (
     <AppAtomRegistryProvider>
       <TimelineRowCtx value={{ threadRef } as never}>
-        <div data-testid="scroller" style={{ height: 200, overflowY: "auto" }}>
+        <div data-testid="scroller" style={{ height: props.paneHeight ?? 200, overflowY: "auto" }}>
           <div style={{ height: props.offset }} />
           <div style={{ height: props.bubbleHeight ?? 80 }}>
             Sent message
@@ -101,4 +102,26 @@ it("counts a bubble taller than the chat pane once it fills half the pane", asyn
 
   screen.getByTestId("scroller").element().scrollTop = 1000;
   await vi.waitFor(() => expect(reportedItems()).toEqual(["item-tall"]));
+});
+
+it("counts a tall bubble at the new halfway mark after the chat pane shrinks", async () => {
+  setup();
+  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await using screen = await render(
+    <Chat itemId="item-resized" offset={1000} bubbleHeight={1000} paneHeight={400} />,
+  );
+  const scroller = screen.getByTestId("scroller").element() as HTMLElement;
+  const bubble = screen.getByText("Sent message").element();
+  // 50 px of the bubble shows: under half of either pane height.
+  scroller.scrollTop = 650;
+  await intersectionsDelivered(bubble);
+  expect(reportedItems()).toEqual([]);
+
+  scroller.style.height = "200px";
+  scroller.scrollTop = 850;
+  await intersectionsDelivered(bubble);
+  expect(reportedItems()).toEqual([]);
+  // 150 px now shows: over half the 200 px pane, crossing no threshold set for 400 px.
+  scroller.scrollTop = 950;
+  await vi.waitFor(() => expect(reportedItems()).toEqual(["item-resized"]));
 });

@@ -10,6 +10,7 @@ import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowC
 import { APP_VERSION } from "~/branding";
 import { isElectron } from "~/env";
 import { getDocumentActivity, subscribeDocumentActivity } from "~/lib/documentActivity";
+import { observeResize } from "~/lib/observeResize";
 import { nukoBubbleOnScreen, nukoIsSentMessageRow, nukoSeenRatio } from "./sentMessageRows.logic";
 import { botChatEnvironment } from "./state";
 
@@ -46,19 +47,29 @@ function SeenWatcher(props: { readonly message: NukoSeenMessage }) {
     };
     // The chat's own scroll pane, which can be shorter than the window.
     const root = scrollPaneOf(row);
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries.at(-1);
-        if (entry === undefined) return;
-        onScreen = nukoBubbleOnScreen(entry);
-        check();
-      },
-      { root, threshold: [...STEPS, nukoSeenRatio(row.offsetHeight, root?.clientHeight)] },
-    );
-    observer.observe(row);
+    const onEntries = (entries: ReadonlyArray<IntersectionObserverEntry>) => {
+      const entry = entries.at(-1);
+      if (entry === undefined) return;
+      onScreen = nukoBubbleOnScreen(entry);
+      check();
+    };
+    let observer: IntersectionObserver | null = null;
+    let ratio = Number.NaN;
+    // The halfway threshold depends on both heights, so a resize observes it again.
+    const observe = () => {
+      const next = nukoSeenRatio(row.offsetHeight, root?.clientHeight);
+      if (next === ratio) return;
+      ratio = next;
+      observer?.disconnect();
+      observer = new IntersectionObserver(onEntries, { root, threshold: [...STEPS, ratio] });
+      observer.observe(row);
+    };
+    observe();
+    const stopResizes = observeResize(root ? [row, root] : row, observe);
     const stop = subscribeDocumentActivity(check);
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
+      stopResizes();
       stop();
     };
   }, [registry, environmentId, threadId, itemId]);

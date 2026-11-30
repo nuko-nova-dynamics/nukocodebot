@@ -285,7 +285,7 @@ import { createBotFeedDeriver, type BotFeedInput } from "../bots/botFeed.logic";
 import { BotNameLine, BotTypingRow } from "../bots/BotFeedRows";
 import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
 import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
-import { nukoRowViewAmount } from "../nuko/chat/NukoMessageSeen"; // nuko:
+import { nukoRowViewAmount, useNukoFeedShown } from "../nuko/chat/NukoMessageSeen"; // nuko:
 import { NukoChatBarBackdrop } from "../nuko/chat/NukoChatBarBackdrop"; // nuko:
 import {
   NukoBotFeedRow,
@@ -3954,6 +3954,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // LegendList reports ready, and shows its rows, while rows measured during its initial scroll can
   // still leave it hundreds of points short of the end; isAtEnd stays true through that.
   const settling = props.feed.length > 0 && landedListKey !== feedThreadKey;
+  useNukoFeedShown(props.threadId, !settling); // nuko: no sighting while the feed is still hidden
   const landingFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reportMetrics = (ready: boolean) => {
     const state = listRef.current?.getState();
