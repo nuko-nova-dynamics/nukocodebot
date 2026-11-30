@@ -54,6 +54,7 @@ import {
 import {
   ensureRoutineTables,
   findOccurrence,
+  HANDED_OFF_REASON,
   findOccurrenceByThread,
   findRoutineOwner,
   insertRoutineOwner,
@@ -477,12 +478,9 @@ const make = Effect.gen(function* () {
 
   /** A run someone else continued before it had a result ends without one. */
   const abandonHandedOff = (occurrence: Occurrence) =>
-    markOccurrence(
-      sql,
-      occurrence.occurrenceId,
-      "abandoned",
-      "Someone else continued this run before it had a result.",
-    ).pipe(Effect.andThen(notify));
+    markOccurrence(sql, occurrence.occurrenceId, "abandoned", HANDED_OFF_REASON).pipe(
+      Effect.andThen(notify),
+    );
 
   const finish = Effect.fn("RoutineService.finish")(function* (
     occurrence: Occurrence,
@@ -582,13 +580,12 @@ const make = Effect.gen(function* () {
       if (occurrence === null) return false;
       // A later turn someone else started, such as the Bot following up, is upstream's to report.
       const { own, handedOff } = yield* ownRuns(occurrence);
+      if (handedOff) yield* abandonHandedOff(occurrence);
       const run = own.find((candidate) => candidate.id === runId);
-      if (run === undefined) {
-        if (handedOff) yield* abandonHandedOff(occurrence);
-        return false;
-      }
-      // Replays and the reconcile pass record nothing twice; the run is still handled.
-      yield* finish(occurrence, run, outcome);
+      if (run === undefined) return false;
+      // Replays and the reconcile pass record nothing twice; the run is still handled. A turn
+      // handled after someone else continued the run brings no result.
+      if (!handedOff) yield* finish(occurrence, run, outcome);
       return true;
     },
     (effect) =>

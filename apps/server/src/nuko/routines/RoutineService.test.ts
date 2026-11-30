@@ -13,7 +13,7 @@ import { nukoIsJulioMessage } from "../botCreateTool.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { acme, botId, commandFor, makeRoutineWorld, model, scratch } from "./RoutineTestkit.ts";
-import { insertOccurrence } from "./routineStore.ts";
+import { insertOccurrence, lastStartedAt } from "./routineStore.ts";
 import { routineLaunches } from "./routineTasks.ts";
 
 const fifteenMinutes = { type: "interval", everyMs: 15 * 60_000 } as const;
@@ -555,6 +555,36 @@ it.effect("ends a waiting run without a result once the Bot continues it", () =>
         after.lastSkip?.reason,
         "Someone else continued this run before it had a result.",
       );
+      // Its worker started, so it still counts toward a webhook routine's hourly limit.
+      assert.isNotNull(yield* lastStartedAt(yield* SqlClient.SqlClient, routine.task.id));
+    }),
+  );
+});
+
+it.effect("records no result for a turn handled after the Bot continued the run", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+      world.startReportRun(worker, { kind: "system" });
+      world.finishRun(worker, "completed", "Looked into it.");
+      assert.isTrue(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: first.id,
+          outcome: "completed",
+        }),
+      );
+      assert.isNull((yield* routineOf(routine.task.id)).lastResult);
+      assert.lengthOf(world.sent, 0);
     }),
   );
 });

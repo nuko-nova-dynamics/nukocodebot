@@ -187,6 +187,15 @@ export const pruneRoutineOwners = Effect.fn("RoutineStore.prune")(function* (
 
 // One row per time a routine came due, written before its worker launches.
 
+/** Why a run ends without a result when someone else continues its worker first. */
+export const HANDED_OFF_REASON = "Someone else continued this run before it had a result.";
+
+/** Occurrences whose worker started, including one handed off before its result. */
+const startedWorker = (sql: SqlClient.SqlClient) => sql`(
+  state IN ('launching', 'running', 'settled')
+  OR (state = 'abandoned' AND skip_reason = ${HANDED_OFF_REASON})
+)`;
+
 export type OccurrenceState = "launching" | "running" | "settled" | "skipped" | "abandoned";
 export type WakeState = "none" | "pending" | "sent" | "dropped";
 
@@ -287,7 +296,7 @@ const pruneOccurrences = (
     -- The newest started run sets the hourly limit for webhook routines (lastStartedAt).
     AND occurrence_id NOT IN (
       SELECT occurrence_id FROM nuko_routine_runs
-      WHERE task_id = ${taskId} AND state IN ('launching', 'running', 'settled')
+      WHERE task_id = ${taskId} AND ${startedWorker(sql)}
       ORDER BY started_at DESC LIMIT 1
     )
   `.pipe(Effect.asVoid);
@@ -314,7 +323,7 @@ export const activeOccurrences = (sql: SqlClient.SqlClient, taskId: ScheduledTas
 export const lastStartedAt = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
   sql<{ started_at: string | null }>`
     SELECT MAX(started_at) AS started_at FROM nuko_routine_runs
-    WHERE task_id = ${taskId} AND state IN ('launching', 'running', 'settled')
+    WHERE task_id = ${taskId} AND ${startedWorker(sql)}
   `.pipe(Effect.map((rows) => rows[0]?.started_at ?? null));
 
 /** Every occurrence that still owes something: a launch, a result or a wake. */
