@@ -237,6 +237,42 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     "git push git@example.invalid:r.git",
     "cat .git/config",
     "head 'notes and drafts.txt'",
+    'git commit -m "$(cat ~/.nuko/x)"',
+    "git commit -m 'x' && cat ~/.zsh_history",
+    "git -c core.fsmonitor='touch /tmp/p' commit -m 'a b'",
+    "git commit -m 'a b' -- 'path with spaces.ts'",
+    "git commit -F -m 'path with spaces.ts'",
+    "git commit -- -m 'path with spaces.ts'",
+    "echo 'a b' > ~/.zshrc",
+    "echo 'a b' > ~/.nuko/file",
+    "printf '%s' 'a b' > ~/Projects/unassigned/note",
+    "printf -v output '%s' 'a b'",
+    'echo "$GITHUB_TOKEN"',
+    "env PATH=/tmp/x:$PATH pnpm test",
+    "env NODE_OPTIONS='--require /tmp/x.js' pnpm test",
+    "env X='a b' sh -c 'cat ~/.nuko/x'",
+    "env X=~/.nuko/safe pnpm test",
+    "env X=.env pnpm test",
+    "env CI=1 sh -c true",
+    "env CI=1 op read op://Fixture/Example/field",
+    "CI=1 op read op://Fixture/Example/field",
+    "env CI=1 crontab -l",
+    "env CI=1 awk '{print}' notes",
+    "env CI=1",
+    "env -i pnpm test",
+    "GIT_EXEC_PATH=. git status",
+    "LD_PRELOAD=./fixture.so pnpm test",
+    "'CI=1' pnpm test",
+    "cat ../other/auth.ts",
+    "cat .env",
+    "cat .env.local",
+    "cat .envrc",
+    "cat .npmrc",
+    "cat keys/master.key",
+    "cat .config/gh/hosts.yml",
+    "cat data/keepass.kdbx",
+    "cat .zsh_history",
+    "cat profiles/Cookies",
   ])("routes %s to Julio", (input) => {
     expect(verdict({ ...commandFacts(input), ...scope })).toBe("julio");
   });
@@ -246,9 +282,18 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
     "/Users/j/Projects/app/.git/info/exclude",
     "/Users/j/Projects/app/my secrets.json",
     ".git/config",
-    "config/credentials.yml.enc",
+    "config/master.key",
   ])("routes a file change to %s to Julio", (path) => {
     expect(verdict({ ...fileFacts(path), ...scope })).toBe("julio");
+  });
+
+  it("keeps redirect destinations in scope even when the content is literal text", () => {
+    expect(
+      verdict({
+        ...commandFacts("echo 'a b' >> ~/Projects/app/note"),
+        ...scope,
+      }),
+    ).toBe(actsForMe ? "bot" : "julio");
   });
 
   it.each(["/", "/Users"])("routes commands in a workspace rooted at %s to Julio", (root) => {
@@ -259,6 +304,26 @@ describe.each([false, true])("command and path limits with Acts for me %s", (act
 
   it.each([
     "pnpm test",
+    "git commit -m 'Fix typo'",
+    "git commit -m'Fix typo'",
+    "git commit -am 'Fix typo'",
+    "git commit --message 'Fix typo'",
+    "git commit --message='Document .env, then review [fixtures]; see <notes>'",
+    "git tag -m 'Release notes' v1",
+    "git merge --message='Merge notes' branch",
+    "git stash push -m 'Work in progress'",
+    "git stash save -m 'Work in progress'",
+    "git notes add -m 'Review notes' HEAD",
+    "git revert --message='Revert notes' HEAD",
+    "git revert -m '1' HEAD",
+    "echo 'a b; c > d' > ./notes",
+    "echo 'a [b]' | wc -c",
+    "printf '%s\\\\n' 'a b' > ./notes",
+    "cat src/auth.ts",
+    "head -20 src/session.ts",
+    "env CI=1 pnpm test",
+    "CI=1 pnpm test",
+    "env CI=1 FORCE_COLOR=1 pnpm test",
     "vp run check",
     "git commit",
     "git push origin example-branch",

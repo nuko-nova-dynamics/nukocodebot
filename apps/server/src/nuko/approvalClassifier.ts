@@ -4,7 +4,10 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 
+import { commandParts, readCommandPart } from "./approvalCommand.ts";
 import { credentialFloorMatch, namesCredentialFile } from "./credentialFloor.ts";
+
+export { commandWords } from "./approvalCommand.ts";
 
 export type ApprovalItem = Extract<OrchestrationV2TurnItem, { readonly type: "approval_request" }>;
 export type ApprovalAction = Extract<
@@ -65,70 +68,6 @@ const WINDOWS_PATH =
 
 const inside = (path: string | undefined, workspace: string) =>
   path !== undefined && (path === workspace || path.startsWith(`${workspace}/`));
-
-/** Split the shell syntax the classifier understands, or return undefined for ambiguous input. */
-function commandParts(command: string): ReadonlyArray<ReadonlyArray<string>> | undefined {
-  if (/`|\$\(/u.test(command)) return undefined;
-  const commands: Array<string[]> = [[]];
-  let word = "";
-  let started = false;
-  const finish = () => {
-    if (started) commands.at(-1)!.push(word);
-    word = "";
-    started = false;
-  };
-  for (let index = 0; index < command.length; index += 1) {
-    const char = command[index]!;
-    if (char === "'") {
-      const close = command.indexOf("'", index + 1);
-      if (close === -1) return undefined;
-      word += command.slice(index + 1, close);
-      started = true;
-      index = close;
-    } else if (char === '"') {
-      let closed = false;
-      for (index += 1; index < command.length; index += 1) {
-        const inner = command[index]!;
-        if (inner === '"') {
-          closed = true;
-          break;
-        }
-        if (inner === "\\" && index + 1 < command.length) {
-          index += 1;
-          word += command[index];
-        } else word += inner;
-      }
-      if (!closed) return undefined;
-      started = true;
-    } else if (char === "\\") {
-      if (index + 1 < command.length) word += command[index + 1];
-      index += 1;
-      started = true;
-    } else if (char === "&" && /[<>]/u.test(command[index - 1] ?? "")) {
-      // Descriptor duplication such as 2>&1 is a redirection within this part.
-      finish();
-    } else if (/[;&|()\n]/u.test(char)) {
-      finish();
-      if (commands.at(-1)!.length > 0) commands.push([]);
-    } else if (/[\s<>]/u.test(char)) {
-      if (
-        /[<>]/u.test(char) &&
-        commands.at(-1)!.length === 0 &&
-        (!started || /^\d+$/u.test(word))
-      ) {
-        return undefined;
-      }
-      finish();
-    } else {
-      word += char;
-      started = true;
-    }
-  }
-  finish();
-  return commands.filter((part) => part.length > 0);
-}
-
-export const commandWords = (command: string) => commandParts(command)?.flat();
 
 const PROTECTED_PATH =
   /(?:^|\/)(?:\.ssh|\.gnupg|\.password-store|\.1password|\.bitwarden|\.op|keychains?|keyrings?|1password|bitwarden|keepassxc?|launchagents|launchdaemons|systemd|cron(?:[.-]\w+)?|crontab|profiles\.ini|logins\.json|places\.sqlite|key4\.db|login data(?:-journal)?|cookies(?:\.sqlite|-journal)?|local storage|session storage|web data(?:-journal)?|statev2?\.sqlite(?:-wal|-shm)?|\.bash_history|\.zsh_history|\.sh_history|\.zhistory|fish_history|\.python_history|\.node_repl_history|\.bashrc|\.bash_profile|\.bash_login|\.zshrc|\.zprofile|\.zshenv|\.zlogin|\.zlogout|\.profile|config\.fish)(?=\/|$)|(?:^|\/)(?:bravesoftware|google\/chrome[^/]*|chrome[^/]*|chromium[^/]*|firefox|(?:com\.apple\.)?safari|ardia|vivaldi|microsoft edge|opera)(?=\/|$)|(?:^|\/)\.mozilla(?=\/|$)/iu;
@@ -201,7 +140,6 @@ const OPAQUE_COMMANDS = new Set([
 const SEND_COMMANDS = new Set(["nc", "ncat", "netcat", "scp", "sftp", "socat"]);
 const NETWORK_URL = /^[a-z][a-z0-9+.-]*:\/\//iu;
 const REMOTE_TARGET = /^[^/:]+:/u;
-const OPAQUE_WORD = /[\s|;&<>$`]/u;
 
 function runsInlineCode(program: string, words: ReadonlyArray<string>) {
   if (OPAQUE_COMMANDS.has(program)) return true;
@@ -251,9 +189,6 @@ function optionPath(program: string, word: string) {
   return undefined;
 }
 
-/** Codex writes these lines into the action from its structured request; other providers do not. */
-const actionLines = (item: ApprovalItem) => (item.prompt ?? "").split("\n");
-
 /**
  * Check the action and credential floor before applying the workspace restriction.
  * Standing authority can widen the workspace for one action.
@@ -279,7 +214,13 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
   if (request.kind === "permission") {
     return julio("It grants file or network access beyond one action.");
   }
-  const lines = actionLines(item);
+  // Codex prefixes its structured cwd and grant details with the command verbatim.
+  const prompt =
+    action?.type === "command_execution" &&
+    (item.prompt === action.input || item.prompt?.startsWith(action.input + "\n"))
+      ? item.prompt.slice(action.input.length + 1)
+      : item.prompt;
+  const lines = (prompt ?? "").split("\n");
   if (lines.some((line) => line.startsWith("network "))) {
     return julio("It grants network access.");
   }
@@ -308,7 +249,7 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       if (
         PROTECTED_PATH.test(path) ||
         protectedPath(resolved, facts) ||
-        namesCredentialFile(resolved) ||
+        (!inWorkspace && namesCredentialFile(resolved)) ||
         (!inWorkspace && /(?:^|\/)\.git(?:\/|$)/iu.test(resolved)) ||
         floor([resolved]) !== undefined
       )
@@ -327,10 +268,6 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
     if (action?.type !== "command_execution" || action.input.trim() === "") {
       return julio("Its command has not arrived.");
     }
-    const matched = floor([action.input, item.prompt]);
-    if (matched !== undefined) return julio(`It ${matched.reason}.`);
-    if (WINDOWS_PATH.test(action.input))
-      return julio("It uses Windows paths, which a Bot cannot check.");
     const cwdLine = lines
       .find((line) => line.startsWith("cwd "))
       ?.slice(4)
@@ -341,20 +278,49 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       );
     const cwd = cwdLine === undefined ? workspace : resolvePath(cwdLine, workspace, facts.home);
     if (cwd === undefined) return julio("Its working directory cannot be placed.");
-    const parts = commandParts(action.input);
-    if (
-      parts === undefined ||
-      parts.length === 0 ||
-      parts.some((part) => part.some((word) => OPAQUE_WORD.test(word)))
-    )
+    const shellParts = commandParts(action.input);
+    if (shellParts === undefined || shellParts.length === 0)
       return julio("Its command cannot be read reliably.");
+    const parts = [];
+    for (const shellPart of shellParts) {
+      const part = readCommandPart(action.input, shellPart);
+      if (part === undefined) return julio("Its command cannot be read reliably.");
+      parts.push(part);
+    }
+
+    let cursor = 0;
+    const commandChunks = [];
+    for (const { start, end } of parts.flatMap((part) => part.text)) {
+      commandChunks.push(action.input.slice(cursor, start), " ".repeat(end - start));
+      cursor = end;
+    }
+    commandChunks.push(action.input.slice(cursor));
+    const commandText = commandChunks.join("");
+    const matched =
+      floor([commandText, prompt]) ??
+      parts
+        .flatMap(({ invocation }) =>
+          invocation === undefined ? [] : [commandText.slice(invocation.start, invocation.end)],
+        )
+        .map((command) => credentialFloorMatch([command], facts.secretsPaths))
+        .find(Boolean);
+    if (matched !== undefined) return julio(`It ${matched.reason}.`);
+    if (WINDOWS_PATH.test(commandText))
+      return julio("It uses Windows paths, which a Bot cannot check.");
+
     const paths = [cwd];
-    for (const [name, ...words] of parts) {
-      if (!name || name.includes("=")) return julio("Its command cannot be read reliably.");
+    for (const { name, words, redirects, values } of parts) {
+      paths.push(...values, ...redirects.filter((path) => !HARMLESS_PATHS.has(path)));
       const program = name.split("/").at(-1)!;
       if (/^(?:crontab|systemctl|launchctl)$/u.test(program))
         return julio("It manages system startup or scheduled jobs.");
-      if (runsInlineCode(program, words)) return julio("It can run code the server cannot check.");
+      if (
+        runsInlineCode(program, words) ||
+        (program === "git" &&
+          words[0]?.startsWith("-") &&
+          words.some((word) => /^-c|^--(?:config-env|exec-path)(?:=|$)/u.test(word)))
+      )
+        return julio("It can run code the server cannot check.");
       // In a plain `git push <remote> <branch>`, branch names are refs, not file operands.
       const plainGitPush =
         program === "git" &&
@@ -426,13 +392,12 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
     if (parts.length > 1 || verdict.needsAuthority) {
       if (
         parts.some(
-          ([name, ...words]) =>
-            name === undefined ||
+          ({ name, words }) =>
             !KNOWN_COMMANDS.has(name) ||
             ((name === "cp" || name === "ls") &&
               words.some((word) => /^-(?:-[a-z-]*dereference|[^-]*[HL])$/u.test(word))),
         ) ||
-        /[[\]*?{}]/u.test(action.input)
+        /[[\]*?{}]/u.test(commandText)
       )
         return julio("The server cannot check every part or path in this command.");
     }
