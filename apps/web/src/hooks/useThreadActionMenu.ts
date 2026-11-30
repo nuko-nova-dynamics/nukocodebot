@@ -15,6 +15,7 @@ import {
   type ThreadId,
   type ContextMenuSource,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
@@ -31,6 +32,8 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -158,6 +161,10 @@ export function useThreadActionMenu(input: {
       supports,
       snoozePresets,
       canShareWithGuest,
+      canContinueElsewhere:
+        threadCanStartHandoff(thread.handoff) &&
+        !nukoIsBot(thread, true) && // nuko: a Bot stays on its machine
+        readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
       grouping: threadGroupingMenuState(thread),
     });
@@ -281,6 +288,9 @@ export function useThreadActionMenu(input: {
         }
         case "mark-unread":
           markThreadUnread(threadRef);
+          return;
+        case "continue-elsewhere":
+          openThreadHandoffDialog(threadRef);
           return;
         case "share-guest":
           openGuestShareDialog(threadRef);

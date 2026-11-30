@@ -16,8 +16,10 @@ import {
   atomicJson,
   build,
   checked,
+  commandError,
   databasePath,
   git,
+  gitFetch,
   job,
   migrationFile,
   json,
@@ -97,8 +99,12 @@ await job(
       step("Merge upstream main");
       const prior = git(cwd, "rev-parse", "HEAD");
       if (!pendingMerge(cwd)) {
-        run(cwd, "git", ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", tip]);
-        if (!pendingMerge(cwd)) throw new Error("Git did not leave a pending merge.");
+        const mergeArgs = ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", tip];
+        const merging = run(cwd, "git", mergeArgs);
+        if (!pendingMerge(cwd)) {
+          if (merging.status !== 0) throw commandError(cwd, "git", mergeArgs, merging);
+          throw new Error("Git did not leave a pending merge.");
+        }
         const collisions = preserveOwnedBots(cwd, tip);
         prepared.botPaths = collisions;
         save(prepared);
@@ -135,7 +141,7 @@ await job(
         step("Fetch Nuko main and upstream main");
         assertRemote(repo, "origin", sandbox);
         assertRemote(repo, "upstream", sandbox);
-        git(repo, "fetch", "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
+        gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
         const base = git(repo, "rev-parse", "origin/main");
         const tips = fetchUpstream(repo, "upstream");
         result.upstream = tips;

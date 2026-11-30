@@ -9,17 +9,24 @@ import {
   nukoNotifyLevel,
   nukoIsBot,
   nukoReportsTo,
+  type EnvironmentId,
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
-import { type UpdateThreadMetadataInput, updateThreadMetadata } from "../operations/commands.ts";
+import {
+  type UpdateThreadMetadataInput,
+  updateThreadMetadata,
+  type withCommandDispatch,
+} from "../operations/commands.ts";
 import type { EnvironmentThreadShell } from "../state/models.ts";
+import type { ShellCommandReceipt } from "../state/shell.ts";
 import type { NukoRoutineApproval } from "./routines.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
-import { Atom } from "effect/reactivity";
+import type * as Effect from "effect/Effect";
+import { Atom, type AtomRegistry } from "effect/reactivity";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import {
@@ -393,11 +400,22 @@ export function nukoThreadCommands<R, ER>(input: {
     readonly input: { readonly threadId: string };
   }>;
   readonly optimistic: OptimisticLifecycle;
+  readonly withShellReceipt: <I, A, E, R2>(
+    execute: (input: I) => Effect.Effect<A, E, R2>,
+  ) => (
+    input: I,
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) => ReturnType<
+    typeof withCommandDispatch<A, E, R2, NonNullable<ShellCommandReceipt["dispatched"]>>
+  >;
 }) {
   const setNukoBotChain = createEnvironmentCommand(input.runtime, {
     label: "environment-data:commands:thread:set-nuko-bot-chain",
-    execute: (command: UpdateThreadMetadataInput & { readonly nukoBotChain: NukoBotChainUpdate }) =>
-      updateThreadMetadata(command),
+    execute: input.withShellReceipt(
+      (command: UpdateThreadMetadataInput & { readonly nukoBotChain: NukoBotChainUpdate }) =>
+        updateThreadMetadata(command),
+    ),
     scheduler: input.scheduler,
     concurrency: input.concurrency,
   });

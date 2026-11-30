@@ -5,7 +5,15 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import { verifyUpdate } from "./acceptance.ts";
-import { existingBuild, git, pointLink, refreshMaintenance } from "./maintenance.ts";
+import {
+  existingBuild,
+  git,
+  gitFetch,
+  job,
+  json,
+  pointLink,
+  refreshMaintenance,
+} from "./maintenance.ts";
 
 NodeTest.test("build pointers can be switched and restored", () => {
   const root = NodeFS.realpathSync(
@@ -219,3 +227,32 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("a failed git command leaves git's message in the log and the reason", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-git-failure-"));
+  const exitCode = process.exitCode;
+  try {
+    const repo = NodePath.join(root, "repo");
+    NodeFS.mkdirSync(repo);
+    git(repo, "init");
+    const remote =
+      "https://x-access-token:ghp_secret1234567890@127.0.0.1:1/nuko.git?access_token=querysecret987";
+    await job(root, "update", async ({ step }) => {
+      step("Fetch Nuko main");
+      gitFetch(repo, "--no-tags", remote, "main");
+    });
+    const last = json(NodePath.join(root, "update", "last.json"));
+    const log = NodeFS.readFileSync(last.logPath, "utf8");
+    NodeAssert.strict.equal(last.status, "failed");
+    NodeAssert.strict.match(last.reason, /^git failed \(128\): fatal: unable to access/);
+    NodeAssert.strict.match(
+      log,
+      /\$ git fetch --no-tags https:\/\/\*\*\*@127\.0\.0\.1:1\/nuko\.git\?access_token=\*\*\* main/,
+    );
+    NodeAssert.strict.match(log, /stderr:\nfatal: unable to access/);
+    NodeAssert.strict.doesNotMatch(JSON.stringify(last) + log, /ghp_|secret/);
+  } finally {
+    process.exitCode = exitCode;
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
