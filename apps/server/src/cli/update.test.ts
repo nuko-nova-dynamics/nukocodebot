@@ -1030,13 +1030,15 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
       );
       assert.notInclude(error.message, "GitHub");
       assert.notInclude(error.message, "github-token");
+      assert.notInclude(error.message, "source-secret");
     }).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HostProcess.Architecture, "x64"),
       Effect.provideService(HostProcess.Environment, {
         PATH: "",
         GH_TOKEN: "gh-secret",
-        T3CODE_RELEASE_BASE_URL: "https://release.example/download",
+        T3CODE_RELEASE_BASE_URL:
+          "https://user:source-secret@release.example/download?sig=source-secret",
       }),
     ),
   );
