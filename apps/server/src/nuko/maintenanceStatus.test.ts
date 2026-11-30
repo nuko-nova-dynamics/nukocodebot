@@ -1,10 +1,23 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, expect } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as BotService from "../bots/BotService.ts";
@@ -12,8 +25,15 @@ import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
-import type { ThreadManagementSendInput } from "../orchestration-v2/ThreadManagementService.ts";
+import * as CodexAdapter from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { deliverMaintenanceFailures, registerNukoMaintenance } from "./maintenanceStatus.ts";
 
 it.live("returns both maintenance results only to a bot caller", () =>
@@ -94,71 +114,283 @@ it.live("returns both maintenance results only to a bot caller", () =>
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.live("delivers one chief wake when both jobs fail on the same night", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-wakes-" });
-    const firstId = "67c019ba-59cb-4d62-9f61-d077cabcbac5";
-    const secondId = "67c019ba-59cb-4d62-9f61-d077cabcbac6";
-    const report = {
-      night: "2026-11-28",
+const chief = { id: ThreadId.make("chief"), projectId: ProjectId.make("project") };
+const night = "2026-11-28";
+const writeFailure = Effect.fn("test.writeMaintenanceFailure")(function* (
+  queue: string,
+  index: number,
+  overrides: {
+    readonly night?: string;
+    readonly kind?: "update" | "catch-up";
+    readonly status?: "ok";
+  } = {},
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const id = `67c019ba-59cb-4d62-9f61-d077cabcbac${index}`;
+  const file = `${id}.json`;
+  yield* fs.writeFileString(
+    path.join(queue, file),
+    JSON.stringify({
+      id,
+      night,
+      at: `${overrides.night ?? night}T0${index}:00:00.000Z`,
+      kind: "catch-up",
       status: "failed",
       step: "Run changed-file checks",
       reason: null,
       logPath: path.join(queue, "nightly.log"),
       commit: null,
-      upstream: { bots: "b".repeat(40), main: "c".repeat(40) },
-    };
-    const chief = { id: ThreadId.make("chief"), projectId: ProjectId.make("project") };
-    const sent: string[] = [];
-    const send = (input: ThreadManagementSendInput) =>
+      upstream: { main: "c".repeat(40) },
+      ...overrides,
+    }),
+  );
+  return file;
+});
+
+const emptyProjection = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+  getMessagesById: () => Effect.succeed(new Map()),
+});
+
+it.effect("delivers both failed jobs on one night and still honors old markers", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-wakes-" });
+    const sent: ThreadManagementService.ThreadManagementSendInput[] = [];
+    const send = (input: ThreadManagementService.ThreadManagementSendInput) =>
       Effect.sync(() => {
-        sent.push(input.text);
+        sent.push(input);
       });
-    yield* fs.writeFileString(
-      path.join(queue, firstId + ".json"),
-      JSON.stringify({
-        ...report,
-        id: firstId,
-        at: "2026-11-28T09:00:00.000Z",
-        kind: "catch-up",
-      }),
-    );
-    yield* deliverMaintenanceFailures(queue, [firstId + ".json"], chief, send);
+    const retryAfter = new Map<string, number>();
+    const catchUp = yield* writeFailure(queue, 1);
+    yield* deliverMaintenanceFailures(queue, [catchUp], chief, send, retryAfter);
+    const update = yield* writeFailure(queue, 2, { kind: "update" });
+    const repeatedCatchUp = yield* writeFailure(queue, 3);
+    yield* deliverMaintenanceFailures(queue, [update, repeatedCatchUp], chief, send, retryAfter);
 
-    yield* fs.writeFileString(
-      path.join(queue, secondId + ".json"),
-      JSON.stringify({
-        ...report,
-        id: secondId,
-        at: "2026-11-28T10:15:00.000Z",
-        kind: "update",
-        step: "Build server and web app",
-      }),
-    );
-    yield* deliverMaintenanceFailures(queue, [secondId + ".json"], chief, send);
+    expect(sent.map(({ messageId }) => messageId)).toEqual([
+      `nuko-maintenance:${night}-catch-up`,
+      `nuko-maintenance:${night}-update`,
+    ]);
+    expect(sent[0]?.text).toContain("Nuko catch-up failed at Run changed-file checks.");
+    expect(sent[1]?.text).toContain("Nuko update failed at Run changed-file checks.");
 
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain("Nuko catch-up failed at Run changed-file checks.");
-    expect(sent[0]).toContain("Upstream main " + "c".repeat(40));
-    expect(yield* fs.readDirectory(queue)).toEqual(["sent-2026-11-28"]);
-
-    yield* fs.writeFileString(
-      path.join(queue, secondId + ".json"),
-      JSON.stringify({
-        ...report,
-        id: secondId,
-        at: "2026-11-28T10:30:00.000Z",
-        kind: "catch-up",
-        status: "ok",
-        step: null,
-        reason: null,
-        botPaths: ["apps/server/src/bots/Upstream.ts"],
-      }),
+    const legacyNight = "2026-11-29";
+    const legacyMarker = `sent-${legacyNight}`;
+    yield* fs.writeFileString(path.join(queue, legacyMarker), "");
+    const oldUpdate = yield* writeFailure(queue, 4, { night: legacyNight, kind: "update" });
+    const oldCatchUp = yield* writeFailure(queue, 5, { night: legacyNight });
+    const botPaths = yield* writeFailure(queue, 6, { status: "ok", night: legacyNight });
+    yield* deliverMaintenanceFailures(
+      queue,
+      [oldUpdate, oldCatchUp, botPaths],
+      chief,
+      send,
+      retryAfter,
     );
-    yield* deliverMaintenanceFailures(queue, [secondId + ".json"], chief, send);
-    expect(sent).toHaveLength(2);
-    expect(sent[1]).toContain("Nuko catch-up kept ownership of Bot paths changed by upstream.");
-  }).pipe(Effect.provide(NodeServices.layer)),
+    expect(sent).toHaveLength(3);
+    expect(sent[2]?.text).toContain(
+      "Nuko catch-up kept ownership of Bot paths changed by upstream.",
+    );
+    expect((yield* fs.readDirectory(queue)).sort()).toEqual([
+      `sent-${night}-catch-up`,
+      `sent-${night}-update`,
+      legacyMarker,
+      `sent-${legacyNight}-bot-paths`,
+    ]);
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
+);
+
+it.effect(
+  "backs off a failed record for 15 minutes, logs the cause and delivers later records",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-wakes-" });
+      const stuck = yield* writeFailure(queue, 1);
+      const later = yield* writeFailure(queue, 2, { night: "2026-11-29" });
+      const error = new ThreadManagementService.ThreadManagementDurableRunProjectionError({
+        threadId: chief.id,
+        messageId: MessageId.make(`nuko-maintenance:${night}-catch-up`),
+      });
+      const warnings: string[] = [];
+      const logger = Logger.make(({ cause, logLevel }) => {
+        if (logLevel === "Warn") warnings.push(Cause.pretty(cause));
+      });
+      let attempts = 0;
+      const retryAfter = new Map<string, number>();
+      const deliver = (files: string[]) =>
+        deliverMaintenanceFailures(
+          queue,
+          files,
+          chief,
+          (input) =>
+            Effect.suspend(() => {
+              if (!input.messageId.startsWith(`nuko-maintenance:${night}`)) return Effect.void;
+              attempts++;
+              return attempts === 1 ? Effect.fail(error) : Effect.void;
+            }),
+          retryAfter,
+        ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+
+      yield* deliver([stuck, later]);
+      const laterMarker = "sent-2026-11-29-catch-up";
+      expect((yield* fs.readDirectory(queue)).sort()).toEqual([stuck, laterMarker]);
+      expect(attempts).toBe(1);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("ThreadManagementDurableRunProjectionError");
+      expect(warnings[0]).toContain(error.message);
+
+      yield* TestClock.adjust("1 minute");
+      yield* deliver([stuck]);
+      yield* TestClock.adjust("13 minutes");
+      yield* deliver([stuck]);
+      expect(attempts).toBe(1);
+      expect(warnings).toHaveLength(1);
+
+      yield* TestClock.adjust("1 minute");
+      yield* deliver([stuck]);
+      expect(attempts).toBe(2);
+      expect((yield* fs.readDirectory(queue)).sort()).toEqual([
+        `sent-${night}-catch-up`,
+        laterMarker,
+      ]);
+    }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
+);
+
+const instanceId = ProviderInstanceId.make("codex");
+const adapter = {
+  instanceId,
+  driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexAdapter.CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("Maintenance tests do not open a provider session."),
+} satisfies ProviderAdapter.ProviderAdapterV2["Service"];
+const database = SqlitePersistence.layerMemory;
+const replay = ProviderReplayHarness.layerWithRegistry(
+  { name: "nuko-maintenance-replay" },
+  ProviderAdapterRegistry.layerFromAdapters([adapter]),
+  { databaseLayer: database, runEffectWorker: false },
+);
+const layerReplay = Layer.mergeAll(
+  ThreadManagementService.layer.pipe(
+    Layer.provide(replay),
+    Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(database))),
+    Layer.provide(ServerSettings.layerTest()),
+  ),
+  replay,
+  ProjectionStore.layer.pipe(Layer.provide(database), Layer.provide(NodeCrypto.layerDigest)),
+  NodeServices.layer,
+);
+
+const createChief = Effect.gen(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("create-chief"),
+    threadId: chief.id,
+    projectId: chief.projectId,
+    title: "Chief",
+    modelSelection: { instanceId, model: "test" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    botConfig: { enabled: true, muteChildren: false, chief: true },
+    createdBy: "user",
+    creationSource: "server",
+  });
+  return orchestrator;
+});
+
+it.effect("settles a legacy notice whose first send and replay both fail after acceptance", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-wakes-" });
+    const orchestrator = yield* createChief;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const key = `nuko-maintenance:${night}`;
+    const summary = "Nuko update failed at Run changed-file checks.";
+    const legacy = {
+      threadId: chief.id,
+      projectId: chief.projectId,
+      commandId: CommandId.make(key),
+      messageId: MessageId.make(key),
+      text: summary,
+      notification: { source: { kind: "system" }, outcome: "failed", summary },
+      mode: "queue",
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "server",
+    } as const;
+    for (const attempt of ["first send", "replay"]) {
+      const error = yield* Effect.flip(threads.sendToThread(legacy));
+      expect(error, attempt).toBeInstanceOf(
+        ThreadManagementService.ThreadManagementDurableRunProjectionError,
+      );
+      const { messages, runs, turnItems } = yield* orchestrator.getThreadRecords(chief.id, [
+        "messages",
+        "runs",
+        "turnItems",
+      ]);
+      expect(messages, attempt).toMatchObject([{ id: key, role: "user", runId: runs[0]?.id }]);
+      expect(runs, attempt).toMatchObject([{ status: "starting", userMessageId: key }]);
+      expect(turnItems, attempt).toMatchObject([{ type: "notification", summary }]);
+    }
+
+    const pendingUpdate = yield* writeFailure(queue, 1, { kind: "update" });
+    const pendingCatchUp = yield* writeFailure(queue, 2);
+    const sent: MessageId[] = [];
+    yield* deliverMaintenanceFailures(
+      queue,
+      [pendingUpdate, pendingCatchUp],
+      chief,
+      (input) =>
+        threads
+          .sendToThread(input)
+          .pipe(Effect.tap(() => Effect.sync(() => sent.push(input.messageId)))),
+      new Map(),
+    );
+    expect(sent).toEqual([`nuko-maintenance:${night}-catch-up`]);
+    expect((yield* fs.readDirectory(queue)).sort()).toEqual([
+      `sent-${night}-catch-up`,
+      `sent-${night}-update`,
+    ]);
+    const projection = yield* orchestrator.getThreadRecords(chief.id, ["messages", "runs"]);
+    expect(
+      projection.messages.filter((message) => message.id.startsWith("nuko-maintenance:")),
+    ).toHaveLength(2);
+    expect(projection.runs).toHaveLength(2);
+  }).pipe(Effect.provide(layerReplay)),
+);
+
+it.effect("marks a newly accepted notice when its send reports a projection error", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-wakes-" });
+    const orchestrator = yield* createChief;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const retryAfter = new Map<string, number>();
+    const file = yield* writeFailure(queue, 1);
+    const marker = `sent-${night}-catch-up`;
+    yield* deliverMaintenanceFailures(queue, [file], chief, threads.sendToThread, retryAfter);
+    expect(yield* fs.readDirectory(queue)).toEqual([marker]);
+    expect(retryAfter.size).toBe(0);
+
+    // A server can exit after dispatch commits and before the marker is written.
+    yield* fs.remove(path.join(queue, marker));
+    const replay = yield* writeFailure(queue, 2);
+    yield* deliverMaintenanceFailures(
+      queue,
+      [replay],
+      chief,
+      () => Effect.die("A stored notice must not be sent again."),
+      retryAfter,
+    );
+    expect(yield* fs.readDirectory(queue)).toEqual([marker]);
+    const { messages } = yield* orchestrator.getThreadRecords(chief.id, ["messages"]);
+    expect(messages.map(({ id }) => id)).toEqual([`nuko-maintenance:${night}-catch-up`]);
+  }).pipe(Effect.provide(layerReplay)),
 );

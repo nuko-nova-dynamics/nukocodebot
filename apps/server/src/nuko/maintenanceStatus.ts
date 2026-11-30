@@ -5,6 +5,8 @@ import {
   ThreadId,
   nukoChief,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -160,7 +162,11 @@ const handlers = McpToolAccess.toLayer(NukoMaintenanceToolkit, {
   ),
 });
 
-const checkFailures = Effect.fn("NukoMaintenance.checkFailures")(function* () {
+const FAILURE_RETRY_MS = 15 * 60_000;
+
+const checkFailures = Effect.fn("NukoMaintenance.checkFailures")(function* (
+  retryAfter: Map<string, number>,
+) {
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -182,73 +188,127 @@ const checkFailures = Effect.fn("NukoMaintenance.checkFailures")(function* () {
   if (chief?.botConfig?.enabled !== true || chief.archivedAt !== null || chief.deletedAt !== null)
     return;
 
-  yield* deliverMaintenanceFailures(queue, pending, chief, (input) =>
-    threads.sendToThread(input).pipe(Effect.asVoid),
-  );
+  yield* deliverMaintenanceFailures(queue, pending, chief, threads.sendToThread, retryAfter);
 });
 
-export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFailures")(function* <
-  E,
->(
+type SendToThread = ThreadManagementService.ThreadManagementService["Service"]["sendToThread"];
+
+export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFailures")(function* (
   queue: string,
   pending: ReadonlyArray<string>,
-  chief: {
-    id: ThreadId;
-    projectId: ThreadManagementService.ThreadManagementSendInput["projectId"];
-  },
-  send: (input: ThreadManagementService.ThreadManagementSendInput) => Effect.Effect<void, E>,
+  chief: { id: ThreadId; projectId: Parameters<SendToThread>[0]["projectId"] },
+  send: (
+    input: Parameters<SendToThread>[0],
+  ) => Effect.Effect<unknown, Effect.Error<ReturnType<SendToThread>>>,
+  retryAfter: Map<string, number>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const failures = yield* Effect.forEach(pending, (file) =>
-    readStatus(decodeFailure, path.join(queue, file)).pipe(
-      Effect.map((result) => ({ file, result })),
-    ),
+  const projection = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* Clock.currentTimeMillis;
+  for (const [file, retryAt] of retryAfter) {
+    if (retryAt <= now) retryAfter.delete(file);
+  }
+  const defer = (file: string, error: unknown) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.tap((at) => Effect.sync(() => retryAfter.set(file, at + FAILURE_RETRY_MS))),
+      Effect.andThen(
+        Effect.logWarning(
+          "Could not deliver a Nuko maintenance notification.",
+          { file },
+          Cause.fail(error),
+        ),
+      ),
+    );
+  const failures = yield* Effect.forEach(
+    pending.filter((file) => !retryAfter.has(file)),
+    (file) =>
+      fs.readFileString(path.join(queue, file)).pipe(
+        Effect.flatMap(decodeFailure),
+        Effect.map((result) => ({ file, result })),
+        Effect.catch((error) => defer(file, error).pipe(Effect.as(null))),
+      ),
   );
-  failures.sort((left, right) => (left.result?.at ?? "").localeCompare(right.result?.at ?? ""));
-  for (const { file, result } of failures) {
-    if (result === null) continue;
-    const failed = result.status === "failed";
-    const suffix = failed ? result.night : `${result.night}-bot-paths`;
-    const marker = path.join(queue, `sent-${suffix}`);
-    if (!(yield* fs.exists(marker))) {
-      const key = `${NUKO_MAINTENANCE_MESSAGE_PREFIX}${suffix}`;
-      const summary = failed
-        ? `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`
-        : "Nuko catch-up kept ownership of Bot paths changed by upstream.";
-      const upstream = result.upstream.main ? ` Upstream main ${result.upstream.main}.` : "";
-      yield* send({
-        threadId: chief.id,
-        projectId: chief.projectId,
-        commandId: CommandId.make(key),
-        messageId: MessageId.make(key),
-        text: `${summary}${upstream} Read t3_bot_nuko_status for the result, then use send_to_user to tell Julio.`,
-        notification: {
-          source: { kind: "system" },
-          outcome: failed ? "failed" : "updated",
-          summary,
-        },
-        mode: "queue",
-        attachments: [],
-        createdBy: "agent",
-        creationSource: "server",
-      });
-      yield* fs.writeFileString(marker, "");
-    }
-    yield* fs.remove(path.join(queue, file));
+  const ordered = failures
+    .filter((entry) => entry !== null)
+    .sort((left, right) => left.result.at.localeCompare(right.result.at));
+  for (const { file, result } of ordered) {
+    yield* Effect.gen(function* () {
+      const failed = result.status === "failed";
+      const suffix = `${result.night}-${failed ? result.kind : "bot-paths"}`;
+      const marker = path.join(queue, `sent-${suffix}`);
+      // An old marker records the whole night and doesn't identify the job.
+      const marked =
+        (yield* fs.exists(marker)) ||
+        (failed && (yield* fs.exists(path.join(queue, `sent-${result.night}`))));
+      if (!marked) {
+        const key = `${NUKO_MAINTENANCE_MESSAGE_PREFIX}${suffix}`;
+        const id = MessageId.make(key);
+        const legacyId = MessageId.make(`${NUKO_MAINTENANCE_MESSAGE_PREFIX}${result.night}`);
+        const messages = yield* projection.getMessagesById(
+          chief.id,
+          failed ? [id, legacyId] : [id],
+        );
+        const legacy = messages.get(legacyId);
+        const alreadyDelivered =
+          messages.get(id)?.role === "user" ||
+          (failed &&
+            legacy?.role === "user" &&
+            legacy.notification?.summary.startsWith(`Nuko ${result.kind} failed at `) === true);
+        if (!alreadyDelivered) {
+          const summary = failed
+            ? `Nuko ${result.kind} failed at ${result.step ?? "an unknown step"}.`
+            : "Nuko catch-up kept ownership of Bot paths changed by upstream.";
+          const upstream = result.upstream.main ? ` Upstream main ${result.upstream.main}.` : "";
+          yield* send({
+            threadId: chief.id,
+            projectId: chief.projectId,
+            commandId: CommandId.make(key),
+            messageId: id,
+            text: `${summary}${upstream} Read t3_bot_nuko_status for the result, then use send_to_user to tell Julio.`,
+            notification: {
+              source: { kind: "system" },
+              outcome: failed ? "failed" : "updated",
+              summary,
+            },
+            mode: "queue",
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "server",
+          }).pipe(
+            // A started notice has a notification item, which sendToThread's user-item read skips.
+            Effect.catchTags({
+              ThreadManagementDurableRunProjectionError: (error) =>
+                projection
+                  .getMessagesById(chief.id, [id])
+                  .pipe(
+                    Effect.flatMap((messages) =>
+                      messages.get(id)?.role === "user" ? Effect.void : Effect.fail(error),
+                    ),
+                  ),
+            }),
+          );
+        }
+        yield* fs.writeFileString(marker, "");
+      }
+      yield* fs.remove(path.join(queue, file), { force: true });
+    }).pipe(Effect.catch((error) => defer(file, error)));
   }
 });
 
 export function registerNukoMaintenance(
   register: typeof import("../mcp/McpHttpServer.ts").toolkitRegistration,
 ) {
-  const delivery = checkFailures().pipe(
-    Effect.catch(() => Effect.logWarning("Could not deliver a Nuko maintenance notification.")),
-    Effect.andThen(Effect.sleep("1 minute")),
-    Effect.forever,
-    Effect.forkScoped({ startImmediately: true }),
-    Effect.asVoid,
-  );
+  const delivery = Effect.gen(function* () {
+    const retryAfter = new Map<string, number>();
+    return yield* checkFailures(retryAfter).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not check for Nuko maintenance notifications.", cause),
+      ),
+      Effect.andThen(Effect.sleep("1 minute")),
+      Effect.forever,
+    );
+  }).pipe(Effect.forkScoped({ startImmediately: true }), Effect.asVoid);
   const linkHealth = checkLinkHealth().pipe(
     Effect.catchCause((cause) => Effect.logWarning("Could not check Nuko link health.", { cause })),
     Effect.andThen(Effect.sleep(OPEN_WORK_THRESHOLDS.linkProbeEveryMs)),
