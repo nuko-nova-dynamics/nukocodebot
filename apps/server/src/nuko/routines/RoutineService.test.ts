@@ -528,3 +528,33 @@ it.effect("leaves a turn someone else started in the run to the Bot", () => {
     }),
   );
 });
+
+it.effect("ends a waiting run without a result once the Bot continues it", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      world.threads.get(worker)!.pendingBackgroundTasks = [{ taskId: "verify", kind: "command" }];
+      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+      yield* routines.handleRunSettled({ threadId: worker, runId: first.id, outcome: "completed" });
+
+      world.threads.get(worker)!.pendingBackgroundTasks = [];
+      world.startReportRun(worker, { kind: "system" });
+      world.finishRun(worker, "completed", "Looked into it.");
+      yield* routines.reconcile();
+      const after = yield* routineOf(routine.task.id);
+      assert.isNull(after.lastResult);
+      assert.strictEqual(
+        after.lastSkip?.reason,
+        "Someone else continued this run before it had a result.",
+      );
+    }),
+  );
+});

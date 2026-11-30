@@ -447,14 +447,15 @@ const make = Effect.gen(function* () {
   /**
    * The turns that make up a routine run, oldest first: the one its prompt started, then each one
    * its own background work started by reporting back, until a turn someone else started, such as
-   * the Bot following up. A report that never started a turn brings nothing.
+   * the Bot following up (`handedOff`). A report that never started a turn brings nothing.
    */
   const ownRuns = Effect.fn("RoutineService.ownRuns")(function* (occurrence: Occurrence) {
-    if (occurrence.threadId === null) return [];
+    const none = { own: [] as Array<OrchestrationV2Run>, handedOff: false };
+    if (occurrence.threadId === null) return none;
     const { runs } = yield* threads.getThreadRecords(occurrence.threadId, ["runs"]);
     const sorted = runs.toSorted((left, right) => left.ordinal - right.ordinal);
     const first = sorted.findIndex((run) => run.userMessageId === occurrence.messageId);
-    if (first === -1) return [];
+    if (first === -1) return none;
     const { messages } = yield* threads.getThreadRecords(occurrence.threadId, ["messages"], {
       messageIds: sorted.slice(first + 1).map((run) => run.userMessageId),
     });
@@ -468,11 +469,20 @@ const make = Effect.gen(function* () {
         start?.delegatedCompletion === undefined &&
         (source === undefined || !BACKGROUND_REPORT_SOURCES.has(source))
       )
-        break;
+        return { own, handedOff: true };
       own.push(run);
     }
-    return own;
+    return { own, handedOff: false };
   });
+
+  /** A run someone else continued before it had a result ends without one. */
+  const abandonHandedOff = (occurrence: Occurrence) =>
+    markOccurrence(
+      sql,
+      occurrence.occurrenceId,
+      "abandoned",
+      "Someone else continued this run before it had a result.",
+    ).pipe(Effect.andThen(notify));
 
   const finish = Effect.fn("RoutineService.finish")(function* (
     occurrence: Occurrence,
@@ -571,8 +581,12 @@ const make = Effect.gen(function* () {
       const occurrence = yield* findOccurrenceByThread(sql, threadId);
       if (occurrence === null) return false;
       // A later turn someone else started, such as the Bot following up, is upstream's to report.
-      const run = (yield* ownRuns(occurrence)).find((candidate) => candidate.id === runId);
-      if (run === undefined) return false;
+      const { own, handedOff } = yield* ownRuns(occurrence);
+      const run = own.find((candidate) => candidate.id === runId);
+      if (run === undefined) {
+        if (handedOff) yield* abandonHandedOff(occurrence);
+        return false;
+      }
       // Replays and the reconcile pass record nothing twice; the run is still handled.
       yield* finish(occurrence, run, outcome);
       return true;
@@ -707,9 +721,13 @@ const make = Effect.gen(function* () {
         occurrence = (yield* findOccurrence(sql, occurrence.occurrenceId)) ?? occurrence;
       }
       if (occurrence.state === "running" && occurrence.threadId !== null) {
-        const run = (yield* ownRuns(occurrence).pipe(Effect.orElseSucceed(() => []))).at(-1);
+        const { own, handedOff } = yield* ownRuns(occurrence).pipe(
+          Effect.orElseSucceed(() => ({ own: [], handedOff: false })),
+        );
+        const run = own.at(-1);
+        if (handedOff) yield* abandonHandedOff(occurrence);
         // Settled while the server was down, or just before its end was recorded.
-        if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
+        else if (run !== undefined && ThreadManagementService.isTerminalRunStatus(run.status)) {
           yield* finish(occurrence, run, terminalOutcome(run.status));
         }
       }
