@@ -23,6 +23,8 @@ export const StandbyChatCopy = Schema.Struct({
 });
 export type StandbyChatCopy = typeof StandbyChatCopy.Type;
 
+export const maxStandbyFailureReasonLength = 240;
+
 export const StandbyExchange = Schema.Struct({
   messageId: MessageId,
   text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_000)),
@@ -30,6 +32,9 @@ export const StandbyExchange = Schema.Struct({
   reply: Schema.NullOr(Schema.String.check(Schema.isMaxLength(32_000))),
   status: Schema.Literals(["pending", "answered", "interrupted", "failed"]),
   memoryUnavailable: Schema.Boolean,
+  failureReason: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(maxStandbyFailureReasonLength)),
+  ),
 });
 export type StandbyExchange = typeof StandbyExchange.Type;
 

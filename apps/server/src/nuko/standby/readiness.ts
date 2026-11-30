@@ -1,33 +1,16 @@
 import * as Effect from "effect/Effect";
 
-import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import { banksForBot } from "../memory/banks.ts";
 import { configuredMemory } from "../memory/config.ts";
 import { recallBanks } from "../memory/hindsight.ts";
 import { standbyError } from "./peerCopy.ts";
 import type { StandbySnapshot } from "./snapshot.ts";
+import { standbyReplyModel } from "./standbyReply.ts";
 
 export const checkStandbyReadiness = Effect.fn("StandbyCopy.checkReadiness")(function* (
   snapshot: StandbySnapshot,
 ) {
-  const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
-  const instances = yield* registry.listInstances;
-  const model = snapshot.modelSelection.model;
-  const candidates = instances.filter(
-    (instance) => instance.driverKind === snapshot.providerDriver && instance.enabled,
-  );
-  const available = yield* Effect.forEach(candidates, (instance) => instance.snapshot.getSnapshot);
-  if (
-    !available.some(
-      (provider) =>
-        provider.installed &&
-        provider.status !== "error" &&
-        provider.status !== "disabled" &&
-        provider.auth.status !== "unauthenticated" &&
-        provider.models.some(({ slug, aliases }) => slug === model || aliases?.includes(model)),
-    )
-  )
-    return yield* standbyError("Set up the bot's provider and model on the standby.");
+  yield* standbyReplyModel(snapshot);
 
   const config = configuredMemory;
   const expected = snapshot.banks;

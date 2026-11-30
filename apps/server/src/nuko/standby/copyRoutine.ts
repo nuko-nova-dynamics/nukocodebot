@@ -46,7 +46,7 @@ export const RoutineCopy = Schema.Struct({
   ),
 });
 
-export const selection = ({ instanceId, model }: typeof Selection.Type) => ({ instanceId, model });
+const selection = ({ instanceId, model }: typeof Selection.Type) => ({ instanceId, model });
 
 const safeSchedule = (schedule: ScheduledTaskSchedule | ScheduledTaskUpsertSchedule) =>
   schedule.type === "webhook" ? { type: "webhook" as const } : schedule;

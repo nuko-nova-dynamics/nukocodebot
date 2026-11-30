@@ -1,4 +1,4 @@
-import { CommandId, type StandbyExchange, ThreadId } from "@t3tools/contracts";
+import { CommandId, type ServerProvider, type StandbyExchange, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -6,33 +6,55 @@ import * as Path from "effect/Path";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
-import * as ServerSettings from "../../serverSettings.ts";
+import { hasClaudeManagedMcpConfig } from "../../provider/Drivers/ClaudeHome.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
 import { banksForBot } from "../memory/banks.ts";
 import { configuredMemory } from "../memory/config.ts";
 import { recallBanks } from "../memory/hindsight.ts";
+import {
+  checkedOutput,
+  chooseToolFreeModel,
+  generationFailure,
+  logGenerationFailure,
+  signInForStandby,
+  unavailableToolFreeModel,
+} from "./generation.ts";
 import type { Enrollment } from "./peerCopy.ts";
 import { standbyError } from "./peerCopy.ts";
 import { standbyReplyPrompt } from "./replyPrompt.ts";
 import type { StandbySnapshot } from "./snapshot.ts";
+
+const providerReady = (provider: ServerProvider) =>
+  provider.installed && provider.status !== "error" && provider.status !== "disabled";
 
 const selectNativeModel = Effect.fn("StandbyChat.selectNativeModel")(function* (
   copy: StandbySnapshot,
 ) {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const instances = yield* registry.listInstances;
-  for (const instance of instances) {
+  const preferred = instances.find(
+    (instance) => instance.instanceId === copy.modelSelection.instanceId,
+  );
+  const candidates = preferred
+    ? [preferred, ...instances.filter((instance) => instance !== preferred)]
+    : instances;
+  let needsSignIn = false;
+  for (const instance of candidates) {
     if (instance.driverKind !== copy.providerDriver || !instance.enabled) continue;
     const provider = yield* instance.snapshot.getSnapshot;
     const model = provider.models.find(
       ({ slug, aliases }) =>
         slug === copy.modelSelection.model || aliases?.includes(copy.modelSelection.model),
     );
-    if (provider.installed && provider.auth.status !== "unauthenticated" && model !== undefined) {
-      return { instanceId: instance.instanceId, model: model.slug };
+    if (!provider.installed || model === undefined) continue;
+    if (provider.auth.status === "unauthenticated") {
+      needsSignIn = true;
+      continue;
     }
+    if (providerReady(provider)) return { instanceId: instance.instanceId, model: model.slug };
   }
-  return yield* standbyError("The bot's model is unavailable on standby.");
+  if (needsSignIn) return yield* standbyError("Sign in to this bot’s provider on standby.");
+  return yield* standbyError("Set up the bot’s provider and model on standby.");
 });
 
 export const ensureStandInThread = Effect.fn("StandbyChat.ensureThread")(
@@ -63,26 +85,34 @@ export const ensureStandInThread = Effect.fn("StandbyChat.ensureThread")(
     });
     return localThreadId;
   },
-  Effect.mapError(() => standbyError("The standby could not prepare this bot’s chat.")),
+  Effect.mapError((error) =>
+    error._tag === "StandbyError"
+      ? error
+      : standbyError("The standby could not prepare this bot’s chat."),
+  ),
 );
 
-export const standbyReplyModel = Effect.fn("StandbyChat.replyModel")(
-  function* () {
-    const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
-    const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
-    const selection = settings.textGenerationModelSelection;
-    const textGenerator = settings.textGenerators[selection.instanceId];
-    const instance = yield* registry.getInstance(selection.instanceId);
-    if (
-      textGenerator?.enabled === true ||
-      (instance?.enabled === true && instance.textGeneration.generateStandbySummary !== undefined)
-    ) {
-      return selection;
+export const standbyReplyModel = Effect.fn("StandbyChat.replyModel")(function* (
+  copy: StandbySnapshot,
+) {
+  const native = yield* selectNativeModel(copy);
+  const { selection, instance } = yield* chooseToolFreeModel(
+    { ...copy.modelSelection, ...native },
+    "standby",
+  );
+  if (instance) {
+    const provider = yield* instance.snapshot.getSnapshot;
+    if (provider.auth.status === "unauthenticated") return yield* signInForStandby();
+    if (!providerReady(provider))
+      return yield* standbyError("Set up the selected text generation provider on standby.");
+    if (instance.driverKind === "claudeAgent" && (yield* hasClaudeManagedMcpConfig())) {
+      return yield* standbyError(
+        "Choose another text generation provider because Claude requires managed tools on this machine.",
+      );
     }
-    return yield* standbyError("Choose a tool-free text generation model on standby.");
-  },
-  Effect.mapError(() => standbyError("Choose a tool-free text generation model on standby.")),
-);
+  }
+  return selection;
+});
 
 export const generateStandbyReply = Effect.fn("StandbyChat.generateReply")(
   function* (copy: StandbySnapshot, past: readonly StandbyExchange[], text: string) {
@@ -90,9 +120,8 @@ export const generateStandbyReply = Effect.fn("StandbyChat.generateReply")(
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-standby-reply-" });
-    const modelSelection = yield* standbyReplyModel();
-    if (generation.generateStandbySummary === undefined)
-      return yield* standbyError("Choose a tool-free text generation model on standby.");
+    const modelSelection = yield* standbyReplyModel(copy);
+    if (generation.generateStandbySummary === undefined) return yield* unavailableToolFreeModel();
 
     const bankIds = [copy.banks.own, copy.banks.shared, ...copy.banks.archives];
     const assigned =
@@ -113,17 +142,25 @@ export const generateStandbyReply = Effect.fn("StandbyChat.generateReply")(
       recalled.matches,
       memoryUnavailable,
     );
-    const result = yield* generation.generateStandbySummary({
-      cwd: path.resolve(cwd),
-      modelSelection,
-      prompt,
-    });
-    const reply = result.summary.trim();
-    if (reply === "" || Buffer.byteLength(reply, "utf8") > 32_000)
-      return yield* standbyError("The standby model returned an empty or oversized reply.");
+    const { summary } = yield* generation
+      .generateStandbySummary({
+        cwd: path.resolve(cwd),
+        modelSelection,
+        prompt,
+      })
+      .pipe(Effect.mapError((error) => generationFailure(error, "reply")));
+    const reply = yield* checkedOutput(summary, "reply", 32_000);
     return { reply, memoryUnavailable };
   },
   Effect.scoped,
-  Effect.timeout("45 seconds"),
-  Effect.mapError(() => standbyError("The standby could not finish this reply.")),
+  Effect.mapError((error) =>
+    error._tag === "StandbyError"
+      ? error
+      : standbyError("The standby could not prepare a temporary directory for the reply."),
+  ),
+  Effect.timeoutOrElse({
+    duration: "45 seconds",
+    orElse: () => Effect.fail(standbyError("The model took too long to generate the reply.")),
+  }),
+  Effect.tapError(logGenerationFailure),
 );

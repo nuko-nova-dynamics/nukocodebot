@@ -1,12 +1,23 @@
-import { StandbyError, ThreadId } from "@t3tools/contracts";
+import {
+  type ModelSelection,
+  type StandbyError,
+  type TextGenerationError,
+  ThreadId,
+} from "@t3tools/contracts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeOS from "node:os";
 
-import { ServerSettingsService } from "../../serverSettings.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
+import {
+  checkedOutput,
+  chooseToolFreeModel,
+  logGenerationFailure,
+  generationFailure,
+  unavailableToolFreeModel,
+} from "./generation.ts";
 import { readHandBackBatch } from "./handBack.ts";
 import { standbySummaryPrompt, type Excerpt } from "./summaryPrompt.ts";
 
@@ -134,10 +145,12 @@ export const readChatBatch = Effect.fn("Standby.readChatBatch")(function* (
   return { entries, cursor, coveredAt };
 });
 
-export const rewriteStandbySummary = Effect.fn("Standby.rewriteSummary")(function* <E, R>(
+export const rewriteStandbySummary = Effect.fn("Standby.rewriteSummary")(function* <R>(
   previous: StandbySummary | null,
   batch: Effect.Success<ReturnType<typeof readChatBatch>> & { readonly handBackThrough?: number },
-  generate: (prompt: string) => Effect.Effect<{ summary: string }, E, R>,
+  generate: (
+    prompt: string,
+  ) => Effect.Effect<{ summary: string }, StandbyError | TextGenerationError, R>,
 ) {
   const prior = previous ?? empty;
   const progress = {
@@ -146,22 +159,18 @@ export const rewriteStandbySummary = Effect.fn("Standby.rewriteSummary")(functio
     ...(batch.handBackThrough === undefined ? {} : { handBackThrough: batch.handBackThrough }),
   };
   if (!batch.entries.length) return { ...prior, ...progress };
-  const result = yield* generate(standbySummaryPrompt(prior.text, batch.entries)).pipe(
-    Effect.map((reply) => reply.summary.trim()),
-    Effect.orElseSucceed(() => ""),
+  return yield* generate(standbySummaryPrompt(prior.text, batch.entries)).pipe(
+    Effect.mapError((error) => generationFailure(error, "summary")),
+    Effect.flatMap(({ summary }) => checkedOutput(summary, "summary", SUMMARY_BYTES)),
+    Effect.map((text) => ({ ...prior, text, ...progress })),
+    Effect.tapError(logGenerationFailure),
+    Effect.catch((error) => (previous?.text ? Effect.succeed(previous) : Effect.fail(error))),
   );
-  if (!result || Buffer.byteLength(result, "utf8") > SUMMARY_BYTES) {
-    if (previous?.text) return previous;
-    return yield* new StandbyError({
-      message:
-        "Home could not summarize this bot’s chat. Check the text generation model in Settings and choose one that can run without tools.",
-    });
-  }
-  return { ...prior, text: result, ...progress };
 });
 
 export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function* (
   bot: ThreadId,
+  botModel: ModelSelection,
   greets: boolean,
   previous: StandbySummary | null,
 ) {
@@ -182,12 +191,11 @@ export const updateStandbySummary = Effect.fn("Standby.updateSummary")(function*
     batch,
     Effect.fn("Standby.generateSummary")(function* (prompt) {
       const generator = yield* TextGeneration;
-      const settings = yield* (yield* ServerSettingsService).getSettings;
-      if (!generator.generateStandbySummary)
-        return yield* Effect.fail("No tool-free text generator");
+      if (!generator.generateStandbySummary) return yield* unavailableToolFreeModel();
+      const { selection } = yield* chooseToolFreeModel(botModel, "home");
       return yield* generator.generateStandbySummary({
         cwd: NodeOS.tmpdir(),
-        modelSelection: settings.textGenerationModelSelection,
+        modelSelection: selection,
         prompt,
       });
     }),

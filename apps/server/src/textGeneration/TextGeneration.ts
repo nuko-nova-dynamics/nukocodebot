@@ -20,6 +20,7 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import { standbyTextGenerator } from "../nuko/standby/generation.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 export type {
@@ -47,7 +48,6 @@ type TextGenerationOp =
   | "generateBranchName"
   | "generateThreadTitle"
   | "generateReviewGuide"
-  | "generateStandbySummary" // nuko:
   | "generateTranscriptionPostProcessing";
 
 const resolveInstance = (
@@ -175,22 +175,7 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
-    // nuko: Use the environment's selected instance. A runner with tools cannot summarize a bot's chat.
-    generateStandbySummary: Effect.fn("TextGeneration.generateStandbySummary")(function (input) {
-      return generate(
-        "generateStandbySummary",
-        input.modelSelection,
-        null,
-        (service, modelSelection) =>
-          service.generateStandbySummary?.({ ...input, modelSelection }) ??
-          Effect.fail(
-            new TextGenerationError({
-              operation: "generateStandbySummary",
-              detail: "The selected model cannot generate a standby summary with tools disabled.",
-            }),
-          ),
-      );
-    }),
+    generateStandbySummary: standbyTextGenerator(registry, installationGate, textGenerators), // nuko:
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

@@ -1,10 +1,19 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  TextGenerationError,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { fromRunner } from "@t3tools/provider-core/server/textGenerationOperations";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
@@ -29,22 +38,54 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("standby chat", (it) 
         exchanges: [],
       };
       const prompts: string[] = [];
-      const generator = Layer.merge(
-        ServerSettings.layerTest(),
+      const botModel = {
+        instanceId: ProviderInstanceId.make("home-claude"),
+        model: "fixture-model",
+      };
+      const codexModel = { instanceId: ProviderInstanceId.make("codex"), model: "fixture-codex" };
+      const instance = {
+        enabled: true,
+        textGeneration: fromRunner("Fixture", () => Effect.die("capability only"), {
+          toolFree: true,
+        }),
+      } as ProviderInstance;
+      const generator = Layer.mergeAll(
+        ServerSettings.layerTest({
+          textGenerationModelSelection: codexModel,
+          providerInstances: {
+            [codexModel.instanceId]: { driver: ProviderDriverKind.make("codex"), config: {} },
+          },
+        }),
+        Layer.mock(ProviderInstanceRegistry)({
+          getInstance: (id) => Effect.succeed(id === botModel.instanceId ? instance : undefined),
+        }),
         Layer.mock(TextGeneration)({
-          generateStandbySummary: ({ prompt }) => {
+          generateStandbySummary: ({ modelSelection, prompt }) => {
+            assert.deepEqual(modelSelection, botModel);
             prompts.push(prompt);
             return Effect.succeed({ summary: "ACME-71 needs a signature." });
           },
         }),
       );
       yield* importHandBack(sql, thread, record);
-      const first = yield* updateStandbySummary(thread, true, null).pipe(Effect.provide(generator));
+      const first = yield* updateStandbySummary(thread, botModel, true, null).pipe(
+        Effect.provide(generator),
+      );
       yield* importHandBack(sql, thread, record);
-      const next = yield* updateStandbySummary(thread, true, first).pipe(Effect.provide(generator));
+      const next = yield* updateStandbySummary(thread, botModel, true, first).pipe(
+        Effect.provide(generator),
+      );
       assert.deepEqual(next, first);
       assert.include(prompts[0]!, record.summary);
       assert.lengthOf(prompts, 1);
+      const refused = yield* updateStandbySummary(thread, codexModel, true, null).pipe(
+        Effect.provide(generator),
+        Effect.flip,
+      );
+      assert.equal(
+        refused.message,
+        "Choose a text generation model in Settings on home that can run without tools.",
+      );
     }),
   );
   it.effect(
@@ -112,14 +153,28 @@ it.effect(
         cursor: "2.0.0",
         coveredAt: time,
       };
-      for (const generate of [
-        () => Effect.fail("offline"),
-        () => Effect.succeed({ summary: "界".repeat(2_667) }),
-      ]) {
+      for (const [generate, message] of [
+        [
+          () =>
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generateStandbySummary",
+                detail:
+                  "Claude CLI command failed: Not logged in · Please run /login (fixture-token)",
+              }),
+            ),
+          "Sign in to the selected text generation provider on this machine.",
+        ],
+        [
+          () => Effect.succeed({ summary: "界".repeat(2_667) }),
+          "The model returned a summary that was too long.",
+        ],
+        [() => Effect.succeed({ summary: " " }), "The model returned an empty summary."],
+      ] as const) {
         assert.deepEqual(yield* rewriteStandbySummary(previous, batch, generate), previous);
         assert.equal(
-          (yield* Effect.flip(rewriteStandbySummary(null, batch, generate)))._tag,
-          "StandbyError",
+          (yield* Effect.flip(rewriteStandbySummary(null, batch, generate))).message,
+          message,
         );
       }
       const noGeneration = () => Effect.die("No new chat needs generation");

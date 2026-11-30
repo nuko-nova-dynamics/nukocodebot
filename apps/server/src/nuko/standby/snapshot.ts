@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   IsoDateTime,
   ProviderDriverKind,
+  ProviderOptionSelections,
   RunId,
   StandbyError,
   ThreadBotConfig,
@@ -29,7 +30,7 @@ import { configuredMemory } from "../memory/config.ts";
 import { RoutineService } from "../routines/RoutineService.ts";
 import { activeOccurrences } from "../routines/routineStore.ts";
 import { readBotCopyFiles } from "./botFiles.ts";
-import { RoutineCopy, Selection, copyRoutine, selection } from "./copyRoutine.ts";
+import { RoutineCopy, Selection, copyRoutine } from "./copyRoutine.ts";
 import { StandbySummary, updateStandbySummary } from "./summary.ts";
 
 const Identity = Schema.Struct({
@@ -68,7 +69,10 @@ export const StandbySnapshot = Schema.Struct({
     archives: Schema.Array(Schema.String),
     chiefOwnBanks: Schema.Array(Schema.Struct({ botThreadId: ThreadId, own: Schema.String })),
   }),
-  modelSelection: Selection,
+  modelSelection: Schema.Struct({
+    ...Selection.fields,
+    options: Schema.optionalKey(ProviderOptionSelections),
+  }),
   providerDriver: ProviderDriverKind,
   summary: StandbySummary,
 });
@@ -195,8 +199,13 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
       archives: banks.archives,
       chiefOwnBanks,
     },
-    modelSelection: selection(thread.modelSelection),
+    modelSelection: thread.modelSelection,
     providerDriver: instance.driverKind,
-    summary: yield* updateStandbySummary(botThreadId, botConfig.greets === true, previousSummary),
+    summary: yield* updateStandbySummary(
+      botThreadId,
+      thread.modelSelection,
+      botConfig.greets === true,
+      previousSummary,
+    ),
   } satisfies StandbySnapshot;
 });

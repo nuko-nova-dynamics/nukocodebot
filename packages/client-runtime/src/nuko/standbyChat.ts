@@ -309,7 +309,7 @@ export function answeredOnStandbyLabel(resolve: MFunctionType = mFallback): stri
 
 /** The note under an exchange; none for one that was answered normally. */
 export function exchangeNote(
-  exchange: Pick<StandbyExchange, "status" | "memoryUnavailable">,
+  exchange: Pick<StandbyExchange, "status" | "memoryUnavailable" | "failureReason">,
   resolve: MFunctionType = mFallback,
 ): string | null {
   switch (exchange.status) {
@@ -318,7 +318,7 @@ export function exchangeNote(
     case "interrupted":
       return resolve(msg("Interrupted before it finished"));
     case "failed":
-      return resolve(msg("No reply: the standby could not answer"));
+      return exchange.failureReason ?? resolve(msg("No reply: the standby could not answer"));
     case "answered":
       return exchange.memoryUnavailable ? resolve(msg("Answered without memory")) : null;
   }

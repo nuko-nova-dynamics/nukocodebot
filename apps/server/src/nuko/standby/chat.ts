@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  maxStandbyFailureReasonLength,
   type StandbyBotRef,
   type StandbyChatCopy,
   type StandbyChatGetInput,
@@ -210,7 +211,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
     );
     const replyModelError =
       permission === null && canAnswerFromStandby(contact, monotonicNow())
-        ? yield* standbyReplyModel().pipe(
+        ? yield* standbyReplyModel(snapshot).pipe(
             Effect.provideContext(context),
             Effect.match({ onSuccess: () => null, onFailure: (error) => error.message }),
           )
@@ -327,7 +328,7 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
               "The standby chat is full. It can continue after home receives these messages.",
             );
           const copy = yield* readCopy(row);
-          yield* standbyReplyModel().pipe(Effect.provideContext(context));
+          yield* standbyReplyModel(copy).pipe(Effect.provideContext(context));
           const localThread = yield* ensureStandInThread(pair, copy).pipe(
             Effect.provideContext(context),
           );
@@ -355,7 +356,11 @@ export const makeStandbyChat = Effect.fn("StandbyChat.make")(function* (
                 generateStandbyReply(copy, history, input.text).pipe(
                   Effect.provideContext(context),
                   Effect.match({
-                    onFailure: (): StandbyExchange => ({ ...exchange, status: "failed" }),
+                    onFailure: (error): StandbyExchange => ({
+                      ...exchange,
+                      status: "failed",
+                      failureReason: error.message.slice(0, maxStandbyFailureReasonLength),
+                    }),
                     onSuccess: ({ reply, memoryUnavailable }): StandbyExchange => ({
                       ...exchange,
                       reply,

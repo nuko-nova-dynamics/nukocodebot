@@ -183,6 +183,16 @@ describe("labels", () => {
     expect(exchangeNote({ status: "interrupted", memoryUnavailable: false })).toBe(
       "Interrupted before it finished",
     );
+    expect(exchangeNote({ status: "failed", memoryUnavailable: false })).toBe(
+      "No reply: the standby could not answer",
+    );
+    expect(
+      exchangeNote({
+        status: "failed",
+        memoryUnavailable: false,
+        failureReason: "Sign in to the selected text generation provider on this machine.",
+      }),
+    ).toBe("Sign in to the selected text generation provider on this machine.");
     expect(exchangeNote({ status: "answered", memoryUnavailable: false })).toBeNull();
     expect(exchangeNote({ status: "answered", memoryUnavailable: true })).toBe(
       "Answered without memory",
