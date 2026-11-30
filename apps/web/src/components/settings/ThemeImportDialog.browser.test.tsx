@@ -462,9 +462,9 @@ it("names a duplicated theme in the UI language", async () => {
     </GTProvider>,
   );
 
-  await page.getByRole("button", { name: "T3 Code duplizieren" }).click();
+  await page.getByRole("button", { name: "Nuko duplizieren" }).click();
 
-  expect(useThemeEditorStore.getState().session?.seedName).toBe("T3 Code Kopie");
+  expect(useThemeEditorStore.getState().session?.seedName).toBe("Nuko Kopie");
 });
 
 it.each(["failed read", "batch install"])(
