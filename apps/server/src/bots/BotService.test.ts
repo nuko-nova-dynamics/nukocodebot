@@ -1090,6 +1090,124 @@ it.effect(
   },
 );
 
+it.effect(
+  "a delivery held in the queue after its provider is disabled releases the worker end with one wake",
+  () => {
+    const { orchestration, leader, worker, record } = setupWorker();
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      worker.pendingBackgroundTasks = [];
+      const owner = yield* record(1, "monitor");
+      const task = completionTask(
+        worker.id,
+        owner.runId,
+        yield* DateTime.now,
+        "completed",
+        "claimed",
+      );
+      orchestration.subagents.set(worker.id, [task]);
+      const ownerFile = orchestration.workerRuns.get(owner.runId)!;
+      const messageId = MessageId.make("disabled-delivery");
+      orchestration.workerRuns.set(owner.runId, {
+        ...ownerFile,
+        run: {
+          ...ownerFile.run,
+          delegatedCompletion: {
+            disposition: "open",
+            nextGeneration: 2,
+            delivery: { generation: 1, messageId, taskIds: [task.id] },
+          },
+        },
+      });
+      const queued: OrchestrationV2Run = {
+        ...(ownerFile.run as OrchestrationV2Run),
+        id: RunId.make("run:disabled-delivery"),
+        ordinal: 2,
+        status: "queued",
+        userMessageId: messageId,
+        startedAt: null,
+        completedAt: null,
+      };
+      const queue = (run: OrchestrationV2Run) =>
+        orchestration.workerRuns.set(run.id, {
+          threadId: worker.id,
+          run,
+          messages: [
+            {
+              id: messageId,
+              runId: run.id,
+              role: "user",
+              delegatedCompletion: { parentRunId: owner.runId, taskIds: [task.id], generation: 1 },
+            },
+          ],
+        });
+      queue(queued);
+      yield* bots.handleMilestone(owner);
+      assert.lengthOf(orchestration.sent, 0, "a queued delivery holds the end");
+
+      const held = { ...queued, queueHeld: true };
+      queue(held);
+      const candidate = yield* bots.settledAfterBackgroundWork({
+        id: EventId.make("delivery-queue-held"),
+        type: "run.updated",
+        threadId: worker.id,
+        runId: held.id,
+        occurredAt: yield* DateTime.now,
+        payload: held,
+      });
+      if (candidate !== undefined) yield* bots.handleMilestone(candidate, true);
+      yield* releaseWorkerEnd(bots, worker.id);
+      yield* recoverEnds(bots);
+      assert.deepStrictEqual(
+        orchestration.sent.map(({ commandId }) => commandId),
+        [`bot-wake:run:${owner.runId}:${leader.id}`],
+      );
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect("a rolled-back run's reserved delivery does not hold a later worker end", () => {
+  const { orchestration, leader, worker, record } = setupWorker();
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const sql = yield* SqlClient;
+    worker.pendingBackgroundTasks = [];
+    yield* TestClock.adjust("1 second");
+    const rolledBack = yield* record(1, "monitor", "", false);
+    const file = orchestration.workerRuns.get(rolledBack.runId)!;
+    const delegatedCompletion = {
+      disposition: "open" as const,
+      nextGeneration: 2,
+      delivery: { generation: 1, messageId: MessageId.make("no-run"), taskIds: [] as NodeId[] },
+    };
+    const task = completionTask(
+      worker.id,
+      rolledBack.runId,
+      yield* DateTime.now,
+      "completed",
+      "claimed",
+    );
+    delegatedCompletion.delivery.taskIds.push(task.id);
+    orchestration.subagents.set(worker.id, [task]);
+    orchestration.workerRuns.set(rolledBack.runId, {
+      ...file,
+      run: { ...file.run, status: "rolled_back", delegatedCompletion },
+    });
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+      VALUES (${rolledBack.runId}, ${worker.id}, 1, 'codex', 'rolled_back',
+        ${rolledBack.occurredAt}, ${rolledBack.occurredAt}, ${JSON.stringify({ delegatedCompletion })})
+    `;
+    const end = yield* record(2, "monitor");
+    yield* bots.handleMilestone(end);
+    assert.deepStrictEqual(
+      orchestration.sent.map(({ commandId }) => commandId),
+      [`bot-wake:run:${end.runId}:${leader.id}`],
+    );
+  }).pipe(provideBots(orchestration));
+});
+
 it.effect.each([
   { outcome: "completed", status: "completed" },
   { outcome: "failed", status: "failed" },

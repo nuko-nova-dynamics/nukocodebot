@@ -85,6 +85,7 @@ export const makeOrchestration = () => {
         | "delegatedCompletion"
         | "status"
         | "providerInstanceId"
+        | "queueHeld"
       >;
       messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
     }

@@ -1,11 +1,14 @@
 import type {
+  OrchestrationV2Run,
   OrchestrationV2StoredEvent,
   ProviderInstanceId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import type { SqlClient } from "effect/sql/SqlClient";
 
 export const ensureWorkerHeldEnds = (sql: SqlClient) => sql`
@@ -27,6 +30,7 @@ type StagedEnd = {
 };
 
 type LiveEnd = StagedEnd & { readonly ordinal: number };
+type CompletedEnd = { readonly run: OrchestrationV2Run; readonly completedAt: string };
 const liveFallbacks = new WeakMap<SqlClient, Map<ThreadId, LiveEnd>>();
 
 export const makeWorkerHeldEnds = (sql: SqlClient) => ({
@@ -78,88 +82,98 @@ export const openWorkerDeliveryOwners = (sql: SqlClient, threadId: ThreadId, run
       AND json_type(payload_json, '$.delegatedCompletion.delivery') = 'object'
   `;
 
+const stageableEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>) =>
+  sql<{ kind: "run" | "thread"; id: string }>`
+    SELECT 'run' AS kind, run_id AS id FROM orchestration_v2_projection_runs
+    WHERE status = 'completed' AND ${sql.in(
+      "run_id",
+      ends.map(({ run }) => run.id),
+    )}
+    UNION ALL
+    SELECT 'thread' AS kind, thread_id AS id FROM orchestration_v2_projection_threads
+    WHERE json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      AND ${sql.in(
+        "thread_id",
+        ends.map(({ run }) => run.threadId),
+      )}
+  `.pipe(
+    Effect.map((rows) => {
+      const skipped = new Set(rows.map(({ kind, id }) => `${kind}:${id}`));
+      return ends.filter(
+        ({ run }) => !skipped.has(`run:${run.id}`) && !skipped.has(`thread:${run.threadId}`),
+      );
+    }),
+  );
+
+const stageEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      yield* ensureWorkerHeldEnds(sql);
+      const written = [];
+      for (const { run, completedAt } of ends) {
+        const rows = yield* sql<{ runId: RunId }>`
+          INSERT INTO nuko_worker_held_ends (thread_id, run_id, ordinal, completed_at, provider_instance_id)
+          VALUES (${run.threadId}, ${run.id}, ${run.ordinal}, ${completedAt}, ${run.providerInstanceId})
+          ON CONFLICT(thread_id) DO UPDATE SET
+            run_id = excluded.run_id,
+            ordinal = excluded.ordinal,
+            completed_at = excluded.completed_at,
+            provider_instance_id = excluded.provider_instance_id,
+            held = 0
+          WHERE excluded.ordinal >= nuko_worker_held_ends.ordinal
+          RETURNING run_id AS runId
+        `;
+        if (rows.length > 0) written.push(run);
+      }
+      return written;
+    }),
+  );
+
 // Stage the newest completion in the event transaction. Publication and the Bot reactor
 // happen after commit, so even a stop between the two leaves one recoverable record.
-export const nukoStageWorkerEnds = Effect.fnUntraced(
-  function* (sql: SqlClient, events: ReadonlyArray<OrchestrationV2StoredEvent>) {
-    const completed = events.flatMap(({ event }) =>
-      event.type === "run.updated" &&
-      event.payload.status === "completed" &&
-      event.payload.startedAt !== null &&
-      event.payload.completedAt !== null &&
-      event.payload.delegatedTaskId === undefined
-        ? [{ run: event.payload, completedAt: DateTime.formatIso(event.payload.completedAt) }]
-        : [],
-    );
-    if (completed.length === 0) return;
-    yield* sql
-      .withTransaction(
-        Effect.gen(function* () {
-          yield* ensureWorkerHeldEnds(sql);
-          const written = [];
-          for (const { run, completedAt } of completed) {
-            const rows = yield* sql<{ runId: RunId }>`
-      INSERT INTO nuko_worker_held_ends (thread_id, run_id, ordinal, completed_at, provider_instance_id)
-      SELECT ${run.threadId}, ${run.id}, ${run.ordinal}, ${completedAt}, ${run.providerInstanceId}
-      WHERE NOT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs
-        WHERE run_id = ${run.id} AND status = 'completed'
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_threads
-        WHERE thread_id = ${run.threadId}
-          AND json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
-      )
-      ON CONFLICT(thread_id) DO UPDATE SET
-        run_id = excluded.run_id,
-        ordinal = excluded.ordinal,
-        completed_at = excluded.completed_at,
-        provider_instance_id = excluded.provider_instance_id,
-        held = 0
-      WHERE excluded.ordinal >= nuko_worker_held_ends.ordinal
-      RETURNING run_id AS runId
-    `;
-            if (rows.length > 0) written.push(run);
-          }
-          return written;
-        }),
-      )
-      .pipe(
-        Effect.tap((written) =>
-          Effect.sync(() => {
-            const live = liveFallbacks.get(sql);
-            if (live === undefined) return;
-            for (const run of written) {
-              if ((live.get(run.threadId)?.ordinal ?? Infinity) <= run.ordinal)
-                live.delete(run.threadId);
-            }
-          }),
-        ),
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            const live = liveFallbacks.get(sql) ?? new Map<ThreadId, LiveEnd>();
-            liveFallbacks.set(sql, live);
-            for (const { run, completedAt } of completed) {
-              if ((live.get(run.threadId)?.ordinal ?? -Infinity) >= run.ordinal) continue;
-              live.delete(run.threadId);
-              live.set(run.threadId, {
-                runId: run.id,
-                ordinal: run.ordinal,
-                held: 0,
-                completedAt,
-                provider: run.providerInstanceId,
-              });
-              if (live.size > 256) live.delete(live.keys().next().value!);
-            }
-            yield* Effect.logWarning("Could not stage worker ends. Using live delivery.", {
-              cause,
-            });
-          }),
-        ),
-      );
-  },
-  (effect) =>
-    effect.pipe(
-      Effect.catchCause((cause) => Effect.logWarning("Could not prepare worker ends.", { cause })),
-    ),
-);
+export const nukoStageWorkerEnds = Effect.fnUntraced(function* (
+  sql: SqlClient,
+  events: ReadonlyArray<OrchestrationV2StoredEvent>,
+) {
+  const completed = events.flatMap(({ event }) =>
+    event.type === "run.updated" &&
+    event.payload.status === "completed" &&
+    event.payload.startedAt !== null &&
+    event.payload.completedAt !== null &&
+    event.payload.delegatedTaskId === undefined
+      ? [{ run: event.payload, completedAt: DateTime.formatIso(event.payload.completedAt) }]
+      : [],
+  );
+  if (completed.length === 0) return;
+  // Runs before the projection applies this batch, so a run completed earlier is not a new end.
+  const stageable = yield* Effect.exit(stageableEnds(sql, completed));
+  const ends = Exit.isSuccess(stageable) ? stageable.value : completed;
+  const staged = yield* Effect.exit(Effect.flatMap(stageable, (fresh) => stageEnds(sql, fresh)));
+  const live = liveFallbacks.get(sql);
+  if (Exit.isSuccess(staged)) {
+    for (const run of staged.value) {
+      if ((live?.get(run.threadId)?.ordinal ?? Infinity) <= run.ordinal) live?.delete(run.threadId);
+    }
+    return;
+  }
+  // A failed savepoint rollback dies: SQLite ended the whole event transaction
+  // (SQLITE_FULL, IOERR, NOMEM), so the core write must fail rather than continue in autocommit.
+  if (Cause.hasDies(staged.cause)) return yield* Effect.failCause(staged.cause);
+  const fallback = live ?? new Map<ThreadId, LiveEnd>();
+  liveFallbacks.set(sql, fallback);
+  for (const { run, completedAt } of ends) {
+    if ((fallback.get(run.threadId)?.ordinal ?? -Infinity) >= run.ordinal) continue;
+    fallback.delete(run.threadId);
+    fallback.set(run.threadId, {
+      runId: run.id,
+      ordinal: run.ordinal,
+      held: 0,
+      completedAt,
+      provider: run.providerInstanceId,
+    });
+    if (fallback.size > 256) fallback.delete(fallback.keys().next().value!);
+  }
+  yield* Effect.logWarning("Could not stage worker ends. Using live delivery.", {
+    cause: staged.cause,
+  });
+});
