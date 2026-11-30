@@ -52,7 +52,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 branch=${NUKO_IOS_PUBLISH_BRANCH:-main}
-git -C "$repo" fetch --no-tags origin "refs/heads/$branch:refs/remotes/origin/$branch" 2>&1 | log_details
+fetch=(git -C "$repo" fetch --no-tags origin "refs/heads/$branch:refs/remotes/origin/$branch")
+# One retry: another job fetching into the same checkout at once can fail this fetch.
+"${fetch[@]}" 2>&1 | log_details || { sleep $((2 + RANDOM % 4)); "${fetch[@]}" 2>&1 | log_details; }
 commit=$(git -C "$repo" rev-parse "origin/$branch^{commit}")
 if ! git -C "$repo" cat-file -e "$commit:scripts/nuko/update-ios-testflight.sh" 2>/dev/null; then
   echo "TestFlight publishing is waiting for its support on origin/$branch."

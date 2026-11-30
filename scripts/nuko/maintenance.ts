@@ -140,7 +140,8 @@ export function maskSecrets(text: string) {
   return text
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@")
     .replace(/\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{8,}/g, "***")
-    .replace(/(\bauthorization:\s*(?:bearer|basic|token)\s+)\S+/gi, "$1***");
+    .replace(/(\bauthorization:\s*(?:bearer|basic|token)\s+)\S+/gi, "$1***")
+    .replace(/([?&][^=&\s]*(?:token|key|secret|pass|auth|sig)[^=&\s]*=)[^&\s'"#]+/gi, "$1***");
 }
 
 const tail = (text: string | null | undefined, lines = 80) =>
@@ -154,15 +155,18 @@ export function commandLog(error: unknown) {
     : undefined;
 }
 
-export function checked(cwd: string, command: string, args: readonly string[], env = process.env) {
-  const result = run(cwd, command, args, env);
-  if (result.status === 0) return result.stdout.trim();
+export function commandError(
+  cwd: string,
+  command: string,
+  args: readonly string[],
+  result: ReturnType<typeof run>,
+) {
   const code =
     (result.error as NodeJS.ErrnoException | undefined)?.code ?? result.status ?? result.signal;
   const stderr = tail(result.stderr);
   const stdout = tail(result.stdout);
   const last = (stderr || stdout || "").split("\n").findLast((line) => line.trim() !== "");
-  throw new Error(`${command} failed (${code})${last ? `: ${last.trim()}` : "."}`, {
+  return new Error(`${command} failed (${code})${last ? `: ${last.trim()}` : "."}`, {
     cause: {
       commandLog: [
         `$ ${maskSecrets([command, ...args].join(" "))} (in ${cwd})`,
@@ -171,6 +175,12 @@ export function checked(cwd: string, command: string, args: readonly string[], e
       ].join("\n"),
     },
   });
+}
+
+export function checked(cwd: string, command: string, args: readonly string[], env = process.env) {
+  const result = run(cwd, command, args, env);
+  if (result.status === 0) return result.stdout.trim();
+  throw commandError(cwd, command, args, result);
 }
 
 export function git(cwd: string, ...args: string[]) {

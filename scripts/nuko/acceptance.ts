@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Standalone maintenance tooling.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { git, gitFetch, json, run } from "./maintenance.ts";
+import { commandLog, git, gitFetch, json, run } from "./maintenance.ts";
 import { ancestor } from "./merge.ts";
 
 export const firstAccepted = {
@@ -67,6 +67,8 @@ if (import.meta.main) {
     const tips = fetchUpstream(repo, upstreamUrl);
     verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
   } catch (error) {
+    const details = commandLog(error);
+    if (details) process.stderr.write(`${details}\n`);
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;
   }

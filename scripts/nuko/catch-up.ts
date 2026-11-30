@@ -16,6 +16,7 @@ import {
   atomicJson,
   build,
   checked,
+  commandError,
   databasePath,
   git,
   gitFetch,
@@ -98,8 +99,12 @@ await job(
       step("Merge upstream main");
       const prior = git(cwd, "rev-parse", "HEAD");
       if (!pendingMerge(cwd)) {
-        run(cwd, "git", ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", tip]);
-        if (!pendingMerge(cwd)) throw new Error("Git did not leave a pending merge.");
+        const mergeArgs = ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", tip];
+        const merging = run(cwd, "git", mergeArgs);
+        if (!pendingMerge(cwd)) {
+          if (merging.status !== 0) throw commandError(cwd, "git", mergeArgs, merging);
+          throw new Error("Git did not leave a pending merge.");
+        }
         const collisions = preserveOwnedBots(cwd, tip);
         prepared.botPaths = collisions;
         save(prepared);

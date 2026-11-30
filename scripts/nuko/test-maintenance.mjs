@@ -235,7 +235,8 @@ NodeTest.test("a failed git command leaves git's message in the log and the reas
     const repo = NodePath.join(root, "repo");
     NodeFS.mkdirSync(repo);
     git(repo, "init");
-    const remote = "https://x-access-token:ghp_secret1234567890@127.0.0.1:1/nuko.git";
+    const remote =
+      "https://x-access-token:ghp_secret1234567890@127.0.0.1:1/nuko.git?access_token=querysecret987";
     await job(root, "update", async ({ step }) => {
       step("Fetch Nuko main");
       gitFetch(repo, "--no-tags", remote, "main");
@@ -246,7 +247,7 @@ NodeTest.test("a failed git command leaves git's message in the log and the reas
     NodeAssert.strict.match(last.reason, /^git failed \(128\): fatal: unable to access/);
     NodeAssert.strict.match(
       log,
-      /\$ git fetch --no-tags https:\/\/\*\*\*@127\.0\.0\.1:1\/nuko\.git main/,
+      /\$ git fetch --no-tags https:\/\/\*\*\*@127\.0\.0\.1:1\/nuko\.git\?access_token=\*\*\* main/,
     );
     NodeAssert.strict.match(log, /stderr:\nfatal: unable to access/);
     NodeAssert.strict.doesNotMatch(JSON.stringify(last) + log, /ghp_|secret/);
