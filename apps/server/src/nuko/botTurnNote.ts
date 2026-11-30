@@ -584,8 +584,9 @@ export const nukoCaptureBotTurn = Effect.gen(function* () {
   return nukoCaptureWithThreads(service._tag === "Some" ? service.value : undefined);
 });
 
-// Tools that read the caller's run: the quote and open-work tools, and the open-work mark.
+// Tools that read the caller's run for quotes, open work or worker watches.
 const CALLER_RUN_TOOLS = new Set([
+  "t3_thread_read",
   "t3_thread_send",
   "t3_thread_send_attachments",
   "t3_thread_launch",

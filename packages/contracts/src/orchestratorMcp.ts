@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import { NukoChatOutputFields } from "./nuko/botChat.ts"; // nuko:
+import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
@@ -445,6 +446,7 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
 export const OrchestratorMcpThreadReadInput = Schema.Struct({
+  ...nukoWorkerReplyReadFields, // nuko:
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   itemId: Schema.optional(TurnItemId),
@@ -507,6 +509,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
 export type OrchestratorMcpThreadDetail = typeof OrchestratorMcpThreadDetail.Type;
 
 export const OrchestratorMcpThreadRun = Schema.Struct({
+  ...nukoWorkerReplyFields, // nuko:
   runId: RunId,
   ordinal: PositiveInt,
   status: OrchestrationV2RunStatus,

@@ -21,7 +21,7 @@ export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, 
       return BotService.BotService.of({
         ...bots,
         // Untraced like upstream's: it runs for every milestone.
-        handleMilestone: Effect.fnUntraced(function* (event) {
+        handleMilestone: Effect.fnUntraced(function* (event, recovered) {
           const handled =
             event.type === "thread.run_settled" && event.threadId !== null
               ? yield* routines.handleRunSettled({
@@ -30,7 +30,9 @@ export const decorateBots = <E, R>(inner: Layer.Layer<BotService.BotService, E, 
                   outcome: event.outcome,
                 })
               : false;
-          if (!handled) yield* bots.handleMilestone(event);
+          if (handled && event.type === "thread.run_settled" && event.threadId !== null)
+            yield* bots.forgetWorkerEnd(event.threadId, event.runId);
+          if (!handled) yield* bots.handleMilestone(event, recovered);
         }),
       });
     }),

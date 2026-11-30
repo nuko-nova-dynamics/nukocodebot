@@ -5,8 +5,11 @@ import {
   type MilestoneEvent,
   type NukoOpenWorkItem,
   type OrchestrationV2DomainEvent,
+  type OrchestratorMcpThreadReadResult,
   RunId,
   ThreadId,
+  TurnItemId,
+  MessageId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -24,6 +27,7 @@ import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
 import {
   followLinkedWorker,
+  LINKED_WORKER_WATCH_INTERVAL,
   makeLinkedRepairState,
   repairLinkedItems,
 } from "../linkedWorkerWatches.ts";
@@ -126,7 +130,7 @@ const world = () => {
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
     getThreadRecords: ((
-      _threadId: ThreadId,
+      threadId: ThreadId,
       _fields: ReadonlyArray<string>,
       filter: { messageRunIds?: ReadonlyArray<RunId> } = {},
     ) => {
@@ -142,11 +146,14 @@ const world = () => {
         messages: [
           {
             id: `m-${run}`,
+            threadId,
+            runId: run,
+            role: "user",
             createdBy: woken ? "agent" : "user",
             creationSource: woken ? "server" : "web",
             text: "How did it go?",
             attachments: [],
-            createdAt: DateTime.makeUnsafe(START),
+            createdAt: DateTime.makeUnsafe(START - 1),
           },
         ],
       } as never);
@@ -1052,6 +1059,168 @@ it.effect("ends a reopened item once when its run finishes between the reopen an
     assert.deepStrictEqual(
       workerWakes.map((wake) => [wake.key.includes("run-remote-2"), wake.ends.length]),
       [[true, 1]],
+    );
+  }).pipe(provideSql),
+);
+
+it.effect(
+  "delivers the linked Bot's run 2 reply by the next watch poll and ends its work once at run 5",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const at = (time: string) => TestClock.setTime(Date.parse(`2026-11-30T${time}Z`));
+      const wakes = new Map<string, BotService.BotWake>();
+      let watched = true;
+      const review = { taskId: "review", kind: "subagent" as const };
+      const read = (n: number, pending: boolean) => {
+        const snapshot = peerRead(n, false) as OrchestratorMcpThreadReadResult;
+        return {
+          ...snapshot,
+          thread: { ...snapshot.thread, pendingBackgroundTasks: pending ? [review] : [] },
+          items:
+            n === 3 || n === 4
+              ? [
+                  {
+                    itemId: TurnItemId.make(`answer-${n}`),
+                    messageId: MessageId.make(`message-${n}`),
+                    runId: remoteRun(n),
+                    sourceThreadId: worker,
+                    visibility: "local" as const,
+                    position: n,
+                    type: "assistant_message",
+                    status: "completed" as const,
+                    createdBy: "agent" as const,
+                    creationSource: "provider" as const,
+                    title: null,
+                    text:
+                      n === 3 ? "The review found a failing check." : "The check passed on retry.",
+                    textTruncated: false,
+                    updatedAt: n === 3 ? "2026-11-30T05:47:28Z" : "2026-11-30T05:48:52Z",
+                  },
+                ]
+              : [],
+          recentRuns: snapshot.recentRuns.map((run) =>
+            run.ordinal === 2
+              ? { ...run, nukoReplyOrigin: "watcher" as const, completedAt: "2026-11-30T05:43:34Z" }
+              : run,
+          ),
+        };
+      };
+      yield* at("05:14:00");
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          const opened = { ...linkedAt, title: "Audit", machine: "mac", callerRun: null };
+          let watch = linkedAt;
+          let checked = { ordinal: 0 };
+          const poll = (response: OrchestratorMcpThreadReadResult) =>
+            watched
+              ? followLinkedWorker(
+                  { readThread: () => Effect.succeed(response) },
+                  {
+                    wakeLinkedWorker: (wake) =>
+                      Effect.sync(() => {
+                        wakes.set(wake.key, wake);
+                        if (wake.ends.length > 0) watched = false;
+                      }),
+                  },
+                  linkedScope,
+                  bot,
+                  watch,
+                  0,
+                  service,
+                  undefined,
+                  checked,
+                ).pipe(Effect.orDie)
+              : Effect.void;
+          yield* service.linkedOpened({ ...opened, kind: "assignment" });
+          yield* at("05:37:28");
+          yield* poll(read(1, false));
+          assert.lengthOf([...wakes], 1);
+          assert.strictEqual(watched, false);
+          yield* at("05:42:38");
+          watch = { ...linkedAt, runId: remoteRun(2) };
+          yield* service.linkedOpened({ ...opened, runId: watch.runId, kind: "followUp" });
+          watched = true;
+          checked = { ordinal: 0 };
+          yield* at("05:43:34");
+          assert.lengthOf([...wakes], 1);
+          yield* TestClock.adjust(LINKED_WORKER_WATCH_INTERVAL);
+          yield* poll(read(2, true));
+          assert.lengthOf([...wakes], 2);
+          assert.strictEqual(
+            [...wakes.values()][1]?.notification.summary,
+            "Linked worker replied and is still working. It is waiting on a delegated task.",
+          );
+          assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+          assert.strictEqual(watched, true);
+
+          yield* at("05:47:28");
+          yield* poll(read(3, true));
+          yield* at("05:48:52");
+          yield* poll(read(4, true));
+          assert.lengthOf([...wakes], 2);
+          yield* at("06:05:46");
+          yield* poll(read(5, false));
+          yield* TestClock.adjust(LINKED_WORKER_WATCH_INTERVAL);
+          yield* poll(read(5, false));
+          assert.lengthOf([...wakes], 3);
+          assert.isTrue([...wakes.keys()][2]!.includes("run:run-remote-5"));
+          assert.strictEqual([...wakes.values()][2]?.notification.outcome, "completed");
+          assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "ended");
+          assert.strictEqual(watched, false);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect("a quiet linked PR watch stalls once without closing its open-work item", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.linkedOpened({
+          ...linkedAt,
+          title: "Audit",
+          machine: "mac",
+          callerRun: null,
+          kind: "assignment",
+        });
+        const snapshot = peerRead(1, false) as OrchestratorMcpThreadReadResult;
+        const response: OrchestratorMcpThreadReadResult = {
+          ...snapshot,
+          thread: {
+            ...snapshot.thread,
+            pendingBackgroundTasks: [
+              {
+                taskId: "pull-request-watch:github.com/acme/app#1",
+                kind: "monitor" as const,
+                awaited: true,
+              },
+            ],
+          },
+        };
+        const poll = followLinkedWorker(
+          { readThread: () => Effect.succeed(response) },
+          { wakeLinkedWorker: () => Effect.die("the PR watch still holds the work open") },
+          linkedScope,
+          bot,
+          linkedAt,
+          0,
+          service,
+        ).pipe(Effect.orDie);
+        yield* poll;
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
+        yield* poll;
+        yield* service.sweep;
+        yield* service.sweep;
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.stalled, true);
+      }),
+    );
+    assert.deepStrictEqual(
+      w.wakes.map((wake) => wake.notification.summary),
+      ["Audit looks stalled"],
     );
   }).pipe(provideSql),
 );

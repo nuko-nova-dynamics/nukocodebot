@@ -1,3 +1,4 @@
+import { nukoFitThreadReadToolDescription } from "../../../nuko/botThreadRead.ts"; // nuko:
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -263,6 +264,7 @@ const ThreadReadTool = Tool.make("t3_thread_read", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
+nukoFitThreadReadToolDescription(ThreadReadTool); // nuko:
 
 const ThreadUpdateTool = Tool.make("t3_thread_update", {
   description:

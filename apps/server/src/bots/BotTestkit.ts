@@ -2,6 +2,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  MessageId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2ServerCommand,
@@ -14,6 +19,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as BotService from "./BotService.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -44,9 +50,11 @@ export interface FakeThread {
   botConfig: ThreadBotConfig | null;
   groupedUnderThreadId: ThreadId | null;
   activeRunId: RunId | null;
+  latestRunId?: RunId;
+  pendingBackgroundTasks?: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
   settledOverride: "settled" | null;
   archivedAt: string | null;
-  deletedAt: null;
+  deletedAt: string | null;
 }
 
 export interface LaunchedThread {
@@ -60,7 +68,27 @@ export const makeOrchestration = () => {
   const threads = new Map<ThreadId, FakeThread>();
   const dispatched: Array<OrchestrationV2ServerCommand & { readonly threadId?: ThreadId }> = [];
   const sent: Array<SentMessage> = [];
+  const onSend = { notify: Effect.void };
   const launched: Array<LaunchedThread> = [];
+  const subagents = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
+  const workerRuns = new Map<
+    RunId,
+    {
+      threadId: ThreadId;
+      run: Pick<
+        OrchestrationV2Run,
+        | "id"
+        | "userMessageId"
+        | "startedAt"
+        | "completedAt"
+        | "ordinal"
+        | "delegatedCompletion"
+        | "status"
+        | "providerInstanceId"
+      >;
+      messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
+    }
+  >();
 
   const addThread = (id: string, fields: Partial<Omit<FakeThread, "id">> = {}): FakeThread => {
     const thread: FakeThread = {
@@ -84,6 +112,11 @@ export const makeOrchestration = () => {
   const asAppThread = (thread: FakeThread | undefined) =>
     (thread ?? null) as OrchestrationV2AppThread | null;
 
+  const runsFor = (threadId: ThreadId) =>
+    [...workerRuns.values()]
+      .filter((entry) => entry.threadId === threadId)
+      .sort((a, b) => b.run.ordinal - a.run.ordinal);
+
   const layer = Layer.mergeAll(
     Layer.mock(ThreadLaunchService.ThreadLaunchService)({
       launch: (input) =>
@@ -100,6 +133,16 @@ export const makeOrchestration = () => {
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
+      getThreadRecords: (_threadId, _fields, filter) => {
+        const ids = filter?.runIds ?? filter?.messageRunIds;
+        const result = runsFor(_threadId).filter(
+          ({ run }) => ids === undefined || ids.includes(run.id),
+        );
+        return Effect.succeed({
+          runs: result.map(({ run }) => run),
+          messages: result.flatMap(({ messages }) => messages),
+        } as never);
+      },
       getThreadProjection: (threadId) => {
         const thread = threads.get(threadId);
         return thread === undefined
@@ -118,7 +161,7 @@ export const makeOrchestration = () => {
         Effect.sync(() => {
           sent.push({ threadId: input.threadId, commandId: input.commandId, text: input.text });
           return {} as ThreadManagementService.ThreadManagementSendResult;
-        }),
+        }).pipe(Effect.tap(() => onSend.notify)),
     }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
       findThread: (threadId) => Effect.succeed(asAppThread(threads.get(threadId))),
@@ -128,7 +171,49 @@ export const makeOrchestration = () => {
             .filter((thread) => thread.groupedUnderThreadId === threadId)
             .map((thread) => thread.id),
         ),
-      getThreadRecords: () => Effect.succeed({ turnItems: [] } as never),
+      getThreadRecords: (threadId, _fields, filter) => {
+        const runs = runsFor(threadId);
+        return Effect.succeed({
+          runs: runs
+            .filter(({ run }) => filter?.runIds === undefined || filter.runIds.includes(run.id))
+            .map(({ run }) => run),
+          subagents: (subagents.get(threadId) ?? []).filter(
+            (task) =>
+              filter?.subagentRunIds === undefined ||
+              (task.runId !== null && filter.subagentRunIds.includes(task.runId)),
+          ),
+          turnItems: [],
+          providerTurns: [],
+          messages: runs
+            .flatMap(({ messages }) => messages)
+            .filter(
+              (message) =>
+                filter?.messageIds !== undefined &&
+                message.id !== undefined &&
+                filter.messageIds.includes(message.id),
+            ),
+        } as never);
+      },
+      getMessagesById: (threadId, ids) =>
+        Effect.succeed(
+          new Map(
+            ids.flatMap((id) => {
+              const saved = runsFor(threadId)
+                .flatMap(({ messages }) => messages)
+                .find((message) => message.id === id);
+              if (saved !== undefined)
+                return [[id, saved as OrchestrationV2ConversationMessage] as const];
+              return sent.some(
+                (message) => message.threadId === threadId && message.commandId === id,
+              )
+                ? [[MessageId.make(id), {} as OrchestrationV2ConversationMessage] as const]
+                : [];
+            }),
+          ),
+        ),
+      getRun: (threadId, runId) =>
+        Effect.succeed(runsFor(threadId).find(({ run }) => run.id === runId)?.run as never),
+      getRunMessage: () => Effect.undefined,
       listBots: () =>
         Effect.succeed(
           [...threads.values()]
@@ -144,15 +229,19 @@ export const makeOrchestration = () => {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("env:here")),
     }),
   );
-  return { threads, dispatched, sent, launched, addThread, layer };
+  return { threads, dispatched, sent, launched, addThread, layer, workerRuns, subagents, onSend };
 };
+
+export const botLayer = (orchestration: ReturnType<typeof makeOrchestration>) =>
+  BotService.layer.pipe(Layer.provideMerge(orchestration.layer));
 
 /** The Bot service over one fake orchestration and a fresh base directory. */
 export const provideBots = (orchestration: ReturnType<typeof makeOrchestration>) =>
   Effect.provide(
-    BotService.layer.pipe(
-      Layer.provideMerge(orchestration.layer),
+    botLayer(orchestration).pipe(
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bots-test-" })),
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provideMerge(
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, SqlitePersistence.layerMemory),
+      ),
     ),
   );

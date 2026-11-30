@@ -27,6 +27,7 @@ it.effect(
     const routineEnds: Array<string> = [];
     const layer = decorateBots(
       Layer.mock(BotService.BotService)({
+        forgetWorkerEnd: () => Effect.void,
         handleMilestone: (event) => Effect.sync(() => void upstream.push(event)),
       }),
     ).pipe(

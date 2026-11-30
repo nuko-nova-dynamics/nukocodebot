@@ -74,6 +74,11 @@ const make = Effect.gen(function* () {
     run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
 
+  const applyWorkerEnd = (event: Parameters<typeof bots.handleMilestone>[0]) =>
+    nukoOpenWorkOn((openWork) => openWork.onMilestone(event)).pipe(
+      Effect.andThen(bots.handleMilestone(event, true)),
+    );
+
   const start: BotWakeReactor["Service"]["start"] = Effect.fn("BotWakeReactor.start")(function* () {
     const events = yield* hub.subscribe({
       types: [...BotService.BOT_WAKING_MILESTONES, ...NUKO_WAKE_MILESTONES], // nuko:
@@ -94,8 +99,21 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
           Effect.andThen(nukoProgress.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
+          Effect.andThen(bots.settledAfterBackgroundWork(event)),
+          Effect.flatMap((settled) =>
+            settled === undefined ? Effect.void : applyWorkerEnd(settled),
+          ),
         ),
       ).pipe(Effect.ignoreCause({ log: true })),
+    );
+    yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
+    yield* forkParked(
+      Effect.forever(
+        Effect.sleep("5 seconds").pipe(
+          Effect.andThen(bots.recoverWorkerEnds(applyWorkerEnd, true)),
+          Effect.andThen(bots.flushWorkerReplies()),
+        ),
+      ),
     );
   });
   return BotWakeReactor.of({ start });

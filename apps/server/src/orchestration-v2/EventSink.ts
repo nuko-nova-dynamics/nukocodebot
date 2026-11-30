@@ -1,3 +1,4 @@
+import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts"; // nuko:
 import {
   CommandId,
   type OrchestrationV2Run,
@@ -450,6 +451,7 @@ const layerBase: Layer.Layer<
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
+        yield* nukoStageWorkerEnds(sql, storedEvents); // nuko:
         yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
           concurrency: 1,
         });

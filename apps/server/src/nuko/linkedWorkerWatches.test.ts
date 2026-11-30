@@ -1,3 +1,4 @@
+import { makeWorkerReplyCursor } from "./workerReplyPeerCompat.ts";
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
@@ -511,5 +512,99 @@ it.effect("bounds each pass, backs off a failing peer and stops checking old ite
     yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.sweepEveryMs);
     yield* pass(state);
     expect(reads).toHaveLength(2 * OPEN_WORK_THRESHOLDS.resumeReadsPerPass);
+  }),
+);
+
+it.effect("catch-up keeps only the newest reply and folds it into a single end wake", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread(botThreadId, {
+    botConfig: { enabled: true, muteChildren: false },
+  });
+  return Effect.gen(function* () {
+    const bots = yield* BotService;
+    const watched = { ...target, runId: RunId.make("run-1") };
+    yield* bots.addWatch(leader.id, { ...watched, reason: "launched" });
+    const snapshot = {
+      ...worker([], {
+        latestRunId: "run-5",
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      }),
+      recentRuns: [5, 4, 3, 2, 1].map((ordinal) => ({
+        ...run(`run-${ordinal}`, ordinal, "completed"),
+        runId: RunId.make(`run-${ordinal}`),
+        status: "completed" as const,
+        providerInstanceId: leader.modelSelection.instanceId,
+        model: leader.modelSelection.model,
+        requestedAt: "2026-11-30T05:42:34Z",
+        startedAt: "2026-11-30T05:42:34Z",
+        completedAt: "2026-11-30T05:43:34Z",
+        ...(ordinal === 3 || ordinal === 4 ? { nukoReplyOrigin: "watcher" as const } : {}),
+      })),
+    } satisfies OrchestratorMcpThreadReadResult;
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(snapshot) },
+      bots,
+      scope,
+      leader.id,
+      watched,
+    );
+    expect(orchestration.sent).toHaveLength(1);
+    expect(orchestration.sent[0]?.text).toContain("Linked worker's turn completed.");
+    expect(orchestration.sent[0]?.text).toContain(
+      "Earlier reply in run 4. It replied to your message.",
+    );
+    expect(yield* bots.watches(leader.id)).toEqual([]);
+  }).pipe(provideBots(orchestration));
+});
+
+it.effect("an old peer gets one cursor probe per hour across its watches", () =>
+  Effect.gen(function* () {
+    const attempts: boolean[] = [];
+    let upgraded = false;
+    const readCursor = makeWorkerReplyCursor();
+    const forwarding = {
+      readThread: (
+        _scope: unknown,
+        _peer: unknown,
+        input: { readonly nukoWatchAfter?: number | undefined },
+      ) => {
+        const cursor = input.nukoWatchAfter !== undefined;
+        attempts.push(cursor);
+        return cursor && !upgraded
+          ? Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "Invalid parameters for tool 't3_thread_read': Unknown argument \"nukoWatchAfter\". Accepted arguments: threadId.",
+              }),
+            )
+          : Effect.succeed(snapshot("running"));
+      },
+    };
+    const follow = (threadId: ThreadId) =>
+      followLinkedWorker(
+        forwarding,
+        { wakeLinkedWorker: () => Effect.void },
+        scope,
+        botThreadId,
+        { ...target, threadId },
+        0,
+        undefined,
+        undefined,
+        undefined,
+        readCursor,
+      );
+    yield* Effect.all([follow(target.threadId), follow(ThreadId.make("second"))], {
+      concurrency: 2,
+    });
+    expect(attempts).toEqual([true, false, false]);
+    yield* TestClock.adjust("59 minutes");
+    yield* follow(target.threadId);
+    expect(attempts.at(-1)).toBe(false);
+    upgraded = true;
+    yield* TestClock.adjust("1 minute");
+    yield* follow(target.threadId);
+    expect(attempts.at(-1)).toBe(true);
   }),
 );
