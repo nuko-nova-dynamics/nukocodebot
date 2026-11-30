@@ -1156,11 +1156,16 @@ it.effect(
         payload: held,
       });
       if (candidate !== undefined) yield* bots.handleMilestone(candidate, true);
+      const wakes = [`bot-wake:run:${owner.runId}:${leader.id}`];
+      assert.deepStrictEqual(
+        orchestration.sent.map(({ commandId }) => commandId),
+        wakes,
+      );
       yield* releaseWorkerEnd(bots, worker.id);
       yield* recoverEnds(bots);
       assert.deepStrictEqual(
         orchestration.sent.map(({ commandId }) => commandId),
-        [`bot-wake:run:${owner.runId}:${leader.id}`],
+        wakes,
       );
     }).pipe(provideBots(orchestration));
   },

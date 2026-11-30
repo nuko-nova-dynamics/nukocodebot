@@ -33,10 +33,10 @@ const runtime = EventSink.layer.pipe(
   Layer.provideMerge(Sqlite.layerMemory),
 );
 
-const startWorker = Effect.gen(function* () {
+const startWorker = Effect.fnUntraced(function* (id = "worker") {
   const sink = yield* EventSink.EventSinkV2;
   const now = yield* DateTime.now;
-  const threadId = ThreadId.make("worker");
+  const threadId = ThreadId.make(id);
   const providerInstanceId = ProviderInstanceId.make("codex");
   const modelSelection = { instanceId: providerInstanceId, model: "gpt-5" };
   const thread: OrchestrationV2AppThread = {
@@ -65,7 +65,7 @@ const startWorker = Effect.gen(function* () {
     lastVisitedAt: null,
   };
   const run: OrchestrationV2Run = {
-    id: RunId.make("initial"),
+    id: RunId.make(`${id}:initial`),
     threadId,
     ordinal: 1,
     status: "running",
@@ -84,14 +84,14 @@ const startWorker = Effect.gen(function* () {
   yield* sink.write({
     events: [
       {
-        id: EventId.make("thread"),
+        id: EventId.make(`${id}:thread`),
         type: "thread.created",
         threadId,
         occurredAt: now,
         payload: thread,
       },
       {
-        id: EventId.make("run"),
+        id: EventId.make(`${id}:run`),
         type: "run.created",
         threadId,
         runId: run.id,
@@ -103,21 +103,25 @@ const startWorker = Effect.gen(function* () {
   return { sink, run, threadId, now };
 });
 
-const completeWorker = (
-  { sink, run, threadId, now }: Effect.Success<typeof startWorker>,
-  eventId: string,
-) =>
-  sink.write({
+type Worker = Effect.Success<ReturnType<typeof startWorker>>;
+
+const completion = ({ run, threadId, now }: Worker, eventId: string) =>
+  ({
+    id: EventId.make(eventId),
+    type: "run.updated",
+    threadId,
+    runId: run.id,
+    occurredAt: now,
+    payload: { ...run, status: "completed", completedAt: now },
+  }) as const;
+
+// Further workers complete in the same event transaction.
+const completeWorker = (worker: Worker, eventId: string, ...others: ReadonlyArray<Worker>) =>
+  worker.sink.write({
     commandId: CommandId.make(eventId),
     events: [
-      {
-        id: EventId.make(eventId),
-        type: "run.updated",
-        threadId,
-        runId: run.id,
-        occurredAt: now,
-        payload: { ...run, status: "completed", completedAt: now },
-      },
+      completion(worker, eventId),
+      ...others.map((other) => completion(other, `${eventId}:${other.threadId}`)),
     ],
   });
 
@@ -125,7 +129,7 @@ it.effect(
   "the event transaction stages a new completion without a milestone and never stages the same run again",
   () =>
     Effect.gen(function* () {
-      const worker = yield* startWorker;
+      const worker = yield* startWorker();
       const { threadId, run } = worker;
       const store = makeWorkerHeldEnds(yield* SqlClient);
       yield* completeWorker(worker, "completed");
@@ -143,7 +147,7 @@ it.effect(
       const sql = yield* SqlClient;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const store = makeWorkerHeldEnds(sql);
-      const worker = yield* startWorker;
+      const worker = yield* startWorker();
       const { sink, run, threadId, now } = worker;
       yield* sql`CREATE VIEW nuko_worker_held_ends AS SELECT 'broken' AS thread_id`;
       yield* completeWorker(worker, "faulted-stage");
@@ -183,7 +187,7 @@ it.effect(
     Effect.gen(function* () {
       const sql = yield* SqlClient;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const worker = yield* startWorker;
+      const worker = yield* startWorker();
       const { sink, run, threadId } = worker;
       yield* ensureWorkerHeldEnds(sql);
       yield* sql`
@@ -211,7 +215,7 @@ it.effect(
     Effect.gen(function* () {
       const sql = yield* SqlClient;
       const store = makeWorkerHeldEnds(sql);
-      const worker = yield* startWorker;
+      const worker = yield* startWorker();
       const { sink, run, threadId, now } = worker;
       yield* completeWorker(worker, "first-end");
       yield* store.remove(threadId, run.id);
@@ -231,10 +235,12 @@ it.effect(
       yield* completeWorker({ ...worker, run: next }, "next-end");
       yield* store.hold(threadId, next.id);
 
+      const other = yield* startWorker("other");
       yield* sql`ALTER TABLE nuko_worker_held_ends RENAME TO nuko_worker_held_ends_saved`;
       yield* sql`CREATE VIEW nuko_worker_held_ends AS SELECT 'broken' AS thread_id`;
       // Only the delegated-completion field changes on the already completed first run.
-      yield* completeWorker(worker, "first-run-cohort-closed");
+      yield* completeWorker(worker, "first-run-cohort-closed", other);
+      expect(yield* store.get(other.threadId)).toMatchObject({ runId: other.run.id });
       yield* sql`DROP VIEW nuko_worker_held_ends`;
       yield* sql`ALTER TABLE nuko_worker_held_ends_saved RENAME TO nuko_worker_held_ends`;
 
@@ -244,19 +250,22 @@ it.effect(
     }).pipe(Effect.provide(runtime)),
 );
 
-it.effect("a failed stage for a subagent thread keeps no fallback end", () =>
+it.effect("a failed stage keeps no fallback end for a subagent thread", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient;
-    const worker = yield* startWorker;
+    const worker = yield* startWorker();
     yield* sql`
       UPDATE orchestration_v2_projection_threads
       SET payload_json = json_set(payload_json, '$.lineage.relationshipToParent', 'subagent')
       WHERE thread_id = ${worker.threadId}
     `;
+    const other = yield* startWorker("other");
+    const store = makeWorkerHeldEnds(sql);
     yield* sql`CREATE VIEW nuko_worker_held_ends AS SELECT 'broken' AS thread_id`;
-    yield* completeWorker(worker, "subagent-end");
+    yield* completeWorker(worker, "subagent-end", other);
+    expect(yield* store.get(other.threadId)).toMatchObject({ runId: other.run.id });
     yield* sql`DROP VIEW nuko_worker_held_ends`;
     yield* ensureWorkerHeldEnds(sql);
-    expect(yield* makeWorkerHeldEnds(sql).get(worker.threadId)).toBeUndefined();
+    expect(yield* store.get(worker.threadId)).toBeUndefined();
   }).pipe(Effect.provide(runtime)),
 );

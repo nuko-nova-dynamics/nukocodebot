@@ -105,12 +105,15 @@ const stageableEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>) =>
     }),
   );
 
-const stageEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>) =>
+// The guards read inside the savepoint so a transaction SQLite ends there surfaces as a failed
+// rollback. They run before the projection applies this batch, so an earlier completion is not new.
+const stageEnds = (sql: SqlClient, eligible: { ends: ReadonlyArray<CompletedEnd> }) =>
   sql.withTransaction(
     Effect.gen(function* () {
+      eligible.ends = yield* stageableEnds(sql, eligible.ends);
       yield* ensureWorkerHeldEnds(sql);
       const written = [];
-      for (const { run, completedAt } of ends) {
+      for (const { run, completedAt } of eligible.ends) {
         const rows = yield* sql<{ runId: RunId }>`
           INSERT INTO nuko_worker_held_ends (thread_id, run_id, ordinal, completed_at, provider_instance_id)
           VALUES (${run.threadId}, ${run.id}, ${run.ordinal}, ${completedAt}, ${run.providerInstanceId})
@@ -145,10 +148,8 @@ export const nukoStageWorkerEnds = Effect.fnUntraced(function* (
       : [],
   );
   if (completed.length === 0) return;
-  // Runs before the projection applies this batch, so a run completed earlier is not a new end.
-  const stageable = yield* Effect.exit(stageableEnds(sql, completed));
-  const ends = Exit.isSuccess(stageable) ? stageable.value : completed;
-  const staged = yield* Effect.exit(Effect.flatMap(stageable, (fresh) => stageEnds(sql, fresh)));
+  const eligible = { ends: completed };
+  const staged = yield* Effect.exit(stageEnds(sql, eligible));
   const live = liveFallbacks.get(sql);
   if (Exit.isSuccess(staged)) {
     for (const run of staged.value) {
@@ -161,7 +162,7 @@ export const nukoStageWorkerEnds = Effect.fnUntraced(function* (
   if (Cause.hasDies(staged.cause)) return yield* Effect.failCause(staged.cause);
   const fallback = live ?? new Map<ThreadId, LiveEnd>();
   liveFallbacks.set(sql, fallback);
-  for (const { run, completedAt } of ends) {
+  for (const { run, completedAt } of eligible.ends) {
     if ((fallback.get(run.threadId)?.ordinal ?? -Infinity) >= run.ordinal) continue;
     fallback.delete(run.threadId);
     fallback.set(run.threadId, {

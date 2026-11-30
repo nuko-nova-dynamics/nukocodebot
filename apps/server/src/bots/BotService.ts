@@ -1502,8 +1502,11 @@ const make = Effect.gen(function* () {
       event.type === "provider-thread.updated" ||
       event.type === "subagent.updated" ||
       (event.type === "run.updated" &&
-        ((event.payload.status === "cancelled" && event.payload.startedAt === null) ||
-          (event.payload.status === "queued" && event.payload.queueHeld === true))) ||
+        event.payload.status === "cancelled" &&
+        event.payload.startedAt === null) ||
+      ((event.type === "run.created" || event.type === "run.updated") &&
+        event.payload.status === "queued" &&
+        event.payload.queueHeld === true) ||
       event.type === "thread.pull-request-link-updated" ||
       (event.type === "turn-item.updated" && turnItemUpdateCanEndBackgroundWork(event.payload))
         ? workerEnd(event.threadId)
