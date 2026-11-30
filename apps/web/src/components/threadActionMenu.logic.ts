@@ -29,6 +29,7 @@ export type ThreadActionMenuId =
   | "ungroup"
   | "mute-workers"
   | "unmute-workers"
+  | "continue-elsewhere"
   | "copy"
   | "copy-path"
   | "copy-branch"
@@ -130,6 +131,8 @@ export interface ThreadActionMenuState {
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
   readonly canShareWithGuest?: boolean;
+  /** The thread's machine offers links, this client may move threads, and no move is under way. */
+  readonly canContinueElsewhere?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   /** Absent for threads that cannot lead (subagents, side chats) or rows without grouping. */
@@ -324,6 +327,17 @@ export function buildThreadActionMenuItems(
                 id: "share-guest" as const,
                 label: resolve(msg("Share with guest")),
                 icon: "user-plus",
+              },
+            ]
+          : []),
+        ...(state.canContinueElsewhere
+          ? [
+              {
+                id: "continue-elsewhere" as const,
+                label: resolve(msg("Continue on another machine…")),
+                icon: "monitor-up",
+                // A move waits for nothing: the server refuses one while a turn runs.
+                disabled: state.isRunning,
               },
             ]
           : []),
