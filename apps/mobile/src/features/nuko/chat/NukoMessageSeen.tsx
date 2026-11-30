@@ -3,7 +3,7 @@ import { useIsFocused } from "@react-navigation/native";
 import { createNukoMessageSeenReporter } from "@t3tools/client-runtime/nuko/bot-chat";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import Constants from "expo-constants";
-import { use, useCallback, useEffect, useSyncExternalStore } from "react";
+import { use, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 
 import { useAppActive } from "../../../lib/appState";
@@ -25,71 +25,56 @@ const onScreenOf = (amount: ViewAmount) =>
   amount.sizeVisible > 0 && amount.sizeVisible >= Math.min(amount.size, amount.scrollSize) / 2;
 
 // LegendList keeps one viewability callback per row, which the feed's row already holds, so it
-// relays each amount here by row id. The last amount stays for a watcher that mounts later.
+// relays each amount here, by feed and row: a thread can show in two feeds at once. The last
+// amount stays for a watcher that mounts later.
+const rowKey = (feed: string, rowId: string) => `${feed}\n${rowId}`;
 const lastOnScreen = new Map<string, boolean>();
 const listeners = new Map<string, () => void>();
 const MAX_REMEMBERED_ROWS = 200;
 
-export function nukoRowViewAmount(rowId: string, amount: ViewAmount): void {
-  lastOnScreen.delete(rowId);
-  lastOnScreen.set(rowId, onScreenOf(amount));
+export function nukoRowViewAmount(feed: string, rowId: string, amount: ViewAmount): void {
+  const key = rowKey(feed, rowId);
+  lastOnScreen.delete(key);
+  lastOnScreen.set(key, onScreenOf(amount));
   if (lastOnScreen.size > MAX_REMEMBERED_ROWS) {
     lastOnScreen.delete(lastOnScreen.keys().next().value!);
   }
-  listeners.get(rowId)?.();
-}
-
-function useRowOnScreen(rowId: string): boolean {
-  return useSyncExternalStore(
-    useCallback(
-      (onChange: () => void) => {
-        listeners.set(rowId, onChange);
-        return () => {
-          if (listeners.get(rowId) === onChange) listeners.delete(rowId);
-        };
-      },
-      [rowId],
-    ),
-    () => lastOnScreen.get(rowId) ?? false,
-  );
+  listeners.get(key)?.();
 }
 
 // A feed lays its rows out hidden before it shows them; rows report sightings only once shown.
 const shownFeeds = new Set<string>();
-const shownListeners = new Map<string, Set<() => void>>();
+let feedCount = 0;
 
-const notifyShown = (threadId: string) => {
-  for (const listener of shownListeners.get(threadId) ?? []) listener();
-};
-
-export function useNukoFeedShown(threadId: string, shown: boolean): void {
+/** One mounted feed's id, which its rows' relay and sighting watcher share. */
+export function useNukoFeed(shown: boolean): string {
+  const [feed] = useState(() => `feed-${++feedCount}`);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the feed's rows, which LegendList renders outside this tree's updates, whether the feed shows
   useEffect(() => {
     if (!shown) return;
-    shownFeeds.add(threadId);
-    notifyShown(threadId);
+    shownFeeds.add(feed);
+    for (const [key, listener] of listeners) if (key.startsWith(`${feed}\n`)) listener();
     return () => {
-      shownFeeds.delete(threadId);
-      notifyShown(threadId);
+      shownFeeds.delete(feed);
+      for (const [key, listener] of listeners) if (key.startsWith(`${feed}\n`)) listener();
     };
-  }, [threadId, shown]);
+  }, [feed, shown]);
+  return feed;
 }
 
-function useFeedShown(threadId: string): boolean {
+function useRowOnScreen(feed: string, rowId: string): boolean {
+  const key = rowKey(feed, rowId);
   return useSyncExternalStore(
     useCallback(
       (onChange: () => void) => {
-        const set = shownListeners.get(threadId) ?? new Set();
-        set.add(onChange);
-        shownListeners.set(threadId, set);
+        listeners.set(key, onChange);
         return () => {
-          set.delete(onChange);
-          if (set.size === 0) shownListeners.delete(threadId);
+          if (listeners.get(key) === onChange) listeners.delete(key);
         };
       },
-      [threadId],
+      [key],
     ),
-    () => shownFeeds.has(threadId),
+    () => shownFeeds.has(feed) && (lastOnScreen.get(key) ?? false),
   );
 }
 
@@ -99,6 +84,7 @@ function useFeedShown(threadId: string): boolean {
  * the focused screen.
  */
 export function NukoSentMessageSeen(props: {
+  readonly feed: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly itemId: TurnItemId;
@@ -107,9 +93,7 @@ export function NukoSentMessageSeen(props: {
   const focused = useIsFocused();
   const active = useAppActive();
   const { environmentId, threadId, itemId } = props;
-  const rowOnScreen = useRowOnScreen(itemId);
-  const feedShown = useFeedShown(threadId);
-  const onScreen = rowOnScreen && feedShown;
+  const onScreen = useRowOnScreen(props.feed, itemId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the server, an outside system, once the bubble is in view
   useEffect(() => {
     if (onScreen && focused && active) report(registry, { environmentId, threadId, itemId });

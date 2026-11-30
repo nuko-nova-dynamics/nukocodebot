@@ -51,6 +51,8 @@ interface FeedRow {
 
 interface RowProps {
   readonly bot: BotIdentity | null;
+  /** The mounted feed, from `useNukoFeed`. */
+  readonly nukoFeed?: string | undefined;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly threadTitle: string;
@@ -178,11 +180,12 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
       ]);
     }
   }
-  if (nukoIsSentMessage(row.message)) {
+  if (props.nukoFeed !== undefined && nukoIsSentMessage(row.message)) {
     shaped = (
       <Fragment>
         {shaped}
         <NukoSentMessageSeen
+          feed={props.nukoFeed}
           environmentId={props.environmentId}
           threadId={props.threadId}
           itemId={TurnItemId.make(row.message.id)}
@@ -204,7 +207,9 @@ function nukoBotRow(bot: BotIdentity, row: FeedRow, rendered: ReactNode, props: 
 export function nukoBotRows<
   Info extends { readonly item: { readonly type: string; readonly id: string } },
   Props extends RowProps,
->(render: (info: Info, props: Props) => ReactNode): (info: Info, props: Props) => ReactNode {
+>(
+  render: (info: Info, props: Props) => ReactNode,
+): (info: Info, props: Props & { readonly nukoFeed: string }) => ReactNode {
   return (info, props) => {
     const rendered = render(info, props);
     // Only message rows are reshaped, and those carry every field `FeedRow` reads.
