@@ -144,6 +144,11 @@ export class BotService extends Context.Service<
       botThreadId: ThreadId,
       target: WatchTarget,
     ) => Effect.Effect<ReadonlyArray<BotWatch>, BotError>;
+    readonly rebindWorkerWatch: (
+      botThreadId: ThreadId,
+      from: WatchTarget,
+      to: WatchTarget,
+    ) => Effect.Effect<void, BotError>;
     /** Regroups a leader's workers under another Bot. */
     readonly moveWorkers: (from: ThreadId, to: ThreadId) => Effect.Effect<void, BotError>;
     /** Wakes the Bots that `event` is news for: the leader of its worker thread, and its watchers. */
@@ -1027,6 +1032,16 @@ const make = Effect.gen(function* () {
       }
     }, locked),
     addWatch,
+    rebindWorkerWatch: Effect.fn("BotService.rebindWorkerWatch")(function* (botThreadId, from, to) {
+      yield* requireBot(botThreadId);
+      const addedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* updateWatches(botThreadId, (current) => {
+        const remainder = withoutTargets([from, to])(current);
+        const existing = current.find((candidate) => watchKey(candidate) === watchKey(to));
+        const next = existing ?? { ...to, reason: "launched", addedAt };
+        return [...remainder, next] as ReadonlyArray<BotWatch>;
+      });
+    }, locked),
     removeWatch,
     moveWorkers,
     handleMilestone,

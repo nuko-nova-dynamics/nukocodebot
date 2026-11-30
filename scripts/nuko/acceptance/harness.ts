@@ -571,16 +571,21 @@ export function outsideFixture(servers: ReadonlyArray<Server>, since: string, ro
 }
 
 /** Records the run folder's identity at creation, for `removeRunFolder`. */
+const RUN_MARKER = ".nuko-run-identity";
+
 export function folderIdentity(path: string) {
   const stat = NodeFS.lstatSync(path);
-  return { dev: stat.dev, ino: stat.ino };
+  if (!stat.isDirectory()) throw new Error(`The run folder is not a directory: ${path}`);
+  const marker = NodeCrypto.randomBytes(32).toString("hex");
+  NodeFS.writeFileSync(NodePath.join(path, RUN_MARKER), marker, { flag: "wx", mode: 0o600 });
+  return { dev: stat.dev, ino: stat.ino, marker };
 }
 
 /**
  * Deletes the run folder only if no part of its path is a symlink and it is still the folder
- * created for this run (same device and inode).
+ * created for this run (same device, inode and random marker).
  */
-export function removeRunFolder(path: string, identity: { dev: number; ino: number }) {
+export function removeRunFolder(path: string, identity: ReturnType<typeof folderIdentity>) {
   const parts = NodePath.resolve(path).split(NodePath.sep).filter(Boolean);
   let current: string = NodePath.sep;
   for (const part of parts) {
@@ -589,7 +594,16 @@ export function removeRunFolder(path: string, identity: { dev: number; ino: numb
       throw new Error(`Refusing to remove ${path}: ${current} is a symlink.`);
   }
   const now = NodeFS.lstatSync(path);
-  if (!now.isDirectory() || now.dev !== identity.dev || now.ino !== identity.ino)
+  const markerPath = NodePath.join(path, RUN_MARKER);
+  const marker = NodeFS.lstatSync(markerPath, { throwIfNoEntry: false });
+  if (
+    !now.isDirectory() ||
+    now.dev !== identity.dev ||
+    now.ino !== identity.ino ||
+    !marker?.isFile() ||
+    marker.size !== identity.marker.length ||
+    NodeFS.readFileSync(markerPath, "utf8") !== identity.marker
+  )
     throw new Error(`Refusing to remove ${path}: it is not the folder this run created.`);
   NodeFS.rmSync(path, { recursive: true, force: false });
 }

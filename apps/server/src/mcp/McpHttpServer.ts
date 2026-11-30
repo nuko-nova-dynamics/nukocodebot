@@ -1,3 +1,4 @@
+import { layerWorkerMoveRecovery } from "../nuko/workerMove/tool.ts"; // nuko:
 import { nukoCaptureBotTurn, nukoReadPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
 // nuko: MCP server display name.
 import * as Cache from "effect/Cache";
@@ -1908,6 +1909,7 @@ export const layer = layerMcpTransport(
     toolkitRegistration(NukoRoutineTools.RoutineToolkit, NukoRoutineTools.routineToolHandlers),
     layerMilestoneEvents,
     registerNukoMaintenance(toolkitRegistration), // nuko: register status and deliver failed-night wakes
+    layerWorkerMoveRecovery, // nuko:
     registerBotMemoryTools(toolkitRegistration), // nuko: register configured bot memory tools
   ),
 );

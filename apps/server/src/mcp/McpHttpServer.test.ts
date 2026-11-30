@@ -1,3 +1,6 @@
+import { PeerMcpClient } from "../peer/PeerMcpClient.ts"; // nuko:
+import * as PeerForwarding from "../peer/PeerForwarding.ts"; // nuko:
+import { OpenWork } from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -2715,6 +2718,14 @@ it.effect("lists and runs Bot tools only for a Bot thread, deferred or not", () 
               ]),
           }),
         ),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(OpenWork)({}),
+            Layer.mock(PeerForwarding.PeerForwarding)({}),
+            Layer.mock(PeerMcpClient)({}), // nuko:
+            Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          ),
+        ), // nuko:
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(nukoBotApprovalTestLayer), // nuko:
         Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
@@ -2804,6 +2815,7 @@ it.effect("lists and runs Bot tools only for a Bot thread, deferred or not", () 
         "t3_bot_run", // nuko: short commands on linked machines
         "t3_bot_watch_add",
         "t3_bot_watch_remove",
+        "t3_bot_worker_move", // nuko:
       ];
       const bot = yield* session("bot");
       const botDeferred = yield* session("botDeferred", "deferred");

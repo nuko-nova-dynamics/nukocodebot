@@ -1,3 +1,4 @@
+import { guardLinkedWorkerWake, workerMoveStore } from "./workerMove/store.ts";
 import { NukoPeerWorkerApproval, pruneLinkedApprovalQuestions } from "./botApprovalTool.ts";
 import { LINKED_RETRY_LIMIT_MS, nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
@@ -322,6 +323,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const links = yield* PeerLinks.PeerLinks;
       const openWork = Option.getOrUndefined(yield* Effect.serviceOption(OpenWork.OpenWork));
       const random = yield* SecureRandom.SecureRandom;
+      const moveSql = yield* workerMoveStore.pipe(Effect.orDie);
       const launches = yield* linkedWorkerLaunches(forwarding, bots, links, openWork);
       const retries = new Map<string, { since: number; delay: number; next: number }>();
       const positions = new WeakMap<ThreadWatch, number>();
@@ -470,7 +472,15 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                         ),
                       }),
                     );
-                  }).pipe(Effect.ignore),
+                  }).pipe(
+                    guardLinkedWorkerWake(
+                      moveSql,
+                      botThreadId,
+                      watch.environmentId,
+                      watch.threadId,
+                    ),
+                    Effect.ignore,
+                  ),
                 { concurrency: 4, discard: true },
               );
             }).pipe(Effect.ignore),

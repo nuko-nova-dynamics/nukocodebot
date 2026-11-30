@@ -217,7 +217,13 @@ NodeTest.describe("removeRunFolder", () => {
     const identity = folderIdentity(run);
     NodeFS.rmSync(run, { recursive: true });
     NodeFS.mkdirSync(run);
-    NodeAssert.throws(() => removeRunFolder(run, identity), /not the folder/);
+    const replacement = NodeFS.lstatSync(run);
+    // Exercise the guard even on a filesystem that did not reuse the inode this time.
+    NodeAssert.throws(
+      () => removeRunFolder(run, { ...identity, dev: replacement.dev, ino: replacement.ino }),
+      /not the folder/,
+    );
+    NodeAssert.ok(NodeFS.existsSync(run));
   });
 });
 
@@ -428,6 +434,13 @@ for (const stop of ["timeout", "cancel", "exit"]) {
   });
 }
 
+NodeTest.it(
+  "moves a linked Bot worker through stable handoff and rolls back a failed file copy",
+  async () => {
+    const { proveWorkerMove } = await import("./workerMoveProof.ts");
+    await proveWorkerMove();
+  },
+);
 const fixtureSecret = "sample + / é field";
 const fixtureReference = "op://Test Vault/Test Login/password";
 

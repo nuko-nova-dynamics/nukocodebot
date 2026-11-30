@@ -70,6 +70,7 @@ export class OpenWork extends Context.Service<
       /** The Bot's run that made the call, as the MCP scope attests it; null when unknown. */
       readonly callerRun: CallerRun;
     }) => Effect.Effect<void>;
+    readonly refreshWorkerMove: (botThreadId: ThreadId) => Effect.Effect<void>;
     /** What a successful read of a linked thread showed, for the round on `runId`. */
     readonly linkedRead: (input: {
       readonly botThreadId: ThreadId;
@@ -946,6 +947,9 @@ const make = Effect.gen(function* () {
     onDomainEvent,
     onMilestone,
     linkedOpened,
+    refreshWorkerMove: Effect.fn("OpenWork.refreshWorkerMove")((botThreadId) =>
+      changed([botThreadId]).pipe(Effect.ignoreCause({ log: true })),
+    ),
     linkedRead,
     linkedEnded,
     linkedEndedItems,

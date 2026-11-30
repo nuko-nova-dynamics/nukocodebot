@@ -31,6 +31,13 @@ import {
   nukoBotOpenWorkReportedHandler,
 } from "./openWork/tool.ts";
 
+import {
+  NukoBotWorkerMove,
+  NukoPeerWorkerMove,
+  nukoBotWorkerMoveHandler,
+  nukoPeerWorkerMoveHandler,
+} from "./workerMove/tool.ts";
+
 /** Nuko's tools in upstream's Bot toolkit, listed to Bots only. */
 export const NukoBotTools = [
   NukoBotCreate,
@@ -47,6 +54,8 @@ export const NukoBotTools = [
   NukoBotOpenWorkReported,
   NukoBotFileRead,
   NukoBotFileWrite,
+  NukoBotWorkerMove,
+  NukoPeerWorkerMove,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -66,4 +75,6 @@ export const nukoBotHandlers = {
   t3_bot_open_work_reported: nukoBotOpenWorkReportedHandler,
   t3_bot_file_read: nukoBotFileReadHandler,
   t3_bot_file_write: nukoBotFileWriteHandler,
+  t3_bot_worker_move: nukoBotWorkerMoveHandler,
+  t3_peer_worker_move: nukoPeerWorkerMoveHandler,
 };

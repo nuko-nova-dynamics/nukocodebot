@@ -47,7 +47,7 @@ function cappedJson(text: string, limit: number, keepEnd = false): string {
 }
 
 const NOT_PERSON = "This Bot's turn was not started by a message from the person.";
-const UNATTESTED = `${NOT_PERSON} The server could not attest which run made this call.`;
+export const UNATTESTED = `${NOT_PERSON} The server could not attest which run made this call.`;
 const RUN_BOUNDARY_MS = 5000;
 
 export function nukoBotTurnNote(
@@ -140,7 +140,8 @@ export const nukoForwardBotTurn = (
     tool === "t3_bot_linked_secret_run" ||
     tool === "t3_bot_file_read" ||
     tool === "t3_bot_file_write" ||
-    tool === "t3_environment_read") &&
+    tool === "t3_environment_read" ||
+    tool === "t3_peer_worker_move") &&
   caller?.botConfig != null
     ? Effect.succeed({ nukoBotTurnNote: UNATTESTED })
     : tool === "t3_thread_launch" || tool === "t3_thread_send"
