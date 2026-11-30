@@ -7,9 +7,11 @@ import { afterAll, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 
 import * as Mcp from "../mcp/McpInvocationContext.ts";
 import { runLinkedCommand } from "./linkedCommandProcess.ts";
+import { resolveLinkedCommandSecrets } from "./linkedCommandSecrets.ts";
 import { nukoLoginPath } from "./loginPath.ts";
 import { NukoDesktopProbe, nukoEnvironmentBotTools } from "./machineTools.ts";
 
@@ -81,5 +83,29 @@ it.live("a command and the machine probe find a tool only the login shell's PATH
         path: NodePath.join(loginBin, "agent-browser"),
       });
     }),
+  ),
+);
+
+// A stand-in for the 1Password CLI that answers only with the token and no other server variable.
+NodeFS.writeFileSync(
+  NodePath.join(loginBin, "op"),
+  `#!/bin/sh
+[ "$*" = "--cache=false read --no-newline op://Vault/Item/field" ] || exit 2
+[ "$OP_SERVICE_ACCOUNT_TOKEN" = fixture-account ] && [ -z "$NUKO_MEMORY_KEY" ] || exit 3
+printf '%s' 'login-path secret'
+`,
+  { mode: 0o755 },
+);
+
+it.live("1Password's op is found when only the login shell's PATH has it", () =>
+  Effect.gen(function* () {
+    const secrets = yield* resolveLinkedCommandSecrets({ DEMO_LOGIN: "op://Vault/Item/field" });
+    expect(Redacted.value(secrets)).toEqual({ DEMO_LOGIN: "login-path secret" });
+  }).pipe(
+    Effect.provideService(HostProcess.Environment, {
+      ...environment,
+      OP_SERVICE_ACCOUNT_TOKEN: "fixture-account",
+    }),
+    Effect.provideService(HostProcess.Platform, "linux"),
   ),
 );

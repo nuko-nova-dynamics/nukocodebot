@@ -13,6 +13,7 @@ import {
   OnePasswordReadError,
   readOnePasswordField,
 } from "./linkedCommandOp.ts";
+import { nukoLoginPath } from "./loginPath.ts";
 
 const secretNamesCheck = Schema.makeFilter<Record<string, string>>(
   (record) => Object.keys(record).every((name) => /^[A-Z][A-Z0-9_]*$/u.test(name)),
@@ -46,7 +47,7 @@ const secretFailure = (message: string) =>
 export const resolveLinkedCommandSecrets = Effect.fn("Nuko.resolveLinkedCommandSecrets")(function* (
   references: typeof LinkedSecretReferences.Type,
 ) {
-  const environment = yield* HostProcess.Environment;
+  const environment = { ...(yield* HostProcess.Environment), PATH: yield* nukoLoginPath() };
   const entries = yield* Effect.forEach(
     Object.entries(references),
     ([name, reference]) =>
