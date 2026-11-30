@@ -1,5 +1,7 @@
 # A Bot's own browser
 
+> **Status: not being built.** Julio decided on 2026-11-29 that a Bot needs no browser of its own: it starts a worker on whichever of his machines has the browser or desktop app the task needs, and that worker uses the tools already there (the server browser and its profiles, computer use, his own signed-in browser). The sections on what T3 Code has today, the comparison product and the risks stay as reference. Nothing below is scheduled.
+
 A Bot gets a browser that lives on one of Julio's machines, keeps its sign-ins between tasks, and hands the screen to Julio for anything only a person should do. This note says what it is for, what T3 Code already has, and how to build the rest in four pull requests. Read on 2026-11-29 against `main` at `cdae37440f`. See [the glossary](GLOSSARY.md), [the spec](SPEC.md) and [a home and a standby](home-and-standby.md) for the words used here.
 
 Three words used below:
