@@ -91,6 +91,8 @@ export const makeRoutineWorld = () => {
   }> = [];
   const deletedProjects = new Set<ProjectId>();
   const visited: Array<ThreadId> = [];
+  /** Called after each launch, so a test can await one it did not start itself. */
+  const onLaunch: Array<() => void> = [];
   let clock = 1;
   /** When false, a wake send is lost before it reaches the Bot's thread. */
   let deliverWakes = true;
@@ -215,6 +217,7 @@ export const makeRoutineWorld = () => {
               : { scheduledTaskId: input.initialMessage!.scheduledTaskId }),
           });
         }
+        for (const listener of onLaunch.splice(0)) listener();
         return { threadId } as ThreadLaunchService.ThreadLaunchResult;
       }),
     isNonGitProject: () => Effect.succeed(false),
@@ -319,6 +322,7 @@ export const makeRoutineWorld = () => {
     sent,
     deletedProjects,
     visited,
+    onLaunch,
     bot,
     addThread,
     finishRun,
