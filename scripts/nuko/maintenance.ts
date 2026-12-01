@@ -212,6 +212,25 @@ export function loadWindowsServiceEnv(root: string) {
   }
 }
 
+/** Starts each complete line with `prefix()`. `flush` returns a last line that had no newline. */
+export function lineStamper(prefix: () => string) {
+  let partial = "";
+  const stamp = (lines: string[]) =>
+    lines.map((line) => `${prefix()} ${line.replace(/\r$/, "")}\n`).join("");
+  return {
+    write(text: string) {
+      const lines = (partial + text).split("\n");
+      partial = lines.pop()!;
+      return stamp(lines);
+    },
+    flush() {
+      const rest = partial;
+      partial = "";
+      return rest === "" ? "" : stamp([rest]);
+    },
+  };
+}
+
 export function windowsNode(cwd: string) {
   const { engines } = json<{ engines: { node: string } }>(NodePath.join(cwd, "package.json"));
   if (!/^\d+\.\d+\.\d+$/.test(engines.node))

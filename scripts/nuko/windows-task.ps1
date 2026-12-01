@@ -21,11 +21,26 @@ if ($Action -eq 'Remove') {
 }
 
 if ($Action -eq 'Restart') {
+    # The server holds the Nuko home's ownership lock until its process exits, which can be well
+    # after its port closes. A server started before then exits at once.
+    $old = $null
+    try {
+        $runtime = Get-Content -LiteralPath (Join-Path $Root 'userdata/server-runtime.json') -Raw | ConvertFrom-Json
+        $process = Get-Process -Id $runtime.pid -ErrorAction Stop
+        $published = ([DateTime]$runtime.startedAt).ToUniversalTime()
+        $started = $process.StartTime.ToUniversalTime()
+        # A reused PID belongs to a process that did not start just before the server wrote this file.
+        if ($process.ProcessName -eq 'node' -and $started -le $published -and $started -ge $published.AddMinutes(-5)) {
+            $old = $process
+        }
+    } catch {}
     Disable-ScheduledTask -TaskName $server | Out-Null
     try {
         Stop-ScheduledTask -TaskName $server
+        # windows-serve.ts ends a server that has not exited after 20 seconds.
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         while ((Get-ScheduledTask -TaskName $server).State -eq 'Running' -or
+            ($old -and !$old.HasExited) -or
             (Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 4773 -State Listen -ErrorAction SilentlyContinue)) {
             if ([DateTime]::UtcNow -ge $deadline) { throw 'The Nuko task did not stop.' }
             Start-Sleep -Milliseconds 250
