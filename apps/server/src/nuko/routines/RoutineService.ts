@@ -43,6 +43,13 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import { forkParked } from "../../serverActivation.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
+import {
+  ensureMorningBrief,
+  ensureMorningBriefTable,
+  isMorningBrief,
+  morningBriefText,
+  morningBriefWakeText,
+} from "../morningBrief.ts";
 import * as ServerConfig from "../../config.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import { classifyRoutineRun, type RoutineRunOutcome } from "./routineRunText.ts";
@@ -180,6 +187,7 @@ const make = Effect.gen(function* () {
   });
 
   yield* ensureRoutineTables(sql);
+  yield* ensureMorningBriefTable(sql);
   yield* pruneRoutineOwners(sql).pipe(
     Effect.catchCause((cause) => Effect.logWarning("Could not prune routine owners", { cause })),
   );
@@ -518,7 +526,14 @@ const make = Effect.gen(function* () {
             DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
         )
         .at(-1)?.text ?? null;
-    const result = classifyRoutineRun({ outcome, finalReply });
+    const classified = classifyRoutineRun({ outcome, finalReply });
+    const brief =
+      classified.kind !== "failed" &&
+      (yield* isMorningBrief(sql, occurrence.taskId).pipe(Effect.orElseSucceed(() => false)));
+    // Julio gets a brief every day, even a run that found nothing.
+    const result: RoutineRunOutcome = brief
+      ? { kind: "attention", text: morningBriefText(classified) }
+      : classified;
     const title = shell?.title ?? "A routine";
     const environmentId = yield* environment.getEnvironmentId;
     // A replaced result wakes the Bot itself: the night's failure notice is already written.
@@ -542,16 +557,19 @@ const make = Effect.gen(function* () {
         Effect.as(true),
         Effect.orElseSucceed(() => false),
       ));
+    const link = formatThreadLink({ environmentId, threadId }, title);
     const text =
       result.kind === "nothing" || reported
         ? null
-        : wakeText({
-            link: formatThreadLink({ environmentId, threadId }, title),
-            runThreadId: threadId,
-            title,
-            taskId: occurrence.taskId,
-            outcome: result,
-          });
+        : brief
+          ? morningBriefWakeText({ link, runThreadId: threadId, brief: result.text })
+          : wakeText({
+              link,
+              runThreadId: threadId,
+              title,
+              taskId: occurrence.taskId,
+              outcome: result,
+            });
     const settled = yield* settleOccurrence(sql, occurrence, {
       runOrdinal: run.ordinal,
       kind: result.kind,
@@ -561,9 +579,11 @@ const make = Effect.gen(function* () {
       wakeSummary:
         text === null
           ? null
-          : result.kind === "failed"
-            ? `Routine ${title} failed`
-            : `Routine ${title} needs attention`,
+          : brief
+            ? "Morning brief to send"
+            : result.kind === "failed"
+              ? `Routine ${title} failed`
+              : `Routine ${title} needs attention`,
     });
     if (!settled) return;
     // Read on arrival: a routine's worker never shows as unread on any client.
@@ -745,6 +765,11 @@ const make = Effect.gen(function* () {
     function* () {
       yield* reconcileOwners();
       yield* reconcileOccurrences();
+      yield* ensureMorningBrief({
+        sql,
+        projections,
+        save: (request) => save(request, { kind: "user" }),
+      });
     },
     (effect) =>
       effect.pipe(

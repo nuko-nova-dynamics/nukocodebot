@@ -11,6 +11,7 @@ import {
   ProviderInstanceId,
   RunId,
   ScheduledTaskId,
+  type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -46,7 +47,7 @@ interface FakeThread {
   title: string;
   projectId: ProjectId;
   lineage: { readonly parentThreadId: null };
-  botConfig: { readonly enabled: true; readonly muteChildren: false } | null;
+  botConfig: ThreadBotConfig | null;
   groupedUnderThreadId: ThreadId | null;
   archivedAt: string | null;
   deletedAt: string | null;
@@ -272,6 +273,12 @@ export const makeRoutineWorld = () => {
 
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
     findThread: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
+    listBots: () =>
+      Effect.sync(() =>
+        [...threads.values()]
+          .filter((thread) => thread.botConfig !== null)
+          .map((thread) => ({ threadId: thread.id, title: thread.title })),
+      ),
   });
 
   const dependencies = Layer.mergeAll(
