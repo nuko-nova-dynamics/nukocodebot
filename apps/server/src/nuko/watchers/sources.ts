@@ -220,3 +220,6 @@ export const watchRequest = (source: WatchSource["type"], bodyText: string) => (
   bodyText,
   body: new TextEncoder().encode(bodyText),
 });
+
+export const sameSource = (a: WatchSource, b: WatchSource): boolean =>
+  JSON.stringify(a) === JSON.stringify(b);

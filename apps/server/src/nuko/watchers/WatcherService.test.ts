@@ -321,6 +321,16 @@ it.effect("feeds only a plain webhook routine whose prompt has a place for the e
         { kind: "bot" },
       );
       assert.include(yield* attach(fieldOfList.task.id), "{{body}}");
+      const noField = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "No field",
+          prompt: "{{body.events[]type}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+      assert.include(yield* attach(noField.task.id), "{{body}}");
     }),
   );
 });

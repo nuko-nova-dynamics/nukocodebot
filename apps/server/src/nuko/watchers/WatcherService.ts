@@ -39,6 +39,7 @@ import {
   githubStart,
   readBehest,
   readGithub,
+  sameSource,
   type WatchCommand,
   type WatchCursor,
   type WatchEvent,
@@ -175,7 +176,7 @@ const watcherRoutineProblem = (task: ScheduledTask): string | null => {
   if ((schedule.filters?.length ?? 0) > 0 || schedule.dedupe !== undefined) {
     return "This routine has webhook filters or dedupe. Put filters on the watcher and save the routine without them.";
   }
-  if (!/\{\{\s*(body|request|body\.events(\[\][^}]*)?)\s*\}\}/u.test(task.prompt)) {
+  if (!/\{\{\s*(body|request|body\.events(\[\]\.[A-Za-z0-9_.[\]-]+)?)\s*\}\}/u.test(task.prompt)) {
     return "The routine's prompt must say where the events go with {{body}}.";
   }
   return null;
@@ -254,7 +255,13 @@ const make = Effect.gen(function* () {
           Effect.mapError(() => fail("Could not save the watcher.")),
         );
       }
-      const previous = (yield* readRecord)?.cursor ?? null;
+      const settled = yield* readRecord;
+      if (settled?.pending != null && !sameSource(settled.source, input.source)) {
+        return yield* fail(
+          "Events are still being handed to this routine. Change the source in a minute.",
+        );
+      }
+      const previous = settled?.cursor ?? null;
       const cursor = yield* startCursor(input.source, previous).pipe(
         Effect.mapError((error) => fail(`Could not read the source: ${error.message}`)),
       );
@@ -405,28 +412,20 @@ const make = Effect.gen(function* () {
     const fits = (events: ReadonlyArray<WatchEvent>, later: boolean) =>
       renderWebhookPrompt(task.prompt, requestFor(events, later), "000000000000").prompt.length <=
       WATCH_PROMPT_CHARS;
-    while (
-      picked.length > 1 &&
-      !fits(
-        picked.map((item) => item.event),
-        true,
-      )
-    ) {
+    const events = () => picked.map((item) => item.event);
+    // The "more" note is optional: it never costs an event its place.
+    while (picked.length > 1 && !fits(events(), false)) {
       cursor = picked.pop()!.before;
       more = true;
     }
-    if (
-      !fits(
-        picked.map((item) => item.event),
-        more,
-      )
-    ) {
+    if (!fits(events(), false)) {
       yield* record({
         cursor: picked[0]!.after,
         error: `The event ${picked[0]!.event.id} was too large for the routine's prompt and was skipped.`,
       });
       return;
     }
+    const note = more && fits(events(), true);
     const [tokenRow] = yield* sql<{ webhook_token: string | null }>`
       SELECT webhook_token FROM scheduled_tasks WHERE task_id = ${task.id}
     `;
@@ -434,10 +433,7 @@ const make = Effect.gen(function* () {
       yield* record({ error: "The routine has no webhook to deliver to." });
       return;
     }
-    const request = requestFor(
-      picked.map((item) => item.event),
-      more,
-    );
+    const request = requestFor(events(), note);
     const result = yield* scheduledTasks
       .triggerWebhook({ ...request, hookId: task.id, token: tokenRow.webhook_token })
       .pipe(Effect.orElseSucceed(() => ({ _tag: "error" as const })));
@@ -469,12 +465,7 @@ const make = Effect.gen(function* () {
     const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
       recordPoll(sql, watcher.taskId, { at: now, ...fields });
     // Wait while the worker is being launched; startup reconciliation settles a launch a crash cut.
-    if (
-      occurrence?.state === "launching" &&
-      Date.parse(now) - Date.parse(occurrence.startedAt) < WATCH_PENDING_MS
-    ) {
-      return;
-    }
+    if (occurrence?.state === "launching") return;
     const started =
       occurrence?.state === "running" ||
       occurrence?.state === "settled" ||
