@@ -76,6 +76,7 @@ import {
   listRoutineOwners,
   markOccurrence,
   markWake,
+  previousRunFailed,
   type Occurrence,
   occurrenceSummaries,
   recentOccurrences,
@@ -602,7 +603,8 @@ const make = Effect.gen(function* () {
       owner?.kind !== "heartbeat"
         ? undefined
         : heartbeatNeedsJulioNow(result.text) ||
-            (result.kind === "failed" && owner.lastResult?.kind !== "failed")
+            (result.kind === "failed" &&
+              !(yield* previousRunFailed(sql, occurrence).pipe(Effect.orElseSucceed(() => false))))
           ? ("now" as const)
           : ("listOnly" as const);
     const environmentId = yield* environment.getEnvironmentId;

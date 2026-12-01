@@ -354,6 +354,21 @@ export const lastStartedAt = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId)
     WHERE task_id = ${taskId} AND ${startedWorker(sql)}
   `.pipe(Effect.map((rows) => rows[0]?.started_at ?? null));
 
+/**
+ * Whether the run that started just before `occurrence` failed. A run whose result is not
+ * recorded yet counts as not failed, so a delayed result never silences a new failure.
+ */
+export const previousRunFailed = (
+  sql: SqlClient.SqlClient,
+  occurrence: Pick<Occurrence, "taskId" | "startedAt">,
+) =>
+  sql<{ result_kind: string | null }>`
+    SELECT result_kind FROM nuko_routine_runs
+    WHERE task_id = ${occurrence.taskId} AND started_at < ${occurrence.startedAt}
+      AND ${startedWorker(sql)}
+    ORDER BY started_at DESC LIMIT 1
+  `.pipe(Effect.map((rows) => rows[0]?.result_kind === "failed"));
+
 /** Every occurrence that still owes something: a launch, a result or a wake. */
 export const unfinishedOccurrences = (sql: SqlClient.SqlClient) =>
   sql<OccurrenceRow>`

@@ -298,3 +298,27 @@ it.effect("a failing heartbeat interrupts Julio once, then waits on his list", (
     }),
   );
 });
+
+it.effect(
+  "a heartbeat failure after a run whose result is not recorded yet still interrupts",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const heartbeat = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "bot" },
+        );
+        yield* runOnce(world, heartbeat.task.id, "The model is not available.", "failed");
+        // The next run finishes, but its result has not been recorded when the one after fails.
+        yield* TestClock.adjust("1 second");
+        yield* scheduled.runNow({ id: heartbeat.task.id });
+        world.finishRun(world.launched.at(-1)!.threadId!, "completed", "NOTHING TO REPORT");
+        yield* runOnce(world, heartbeat.task.id, "The model is not available.", "failed");
+        assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
+      }),
+    );
+  },
+);
