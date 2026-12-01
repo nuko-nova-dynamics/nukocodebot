@@ -3,6 +3,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { factWords, sameFact, type Staleness } from "./hygiene.ts";
 import { holdsSecret } from "./secrets.ts";
 
 export type EngineName = "hindsight" | "honcho" | "graphiti";
@@ -14,6 +15,8 @@ export interface MemoryMatch {
   /** The Bot whose memory or chat it came from, when the engine knows. */
   readonly bot?: ThreadId | undefined;
   readonly text: string;
+  /** Set when the line no longer describes now; turns leave it out, a search ranks it last. */
+  readonly stale?: Staleness | undefined;
 }
 
 export interface EngineRecall {
@@ -81,6 +84,25 @@ export interface MemoryEngine {
     | undefined;
   /** Removes what one save added, found again from what was saved. Never fails. */
   readonly forget?: ((save: SavedMemory) => Effect.Effect<ForgetResult>) | undefined;
+  /**
+   * Marks what this engine holds that says nearly the same as `text`, in one Bot's own memory or
+   * the shared one, as no longer true. The engine keeps it, so it can be restored. Never fails.
+   */
+  readonly retire?:
+    | ((
+        bot: ThreadId,
+        memory: "own" | "shared",
+        text: string,
+        reason: string,
+      ) => Effect.Effect<RetireResult>)
+    | undefined;
+}
+
+export interface RetireResult {
+  /** The lines this engine stopped recalling. */
+  readonly retired: ReadonlyArray<string>;
+  /** Why some or all of it could not be done. */
+  readonly failure?: string | undefined;
 }
 
 /** One save by a Bot's memory tools, as Undo finds it again. */
@@ -102,7 +124,7 @@ const NOTHING: EngineRecall = { groups: [], unavailable: [], down: false };
  * a command or path the credential check flags) never leaves Nuko.
  */
 export function guardSecrets(engine: MemoryEngine): MemoryEngine {
-  const { observe, save } = engine;
+  const { observe, save, retire } = engine;
   return {
     ...engine,
     recall: (scope, query, budget) =>
@@ -117,6 +139,12 @@ export function guardSecrets(engine: MemoryEngine): MemoryEngine {
       save &&
       ((bot, memory, text, botName, saveId) =>
         holdsSecret(text) ? Effect.void : save(bot, memory, text, botName, saveId)),
+    retire:
+      retire &&
+      ((bot, memory, text, reason) =>
+        holdsSecret(text) || holdsSecret(reason)
+          ? Effect.succeed({ retired: [] })
+          : retire(bot, memory, text, reason)),
   };
 }
 
@@ -126,28 +154,45 @@ export interface RecallResult {
 }
 
 /**
- * Give each group a turn before taking its next hit, and keep a text once: Hindsight can return
- * one fact as both a fact and an observation with the same text.
+ * Give each group a turn before taking its next hit, and keep one line of those that say nearly
+ * the same thing: the best-ranked one. Engines and banks often hold one fact in several wordings.
  */
 export function interleave<T extends { readonly text: string }>(
   groups: ReadonlyArray<ReadonlyArray<T>>,
+  /** Lines already chosen, which come first and count as seen. */
+  before: ReadonlyArray<T> = [],
 ): T[] {
-  const seen = new Set<string>();
-  const merged: T[] = [];
+  const merged = [...before];
+  const seen = merged.map(({ text }) => factWords(text));
   for (let rank = 0; groups.some((group) => rank < group.length); rank++) {
     for (const group of groups) {
       const item = group[rank];
-      if (item === undefined || seen.has(item.text)) continue;
-      seen.add(item.text);
+      if (item === undefined) continue;
+      const words = factWords(item.text);
+      if (merged.some(({ text }) => text === item.text)) continue;
+      if (seen.some((other) => sameFact(other, words))) continue;
       merged.push(item);
+      seen.push(words);
     }
   }
   return merged;
 }
 
-export function mergeRecalls(recalls: ReadonlyArray<EngineRecall>): RecallResult {
+/** Lines that still describe now come first; `current` leaves the others out. */
+export function mergeRecalls(
+  recalls: ReadonlyArray<EngineRecall>,
+  keep: "all" | "current" = "all",
+): RecallResult {
+  const groups = recalls.flatMap(({ groups }) => groups);
+  const current = interleave(groups.map((group) => group.filter(({ stale }) => !stale)));
   return {
-    matches: interleave(recalls.flatMap(({ groups }) => groups)),
+    matches:
+      keep === "current"
+        ? current
+        : interleave(
+            groups.map((group) => group.filter(({ stale }) => stale)),
+            current,
+          ),
     unavailable: recalls.flatMap(({ unavailable }) => unavailable),
   };
 }

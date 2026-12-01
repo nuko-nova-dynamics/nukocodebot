@@ -13,15 +13,19 @@ import {
   type MemoryMatch,
   type RecallBudget,
   type RecallScope,
+  type RetireResult,
   type SavedMemory,
   withinDeadline,
 } from "./engines.ts";
 import { sendJson } from "./http.ts";
+import { nearDuplicate, staleness } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
 
 const Facts = Schema.Struct({
   facts: Schema.Array(
     Schema.Struct({
+      /** The fact's id; a service older than Bot forgetting does not send it. */
+      uuid: Schema.optional(Schema.String),
       fact: Schema.String,
       valid_at: Schema.NullOr(Schema.String),
       invalid_at: Schema.NullOr(Schema.String),
@@ -35,6 +39,7 @@ const Added = Schema.Struct({ added: Schema.Boolean });
 const isAdded = Schema.is(Added);
 // The service answers deleted: true also for an episode it never held.
 const isDeleted = Schema.is(Schema.Struct({ deleted: Schema.Literal(true) }));
+const isEnded = Schema.is(Schema.Struct({ ended: Schema.Boolean }));
 
 // Graphiti reads each episode with several model calls, and may queue it behind others first.
 const WRITE_TIMEOUT_MS = 300_000;
@@ -99,6 +104,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     for (const bot of scope.own) groups.set(botGroup(bot), { memory: "own", bot });
     if (scope.shared) groups.set(SHARED_GROUP, { memory: "shared" });
     if (groups.size === 0) return { groups: [], unavailable: [], down: false };
+    const now = yield* Clock.currentTimeMillis;
     const results = yield* withinDeadline(
       [...groups.keys()],
       (group, timeoutMs) =>
@@ -118,11 +124,16 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
       matches.push(
         result.value.facts.map((fact) => {
           const bot = label.bot ?? fact.authors?.[0];
+          const stale = staleness(
+            { text: fact.fact, said: fact.valid_at ?? fact.created_at, ended: fact.invalid_at },
+            now,
+          );
           return {
             engine: "graphiti" as const,
             memory: label.memory,
             ...(bot === undefined ? {} : { bot: ThreadId.make(bot) }),
             text: datedFact(fact),
+            ...(stale === undefined ? {} : { stale }),
           };
         }),
       );
@@ -231,5 +242,44 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     );
   });
 
-  return { name: "graphiti", recall, observe, save, forget };
+  /** Ends the facts that say nearly what `text` says, as of now; Graphiti keeps them, dated. */
+  const retire = Effect.fn("Graphiti.retire")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    text: string,
+    reason: string,
+  ) {
+    const group = saveGroup(bot, memory);
+    const found = yield* call("v1/search", { group, query: text, limit: 10 }, 10_000).pipe(
+      Effect.filterOrFail(isFacts, () => "unexpected response"),
+      Effect.option,
+    );
+    if (found._tag === "None") {
+      return { retired: [], failure: "Graphiti did not answer." } satisfies RetireResult;
+    }
+    const matches = found.value.facts.filter(
+      (fact) => fact.invalid_at === null && nearDuplicate(fact.fact, text),
+    );
+    const retired: string[] = [];
+    let failure: string | undefined;
+    for (const fact of matches) {
+      if (fact.uuid === undefined) {
+        failure = "Graphiti's service is older than forgetting (update scripts/nuko/graphiti).";
+        continue;
+      }
+      const ended = yield* call(
+        "v1/facts/end",
+        { group, uuid: fact.uuid, reason: clip(reason, 500) },
+        10_000,
+      ).pipe(
+        Effect.map((body) => isEnded(body) && body.ended),
+        Effect.orElseSucceed(() => false),
+      );
+      if (ended) retired.push(fact.fact);
+      else failure ??= "Graphiti did not end every match.";
+    }
+    return { retired, ...(failure === undefined ? {} : { failure }) } satisfies RetireResult;
+  });
+
+  return { name: "graphiti", recall, observe, save, forget, retire };
 }

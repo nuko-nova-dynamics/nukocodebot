@@ -3,7 +3,7 @@
 Graphiti's own REST server is a reference implementation without authentication, and it queues
 episodes in memory. This one requires a bearer key, adds each episode before it answers, and skips
 an episode it already holds, so a caller can resend after a timeout or restart. It also removes an
-episode by the caller's id, for a Bot's Undo.
+episode by the caller's id, for a Bot's Undo, and ends a fact a Bot says is no longer true.
 """
 
 import asyncio
@@ -20,7 +20,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from graphiti_core import Graphiti
 from graphiti_core.cross_encoder.openai_reranker_client import OpenAIRerankerClient
 from graphiti_core.driver.falkordb_driver import FalkorDriver
+from graphiti_core.edges import EntityEdge
 from graphiti_core.embedder.openai import OpenAIEmbedder, OpenAIEmbedderConfig
+from graphiti_core.errors import EdgeNotFoundError
 from graphiti_core.llm_client.config import LLMConfig
 from graphiti_core.llm_client.openai_client import OpenAIClient
 from graphiti_core.nodes import EpisodeType
@@ -171,6 +173,35 @@ async def delete_episode(ref: EpisodeRef, client: Client):
     return {'deleted': True}
 
 
+class FactRef(BaseModel):
+    group: str = Field(pattern=GROUP)
+    uuid: str = Field(min_length=1, max_length=100)
+    reason: str = Field(default='', max_length=500)
+
+
+@app.post('/v1/facts/end')
+async def end_fact(ref: FactRef, client: Client):
+    """Marks a fact as no longer true from now, the way Graphiti ends a contradicted one.
+
+    The fact stays in the graph with its end date, so search still finds it, dated.
+    """
+    driver = client.driver.clone(database=ref.group)
+    async with group_locks[ref.group]:
+        try:
+            edge = await EntityEdge.get_by_uuid(driver, ref.uuid, group_id=ref.group)
+        except EdgeNotFoundError:
+            return {'ended': False}
+        if edge.invalid_at is None:
+            # Saving writes every field, so the edge needs its embedding back first.
+            await edge.load_fact_embedding(driver)
+            now = datetime.now(UTC)
+            edge.invalid_at = now
+            edge.expired_at = edge.expired_at or now
+            edge.attributes = {**(edge.attributes or {}), 'nuko_end_reason': ref.reason}
+            await edge.save(driver)
+    return {'ended': True}
+
+
 def iso(value: datetime | None) -> str | None:
     return None if value is None else value.astimezone(UTC).isoformat()
 
@@ -191,6 +222,7 @@ async def search(query: Query, client: Client):
     return {
         'facts': [
             {
+                'uuid': edge.uuid,
                 'fact': edge.fact,
                 'valid_at': iso(edge.valid_at),
                 'invalid_at': iso(edge.invalid_at),

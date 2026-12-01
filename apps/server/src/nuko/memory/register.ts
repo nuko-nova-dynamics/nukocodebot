@@ -58,6 +58,13 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
       return { saved: true as const, nukoChat };
     }),
   ),
+  t3_bot_forget: McpToolAccess.actsAsCaller(({ text, reason }) =>
+    Effect.gen(function* () {
+      const threadId = yield* caller;
+      const memory = yield* BotMemory.BotMemory;
+      return yield* memory.forget(threadId, text, reason).pipe(Effect.mapError(toolError));
+    }),
+  ),
 });
 
 export function registerBotMemoryTools(

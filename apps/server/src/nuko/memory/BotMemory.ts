@@ -22,6 +22,7 @@ import {
   hindsightSaveDocumentId,
   type MemoryUnavailable,
   retain,
+  retireInBank,
 } from "./hindsight.ts";
 import { holdsSecret } from "./secrets.ts";
 import { honchoEngine } from "./honcho.ts";
@@ -33,6 +34,19 @@ export interface SaveReceipt {
   /** Every engine the save went to, so Undo can account for each even if settings change. */
   readonly destinations: ReadonlyArray<EngineName>;
 }
+
+export interface ForgetReceipt {
+  /** What each engine stopped recalling, and from which memory. */
+  readonly forgotten: ReadonlyArray<{
+    readonly engine: EngineName;
+    readonly memory: "own" | "shared";
+    readonly text: string;
+  }>;
+  /** What could not be done, such as an engine that did not answer. */
+  readonly unavailable: ReadonlyArray<string>;
+}
+
+const REPLACED = "Replaced by a newer save that says the same.";
 
 /** The chief's search can span every Bot: one deadline, a few requests at a time. */
 const EXPLICIT_BUDGET = { timeoutMs: 10_000, concurrency: 6, maxTokens: 600, limit: 10 };
@@ -59,6 +73,15 @@ export class BotMemory extends Context.Service<
       text: string,
       saveId?: string,
     ) => Effect.Effect<SaveReceipt, MemoryError>;
+    /**
+     * Stops recalling what says nearly the same as `text` in the caller's own and the shared
+     * memory. Engines keep it, marked no longer true, so it can be restored.
+     */
+    readonly forget: (
+      caller: ThreadId,
+      text: string,
+      reason: string,
+    ) => Effect.Effect<ForgetReceipt, BankDenied>;
   }
 >()("t3/nuko/memory/BotMemory") {}
 
@@ -105,6 +128,9 @@ export function make(
   const background = options.background ?? ((write) => Effect.forkDetach(write));
   const botName = options.botName ?? (() => Effect.undefined);
   const savers = engines.flatMap(({ save }) => (save === undefined ? [] : [save]));
+  const retirers = engines.flatMap(({ name, retire }) =>
+    retire === undefined ? [] : [{ name, retire }],
+  );
   const saverNames = engines.flatMap(({ name, save }) => (save === undefined ? [] : [name]));
 
   const authorize = Effect.fn("BotMemory.authorize")(function* (caller: ThreadId) {
@@ -213,11 +239,17 @@ export function make(
     if (hindsightBank === undefined) {
       return { hindsightBank: undefined, destinations: saverNames } satisfies SaveReceipt;
     }
-    yield* retain(
+    const documentId = yield* retain(
       hindsightBank.config,
       hindsightBank.bank,
       text,
       saveId === undefined ? undefined : hindsightSaveDocumentId(saveId),
+    );
+    // Hindsight merges facts only within a save; an older save saying the same is retired.
+    yield* background(
+      retireInBank(hindsightBank.config, hindsightBank.bank, text, REPLACED, documentId).pipe(
+        Effect.ignore,
+      ),
     );
     return {
       hindsightBank: hindsightBank.bank,
@@ -230,7 +262,41 @@ export function make(
   const share = (caller: ThreadId, text: string, saveId?: string) =>
     save(caller, "shared", text, saveId);
 
-  return BotMemory.of({ recall, remember, share });
+  const forget = Effect.fn("BotMemory.forget")(function* (
+    caller: ThreadId,
+    text: string,
+    reason: string,
+  ) {
+    yield* authorize(caller);
+    if (holdsSecret(text) || holdsSecret(reason)) {
+      return yield* new BankDenied({
+        message: "Memory is not searched with text that looks like a credential.",
+      });
+    }
+    const results = yield* Effect.forEach(
+      retirers.flatMap(({ name, retire }) =>
+        (["own", "shared"] as const).map((memory) =>
+          retire(caller, memory, text, reason).pipe(
+            Effect.map((result) => ({ name, memory, result })),
+          ),
+        ),
+      ),
+      (run) => run,
+      { concurrency: "unbounded" },
+    );
+    return {
+      forgotten: results.flatMap(({ name, memory, result }) =>
+        result.retired.map((line) => ({ engine: name, memory, text: line })),
+      ),
+      unavailable: [
+        ...new Set(
+          results.flatMap(({ result }) => (result.failure === undefined ? [] : [result.failure])),
+        ),
+      ],
+    } satisfies ForgetReceipt;
+  });
+
+  return BotMemory.of({ recall, remember, share, forget });
 }
 
 export function layer(settings: MemorySettings) {

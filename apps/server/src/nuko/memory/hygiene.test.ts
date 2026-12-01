@@ -1,0 +1,37 @@
+import { expect, it } from "@effect/vitest";
+
+import { nearDuplicate, staleness } from "./hygiene.ts";
+
+const now = Date.parse("2026-11-30T12:00:00Z");
+
+it("treats two wordings of one fact as one, and two different facts as two", () => {
+  expect(
+    nearDuplicate(
+      "Julio put a hold on Acme invoices until Monday.",
+      "julio put a hold on the Acme invoices until Monday (true since 2026-11-28)",
+    ),
+  ).toBe(true);
+  expect(
+    nearDuplicate(
+      "Julio put a hold on Acme invoices until Monday.",
+      "Julio put a hold on Acme invoices until Tuesday.",
+    ),
+  ).toBe(false);
+  expect(nearDuplicate("Acme first", "Acme second")).toBe(false);
+  expect(
+    nearDuplicate("The Acme invoice hold is active.", "The Acme invoice hold isn't active."),
+  ).toBe(false);
+});
+
+it("marks a fact that ended, and a status said more than a day ago", () => {
+  const status = "Deletion of the staging cluster is running.";
+  expect(staleness({ text: "The deploy target is Fly.", ended: "2026-11-20T00:00:00Z" }, now)).toBe(
+    "ended",
+  );
+  expect(staleness({ text: status, said: "2026-11-29T06:00:00Z" }, now)).toBe("old status");
+  expect(staleness({ text: status, said: "2026-11-30T06:00:00Z" }, now)).toBeUndefined();
+  expect(staleness({ text: status }, now)).toBeUndefined();
+  expect(
+    staleness({ text: "Acme deploys on Thursdays.", said: "2026-10-01T00:00:00Z" }, now),
+  ).toBeUndefined();
+});

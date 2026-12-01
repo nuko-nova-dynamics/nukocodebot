@@ -59,17 +59,28 @@ function quotedLines(matches: readonly MemoryMatch[], budget: number) {
   return data;
 }
 
-function appendRecall(prompt: string, matches: readonly MemoryMatch[]) {
+/** Which memory did not answer in time, so the Bot knows its memory is partial this turn. */
+const missedLine = (unavailable: readonly string[]) =>
+  unavailable.length === 0
+    ? ""
+    : `Not searched this turn (no answer in time): ${unavailable.join(", ").slice(0, 200)}\n`;
+
+function appendRecall(
+  prompt: string,
+  matches: readonly MemoryMatch[],
+  unavailable: readonly string[],
+) {
+  const missed = missedLine(unavailable);
   const memory = quotedLines(
     matches.filter(({ engine }) => engine !== "honcho"),
-    PROMPT_BUDGET - HEADING.length - FOOTER.length,
+    PROMPT_BUDGET - HEADING.length - FOOTER.length - missed.length,
   );
   const julio = quotedLines(
     matches.filter(({ engine }) => engine === "honcho"),
     ABOUT_JULIO_BUDGET - ABOUT_JULIO.length,
   );
-  if (memory === "" && julio === "") return prompt;
-  return prompt + HEADING + memory + (julio === "" ? "" : ABOUT_JULIO + julio) + FOOTER;
+  if (memory === "" && julio === "" && missed === "") return prompt;
+  return prompt + HEADING + memory + (julio === "" ? "" : ABOUT_JULIO + julio) + missed + FOOTER;
 }
 
 const typedByJulio = (message: TurnMessage) =>
@@ -162,7 +173,9 @@ export function makeTurnMemory(
     }
 
     notified.delete(threadId);
-    return appendRecall(prompt, mergeRecalls(recalls).matches);
+    // A line that ended or reports old work in progress would mislead the turn; a search shows it.
+    const { matches, unavailable } = mergeRecalls(recalls, "current");
+    return appendRecall(prompt, matches, unavailable);
   });
 }
 

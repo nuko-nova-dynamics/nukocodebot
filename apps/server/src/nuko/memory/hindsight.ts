@@ -1,4 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -14,9 +15,11 @@ import {
   interleave,
   type RecallBudget,
   type RecallScope,
+  type RetireResult,
   withinDeadline,
 } from "./engines.ts";
 import { sendJson } from "./http.ts";
+import { nearDuplicate, staleness } from "./hygiene.ts";
 import { holdsSecret } from "./secrets.ts";
 
 export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
@@ -28,9 +31,21 @@ export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
   }
 }
 
+const OptionalText = Schema.optional(Schema.NullOr(Schema.String));
 const RecallResponse = Schema.Struct({
-  results: Schema.Array(Schema.Struct({ id: Schema.String, text: Schema.String })),
+  results: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      text: Schema.String,
+      /** world, experience or observation. */
+      type: OptionalText,
+      document_id: OptionalText,
+      mentioned_at: OptionalText,
+      occurred_start: OptionalText,
+    }),
+  ),
 });
+type Recalled = (typeof RecallResponse.Type)["results"][number];
 const RetainResponse = Schema.Struct({
   success: Schema.Literal(true),
   bank_id: Schema.String,
@@ -40,6 +55,9 @@ const RetainResponse = Schema.Struct({
 
 const isRecallResponse = Schema.is(RecallResponse);
 const isRetainResponse = Schema.is(RetainResponse);
+const isSourceFacts = Schema.is(
+  Schema.Struct({ source_memory_ids: Schema.optional(Schema.Array(Schema.String)) }),
+);
 
 const post = (
   config: MemoryConfig,
@@ -62,8 +80,19 @@ const post = (
 
 interface BankRecall {
   readonly bank: string;
-  readonly matches: readonly string[] | undefined;
+  readonly matches: readonly Recalled[] | undefined;
 }
+
+/**
+ * An observation stands in for the facts it was drawn from, so one fact does not come back twice
+ * in two wordings. A server older than this option ignores it.
+ */
+const recallBody = (query: string, maxTokens: number) => ({
+  query,
+  budget: "low",
+  max_tokens: maxTokens,
+  prefer_observations: true,
+});
 
 /** Recalls each bank once under one deadline; a bank that fails or is late has no matches. */
 const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
@@ -79,9 +108,9 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
   const results = yield* withinDeadline(
     unique,
     (bank, timeoutMs) =>
-      post(config, bank, true, { query, budget: "low", max_tokens: maxTokens }, timeoutMs).pipe(
+      post(config, bank, true, recallBody(query, maxTokens), timeoutMs).pipe(
         Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()),
-        Effect.map((body) => body.results.map(({ text }) => text)),
+        Effect.map((body) => body.results),
       ),
     budget,
   );
@@ -110,7 +139,7 @@ export const recallBanks = Effect.fn("Hindsight.recallBanks")(function* (
   });
   return {
     matches: interleave(
-      results.map(({ bank, matches }) => (matches ?? []).map((text) => ({ bank, text }))),
+      results.map(({ bank, matches }) => (matches ?? []).map(({ text }) => ({ bank, text }))),
     ),
     unavailableBanks: results.flatMap(({ bank, matches }) => (matches === undefined ? [bank] : [])),
   } satisfies RecallResult;
@@ -121,6 +150,80 @@ interface LabeledBank {
   readonly memory: MemoryMatch["memory"];
   readonly bot?: ThreadId | undefined;
 }
+
+const memoryUrl = (config: MemoryConfig, bank: string, id: string) =>
+  new URL(
+    `v1/default/banks/${encodeURIComponent(bank)}/memories/${encodeURIComponent(id)}`,
+    config.url,
+  );
+
+/** An observation is derived: Hindsight retires it by retiring the facts it was drawn from. */
+const factsBehind = (config: MemoryConfig, bank: string, match: Recalled) =>
+  match.type !== "observation"
+    ? Effect.succeed([match.id])
+    : sendJson({
+        url: memoryUrl(config, bank, match.id),
+        key: config.key,
+        body: {},
+        method: "GET",
+        timeoutMs: 10_000,
+      }).pipe(
+        Effect.filterOrFail(isSourceFacts, () => new MemoryUnavailable()),
+        Effect.map(({ source_memory_ids }) => source_memory_ids ?? []),
+      );
+
+/**
+ * Invalidates facts that say nearly what `text` says; Hindsight keeps them, restorable, and redraws
+ * observations. With `keepDocument` (a new save), its facts and all observations stay, and older
+ * facts repeating them are retired as replaced.
+ */
+export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
+  config: MemoryConfig,
+  bank: string,
+  text: string,
+  reason: string,
+  keepDocument?: string,
+) {
+  // Raw facts, so one an observation stands in for can be found too.
+  const recalled = yield* post(
+    config,
+    bank,
+    true,
+    { ...recallBody(text, 1_000), prefer_observations: false },
+    10_000,
+  ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
+  const kept = recalled.results.filter(
+    ({ document_id }) => keepDocument !== undefined && document_id === keepDocument,
+  );
+  const references = [text, ...kept.map((match) => match.text)];
+  const retired: string[] = [];
+  let failed = false;
+  for (const match of recalled.results) {
+    if (kept.includes(match)) continue;
+    if (keepDocument !== undefined && match.type === "observation") continue;
+    if (!references.some((reference) => nearDuplicate(match.text, reference))) continue;
+    const ok = yield* factsBehind(config, bank, match).pipe(
+      Effect.flatMap((ids) =>
+        Effect.forEach(ids, (id) =>
+          sendJson({
+            url: memoryUrl(config, bank, id),
+            key: config.key,
+            body: { state: "invalidated", reason },
+            method: "PATCH",
+            timeoutMs: 10_000,
+            // Already gone, or already invalidated by an earlier match.
+            emptyOn404: {},
+          }),
+        ),
+      ),
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (ok) retired.push(match.text);
+    else failed = true;
+  }
+  return { retired, failed };
+});
 
 export function hindsightEngine(config: MemoryConfig): MemoryEngine {
   const recall = Effect.fn("Hindsight.recall")(function* (
@@ -154,6 +257,7 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
       budget.maxTokens,
       budget,
     );
+    const now = yield* Clock.currentTimeMillis;
     const groups: MemoryMatch[][] = [];
     const unavailable: string[] = [];
     for (const { bank, matches } of results) {
@@ -164,12 +268,19 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
         continue;
       }
       groups.push(
-        matches.map((text) => ({
-          engine: "hindsight" as const,
-          memory: label.memory,
-          ...(label.bot === undefined ? {} : { bot: label.bot }),
-          text,
-        })),
+        matches.map((match) => {
+          const stale = staleness(
+            { text: match.text, said: match.mentioned_at ?? match.occurred_start },
+            now,
+          );
+          return {
+            engine: "hindsight" as const,
+            memory: label.memory,
+            ...(label.bot === undefined ? {} : { bot: label.bot }),
+            text: match.text,
+            ...(stale === undefined ? {} : { stale }),
+          };
+        }),
       );
     }
     return { groups, unavailable, down: unavailable.length === labeled.size };
@@ -207,7 +318,26 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
       })),
     );
   });
-  return { name: "hindsight", recall, forget };
+  const retire = Effect.fn("Hindsight.retire")(function* (
+    bot: ThreadId,
+    memory: "own" | "shared",
+    text: string,
+    reason: string,
+  ) {
+    const bank = memory === "own" ? banksForBot(config, bot)?.own : config.shared;
+    if (bank === undefined) return { retired: [] } satisfies RetireResult;
+    return yield* retireInBank(config, bank, text, reason).pipe(
+      Effect.map(({ retired, failed }): RetireResult =>
+        failed ? { retired, failure: "Hindsight did not retire every match." } : { retired },
+      ),
+      Effect.orElseSucceed((): RetireResult => ({
+        retired: [],
+        failure: "Hindsight did not answer.",
+      })),
+    );
+  });
+
+  return { name: "hindsight", recall, forget, retire };
 }
 
 const isDeleted = Schema.is(Schema.Struct({ success: Schema.Literal(true) }));
@@ -245,4 +375,5 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
   if (!isRetainResponse(response) || response.bank_id !== bank) {
     return yield* new MemoryUnavailable();
   }
+  return documentId;
 });

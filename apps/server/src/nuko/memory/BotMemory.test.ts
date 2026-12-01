@@ -82,7 +82,8 @@ it.effect("starts a child turn with the original prompt when the child copied a 
 
 async function startHindsight() {
   const calls: { path: string; method?: string | undefined; body: unknown }[] = [];
-  const texts = new Map<string, string[]>([
+  /** A bank's recall results: a text, or a result with Hindsight's other fields. */
+  const texts = new Map<string, (string | Record<string, unknown>)[]>([
     ["acme", ["Acme first", "Acme second"]],
     ["team", ["Shared fact"]],
     ["old", ["Archived fact"]],
@@ -106,7 +107,8 @@ async function startHindsight() {
     const bank = path.split("/")[4] ?? "";
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const raw = Buffer.concat(chunks).toString("utf8");
+    const body: unknown = raw === "" ? undefined : JSON.parse(raw);
     calls.push({ path, method: request.method, body });
     if (stalled.has(bank)) {
       markStalled();
@@ -124,9 +126,18 @@ async function startHindsight() {
     if (path.endsWith("/recall")) {
       response.end(
         JSON.stringify({
-          results: (texts.get(bank) ?? []).map((text, index) => ({ id: String(index), text })),
+          results: (texts.get(bank) ?? []).map((result, index) =>
+            typeof result === "string"
+              ? { id: String(index), text: result }
+              : { id: String(index), ...result },
+          ),
         }),
       );
+    } else if (request.method === "GET") {
+      // An observation's detail names the facts it was drawn from.
+      response.end(JSON.stringify({ source_memory_ids: [`source-of-${path.split("/").at(-1)}`] }));
+    } else if (request.method === "PATCH") {
+      response.end(JSON.stringify({ state: "invalidated" }));
     } else {
       response.end(JSON.stringify({ success: true, bank_id: bank, items_count: 1, async: false }));
     }
@@ -158,6 +169,8 @@ async function startHindsight() {
     config: configure(),
     configure,
     calls,
+    /** The saves, without the lookup each save makes for older ones it replaces. */
+    retains: () => calls.filter(({ path }) => path.endsWith("/memories")),
     texts,
     stalled,
     /** Settles when a request for a stalled bank reaches the server. */
@@ -223,7 +236,12 @@ it.live("merges meaning-based recall from the bot, shared, and archive banks", (
       ["acme", "old", "team"].map((bank) => ({
         path: `/v1/default/banks/${bank}/memories/recall`,
         method: "POST",
-        body: { query: "What did Acme decide?", budget: "low", max_tokens: 600 },
+        body: {
+          query: "What did Acme decide?",
+          budget: "low",
+          max_tokens: 600,
+          prefer_observations: true,
+        },
       })),
     );
   }),
@@ -257,7 +275,7 @@ it.live("remembers in the bot's own bank and shares in the shared bank", () =>
     yield* memory.remember(threadId, "Acme tests in UTC.");
     yield* memory.share(threadId, "Publish on Thursdays.");
 
-    expect(hindsight.calls).toEqual([
+    expect(hindsight.retains()).toEqual([
       {
         path: "/v1/default/banks/acme/memories",
         method: "POST",
@@ -299,7 +317,12 @@ it.live(
         "/v1/default/banks/team/memories/recall",
       ]);
       expect(hindsight.calls.map(({ body }) => body)).toEqual(
-        Array.from({ length: 2 }, () => ({ query: "Question", budget: "low", max_tokens: 250 })),
+        Array.from({ length: 2 }, () => ({
+          query: "Question",
+          budget: "low",
+          max_tokens: 250,
+          prefer_observations: true,
+        })),
       );
     }),
 );
@@ -405,6 +428,7 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
     yield* Effect.gen(function* () {
       const server = yield* McpServer.McpServer;
       expect(server.tools.map(({ tool }) => tool.name).toSorted()).toEqual([
+        "t3_bot_forget",
         "t3_bot_recall",
         "t3_bot_remember",
         "t3_bot_share",
@@ -443,9 +467,114 @@ it.live("keeps the fast bank's memory when another bank times out before a turn"
     expect(prompt).toContain("Shared fact");
     expect(prompt).not.toContain("Acme first");
     expect(prompt).not.toContain("Bot memory is unavailable");
+    expect(prompt).toContain("Not searched this turn (no answer in time): hindsight: acme");
     expect(hindsight.calls.map(({ path }) => path).toSorted()).toEqual([
       "/v1/default/banks/acme/memories/recall",
       "/v1/default/banks/team/memories/recall",
+    ]);
+  }),
+);
+
+it.live("leaves out of a turn what stopped being true and says a repeated fact once", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    // Said long ago, so more than a day before any run of this test.
+    hindsight.texts.set("acme", [
+      { text: "Deletion of the staging cluster is running.", mentioned_at: "2026-01-01T00:00:00Z" },
+      {
+        text: "Julio put a hold on Acme invoices until Monday.",
+        mentioned_at: "2026-01-01T00:00Z",
+      },
+      { text: "The release check is running." },
+    ]);
+    hindsight.texts.set("team", ["Julio put a hold on the Acme invoices until Monday"]);
+
+    const prompt = yield* makeTurnMemory({ hindsight: hindsight.config })(
+      threadId,
+      julioSays("What is going on with Acme?"),
+      [],
+      "Original prompt",
+    );
+
+    expect(prompt).not.toContain("staging cluster");
+    expect(prompt).toContain("The release check is running.");
+    expect(prompt.match(/hold on (the )?Acme invoices/gu)).toHaveLength(1);
+    const search = yield* BotMemory.make({ hindsight: hindsight.config }, () =>
+      Effect.succeed(bot),
+    ).recall(threadId, "What is going on with Acme?");
+    expect(search.matches.at(-1)).toEqual({
+      ...own("Deletion of the staging cluster is running."),
+      stale: "old status",
+    });
+  }),
+);
+
+it.live("forgets a line in the Bot's memory, and an observation through its facts", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const line = "Deletion of the staging cluster is running.";
+    hindsight.texts.set("acme", [
+      { text: line, type: "world" },
+      { text: "The deletion of the staging cluster is still running.", type: "observation" },
+      { text: "Acme deploys on Thursdays.", type: "world" },
+    ]);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+
+    expect(yield* memory.forget(threadId, line, "It finished.")).toEqual({
+      forgotten: [
+        { engine: "hindsight", memory: "own", text: line },
+        {
+          engine: "hindsight",
+          memory: "own",
+          text: "The deletion of the staging cluster is still running.",
+        },
+      ],
+      unavailable: [],
+    });
+    expect(
+      hindsight.calls
+        .filter(({ method }) => method !== "POST")
+        .map(({ method, path, body }) => ({
+          method,
+          path,
+          body,
+        })),
+    ).toEqual([
+      {
+        method: "PATCH",
+        path: "/v1/default/banks/acme/memories/0",
+        body: { state: "invalidated", reason: "It finished." },
+      },
+      { method: "GET", path: "/v1/default/banks/acme/memories/1", body: undefined },
+      {
+        method: "PATCH",
+        path: "/v1/default/banks/acme/memories/source-of-1",
+        body: { state: "invalidated", reason: "It finished." },
+      },
+    ]);
+  }),
+);
+
+it.live("retires an older save that says what a new save says", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.texts.set("acme", [
+      { text: "Julio put a hold on Acme invoices until Monday.", document_id: "nuko-save-s2" },
+      { text: "Julio put a hold on the Acme invoices until Monday", document_id: "nuko-save-s1" },
+      { text: "Julio lifted the hold on Acme payroll.", document_id: "nuko-save-s0" },
+    ]);
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot), {
+      background: (write) => write,
+    });
+
+    yield* memory.remember(threadId, "Hold Acme invoices until Monday.", "s2");
+
+    expect(hindsight.calls.filter(({ method }) => method === "PATCH")).toEqual([
+      {
+        path: "/v1/default/banks/acme/memories/1",
+        method: "PATCH",
+        body: { state: "invalidated", reason: "Replaced by a newer save that says the same." },
+      },
     ]);
   }),
 );
@@ -474,7 +603,7 @@ it.live("saves to a derived bank for an unmapped bot and keeps explicit assignme
     yield* memory.remember(ThreadId.make("new.bot+1"), "A new bot's fact.");
     yield* memory.remember(threadId, "A mapped bot's fact.");
 
-    expect(hindsight.calls.map(({ path }) => path)).toEqual([
+    expect(hindsight.retains().map(({ path }) => path)).toEqual([
       "/v1/default/banks/nuko-new-bot-1/memories",
       "/v1/default/banks/acme/memories",
     ]);
@@ -514,7 +643,7 @@ it.live("denies derived banks that collide with reserved banks and lets other bo
     }
 
     yield* memory.remember(ThreadId.make("safe"), "A new fact.");
-    expect(hindsight.calls.map(({ path }) => path)).toEqual([
+    expect(hindsight.retains().map(({ path }) => path)).toEqual([
       "/v1/default/banks/nuko-safe/memories",
     ]);
   }),
@@ -531,9 +660,9 @@ it.live("reuses the retain document ID only for the same bank and text", () =>
     yield* memory.remember(threadId, "Acme deploys on Thursdays.");
     yield* memory.share(threadId, "Acme tests in UTC.");
 
-    const ids = hindsight.calls.map(
-      ({ body }) => (body as { items: { document_id: string }[] }).items[0]?.document_id,
-    );
+    const ids = hindsight
+      .retains()
+      .map(({ body }) => (body as { items: { document_id: string }[] }).items[0]?.document_id);
     expect(ids[0]).toMatch(/^[0-9a-f]{64}$/u);
     expect(ids[1]).toBe(ids[0]);
     expect(new Set(ids).size).toBe(3);

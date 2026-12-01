@@ -29,6 +29,9 @@ workers stay out of the thread list.
   **Undo**. Undo removes that save from Hindsight and Graphiti. It cannot take back what the Bot
   already told you or other Bots, and a fact Graphiti marked as no longer true because of the save
   keeps that date.
+- If a Bot brings up something that is wrong or no longer true, tell it. It forgets that line in
+  its own and the shared memory and saves the right fact. Before each turn it already leaves out
+  facts that ended and progress updates more than a day old, and it shows a repeated fact once.
 - A Bot can suggest a change to its own instructions. The suggestion shows the lines it would
   remove and add, with **Update** and **Not now**. Nothing changes until you pick **Update**. If you
   changed the instructions after it suggested, the card says it no longer applies.

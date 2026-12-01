@@ -18,6 +18,7 @@ async function startGraphiti() {
   const searches: { group: string; query: string; limit: number }[] = [];
   const episodes: Episode[] = [];
   const deletes: { group: string; id: string }[] = [];
+  const ends: { group: string; uuid: string; reason: string }[] = [];
   const facts = new Map<string, object[]>([
     [
       "nuko-bot-bot-acme",
@@ -29,6 +30,7 @@ async function startGraphiti() {
           created_at: "2026-11-29T07:54:44+00:00",
         },
         {
+          uuid: "edge-railway",
           fact: "The deploy target is Railway.",
           valid_at: "2026-11-20T00:00:00+00:00",
           invalid_at: null,
@@ -83,6 +85,11 @@ async function startGraphiti() {
       response.end(JSON.stringify({ facts: facts.get(body.group) ?? [] }));
       return;
     }
+    if (request.url === "/v1/facts/end") {
+      ends.push(body);
+      response.end(JSON.stringify({ ended: true }));
+      return;
+    }
     if (request.url === "/v1/episodes/delete") {
       deletes.push(body);
       const index = episodes.findIndex(({ group, id }) => group === body.group && id === body.id);
@@ -109,6 +116,8 @@ async function startGraphiti() {
     searches,
     episodes,
     deletes,
+    ends,
+    facts,
     /** Settles when the first request reaches the server. */
     requested,
     /** Settles when the next episode write is answered. */
