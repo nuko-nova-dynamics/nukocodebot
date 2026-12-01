@@ -47,7 +47,7 @@ describe("routineRunStatus", () => {
     ).toMatchObject({
       status: "reported",
       attention: false,
-      summary: "Heartbeat",
+      summary: "PR #131 is open and its checks are running.",
     });
   });
 

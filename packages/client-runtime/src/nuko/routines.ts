@@ -203,13 +203,17 @@ export interface RoutineRunView {
 
 const MARKDOWN_LEAD = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/u;
 
-/** The first line of a result worth showing, without the NEEDS JULIO NOW marker or markdown. */
+/**
+ * The first line of a result worth showing, without the NEEDS JULIO NOW marker or markdown. A
+ * heading such as "## Heartbeat" names the report, so the line after it says more.
+ */
 function routineRunSummary(text: string): string | null {
   const lines = text
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "" && line !== ROUTINE_NEEDS_JULIO_NOW);
-  const first = lines[0]?.replace(MARKDOWN_LEAD, "").replaceAll("**", "").trim();
+  const line = lines.find((candidate) => !candidate.startsWith("#")) ?? lines[0];
+  const first = line?.replace(MARKDOWN_LEAD, "").replaceAll("**", "").trim();
   return first === undefined || first === "" ? null : first;
 }
 
