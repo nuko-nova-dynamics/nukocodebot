@@ -204,6 +204,8 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
     ...(options.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
     ...(options.providerStatusDeltas === true ? { providerStatusDeltas: true } : {}),
+    // nuko: every config subscription asks for update tips, so config state shares this one.
+    nukoUpdateTip: true,
   };
   // Config state merges the snapshots it fetches back in, so no subscriber needs them broadcast.
   const onDemandSnapshots = (input: ServerConfigSubscriptionInput) => ({
@@ -533,8 +535,11 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
           }),
       ),
     );
-    const subscribeServerConfig = (input: ServerConfigSubscriptionInput = serverConfigInput) =>
-      Stream.unwrap(
+    const subscribeServerConfig = (
+      requested: ServerConfigSubscriptionInput = serverConfigInput,
+    ) => {
+      const input = { ...requested, nukoUpdateTip: true }; // nuko:
+      return Stream.unwrap(
         validatedInitialConfig.pipe(
           Effect.as(
             Equal.equals(input, serverConfigInput)
@@ -543,6 +548,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
           ),
         ),
       );
+    };
     const probe = initialConfig.pipe(
       Effect.flatMap(() =>
         Effect.gen(function* () {
