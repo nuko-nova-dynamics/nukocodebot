@@ -287,6 +287,14 @@ it.effect("a failing heartbeat interrupts Julio once, then waits on his list", (
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
       yield* runOnce(world, heartbeat.task.id, "The model is not available.", "failed");
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+      // A run that says Julio is needed now still interrupts him, even after failures.
+      yield* runOnce(
+        world,
+        heartbeat.task.id,
+        "NEEDS JULIO NOW\nLine 4: last night's update failed.",
+        "failed",
+      );
+      assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
     }),
   );
 });

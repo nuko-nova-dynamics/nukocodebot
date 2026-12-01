@@ -601,7 +601,7 @@ const make = Effect.gen(function* () {
     const heartbeat =
       owner?.kind !== "heartbeat"
         ? undefined
-        : (result.kind === "attention" && heartbeatNeedsJulioNow(result.text)) ||
+        : heartbeatNeedsJulioNow(result.text) ||
             (result.kind === "failed" && owner.lastResult?.kind !== "failed")
           ? ("now" as const)
           : ("listOnly" as const);
