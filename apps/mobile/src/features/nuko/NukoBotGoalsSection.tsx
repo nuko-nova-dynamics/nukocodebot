@@ -13,7 +13,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react-native";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pressable } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -130,6 +130,8 @@ export function NukoBotGoalsSection(props: {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
+  // Two submits in one event batch both see the old state, so the lock is a ref.
+  const savingLock = useRef(false);
   const nowMs = useNowMinuteMs();
   const bot = shells.find(
     (shell) =>
@@ -158,13 +160,14 @@ export function NukoBotGoalsSection(props: {
     });
   // The draft stays until the server takes it, so a refused goal is not lost.
   const add = (thenClose: boolean) => {
-    if (saving) return;
+    if (savingLock.current) return;
     const trimmed = text.trim();
     if (trimmed === "") {
       if (thenClose) setAdding(false);
       return;
     }
     const at = new Date().toISOString();
+    savingLock.current = true;
     setSaving(true);
     void save({
       addGoal: {
@@ -177,6 +180,7 @@ export function NukoBotGoalsSection(props: {
         changedAt: at,
       },
     }).then((saved) => {
+      savingLock.current = false;
       setSaving(false);
       if (!saved) return;
       setText("");
