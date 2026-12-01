@@ -75,6 +75,7 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
             lastError: watcher.lastError,
           },
         }),
+    ...(routine.kind === "heartbeat" ? { heartbeat: true as const } : {}),
   };
   return summary;
 });
@@ -89,7 +90,7 @@ export const layer = McpToolAccess.toLayer(RoutineToolkit, {
       return { routines: yield* Effect.forEach(own, summarize) };
     }),
   ),
-  t3_bot_routine_save: McpToolAccess.actsAsCaller(({ routineId, paused, ...fields }) =>
+  t3_bot_routine_save: McpToolAccess.actsAsCaller(({ routineId, paused, heartbeat, ...fields }) =>
     Effect.gen(function* () {
       const botThreadId = yield* callerBot;
       const routines = yield* RoutineService.RoutineService;
@@ -108,6 +109,7 @@ export const layer = McpToolAccess.toLayer(RoutineToolkit, {
             id: routineId,
             botThreadId,
             ...(paused === undefined ? {} : { enabled: !paused }),
+            ...(heartbeat === true ? { kind: "heartbeat" as const } : {}),
           },
           { kind: "bot" },
         )

@@ -57,6 +57,12 @@ workers stay out of the thread list.
   you allow more on the Bot's page, at most hourly. The run treats the event's text as data: it
   never sends, replies or pays because of it. GitHub uses the server's `gh` sign-in; Behest uses
   the `behest` command's sign-in on the server.
+- A Bot's **heartbeat** is a routine that looks around its area every hour: its open work, its
+  workers, its other routines, Nuko's nightly jobs, linked machines and pull requests in the
+  projects it looks after. Its job text is the checklist it works from; edit it like any routine.
+  The chief's heartbeat is on from the start. Turn one on for another Bot from its Routines
+  section, or ask the Bot. What a heartbeat finds goes on your **Needs you** list without a
+  notification, unless it is a failure, a decision that is yours, or a result you asked for.
 - On Claude with **Compact idle threads** set to **Before the cache expires**, a Bot's chat
   compacts from 100,000 tokens instead of 200,000, because its lasting knowledge is in notes and
   memory. The summary keeps your unanswered questions, its open work, pending approvals and what

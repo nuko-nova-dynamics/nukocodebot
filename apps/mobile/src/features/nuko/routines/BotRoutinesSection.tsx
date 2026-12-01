@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  heartbeatSaveInput,
   routineLastSkip,
   routineRunStatus,
   routinesForBot,
@@ -60,6 +61,20 @@ export function BotRoutinesSection(props: {
     serverEnvironment.setScheduledTaskEnabled.permissionAtom(environmentId),
   );
   const routines = routinesForBot(live.data, props.botRef.threadId);
+  const heartbeat = live.data === null ? null : heartbeatSaveInput(props.botRef.threadId, routines);
+  const save = useAtomCommand(routineEnvironment.save, {
+    label: "routine save",
+    reportFailure: false,
+  });
+  const [turningOn, setTurningOn] = useState(false);
+  const turnOnHeartbeat = async () => {
+    if (heartbeat === null || turningOn) return;
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    setTurningOn(true);
+    const result = await save({ environmentId, input: heartbeat });
+    setTurningOn(false);
+    alertOnFailure(gt("Could not turn on the heartbeat"), result);
+  };
   const focus = useNukoRoutineFocus(props.botRef);
   const focusedId = focus?.routineId ?? null;
   const focusAt = focus?.at ?? null;
@@ -156,6 +171,22 @@ export function BotRoutinesSection(props: {
           <Text textRole="footnote" className="border-t border-separator p-4 text-foreground-muted">
             <T>The routine that line opened no longer exists.</T>
           </Text>
+        ) : null}
+        {canSave && heartbeat !== null ? (
+          <View className="gap-2 border-t border-separator p-4">
+            <Text textRole="footnote" className="text-foreground-muted">
+              <T>
+                An hourly look around this Bot's area that only speaks up when something changed.
+              </T>
+            </Text>
+            <Button
+              size="compact"
+              tone="secondary"
+              label={gt("Turn on heartbeat")}
+              disabled={turningOn}
+              onPress={() => void turnOnHeartbeat()}
+            />
+          </View>
         ) : null}
       </ListSection>
     </View>

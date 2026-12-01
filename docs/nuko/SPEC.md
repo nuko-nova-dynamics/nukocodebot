@@ -159,6 +159,12 @@ Replaying three days of upstream history showed conflicts on most nights, so the
 - A copy rides on the Bot's config, for the web panel, the sidebar hover, `t3_bot_memory_read`, push and the standby copy: every item on Julio's list, up to 20 others and 5 recent closures. Its fields are optional, so older clients and peers drop them. The phone shows the list in a later package.
 - The chief's `t3_bot_nuko_status` lists each linked machine, reachable or not, with its link's expiry; a link ending within 3 days or a machine unreachable for a day wakes the chief once.
 
+### P60. Heartbeat, and when a Bot may interrupt Julio
+
+- A Bot's heartbeat is a built-in routine (`kind: "heartbeat"`), at most one per Bot, hourly by default. Its prompt is the checklist the run works from; the Bot changes it with `t3_bot_routine_save` and asks Julio before adding a new source. The chief gets one the first time its server starts as chief; one Julio deletes is not made again.
+- Each run is a fresh worker on the text generation model from Settings when that is an enabled agent provider, else the Bot's model. The server adds a snapshot of the Bot's open work, projects, other routines' last results, Nuko's nightly jobs (chief only) and the last heartbeat's result (`apps/server/src/nuko/routines/heartbeat.ts`). The run only reads, and ends with NOTHING TO REPORT when nothing changed.
+- What a Bot raises on its own is list only by default. A heartbeat's wake marks the Bot's message from that turn `messagedListOnly`, so it goes on Julio's list without a notification, unless the run's first line is NEEDS JULIO NOW (a failure, a decision that is his, or a result he asked for) or the heartbeat run itself failed and the one before it did not. The Bot rules state the same rule for its other private turns.
+
 ### Later packages (do not start)
 
 None listed.

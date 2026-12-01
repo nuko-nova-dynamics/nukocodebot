@@ -1,6 +1,7 @@
 import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import {
   nukoBotMessageKind,
+  nukoBotMessageListOnly,
   type NukoNotifyBotConfig,
   type NukoNotifyKind,
   nukoNotifyDecision,
@@ -54,7 +55,14 @@ export function nukoPresentsWith(
   if (bot.id !== thread.id && notification === "input" && status === "approval") return false;
   const kind = notifyKind(thread, bot, notification, status);
   if (kind === null) return true;
-  return nukoNotifyDecision({ settings: bot.botConfig.notifications, kind, now }) === "notify";
+  return (
+    nukoNotifyDecision({
+      settings: bot.botConfig.notifications,
+      kind,
+      now,
+      listOnly: notification === "completion" && nukoBotMessageListOnly(bot.botConfig),
+    }) === "notify"
+  );
 }
 
 /**

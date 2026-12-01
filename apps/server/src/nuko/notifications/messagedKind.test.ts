@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { nukoShownText, nukoStoredPreview } from "./messagedKind.ts";
+import {
+  NUKO_LIST_ONLY_MESSAGE_PREFIX,
+  nukoMessagedKind,
+  nukoShownText,
+  nukoStoredPreview,
+} from "./messagedKind.ts";
+
+describe("nukoMessagedKind", () => {
+  it("marks a message list only when a heartbeat's quiet wake started the turn", () => {
+    const quiet = nukoMessagedKind({
+      id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:1`,
+    } as never);
+    expect(quiet.nukoBotChain.messagedListOnly).toBe(true);
+    // Every other turn clears it, so the next message notifies as before.
+    expect(nukoMessagedKind({ id: "routine-wake:1" } as never).nukoBotChain.messagedListOnly).toBe(
+      null,
+    );
+  });
+});
 
 describe("nukoShownText", () => {
   it("keeps a routine's or wake's reply private and previews what it sent", () => {

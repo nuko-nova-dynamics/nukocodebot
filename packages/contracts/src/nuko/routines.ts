@@ -30,6 +30,29 @@ export const ROUTINE_UNAPPROVED_MIN_INTERVAL_MS = 3_600_000;
 /** The last line a run writes when it found nothing that needs the Bot. */
 export const ROUTINE_NOTHING_TO_REPORT = "NOTHING TO REPORT";
 
+/**
+ * A built-in routine. `heartbeat`: the Bot's regular look around its area. Its prompt is the
+ * checklist it works from, and the server adds a snapshot of the Bot's state to each run.
+ */
+export const RoutineKind = Schema.Literal("heartbeat");
+export type RoutineKind = typeof RoutineKind.Type;
+
+export const NUKO_HEARTBEAT_TITLE = "Heartbeat";
+
+/** The checklist a new heartbeat starts with. The Bot and Julio can change it like any prompt. */
+export const NUKO_HEARTBEAT_CHECKLIST = `Heartbeat checklist. Check each line. Report only what changed since the last heartbeat and needs doing or telling.
+1. Open work: an item that ended and was not reported, needs input, or is running with no activity.
+2. Workers: a thread under the Bot that is stuck, failed, or waits on a question or approval (t3_thread_list, t3_thread_read).
+3. Routine results: a routine that failed, or reported something the Bot has not acted on.
+4. Nuko: a failed catch-up or update, or a linked machine that is unreachable or whose link expires soon (t3_environment_links).
+5. Pull requests in the projects the Bot looks after: failing checks, a review request, or one waiting to merge (gh pr list).`;
+
+/**
+ * The first line of a heartbeat's result when Julio must hear now: a failure, a decision that is
+ * his, or a result he asked for. Without it, what the heartbeat raises only goes on his list.
+ */
+export const ROUTINE_NEEDS_JULIO_NOW = "NEEDS JULIO NOW";
+
 export const NUKO_ROUTINE_WS_METHODS = {
   routinesSubscribe: "nuko.routines.subscribe",
   routinesSave: "nuko.routines.save",
@@ -101,6 +124,8 @@ export const Routine = Schema.Struct({
   activeRunThreadId: Schema.NullOr(ThreadId),
   /** Its latest runs, newest first. Absent from servers before run history. */
   recentRuns: Schema.optional(Schema.Array(RoutineRun)),
+  /** A built-in routine. Any string, so a kind added later does not break an older client. */
+  kind: Schema.optional(Schema.Union([RoutineKind, Schema.String])),
 });
 export type Routine = typeof Routine.Type;
 
@@ -129,6 +154,8 @@ export const RoutineSaveInput = Schema.Struct({
   schedule: ScheduledTaskUpsertSchedule,
   /** Null runs in No project. */
   projectId: Schema.NullOr(ProjectId),
+  /** Creates a built-in routine; a Bot has at most one heartbeat. Ignored on a change. */
+  kind: Schema.optional(RoutineKind),
 });
 export type RoutineSaveInput = typeof RoutineSaveInput.Type;
 

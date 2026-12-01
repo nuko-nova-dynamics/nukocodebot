@@ -139,10 +139,13 @@ export function nukoNotifyDecision(input: {
   readonly kind: NukoNotifyKind;
   readonly now: number;
   readonly surfacesAt?: number;
+  /** The item may go on the list but never raises a notification (`nukoBotMessageListOnly`). */
+  readonly listOnly?: boolean;
 }): NukoNotifyLevel {
   if (input.surfacesAt !== undefined && !(input.now >= input.surfacesAt)) return "off";
   const level = nukoNotifyLevel(input.settings, input.kind);
-  return level === "notify" && nukoInQuietHours(input.settings?.quietHours, input.now)
+  return level === "notify" &&
+    (input.listOnly === true || nukoInQuietHours(input.settings?.quietHours, input.now))
     ? "list"
     : level;
 }
@@ -151,7 +154,16 @@ export function nukoNotifyDecision(input: {
 export interface NukoNotifyBotConfig {
   readonly chief?: true | undefined;
   readonly messagedKind?: "failedNight" | undefined;
+  readonly messagedListOnly?: true | undefined;
   readonly notifications?: NukoBotNotifications | undefined;
+}
+
+/**
+ * A Bot's last message raises no notification when a heartbeat started the turn and the
+ * heartbeat did not say Julio is needed now: what a Bot raises on its own waits on the list.
+ */
+export function nukoBotMessageListOnly(botConfig: NukoNotifyBotConfig | null | undefined): boolean {
+  return botConfig?.messagedListOnly === true && nukoBotMessageKind(botConfig) === "message";
 }
 
 /** A Bot's own message is a failed night when the chief sent it from a failed-night wake. */

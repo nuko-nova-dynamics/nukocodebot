@@ -7,6 +7,7 @@ import {
   nukoApprovalOffers,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
+  nukoBotMessageListOnly,
   nukoBotMessagePreview,
   nukoInQuietHours,
   type NukoNotifyKind,
@@ -123,6 +124,8 @@ interface CurrentItem {
   readonly routineTaskId?: ScheduledTaskId;
   readonly canApprove?: true;
   readonly surfacesAt?: number;
+  /** A Bot's message that goes on the list without an alert (`nukoBotMessageListOnly`). */
+  readonly listOnly?: true;
   /** What the item says: the start of the message, the question, or what needs approval. */
   readonly text?: string | null | undefined;
 }
@@ -251,6 +254,7 @@ const notificationLevel = (item: CurrentItem, now: number) =>
     settings: item.bot.botConfig.notifications,
     kind: item.kind,
     now,
+    listOnly: item.listOnly === true,
     ...(item.surfacesAt === undefined ? {} : { surfacesAt: item.surfacesAt }),
   });
 
@@ -326,6 +330,7 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         bot: thread,
         threadId: thread.id,
         kind: nukoBotMessageKind(thread.botConfig),
+        ...(nukoBotMessageListOnly(thread.botConfig) ? { listOnly: true as const } : {}),
         text: thread.botConfig.messagePreview,
       };
     }

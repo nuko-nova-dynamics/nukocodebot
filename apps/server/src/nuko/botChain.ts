@@ -69,11 +69,21 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     if (editor._tag === "None" || !editor.value)
       return yield* Effect.fail("Only Julio can change Acts for me from the Bot page.");
   }
-  const { messagedKind, messagePreview, progress, openWork, openWorkHidden, ...settings } = update;
+  const {
+    messagedKind,
+    messagedListOnly,
+    messagePreview,
+    progress,
+    openWork,
+    openWorkHidden,
+    ...settings
+  } = update;
+  // Set only with messagedAt, like the message's kind and preview.
+  const messageMark =
+    messagedKind !== undefined || messagedListOnly !== undefined || messagePreview !== undefined;
   if (
     progress !== undefined &&
-    (messagedKind !== undefined ||
-      messagePreview !== undefined ||
+    (messageMark ||
       openWork !== undefined ||
       openWorkHidden !== undefined ||
       command.botMessagedAt !== undefined ||
@@ -83,8 +93,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   }
   if (
     (openWork !== undefined || openWorkHidden !== undefined) &&
-    (messagedKind !== undefined ||
-      messagePreview !== undefined ||
+    (messageMark ||
       command.botMessagedAt !== undefined ||
       Object.values(settings).some((value) => value !== undefined))
   ) {
@@ -95,8 +104,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     command.botAvatar !== undefined ||
     (command.botMessagedAt !== undefined &&
       Object.values(settings).some((value) => value !== undefined)) ||
-    ((messagedKind !== undefined || messagePreview !== undefined) &&
-      command.botMessagedAt === undefined)
+    (messageMark && command.botMessagedAt === undefined)
   ) {
     return yield* Effect.fail("Change a Bot's place in the chain on its own.");
   }

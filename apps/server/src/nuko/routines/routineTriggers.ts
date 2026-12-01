@@ -44,6 +44,7 @@ export const routineLaunchInput = (
     readonly threadId: ThreadId;
     readonly botThreadId: ThreadId;
     readonly botName: string;
+    readonly builtIn?: string | undefined;
   },
 ): ThreadLaunchService.ThreadLaunchInput => ({
   ...input,
@@ -57,6 +58,7 @@ export const routineLaunchInput = (
       prompt: input.initialMessage.text,
       // Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`.
       outsideEvent: input.commandId.includes(":webhook:"),
+      builtIn: routine.builtIn,
     }),
   },
 });
