@@ -2,7 +2,6 @@ import {
   type ModelSelection,
   type NukoOpenWorkItem,
   ROUTINE_NEEDS_JULIO_NOW,
-  routineNeedsJulioNow,
   type ScheduledTaskId,
   textGeneratorForSelection,
   type ThreadId,
@@ -107,7 +106,6 @@ const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
 };
 
 /** A heartbeat said Julio must hear now: its first line is the marker, alone. */
-export const heartbeatNeedsJulioNow = routineNeedsJulioNow;
 
 interface MaintenanceResult {
   readonly status: string;

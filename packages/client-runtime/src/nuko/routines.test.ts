@@ -1,7 +1,7 @@
-import type { RoutineRun } from "@t3tools/contracts";
+import { type RoutineRun, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { routineRunStatus } from "./routines.ts";
+import { routinePanelRuns, routineRunStatus } from "./routines.ts";
 
 const run = (fields: Partial<RoutineRun>): RoutineRun => ({
   startedAt: "2026-11-29T06:00:00.000Z",
@@ -99,5 +99,23 @@ describe("routineRunStatus", () => {
         run({ resultKind: "failed", text: "The run's turn failed.", handled: true }),
       ),
     ).toMatchObject({ status: "failed", attention: false, handled: true });
+  });
+});
+
+describe("routinePanelRuns", () => {
+  it("leads with a run waiting on Julio's answer, even after a later run was skipped for it", () => {
+    const worker = ThreadId.make("thread-worker");
+    const skipped = run({ state: "skipped", text: "The last run was still working." });
+    const waiting = run({ state: "running", threadId: worker });
+    expect(routinePanelRuns([skipped, waiting], worker)).toEqual({
+      lead: waiting,
+      leadWaitingOnAnswer: true,
+      older: [skipped],
+    });
+    expect(routinePanelRuns([skipped, waiting], null)).toEqual({
+      lead: skipped,
+      leadWaitingOnAnswer: false,
+      older: [waiting],
+    });
   });
 });

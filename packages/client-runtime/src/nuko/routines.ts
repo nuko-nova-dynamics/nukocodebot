@@ -320,3 +320,26 @@ export function routineRuns(routine: Routine): ReadonlyArray<RoutineRun> {
     },
   ];
 }
+
+/**
+ * The run a routine's panel leads with, and the runs behind History, newest first. A run whose
+ * worker waits on the user's answer leads, even when a later occurrence was skipped because of it.
+ */
+export function routinePanelRuns(
+  runs: ReadonlyArray<RoutineRun>,
+  /** The worker thread of the run in progress, when it waits on the user's answer. */
+  waitingThreadId: ThreadId | null,
+): {
+  readonly lead: RoutineRun | undefined;
+  readonly leadWaitingOnAnswer: boolean;
+  readonly older: ReadonlyArray<RoutineRun>;
+} {
+  const waiting =
+    waitingThreadId === null ? undefined : runs.find((run) => run.threadId === waitingThreadId);
+  const lead = waiting ?? runs[0];
+  return {
+    lead,
+    leadWaitingOnAnswer: waiting !== undefined,
+    older: runs.filter((run) => run !== lead),
+  };
+}

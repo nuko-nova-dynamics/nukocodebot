@@ -6,6 +6,7 @@ import {
   routineLastSkip,
   routineRunHelp,
   routineRunLabel,
+  routinePanelRuns,
   routineRuns,
   routineRunStatus,
   type RoutineRunStatus,
@@ -167,23 +168,23 @@ function RoutineRunEntry(props: {
   );
 }
 
-/** The latest run in full, and the ones before it behind a History toggle that starts closed. */
+/** The lead run in full, and the others behind a History toggle that starts closed. */
 function RoutineRuns(props: {
   title: string;
   runs: ReadonlyArray<RoutineRun>;
-  latestWaitingOnAnswer: boolean;
+  waitingThreadId: ThreadId | null;
   onOpenRun: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [latest, ...older] = props.runs;
-  if (latest === undefined) return null;
+  const { lead, leadWaitingOnAnswer, older } = routinePanelRuns(props.runs, props.waitingThreadId);
+  if (lead === undefined) return null;
   return (
     <div className="ml-4 flex min-w-0 flex-col">
       <RoutineRunEntry
         title={props.title}
-        run={latest}
-        view={routineRunStatus(latest, { waitingOnAnswer: props.latestWaitingOnAnswer })}
+        run={lead}
+        view={routineRunStatus(lead, { waitingOnAnswer: leadWaitingOnAnswer })}
         latest
         onOpenRun={props.onOpenRun}
       />
@@ -257,14 +258,10 @@ function RoutineRow(props: {
     (lastResult === null || (task.lastRunAt !== null && lastResult.at < task.lastRunAt));
   const webhookUrl = task.webhook?.url ?? null;
   const runs = routineRuns(props.routine);
-  const latest = runs[0];
-  const latestWorker =
-    latest !== undefined &&
-    latest.threadId !== null &&
-    (latest.state === "running" || latest.state === "launching")
-      ? scopeThreadRef(props.environmentId, latest.threadId)
-      : null;
-  const latestWaitingOnAnswer = useQuietThreadShell(latestWorker)?.hasPendingUserInput === true;
+  const activeWorker =
+    activeRunThreadId === null ? null : scopeThreadRef(props.environmentId, activeRunThreadId);
+  const waitingThreadId =
+    useQuietThreadShell(activeWorker)?.hasPendingUserInput === true ? activeRunThreadId : null;
   return (
     <li
       ref={(node) => {
@@ -424,7 +421,7 @@ function RoutineRow(props: {
       <RoutineRuns
         title={task.title}
         runs={runs}
-        latestWaitingOnAnswer={latestWaitingOnAnswer}
+        waitingThreadId={waitingThreadId}
         onOpenRun={props.onOpenRun}
       />
     </li>

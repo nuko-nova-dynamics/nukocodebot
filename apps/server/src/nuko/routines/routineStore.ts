@@ -78,16 +78,19 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
     ),
   );
   for (const [name, type] of RUN_COLUMNS) {
-    if (!runColumns.has(name)) {
-      yield* sql.unsafe(`ALTER TABLE nuko_routine_runs ADD COLUMN ${name} ${type}`);
-      // Wakes that reached their Bot before this column existed were handled long ago.
-      if (name === "handled_at") {
-        yield* sql`
-          UPDATE nuko_routine_runs SET handled_at = COALESCE(settled_at, started_at)
-          WHERE wake_state = 'sent'
-        `;
-      }
-    }
+    if (runColumns.has(name)) continue;
+    const add = sql.unsafe(`ALTER TABLE nuko_routine_runs ADD COLUMN ${name} ${type}`);
+    // Wakes that reached their Bot before this column existed were handled long ago.
+    yield* name === "handled_at"
+      ? sql.withTransaction(
+          add.pipe(
+            Effect.andThen(sql`
+              UPDATE nuko_routine_runs SET handled_at = COALESCE(settled_at, started_at)
+              WHERE wake_state = 'sent'
+            `),
+          ),
+        )
+      : add;
   }
   // Built-in routines the server set up once on its own, so one the user deleted stays deleted.
   yield* sql`
@@ -425,6 +428,7 @@ export const settleOccurrence = (
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             wake_state = ${result.wakeText === null ? "none" : "pending"},
             wake_text = ${result.wakeText}, wake_summary = ${result.wakeSummary},
+            handled_at = NULL,
             -- A replaced result's wake is a new message; the first one's id is already used.
             wake_id = CASE WHEN state = 'settled'
               THEN ${`${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}:${result.runOrdinal}`}
@@ -547,11 +551,19 @@ export const unhandledWakes = (sql: SqlClient.SqlClient, botThreadId?: ThreadId)
     ),
   );
 
-/** The Bot finished the turn its wake started, so the run no longer waits on anyone. */
-export const markHandled = (sql: SqlClient.SqlClient, occurrenceId: string, at: string) =>
+/**
+ * The Bot finished the turn its wake started, so the run no longer waits on anyone. A replacement
+ * result's wake has a new id, so an older wake's turn never marks it.
+ */
+export const markHandled = (
+  sql: SqlClient.SqlClient,
+  wake: { readonly occurrenceId: string; readonly wakeId: string },
+  at: string,
+) =>
   sql`
     UPDATE nuko_routine_runs SET handled_at = ${at}
-    WHERE occurrence_id = ${occurrenceId} AND handled_at IS NULL
+    WHERE occurrence_id = ${wake.occurrenceId} AND handled_at IS NULL
+      AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${wake.wakeId}
   `.pipe(Effect.asVoid);
 
 /** Worker threads of runs that started since `since`, for clients to keep quiet. */

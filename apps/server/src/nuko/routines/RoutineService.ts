@@ -14,6 +14,7 @@ import {
   type RoutinePendingChange,
   ROUTINE_RECENT_RUNS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
+  routineNeedsJulioNow,
   type RunId,
   ScheduledTaskId,
   type ScheduledTask,
@@ -56,7 +57,7 @@ import {
   morningBriefWakeText,
 } from "../morningBrief.ts";
 import * as ServerConfig from "../../config.ts";
-import { heartbeatLaunchParts, heartbeatModel, heartbeatNeedsJulioNow } from "./heartbeat.ts";
+import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import { classifyRoutineRun, type RoutineRunOutcome } from "./routineRunText.ts";
 import {
@@ -533,7 +534,7 @@ const make = Effect.gen(function* () {
     let marked = false;
     for (const wake of wakes) {
       if (!ended.has(wake.wakeId)) continue;
-      yield* markHandled(sql, wake.occurrenceId, at);
+      yield* markHandled(sql, wake, at);
       marked = true;
     }
     if (marked) yield* notify;
@@ -629,7 +630,7 @@ const make = Effect.gen(function* () {
     const heartbeat =
       owner?.kind !== "heartbeat"
         ? undefined
-        : heartbeatNeedsJulioNow(result.text) ||
+        : routineNeedsJulioNow(result.text) ||
             (result.kind === "failed" &&
               !(yield* previousRunFailed(sql, occurrence).pipe(Effect.orElseSucceed(() => false))))
           ? ("now" as const)

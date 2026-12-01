@@ -463,6 +463,18 @@ it.effect("counts a run handled once the Bot finishes the turn its wake started"
         }),
       );
       assert.isTrue(yield* handled);
+
+      // A later turn of the run replaces the result with a new wake, which waits on the Bot again,
+      // and the old wake's turn ending again does not mark it.
+      const report = world.startReportRun(runThread, "delegated");
+      world.finishRun(runThread, "completed", "NEEDS JULIO NOW\nCI is still red after the retry.");
+      yield* routines.handleRunSettled({
+        threadId: runThread,
+        runId: report.id,
+        outcome: "completed",
+      });
+      yield* routines.handleRunSettled({ threadId: botId, runId: botRun.id, outcome: "completed" });
+      assert.isFalse(yield* handled);
     }),
   );
 });
