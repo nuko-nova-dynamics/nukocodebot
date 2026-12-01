@@ -48,6 +48,11 @@ const TURN_BUDGETS: Record<EngineName, RecallBudget> = {
   honcho: { timeoutMs: 1_500, concurrency: 4, maxTokens: 0, limit: 5 },
   graphiti: { timeoutMs: 2_000, concurrency: 4, maxTokens: 0, limit: 5 },
 };
+/**
+ * Hindsight's reranker and the shared embedding model take time in proportion to the query, so a
+ * whole watch update searched as one query missed the turn's budget on the memory host.
+ */
+const TURN_QUERY_CHARS = 200;
 
 function quotedLines(matches: readonly MemoryMatch[], budget: number) {
   let data = "";
@@ -152,6 +157,8 @@ export function makeTurnMemory(
     yield* observe(threadId, message, history);
     const query = message.text.trim();
     if (engines.length === 0 || query === "" || prompt.trim() === "") return prompt;
+    // The engines check only the start they are sent, and a secret can begin before the cut.
+    if (holdsSecret(query)) return prompt;
 
     // An engine that models Julio is asked only with his own words.
     const julioAsked = typedByJulio(message);
@@ -159,7 +166,7 @@ export function makeTurnMemory(
     const scope = { caller: threadId, own: [threadId], shared: true, archives: false };
     const recalls = yield* Effect.forEach(
       asked,
-      (engine) => engine.recall(scope, query.slice(0, 4_000), TURN_BUDGETS[engine.name]),
+      (engine) => engine.recall(scope, query.slice(0, TURN_QUERY_CHARS), TURN_BUDGETS[engine.name]),
       { concurrency: "unbounded" },
     );
     const searched = recalls.filter(

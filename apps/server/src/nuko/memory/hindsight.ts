@@ -149,6 +149,37 @@ export const recallBanks = Effect.fn("Hindsight.recallBanks")(function* (
   } satisfies RecallResult;
 });
 
+const isListResponse = Schema.is(Schema.Struct({ items: Schema.Array(Schema.Unknown) }));
+
+/**
+ * The banks that do not answer a one-memory listing in time. Unlike a recall it runs no search, so
+ * a check does not hold Hindsight's single reranker while a turn waits on it.
+ */
+export const unreadableBanks = Effect.fn("Hindsight.unreadableBanks")(function* (
+  config: MemoryConfig,
+  banks: readonly string[],
+  timeoutMs: number,
+) {
+  const unique = [...new Set(banks)];
+  const results = yield* withinDeadline(
+    unique,
+    (bank, left) =>
+      sendJson({
+        url: new URL(
+          `v1/default/banks/${encodeURIComponent(bank)}/memories/list?limit=1`,
+          config.url,
+        ),
+        key: config.key,
+        body: {},
+        method: "GET",
+        timeoutMs: left,
+        emptyOn404: { items: [] },
+      }).pipe(Effect.filterOrFail(isListResponse, () => new MemoryUnavailable())),
+    { timeoutMs, concurrency: Math.max(1, unique.length) },
+  );
+  return unique.filter((_, index) => Option.isNone(results[index] ?? Option.none()));
+});
+
 interface LabeledBank {
   readonly bank: string;
   readonly memory: MemoryMatch["memory"];
