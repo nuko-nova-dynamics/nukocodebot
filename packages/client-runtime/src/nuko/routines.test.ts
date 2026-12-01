@@ -14,21 +14,90 @@ const run = (fields: Partial<RoutineRun>): RoutineRun => ({
 });
 
 describe("routineRunStatus", () => {
-  it("says why a run failed or never ran, and gives no reason for a result", () => {
-    expect(routineRunStatus(run({ resultKind: "failed", text: "The run's turn failed." }))).toEqual(
-      {
-        status: "failed",
-        reason: "The run's turn failed.",
-      },
-    );
-    expect(routineRunStatus(run({ state: "skipped", text: "Its Bot is archived." }))).toEqual({
+  it("reads a skipped catch-up as skipped, with its reason", () => {
+    expect(
+      routineRunStatus(run({ state: "skipped", text: "The previous catch-up was still running." })),
+    ).toMatchObject({
       status: "skipped",
-      reason: "Its Bot is archived.",
+      attention: false,
+      summary: "The previous catch-up was still running.",
     });
-    expect(routineRunStatus(run({ resultKind: "attention", text: "CI is red." }))).toEqual({
-      status: "attention",
-      reason: null,
+  });
+
+  it("reads a catch-up that reported it did not run as reported, not as needing Julio", () => {
+    expect(
+      routineRunStatus(
+        run({
+          resultKind: "attention",
+          text: "The catch-up did not run, and nothing changed.",
+          handled: false,
+        }),
+      ),
+    ).toMatchObject({ status: "reported", attention: false });
+  });
+
+  it("reads a heartbeat progress note as reported", () => {
+    expect(
+      routineRunStatus(
+        run({
+          resultKind: "attention",
+          text: "## Heartbeat\n- PR #131 is open and its checks are running.",
+        }),
+      ),
+    ).toMatchObject({
+      status: "reported",
+      attention: false,
+      summary: "Heartbeat",
     });
+  });
+
+  it("reads a NEEDS JULIO NOW result as needing Julio, summarised without the marker", () => {
+    expect(
+      routineRunStatus(
+        run({
+          resultKind: "attention",
+          text: "NEEDS JULIO NOW\nThe release is waiting on your signing key.",
+          handled: false,
+        }),
+      ),
+    ).toEqual({
+      status: "needsYou",
+      needsYou: "result",
+      handled: false,
+      attention: true,
+      summary: "The release is waiting on your signing key.",
+    });
+  });
+
+  it("reads a failure as failed and in the warning color", () => {
+    expect(
+      routineRunStatus(run({ resultKind: "failed", text: "The run's turn failed." })),
+    ).toMatchObject({ status: "failed", attention: true, summary: "The run's turn failed." });
+  });
+
+  it("reads a run waiting on Julio's answer as needing him", () => {
     expect(routineRunStatus(run({ state: "running" })).status).toBe("running");
+    expect(routineRunStatus(run({ state: "running" }), { waitingOnAnswer: true })).toMatchObject({
+      status: "needsYou",
+      needsYou: "question",
+      attention: true,
+    });
+  });
+
+  it("stops asking for Julio once the Bot has handled the result", () => {
+    expect(
+      routineRunStatus(
+        run({
+          resultKind: "attention",
+          text: "NEEDS JULIO NOW\nThe release is waiting on your signing key.",
+          handled: true,
+        }),
+      ),
+    ).toMatchObject({ status: "reported", attention: false });
+    expect(
+      routineRunStatus(
+        run({ resultKind: "failed", text: "The run's turn failed.", handled: true }),
+      ),
+    ).toMatchObject({ status: "failed", attention: false, handled: true });
   });
 });

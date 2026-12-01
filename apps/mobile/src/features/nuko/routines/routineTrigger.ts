@@ -150,21 +150,3 @@ export function describeTrigger(
     }
   }
 }
-
-/** A run's result kind as a short label. Kinds this client does not know read as finished. */
-/** A run's status in a routine's run list: a result, or why it did not run or finish. */
-export function runStatusLabel(status: string, resolve: MessageResolver = m): string {
-  if (status === "running") return resolve(msg("Running", { $context: "routine run state" }));
-  if (status === "skipped") return resolve(msg("Skipped", { $context: "routine run state" }));
-  if (status === "abandoned") {
-    return resolve(msg("Did not finish", { $context: "routine run state" }));
-  }
-  return resultLabel(status, resolve);
-}
-
-export function resultLabel(kind: string, resolve: MessageResolver = m): string {
-  if (kind === "nothing") return resolve(msg("Nothing to report"));
-  if (kind === "attention") return resolve(msg("Needs attention"));
-  if (kind === "failed") return resolve(msg("Failed", { $context: "routine run result" }));
-  return resolve(msg("Finished", { $context: "routine run result" }));
-}

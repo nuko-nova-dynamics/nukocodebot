@@ -4,8 +4,12 @@ import {
   heartbeatSaveInput,
   NEW_ROUTINE_DRAFT,
   routineLastSkip,
+  routineRunHelp,
+  routineRunLabel,
+  routineRuns,
   routineRunStatus,
   type RoutineRunStatus,
+  type RoutineRunView,
   routineSaveInput,
   routinesForBot,
 } from "@t3tools/client-runtime/nuko/routines";
@@ -18,7 +22,14 @@ import type {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { CalendarClockIcon, CopyIcon, PencilIcon, PlayIcon, PlusIcon } from "lucide-react";
+import {
+  CalendarClockIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  PencilIcon,
+  PlayIcon,
+  PlusIcon,
+} from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import { ScheduledRelativeLabel } from "~/components/settings/ScheduledTasksSettings";
@@ -55,7 +66,7 @@ import { Textarea } from "~/components/ui/textarea";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { cn } from "~/lib/utils";
-import { useProjects } from "~/state/entities";
+import { useProjects, useQuietThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -72,112 +83,147 @@ import { routineEnvironment } from "./state";
 
 type Editing = { readonly kind: "new" } | { readonly kind: "edit"; readonly routine: Routine };
 
-const RESULT_DOT_CLASS: Record<string, string> = {
-  nothing: "bg-muted-foreground/40",
-  attention: "bg-warning",
-  failed: "bg-destructive",
-};
-
-function useResultLabel() {
-  const gt = useGT();
-  return (kind: string) =>
-    kind === "nothing"
-      ? gt("Nothing to report")
-      : kind === "attention"
-        ? gt("Needs attention")
-        : kind === "failed"
-          ? gt("Failed", { $context: "routine run result" })
-          : gt("Finished", { $context: "routine run result" });
-}
-
 const RUN_DOT_CLASS: Record<RoutineRunStatus, string> = {
   running: "bg-info",
-  nothing: "bg-muted-foreground/40",
-  attention: "bg-warning",
-  failed: "bg-destructive",
-  skipped: "bg-muted-foreground/40",
-  abandoned: "bg-destructive",
-  finished: "bg-muted-foreground/40",
+  nothing: "bg-muted-foreground/30",
+  reported: "bg-foreground/45",
+  needsYou: "bg-warning",
+  failed: "bg-foreground/45",
+  skipped: "bg-muted-foreground/30",
+  abandoned: "bg-muted-foreground/30",
+  finished: "bg-muted-foreground/30",
 };
 
-function useRunStatusLabel() {
-  const gt = useGT();
-  const resultLabel = useResultLabel();
-  return (status: RoutineRunStatus) =>
-    status === "running"
-      ? gt("Running", { $context: "routine run state" })
-      : status === "skipped"
-        ? gt("Skipped", { $context: "routine run state" })
-        : status === "abandoned"
-          ? gt("Did not finish", { $context: "routine run state" })
-          : resultLabel(status);
-}
-
 /**
- * A routine's latest runs, newest first: when each ran, what it came to, and why a run failed,
- * was skipped or did not finish. A run with a thread opens it; the newest run shows its result.
+ * One run: its status, when it started and its result's first line. Hovering explains the status;
+ * a run with a thread opens it.
  */
-function RoutineRuns(props: {
+function RoutineRunEntry(props: {
   title: string;
-  runs: ReadonlyArray<RoutineRun>;
+  run: RoutineRun;
+  view: RoutineRunView;
+  latest: boolean;
   onOpenRun: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
-  const statusLabel = useRunStatusLabel();
+  const m = useMessages();
+  const { run, view } = props;
+  const help = routineRunHelp(view, m);
+  const body = (
+    <>
+      <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            view.attention ? "bg-warning" : RUN_DOT_CLASS[view.status],
+          )}
+        />
+        <span
+          className={cn(
+            "font-medium",
+            view.attention ? "text-warning-foreground" : "text-foreground/80",
+          )}
+        >
+          {routineRunLabel(view.status, m)}
+        </span>
+        <RelativeTime timestamp={run.startedAt} />
+      </span>
+      {view.summary === null ? null : (
+        <span
+          className={cn("truncate", props.latest ? "text-foreground/80" : "text-muted-foreground")}
+        >
+          {view.summary}
+        </span>
+      )}
+      <span className="sr-only">{help}</span>
+    </>
+  );
+  const threadId = run.threadId;
+  const entryClass =
+    "flex w-full min-w-0 flex-col gap-0.5 rounded-md px-1.5 py-1 text-left text-xs";
   return (
-    <ol
-      aria-label={gt("Recent runs of {title}", { title: props.title })}
-      className="m-0 list-none p-0"
-    >
-      {props.runs.map((run, index) => {
-        const { status, reason } = routineRunStatus(run);
-        const detail =
-          reason ??
-          (index === 0 && (status === "attention" || status === "nothing") && run.text.trim() !== ""
-            ? run.text
-            : null);
-        const body = (
-          <>
-            <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-              <span
-                aria-hidden
-                className={cn("size-1.5 shrink-0 rounded-full", RUN_DOT_CLASS[status])}
-              />
-              <span className="font-medium text-foreground/80">{statusLabel(status)}</span>
-              <RelativeTime timestamp={run.startedAt} />
-            </span>
-            {detail === null ? null : (
-              <span
-                className={cn(
-                  "whitespace-pre-line",
-                  index === 0 ? "line-clamp-3" : "line-clamp-2",
-                  reason === null ? "text-foreground/80" : "text-muted-foreground",
-                )}
-              >
-                {detail}
-              </span>
+    <SharedTooltipTrigger
+      label={help}
+      side="left"
+      render={
+        threadId === null ? (
+          <div className={entryClass}>{body}</div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => props.onOpenRun(threadId)}
+            className={cn(
+              entryClass,
+              "outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             )}
-          </>
-        );
-        const threadId = run.threadId;
-        return (
-          <li key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}>
-            {threadId === null ? (
-              <div className="ml-4 flex min-w-0 flex-col gap-0.5 px-1.5 py-1 text-xs">{body}</div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => props.onOpenRun(threadId)}
-                className="ml-4 flex w-[calc(100%-1rem)] min-w-0 flex-col gap-0.5 rounded-md px-1.5 py-1 text-left text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                aria-label={gt("Open the run of {title}", { title: props.title })}
-              >
-                {body}
-              </button>
-            )}
-          </li>
-        );
-      })}
-    </ol>
+            aria-label={gt("Open the run of {title}", { title: props.title })}
+          >
+            {body}
+          </button>
+        )
+      }
+    />
+  );
+}
+
+/** The latest run in full, and the ones before it behind a History toggle that starts closed. */
+function RoutineRuns(props: {
+  title: string;
+  runs: ReadonlyArray<RoutineRun>;
+  latestWaitingOnAnswer: boolean;
+  onOpenRun: (threadId: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [latest, ...older] = props.runs;
+  if (latest === undefined) return null;
+  return (
+    <div className="ml-4 flex min-w-0 flex-col">
+      <RoutineRunEntry
+        title={props.title}
+        run={latest}
+        view={routineRunStatus(latest, { waitingOnAnswer: props.latestWaitingOnAnswer })}
+        latest
+        onOpenRun={props.onOpenRun}
+      />
+      {older.length === 0 ? null : (
+        <>
+          <button
+            type="button"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen(!historyOpen)}
+            className="flex w-fit items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <ChevronRightIcon
+              aria-hidden
+              className={cn("size-3 transition-transform", historyOpen && "rotate-90")}
+            />
+            <T>
+              History (<Var>{older.length}</Var>)
+            </T>
+          </button>
+          {historyOpen ? (
+            <ol
+              aria-label={gt("Earlier runs of {title}", { title: props.title })}
+              className="m-0 list-none border-l border-border/60 p-0 pl-1.5 ml-[0.6rem]"
+            >
+              {older.map((run) => (
+                <li key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}>
+                  <RoutineRunEntry
+                    title={props.title}
+                    run={run}
+                    view={routineRunStatus(run)}
+                    latest={false}
+                    onOpenRun={props.onOpenRun}
+                  />
+                </li>
+              ))}
+            </ol>
+          ) : null}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -197,11 +243,9 @@ function RoutineRow(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const resultLabel = useResultLabel();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const { copyToClipboard } = useCopyToClipboard();
   const { task, lastResult, pendingChange, disabledReason, activeRunThreadId } = props.routine;
-  const skip = routineLastSkip(props.routine);
   // Turned off for good: the switch could not bring it back.
   const retired = disabledReason !== null;
   // A run that failed to start leaves no result, only the task's error. A skipped occurrence
@@ -212,8 +256,15 @@ function RoutineRow(props: {
     task.lastRunError !== null &&
     (lastResult === null || (task.lastRunAt !== null && lastResult.at < task.lastRunAt));
   const webhookUrl = task.webhook?.url ?? null;
-  // Servers before run history send none; they still show the last result alone.
-  const runs = props.routine.recentRuns;
+  const runs = routineRuns(props.routine);
+  const latest = runs[0];
+  const latestWorker =
+    latest !== undefined &&
+    latest.threadId !== null &&
+    (latest.state === "running" || latest.state === "launching")
+      ? scopeThreadRef(props.environmentId, latest.threadId)
+      : null;
+  const latestWaitingOnAnswer = useQuietThreadShell(latestWorker)?.hasPendingUserInput === true;
   return (
     <li
       ref={(node) => {
@@ -337,30 +388,21 @@ function RoutineRow(props: {
           <T>Starts at most once an hour.</T>
         </p>
       ) : null}
-      <p className="truncate pl-5.5 text-2xs text-muted-foreground">
-        {activeRunThreadId !== null ? (
-          <InlineButton
-            tone="muted"
-            aria-label={gt("Open the run of {title} in progress", { title: task.title })}
-            onClick={() => props.onOpenRun(activeRunThreadId)}
-          >
+      {runs.length > 0 ? null : (
+        <p className="truncate pl-5.5 text-2xs text-muted-foreground">
+          {activeRunThreadId !== null ? (
+            <InlineButton
+              tone="muted"
+              aria-label={gt("Open the run of {title} in progress", { title: task.title })}
+              onClick={() => props.onOpenRun(activeRunThreadId)}
+            >
+              <T>Running now</T>
+            </InlineButton>
+          ) : task.lastRunStatus === "running" ? (
             <T>Running now</T>
-          </InlineButton>
-        ) : task.lastRunStatus === "running" ? (
-          <T>Running now</T>
-        ) : task.lastRunAt === null ? (
-          <T>Not run yet</T>
-        ) : (
-          <T>
-            Last run <RelativeTime timestamp={task.lastRunAt} />
-          </T>
-        )}
-      </p>
-      {skip === null || runs !== undefined ? null : (
-        <p className="pl-5.5 text-2xs text-muted-foreground">
-          <T>
-            Skipped <RelativeTime timestamp={skip.at} />: <Var>{skip.reason}</Var>
-          </T>
+          ) : (
+            <T>Not run yet</T>
+          )}
         </p>
       )}
       {pendingChange === null ? null : (
@@ -379,32 +421,12 @@ function RoutineRow(props: {
           </T>
         </p>
       ) : null}
-      {runs !== undefined && runs.length > 0 ? (
-        <RoutineRuns title={task.title} runs={runs} onOpenRun={props.onOpenRun} />
-      ) : startFailed || lastResult === null ? null : (
-        <button
-          type="button"
-          onClick={() => props.onOpenRun(lastResult.threadId)}
-          className="ml-4 flex min-w-0 flex-col gap-0.5 rounded-md px-1.5 py-1 text-left text-xs outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          aria-label={gt("Open the last run of {title}", { title: task.title })}
-        >
-          <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-            <span
-              aria-hidden
-              className={cn(
-                "size-1.5 shrink-0 rounded-full",
-                RESULT_DOT_CLASS[lastResult.kind] ?? "bg-muted-foreground/40",
-              )}
-            />
-            {resultLabel(lastResult.kind)}
-          </span>
-          {lastResult.text === "" ? null : (
-            <span className="line-clamp-3 whitespace-pre-line text-foreground/80">
-              {lastResult.text}
-            </span>
-          )}
-        </button>
-      )}
+      <RoutineRuns
+        title={task.title}
+        runs={runs}
+        latestWaitingOnAnswer={latestWaitingOnAnswer}
+        onOpenRun={props.onOpenRun}
+      />
     </li>
   );
 }

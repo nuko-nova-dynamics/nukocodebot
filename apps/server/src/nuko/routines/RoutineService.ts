@@ -74,6 +74,7 @@ import {
   findRoutineOwner,
   insertRoutineOwner,
   listRoutineOwners,
+  markHandled,
   markOccurrence,
   markWake,
   previousRunFailed,
@@ -86,6 +87,7 @@ import {
   type RoutineOwnerRow,
   settleOccurrence,
   unfinishedOccurrences,
+  unhandledWakes,
   updateRoutineOwner,
 } from "./routineStore.ts";
 
@@ -513,6 +515,31 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * Marks a Bot's delivered wakes handled once the turn each one started ends: completed, or
+   * interrupted because Julio stepped in. A failed turn leaves its wake waiting on him.
+   */
+  const settleHandledWakes = Effect.fn("RoutineService.settleHandledWakes")(function* (
+    botThreadId: ThreadId,
+  ) {
+    const wakes = yield* unhandledWakes(sql, botThreadId);
+    if (wakes.length === 0) return;
+    const { runs } = yield* threads.getThreadRecords(botThreadId, ["runs"]);
+    const ended = new Set<string>(
+      runs
+        .filter((run) => run.status === "completed" || run.status === "interrupted")
+        .map((run) => run.userMessageId),
+    );
+    const at = DateTime.formatIso(yield* DateTime.now);
+    let marked = false;
+    for (const wake of wakes) {
+      if (!ended.has(wake.wakeId)) continue;
+      yield* markHandled(sql, wake.occurrenceId, at);
+      marked = true;
+    }
+    if (marked) yield* notify;
+  });
+
+  /**
    * The turns that make up a routine run, oldest first: the one its prompt started, then each one
    * its own background work started by reporting back, until a turn someone else started, such as
    * the Bot following up (`handedOff`). A report that never started a turn brings nothing.
@@ -678,7 +705,11 @@ const make = Effect.gen(function* () {
   )(
     function* ({ threadId, runId, outcome }) {
       const occurrence = yield* findOccurrenceByThread(sql, threadId);
-      if (occurrence === null) return false;
+      if (occurrence === null) {
+        // Not a routine's run; it may be a Bot's turn on a routine's wake.
+        yield* settleHandledWakes(threadId);
+        return false;
+      }
       // A later turn someone else started, such as the Bot following up, is upstream's to report.
       const { own, handedOff } = yield* ownRuns(occurrence);
       if (handedOff) yield* abandonHandedOff(occurrence);
@@ -843,6 +874,11 @@ const make = Effect.gen(function* () {
         }
       }
       if (occurrence.wakeState === "pending") yield* deliverWake(occurrence.occurrenceId);
+    }
+    // A Bot turn on a wake that ended while the server was down.
+    const bots = new Set((yield* unhandledWakes(sql)).map((wake) => wake.botThreadId));
+    for (const botThreadId of bots) {
+      yield* settleHandledWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
     }
     yield* notify;
   });
