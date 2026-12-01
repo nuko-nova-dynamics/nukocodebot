@@ -1,5 +1,6 @@
 import {
   type NukoBotProject,
+  type NukoBotTools,
   type OrchestrationV2AppThread,
   type ProjectId,
   nukoIsBot,
@@ -9,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -20,16 +22,37 @@ type HomeCandidate = Pick<OrchestrationV2AppThread, "botConfig" | "lineage">;
 const nukoHomeProjectOf = (thread: HomeCandidate | null | undefined) =>
   nukoIsBot(thread) ? thread.botConfig.homeProject : undefined;
 
-/** Whether an update moves where a Bot runs, so its provider sessions must start over. */
+const encodeTools = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/** Whether two saved tool sets are the same; absent and null both mean none. */
+export const nukoSameTools = (
+  left: NukoBotTools | null | undefined,
+  right: NukoBotTools | null | undefined,
+) => encodeTools(left ?? null) === encodeTools(right ?? null);
+
+/** Whether `next` gives a Bot other skills, MCP servers or secret names than it has. */
+const nukoBotToolsChange = (thread: HomeCandidate, next: NukoBotTools | null | undefined) =>
+  next !== undefined &&
+  encodeTools((nukoIsBot(thread) ? thread.botConfig.tools : undefined) ?? null) !==
+    encodeTools(next ?? null);
+
+/**
+ * Whether an update moves where a Bot runs or changes its own tools, so its provider sessions
+ * must start over: a session keeps the folder, MCP servers and skills it opened with.
+ */
 export const nukoHomeSessionsEnd = (
   thread: HomeCandidate,
   update:
     | {
         readonly homeProject?: NukoBotProject | null | undefined;
         readonly homeMoved?: true | undefined;
+        readonly tools?: NukoBotTools | null | undefined;
       }
     | undefined,
-) => update?.homeMoved === true || nukoHomeProjectChanges(thread, update?.homeProject);
+) =>
+  update?.homeMoved === true ||
+  nukoHomeProjectChanges(thread, update?.homeProject) ||
+  nukoBotToolsChange(thread, update?.tools);
 
 /** Whether `next` points a Bot at another home. */
 export const nukoHomeProjectChanges = (

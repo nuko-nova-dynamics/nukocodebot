@@ -12,6 +12,7 @@ import { useBotBoard } from "~/components/bot/useBotBoard";
 import { useQuietThreadShell } from "~/state/entities";
 import { NukoBotHomeSection } from "../NukoBotHomeSection";
 import { NukoBotProjectsSection } from "../NukoBotProjectsSection";
+import { NukoBotToolsSection } from "../NukoBotToolsSection";
 import { BotNotificationsSection } from "../notifications/BotNotificationsSection";
 import { BotRoutinesSection } from "../routines/BotRoutinesSection";
 import { NukoBotStandby } from "../standby/NukoBotStandby";
@@ -112,6 +113,7 @@ export function NukoBotPanel(props: {
           </ThreadDetailsSection>
           <NukoBotHomeSection threadRef={props.threadRef} />
           <NukoBotProjectsSection threadRef={props.threadRef} />
+          <NukoBotToolsSection threadRef={props.threadRef} />
           <BotNotificationsSection threadRef={props.threadRef} />
         </Tabs.Panel>
       </Tabs.Root>

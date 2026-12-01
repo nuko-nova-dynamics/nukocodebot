@@ -40,6 +40,10 @@ _Avoid_: Workspace, repo (a project may contain no repository)
 A project on the bot's home machine whose folder the bot works in, so it reads that project's files and instructions directly. Changes to its files still go to threads. Optional; a bot without one works in a scratch folder, and so does its stand-in on a standby.
 _Avoid_: Home (that is the machine), workspace, owned project
 
+**Skills & tools**:
+The skills, MCP servers and secret names a bot has on top of its machine's own, stored as names and looked up on whichever machine runs its session. A name missing there keeps the session from starting.
+_Avoid_: Toolset, plugins, connectors
+
 **Goal**:
 A lasting aim on a bot's list, with a priority and maybe a due date, that the bot works toward until it is done. Work the bot has already started is open work, not a goal.
 _Avoid_: Task, todo, backlog item

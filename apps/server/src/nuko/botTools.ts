@@ -24,6 +24,7 @@ import {
   nukoBotProjectLookupHandler,
   nukoBotProjectsUpdateHandler,
 } from "./botProjectsTool.ts";
+import { NukoBotToolsUpdate, nukoBotToolsUpdateHandler } from "./botTools/tool.ts";
 import { NukoBotNotificationsTool, nukoBotNotificationsHandler } from "./notifications/tools.ts";
 import {
   NukoBotOpenWorkClose,
@@ -49,6 +50,7 @@ export const NukoBotTools = [
   NukoPeerWorkerApproval,
   NukoBotProjectsUpdate,
   NukoBotProjectLookup,
+  NukoBotToolsUpdate,
   NukoBotGoalsUpdate,
   NukoBotNotificationsTool,
   NukoBotInstructions,
@@ -71,6 +73,7 @@ export const nukoBotHandlers = {
   t3_bot_linked_worker_approval: nukoPeerWorkerApprovalHandler,
   t3_bot_projects_update: nukoBotProjectsUpdateHandler,
   t3_bot_project_lookup: nukoBotProjectLookupHandler,
+  t3_bot_tools_update: nukoBotToolsUpdateHandler,
   t3_bot_goals_update: nukoBotGoalsUpdateHandler,
   t3_bot_notifications: nukoBotNotificationsHandler,
   t3_bot_instructions: nukoBotInstructionsHandler,

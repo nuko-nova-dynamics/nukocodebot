@@ -25,7 +25,7 @@ import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import { nukoHomeProjectChanges, nukoLayerBotHome } from "./botHome.ts";
+import { nukoHomeProjectChanges, nukoHomeSessionsEnd, nukoLayerBotHome } from "./botHome.ts";
 
 const here = EnvironmentId.make("env:laptop");
 const scratchId = ProjectId.make("project:scratch");
@@ -207,4 +207,15 @@ it("tells whether an update points a Bot at another home", () => {
   assert.isTrue(nukoHomeProjectChanges(homed, { environmentId: here, projectId: goneId }));
   assert.isFalse(nukoHomeProjectChanges(unhomed, null));
   assert.isTrue(nukoHomeProjectChanges(unhomed, home));
+});
+
+it("ends a Bot's sessions when its own tools change, not when they stay", () => {
+  const now = DateTime.makeUnsafe(0);
+  const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
+  const plain = thread(bot(), now);
+  assert.isFalse(nukoHomeSessionsEnd(plain, { tools: null }));
+  assert.isTrue(nukoHomeSessionsEnd(plain, { tools: land }));
+  const tooled = { ...plain, botConfig: { ...plain.botConfig!, tools: land } };
+  assert.isFalse(nukoHomeSessionsEnd(tooled, { tools: { ...land } }));
+  assert.isTrue(nukoHomeSessionsEnd(tooled, { tools: null }));
 });

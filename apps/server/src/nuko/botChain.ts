@@ -27,8 +27,12 @@ import type * as BotService from "../bots/BotService.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { NukoAuthorityEditor } from "./actsForMe.ts";
-import { nukoHomeSessionsEnd } from "./botHome.ts";
+import {
+  NukoAuthorityEditor,
+  nukoAddsSecretNames,
+  NukoSecretReferenceEditor,
+} from "./actsForMe.ts";
+import { nukoHomeSessionsEnd, nukoSameTools } from "./botHome.ts";
 import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
@@ -71,6 +75,25 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "None" || !editor.value)
       return yield* Effect.fail("Only Julio can change Acts for me from the Bot page.");
+  }
+  // Its names pick vault items and servers; a client needs the settings grant. Server-side
+  // callers (the Bot's own tool, in Julio's turn) carry no grant at all.
+  if (update.toolsBase !== undefined) {
+    if (update.tools === undefined) return yield* Effect.fail("A tools base needs the new tools.");
+    if (!nukoSameTools(thread.botConfig.tools, update.toolsBase))
+      return yield* Effect.fail("A newer edit saved this Bot's tools.");
+  }
+  if (nukoAddsSecretNames(thread.botConfig.tools?.secrets, update.tools?.secrets ?? undefined)) {
+    const secrets = yield* Effect.serviceOption(NukoSecretReferenceEditor);
+    if (secrets._tag === "Some" && !secrets.value)
+      return yield* Effect.fail(
+        "Only a device that can manage providers and secrets can give a Bot secret names.",
+      );
+  }
+  if (update.tools !== undefined) {
+    const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
+    if (editor._tag === "Some" && !editor.value)
+      return yield* Effect.fail("Only a device that can change settings can change a Bot's tools.");
   }
   const {
     messagedKind,
@@ -125,7 +148,11 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
       })
       .pipe(Effect.mapError(unreadable));
     if (runs.length > 0)
-      return yield* Effect.fail("Stop the Bot's current turn, then change its home project.");
+      return yield* Effect.fail(
+        settings.tools !== undefined && settings.homeProject === undefined
+          ? "Stop the Bot's current turn, then change its skills and tools."
+          : "Stop the Bot's current turn, then change its home project.",
+      );
   }
   // Notification settings, goals and the message mark do not touch the chain, so no roster is read.
   if (
@@ -173,6 +200,18 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
 ) {
   if (command.botConfig?.actsForMe === true)
     return yield* Effect.fail("Set Acts for me after creating the Bot.");
+  if (nukoAddsSecretNames(undefined, command.botConfig?.tools?.secrets)) {
+    const secrets = yield* Effect.serviceOption(NukoSecretReferenceEditor);
+    if (secrets._tag === "Some" && !secrets.value)
+      return yield* Effect.fail(
+        "Only a device that can manage providers and secrets can give a Bot secret names.",
+      );
+  }
+  if (command.botConfig?.tools !== undefined) {
+    const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
+    if (editor._tag === "Some" && !editor.value)
+      return yield* Effect.fail("Only a device that can change settings can give a Bot tools.");
+  }
   const update = command.botConfig === undefined ? null : nukoChainOfConfig(command.botConfig);
   if (update === null) return;
   const bots = yield* liveRoster(projectionStore);

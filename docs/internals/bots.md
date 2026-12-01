@@ -24,6 +24,21 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   the home drops the Bot's sessions, as switching a thread's worktree does, and so does deleting the
   home project or changing its root or tracked folders
   ([`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts)).
+- A Bot's own skills, MCP servers and secret names (`botConfig.tools`) are names only, resolved on the
+  machine that runs the session ([`nuko/botTools/`](../../apps/server/src/nuko/botTools/)). Picked
+  MCP servers join the per-session servers T3 already sends every provider (Claude through the SDK's
+  `mcpServers`, Codex through its thread config), so there is no `--strict-mcp-config`: it would drop
+  the machine's user and plugin servers that every session relies on. Project skills are symlinked
+  into `<base>/bot-tools/<thread>/.claude/skills` and added as a workspace root, which Claude loads
+  like `--add-dir`. Codex has no such folder: it reads skills only from its working folder up to the
+  repo root and `~/.agents/skills`, and `skills.config` paths only switch skills it already found.
+  The turn start refuses a Bot with a missing name through one marked call in
+  `ProviderTurnStartService`, so the reason lands in the Bot's chat instead of failing the send.
+  Sessions fix their MCP servers and skills when they open, so a change to the names ends the
+  Bot's sessions in the same dispatch and is refused mid-turn, as a home change is. The Bot's own
+  tool cannot wait for an idle moment, so it queues the change in memory and
+  [`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts) applies it once the Bot has no
+  turn running, unless Julio saved its tools since; the stored names always match the live session.
 - Workers are `groupedUnderThreadId`, one level deep. Threads a thread launches join its group, so a
   Bot's launches become its workers, in whatever project each one names.
 - Memory is `<base>/bots/thread-<id>/`: `preferences.md` (the user's instructions) and one file per

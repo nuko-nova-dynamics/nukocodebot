@@ -90,6 +90,7 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { NukoBotToolsService, nukoBotToolsRefusal } from "../nuko/botTools/tag.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -438,6 +439,7 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
+    const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService); // nuko:
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
@@ -1082,6 +1084,21 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      // nuko: a Bot whose named skills, servers or secrets are missing here says so instead of starting.
+      const nukoRefusal = yield* nukoBotToolsRefusal(
+        nukoBotTools,
+        projection.thread,
+        run.modelSelection,
+      );
+      if (nukoRefusal !== null) {
+        yield* settleStartFailure({
+          signal: "nuko-bot-tools-missing",
+          title: "Skills and tools missing on this machine",
+          error: new Error(nukoRefusal),
+          message: nukoRefusal,
+        });
+        return;
+      } // nuko:
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

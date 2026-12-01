@@ -1,0 +1,152 @@
+import * as Schema from "effect/Schema";
+
+import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { NukoBotProject, nukoSameProject } from "./botProjects.ts";
+
+/**
+ * A Bot's own skills, MCP servers and secrets, stored as names only. The machine that runs the
+ * Bot's session looks each name up when the session starts; values never ride on the Bot.
+ */
+
+export const NUKO_BOT_TOOL_SKILLS_MAX = 32;
+export const NUKO_BOT_TOOL_SERVERS_MAX = 20;
+export const NUKO_BOT_TOOL_SECRETS_MAX = 16;
+
+/**
+ * Where a name is looked up. `machine`: the skills and MCP servers every session on the machine
+ * already gets from the provider's own config. `nuko`: an MCP server in Nuko's MCP settings.
+ * `project`: a project's `.claude/skills`, `.agents/skills`, `.mcp.json` or MCP settings.
+ */
+export const NukoBotToolSource = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("machine") }),
+  Schema.Struct({ kind: Schema.Literal("nuko") }),
+  Schema.Struct({ kind: Schema.Literal("project"), project: NukoBotProject }),
+]);
+export type NukoBotToolSource = typeof NukoBotToolSource.Type;
+
+const ToolName = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+
+export const NukoBotToolRef = Schema.Struct({ name: ToolName, from: NukoBotToolSource });
+export type NukoBotToolRef = typeof NukoBotToolRef.Type;
+
+/** An environment variable name, as the MCP config files spell `${NAME}`. */
+export const NukoBotSecretName = Schema.String.check(
+  Schema.isPattern(/^[A-Z][A-Z0-9_]{0,63}$/u, {
+    message: "A secret name is an uppercase environment variable name, such as LINEAR_API_KEY.",
+  }),
+);
+
+export const NukoBotTools = Schema.Struct({
+  skills: Schema.optional(
+    Schema.Array(NukoBotToolRef).check(Schema.isMaxLength(NUKO_BOT_TOOL_SKILLS_MAX)),
+  ),
+  mcpServers: Schema.optional(
+    Schema.Array(NukoBotToolRef).check(Schema.isMaxLength(NUKO_BOT_TOOL_SERVERS_MAX)),
+  ),
+  secrets: Schema.optional(
+    Schema.Array(NukoBotSecretName).check(Schema.isMaxLength(NUKO_BOT_TOOL_SECRETS_MAX)),
+  ),
+});
+export type NukoBotTools = typeof NukoBotTools.Type;
+
+const nukoSameToolSource = (left: NukoBotToolSource, right: NukoBotToolSource): boolean =>
+  left.kind === right.kind &&
+  (left.kind !== "project" ||
+    (right.kind === "project" && nukoSameProject(left.project, right.project)));
+
+const nukoSameToolRef = (left: NukoBotToolRef, right: NukoBotToolRef): boolean =>
+  left.name === right.name && nukoSameToolSource(left.from, right.from);
+
+/** Whether a Bot names nothing, so its sessions start exactly as before this setting. */
+export const nukoBotToolsEmpty = (tools: NukoBotTools | undefined): boolean =>
+  (tools?.skills?.length ?? 0) === 0 &&
+  (tools?.mcpServers?.length ?? 0) === 0 &&
+  (tools?.secrets?.length ?? 0) === 0;
+
+export interface NukoBotToolsChange {
+  readonly add?: NukoBotTools | undefined;
+  readonly remove?: NukoBotTools | undefined;
+}
+
+/** The set after removing `remove` and adding `add`; a name already there is not added twice. */
+export function nukoBotToolsAfter(
+  tools: NukoBotTools | undefined,
+  change: NukoBotToolsChange,
+): NukoBotTools {
+  const refs = (
+    current: ReadonlyArray<NukoBotToolRef> | undefined,
+    add: ReadonlyArray<NukoBotToolRef> | undefined,
+    remove: ReadonlyArray<NukoBotToolRef> | undefined,
+  ) => {
+    const kept = (current ?? []).filter(
+      (ref) => !(remove ?? []).some((gone) => nukoSameToolRef(ref, gone)),
+    );
+    for (const ref of add ?? []) {
+      if (!kept.some((listed) => nukoSameToolRef(listed, ref))) kept.push(ref);
+    }
+    return kept;
+  };
+  const skills = refs(tools?.skills, change.add?.skills, change.remove?.skills);
+  const mcpServers = refs(tools?.mcpServers, change.add?.mcpServers, change.remove?.mcpServers);
+  const secrets = [
+    ...new Set([
+      ...(tools?.secrets ?? []).filter((name) => !(change.remove?.secrets ?? []).includes(name)),
+      ...(change.add?.secrets ?? []),
+    ]),
+  ];
+  return {
+    ...(skills.length === 0 ? {} : { skills }),
+    ...(mcpServers.length === 0 ? {} : { mcpServers }),
+    ...(secrets.length === 0 ? {} : { secrets }),
+  };
+}
+
+/** Why a set breaks its limits, or null when it fits. */
+export function nukoBotToolsRefusal(tools: NukoBotTools): string | null {
+  if ((tools.skills?.length ?? 0) > NUKO_BOT_TOOL_SKILLS_MAX)
+    return `A Bot names at most ${NUKO_BOT_TOOL_SKILLS_MAX} skills.`;
+  if ((tools.mcpServers?.length ?? 0) > NUKO_BOT_TOOL_SERVERS_MAX)
+    return `A Bot names at most ${NUKO_BOT_TOOL_SERVERS_MAX} MCP servers.`;
+  if ((tools.secrets?.length ?? 0) > NUKO_BOT_TOOL_SECRETS_MAX)
+    return `A Bot names at most ${NUKO_BOT_TOOL_SECRETS_MAX} secrets.`;
+  return null;
+}
+
+export const NukoBotToolKind = Schema.Literals(["skill", "mcpServer", "secret"]);
+export type NukoBotToolKind = typeof NukoBotToolKind.Type;
+
+/** One named item as a machine sees it. `missing` keeps the session from starting. */
+export const NukoBotToolCheck = Schema.Struct({
+  kind: NukoBotToolKind,
+  name: Schema.String,
+  from: Schema.optional(NukoBotToolSource),
+  status: Schema.Literals(["ready", "missing"]),
+  detail: Schema.String,
+});
+export type NukoBotToolCheck = typeof NukoBotToolCheck.Type;
+
+/** A skill or MCP server a Bot can pick on this machine. */
+export const NukoBotToolChoice = Schema.Struct({
+  name: Schema.String,
+  from: NukoBotToolSource,
+  description: Schema.optional(Schema.String),
+});
+export type NukoBotToolChoice = typeof NukoBotToolChoice.Type;
+
+export const NukoBotToolsInspectInput = Schema.Struct({ threadId: ThreadId });
+export type NukoBotToolsInspectInput = typeof NukoBotToolsInspectInput.Type;
+
+export const NukoBotToolsInspection = Schema.Struct({
+  environmentId: EnvironmentId,
+  checkedAt: IsoDateTime,
+  /** The provider the Bot's sessions run on, such as `claudeAgent` or `codex`. */
+  driver: Schema.NullOr(Schema.String),
+  checks: Schema.Array(NukoBotToolCheck),
+  /** Null when every named item is ready: the line a refused session shows. */
+  refusal: Schema.NullOr(Schema.String),
+  choices: Schema.Struct({
+    skills: Schema.Array(NukoBotToolChoice),
+    mcpServers: Schema.Array(NukoBotToolChoice),
+  }),
+});
+export type NukoBotToolsInspection = typeof NukoBotToolsInspection.Type;

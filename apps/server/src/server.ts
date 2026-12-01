@@ -14,6 +14,7 @@ import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQ
 import * as BotService from "./bots/BotService.ts";
 import * as BotWakeReactor from "./bots/BotWakeReactor.ts";
 import { withRoutines } from "./nuko/routines/routineWakes.ts";
+import * as NukoBotTools from "./nuko/botTools/service.ts"; // nuko:
 import { withCatchUpRoutine } from "./nuko/catchUpRoutine.ts"; // nuko:
 import { startNukoIdleCompaction } from "./nuko/idleCompactionRecovery.ts"; // nuko:
 import * as NukoPush from "./nuko/push/service.ts"; // nuko:
@@ -811,6 +812,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     withRoutines(BotService.layer).pipe(
       Layer.provide(ProjectionStoreV2.layer),
       Layer.provideMerge(layerOrchestrationApplication),
+      // nuko: a Bot's own skills, MCP servers and secrets, read by its sessions and its page.
+      Layer.provideMerge(NukoBotTools.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
     ),
   ),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.

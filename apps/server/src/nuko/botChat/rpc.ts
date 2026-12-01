@@ -2,6 +2,7 @@ import {
   NUKO_BOT_CHAT_WS_METHODS,
   NukoBotChatError,
   type NukoBotChatStateInput,
+  type NukoBotToolsInspectInput,
   type NukoMessageSeenInput,
   type NukoMemoryUndoInput,
   type NukoOpenWorkDismissInput,
@@ -14,6 +15,7 @@ import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import { BotService } from "../../bots/BotService.ts";
+import { NukoBotToolsService } from "../botTools/tag.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
@@ -25,8 +27,13 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
   const service = yield* Effect.serviceOption(NukoBotChat);
   const openWork = yield* Effect.serviceOption(OpenWork);
   const bots = yield* Effect.serviceOption(BotService);
+  const botTools = yield* Effect.serviceOption(NukoBotToolsService);
   const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
   return {
+    [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: (input: NukoBotToolsInspectInput) =>
+      Option.isNone(botTools)
+        ? Effect.fail(new NukoBotChatError({ message: "This server can't check Bot tools." }))
+        : botTools.value.inspect({ threadId: input.threadId }),
     [NUKO_BOT_CHAT_WS_METHODS.subscribe]: (input: NukoBotChatStateInput) =>
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.subscribe(input.threadId),
     [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: (input: NukoProposalDecideInput) =>

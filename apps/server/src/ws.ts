@@ -2803,7 +2803,8 @@ export const layerWsRpc = (
         [WS_METHODS.botNoteWrite]: (input) => bots.writeNote(input),
         [WS_METHODS.botNoteDelete]: (input) => bots.deleteNote(input),
         [WS_METHODS.botStart]: (input) => bots.start(input),
-        [WS_METHODS.botCreate]: (input) => bots.create(input),
+        [WS_METHODS.botCreate]: (input) =>
+          bots.create(input).pipe(nukoClientAuthorityEditor(currentSession.scopes)), // nuko:
         // nuko: routine RPCs.
         ...(yield* routineRpcHandlers(currentSession.scopes)),
         ...(yield* nukoPushRpcHandlers(currentSession)), // nuko:

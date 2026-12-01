@@ -77,6 +77,39 @@ from the Bot's next turn too.
 The home project is separate from the **Projects** list: giving a Bot a home does not add it to the
 list, and the list still decides which Bot looks after which project.
 
+## Skills & tools
+
+Every session on a machine gets that machine's own skills and MCP servers. A Bot can also have its
+own: skills from one of its projects, MCP servers from a project's `.mcp.json` or Nuko's MCP
+settings, and the names of secrets those servers need. A Bot stores names only. The machine that
+runs its session looks each name up when the session starts, and fills each secret in from its own
+1Password vault **Agent Secrets**, the vault secrets-env saves to. Secrets are never copied between
+machines.
+
+Pick them in the **Skills & tools** section of the Bot's page on desktop or web: **+** lists the
+skills and servers on the Bot's machine and in its projects, and typing an uppercase name such as
+`LINEAR_TOKEN` adds a secret name. Each row shows whether its machine has it, and **Check again**
+looks once more. The iPhone shows the list read-only. You can also ask the Bot in its chat, or give
+a new Bot its tools when you ask another Bot to create it.
+
+If a name is missing on the machine, the Bot's next turn does not start. Its chat shows which names
+are missing and why. Fix them on that machine, or remove the names. Change them while the Bot is idle: a
+Bot in the middle of a turn refuses an edit from its page, and a change the Bot makes itself applies
+once it has no turn running. A stand-in on a standby machine answers without the Bot's own tools, as it answers
+without its other tools.
+
+A few limits:
+
+- A `${NAME}` in a project's `.mcp.json` is filled only from the Bot's own secrets, and a secret
+  may appear only in a header or an environment value, never in a URL, command or argument.
+- A server that signs in with OAuth reuses an existing sign-in on the machine only under the same
+  name and URL it was signed in with.
+- A Bot's own MCP servers load on Claude, Codex, OpenCode and Cursor, and stdio servers also on ACP
+  agents. Otherwise its turn stops and says so.
+- Giving a Bot a new secret name needs a device that can manage providers and secrets.
+- On Codex, a project skill loads only from the Bot's home project. Install it in `~/.agents/skills`,
+  make that project the home, or run the Bot on Claude.
+
 ## Needs you
 
 Above the Bots, **Needs you** lists what waits on you across every Bot, newest first: approvals,

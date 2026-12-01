@@ -338,3 +338,45 @@ it.effect("only a settings-capable client can give or revoke Bot standing author
     assert.isUndefined((yield* t.configOf(id))?.actsForMe);
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "a Bot's tools need the settings grant from a client, and a stale queued change loses",
+  () =>
+    Effect.gen(function* () {
+      const t = yield* harness;
+      const id = named("nico");
+      yield* t.create(id, bot);
+      const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
+      const seed = { skills: [{ name: "seed", from: { kind: "machine" as const } }] };
+      assert.isTrue(
+        yield* t.chain(id, { tools: land }).pipe(nukoClientAuthorityEditor([]), Effect.isFailure),
+      );
+      yield* t.chain(id, { tools: land }).pipe(nukoClientAuthorityEditor(["settings:write"]));
+      assert.deepEqual((yield* t.configOf(id))?.tools, land);
+      // The Bot queued a change when it had no tools; Julio has saved `land` since.
+      assert.isTrue(yield* t.chain(id, { tools: seed, toolsBase: null }).pipe(Effect.isFailure));
+      yield* t.chain(id, { tools: seed, toolsBase: land });
+      assert.deepEqual((yield* t.configOf(id))?.tools, seed);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a client needs the providers grant to give a Bot new secret names", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const id = named("nico");
+    yield* t.create(id, bot);
+    const withSecret = { secrets: ["LINEAR_TOKEN"] };
+    assert.isTrue(
+      yield* t
+        .chain(id, { tools: withSecret })
+        .pipe(nukoClientAuthorityEditor(["settings:write"]), Effect.isFailure),
+    );
+    yield* t
+      .chain(id, { tools: withSecret })
+      .pipe(nukoClientAuthorityEditor(["settings:write", "providers:manage"]));
+    // Keeping or removing names it already has needs no providers grant.
+    const both = { ...withSecret, skills: [{ name: "land", from: { kind: "machine" as const } }] };
+    yield* t.chain(id, { tools: both }).pipe(nukoClientAuthorityEditor(["settings:write"]));
+    assert.deepEqual((yield* t.configOf(id))?.tools, both);
+  }).pipe(Effect.provide(layerTest)),
+);

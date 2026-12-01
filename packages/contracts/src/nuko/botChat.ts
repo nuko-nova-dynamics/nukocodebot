@@ -8,6 +8,7 @@ import {
 } from "../auth.ts";
 import { IsoDateTime, ScheduledTaskId, ThreadId, TurnItemId } from "../baseSchemas.ts";
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
+import { NukoBotToolsInspectInput, NukoBotToolsInspection } from "./botTools.ts";
 
 /**
  * What a Bot did that its chat shows as one line: Nuko's Bot tools put one of these in their
@@ -216,6 +217,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   recordSeen: "nuko.botChat.recordSeen",
   sidebarLayout: "nuko.botChat.sidebarLayout",
   setSidebarLayout: "nuko.botChat.setSidebarLayout",
+  inspectTools: "nuko.botChat.inspectTools",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -260,6 +262,11 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: NukoSidebarLayout,
     error,
   }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.inspectTools, {
+    payload: NukoBotToolsInspectInput,
+    success: NukoBotToolsInspection,
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
@@ -274,6 +281,7 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
 export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.subscribe]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: AuthOrchestrationReadScope,
   ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
@@ -285,4 +293,5 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: "nukoBotChat",
 } as const;

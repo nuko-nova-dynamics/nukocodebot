@@ -63,6 +63,7 @@ import {
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import { NukoBotToolsService, nukoBotSessionTools } from "../nuko/botTools/tag.ts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -502,7 +503,8 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
-      const withEnvironmentReferences = Effect.fn(
+      const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService); // nuko:
+      const withSettingsEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
         const names = environmentReferenceNames(tools.servers);
@@ -528,6 +530,17 @@ export const layerWithOptions = (
         }
         return agentTools(expanded.servers, tools.disabledSkills);
       });
+      // nuko: a Bot's own servers join after expansion; their values are already filled in.
+      const withEnvironmentReferences = (
+        threadId: ThreadId,
+        tools: McpProviderSessionTools,
+        providerInstanceId?: ProviderInstanceId,
+      ) =>
+        withSettingsEnvironmentReferences(threadId, tools).pipe(
+          Effect.flatMap((expanded) =>
+            nukoBotSessionTools(nukoBotTools, threadId, expanded, providerInstanceId),
+          ),
+        );
       const eventSink = yield* EventSink.EventSinkV2;
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
       const promptSuggestionStore = yield* SubscriptionRef.make<
@@ -554,7 +567,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => "off" as const),
           );
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
-        function* (threadId: ThreadId) {
+        function* (threadId: ThreadId, providerInstanceId?: ProviderInstanceId) {
           if (Option.isNone(serverSettings))
             return {
               browser: true,
@@ -586,6 +599,7 @@ export const layerWithOptions = (
                   tools: yield* withEnvironmentReferences(
                     threadId,
                     resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                    providerInstanceId, // nuko: the session's own provider
                   ),
                 };
             }
@@ -596,6 +610,7 @@ export const layerWithOptions = (
               tools: yield* withEnvironmentReferences(
                 threadId,
                 resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
+                providerInstanceId, // nuko: the session's own provider
               ),
             };
           }).pipe(
@@ -713,7 +728,7 @@ export const layerWithOptions = (
                   browser: browserToolsAvailable,
                   device: deviceToolsAvailable,
                   tools,
-                } = yield* agentAccessSettings(threadId);
+                } = yield* agentAccessSettings(threadId, providerInstanceId); // nuko:
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);

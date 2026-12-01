@@ -14,6 +14,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoCheckProjectExists } from "./botProjectsTool.ts";
+import { NukoBotToolNamesParameters, nukoToolNamesFromParameters } from "./botTools/tool.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 
 const Section = (max: number) => TrimmedNonEmptyString.check(Schema.isMaxLength(max));
@@ -32,6 +33,7 @@ const BotCreateParameters = Schema.Struct({
         "Only when Julio gave it one: a project on this machine, from t3_project_list, that it runs in and reads. Omit for a scratch folder.",
     }),
   ),
+  ...NukoBotToolNamesParameters,
 });
 
 /** Listed to Bots only, like upstream's t3_bot_ tools. */
@@ -95,6 +97,7 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
       ? undefined
       : { environmentId: scope.environmentId, projectId: input.homeProjectId };
   if (homeProject !== undefined) yield* nukoCheckProjectExists(scope, homeProject);
+  const toolNames = yield* nukoToolNamesFromParameters(scope, input, true);
   const instructions = [
     input.job.trim(),
     `Must not:\n${input.mustNot.trim()}`,
@@ -109,6 +112,7 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
         reportsTo: callerId,
         ...(input.title === undefined ? {} : { title: input.title }),
         ...(homeProject === undefined ? {} : { homeProject }),
+        ...(Object.keys(toolNames).length === 0 ? {} : { tools: toolNames }),
       },
     })
     .pipe(Effect.mapError((error) => failure(error.message)));

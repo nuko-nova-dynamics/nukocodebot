@@ -13,6 +13,7 @@ import type * as Persistence from "../platform/persistence.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
   runAtomCommand,
 } from "../state/runtime.ts";
@@ -48,6 +49,13 @@ export function createBotChatEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.saveId]),
       },
+    }),
+    /** Whether each of a Bot's own skills, MCP servers and secrets is on its machine. */
+    inspectTools: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:inspect-tools",
+      tag: NUKO_BOT_CHAT_WS_METHODS.inspectTools,
+      // It reads skill folders and 1Password, so a page open for a while asks again only now and then.
+      staleTimeMs: 30_000,
     }),
     recordSeen: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:record-seen",

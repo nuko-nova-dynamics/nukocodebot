@@ -23,6 +23,11 @@ import {
   workerReplyUpdate,
   WORKER_REPLY_GUIDANCE,
 } from "../nuko/workerReplies.ts";
+import {
+  NukoAuthorityEditor,
+  nukoAddsSecretNames,
+  NukoSecretReferenceEditor,
+} from "../nuko/actsForMe.ts";
 import { nukoBotRoster } from "../nuko/botRoster.ts";
 import { nukoIsBot } from "@t3tools/contracts";
 import {
@@ -1367,6 +1372,25 @@ const make = Effect.gen(function* () {
     const failed = (cause: unknown) =>
       new BotError({ threadId: botThreadId, reason: "launch_failed", cause });
     const instructions = input.instructions.trim();
+    // nuko: a client names a Bot's tools only with the settings grant; server callers carry none.
+    const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
+    if (input.nukoChain?.tools !== undefined && editor._tag === "Some" && !editor.value)
+      return yield* new BotError({
+        threadId: botThreadId,
+        reason: "cannot_start",
+        detail: "Only a device that can change settings can give a Bot tools.",
+      });
+    const secretEditor = yield* Effect.serviceOption(NukoSecretReferenceEditor);
+    if (
+      nukoAddsSecretNames(undefined, input.nukoChain?.tools?.secrets) &&
+      secretEditor._tag === "Some" &&
+      !secretEditor.value
+    )
+      return yield* new BotError({
+        threadId: botThreadId,
+        reason: "cannot_start",
+        detail: "Only a device that can manage providers and secrets can give a Bot secret names.",
+      });
     // nuko: a Bot runs only in a home on its own machine; elsewhere it would sit in scratch unseen.
     const home = input.nukoChain?.homeProject;
     if (home !== undefined && home.environmentId !== (yield* environment.getEnvironmentId))

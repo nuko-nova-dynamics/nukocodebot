@@ -19,6 +19,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { nukoFollowHomeMoves } from "./botHomeMoves.ts";
+import { NukoDeferredBotTools } from "./botTools/deferred.ts";
 
 const here = EnvironmentId.make("env:laptop");
 const mwa = ProjectId.make("project:mwa");
@@ -80,14 +81,30 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
       ),
     );
     yield* moves.follow;
+    const isTools = (command: OrchestrationV2Command) =>
+      command.type === "thread.metadata.update" && command.nukoBotChain?.tools !== undefined;
     const ended = () =>
-      sent.map((command) =>
-        command.type === "thread.metadata.update" && command.nukoBotChain?.homeMoved === true
-          ? command.threadId
-          : `unexpected ${command.type}`,
+      sent
+        .filter((command) => !isTools(command))
+        .map((command) =>
+          command.type === "thread.metadata.update" && command.nukoBotChain?.homeMoved === true
+            ? command.threadId
+            : `unexpected ${command.type}`,
+        );
+    const applied = () =>
+      sent.flatMap((command) =>
+        command.type === "thread.metadata.update" && command.nukoBotChain?.tools !== undefined
+          ? [{ threadId: command.threadId, tools: command.nukoBotChain.tools }]
+          : [],
       );
     const ids = () => sent.map((command) => command.commandId);
-    return { ended, ids, onRunSettled: moves.onRunSettled, onDomainEvent: moves.onDomainEvent };
+    return {
+      ended,
+      applied,
+      ids,
+      onRunSettled: moves.onRunSettled,
+      onDomainEvent: moves.onDomainEvent,
+    };
   });
 
 /** The Bots whose sessions end after these project events. */
@@ -158,5 +175,35 @@ it.effect("retries when background work ends after the turn, with a fresh comman
     yield* moves.onDomainEvent(commandDone("bot:mwa", "item:done", "completed"));
     assert.deepEqual(moves.ended(), ["bot:mwa"]);
     assert.deepEqual(moves.ids(), ["nuko-home-moved:bot:mwa:event:item:done"]);
+  }),
+);
+
+it.effect("applies a Bot's own tool change once its turn settles", () =>
+  Effect.gen(function* () {
+    const deferred = yield* NukoDeferredBotTools;
+    const tools = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
+    deferred.set("bot:scratch", { base: null, next: tools });
+    const busy = new Set(["bot:scratch"]);
+    const moves = yield* follow([], busy);
+    yield* moves.onRunSettled(settled("bot:scratch"));
+    // Still in a turn: it waits.
+    assert.isTrue(deferred.has("bot:scratch"));
+    busy.delete("bot:scratch");
+    yield* moves.onRunSettled(settled("bot:scratch"));
+    assert.isFalse(deferred.has("bot:scratch"));
+    assert.deepStrictEqual(moves.applied(), [{ threadId: ThreadId.make("bot:scratch"), tools }]);
+  }),
+);
+
+it.effect("drops a Bot's queued tool change when Julio saved its tools since", () =>
+  Effect.gen(function* () {
+    const deferred = yield* NukoDeferredBotTools;
+    const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
+    // Saved before Julio's edit, which left the Bot with no tools.
+    deferred.set("bot:docs", { base: land, next: null });
+    const moves = yield* follow([]);
+    yield* moves.onRunSettled(settled("bot:docs"));
+    assert.isFalse(deferred.has("bot:docs"));
+    assert.deepStrictEqual(moves.applied(), []);
   }),
 );

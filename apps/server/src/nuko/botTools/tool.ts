@@ -1,0 +1,235 @@
+import {
+  NUKO_BOT_TOOL_SECRETS_MAX,
+  NUKO_BOT_TOOL_SERVERS_MAX,
+  NUKO_BOT_TOOL_SKILLS_MAX,
+  NukoBotSecretName,
+  NukoBotToolCheck,
+  NukoBotToolChoice,
+  type NukoBotToolRef,
+  type NukoBotTools,
+  nukoBotToolsAfter,
+  nukoBotToolsEmpty,
+  nukoBotToolsRefusal,
+  nukoIsBot,
+  OrchestratorMcpFailure,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool } from "effect/ai";
+
+import * as BotService from "../../bots/BotService.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoCheckProjectExists } from "../botProjectsTool.ts";
+import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoSameTools } from "../botHome.ts";
+import { NukoDeferredBotTools } from "./deferred.ts";
+import { NukoBotToolsService } from "./tag.ts";
+
+const ToolRefParameter = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  from: Schema.Literals(["machine", "nuko", "project"]).annotate({
+    description:
+      "machine: this machine's own skills or provider MCP servers. nuko: Nuko's MCP settings (servers only). project: a project's .claude/skills, .agents/skills, .mcp.json or MCP settings.",
+  }),
+  projectId: Schema.optional(
+    ProjectId.annotate({ description: "With from project: a project on this machine." }),
+  ),
+});
+type ToolRefParameter = typeof ToolRefParameter.Type;
+
+/** The names a Bot can be given, as both tools take them. */
+export const NukoBotToolNamesParameters = {
+  skills: Schema.optional(
+    Schema.Array(ToolRefParameter)
+      .check(Schema.isMaxLength(NUKO_BOT_TOOL_SKILLS_MAX))
+      .annotate({ description: "Skills by name. from is machine or project." }),
+  ),
+  mcpServers: Schema.optional(
+    Schema.Array(ToolRefParameter)
+      .check(Schema.isMaxLength(NUKO_BOT_TOOL_SERVERS_MAX))
+      .annotate({ description: "MCP servers by name." }),
+  ),
+  secrets: Schema.optional(
+    Schema.Array(NukoBotSecretName).check(Schema.isMaxLength(NUKO_BOT_TOOL_SECRETS_MAX)).annotate({
+      description:
+        "Names, never values, of secrets its servers need as ${NAME}. Each machine reads them from its own 1Password vault Agent Secrets.",
+    }),
+  ),
+};
+
+const failure = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+/** The names as a Bot stores them, each project checked to exist on this machine. */
+export const nukoToolNamesFromParameters = Effect.fn("Nuko.toolNamesFromParameters")(function* (
+  scope: McpInvocationContext.McpInvocationScope,
+  input: {
+    readonly skills?: ReadonlyArray<ToolRefParameter> | undefined;
+    readonly mcpServers?: ReadonlyArray<ToolRefParameter> | undefined;
+    readonly secrets?: ReadonlyArray<string> | undefined;
+  },
+  checkProjects: boolean,
+) {
+  const checked = new Set<string>();
+  const refs = Effect.fn("Nuko.toolRefs")(function* (
+    kind: "skill" | "MCP server",
+    list: ReadonlyArray<ToolRefParameter> | undefined,
+  ) {
+    const out: NukoBotToolRef[] = [];
+    for (const ref of list ?? []) {
+      if (ref.from === "project") {
+        if (ref.projectId === undefined)
+          return yield* failure(
+            `The ${kind} ${ref.name} comes from a project: give its projectId.`,
+          );
+        const project = { environmentId: scope.environmentId, projectId: ref.projectId };
+        if (checkProjects && !checked.has(ref.projectId)) {
+          yield* nukoCheckProjectExists(scope, project);
+          checked.add(ref.projectId);
+        }
+        out.push({ name: ref.name, from: { kind: "project", project } });
+      } else if (ref.from === "nuko" && kind === "skill") {
+        return yield* failure(`Skills come from machine or project, not nuko (${ref.name}).`);
+      } else {
+        out.push({ name: ref.name, from: { kind: ref.from } });
+      }
+    }
+    return out;
+  });
+  const skills = yield* refs("skill", input.skills);
+  const mcpServers = yield* refs("MCP server", input.mcpServers);
+  const secrets = [...new Set(input.secrets ?? [])];
+  return {
+    ...(skills.length === 0 ? {} : { skills }),
+    ...(mcpServers.length === 0 ? {} : { mcpServers }),
+    ...(secrets.length === 0 ? {} : { secrets }),
+  } satisfies NukoBotTools;
+});
+
+const ToolsUpdateParameters = Schema.Struct({
+  action: Schema.Literals(["check", "add", "remove"]).annotate({
+    description:
+      "check: see whether each name is on this machine, and what you can pick. add or remove: only when Julio asks, in a turn his own message started.",
+  }),
+  ...NukoBotToolNamesParameters,
+});
+
+const ToolsUpdateSuccess = Schema.Struct({
+  checks: Schema.Array(NukoBotToolCheck),
+  /** What a session would show; null when every name is ready. */
+  refusal: Schema.NullOr(Schema.String),
+  /** The names checked are a change saved for when your current turn ends. */
+  appliesAfterThisTurn: Schema.optional(Schema.Literal(true)),
+  /** Only for check: names without descriptions, since a machine can hold hundreds of skills. */
+  choices: Schema.optional(
+    Schema.Struct({
+      skills: Schema.Array(NukoBotToolChoice),
+      mcpServers: Schema.Array(NukoBotToolChoice),
+    }),
+  ),
+});
+
+/** Listed to Bots only, like upstream's t3_bot_ tools. */
+export const NukoBotToolsUpdate = Tool.make("t3_bot_tools_update", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    BotService.BotService,
+  ],
+  description:
+    "Check, add or remove your own skills, MCP servers and secret names. Your sessions get them on top of this machine's, and refuse to start while one is missing here. A change applies once you have no turn running.",
+  parameters: ToolsUpdateParameters,
+  success: ToolsUpdateSuccess,
+})
+  .annotate(Tool.Title, "Change a Bot's skills and tools")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+const notFromJulio = failure(
+  "Only a turn Julio's own message started can change a Bot's skills and tools. Ask Julio, and change them when he says so.",
+);
+
+export const nukoBotToolsUpdateHandler = McpToolAccess.actsAsCaller(
+  (input: typeof ToolsUpdateParameters.Type) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const bots = yield* BotService.BotService;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
+      if (callerId === undefined || !(yield* bots.isBot(callerId)))
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Only a Bot has its own skills and tools.",
+        });
+      const service = yield* Effect.serviceOption(NukoBotToolsService);
+      if (Option.isNone(service))
+        return yield* failure("This server can't look up a Bot's skills and tools.");
+      const unreadable = () => failure("Your thread could not be read.");
+
+      // A session keeps its tools, so a change waits for this turn to settle (botHomeMoves.ts).
+      const deferred = yield* NukoDeferredBotTools;
+      let draft: NukoBotTools | undefined;
+      if (input.action !== "check") {
+        const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
+        if (caller === null || !nukoIsBot(caller)) return yield* unreadable();
+        if (caller.activeRunId === null) return yield* notFromJulio;
+        const { messages } = yield* threads
+          .getThreadRecords(callerId, ["messages"], {
+            messageRunIds: [caller.activeRunId],
+            messageRoles: ["user"],
+          })
+          .pipe(Effect.mapError(unreadable));
+        if (messages.length === 0 || !messages.every(nukoIsJulioMessage))
+          return yield* notFromJulio;
+        const names = yield* nukoToolNamesFromParameters(scope, input, input.action === "add");
+        const saved = caller.botConfig.tools ?? null;
+        const pending = deferred.get(callerId);
+        // A change made on tools Julio has since replaced is stale; start from his save.
+        const queued =
+          pending !== undefined && nukoSameTools(pending.base, saved) ? pending : undefined;
+        const tools = nukoBotToolsAfter(
+          queued === undefined ? caller.botConfig.tools : (queued.next ?? undefined),
+          input.action === "add" ? { add: names } : { remove: names },
+        );
+        const refusal = nukoBotToolsRefusal(tools);
+        if (refusal !== null) return yield* failure(refusal);
+        deferred.set(callerId, {
+          base: queued === undefined ? saved : queued.base,
+          next: nukoBotToolsEmpty(tools) ? null : tools,
+        });
+        draft = tools;
+      } else {
+        const queued = deferred.get(callerId);
+        if (queued !== undefined) draft = queued.next ?? {};
+      }
+
+      const inspection = yield* service.value
+        .inspect({ threadId: callerId }, draft)
+        .pipe(Effect.mapError((error) => failure(error.message)));
+      const bare = (choices: ReadonlyArray<NukoBotToolChoice>) =>
+        choices.map(({ name, from }) => ({ name, from }));
+      return {
+        checks: inspection.checks,
+        refusal: inspection.refusal,
+        ...(draft === undefined ? {} : { appliesAfterThisTurn: true as const }),
+        ...(input.action === "check"
+          ? {
+              choices: {
+                skills: bare(inspection.choices.skills),
+                mcpServers: bare(inspection.choices.mcpServers),
+              },
+            }
+          : {}),
+      };
+    }),
+);

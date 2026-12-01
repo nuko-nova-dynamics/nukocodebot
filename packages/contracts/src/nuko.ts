@@ -21,10 +21,12 @@ import {
   nukoBotGoalsAfter,
 } from "./nuko/botGoals.ts";
 import { NukoBotNotifications, nukoNotificationsRefusal } from "./nuko/notifications.ts";
+import { NukoBotTools, nukoBotToolsEmpty, nukoBotToolsRefusal } from "./nuko/botTools.ts";
 import { type NukoOpenWorkItem, NukoOpenWorkList } from "./nuko/openWork.ts";
 
 export * from "./nuko/botGoals.ts";
 export * from "./nuko/botProjects.ts";
+export * from "./nuko/botTools.ts";
 export * from "./nuko/notifications.ts";
 export * from "./nuko/openWork.ts";
 
@@ -98,6 +100,8 @@ export const NukoBotChainFields = {
   homeProject: Schema.optional(NukoBotProject),
   /** Its standing goals and the few it settled last. Absent: none. */
   goals: Schema.optional(Schema.Array(NukoBotGoal)),
+  /** Names of its own skills, MCP servers and secrets, found on the machine its session runs on. */
+  tools: Schema.optional(NukoBotTools),
   /** Only the server sets it: what the Bot's running turn last said it is doing. */
   progress: Schema.optional(NukoBotProgress),
   /** Only the server sets it: the threads the Bot owes Julio a result for. */
@@ -133,6 +137,10 @@ export const NukoBotChainUpdate = Schema.Struct({
   addGoal: Schema.optional(NukoBotGoal),
   changeGoal: Schema.optional(NukoBotGoalChange),
   removeGoal: Schema.optional(NukoBotGoalId),
+  /** Replaces its skills, MCP servers and secrets; null or an empty set clears them. */
+  tools: Schema.optional(Schema.NullOr(NukoBotTools)),
+  /** With `tools`: the saved set the change was made on; refused if it changed. Not stored. */
+  toolsBase: Schema.optional(Schema.NullOr(NukoBotTools)),
   /** Only the server sets it, on its own. */
   progress: Schema.optional(Schema.NullOr(NukoBotProgress)),
   /** Only the server sets it, on its own. Replaces the whole list; null or empty clears it. */
@@ -154,6 +162,7 @@ export interface NukoChainConfig {
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
   readonly homeProject?: NukoBotProject | undefined;
   readonly goals?: ReadonlyArray<NukoBotGoal> | undefined;
+  readonly tools?: NukoBotTools | undefined;
   readonly progress?: NukoBotProgress | undefined;
   readonly openWork?: ReadonlyArray<NukoOpenWorkItem> | undefined;
   readonly openWorkHidden?: number | undefined;
@@ -269,6 +278,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     projects: oldProjects,
     homeProject: oldHomeProject,
     goals: oldGoals,
+    tools: oldTools,
     progress: oldProgress,
     openWork: oldOpenWork,
     openWorkHidden: oldOpenWorkHidden,
@@ -290,6 +300,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const openWorkHidden =
     update.openWorkHidden === undefined ? oldOpenWorkHidden : update.openWorkHidden;
   const homeProject = update.homeProject === undefined ? oldHomeProject : update.homeProject;
+  const tools = update.tools === undefined ? oldTools : update.tools;
   const projects = nukoBotProjectsAfter(oldProjects, {
     add: update.addProject,
     remove: update.removeProject,
@@ -312,6 +323,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(projects.length === 0 ? {} : { projects }),
     ...(homeProject == null ? {} : { homeProject }),
     ...(goals.length === 0 ? {} : { goals }),
+    ...(tools == null || nukoBotToolsEmpty(tools) ? {} : { tools }),
     ...(progress == null ? {} : { progress }),
     ...(openWork == null || openWork.length === 0 ? {} : { openWork }),
     ...(openWorkHidden == null || openWorkHidden <= 0 ? {} : { openWorkHidden }),
@@ -328,6 +340,8 @@ export function nukoBotChainRefusal(input: {
   if (!nukoIsBot(bot)) return `Thread ${input.botId} is not a live Bot.`;
   const notificationsRefusal = nukoNotificationsRefusal(input.update.notifications);
   if (notificationsRefusal !== null) return notificationsRefusal;
+  const toolsRefusal = input.update.tools == null ? null : nukoBotToolsRefusal(input.update.tools);
+  if (toolsRefusal !== null) return toolsRefusal;
   const updated = { ...bot, botConfig: applyNukoBotChainUpdate(bot.botConfig, input.update) };
   if (input.update.chief === true) {
     const other = nukoChief(input.bots.filter((candidate) => candidate.id !== bot.id));
@@ -365,6 +379,7 @@ export const NukoBotCreateChain = Schema.Struct({
   title: Schema.optional(NukoBotTitle),
   /** Must be a project on the machine the Bot is created on. */
   homeProject: Schema.optional(NukoBotProject),
+  tools: Schema.optional(NukoBotTools),
 });
 export type NukoBotCreateChain = typeof NukoBotCreateChain.Type;
 
