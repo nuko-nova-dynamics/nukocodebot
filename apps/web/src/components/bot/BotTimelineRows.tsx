@@ -1,4 +1,3 @@
-import { T, Var } from "gt-react";
 import { use } from "react";
 
 import {
@@ -6,37 +5,32 @@ import {
   TimelineRowCtx,
   type TimelineRow,
 } from "../chat/timelineRowContext";
-import { BotAvatar } from "./BotAvatar";
 import { NukoBotReplyMark } from "~/nuko/botUi/NukoBotChat"; // nuko:
-import { NukoBotWorkingLine } from "~/nuko/botUi/NukoBotSteps"; // nuko:
+import { NukoBotPresenceRow } from "~/nuko/botUi/NukoBotPresence"; // nuko:
 
 /** Marks the Bot's reply, which Nuko sets in a bubble; the chat header names the Bot. */
 export function BotReplyHeader() {
   return <NukoBotReplyMark />;
 }
 
-export function BotTypingTimelineRow({
+const WAITING = { kind: "waiting" } as const;
+
+export function BotPresenceTimelineRow({
   row,
 }: {
-  row: Extract<TimelineRow, { kind: "bot-typing" }>;
+  row: Extract<TimelineRow, { kind: "bot-presence" }>;
 }) {
   const { bot } = use(TimelineRowCtx);
-  // A Bot waiting on your answer is not typing.
+  // A Bot asking you a question waits on your answer.
   const { awaitingUser } = use(TimelineRowActivityCtx);
-  if (bot === null || awaitingUser) return null;
+  if (bot === null) return null;
   return (
-    // nuko: the working line folds the turn's steps under a toggle
-    <NukoBotWorkingLine
-      avatar={<BotAvatar threadId={bot.threadId} choice={bot.avatar} state="working" size={20} />}
-      line={
-        row.detail === undefined ? (
-          <T>
-            <Var>{bot.name}</Var> is typing…
-          </T>
-        ) : (
-          row.detail
-        )
-      }
+    // Keyed by Bot, so a reused row starts with the other Bot's step list closed.
+    <NukoBotPresenceRow
+      key={bot.threadId}
+      threadId={bot.threadId}
+      avatar={bot.avatar}
+      presence={awaitingUser ? WAITING : row.presence}
       steps={row.steps}
     />
   );

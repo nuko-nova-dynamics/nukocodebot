@@ -113,7 +113,8 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
-import { BotReplyHeader, BotTypingTimelineRow } from "../bot/BotTimelineRows";
+import { BotPresenceTimelineRow, BotReplyHeader } from "../bot/BotTimelineRows";
+import { useNukoLoadTurnStart } from "~/nuko/botUi/useNukoLoadTurnStart"; // nuko:
 import { NukoRoutineRunTimelineRow } from "~/nuko/botUi/NukoBotActions"; // nuko:
 import { nukoBotTimeAbove } from "~/nuko/botUi/NukoBotChat"; // nuko:
 import { nukoSentMessageSeen } from "~/nuko/botUi/NukoMessageSeen"; // nuko:
@@ -736,6 +737,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
     bot === null ? null : { greeting: bot.greeting, chatRunIds: botChatRunIds },
   );
   const rows = useStableRows(rawRows, listIdentityKey);
+  const lastRow = rows.at(-1);
+  useNukoLoadTurnStart(
+    lastRow?.kind === "bot-presence"
+      ? { unloaded: lastRow.turnStartUnloaded === true, startOrdinal: lastRow.turnStartOrdinal }
+      : null,
+    historyControls,
+  ); // nuko: a running Bot turn shows its whole activity
   const matchedApprovalRequestIds = new Set<string>();
   for (const row of pendingApprovalRequestIds.size > 0 ? rows : []) {
     const entries =
@@ -1753,7 +1761,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
-      {row.kind === "bot-typing" ? <BotTypingTimelineRow row={row} /> : null}
+      {row.kind === "bot-presence" ? <BotPresenceTimelineRow row={row} /> : null}
       {row.kind === "nuko-routine-run" ? <NukoRoutineRunTimelineRow row={row} /> : null}
     </div>
   );

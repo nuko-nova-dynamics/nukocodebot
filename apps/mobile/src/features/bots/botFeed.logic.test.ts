@@ -71,7 +71,7 @@ describe("createBotFeedDeriver", () => {
       status: "failed",
       failure: { class: "provider" },
     });
-    const { rows, typing } = createBotFeedDeriver()(
+    const { rows, presence } = createBotFeedDeriver()(
       [
         message("setup", "user", 0),
         message("ask", "user", 0),
@@ -97,7 +97,7 @@ describe("createBotFeedDeriver", () => {
       "reply",
     ]);
     expect(rows[2]).toMatchObject({ activities: [failed, { id: "question" }] });
-    expect(typing).toBeNull();
+    expect(presence.presence).toEqual({ kind: "idle" });
 
     // A greeting Bot opens the chat by asking, before the user's first message.
     const greeted = createBotFeedDeriver()([message("ask", "user", 0)], {
@@ -156,7 +156,7 @@ describe("createBotFeedDeriver", () => {
     expect(nukoIsSentMessage(ask)).toBe(false);
   });
 
-  it("shows the reply and typing row of a turn whose chat message is above the loaded rows", () => {
+  it("shows the reply and presence of a turn whose chat message is above the loaded rows", () => {
     // The history window starts inside a long turn Julio's message joined; the snapshot still
     // names its run as a chat run.
     const feed = [
@@ -174,10 +174,12 @@ describe("createBotFeedDeriver", () => {
       latestRun: running,
       chatRunIds,
     });
-    expect(runningTurn.typing).toMatchObject({ type: "bot-typing" });
+    expect(runningTurn.presence.presence).toEqual({ kind: "thinking" });
+    // Its start is paged out, so the chat loads earlier rows until the turn is whole.
+    expect(runningTurn.presence.turnStartUnloaded).toBe(true);
   });
 
-  it("keeps a running turn's progress on the typing row, never in the chat", () => {
+  it("shows a running turn on the presence row: thinking, working, typing, waiting", () => {
     const derive = createBotFeedDeriver();
     const toolsOnly = derive(
       [
@@ -188,8 +190,14 @@ describe("createBotFeedDeriver", () => {
       { ...settled, latestRun: running },
     );
     expect(toolsOnly.rows.map((row) => row.id)).toEqual(["ask"]);
-    expect(toolsOnly.typing).toEqual({ type: "bot-typing", id: "bot-typing", createdAt: at(0) });
+    expect(toolsOnly.presence).toEqual({
+      type: "bot-presence",
+      id: "bot-presence",
+      createdAt: at(0),
+      presence: { kind: "thinking" },
+    });
 
+    // A tool under way is the action, named by the Bot's own progress line when it has one.
     const progressFeed = [
       message("setup", "user", 0),
       message("ask", "user", 0),
@@ -199,17 +207,68 @@ describe("createBotFeedDeriver", () => {
         1,
         "Starting.\n\nI'll read [the report](t3-thread://x) for `0.2.0`.",
       ),
+      group("tools", 2, [
+        {
+          ...(activity(
+            "search",
+            2,
+            { type: "dynamic_tool" },
+            { toolLifecycleStatus: "inProgress" },
+          ) as object),
+          runId,
+        } as never,
+      ]),
     ];
     const progress = derive(progressFeed, { ...settled, latestRun: running });
     expect(progress.rows.map((row) => row.id)).toEqual(["ask"]);
-    expect(progress.typing).toMatchObject({ detail: "I'll read the report for 0.2.0." });
-    // The same line keeps the same row, so the list does not redraw it.
-    expect(derive(progressFeed, { ...settled, latestRun: running }).typing).toBe(progress.typing);
+    expect(progress.presence.presence).toEqual({
+      kind: "working",
+      action: "I'll read the report for 0.2.0.",
+    });
+    // The same state keeps the same row, so the list does not redraw it.
+    expect(derive(progressFeed, { ...settled, latestRun: running }).presence).toBe(
+      progress.presence,
+    );
 
-    // A Bot waiting on your approval or answer is not typing.
+    // A message being written is the Bot typing.
+    const writing = message("reply", "assistant", 3, "Hey");
+    const typing = derive(
+      [
+        ...progressFeed.slice(0, 2),
+        writing.type === "message"
+          ? { ...writing, message: { ...writing.message, streaming: true } }
+          : writing,
+      ],
+      { ...settled, latestRun: running },
+    );
+    expect(typing.presence.presence).toEqual({ kind: "typing" });
+
+    // A Bot waiting on your approval or answer waits on you.
     expect(
-      derive(progressFeed, { ...settled, latestRun: running, awaitingUser: true }).typing,
-    ).toBeNull();
+      derive(progressFeed, { ...settled, latestRun: running, awaitingUser: true }).presence
+        .presence,
+    ).toEqual({ kind: "waiting" });
+  });
+
+  it("treats the notification that woke a turn as its start, and no later one", () => {
+    const startMessage = MessageId.make("message:wake:1");
+    const derive = (notificationId: string) =>
+      createBotFeedDeriver()(
+        [
+          group("wake", 1, [
+            activity("wake", 1, { type: "notification", id: notificationId }) as never,
+          ]),
+          message("steer", "user", 5),
+        ],
+        {
+          ...settled,
+          latestRun: { ...running, userMessageId: startMessage },
+          chatRunIds: new Set([runId]),
+        },
+      ).presence;
+    expect(derive("turn-item:message:message%3Awake%3A1")).not.toHaveProperty("turnStartUnloaded");
+    // A delegated task's notification steered in later is not the start.
+    expect(derive("turn-item:message:later").turnStartUnloaded).toBe(true);
   });
 
   it("draws each thing the Bot did as its own row, among tools the chat hides", () => {
@@ -271,7 +330,7 @@ describe("botFeedOpensTimeGroup", () => {
   it("lists the running turn's tool calls and failures as steps, not its actions", () => {
     const step = (id: string, second: number, item: object, workEntry: object = {}) =>
       ({ ...(activity(id, second, item, workEntry) as object), runId }) as never;
-    const { typing } = createBotFeedDeriver()(
+    const { presence } = createBotFeedDeriver()(
       [
         message("ask", "user", 0),
         group("tools", 1, [
@@ -284,7 +343,7 @@ describe("botFeedOpensTimeGroup", () => {
       ],
       { ...settled, latestRun: running, chatRunIds: new Set([runId]) },
     );
-    expect(typing?.steps?.map((entry) => [entry.id, entry.state])).toEqual([
+    expect(presence.steps?.map((entry) => [entry.id, entry.state])).toEqual([
       ["read", "done"],
       ["test", "failed"],
       ["edit", "running"],
@@ -309,7 +368,7 @@ describe("botFeedOpensTimeGroup", () => {
       ],
       { ...settled, latestRun: running, chatRunIds: new Set([runId]) },
     );
-    expect(long.typing?.steps).toHaveLength(45);
+    expect(long.presence.steps).toHaveLength(45);
   });
 
   it("shows a routine's runs as one line, merging runs with nothing between them", () => {

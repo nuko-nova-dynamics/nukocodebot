@@ -1963,14 +1963,6 @@
   "ad25ae072f65b934": "No archived threads",
   "ef5fd3138f95f318": "Could not load every archive",
   "26a8e439cedbce61": "Loading archive...",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " is typing…"
-  ],
   "8e55edc26fc33e5e": "Edit",
   "e3067ba944410150": "Goals",
   "d2561f7e72055a1f": "Routines",
@@ -5858,6 +5850,8 @@
     }
   ],
   "949d61be19584e51": "Shows the start of the change.",
+  "c431fe809cbb95cb": "Thinking it through",
+  "6c0c9291f078344a": "Typing…",
   "bf52c39ace93117b": "{count, plural, one {{count} step} other {{count} steps}}",
   "9a03d8a9afc60387": "Steps so far",
   "a9aebac4d21a78ed": "{count, plural, one {{count} earlier step} other {{count} earlier steps}}",

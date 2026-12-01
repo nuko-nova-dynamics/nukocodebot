@@ -10,7 +10,7 @@ import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message
 import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
-import type { BotTypingFeedEntry } from "../bots/botFeed.logic";
+import type { BotPresenceFeedEntry } from "../bots/botFeed.logic";
 import type {
   AcknowledgedThreadMessage,
   QueuedThreadMessage,
@@ -71,7 +71,7 @@ export type ThreadFeedRow =
   | PendingThreadFeedEntry
   | GuestPendingFeedEntry
   | PendingFoldFeedEntry
-  | BotTypingFeedEntry;
+  | BotPresenceFeedEntry;
 
 export type GroupedThreadFeedRow = ThreadFeedRow & {
   readonly userMessageGrouping: ReturnType<typeof resolveUserMessageGrouping>;
@@ -119,7 +119,9 @@ export function createThreadFeedGrouping() {
 
 /** Waiting guest messages go after the transcript, oldest first. */
 export function appendGuestPendingMessages(
-  presentedFeed: ReadonlyArray<PendingThreadFeedEntry | PendingFoldFeedEntry | BotTypingFeedEntry>,
+  presentedFeed: ReadonlyArray<
+    PendingThreadFeedEntry | PendingFoldFeedEntry | BotPresenceFeedEntry
+  >,
   share: ThreadGuestShare | null,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ThreadFeedRow> {

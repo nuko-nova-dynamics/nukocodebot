@@ -3548,14 +3548,6 @@
   "2f4ef70d15027bb0": "Notes",
   "61a43a89f093e3f0": "The Bot keeps its notes here.",
   "6d6ebf5193fc1046": "Mute worker updates",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " is typing…"
-  ],
   "07f432b0f8a65d39": "Show the approval",
   "067e9781206ddcba": "Hide the approval",
   "8341d2112104dbd5": "Request from {title}",
@@ -13497,6 +13489,8 @@
   "c3156a2f683bc0db": "Bot panel",
   "5511e975ba69f726": "Computer",
   "1519a364f1312d30": "Instructions & notes",
+  "c431fe809cbb95cb": "Thinking it through",
+  "6c0c9291f078344a": "Typing…",
   "3cc401c973c3d2ba": "Open sidebar",
   "a79dc7e7f648efa9": "Collapse sidebar",
   "7070d28e490778c2": "Section name",

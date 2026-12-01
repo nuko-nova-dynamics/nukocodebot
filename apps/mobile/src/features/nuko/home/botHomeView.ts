@@ -1,4 +1,3 @@
-import { contrastRatio, parseCssColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
 
 import type { HomeBotRow } from "../../bots/homeBots";
@@ -50,22 +49,4 @@ export function nukoBotRowView(row: HomeBotRow, progress: string | null = null):
   };
 }
 
-// Close to the home's background in each theme; only used to tell when a Bot would vanish on it.
-const SCREEN = { light: "#fafafa", dark: "#0b0b0b" } as const;
-/** Below this the avatar's color and the home's background read as one. */
-const MIN_PLATE_CONTRAST = 1.6;
-
-/**
- * The round plate behind a Bot's avatar: a light wash of its own color, or, when its color is
- * nearly the background's (a white Bot in the light theme, a black one in the dark), the opposite
- * tone so the avatar stays visible.
- */
-export function nukoAvatarPlateColor(botColor: string, theme: "light" | "dark"): string {
-  const bot = parseCssColor(botColor);
-  const screen = parseCssColor(SCREEN[theme]);
-  if (bot === null || screen === null) return theme === "light" ? "#0000000f" : "#ffffff1a";
-  if (contrastRatio(bot, screen) < MIN_PLATE_CONTRAST) {
-    return theme === "light" ? "#2b2b2e" : "#e4e4e7";
-  }
-  return `${botColor.slice(0, 7)}${theme === "light" ? "24" : "33"}`;
-}
+export { nukoAvatarPlateColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";

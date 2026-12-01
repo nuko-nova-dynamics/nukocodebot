@@ -12,6 +12,10 @@ import { nukoBotActionEventRow } from "~/nuko/botUi/botActions.logic"; // nuko:
 import { nukoMarkSentMessageRow } from "~/nuko/botUi/sentMessageRows.logic"; // nuko:
 import { nukoBotRunSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
 import { nukoAddRoutineRun } from "~/nuko/botUi/routineRunRows.logic"; // nuko:
+import {
+  nukoBotPresence,
+  nukoMessageTurnItemId,
+} from "@t3tools/client-runtime/nuko/bot-transcript"; // nuko:
 
 export type BotTimelineRowsInput = Pick<
   MessagesTimelineRowsInput,
@@ -21,8 +25,8 @@ export type BotTimelineRowsInput = Pick<
 /**
  * A Bot's thread reads as a chat: your messages, its replies to them, what it sends you with
  * `send_to_user`, what it asks or what fails, and one line for each thing it did that you would
- * otherwise ask about (a routine, a hand-off, a worker, a memory). Its progress, other tools, wakes
- * and routine turns stay out; while it runs, one typing row shows its latest progress line.
+ * otherwise ask about. Its progress, other tools, wakes and routine turns stay out; one presence
+ * row closes the chat.
  */
 const EMPTY_RUN_IDS: ReadonlySet<string> = new Set();
 
@@ -69,23 +73,41 @@ export function deriveBotTimelineRows(
     const row = botRow(entry, rules, activeRunId, input.pendingApprovalRequestIds);
     if (row !== null) rows.push(row);
   }
-  // A private turn types nothing to the user; the avatar still shows the Bot thinking.
-  if (
-    running &&
-    activeRunId !== null &&
-    chatRunIds.has(activeRunId) &&
-    !input.pendingApprovalRequestIds?.size
-  ) {
-    const detail = progressLine(input.timelineEntries, activeRunId);
-    const steps = nukoBotRunSteps(input.timelineEntries, activeRunId); // nuko: the step list
-    rows.push({
-      kind: "bot-typing",
-      id: "bot-typing",
-      createdAt: null,
-      ...(detail === undefined ? {} : { detail }),
-      ...(steps.length === 0 ? {} : { steps }),
-    });
-  }
+  // nuko: the Bot's presence row sits under its latest message whether it runs or not. A private
+  // turn tells the user nothing, so its row stays idle; the header avatar still shows it busy.
+  const chatRunId =
+    running && activeRunId !== null && chatRunIds.has(activeRunId) ? activeRunId : null;
+  const steps = chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId);
+  const turnStart =
+    chatRunId === null
+      ? null
+      : findTurnStart(input.timelineEntries, chatRunId, input.latestRun?.userMessageId);
+  rows.push({
+    kind: "bot-presence",
+    id: "bot-presence",
+    createdAt: null,
+    presence: nukoBotPresence({
+      running: chatRunId !== null,
+      failed: !running && input.latestRun?.status === "failed",
+      awaitingUser: (input.pendingApprovalRequestIds?.size ?? 0) > 0,
+      replying: chatRunId !== null && replyIsStreaming(input.timelineEntries, chatRunId),
+      progressLine: chatRunId === null ? undefined : progressLine(input.timelineEntries, chatRunId),
+      tools: chatRunId === null ? [] : nukoBotRunSteps(input.timelineEntries, chatRunId, true),
+      sentToUser: input.timelineEntries.some(
+        (entry) =>
+          (entry.kind === "sent-message" || entry.kind === "html-render") &&
+          entry.runId === chatRunId,
+      ),
+    }),
+    ...(steps.length === 0 ? {} : { steps }),
+    ...(turnStart === null
+      ? {}
+      : turnStart.loaded
+        ? turnStart.ordinal === undefined
+          ? {}
+          : { turnStartOrdinal: turnStart.ordinal }
+        : { turnStartUnloaded: true as const }),
+  });
   return nukoMarkTimeGaps(groupOwnUserMessages(rows)); // nuko: times between groups
 }
 
@@ -269,6 +291,47 @@ function botRow(
         mcpApp: entry.mcpApp,
       };
   }
+}
+
+/**
+ * The input that started the turn among the loaded rows, with its history position: its first
+ * message, or the notification that woke it. A steer or notification later in the turn does not
+ * count; without the starting message's id, any of the turn's inputs does.
+ */
+function findTurnStart(
+  entries: ReadonlyArray<TimelineEntry>,
+  runId: string,
+  startId: string | undefined,
+): { readonly loaded: false } | { readonly loaded: true; readonly ordinal: number | undefined } {
+  const startItemId = startId === undefined ? undefined : nukoMessageTurnItemId(startId);
+  const start = entries.find((entry) =>
+    entry.kind === "message"
+      ? startId === undefined
+        ? entry.message.role === "user" && entry.message.runId === runId
+        : entry.message.id === startId
+      : entry.kind === "work" &&
+        entry.entry.itemType === "notification" &&
+        (startItemId === undefined ? entry.entry.runId === runId : entry.id === startItemId),
+  );
+  if (start === undefined) return { loaded: false };
+  const item =
+    start.kind === "message"
+      ? start.projectedItem?.item
+      : start.kind === "work"
+        ? start.entry.projectedItem?.item
+        : undefined;
+  return { loaded: true, ordinal: item?.ordinal };
+}
+
+/** Whether the running turn is writing a message now. */
+function replyIsStreaming(entries: ReadonlyArray<TimelineEntry>, activeRunId: string): boolean {
+  const latest = entries.findLast((entry) => entry.kind === "message");
+  return (
+    latest?.kind === "message" &&
+    latest.message.role === "assistant" &&
+    latest.message.runId === activeRunId &&
+    latest.message.streaming
+  );
 }
 
 /** The last line of the running turn's latest progress message, as plain text. */

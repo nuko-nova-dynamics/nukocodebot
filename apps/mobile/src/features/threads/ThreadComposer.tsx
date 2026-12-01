@@ -131,6 +131,7 @@ import {
   useThreadSettingsSheetPresentation,
   type NavigationWithFinishTransitioning,
 } from "./use-thread-settings-sheet-presentation";
+import { nukoNotifyComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 
 export const COMPOSER_COLLAPSED_CHROME = 60;
 export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
@@ -925,6 +926,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   onChangeText={(text) => {
                     perfProbe?.key();
                     if (!isSubmissionLocked) props.onChangeDraftMessage(text);
+                    nukoNotifyComposerTyping(props.selectedThread.id); // nuko: the Bot looks over
                   }}
                   onSelectionChange={composerMenu.onSelectionChange}
                   onPasteImages={(uris) => {

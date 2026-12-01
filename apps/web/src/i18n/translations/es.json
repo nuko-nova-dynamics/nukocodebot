@@ -3548,14 +3548,6 @@
   "2f4ef70d15027bb0": "Notas",
   "61a43a89f093e3f0": "El Bot guarda aquí sus notas.",
   "6d6ebf5193fc1046": "Silenciar avisos de trabajadores",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " está escribiendo…"
-  ],
   "07f432b0f8a65d39": "Mostrar la aprobación",
   "067e9781206ddcba": "Ocultar la aprobación",
   "8341d2112104dbd5": "Solicitud de {title}",
@@ -13483,6 +13475,8 @@
   "c3156a2f683bc0db": "Panel del Bot",
   "5511e975ba69f726": "Equipo",
   "1519a364f1312d30": "Instrucciones y notas",
+  "c431fe809cbb95cb": "Pensándolo",
+  "6c0c9291f078344a": "Escribiendo…",
   "3cc401c973c3d2ba": "Abrir barra lateral",
   "a79dc7e7f648efa9": "Contraer barra lateral",
   "7070d28e490778c2": "Nombre de la sección",

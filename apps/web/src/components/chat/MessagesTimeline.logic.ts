@@ -81,6 +81,10 @@ import {
 } from "@t3tools/shared/toolActivityCopy";
 import { isHostPath } from "@t3tools/shared/path";
 import { type NukoBotStep, nukoSameBotSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
+import {
+  type NukoBotPresence,
+  nukoSameBotPresence,
+} from "@t3tools/client-runtime/nuko/bot-transcript"; // nuko:
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -516,7 +520,7 @@ function maxIsoTimestamp(a: string | null, b: string | null): string | null {
 
 export type TimelineLatestRun = Pick<
   ThreadRunSummary,
-  "runId" | "status" | "startedAt" | "completedAt" | "turnEnded"
+  "runId" | "status" | "startedAt" | "completedAt" | "turnEnded" | "userMessageId"
 >;
 
 const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
@@ -584,14 +588,20 @@ type MessagesTimelineRowContent =
       compacting?: true;
     }
   | {
-      /** A Bot thread's stand-in for the working and thinking rows while the Bot runs. */
-      kind: "bot-typing";
+      /**
+       * nuko: the Bot's avatar under its latest message, with what it is doing now; a Bot thread's
+       * stand-in for the working and thinking rows.
+       */
+      kind: "bot-presence";
       id: string;
       createdAt: null;
-      /** The last line of the Bot's latest progress message in this turn. */
-      detail?: string;
-      /** nuko: what the running turn did, for a step list that opens on click. */
+      presence: NukoBotPresence;
+      /** What the running turn did, for a step list that opens on click. */
       steps?: ReadonlyArray<NukoBotStep>;
+      /** The running turn began before the loaded rows, so its steps are not all here yet. */
+      turnStartUnloaded?: true;
+      /** Where the running turn's start sits in history, so a gap after it can be filled. */
+      turnStartOrdinal?: number;
     }
   | {
       /** nuko: a Bot's routine ran, once or several times in a row; the line opens the routine. */
@@ -2874,9 +2884,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return a.taskId === br.taskId && a.runs === br.runs && a.lastRunAt === br.lastRunAt;
     }
 
-    case "bot-typing":
+    case "bot-presence": // nuko:
       return (
-        a.detail === (b as typeof a).detail && nukoSameBotSteps(a.steps, (b as typeof a).steps) // nuko:
+        nukoSameBotPresence(a.presence, (b as typeof a).presence) &&
+        nukoSameBotSteps(a.steps, (b as typeof a).steps) &&
+        a.turnStartUnloaded === (b as typeof a).turnStartUnloaded &&
+        a.turnStartOrdinal === (b as typeof a).turnStartOrdinal
       );
 
     case "assistant-meta": {

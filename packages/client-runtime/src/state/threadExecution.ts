@@ -229,6 +229,7 @@ function summarizeThreadRun(
     requestedAt: DateTime.formatIso(run.requestedAt),
     startedAt: run.startedAt === null ? null : DateTime.formatIso(run.startedAt),
     completedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
+    userMessageId: run.userMessageId,
     assistantMessageId:
       projection.messages.findLast(
         (message) => message.runId === run.id && message.role === "assistant",

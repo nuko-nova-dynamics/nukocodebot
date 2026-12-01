@@ -61,6 +61,78 @@ export function nukoSameBotSteps(
   });
 }
 
+/**
+ * What the presence row under a Bot's latest message shows: its avatar's pose and one status
+ * line. `working` carries the current action.
+ */
+export type NukoBotPresence =
+  | { readonly kind: "idle" }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "blocked" }
+  | { readonly kind: "thinking" }
+  | { readonly kind: "typing" }
+  | { readonly kind: "working"; readonly action: string };
+
+/**
+ * Where the Bot's turn stands, for its presence row. After its first tool call a turn stays
+ * working: models narrate between calls, so the row keeps the action (the Bot's progress line,
+ * else the tool's title) instead of flickering through "Typing…".
+ */
+export function nukoBotPresence(input: {
+  readonly running: boolean;
+  /** The Bot's latest turn failed, so it is not idle and has nothing to celebrate. */
+  readonly failed?: boolean;
+  readonly awaitingUser: boolean;
+  readonly replying: boolean;
+  readonly progressLine: string | undefined;
+  /** Every tool call of the turn, including those the chat draws as their own lines. */
+  readonly tools: ReadonlyArray<NukoBotStep>;
+  /** The turn sent or rendered something for the user, which is a tool call too. */
+  readonly sentToUser?: boolean;
+}): NukoBotPresence {
+  if (input.awaitingUser) return { kind: "waiting" };
+  if (!input.running) return input.failed === true ? { kind: "blocked" } : { kind: "idle" };
+  const current = input.tools.findLast((step) => step.state === "running") ?? input.tools.at(-1);
+  if (current !== undefined) {
+    return { kind: "working", action: input.progressLine || current.label };
+  }
+  if (input.sentToUser === true && input.progressLine) {
+    return { kind: "working", action: input.progressLine };
+  }
+  return input.replying ? { kind: "typing" } : { kind: "thinking" };
+}
+
+/** The avatar pose for a presence: a Bot typing its reply looks up from its work. */
+export function nukoBotPresencePose(
+  presence: NukoBotPresence,
+): "idle" | "waiting" | "blocked" | "thinking" | "working" {
+  return presence.kind === "typing" ? "idle" : presence.kind;
+}
+
+/**
+ * What the avatar reacts to: a Bot typing its reply is still busy, so its `done` plays when the
+ * turn ends, not when the reply starts.
+ */
+export function nukoBotPresenceActivity(
+  presence: NukoBotPresence,
+): "idle" | "waiting" | "blocked" | "thinking" | "working" {
+  return presence.kind === "typing" ? "thinking" : presence.kind;
+}
+
+/** Whether two presences draw the same, so a memoized row can be kept. */
+export function nukoSameBotPresence(left: NukoBotPresence, right: NukoBotPresence): boolean {
+  if (left.kind !== right.kind) return false;
+  return left.kind !== "working" || left.action === (right as typeof left).action;
+}
+
+/**
+ * The turn item a message became, such as the notification that woke a run. Mirrors the server's
+ * `userTurnItem` id (packages/provider-core/src/server/IdAllocator.ts), which clients cannot import.
+ */
+export function nukoMessageTurnItemId(messageId: string): string {
+  return `turn-item:message:${encodeURIComponent(messageId)}`;
+}
+
 /** How a worker the Bot started stands now, for the line that opens it. */
 export type NukoWorkerLineState = "working" | "needs-you" | "finished" | "failed" | "stopped";
 

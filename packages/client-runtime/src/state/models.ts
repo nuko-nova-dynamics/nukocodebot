@@ -89,6 +89,8 @@ export interface ThreadRunSummary {
   readonly startedAt: string | null;
   readonly completedAt: string | null;
   readonly assistantMessageId: MessageId | null;
+  /** The message that started the run. Absent from summaries an older server sent. */
+  readonly userMessageId?: MessageId;
   /**
    * The run is still open, but its provider turn already ended, so nothing is
    * generating while the server settles it.

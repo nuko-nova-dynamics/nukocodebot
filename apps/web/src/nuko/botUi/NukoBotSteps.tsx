@@ -30,6 +30,14 @@ export function NukoBotWorkingLine(props: {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const steps = props.steps ?? [];
+  // The row outlives the turn, so a list opened in one turn starts closed in the next; a turn is
+  // known by its first step, since a replay can end one turn and start the next in one update.
+  const turnKey = steps[0]?.id ?? null;
+  const [shownTurn, setShownTurn] = useState(turnKey);
+  if (shownTurn !== turnKey) {
+    setShownTurn(turnKey);
+    setOpen(false);
+  }
   return (
     <div className="flex flex-col gap-1.5 px-1">
       <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">

@@ -1963,14 +1963,6 @@
   "ad25ae072f65b934": "Keine archivierten Threads",
   "ef5fd3138f95f318": "Nicht alle Archive konnten geladen werden",
   "26a8e439cedbce61": "Archiv wird geladen...",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " schreibt…"
-  ],
   "8e55edc26fc33e5e": "Bearbeiten",
   "e3067ba944410150": "Ziele",
   "d2561f7e72055a1f": "Routines",
@@ -5856,6 +5848,8 @@
     }
   ],
   "949d61be19584e51": "Shows the start of the change.",
+  "c431fe809cbb95cb": "Denkt nach",
+  "6c0c9291f078344a": "Schreibt…",
   "bf52c39ace93117b": "{count, plural, one {{count} Schritt} other {{count} Schritte}}",
   "9a03d8a9afc60387": "Bisherige Schritte",
   "a9aebac4d21a78ed": "{count, plural, one {{count} früherer Schritt} other {{count} frühere Schritte}}",

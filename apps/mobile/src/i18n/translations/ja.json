@@ -1963,14 +1963,6 @@
   "ad25ae072f65b934": "アーカイブ済みのスレッドはありません",
   "ef5fd3138f95f318": "一部のアーカイブを読み込めませんでした",
   "26a8e439cedbce61": "アーカイブを読み込んでいます...",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " が入力中…"
-  ],
   "8e55edc26fc33e5e": "編集",
   "e3067ba944410150": "目標",
   "d2561f7e72055a1f": "Routines",
@@ -5827,6 +5819,8 @@
     }
   ],
   "949d61be19584e51": "Shows the start of the change.",
+  "c431fe809cbb95cb": "考えています",
+  "6c0c9291f078344a": "入力中…",
   "bf52c39ace93117b": "{count, plural, other {{count} ステップ}}",
   "9a03d8a9afc60387": "これまでのステップ",
   "a9aebac4d21a78ed": "{count, plural, other {それ以前の {count} ステップ}}",

@@ -1,9 +1,13 @@
 import { nukoOpensTimeGap } from "@t3tools/client-runtime/nuko/bot-chat-times";
 import {
+  type NukoBotPresence,
   type NukoBotStep,
   type NukoRoutineRun,
+  nukoBotPresence,
   nukoBotStepOf,
+  nukoMessageTurnItemId,
   nukoRoutineRunLine,
+  nukoSameBotPresence,
   nukoSameBotSteps,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
 import {
@@ -22,15 +26,21 @@ import {
 } from "../../lib/threadActivity";
 import { nukoMarkSentMessage, nukoSentMessageItemId } from "../nuko/chat/sentMessageId";
 
-/** One row at the end of a running Bot's chat, in place of its tools and progress. */
-export interface BotTypingFeedEntry {
-  readonly type: "bot-typing";
-  readonly id: "bot-typing";
+/**
+ * The row that closes a Bot's chat: its avatar under the latest message and what it is doing now,
+ * in place of a running turn's tools and progress.
+ */
+export interface BotPresenceFeedEntry {
+  readonly type: "bot-presence";
+  readonly id: "bot-presence";
   readonly createdAt: string;
-  /** The last line of the running turn's latest progress message. */
-  readonly detail?: string;
+  readonly presence: NukoBotPresence;
   /** nuko: what the running turn did, for a step list that opens on tap. */
   readonly steps?: ReadonlyArray<NukoBotStep>;
+  /** The running turn began before the loaded rows, so its steps are not all here yet. */
+  readonly turnStartUnloaded?: true;
+  /** Where the running turn's start sits in history, so a gap after it can be filled. */
+  readonly turnStartOrdinal?: number;
 }
 
 // nuko: the rows that stand for a routine's runs, by their message, which the feed shares. The
@@ -70,7 +80,7 @@ export interface BotGreeting {
 export interface BotFeedInput {
   readonly threadId: ThreadId;
   readonly latestRun: ThreadFeedLatestRun | null;
-  /** The Bot waits on the user's approval or answer, so it is not typing. */
+  /** The Bot waits on the user's approval or answer. */
   readonly awaitingUser: boolean;
   readonly greeting: BotGreeting | null;
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
@@ -123,6 +133,49 @@ function finalReplyIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<string
   return new Set(lastByResponse.values());
 }
 
+/**
+ * The input that started the turn among the loaded rows, with its history position: its first
+ * message, or the notification that woke it. A steer or notification later in the turn does not
+ * count; without the starting message's id, any of the turn's inputs does.
+ */
+function findTurnStart(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  runId: string,
+  startId: string | undefined,
+): { readonly loaded: false } | { readonly loaded: true; readonly ordinal: number | undefined } {
+  const startItemId = startId === undefined ? undefined : nukoMessageTurnItemId(startId);
+  for (const entry of feed) {
+    if (entry.type === "message") {
+      const matches =
+        startId === undefined
+          ? entry.message.role === "user" && entry.message.runId === runId
+          : entry.message.id === startId;
+      if (matches) return { loaded: true, ordinal: entry.message.projectedItem?.item.ordinal };
+    } else if (entry.type === "activity-group") {
+      const start = entry.activities.find(
+        (activity) =>
+          activity.projectedItem.item.type === "notification" &&
+          (startItemId === undefined
+            ? activity.runId === runId
+            : String(activity.projectedItem.item.id) === startItemId),
+      );
+      if (start !== undefined) return { loaded: true, ordinal: start.projectedItem.item.ordinal };
+    }
+  }
+  return { loaded: false };
+}
+
+/** Whether the running turn is writing a message now. */
+function replyIsStreaming(feed: ReadonlyArray<ThreadFeedEntry>, activeRunId: string): boolean {
+  const latest = feed.findLast((entry) => entry.type === "message");
+  return (
+    latest?.type === "message" &&
+    latest.message.role === "assistant" &&
+    latest.message.runId === activeRunId &&
+    latest.message.streaming
+  );
+}
+
 function progressLine(
   feed: ReadonlyArray<ThreadFeedEntry>,
   activeRunId: string | null,
@@ -151,13 +204,14 @@ function progressLine(
 function runSteps(
   feed: ReadonlyArray<ThreadFeedEntry>,
   activeRunId: string,
+  withActions = false,
 ): ReadonlyArray<NukoBotStep> {
   const steps: NukoBotStep[] = [];
   for (const entry of feed) {
     if (entry.type !== "activity-group") continue;
     for (const activity of entry.activities) {
       if (activity.runId !== activeRunId) continue;
-      if (nukoBotActionOf(activity.projectedItem.item) !== null) continue;
+      if (!withActions && nukoBotActionOf(activity.projectedItem.item) !== null) continue;
       const step = nukoBotStepOf(activity.id, activity.workEntry);
       if (step !== null) steps.push(step);
     }
@@ -200,7 +254,7 @@ function botMessage(
  */
 export function createBotFeedDeriver() {
   let greetingRow: Extract<ThreadFeedEntry, { readonly type: "message" }> | null = null;
-  let typingRow: BotTypingFeedEntry | null = null;
+  let presenceRow: BotPresenceFeedEntry | null = null;
 
   const groups = new WeakMap<ActivityGroup, ReadonlyArray<ActivityGroup>>();
 
@@ -327,7 +381,7 @@ export function createBotFeedDeriver() {
     input: BotFeedInput,
   ): {
     readonly rows: ReadonlyArray<ThreadFeedEntry>;
-    readonly typing: BotTypingFeedEntry | null;
+    readonly presence: BotPresenceFeedEntry;
   } => {
     // The setup prompt is the thread's first message, so a window that opens on a routine's
     // prompt starts after it and holds none.
@@ -394,28 +448,47 @@ export function createBotFeedDeriver() {
       }
     }
     markTimeGroups(rows); // nuko: the chat's time separators
-    // A private turn types nothing to the user; the avatar still shows the Bot thinking.
-    if (!running || input.awaitingUser || activeRunId === null || !chatRunIds.has(activeRunId)) {
-      return { rows, typing: null };
-    }
-    const detail = progressLine(feed, activeRunId);
-    const steps = runSteps(feed, activeRunId); // nuko: the step list
-    const createdAt = input.latestRun?.startedAt ?? feed.at(-1)?.createdAt ?? "";
+    // A private turn tells the user nothing, so its row stays idle; the header shows it busy.
+    const chatRunId = activeRunId !== null && chatRunIds.has(activeRunId) ? activeRunId : null;
+    const steps = chatRunId === null ? [] : runSteps(feed, chatRunId); // nuko: the step list
+    const presence = nukoBotPresence({
+      running: chatRunId !== null,
+      failed: !running && input.latestRun?.status === "failed",
+      awaitingUser: input.awaitingUser,
+      replying: chatRunId !== null && replyIsStreaming(feed, chatRunId),
+      progressLine: chatRunId === null ? undefined : progressLine(feed, chatRunId),
+      tools: chatRunId === null ? [] : runSteps(feed, chatRunId, true),
+      sentToUser: feed.some(
+        (entry) =>
+          (entry.type === "sent-message" || entry.type === "html-render") &&
+          entry.runId === chatRunId,
+      ),
+    });
+    const createdAt =
+      (chatRunId === null ? undefined : input.latestRun?.startedAt) ?? feed.at(-1)?.createdAt ?? "";
+    const turnStart =
+      chatRunId === null ? null : findTurnStart(feed, chatRunId, input.latestRun?.userMessageId);
+    const turnStartUnloaded = turnStart !== null && !turnStart.loaded;
+    const turnStartOrdinal = turnStart?.loaded === true ? turnStart.ordinal : undefined;
     if (
-      typingRow === null ||
-      typingRow.detail !== detail ||
-      typingRow.createdAt !== createdAt ||
-      !nukoSameBotSteps(typingRow.steps ?? [], steps)
+      presenceRow === null ||
+      presenceRow.createdAt !== createdAt ||
+      !nukoSameBotPresence(presenceRow.presence, presence) ||
+      !nukoSameBotSteps(presenceRow.steps ?? [], steps) ||
+      (presenceRow.turnStartUnloaded === true) !== turnStartUnloaded ||
+      presenceRow.turnStartOrdinal !== turnStartOrdinal
     ) {
-      typingRow = {
-        type: "bot-typing",
-        id: "bot-typing",
+      presenceRow = {
+        type: "bot-presence",
+        id: "bot-presence",
         createdAt,
-        ...(detail === undefined ? {} : { detail }),
+        presence,
         ...(steps.length === 0 ? {} : { steps }),
+        ...(turnStartUnloaded ? { turnStartUnloaded: true as const } : {}),
+        ...(turnStartOrdinal === undefined ? {} : { turnStartOrdinal }),
       };
     }
-    return { rows, typing: typingRow };
+    return { rows, presence: presenceRow };
   };
 }
 

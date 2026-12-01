@@ -1964,14 +1964,6 @@
   "ad25ae072f65b934": "没有已归档会话",
   "ef5fd3138f95f318": "无法加载全部归档",
   "26a8e439cedbce61": "正在加载归档...",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " 正在输入…"
-  ],
   "8e55edc26fc33e5e": "编辑",
   "e3067ba944410150": "目标",
   "d2561f7e72055a1f": "Routines",
@@ -5836,6 +5828,8 @@
     }
   ],
   "949d61be19584e51": "Shows the start of the change.",
+  "c431fe809cbb95cb": "正在思考",
+  "6c0c9291f078344a": "正在输入…",
   "bf52c39ace93117b": "{count, plural, other {{count} 个步骤}}",
   "9a03d8a9afc60387": "目前的步骤",
   "a9aebac4d21a78ed": "{count, plural, other {更早的 {count} 个步骤}}",

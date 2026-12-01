@@ -3548,14 +3548,6 @@
   "2f4ef70d15027bb0": "Notes",
   "61a43a89f093e3f0": "Le Bot conserve ses notes ici.",
   "6d6ebf5193fc1046": "Couper les mises à jour des exécutants",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " est en train d’écrire…"
-  ],
   "07f432b0f8a65d39": "Afficher l’approbation",
   "067e9781206ddcba": "Masquer l’approbation",
   "8341d2112104dbd5": "Demande de {title}",
@@ -13488,6 +13480,8 @@
   "c3156a2f683bc0db": "Panneau du Bot",
   "5511e975ba69f726": "Ordinateur",
   "1519a364f1312d30": "Instructions et notes",
+  "c431fe809cbb95cb": "Réflexion en cours",
+  "6c0c9291f078344a": "Écrit…",
   "3cc401c973c3d2ba": "Ouvrir la barre latérale",
   "a79dc7e7f648efa9": "Réduire la barre latérale",
   "7070d28e490778c2": "Nom de la section",

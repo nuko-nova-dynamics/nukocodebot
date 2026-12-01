@@ -22,12 +22,15 @@ function stillFrame(avatar: BotAvatarDefinition, state: AvatarState, mood: Avata
   return frame;
 }
 
+type AvatarGaze = { x: number; y: number } | null;
+
 function LiveAvatar(props: {
   avatar: BotAvatarDefinition;
   state: AvatarState;
   mood: AvatarMood;
   size: number;
   followPointer: boolean;
+  lookAt: AvatarGaze;
 }) {
   const hostRef = useRef<HTMLSpanElement>(null);
   const mountedRef = useRef<MountedAvatar | null>(null);
@@ -37,8 +40,9 @@ function LiveAvatar(props: {
     color: props.avatar.color,
     state: props.state,
     mood: props.mood,
+    lookAt: props.lookAt,
   });
-  const { avatar, state, mood, followPointer } = props;
+  const { avatar, state, mood, followPointer, lookAt } = props;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the package's DOM renderer and destroys it on unmount
   useEffect(() => {
     // The renderer starts a pose it mounts in as already under way, which would skip `done`'s
@@ -50,6 +54,7 @@ function LiveAvatar(props: {
       state: enters ? "idle" : state,
       mood,
       followPointer,
+      lookAt,
       label: "",
     });
     mountedRef.current = mounted;
@@ -73,10 +78,10 @@ function LiveAvatar(props: {
   const { definition, color } = avatar;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes the look into the mounted renderer, which eases to the new pose
   useEffect(() => {
-    lookRef.current = { definition, color, state, mood };
+    lookRef.current = { definition, color, state, mood, lookAt };
     if (enteringRef.current) return;
-    mountedRef.current?.update({ definition, color, state, mood });
-  }, [definition, color, state, mood]);
+    mountedRef.current?.update({ definition, color, state, mood, lookAt });
+  }, [definition, color, state, mood, lookAt]);
   return (
     <span
       ref={hostRef}
@@ -101,6 +106,8 @@ export function BotAvatar(props: {
   size: number;
   live?: boolean;
   followPointer?: boolean;
+  /** A fixed direction for a live avatar's eyes, each axis -1 to 1; overrides the pointer. Keep it stable between renders. */
+  lookAt?: AvatarGaze;
 }) {
   const avatar = botAvatarFor(props.threadId, props.choice);
   if (props.live === true) {
@@ -111,6 +118,7 @@ export function BotAvatar(props: {
         mood={props.mood ?? "neutral"}
         size={props.size}
         followPointer={props.followPointer === true}
+        lookAt={props.lookAt ?? null}
       />
     );
   }
@@ -124,6 +132,7 @@ function LiveOrStillAvatar(props: {
   mood: AvatarMood;
   size: number;
   followPointer: boolean;
+  lookAt: AvatarGaze;
 }) {
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   if (reducedMotion) return <StillAvatar {...props} />;

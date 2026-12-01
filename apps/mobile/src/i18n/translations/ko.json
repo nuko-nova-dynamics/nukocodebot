@@ -1963,14 +1963,6 @@
   "ad25ae072f65b934": "보관된 스레드 없음",
   "ef5fd3138f95f318": "일부 보관함을 불러올 수 없습니다",
   "26a8e439cedbce61": "보관함 불러오는 중...",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " 님이 입력 중…"
-  ],
   "8e55edc26fc33e5e": "편집",
   "e3067ba944410150": "목표",
   "d2561f7e72055a1f": "Routines",
@@ -5834,6 +5826,8 @@
     }
   ],
   "949d61be19584e51": "Shows the start of the change.",
+  "c431fe809cbb95cb": "생각하는 중",
+  "6c0c9291f078344a": "입력 중…",
   "bf52c39ace93117b": "{count, plural, other {{count}단계}}",
   "9a03d8a9afc60387": "지금까지의 단계",
   "a9aebac4d21a78ed": "{count, plural, other {이전 단계 {count}개}}",

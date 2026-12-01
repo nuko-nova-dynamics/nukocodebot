@@ -31,6 +31,15 @@ export function useNukoBotSteps(steps: ReadonlyArray<NukoBotStep> | undefined) {
   const [open, setOpen] = useState(false);
   const [showsAll, setShowsAll] = useState(false);
   const list = steps ?? [];
+  // The row outlives the turn, so a list opened in one turn starts closed in the next; a turn is
+  // known by its first step, since a replay can end one turn and start the next in one update.
+  const turnKey = list[0]?.id ?? null;
+  const [shownTurn, setShownTurn] = useState(turnKey);
+  if (shownTurn !== turnKey) {
+    setShownTurn(turnKey);
+    setOpen(false);
+    setShowsAll(false);
+  }
   if (list.length === 0) return { toggle: null, list: null };
   const count = gt("{count, plural, one {{count} step} other {{count} steps}}", {
     count: list.length,

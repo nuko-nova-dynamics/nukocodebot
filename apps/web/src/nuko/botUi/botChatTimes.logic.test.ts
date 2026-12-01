@@ -27,7 +27,7 @@ describe("nukoMarkTimeGaps", () => {
     const rows = nukoMarkTimeGaps([
       message("first", "2026-11-28T10:00:00Z"),
       message("soon", "2026-11-28T10:10:00Z"),
-      { kind: "bot-typing", id: "bot-typing", createdAt: null },
+      { kind: "bot-presence", id: "bot-presence", createdAt: null, presence: { kind: "idle" } },
       message("later", "2026-11-28T10:40:00Z"),
     ]);
     expect(

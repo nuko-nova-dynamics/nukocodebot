@@ -288,7 +288,9 @@ import {
 } from "./pending-thread-feed";
 import { createBotFeedDeriver, type BotFeedInput } from "../bots/botFeed.logic";
 import { useBotChatRunIds } from "../bots/useBotChatRunIds";
-import { BotNameLine, BotTypingRow } from "../bots/BotFeedRows";
+import { BotNameLine } from "../bots/BotFeedRows";
+import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
+import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
 import { nukoBubbleMarkdown, nukoTintedBubble } from "../nuko/chat/bubbleTint"; // nuko:
 import { nukoBotRows } from "../nuko/chat/nukoBotRows"; // nuko:
 import { nukoRowViewAmount, useNukoFeed } from "../nuko/chat/NukoMessageSeen"; // nuko:
@@ -2122,9 +2124,14 @@ function renderFeedEntry(
     );
   }
 
-  if (entry.type === "bot-typing") {
+  if (entry.type === "bot-presence") {
     return props.bot === null ? null : (
-      <BotTypingRow bot={props.bot} detail={entry.detail} steps={entry.steps} /> // nuko: steps
+      <NukoBotPresenceRow
+        key={props.bot.threadId}
+        bot={props.bot}
+        presence={entry.presence}
+        steps={entry.steps}
+      />
     );
   }
 
@@ -3123,9 +3130,9 @@ function useThreadFeedPresentation(
   const messages = useMessages();
   const locale = useLocale();
   if (bot !== null) {
-    const { rows, typing } = deriveBotFeed(props.feed, bot);
+    const { rows, presence } = deriveBotFeed(props.feed, bot);
     const chat = appendPendingThreadMessages(rows, props.feed, props.queuedMessages);
-    return { bot: true as const, rows: typing === null ? chat : [...chat, typing] };
+    return { bot: true as const, rows: [...chat, presence] };
   }
   const rows = appendPendingThreadMessages(
     deriveThreadFeedPresentation(
@@ -4038,6 +4045,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     revealedMessageId,
     botFeedInput,
   );
+  const lastBotRow = presentation.bot ? presentation.rows.at(-1) : undefined;
+  useNukoLoadTurnStart(
+    lastBotRow?.type === "bot-presence"
+      ? {
+          unloaded: lastBotRow.turnStartUnloaded === true,
+          startOrdinal: lastBotRow.turnStartOrdinal,
+        }
+      : null,
+    props.historyControls,
+  ); // nuko: a running Bot turn shows its whole activity
   const presentedFeed = appendGuestPendingMessages(
     // A Bot's chat has its own typing row instead of the starting turn's rows.
     presentation.bot
@@ -4080,7 +4097,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
   });
   const gapSeamsByRow = historyGapSeamsByRow(props.historyControls?.gaps, groupedFeed, (row) =>
-    row.type === "guest-pending" || row.type === "pending-fold" || row.type === "bot-typing" // nuko:
+    row.type === "guest-pending" || row.type === "pending-fold" || row.type === "bot-presence" // nuko:
       ? undefined
       : feedEntryHistoryEndOrdinal(row),
   );

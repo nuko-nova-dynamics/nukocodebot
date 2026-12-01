@@ -1963,14 +1963,6 @@
   "ad25ae072f65b934": "Brak zarchiwizowanych wątków",
   "ef5fd3138f95f318": "Nie udało się wczytać wszystkich archiwów",
   "26a8e439cedbce61": "Ładowanie archiwum...",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " is typing…"
-  ],
   "8e55edc26fc33e5e": "Edytuj",
   "e3067ba944410150": "Cele",
   "d2561f7e72055a1f": "Routines",
@@ -5858,6 +5850,8 @@
     }
   ],
   "949d61be19584e51": "Shows the start of the change.",
+  "c431fe809cbb95cb": "Zastanawia się",
+  "6c0c9291f078344a": "Pisze…",
   "bf52c39ace93117b": "{count, plural, one {{count} krok} few {{count} kroki} many {{count} kroków} other {{count} kroku}}",
   "9a03d8a9afc60387": "Kroki do tej pory",
   "a9aebac4d21a78ed": "{count, plural, one {{count} wcześniejszy krok} few {{count} wcześniejsze kroki} many {{count} wcześniejszych kroków} other {{count} wcześniejszego kroku}}",

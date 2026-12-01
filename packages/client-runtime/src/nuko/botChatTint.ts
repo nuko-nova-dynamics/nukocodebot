@@ -168,3 +168,33 @@ export function nukoBotTint(
   }
   return null;
 }
+
+// Close to the chat's background in each theme; only used to tell when a Bot would vanish on it.
+const SCREEN = { light: "#fafafa", dark: "#0b0b0b" } as const;
+/** Below this the avatar's color and the background read as one. */
+const MIN_PLATE_CONTRAST = 1.6;
+
+/**
+ * The round plate behind a Bot's avatar: a light wash of its own color, or, when its color is
+ * nearly the background's (a white Bot in the light theme, a black one in the dark), the opposite
+ * tone so the avatar stays visible.
+ */
+/** Whether a Bot color nearly vanishes on the background of either theme, as white or black do. */
+export function nukoAvatarNeedsPlate(botColor: string): boolean {
+  const bot = parseCssColor(botColor);
+  if (bot === null) return false;
+  return (["light", "dark"] as const).some((theme) => {
+    const screen = parseCssColor(SCREEN[theme]);
+    return screen !== null && contrastRatio(bot, screen) < MIN_PLATE_CONTRAST;
+  });
+}
+
+export function nukoAvatarPlateColor(botColor: string, theme: "light" | "dark"): string {
+  const bot = parseCssColor(botColor);
+  const screen = parseCssColor(SCREEN[theme]);
+  if (bot === null || screen === null) return theme === "light" ? "#0000000f" : "#ffffff1a";
+  if (contrastRatio(bot, screen) < MIN_PLATE_CONTRAST) {
+    return theme === "light" ? "#2b2b2e" : "#e4e4e7";
+  }
+  return `${botColor.slice(0, 7)}${theme === "light" ? "24" : "33"}`;
+}

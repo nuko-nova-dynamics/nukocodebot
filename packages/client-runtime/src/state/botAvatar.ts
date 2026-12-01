@@ -329,6 +329,8 @@ export function botAvatarFrameSvg(
     readonly time: number;
     readonly stateAge: number;
     readonly motionBlend?: AvatarMotionBlend | undefined;
+    /** Where the eyes look, from the animator's step. */
+    readonly gaze?: { readonly x: number; readonly y: number; readonly weight: number } | undefined;
   },
 ): string {
   return renderAvatarSvg(avatar.definition, {
@@ -338,6 +340,7 @@ export function botAvatarFrameSvg(
     time: frame.time,
     stateAge: frame.stateAge,
     ...(frame.motionBlend === undefined ? {} : { motionBlend: frame.motionBlend }),
+    ...(frame.gaze === undefined ? {} : { gaze: frame.gaze }),
   });
 }
 

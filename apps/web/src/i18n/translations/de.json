@@ -3549,14 +3549,6 @@
   "2f4ef70d15027bb0": "Notizen",
   "61a43a89f093e3f0": "Hier bewahrt der Bot seine Notizen auf.",
   "6d6ebf5193fc1046": "Worker-Updates stummschalten",
-  "2c5c701e26c3fefa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " schreibt…"
-  ],
   "07f432b0f8a65d39": "Freigabe anzeigen",
   "067e9781206ddcba": "Freigabe ausblenden",
   "8341d2112104dbd5": "Anfrage von {title}",
@@ -13490,6 +13482,8 @@
   "c3156a2f683bc0db": "Bot-Bereich",
   "5511e975ba69f726": "Computer",
   "1519a364f1312d30": "Anweisungen & Notizen",
+  "c431fe809cbb95cb": "Denkt nach",
+  "6c0c9291f078344a": "Schreibt…",
   "3cc401c973c3d2ba": "Seitenleiste öffnen",
   "a79dc7e7f648efa9": "Seitenleiste einklappen",
   "7070d28e490778c2": "Name des Abschnitts",

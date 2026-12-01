@@ -27,8 +27,9 @@ function LiveAvatarSvg(props: {
   readonly state: AvatarState;
   readonly mood: AvatarMood;
   readonly size: number;
+  readonly gaze: { readonly x: number; readonly y: number } | null;
 }) {
-  const { state, mood } = props;
+  const { state, mood, gaze } = props;
   const { definition, color } = props.avatar;
   const [xml, setXml] = useState(() => botAvatarStillSvg(props.avatar, state, mood));
   // One animator and clock for the mount, so a change of state while live eases into the next.
@@ -56,7 +57,7 @@ function LiveAvatarSvg(props: {
       frame = requestAnimationFrame(draw);
       if (now - lastDrawnAt < FRAME_MS) return;
       lastDrawnAt = now;
-      const step = animator.step({ now, state, mood, target: null, reducedMotion: false });
+      const step = animator.step({ now, state, mood, target: gaze, reducedMotion: false });
       setXml(
         botAvatarFrameSvg(
           { definition, color },
@@ -66,13 +67,14 @@ function LiveAvatarSvg(props: {
             time: (now - startedAt) / 1000,
             stateAge: step.stateAge,
             motionBlend: step.motionBlend,
+            gaze: step.gaze,
           },
         ),
       );
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [animator, startedAt, definition, color, state, mood]);
+  }, [animator, startedAt, definition, color, state, mood, gaze]);
   return <SvgXml xml={xml} width={props.size} height={props.size} />;
 }
 
@@ -90,6 +92,8 @@ export const BotAvatar = memo(function BotAvatar(props: {
   readonly size: number;
   /** Plays the state's motion, for a Bot's short reaction to a change. */
   readonly live?: boolean;
+  /** Where a live avatar looks, each axis -1 to 1. Keep it stable between renders. */
+  readonly gaze?: { readonly x: number; readonly y: number } | null;
 }) {
   const reducedMotion = useReduceMotionEnabled();
   const avatar = botAvatarFor(props.threadId, props.choice);
@@ -101,7 +105,13 @@ export const BotAvatar = memo(function BotAvatar(props: {
       style={{ width: props.size, height: props.size }}
     >
       {props.live === true && !reducedMotion ? (
-        <LiveAvatarSvg avatar={avatar} state={props.state} mood={mood} size={props.size} />
+        <LiveAvatarSvg
+          avatar={avatar}
+          state={props.state}
+          mood={mood}
+          size={props.size}
+          gaze={props.gaze ?? null}
+        />
       ) : (
         <SvgXml
           xml={botAvatarStillSvg(avatar, props.state, mood)}

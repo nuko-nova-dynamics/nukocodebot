@@ -59,6 +59,13 @@ import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotP
 import { NukoBackGuardContext, useNukoBackGuardHolder } from "../nuko/details/backGuard"; // nuko:
 import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
 import { nukoBotPageScrollRef, useNukoRoutineFocus } from "../nuko/routines/routineFocus"; // nuko:
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider"; // nuko:
+import {
+  nukoAvatarNeedsPlate,
+  nukoAvatarPlateColor,
+} from "@t3tools/client-runtime/nuko/bot-chat-tint"; // nuko:
+
+const SWATCH_RING_LIGHT = "#86868b"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -378,6 +385,10 @@ function AvatarPicker(props: {
   const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
   const current = botAvatarFor(props.threadRef.threadId, props.choice);
   const currentShape = current.definition.id as BotAvatarShape;
+  const { themeAppearance } = useAppearancePreferences(); // nuko:
+  const plate = nukoAvatarNeedsPlate(current.color)
+    ? nukoAvatarPlateColor(current.color, themeAppearance)
+    : null; // nuko:
   const pick = (avatar: BotAvatarChoice) =>
     void setAvatar({
       environmentId: props.threadRef.environmentId,
@@ -403,12 +414,20 @@ function AvatarPicker(props: {
                   selected && "bg-subtle-strong",
                 )}
               >
-                <BotAvatar
-                  threadId={props.threadRef.threadId}
-                  choice={{ shape, color: current.color }}
-                  state="idle"
-                  size={30}
-                />
+                {
+                  // nuko: a white or black Bot sits on its plate, as in the chat, so it shows.
+                  <View
+                    className="size-9 items-center justify-center rounded-full"
+                    style={plate === null ? undefined : { backgroundColor: plate }}
+                  >
+                    <BotAvatar
+                      threadId={props.threadRef.threadId}
+                      choice={{ shape, color: current.color }}
+                      state="idle"
+                      size={plate === null ? 30 : 26}
+                    />
+                  </View>
+                }
               </Pressable>
             );
           })}
@@ -430,7 +449,14 @@ function AvatarPicker(props: {
                   selected ? "border-foreground" : "border-transparent",
                 )}
               >
-                <View className="size-6 rounded-full" style={{ backgroundColor: color }} />
+                <View
+                  className="size-6 rounded-full border border-separator"
+                  style={{
+                    backgroundColor: color,
+                    // nuko: a gray ring 3.3:1 on the light card, so the white swatch shows.
+                    ...(themeAppearance === "light" ? { borderColor: SWATCH_RING_LIGHT } : {}),
+                  }}
+                />
               </Pressable>
             );
           })}

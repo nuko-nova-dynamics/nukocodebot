@@ -288,6 +288,8 @@ export interface ThreadFeedLatestRun {
   readonly startedAt: string | null;
   readonly completedAt: string | null;
   readonly turnEnded?: boolean;
+  /** The message that started the run, when the server sent it. */
+  readonly userMessageId?: MessageId;
   readonly providerStartingLabel?: string;
   readonly providerStartingLabelMsg?: string;
   readonly providerStarting?: { readonly driver: string };

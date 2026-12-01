@@ -467,6 +467,10 @@
       "types": "./src/nuko/botTranscript.ts",
       "default": "./src/nuko/botTranscript.ts"
     },
+    "./nuko/composer-typing": {
+      "types": "./src/nuko/composerTyping.ts",
+      "default": "./src/nuko/composerTyping.ts"
+    },
     "./nuko/bot-chat-tint": {
       "types": "./src/nuko/botChatTint.ts",
       "default": "./src/nuko/botChatTint.ts"
