@@ -112,6 +112,7 @@ import * as DeviceHost from "../device/DeviceHost.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { WorkerMoveControl } from "../nuko/workerMove/store.ts"; // nuko:
 import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -1194,7 +1195,12 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         yield* Fiber.join(forkFiber);
         assert.isNotNull((yield* orchestrator.getThreadProjection(parentId)).thread.deletedAt);
         assert.isNotNull((yield* orchestrator.getThreadProjection(sideChatId)).thread.deletedAt);
-      }).pipe(Effect.ensuring(Effect.sync(() => lockSpy.mockRestore())));
+      }).pipe(
+        // nuko: the worker-move guard serializes both commands on the parent before any thread
+        // lock, so the fork could never reach the parent's lock that this test orders.
+        Effect.provideService(WorkerMoveControl, true),
+        Effect.ensuring(Effect.sync(() => lockSpy.mockRestore())),
+      );
     }),
   );
 

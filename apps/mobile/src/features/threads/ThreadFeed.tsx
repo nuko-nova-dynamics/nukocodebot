@@ -4078,7 +4078,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
   });
   const gapSeamsByRow = historyGapSeamsByRow(props.historyControls?.gaps, groupedFeed, (row) =>
-    row.type === "guest-pending" || row.type === "pending-fold"
+    row.type === "guest-pending" || row.type === "pending-fold" || row.type === "bot-typing" // nuko:
       ? undefined
       : feedEntryHistoryEndOrdinal(row),
   );
