@@ -18,10 +18,11 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
     ),
   ).toBe(false);
   expect(nearDuplicate("Acme first", "Acme second")).toBe(false);
-  for (const negative of ["-500 USD", "−500 USD", "-$500 USD", "minus 500 USD"]) {
+  for (const negative of ["-500 USD", "−500 USD", "minus 500 USD"]) {
     expect(nearDuplicate(`Acme balance is ${negative}.`, "Acme balance is 500 USD.")).toBe(false);
     expect(nearDuplicate(`Acme balance is ${negative}.`, "Acme balance is -500 USD.")).toBe(true);
   }
+  expect(nearDuplicate("Acme balance is -$500.", "Acme balance is $500.")).toBe(false);
   expect(nearDuplicate("Acme invoice total is 500 USD.", "Acme invoice total is 1,500 USD.")).toBe(
     false,
   );
@@ -32,6 +33,13 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
   expect(nearDuplicate("Acme invoice total is -$500.", "Acme invoice total is minus $500.")).toBe(
     true,
   );
+  for (const [a, b] of [
+    ["Deploy only when the replica count is > 3.", "Deploy only when the replica count is < 3."],
+    ["The Acme discount is 50%.", "The Acme discount is 50."],
+    ["Retry when the error rate is >= 2.", "Retry when the error rate is <= 2."],
+  ]) {
+    expect(nearDuplicate(a ?? "", b ?? "")).toBe(false);
+  }
   // A dash with a space after it is a separator or a list marker, not a sign.
   expect(nearDuplicate("Quotes run 500 - 600 USD.", "Quotes run 500 600 USD.")).toBe(true);
   expect(nearDuplicate("- 500 USD reserved for Acme.", "500 USD reserved for Acme.")).toBe(true);

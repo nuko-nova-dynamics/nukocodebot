@@ -15,20 +15,21 @@ const FILLER = new Set(
   ),
 );
 
-const CURRENCY: Record<string, string> = { $: "dollar", "€": "euro", "£": "pound", "¥": "yen" };
+// A word, or one symbol that carries meaning ("$", ">", "%", "&"). Punctuation and spaces only
+// separate words, so they never decide whether two lines say the same.
+const WORD = /[\p{L}\p{N}]+|[^\s\p{L}\p{N}.,;:!?'"‘’“”()[\]{}\-‐–—_/\\…]/gu;
 
 /** What `nearDuplicate` compares, worth computing once per line when comparing many. */
 export function factWords(text: string): ReadonlyArray<string> {
   return (
-    text
-      .replace(DATE_SUFFIX, "")
-      .toLowerCase()
-      // A sign is part of the number: "-500", "−500" and "-$500" all read "minus 500", not "500".
-      .replace(/(^|[^\p{L}\p{N}])[-\u2212]([$€£¥]?)(?=\p{N})/gu, "$1 minus $2")
-      // A currency symbol is a word, so "$500" is not "€500".
-      .replace(/[$€£¥]/gu, (symbol) => ` ${CURRENCY[symbol]} `)
-      .split(/[^\p{L}\p{N}]+/u)
-      .filter((word) => word !== "" && !FILLER.has(word))
+    (
+      text
+        .replace(DATE_SUFFIX, "")
+        .toLowerCase()
+        // A sign is part of the number: "-500", "−500" and "-$500" read "minus 500" and "minus $ 500".
+        .replace(/(^|[^\p{L}\p{N}])[-\u2212]([$€£¥]?)(?=\p{N})/gu, "$1 minus $2")
+        .match(WORD) ?? []
+    ).filter((word) => !FILLER.has(word))
   );
 }
 
@@ -66,8 +67,8 @@ export function sameFact(a: ReadonlyArray<string>, b: ReadonlyArray<string>) {
   let next = 0;
   for (const word of large) {
     if (word === small[next]) next += 1;
-    // An extra number changes a quantity: "500" is not "1,500".
-    else if (CHANGES_MEANING.has(word) || /^\p{N}/u.test(word)) return false;
+    // An extra number or symbol changes the fact: "500" is not "1,500", "50%" is not "50".
+    else if (CHANGES_MEANING.has(word) || !/^\p{L}/u.test(word)) return false;
   }
   return next === small.length;
 }
