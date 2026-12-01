@@ -53,6 +53,15 @@ export function createBotChatEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:bot-chat:record-seen",
       tag: NUKO_BOT_CHAT_WS_METHODS.recordSeen,
     }),
+    /** This server's copy of the Bot roster layout. */
+    sidebarLayout: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:sidebar-layout",
+      tag: NUKO_BOT_CHAT_WS_METHODS.sidebarLayout,
+    }),
+    setSidebarLayout: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:set-sidebar-layout",
+      tag: NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout,
+    }),
     dismissOpenWork: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:dismiss-open-work",
       tag: NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork,

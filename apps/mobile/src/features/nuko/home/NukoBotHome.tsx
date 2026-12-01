@@ -1,15 +1,19 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { memo, type ReactElement } from "react";
-import { useWindowDimensions, View } from "react-native";
+import { Pressable, useWindowDimensions, View } from "react-native";
 
+import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import * as Dialog from "../../../components/ui/Dialog";
+import type { MenuAction } from "@react-native-menu/menu";
 import { Menu } from "../../../components/ui/Menu";
 import { RowPressable } from "../../../components/ui/RowPressable";
 import { copyTextWithHaptic } from "../../../lib/copyTextWithHaptic";
 import { cn } from "../../../lib/cn";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { useEnvironmentScope } from "../../../state/session";
 import { threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME } from "../../threads/thread-list-v2-row-appearance";
@@ -26,6 +30,7 @@ import {
 import { useBotAvatarReaction } from "../../bots/useBotAvatarReaction";
 import { NukoBotRowTime } from "../chat/NukoChatTime";
 import { type NukoBotRowMark, nukoAvatarPlateColor, nukoBotRowView } from "./botHomeView";
+import type { NukoRosterMenu } from "./useNukoBotRoster";
 
 type Pane = "screen" | "sidebar";
 
@@ -95,13 +100,86 @@ function useDoingText(row: HomeBotRow): string | null {
 const MENU_MARK_UNREAD = "mark-unread";
 const MENU_RENAME = "rename";
 const MENU_COPY_ID = "copy-id";
+const MENU_PIN = "pin";
+const MENU_UNPIN = "unpin";
+const MENU_MOVE = "move";
+const MENU_MOVE_NONE = "move-none";
+const MENU_UNHIDE = "unhide";
+const MENU_MOVE_TO = "move-to:";
+
+/** Pin, unpin and move a Bot among Julio's sections. */
+function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
+  const gt = useGT();
+  const pinned = row.bot.pinnedAt != null;
+  const current = menu.sectionOf(row);
+  // A connection that cannot change threads is not offered a pin it cannot save.
+  const canPin = useEnvironmentScope(row.bot.environmentId, AuthOrchestrationOperateScope);
+  return [
+    ...(canPin
+      ? [
+          pinned
+            ? {
+                id: MENU_UNPIN,
+                title: gt("Unpin", { $context: "verb, Bot action" }),
+                image: "pin.slash",
+              }
+            : { id: MENU_PIN, title: gt("Pin", { $context: "verb, Bot action" }), image: "pin" },
+        ]
+      : []),
+    ...(menu.isHidden(row) && menu.canEdit
+      ? [
+          {
+            id: MENU_UNHIDE,
+            title: gt("Unhide", { $context: "verb, show a hidden Bot again" }),
+            image: "eye",
+          },
+        ]
+      : []),
+    // The phone cannot make a section, so with none there is nowhere to move a Bot. Moving a
+    // pinned Bot unpins it, so it needs the pin permission too.
+    ...(menu.sections.length === 0 || (pinned && !canPin)
+      ? []
+      : [
+          {
+            id: MENU_MOVE,
+            title: gt("Move to section"),
+            image: "folder.fill",
+            subactions: [
+              ...menu.sections.map((section): MenuAction => ({
+                id: `${MENU_MOVE_TO}${section.id}`,
+                title: section.name,
+                state: current === section.id ? "on" : "off",
+              })),
+              {
+                id: MENU_MOVE_NONE,
+                title: gt("No section", { $context: "moves a Bot out of every section" }),
+                state: current === null ? "on" : "off",
+              },
+            ],
+          } satisfies MenuAction,
+        ]),
+  ];
+}
+
+function runRosterAction(event: string, row: HomeBotRow, menu: NukoRosterMenu) {
+  if (event === MENU_PIN) menu.pin(row);
+  if (event === MENU_UNPIN) menu.unpin(row);
+  if (event === MENU_UNHIDE) menu.unhide(row);
+  const current = menu.sectionOf(row);
+  if (event === MENU_MOVE_NONE && current !== null) menu.move(row, { kind: "unassigned" });
+  if (event.startsWith(MENU_MOVE_TO)) {
+    const id = event.slice(MENU_MOVE_TO.length);
+    if (id !== current) menu.move(row, { kind: "section", id });
+  }
+}
 
 /**
  * Long-press on a Bot: what it is doing, else its last message, as the menu's title, and what
  * Nuko can do with a Bot.
  */
 function BotRowMenu(props: {
-  readonly bot: EnvironmentThreadShell;
+  readonly row: HomeBotRow;
+  readonly menu: NukoRosterMenu;
   readonly unread: boolean;
   /** What the Bot is doing, which the menu's title says before its last message. */
   readonly doing: string | null;
@@ -112,7 +190,8 @@ function BotRowMenu(props: {
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
-  const { bot } = props;
+  const rosterActions = useRosterActions(props.row, props.menu);
+  const { bot } = props.row;
   const preview = bot.botConfig?.messagePreview?.trim() ?? "";
   const rename = () =>
     Dialog.prompt({
@@ -139,6 +218,7 @@ function BotRowMenu(props: {
         ...(!props.unread && bot.botConfig?.messagedAt !== undefined
           ? [{ id: MENU_MARK_UNREAD, title: gt("Mark unread"), image: "envelope.badge" }]
           : []),
+        ...rosterActions,
         { id: MENU_RENAME, title: gt("Rename"), image: "pencil" },
         { id: MENU_COPY_ID, title: gt("Copy ID"), image: "doc.on.doc" },
       ]}
@@ -155,6 +235,7 @@ function BotRowMenu(props: {
         if (nativeEvent.event === MENU_COPY_ID) {
           copyTextWithHaptic(bot.id, { target: "thread-id" });
         }
+        runRosterAction(nativeEvent.event, props.row, props.menu);
       }}
       shouldOpenOnLongPress
     >
@@ -173,6 +254,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   readonly pane: Pane;
   readonly selected: boolean;
   readonly onSelect: (bot: EnvironmentThreadShell) => void;
+  readonly menu: NukoRosterMenu;
 }) {
   const gt = useGT();
   const { bot } = props.row;
@@ -191,7 +273,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
     .filter((part): part is string => part != null && part !== "")
     .join(", ");
   return (
-    <BotRowMenu bot={bot} unread={view.unread} doing={doing}>
+    <BotRowMenu row={props.row} menu={props.menu} unread={view.unread} doing={doing}>
       <RowPressable
         interactionClassName={appearance.interactionClassName}
         interactionOpacity={appearance.interactionOpacity}
@@ -278,3 +360,168 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
     </BotRowMenu>
   );
 });
+
+const TILE_WIDTH = 76;
+
+/**
+ * A pinned Bot in the pinned row, like a pinned chat in a messaging app: its avatar, a dot when
+ * it wrote something unread, and its name, colored when it needs the user or stopped.
+ */
+export const NukoBotTile = memo(function NukoBotTile(props: {
+  readonly row: HomeBotRow;
+  readonly pane: Pane;
+  readonly selected: boolean;
+  readonly onSelect: (bot: EnvironmentThreadShell) => void;
+  readonly menu: NukoRosterMenu;
+}) {
+  const gt = useGT();
+  const { bot } = props.row;
+  const appearance = botRowAppearance(props.pane, props.selected);
+  const view = nukoBotRowView(props.row, botProgressLine(bot));
+  const markText = useMarkText(view.mark);
+  const doing = useDoingText(props.row);
+  const label = [
+    bot.title,
+    bot.botConfig?.title,
+    gt("Pinned", { $context: "a Bot pinned to the top of the list" }),
+    view.unread ? gt("Unread") : null,
+    markText,
+    view.working ? doing : view.preview,
+  ]
+    .filter((part): part is string => part != null && part !== "")
+    .join(", ");
+  return (
+    <BotRowMenu row={props.row} menu={props.menu} unread={view.unread} doing={doing}>
+      <RowPressable
+        interactionClassName={appearance.interactionClassName}
+        interactionOpacity={appearance.interactionOpacity}
+        className={cn("rounded-xl", appearance.className)}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityHint={gt("Opens the chat. Touch and hold for more.")}
+        accessibilityState={{ selected: props.selected }}
+        onPress={() => props.onSelect(bot)}
+      >
+        <View className="items-center gap-1 px-1 py-2" style={{ width: TILE_WIDTH }}>
+          <View>
+            <NukoAvatarPlate bot={bot} status={props.row.status} size={56} />
+            {view.unread ? (
+              <View className="absolute right-0 top-0 size-3 rounded-full bg-primary" />
+            ) : null}
+          </View>
+          <Text
+            className={cn(
+              "max-w-full text-center text-xs",
+              view.unread ? "font-t3-bold" : "font-t3-medium",
+              view.mark?.kind === "needs-you"
+                ? "text-warning-foreground"
+                : view.mark?.kind === "stopped"
+                  ? "text-danger-foreground"
+                  : appearance.foregroundClassName,
+            )}
+            // Two lines, then cut, so a longer name stays readable under its tile.
+            numberOfLines={2}
+          >
+            {bot.title}
+          </Text>
+        </View>
+      </RowPressable>
+    </BotRowMenu>
+  );
+});
+
+/** The pinned Bots as a wrapping row of tiles. */
+export function NukoPinnedBots(props: {
+  readonly rows: ReadonlyArray<HomeBotRow>;
+  readonly pane: Pane;
+  readonly selectedThreadKey: string | null;
+  readonly onSelect: (bot: EnvironmentThreadShell) => void;
+  readonly menu: NukoRosterMenu;
+}) {
+  if (props.rows.length === 0) return null;
+  return (
+    <View className={cn("flex-row flex-wrap", props.pane === "sidebar" ? "px-1" : "px-3")}>
+      {props.rows.map((row) => (
+        <NukoBotTile
+          key={row.key}
+          row={row}
+          pane={props.pane}
+          selected={
+            props.selectedThreadKey !== null && row.memberKeys.includes(props.selectedThreadKey)
+          }
+          onSelect={props.onSelect}
+          menu={props.menu}
+        />
+      ))}
+    </View>
+  );
+}
+
+/**
+ * One of Julio's sections above its Bots, drawn like the thread list's dividers. A tap folds or
+ * unfolds it on every machine when this client may change the layout.
+ */
+export function NukoRosterSectionHeader(props: {
+  readonly name: string;
+  readonly count: number;
+  readonly collapsed: boolean;
+  readonly pane: Pane;
+  readonly onToggle: (() => void) | null;
+}) {
+  const gt = useGT();
+  const sidebar = props.pane === "sidebar";
+  const className = cn("mb-1.5 mt-4 flex-row items-center gap-2.5", sidebar ? "px-3" : "px-5");
+  const label = props.collapsed
+    ? gt("{name} ({count})", { name: props.name, count: props.count })
+    : props.name;
+  const content = (
+    <>
+      <Text
+        className={cn(
+          "text-xs font-t3-medium",
+          sidebar ? "text-drawer-foreground-muted" : "text-foreground-tertiary",
+        )}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+      <View className={cn("h-px flex-1", sidebar ? "bg-drawer-border" : "bg-border")} />
+      {props.onToggle === null ? null : (
+        <SymbolView
+          name="chevron.down"
+          size={10}
+          tintColorClassName={
+            sidebar ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+          }
+          type="monochrome"
+          style={{ transform: [{ rotate: props.collapsed ? "0deg" : "180deg" }] }}
+        />
+      )}
+    </>
+  );
+  if (props.onToggle === null) {
+    return (
+      <View className={className} accessibilityRole="header">
+        {content}
+      </View>
+    );
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt("{name}, {count, plural, one {{count} Bot} other {{count} Bots}}", {
+        name: props.name,
+        count: props.count,
+      })}
+      accessibilityHint={
+        props.collapsed ? gt("Shows the section's Bots.") : gt("Hides the section's Bots.")
+      }
+      accessibilityState={{ expanded: !props.collapsed }}
+      className={className}
+      onPress={props.onToggle}
+      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    >
+      {content}
+    </Pressable>
+  );
+}

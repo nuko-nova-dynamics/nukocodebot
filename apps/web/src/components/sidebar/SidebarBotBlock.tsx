@@ -7,7 +7,7 @@ import {
   botWorkersBoard,
 } from "@t3tools/client-runtime/state/thread-grouping";
 import type { ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { T } from "gt-react";
 import { PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -24,6 +24,10 @@ import { nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
 import { NukoStandbyOnlyRows } from "~/nuko/standby/NukoStandbyChat"; // nuko:
 import * as NukoBotRow from "~/nuko/botUi/NukoSidebarBotRow"; // nuko: roster rows with a message line and its time
 import { nukoSidebarBotTree } from "~/nuko/botUi/sidebarBotTree.logic"; // nuko:
+import { NukoBotRoster } from "~/nuko/botUi/NukoBotRoster"; // nuko: pinned tiles, sections, drag and drop
+import { useNukoSidebarLayout } from "~/nuko/botUi/sidebarLayout"; // nuko:
+import { nukoArrangeRoster, type NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; // nuko:
+import { sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort"; // nuko:
 
 // Long enough for a state change to read as the Bot reacting, short enough not to keep painting.
 // Now and then each avatar comes alive for a moment, then settles; never a running loop.
@@ -53,6 +57,7 @@ function BotRow(props: {
   bot: EnvironmentThreadShell;
   board: BotWorkersBoard<EnvironmentThreadShell>;
   depth?: number; // nuko:
+  tile?: boolean; // nuko: a pinned Bot shows as a tile
   isActive: boolean;
   rename: SidebarRename;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -92,60 +97,52 @@ function BotRow(props: {
       choice={props.bot.botConfig?.avatar}
       state={reaction.pose}
       mood={status.mood}
-      size={NukoBotRow.nukoBotAvatarSize()} // nuko:
+      size={NukoBotRow.nukoBotAvatarSize(props.tile)} // nuko:
       live={hovered || reaction.reacting || fidgeting}
     />,
   );
   // An input cannot sit inside the row's button, so renaming swaps the row for a plain one.
   if (props.rename.threadKey === scopedThreadKey(threadRef)) {
     return (
-      <li>
-        <div className={cn(ROW_CLASS, "bg-sidebar-row-active text-sidebar-foreground")}>
-          {avatar}
-          <ThreadRenameInput
-            title={props.rename.title}
-            onTitleChange={props.rename.onTitleChange}
-            onCommit={() => props.rename.onCommit(threadRef, props.rename.title)}
-            onCancel={props.rename.onCancel}
-          />
-        </div>
-      </li>
+      <div className={cn(ROW_CLASS, "bg-sidebar-row-active text-sidebar-foreground")}>
+        {avatar}
+        <ThreadRenameInput
+          title={props.rename.title}
+          onTitleChange={props.rename.onTitleChange}
+          onCommit={() => props.rename.onCommit(threadRef, props.rename.title)}
+          onCancel={props.rename.onCancel}
+        />
+      </div>
     );
   }
+  const Body = props.tile ? NukoBotRow.NukoSidebarBotTileBody : NukoBotRow.NukoSidebarBotRowBody; // nuko:
   return (
-    <li>
-      <button
-        type="button"
-        aria-current={props.isActive ? "page" : undefined}
-        onClick={() => props.onNavigate(threadRef)}
-        onPointerEnter={() => setHovered(true)}
-        onPointerLeave={() => setHovered(false)}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          props.onContextMenu(
-            threadRef,
-            { x: event.clientX, y: event.clientY },
-            contextMenuSourceOf(event),
-          );
-        }}
-        className={cn(
-          NukoBotRow.nukoBotRowClass(), // nuko:
-          props.isActive
-            ? "bg-sidebar-row-active text-sidebar-foreground"
-            : "text-sidebar-foreground hover:bg-sidebar-row-hover",
-        )}
-      >
-        {
-          // nuko: avatar, name, title, standby mark, status and the start of the last message.
-          <NukoBotRow.NukoSidebarBotRowBody
-            bot={props.bot}
-            threadRef={threadRef}
-            avatar={avatar}
-            status={status}
-          />
-        }
-      </button>
-    </li>
+    <button
+      type="button"
+      aria-current={props.isActive ? "page" : undefined}
+      onClick={() => props.onNavigate(threadRef)}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        props.onContextMenu(
+          threadRef,
+          { x: event.clientX, y: event.clientY },
+          contextMenuSourceOf(event),
+        );
+      }}
+      className={cn(
+        NukoBotRow.nukoBotRowClass(props.tile), // nuko:
+        props.isActive
+          ? "bg-sidebar-row-active text-sidebar-foreground"
+          : "text-sidebar-foreground hover:bg-sidebar-row-hover",
+      )}
+    >
+      {
+        // nuko: avatar and name with the time and the start of the last message, or a tile.
+        <Body bot={props.bot} threadRef={threadRef} avatar={avatar} status={status} />
+      }
+    </button>
   );
 }
 
@@ -171,7 +168,10 @@ function NewBotRow() {
   );
 }
 
-/** Bots sit above the thread list as their own rows; their workers live on the Bot's page. */
+/**
+ * Bots sit above the thread list: pinned ones as tiles, then Julio's sections and the rest. Their
+ * workers live on the Bot's page.
+ */
 export function SidebarBotBlock(props: {
   botGroups: BotGroups<EnvironmentThreadShell>;
   routeThreadKey: string | null;
@@ -179,44 +179,71 @@ export function SidebarBotBlock(props: {
   onNavigate: (threadRef: ScopedThreadRef) => void;
   onContextMenu: ThreadContextMenuHandler;
 }) {
-  const gt = useGT();
+  const bots = props.botGroups.bots;
+  // nuko: the arrangement Julio made, kept on every machine with a Bot.
+  const { layout, canEdit } = useNukoSidebarLayout();
+  const roster = nukoArrangeRoster({
+    tree: nukoSidebarBotTree(bots),
+    layout,
+    keyOf: (bot) => scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id)),
+    isPinned: (bot) => bot.pinnedAt !== null,
+    sortPinned: sortPinnedThreadsByOrderKey,
+  });
+  const renderBot = (entry: NukoRosterEntry<EnvironmentThreadShell>, tile: boolean) => {
+    const board = botWorkersBoard(props.botGroups, entry.key);
+    const routeKey = props.routeThreadKey;
+    // A worker thread opens inside its Bot, so the Bot's row stays current there.
+    const isActive =
+      routeKey !== null &&
+      (routeKey === entry.key ||
+        [...board.needsYou, ...board.working, ...board.done].some(
+          (member) => scopedThreadKey(scopeThreadRef(member.environmentId, member.id)) === routeKey,
+        ));
+    return (
+      <BotRow
+        bot={entry.bot}
+        board={board}
+        depth={entry.depth}
+        tile={tile}
+        isActive={isActive}
+        rename={props.rename}
+        onNavigate={props.onNavigate}
+        onContextMenu={props.onContextMenu}
+      />
+    );
+  };
   return (
-    <ul aria-label={gt("Bots")} className="mb-2 flex flex-col gap-px">
-      {nukoSidebarBotTree(props.botGroups.bots).map(({ bot, depth }) => {
-        // nuko:
-        const key = scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id));
-        const board = botWorkersBoard(props.botGroups, key);
-        const routeKey = props.routeThreadKey;
-        // A worker thread opens inside its Bot, so the Bot's row stays current there.
-        const isActive =
-          routeKey !== null &&
-          (routeKey === key ||
-            [...board.needsYou, ...board.working, ...board.done].some(
-              (member) =>
-                scopedThreadKey(scopeThreadRef(member.environmentId, member.id)) === routeKey,
-            ));
-        return (
-          <BotRow
-            key={key}
-            bot={bot}
-            board={board}
-            depth={depth} // nuko:
-            isActive={isActive}
-            rename={props.rename}
-            onNavigate={props.onNavigate}
-            onContextMenu={props.onContextMenu}
-          />
-        );
-      })}
-      {
-        // nuko: copies of bots whose home this client has not seen.
-        <NukoStandbyOnlyRows
-          bots={props.botGroups.bots}
-          routeThreadKey={props.routeThreadKey}
-          onNavigate={props.onNavigate}
-        />
+    <NukoBotRoster
+      roster={roster}
+      canEdit={canEdit}
+      render={{
+        bot: renderBot,
+        dragged: (bot) => (
+          <div className="flex items-center gap-2 rounded-lg bg-popover px-2 py-1.5 text-sm text-popover-foreground shadow-lg">
+            <BotAvatar
+              threadId={bot.id}
+              choice={bot.botConfig?.avatar}
+              state="idle"
+              mood="neutral"
+              size={24}
+            />
+            <span className="max-w-40 truncate font-medium">{bot.title}</span>
+          </div>
+        ),
+      }}
+      footer={
+        <>
+          {
+            // nuko: copies of bots whose home this client has not seen.
+            <NukoStandbyOnlyRows
+              bots={bots}
+              routeThreadKey={props.routeThreadKey}
+              onNavigate={props.onNavigate}
+            />
+          }
+          <NewBotRow />
+        </>
       }
-      <NewBotRow />
-    </ul>
+    />
   );
 }

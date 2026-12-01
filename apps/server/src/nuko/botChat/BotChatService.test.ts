@@ -8,6 +8,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as NodeHttp from "node:http";
 
 import * as BotService from "../../bots/BotService.ts";
@@ -379,4 +380,24 @@ it.effect("Undo with no engine configured removes nothing and says so", () =>
       ["hindsight", "graphiti"],
     );
   }).pipe(withChat()),
+);
+
+it.effect(
+  "keeps the newest sidebar layout, so a late save from another device cannot undo it",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const layout = (updatedAt: string, name: string) => ({
+        updatedAt,
+        sections: [{ id: "s1", name, bots: ["env-a:bot-1"] }],
+        unassigned: [],
+        hidden: [],
+      });
+      const newer = layout("2026-12-01T15:00:00.000Z", "Clients");
+      assert.deepStrictEqual(yield* chat.setSidebarLayout(newer), newer);
+      const stale = yield* chat.setSidebarLayout(layout("2026-12-01T14:00:00.000Z", "Old name"));
+      assert.deepStrictEqual(stale, newer);
+      const first = yield* chat.sidebarLayout.pipe(Stream.take(1), Stream.runCollect);
+      assert.deepStrictEqual([...first], [newer]);
+    }).pipe(withChat()),
 );

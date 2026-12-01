@@ -7,20 +7,22 @@ import { type ReactNode, useSyncExternalStore } from "react";
 import type { BotStatus } from "~/components/bot/botStatus";
 import { Badge } from "~/components/ui/badge";
 import { cn } from "~/lib/utils";
-import { NukoBotTitle } from "../NukoSidebar";
 import { NukoStandbyRowLabel } from "../standby/NukoStandbyChat";
 import { NUKO_AVATAR_EDGE_CLASS } from "./NukoBotAvatarPicker";
 import { nukoChatDayKey } from "./botChatTimes.logic";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
 const ROW_AVATAR_PX = 32;
+const TILE_AVATAR_PX = 40;
 
-export function nukoBotAvatarSize(): number {
-  return ROW_AVATAR_PX;
+export function nukoBotAvatarSize(tile = false): number {
+  return tile ? TILE_AVATAR_PX : ROW_AVATAR_PX;
 }
 
-export function nukoBotRowClass(): string {
-  return "flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none";
+export function nukoBotRowClass(tile = false): string {
+  return tile
+    ? "flex w-[4.5rem] min-w-0 flex-col items-center rounded-xl px-1 pt-2 pb-1.5 text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none"
+    : "flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none";
 }
 
 const localDay = () => new Date().toDateString();
@@ -104,23 +106,21 @@ function StatusMark(props: { status: BotStatus }) {
   return null;
 }
 
-/**
- * What a hover on a Bot's row says when its avatar shows it busy or stopped: the running turn's
- * latest progress line, or that it stopped.
- */
-function NukoBotRowHover(props: { bot: EnvironmentThreadShell; status: BotStatus }) {
+/** The running turn's latest progress line, or that the Bot stopped; null while it rests. */
+function BusyLine(props: { bot: EnvironmentThreadShell; status: BotStatus }) {
   const gt = useGT();
   if (props.status.state === "blocked") {
     return (
-      <span className="block max-w-72">
+      <span className="block">
         <T>Stopped. Open its chat to see what failed.</T>
       </span>
     );
   }
+  if (!nukoBotIsBusy(props.status)) return null;
   const line = botProgressLine(props.bot);
   const waitingOn = nukoWaitingOnCount(props.bot.botConfig?.openWork);
   return (
-    <span className="block max-w-72">
+    <span className="block">
       {line ?? (
         <T>
           <Var>{props.bot.title}</Var> is working…
@@ -138,22 +138,50 @@ function NukoBotRowHover(props: { bot: EnvironmentThreadShell; status: BotStatus
   );
 }
 
-function nukoBotRowHasHover(status: BotStatus): boolean {
+function nukoBotIsBusy(status: BotStatus): boolean {
+  return status.needsYou === 0 && (status.state === "working" || status.state === "thinking");
+}
+
+/**
+ * What a hover on a Bot's row says: the title Julio gave it, which the row has no room for, and
+ * what it is doing when its avatar shows it busy or stopped.
+ */
+function NukoBotRowHover(props: { bot: EnvironmentThreadShell; status: BotStatus }) {
+  const title = props.bot.botConfig?.title;
   return (
-    status.needsYou === 0 &&
-    (status.state === "working" || status.state === "thinking" || status.state === "blocked")
+    <span className="block max-w-72">
+      {title === undefined ? null : <span className="block font-medium">{title}</span>}
+      <BusyLine bot={props.bot} status={props.status} />
+    </span>
   );
 }
 
-/** A dot for a Bot that told Julio something he has not opened yet. */
-function UnreadDot() {
+function nukoBotRowHasHover(bot: EnvironmentThreadShell, status: BotStatus): boolean {
   return (
-    <span className="size-2 shrink-0 rounded-full bg-primary">
-      <span className="sr-only">
-        <T>New message</T>
-      </span>
+    bot.botConfig?.title !== undefined ||
+    (status.needsYou === 0 && (nukoBotIsBusy(status) || status.state === "blocked"))
+  );
+}
+
+/** A Bot's avatar, with a dot on its corner when it told Julio something he has not opened. */
+function AvatarWithDot(props: { avatar: ReactNode; unread: boolean; className?: string }) {
+  return (
+    <span className={cn("relative flex shrink-0", NUKO_AVATAR_EDGE_CLASS, props.className)}>
+      {props.avatar}
+      {props.unread ? (
+        <span className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar bg-primary">
+          <span className="sr-only">
+            <T>New message</T>
+          </span>
+        </span>
+      ) : null}
     </span>
   );
+}
+
+/** Whether to mark the Bot unread: a Bot waiting on Julio already says so louder. */
+function nukoBotRowUnread(bot: EnvironmentThreadShell, status: BotStatus): boolean {
+  return status.needsYou === 0 && botHasUnseenMessage(bot);
 }
 
 type RowBodyProps = {
@@ -164,9 +192,10 @@ type RowBodyProps = {
 };
 
 /**
- * A Bot's roster row: its avatar, name, title and the time of its last message, then the start of
- * that message. Hovering a busy or stopped Bot says what it is doing; the wrapper stays the same
- * either way, so the avatar is not remounted when the Bot starts or stops working.
+ * A Bot's roster row: its avatar and name with the time of its last message, then the start of
+ * that message. The name never shares its line with the title, so it is not cut off at the
+ * sidebar's default width; the title shows on hover. The wrapper stays the same either way, so
+ * the avatar is not remounted when the Bot starts or stops working.
  */
 export function NukoSidebarBotRowBody(props: RowBodyProps) {
   return (
@@ -174,7 +203,7 @@ export function NukoSidebarBotRowBody(props: RowBodyProps) {
       render={<span className="flex min-w-0 flex-1 items-center gap-2.5" />}
       label={<NukoBotRowHover bot={props.bot} status={props.status} />}
       side="right"
-      disabled={!nukoBotRowHasHover(props.status)}
+      disabled={!nukoBotRowHasHover(props.bot, props.status)}
     >
       <RowBody {...props} />
     </SharedTooltipTrigger>
@@ -184,28 +213,22 @@ export function NukoSidebarBotRowBody(props: RowBodyProps) {
 function RowBody(props: RowBodyProps) {
   const preview = props.bot.botConfig?.messagePreview;
   const messagedAt = props.bot.botConfig?.messagedAt;
-  // A Bot waiting on Julio already says so louder; the dot is for news he can read later.
-  const unread = props.status.needsYou === 0 && botHasUnseenMessage(props.bot);
+  const unread = nukoBotRowUnread(props.bot, props.status);
   return (
     <>
-      <span className={cn("flex shrink-0", NUKO_AVATAR_EDGE_CLASS)}>{props.avatar}</span>
+      <AvatarWithDot avatar={props.avatar} unread={unread} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {/* The name takes the room it needs first, the title what is left; the time keeps its width. */}
-        <span className="grid min-w-0 grid-cols-[minmax(0,max-content)_minmax(0,1fr)_auto] items-baseline gap-1.5">
+        {/* A name longer than the row wraps instead of being cut; the time stays on its first line. */}
+        <span className="flex min-w-0 items-baseline gap-2">
           <span
             className={cn(
-              "truncate",
+              "min-w-0 flex-1 break-words",
               unread ? "font-semibold text-sidebar-foreground" : "font-medium",
             )}
           >
             {props.bot.title}
           </span>
-          <NukoBotTitle bot={props.bot} />
-          {messagedAt === undefined ? null : (
-            <span className="col-start-3 whitespace-nowrap">
-              <LastMessageTime at={messagedAt} />
-            </span>
-          )}
+          {messagedAt === undefined ? null : <LastMessageTime at={messagedAt} />}
         </span>
         <span className="flex min-w-0 items-center gap-1.5">
           <StatusMark status={props.status} />
@@ -219,11 +242,57 @@ function RowBody(props: RowBodyProps) {
               unread ? "text-sidebar-foreground" : "text-sidebar-muted-foreground",
             )}
           >
-            {preview ?? " "}
+            {preview ?? " "}
           </span>
-          {unread ? <UnreadDot /> : null}
         </span>
       </span>
     </>
+  );
+}
+
+/** What a hover on a pinned Bot's tile says: who it is and the latest thing it said or does. */
+function NukoBotTileHover(props: RowBodyProps) {
+  const preview = props.bot.botConfig?.messagePreview;
+  const busy = props.status.state === "blocked" || nukoBotIsBusy(props.status);
+  return (
+    <span className="flex max-w-64 flex-col gap-0.5">
+      <span className="flex min-w-0 items-baseline gap-1.5">
+        <span className="truncate font-medium">{props.bot.title}</span>
+        {props.bot.botConfig?.title === undefined ? null : (
+          <span className="truncate text-muted-foreground">{props.bot.botConfig.title}</span>
+        )}
+      </span>
+      {preview === undefined ? null : (
+        <span className="line-clamp-3 text-muted-foreground">{preview}</span>
+      )}
+      {busy ? <BusyLine bot={props.bot} status={props.status} /> : null}
+    </span>
+  );
+}
+
+/** A pinned Bot: its avatar with the name under it. A hover shows its latest line. */
+export function NukoSidebarBotTileBody(props: RowBodyProps) {
+  const unread = nukoBotRowUnread(props.bot, props.status);
+  return (
+    <SharedTooltipTrigger
+      render={<span className="flex w-full min-w-0 flex-col items-center gap-1" />}
+      label={<NukoBotTileHover {...props} />}
+      side="right"
+    >
+      <AvatarWithDot avatar={props.avatar} unread={unread} />
+      <span
+        className={cn(
+          "line-clamp-2 w-full text-center text-2xs break-words",
+          unread ? "font-semibold text-sidebar-foreground" : "text-sidebar-muted-foreground",
+        )}
+      >
+        {props.bot.title}
+      </span>
+      {props.status.needsYou > 0 ? (
+        <span className="sr-only">
+          <StatusMark status={props.status} />
+        </span>
+      ) : null}
+    </SharedTooltipTrigger>
   );
 }

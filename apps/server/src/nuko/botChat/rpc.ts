@@ -6,6 +6,7 @@ import {
   type NukoMemoryUndoInput,
   type NukoOpenWorkDismissInput,
   type NukoProposalDecideInput,
+  type NukoSidebarLayout,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -55,5 +56,9 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
                   : Effect.fail(new NukoBotChatError({ message: "That thread is not a Bot." })),
               ),
             ),
+    [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: () =>
+      Option.isNone(service) ? Stream.fail(unavailable) : service.value.sidebarLayout,
+    [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: (input: NukoSidebarLayout) =>
+      Option.isNone(service) ? Effect.fail(unavailable) : service.value.setSidebarLayout(input),
   } as const;
 });

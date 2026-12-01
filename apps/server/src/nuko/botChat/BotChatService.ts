@@ -7,6 +7,7 @@ import {
   type NukoMemorySave,
   type NukoMemoryUndoInput,
   type NukoProposalDecideInput,
+  type NukoSidebarLayout,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -27,6 +28,12 @@ import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { nukoClip } from "./clip.ts";
 import { recordMessageSeen } from "./seen.ts";
+import {
+  ensureSidebarLayoutTable,
+  readSidebarLayout,
+  sidebarLayoutIsNewer,
+  writeSidebarLayout,
+} from "./sidebarLayout.ts";
 import { memoryEngines } from "../memory/BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "../memory/config.ts";
 import type { EngineName, ForgetResult } from "../memory/engines.ts";
@@ -80,6 +87,11 @@ export class NukoBotChat extends Context.Service<
       sessionId: AuthSessionId,
       input: NukoMessageSeenInput,
     ) => Effect.Effect<void, NukoBotChatError>;
+    /** This server's copy of the roster layout, then each newer copy a client stores. */
+    readonly sidebarLayout: Stream.Stream<NukoSidebarLayout | null, NukoBotChatError>;
+    readonly setSidebarLayout: (
+      layout: NukoSidebarLayout,
+    ) => Effect.Effect<NukoSidebarLayout, NukoBotChatError>;
   }
 >()("t3/nuko/botChat/BotChatService/NukoBotChat") {}
 
@@ -145,7 +157,10 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const path = yield* Path.Path;
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const changed = yield* PubSub.unbounded<ThreadId>();
+  const layoutChanged = yield* PubSub.unbounded<NukoSidebarLayout>();
+  const layoutLock = yield* Semaphore.make(1);
   yield* ensureBotChatTables(sql);
+  yield* ensureSidebarLayoutTable(sql);
 
   const unreadable = () => failure("The Bot's chat cards could not be read.");
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
@@ -338,8 +353,36 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     );
   });
 
+  const readLayout = readSidebarLayout(sql).pipe(
+    Effect.mapError(() => failure("The sidebar layout could not be read.")),
+  );
+
+  const sidebarLayout: NukoBotChat["Service"]["sidebarLayout"] = Stream.unwrap(
+    Effect.gen(function* () {
+      // Subscribe before the first read so a change in between is not lost.
+      const subscription = yield* PubSub.subscribe(layoutChanged);
+      const current = yield* readLayout;
+      return Stream.concat(Stream.make(current), Stream.fromSubscription(subscription));
+    }),
+  );
+
+  // Two clients saving at once must not both win: the read and the write run as one.
+  const setSidebarLayout = Effect.fn("NukoBotChat.setSidebarLayout")(function* (
+    layout: NukoSidebarLayout,
+  ) {
+    const current = yield* readLayout;
+    if (!sidebarLayoutIsNewer(layout, current)) return current ?? layout;
+    yield* writeSidebarLayout(sql, layout).pipe(
+      Effect.mapError(() => failure("The sidebar layout could not be saved.")),
+    );
+    yield* PubSub.publish(layoutChanged, layout);
+    return layout;
+  }, layoutLock.withPermits(1));
+
   return NukoBotChat.of({
     subscribe,
+    sidebarLayout,
+    setSidebarLayout,
     propose,
     decide,
     newSaveId: newId,

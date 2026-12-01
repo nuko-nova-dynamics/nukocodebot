@@ -45,13 +45,6 @@ export function nukoTreeIndent(depth: number | undefined, avatar: ReactNode): Re
   );
 }
 
-/** The title Julio gave a Bot, after its name. */
-export function NukoBotTitle(props: { bot: EnvironmentThreadShell }) {
-  const title = props.bot.botConfig?.title;
-  if (title === undefined) return null;
-  return <span className="min-w-0 truncate text-2xs text-sidebar-muted-foreground">{title}</span>;
-}
-
 /** Yes and No for the one request the Bot asked about, answered on the worker's own thread. */
 function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>["approval"]> }) {
   const gt = useGT();

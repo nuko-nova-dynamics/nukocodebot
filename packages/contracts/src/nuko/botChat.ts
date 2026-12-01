@@ -151,6 +151,59 @@ export const NukoMessageSeenFields = {
   seen: Schema.optional(Schema.Array(NukoMessageSeen)),
 };
 
+/** A Bot as clients key it: `<environmentId>:<threadId>`. */
+const NukoSidebarBotKey = Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(200));
+const NukoSidebarBotKeys = Schema.Array(NukoSidebarBotKey).check(Schema.isMaxLength(500));
+
+export const NUKO_SIDEBAR_SECTION_NAME_MAX = 60;
+
+export const NukoSidebarSection = Schema.Struct({
+  id: Id,
+  name: Schema.String.check(Schema.isMaxLength(NUKO_SIDEBAR_SECTION_NAME_MAX)),
+  collapsed: Schema.optional(Schema.Boolean),
+  /** Its Bots, top to bottom. */
+  bots: NukoSidebarBotKeys,
+});
+export type NukoSidebarSection = typeof NukoSidebarSection.Type;
+
+/**
+ * How Julio arranged the Bot roster: his sections, the order of Bots outside any section, and
+ * the Bots he hid. Pins are the threads' own pins. Every server with a Bot keeps a copy and
+ * clients show the newest, so a machine that is offline does not lose the arrangement.
+ */
+export const NukoSidebarLayout = Schema.Struct({
+  updatedAt: IsoDateTime,
+  sections: Schema.Array(NukoSidebarSection).check(Schema.isMaxLength(50)),
+  /** Bots outside any section, in Julio's order. Bots missing here follow in reporting order. */
+  unassigned: NukoSidebarBotKeys,
+  hidden: NukoSidebarBotKeys,
+});
+export type NukoSidebarLayout = typeof NukoSidebarLayout.Type;
+
+const canonicalLayout = (layout: NukoSidebarLayout) =>
+  JSON.stringify(layout, (_key, value: unknown) =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : value,
+  );
+
+const savedAt = (layout: NukoSidebarLayout) => {
+  const at = Date.parse(layout.updatedAt);
+  return Number.isNaN(at) ? Number.NEGATIVE_INFINITY : at;
+};
+
+/**
+ * Orders two copies of the layout: the later save wins, and two saves stamped the same moment on
+ * different devices are ordered by their content, so every server and client picks the same one.
+ */
+export function compareNukoSidebarLayouts(a: NukoSidebarLayout, b: NukoSidebarLayout): number {
+  const byTime = savedAt(a) - savedAt(b);
+  if (byTime !== 0) return byTime;
+  const left = canonicalLayout(a);
+  const right = canonicalLayout(b);
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 export class NukoBotChatError extends Schema.TaggedError<NukoBotChatError>()("NukoBotChatError", {
   message: Schema.String,
 }) {}
@@ -161,6 +214,8 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
   recordSeen: "nuko.botChat.recordSeen",
+  sidebarLayout: "nuko.botChat.sidebarLayout",
+  setSidebarLayout: "nuko.botChat.setSidebarLayout",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -192,6 +247,19 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: Schema.Void,
     error,
   }),
+  /** Null until someone arranges the roster on this server. */
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.sidebarLayout, {
+    payload: Schema.Struct({}),
+    success: Schema.NullOr(NukoSidebarLayout),
+    error,
+    stream: true,
+  }),
+  /** Keeps the newer of the stored layout and this one, and returns what it kept. */
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout, {
+    payload: NukoSidebarLayout,
+    success: NukoSidebarLayout,
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
@@ -200,10 +268,12 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
   // Anyone who can read the chat can say they saw it.
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: AuthOrchestrationOperateScope,
 } as const;
 
 export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.subscribe]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: AuthOrchestrationReadScope,
   ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
@@ -213,4 +283,6 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: "nukoBotChat",
 } as const;
