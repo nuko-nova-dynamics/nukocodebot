@@ -87,7 +87,7 @@ export const listWatchers = (sql: SqlClient.SqlClient) =>
     Effect.map((rows) => rows.flatMap((row) => fromRow(row) ?? [])),
   );
 
-/** A changed source starts reading from now, so old events never arrive late. */
+/** The caller sets where reading starts, so events after the save are never missed. */
 export const upsertWatcher = (
   sql: SqlClient.SqlClient,
   input: {
@@ -96,14 +96,14 @@ export const upsertWatcher = (
     readonly source: WatchSource;
     readonly filters: ReadonlyArray<ScheduledTaskWebhookFilter>;
     readonly dailyCap: number;
+    readonly cursor: WatchCursor;
   },
 ) => sql`
-  INSERT INTO nuko_watchers (task_id, bot_thread_id, source_json, filters_json, daily_cap)
+  INSERT INTO nuko_watchers (task_id, bot_thread_id, source_json, filters_json, daily_cap, cursor_json)
   VALUES (${input.taskId}, ${input.botThreadId}, ${JSON.stringify(input.source)},
-    ${JSON.stringify(input.filters)}, ${input.dailyCap})
+    ${JSON.stringify(input.filters)}, ${input.dailyCap}, ${JSON.stringify(input.cursor)})
   ON CONFLICT (task_id) DO UPDATE SET
-    cursor_json = CASE WHEN nuko_watchers.source_json = excluded.source_json
-      THEN nuko_watchers.cursor_json ELSE NULL END,
+    cursor_json = excluded.cursor_json,
     bot_thread_id = excluded.bot_thread_id,
     source_json = excluded.source_json,
     filters_json = excluded.filters_json,

@@ -149,13 +149,18 @@ const toWatcher = (record: WatcherRecord, today: string): Watcher => ({
 
 /** Why a routine cannot take a watcher's events, if it cannot. */
 const watcherRoutineProblem = (task: ScheduledTask): string | null => {
-  if (task.schedule.type !== "webhook") {
+  const schedule = task.schedule;
+  if (schedule.type !== "webhook") {
     return "A watcher feeds a webhook routine. Save the routine with schedule {type:'webhook'} first.";
   }
-  if (task.schedule.signature !== null) {
+  if (schedule.signature !== null) {
     return "This routine checks a webhook signature, which a watcher's events do not carry. Save it without one.";
   }
-  if (!/\{\{\s*(body|request)\s*\}\}/u.test(task.prompt)) {
+  // The watcher's own filters decide; the routine's would judge, merge or drop whole batches.
+  if ((schedule.filters?.length ?? 0) > 0 || schedule.dedupe !== undefined) {
+    return "This routine has webhook filters or dedupe. Put filters on the watcher and save the routine without them.";
+  }
+  if (!/\{\{\s*(body|request)\b[^}]*\}\}/u.test(task.prompt)) {
     return "The routine's prompt must say where the events go with {{body}}.";
   }
   return null;
@@ -208,12 +213,20 @@ const make = Effect.gen(function* () {
       if (!Number.isInteger(dailyCap) || dailyCap < 1 || dailyCap > WATCH_MAX_DAILY_CAP) {
         return yield* fail(`dailyCap is a whole number from 1 to ${WATCH_MAX_DAILY_CAP}.`);
       }
+      const records = yield* listWatchers(sql).pipe(
+        Effect.mapError(() => fail("Could not read watchers.")),
+      );
+      const previous = records.find((record) => record.taskId === input.taskId)?.cursor ?? null;
+      const cursor = yield* startCursor(input.source, previous).pipe(
+        Effect.mapError((error) => fail(`Could not read the source: ${error.message}`)),
+      );
       yield* upsertWatcher(sql, {
         taskId: input.taskId,
         botThreadId: input.botThreadId,
         source: input.source,
         filters: input.filters ?? existing?.filters ?? [],
         dailyCap,
+        cursor,
       }).pipe(Effect.mapError(() => fail("Could not save the watcher.")));
       const saved = (yield* list()).find((watcher) => watcher.taskId === input.taskId);
       if (saved === undefined) return yield* fail("Could not save the watcher.");
@@ -231,28 +244,23 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * Reads the source from its cursor. `start` is where reading began (repositories new to the
-   * list start now, removed ones are dropped); `cursor` is past every event read. A first read
-   * only finds where "now" is.
+   * Where reading starts for this source: a kept repository or Behest cursor keeps its place,
+   * anything new starts now, so a watcher reports only what happens after it is attached.
    */
-  const read = Effect.fn("WatcherService.read")(function* (
+  const startCursor = Effect.fn("WatcherService.startCursor")(function* (
     source: WatchSource,
-    cursor: WatchCursor | null,
-    nowMs: number,
+    previous: WatchCursor | null,
   ) {
     if (source.type === "behest") {
-      const after = cursor?.type === "behest" ? cursor.after : null;
-      const answer = readBehest(yield* runner.run(behestCommand(after ?? "latest")));
-      return after === null
-        ? { events: [], start: answer.cursor, cursor: answer.cursor }
-        : { ...answer, start: { type: "behest", after } satisfies WatchCursor };
+      if (previous?.type === "behest") return previous;
+      return readBehest(yield* runner.run(behestCommand("latest"))).cursor;
     }
-    const known = cursor?.type === "github" ? cursor.repos : {};
+    const known = previous?.type === "github" ? previous.repos : {};
     const fresh = githubStart(
       source.repos.filter((repo) => known[repo] === undefined),
-      nowMs,
+      DateTime.toEpochMillis(yield* DateTime.now),
     );
-    const start: WatchCursor = {
+    return {
       type: "github",
       repos: Object.fromEntries(
         source.repos.map((repo) => [
@@ -260,16 +268,37 @@ const make = Effect.gen(function* () {
           known[repo] ?? (fresh.type === "github" ? fresh.repos[repo]! : { since: "", seen: [] }),
         ]),
       ),
-    };
+    } satisfies WatchCursor;
+  });
+
+  /**
+   * Reads the source from its cursor. `start` is where reading began; `cursor` is past every
+   * event read. A GitHub repository that fails keeps its place and is named in `errors`.
+   */
+  const read = Effect.fn("WatcherService.read")(function* (
+    source: WatchSource,
+    cursor: WatchCursor | null,
+  ) {
+    const start = yield* startCursor(source, cursor);
+    if (start.type === "behest") {
+      if (cursor?.type !== "behest") return { events: [], start, cursor: start, errors: [] };
+      const answer = readBehest(yield* runner.run(behestCommand(start.after)));
+      return { ...answer, start, errors: [] };
+    }
+    if (source.type !== "github") return { events: [], start, cursor: start, errors: [] };
     let current = start;
     const events: Array<WatchRead["events"][number]> = [];
+    const errors: Array<string> = [];
     for (const repo of source.repos) {
-      if (known[repo] === undefined) continue;
-      const answer = readGithub(
-        current,
-        repo,
-        yield* runner.run(githubCommand(repo, current.repos[repo]!.since)),
+      const answer = yield* runner.run(githubCommand(repo, current.repos[repo]!.since)).pipe(
+        Effect.map((stdout) => readGithub(current, repo, stdout)),
+        Effect.catchCause((cause) => {
+          const error = Cause.squash(cause);
+          errors.push(`${repo}: ${error instanceof Error ? error.message : String(error)}`);
+          return Effect.succeed(null);
+        }),
       );
+      if (answer === null) continue;
       // Each event's cursor names only its own repository, so a stop mid-list keeps the rest.
       events.push(
         ...answer.events.map(({ event, cursor: next }) => ({
@@ -282,7 +311,7 @@ const make = Effect.gen(function* () {
       );
       current = answer.cursor as typeof start;
     }
-    return { events, start, cursor: current as WatchCursor };
+    return { events, start, cursor: current as WatchCursor, errors };
   });
 
   const pollOne = Effect.fn("WatcherService.pollOne")(function* (
@@ -290,14 +319,13 @@ const make = Effect.gen(function* () {
     task: ScheduledTask,
     now: string,
   ) {
-    const nowMs = Date.parse(now);
     const today = utcDay(now);
     const runsToday = watcher.capDay === today ? watcher.capCount : 0;
     if (runsToday >= watcher.dailyCap) return;
     const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
       recordPoll(sql, watcher.taskId, { at: now, ...fields });
 
-    const answer = yield* read(watcher.source, watcher.cursor, nowMs).pipe(
+    const answer = yield* read(watcher.source, watcher.cursor).pipe(
       Effect.catchCause((cause) => {
         const error = Cause.squash(cause);
         return record({
@@ -306,6 +334,7 @@ const make = Effect.gen(function* () {
       }),
     );
     if (answer === null) return;
+    const readError = answer.errors.length === 0 ? null : clipError(answer.errors.join("; "));
 
     // Events are consumed in order; matches past one batch stay unread for the next run.
     let cursor: WatchCursor = answer.start;
@@ -324,7 +353,7 @@ const make = Effect.gen(function* () {
     if (!more) cursor = answer.cursor;
 
     if (matched.length === 0) {
-      yield* record({ cursor, error: null });
+      yield* record({ cursor, error: readError });
       return;
     }
     const [tokenRow] = yield* sql<{ webhook_token: string | null }>`
@@ -356,10 +385,10 @@ const make = Effect.gen(function* () {
         capDay: today,
         capCount: runsToday + 1,
         deliveredAt: now,
-        error: null,
+        error: readError,
       });
-    } else if (outcome === "duplicate" || outcome === "filtered" || outcome === "coalesced") {
-      yield* record({ cursor, error: null });
+    } else if (outcome === "duplicate") {
+      yield* record({ cursor, error: readError });
     } else if (outcome === "prompt_too_long") {
       yield* record({
         cursor,
@@ -395,15 +424,9 @@ const make = Effect.gen(function* () {
           yield* recordPoll(sql, watcher.taskId, { at: now, error: problem });
           continue;
         }
-        // Read only when the routine would start now, so no event is lost to its own limits.
-        const active = yield* activeOccurrences(sql, watcher.taskId);
-        if (
-          active.some(
-            (run) => nowMs - Date.parse(run.startedAt) < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
-          )
-        ) {
-          continue;
-        }
+        // Read only when the routine would start now, so no event is lost to its own limits:
+        // a run still open (however old) or the hourly limit would skip the delivery.
+        if ((yield* activeOccurrences(sql, watcher.taskId)).length > 0) continue;
         if (!webhookApproved(owner.approvedTrigger)) {
           const last = yield* lastStartedAt(sql, watcher.taskId);
           if (last !== null && nowMs - Date.parse(last) < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS)
