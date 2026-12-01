@@ -160,6 +160,11 @@ async function startHindsight() {
       response.end(JSON.stringify({ success: true, memory_units_deleted: 1 }));
       return;
     }
+    // A save without Undo looks for older copies to replace.
+    if (path.endsWith("/recall")) {
+      response.end(JSON.stringify({ results: [] }));
+      return;
+    }
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     retained.push({ bank, documentId: body.items[0].document_id });
     response.end(JSON.stringify({ success: true, bank_id: bank, items_count: 1, async: false }));

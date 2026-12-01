@@ -38,8 +38,8 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
       return Effect.gen(function* () {
         while (box.items.length > 0) {
           const batch = box.items.slice(0, options.batchSize);
-          for (const { id } of batch) inFlight.add(id);
-          markAttempted(batch.map(({ id }) => id));
+          for (const item of batch) inFlight.set(item.id, { key, item });
+          for (const item of batch) attempted.add(item);
           const sent = yield* Effect.result(options.send(key, batch)).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -88,17 +88,11 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
       Effect.asVoid,
     );
 
-  // Ids in a batch being sent: too late to take back, maybe not held by the engine yet.
-  const inFlight = new Set<string>();
-  // Ids sent at least once. A send that timed out may still have reached the engine.
-  const attempted = new Set<string>();
-  const markAttempted = (ids: Iterable<string>) => {
-    for (const id of ids) attempted.add(id);
-    for (const id of attempted) {
-      if (attempted.size <= ACCEPTED_LIMIT) break;
-      attempted.delete(id);
-    }
-  };
+  // The batch being sent: too late to take back, maybe not held by the engine yet.
+  const inFlight = new Map<string, { readonly key: K; readonly item: T }>();
+  // Items sent at least once, kept as long as the item is. A send that timed out may still have
+  // reached the engine.
+  const attempted = new WeakSet<T>();
 
   /**
    * Takes an item out of the outbox. `queued`: it was never sent, so the engine cannot hold it.
@@ -108,10 +102,10 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
   const cancel = (key: K, id: string): "queued" | "attempted" | "sending" | "absent" => {
     if (inFlight.has(id)) return "sending";
     const box = outboxes.get(key);
-    const before = box?.items.length ?? 0;
-    if (box !== undefined) box.items = box.items.filter((item) => item.id !== id);
-    if ((box?.items.length ?? 0) === before) return "absent";
-    return attempted.has(id) ? "attempted" : "queued";
+    const taken = box?.items.find((item) => item.id === id);
+    if (box === undefined || taken === undefined) return "absent";
+    box.items = box.items.filter((item) => item !== taken);
+    return attempted.has(taken) ? "attempted" : "queued";
   };
 
   const enqueue = Effect.fn("NukoMemory.outbox")(function* (key: K, items: ReadonlyArray<T>) {
@@ -131,5 +125,14 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
     }
     yield* drain(key, outbox);
   });
-  return Object.assign(enqueue, { cancel });
+  /** What is still waiting to reach the engine under `key`, including what is being sent. */
+  const pending = (key: K): ReadonlyArray<T> => {
+    const queued = outboxes.get(key)?.items ?? [];
+    // A full outbox can drop an item while its send is still running.
+    const sending = [...inFlight.values()].flatMap((entry) =>
+      entry.key === key && !queued.includes(entry.item) ? [entry.item] : [],
+    );
+    return [...queued, ...sending];
+  };
+  return Object.assign(enqueue, { cancel, pending });
 }

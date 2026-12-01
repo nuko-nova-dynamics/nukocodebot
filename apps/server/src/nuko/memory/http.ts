@@ -10,7 +10,7 @@ export class MemoryServiceUnreachable extends Schema.TaggedError<MemoryServiceUn
 
 /**
  * Sends a JSON request to a memory service and returns the JSON body of a 2xx response.
- * `emptyOn404` stands in for the body of a 404. A DELETE sends no body.
+ * `emptyOn404` stands in for the body of a 404. A GET or DELETE sends no body.
  */
 export const sendJson = Effect.fn("NukoMemory.sendJson")(function* (request: {
   readonly url: URL;
@@ -18,19 +18,15 @@ export const sendJson = Effect.fn("NukoMemory.sendJson")(function* (request: {
   readonly body: object;
   readonly timeoutMs: number;
   readonly emptyOn404?: unknown;
-  readonly method?: "POST" | "DELETE";
+  readonly method?: "POST" | "PATCH" | "GET" | "DELETE";
 }) {
-  const base =
-    request.method === "DELETE"
-      ? HttpClientRequest.delete(request.url)
-      : HttpClientRequest.post(request.url);
+  const method = request.method ?? "POST";
+  const base = HttpClientRequest.make(method)(request.url);
+  const bodyless = method === "GET" || method === "DELETE";
   return yield* (
     request.key === undefined ? base : HttpClientRequest.bearerToken(base, request.key)
   ).pipe(
-    (http) =>
-      request.method === "DELETE"
-        ? Effect.succeed(http)
-        : HttpClientRequest.bodyJson(http, request.body),
+    (http) => (bodyless ? Effect.succeed(http) : HttpClientRequest.bodyJson(http, request.body)),
     Effect.flatMap((http) =>
       HttpClient.HttpClient.use((client) => HttpClient.withScope(client).execute(http)),
     ),

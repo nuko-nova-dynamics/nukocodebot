@@ -46,19 +46,23 @@ it.live(
         { listBots: () => Effect.succeed([chiefId, threadId, otherId]) },
       );
 
+      // A fact that ended comes after those still true.
       expect(yield* memory.recall(threadId, "When did the deploy target change?")).toEqual({
         matches: [
-          fromGraphiti(
-            "own",
-            "The deploy target is Fly.io. (true from 2026-11-01 15:00 UTC until 2026-11-20)",
-            threadId,
-          ),
+          fromGraphiti("own", "The deploy target is Railway. (true since 2026-11-20)", threadId),
           fromGraphiti(
             "shared",
             "Releases ship on Thursdays. (learned 2026-11-28 10:00 UTC)",
             otherId,
           ),
-          fromGraphiti("own", "The deploy target is Railway. (true since 2026-11-20)", threadId),
+          {
+            ...fromGraphiti(
+              "own",
+              "The deploy target is Fly.io. (true from 2026-11-01 15:00 UTC until 2026-11-20)",
+              threadId,
+            ),
+            stale: "ended",
+          },
         ],
         unavailable: [],
       });
@@ -67,12 +71,16 @@ it.live(
         "nuko-shared",
       ]);
 
-      expect((yield* memory.recall(chiefId, "Plumber")).matches).toContainEqual(
-        fromGraphiti("own", "Tom booked the plumber. (no longer true since 2026-11-27)", otherId),
-      );
-      expect((yield* memory.recall(chiefId, "Plumber", otherId)).matches).toEqual([
-        fromGraphiti("own", "Tom booked the plumber. (no longer true since 2026-11-27)", otherId),
-      ]);
+      const plumber = {
+        ...fromGraphiti(
+          "own",
+          "Tom booked the plumber. (no longer true since 2026-11-27)",
+          otherId,
+        ),
+        stale: "ended",
+      };
+      expect((yield* memory.recall(chiefId, "Plumber")).matches).toContainEqual(plumber);
+      expect((yield* memory.recall(chiefId, "Plumber", otherId)).matches).toEqual([plumber]);
     }),
 );
 
@@ -227,5 +235,123 @@ it.effect("adds Graphiti's facts to the turn and gives up on it after its budget
     yield* Effect.promise(() => graphiti.requested);
     yield* TestClock.adjust("2 seconds");
     expect(yield* Fiber.join(turn)).toBe("Prompt\n\n[Bot memory is unavailable for this turn.]");
+  }),
+);
+
+it.live("ends the facts that repeat a line the Bot forgets, as of now", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    graphiti.facts.set("nuko-shared", [
+      {
+        fact: "The deploy target is still Railway.",
+        valid_at: null,
+        invalid_at: null,
+        created_at: "2026-11-28T10:00:00+00:00",
+      },
+    ]);
+    // Due to end later, so still true now.
+    graphiti.facts.get("nuko-bot-bot-acme")?.push({
+      uuid: "edge-railway-until",
+      fact: "The deploy target is Railway",
+      valid_at: "2026-11-20T00:00:00+00:00",
+      invalid_at: "2099-01-01T00:00:00+00:00",
+      created_at: "2026-11-29T07:54:55+00:00",
+    });
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot));
+
+    const receipt = yield* memory.forget(
+      threadId,
+      "The deploy target is Railway. (true since 2026-11-20)",
+      "Moved to Fly.",
+    );
+
+    expect(graphiti.ends).toEqual(
+      ["edge-railway", "edge-railway-until"].map((uuid) => ({
+        group: "nuko-bot-bot-acme",
+        uuid,
+        reason: "Moved to Fly.",
+      })),
+    );
+    // The shared fact has no id: the service predates forgetting.
+    expect(receipt).toEqual({
+      forgotten: [
+        { engine: "graphiti", memory: "own", text: "The deploy target is Railway." },
+        { engine: "graphiti", memory: "own", text: "The deploy target is Railway" },
+      ],
+      unavailable: ["Graphiti's service is older than forgetting (update scripts/nuko/graphiti)."],
+    });
+  }),
+);
+
+it.live(
+  "takes back a save Graphiti has not received, and says it may still hold one it was sent",
+  () =>
+    Effect.gen(function* () {
+      const graphiti = yield* graphitiFixture;
+      const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+        background: inline,
+      });
+
+      graphiti.setMode("down");
+      yield* memory.remember(threadId, "The staging deletion is running.");
+      graphiti.setMode("up");
+      const receipt = yield* memory.forget(threadId, "The staging deletion is running.", "Done.");
+      // The next save sends what is still queued; the forgotten one is no longer there.
+      yield* memory.remember(threadId, "Acme deploys on Thursdays.");
+
+      // The failed send may have reached Graphiti, so the line is not reported gone.
+      expect(receipt).toEqual({
+        forgotten: [],
+        unavailable: [
+          "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.",
+        ],
+      });
+      expect(graphiti.episodes.map(({ body }) => body)).toEqual(["Acme deploys on Thursdays."]);
+    }),
+);
+
+it.live("takes back a queued shared save from a Bot whose name has quotes", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    let saves = 0;
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+      botName: () => Effect.succeed("Release “West”"),
+      // The first save holds Graphiti's line open; the second then waits in the outbox, never sent.
+      background: (write) => (saves++ === 0 ? Effect.forkDetach(write) : write),
+    });
+
+    graphiti.setMode("stalled");
+    yield* memory.share(threadId, "Acme deploys on Thursdays.");
+    yield* Effect.promise(() => graphiti.requested);
+    yield* memory.share(threadId, "The staging deletion is running.");
+    graphiti.setMode("up");
+    const receipt = yield* memory.forget(threadId, "The staging deletion is running.", "Done.");
+
+    expect(receipt.forgotten).toContainEqual({
+      engine: "graphiti",
+      memory: "shared",
+      text: "The staging deletion is running.",
+    });
+  }),
+);
+
+it.live("ages a status line from when Graphiti learned it, not when the work began", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    graphiti.facts.set("nuko-shared", [
+      {
+        fact: "The production migration is running.",
+        valid_at: "2026-01-01T00:00:00+00:00",
+        invalid_at: null,
+        // Learned after any run of this test, so never more than a day old.
+        created_at: "2099-01-01T00:00:00+00:00",
+      },
+    ]);
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot));
+
+    const { matches } = yield* memory.recall(threadId, "migration");
+    expect(matches.find(({ text }) => text.startsWith("The production migration"))?.stale).toBe(
+      undefined,
+    );
   }),
 );
