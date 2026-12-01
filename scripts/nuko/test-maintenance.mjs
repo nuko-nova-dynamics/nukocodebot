@@ -11,6 +11,7 @@ import {
   gitFetch,
   job,
   json,
+  lineStamper,
   pointLink,
   refreshMaintenance,
 } from "./maintenance.ts";
@@ -35,6 +36,20 @@ NodeTest.test("build pointers can be switched and restored", () => {
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
+});
+
+NodeTest.test("each server log line starts with its prefix, even when split across writes", () => {
+  const stamper = lineStamper(() => "2026-12-01T02:48:50.000Z 60783520ad");
+  NodeAssert.strict.equal(
+    stamper.write("first\r\nsec"),
+    "2026-12-01T02:48:50.000Z 60783520ad first\n",
+  );
+  NodeAssert.strict.equal(
+    stamper.write("ond\nthi"),
+    "2026-12-01T02:48:50.000Z 60783520ad second\n",
+  );
+  NodeAssert.strict.equal(stamper.flush(), "2026-12-01T02:48:50.000Z 60783520ad thi\n");
+  NodeAssert.strict.equal(stamper.flush(), "");
 });
 
 NodeTest.test("only accepted upstream main history can be installed", () => {

@@ -41,6 +41,6 @@ try {
         Move-Item -LiteralPath $temp -Destination (Join-Path $folder "$request.json")
     }
     if ((Test-Path $log) -and (Get-Item $log).Length -ge 1MB) { Clear-Content $log }
-    Add-Content $log $_.Exception.Message
+    Add-Content $log ('{0} launcher {1}: {2}' -f [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'), $Action, $_.Exception.Message)
     throw
 }
