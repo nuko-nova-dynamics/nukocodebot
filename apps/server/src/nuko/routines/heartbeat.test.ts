@@ -385,7 +385,7 @@ it.effect("a heartbeat with no projects leaves the projects line out", () => {
 });
 
 it.effect(
-  "the chief's heartbeat shows a catch-up failure only until it was sent or a heartbeat saw it",
+  "the chief's heartbeat shows a maintenance failure only until it was sent or a heartbeat saw it",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -393,28 +393,28 @@ it.effect(
       const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-heartbeat-" });
       const queue = path.join(home, "maintenance-failures");
       yield* fs.makeDirectory(queue);
-      const writeLast = (kind: string, result: object) =>
-        fs.makeDirectory(path.join(home, kind), { recursive: true }).pipe(
-          Effect.andThen(
-            fs.writeFileString(
-              path.join(home, kind, "last.json"),
-              JSON.stringify({
-                id: "67c019ba-59cb-4d62-9f61-d077cabcbac5",
-                night: "2026-11-30",
-                at: "2026-11-30T09:16:00.000Z",
-                status: "failed",
-                step: "Merge upstream main",
-                reason: "Conflict.",
-                logPath: path.join(home, kind, "nightly.log"),
-                commit: null,
-                upstream: { main: null },
-                ...result,
-              }),
-            ),
-          ),
-        );
-      yield* writeLast("catch-up", {});
-      yield* writeLast("update", { status: "ok", step: null, reason: null });
+      // `at` is when the job started; the file's write time is when its result was recorded.
+      const writeLast = (kind: string, writtenAt: string, result: object) =>
+        Effect.gen(function* () {
+          const file = path.join(home, kind, "last.json");
+          yield* fs.makeDirectory(path.join(home, kind), { recursive: true });
+          yield* fs.writeFileString(
+            file,
+            JSON.stringify({
+              id: "67c019ba-59cb-4d62-9f61-d077cabcbac5",
+              night: "2026-11-30",
+              at: "2026-11-30T09:10:00.000Z",
+              status: "failed",
+              step: "Merge upstream main",
+              reason: "Conflict.",
+              logPath: path.join(home, kind, "nightly.log"),
+              commit: null,
+              upstream: { main: null },
+              ...result,
+            }),
+          );
+          yield* fs.utimes(file, new Date(writtenAt), new Date(writtenAt));
+        });
 
       const world = makeRoutineWorld();
       world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
@@ -422,7 +422,20 @@ it.effect(
         world,
         Effect.gen(function* () {
           yield* TestClock.setTime(Date.parse("2026-11-30T09:00:00.000Z"));
-          const { routines } = yield* services;
+          const { routines, scheduled } = yield* services;
+          const catchUp = yield* routines.save(
+            { botThreadId: botId, title: "Nightly catch-up", prompt: "Catch up with upstream." },
+            { kind: "bot" },
+          );
+          const catchUpRun = yield* runOnce(world, catchUp.task.id, "Merge failed.", "failed");
+          yield* writeLast("catch-up", "2026-11-30T09:16:00.000Z", {
+            threadId: catchUpRun.threadId,
+          });
+          yield* writeLast("update", "2026-11-30T09:16:00.000Z", {
+            status: "ok",
+            step: null,
+            reason: null,
+          });
           const heartbeat = yield* routines.save(
             { botThreadId: botId, kind: "heartbeat" },
             { kind: "bot" },
@@ -436,10 +449,29 @@ it.effect(
           yield* TestClock.setTime(Date.parse("2026-11-30T10:00:00.000Z"));
           const first = yield* textOf;
           assert.include(first, 'catch-up failed for 2026-11-30 at "Merge upstream main"');
-          // The previous heartbeat already saw it.
+          assert.include(first, '"Nightly catch-up": failed at');
+          // The previous heartbeat already saw it, as the catch-up routine's result too.
           const second = yield* textOf;
           assert.notInclude(second, "catch-up failed");
+          assert.notInclude(second, "Nightly catch-up");
           assert.include(second, "- Nuko: service update ok for 2026-11-30.");
+
+          // An update that started before a heartbeat and failed while it ran is new to the next.
+          yield* TestClock.setTime(Date.parse("2026-11-30T11:00:00.000Z"));
+          yield* scheduled.runNow({ id: heartbeat.task.id });
+          const running = world.launched.at(-1)!.threadId!;
+          yield* writeLast("update", "2026-11-30T11:10:00.000Z", {
+            at: "2026-11-30T10:50:00.000Z",
+            step: "Restart the service",
+          });
+          yield* TestClock.setTime(Date.parse("2026-11-30T11:20:00.000Z"));
+          const settled = world.finishRun(running, "completed", "NOTHING TO REPORT");
+          yield* routines.handleRunSettled({
+            threadId: running,
+            runId: settled.id,
+            outcome: "completed",
+          });
+          assert.include(yield* textOf, 'service update failed for 2026-11-30 at "Restart');
         }),
       ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
 

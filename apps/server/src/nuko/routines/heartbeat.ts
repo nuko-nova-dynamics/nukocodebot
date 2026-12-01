@@ -114,6 +114,8 @@ interface MaintenanceResult {
   readonly night: string;
   readonly at: string;
   readonly step: string | null;
+  /** The catch-up routine run that failed, when it ran as one. */
+  readonly threadId?: string | undefined;
 }
 
 const maintenanceLine = (name: string, result: MaintenanceResult | null) =>
@@ -126,6 +128,7 @@ const maintenanceLine = (name: string, result: MaintenanceResult | null) =>
 /**
  * A failure stays in its job's last result until the job next runs. It is news only when it was
  * not sent to the chief yet and the previous heartbeat started before it was recorded.
+ * `at` is when the job started, so the result file's write time says when it failed.
  */
 const maintenanceFailureIsNew = Effect.fn("Heartbeat.maintenanceFailureIsNew")(function* (
   kind: "catch-up" | "update",
@@ -141,27 +144,41 @@ const maintenanceFailureIsNew = Effect.fn("Heartbeat.maintenanceFailureIsNew")(f
     (yield* fs.exists(path.join(queue, `sent-${result.night}-${kind}`))) ||
     (yield* fs.exists(path.join(queue, `sent-${result.night}`)));
   if (sent) return false;
-  // A time that does not parse counts as new.
-  return (
-    previousHeartbeatAt === null || !(Date.parse(result.at) <= Date.parse(previousHeartbeatAt))
+  if (previousHeartbeatAt === null) return true;
+  const written = yield* fs.stat(path.join(baseDir, kind, "last.json")).pipe(
+    Effect.map((info) => Option.getOrUndefined(info.mtime)?.getTime() ?? Number.NaN),
+    Effect.orElseSucceed(() => Number.NaN),
   );
+  const recordedAt = Number.isNaN(written)
+    ? Date.parse(result.at)
+    : Math.max(written, Date.parse(result.at));
+  // A time that does not parse counts as new.
+  return !(recordedAt <= Date.parse(previousHeartbeatAt));
 });
 
 const maintenanceLines = Effect.fn("Heartbeat.maintenanceLines")(function* (
   previousHeartbeatAt: string | null,
 ) {
   const { catchUp, update } = yield* readMaintenanceResults();
-  const line = (kind: "catch-up" | "update", name: string, result: MaintenanceResult | null) =>
-    result?.status === "failed"
-      ? maintenanceFailureIsNew(kind, result, previousHeartbeatAt).pipe(
-          Effect.orElseSucceed(() => true),
-          Effect.map((isNew) => (isNew ? [maintenanceLine(name, result)] : [])),
-        )
-      : Effect.succeed([maintenanceLine(name, result)]);
-  return [
+  const hiddenRuns = new Set<string>();
+  const line = Effect.fnUntraced(function* (
+    kind: "catch-up" | "update",
+    name: string,
+    result: MaintenanceResult | null,
+  ) {
+    if (result?.status !== "failed") return [maintenanceLine(name, result)];
+    const isNew = yield* maintenanceFailureIsNew(kind, result, previousHeartbeatAt).pipe(
+      Effect.orElseSucceed(() => true),
+    );
+    if (isNew) return [maintenanceLine(name, result)];
+    if (result.threadId !== undefined) hiddenRuns.add(result.threadId);
+    return [];
+  });
+  const lines = [
     ...(yield* line("catch-up", "catch-up", catchUp)),
     ...(yield* line("update", "service update", update)),
   ];
+  return { lines, hiddenRuns };
 });
 
 /** The Bot's state a heartbeat run starts from. Every part is best effort: a read that fails is left out. */
@@ -195,12 +212,11 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     last_result_kind: string | null;
     last_result_text: string | null;
     last_result_at: string | null;
-    last_run_started_at: string | null;
+    last_result_started_at: string | null;
+    last_result_thread_id: string | null;
   }>`
     SELECT r.task_id, t.title, r.last_result_kind, r.last_result_text, r.last_result_at,
-      (SELECT MAX(runs.started_at) FROM nuko_routine_runs AS runs
-        WHERE runs.task_id = r.task_id AND runs.thread_id = r.last_result_thread_id)
-        AS last_run_started_at
+      r.last_result_started_at, r.last_result_thread_id
     FROM nuko_routines AS r JOIN scheduled_tasks AS t ON t.task_id = r.task_id
     WHERE r.bot_thread_id = ${input.botThreadId} AND r.disabled_reason IS NULL
     ORDER BY t.title
@@ -211,7 +227,7 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
       : { kind: row.last_result_kind, text: row.last_result_text ?? "", at: row.last_result_at };
   const own = rows.find((row) => row.task_id === input.taskId);
   // What the previous heartbeat saw was read when it started; its settle time is the fallback.
-  const previousHeartbeatAt = own?.last_run_started_at ?? own?.last_result_at ?? null;
+  const previousHeartbeatAt = own?.last_result_started_at ?? own?.last_result_at ?? null;
   // Only the chief hears about Nuko's nightly jobs, so only its heartbeat reads them.
   const maintenance =
     config?.chief === true
@@ -232,6 +248,8 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
           Effect.orElseSucceed(() => null),
         )
       : null;
+  // A catch-up failure that is not new is not new as the catch-up routine's result either.
+  const hiddenRuns = maintenance?.hiddenRuns ?? new Set<string>();
   const snapshot: HeartbeatSnapshot = {
     at: DateTime.formatIso(yield* DateTime.now),
     // The config also carries recently closed items for the Bot's panel; none is owed a report.
@@ -239,10 +257,14 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     openWorkHidden: config?.openWorkHidden ?? 0,
     projects,
     routines: rows
-      .filter((row) => row.task_id !== input.taskId)
+      .filter(
+        (row) =>
+          row.task_id !== input.taskId &&
+          (row.last_result_thread_id === null || !hiddenRuns.has(row.last_result_thread_id)),
+      )
       .map((row) => ({ title: row.title, result: result(row) })),
     lastHeartbeat: own === undefined ? null : result(own),
-    nuko: maintenance,
+    nuko: maintenance?.lines ?? null,
   };
   return snapshot;
 });
