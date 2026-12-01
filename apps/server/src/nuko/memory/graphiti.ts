@@ -55,6 +55,8 @@ const botGroup = (bot: ThreadId) =>
 const saveGroup = (bot: ThreadId, memory: "own" | "shared") =>
   memory === "own" ? botGroup(bot) : SHARED_GROUP;
 const savedEpisodeId = (bot: ThreadId, saveId: string) => `saved-${bot}-${saveId}`;
+const SHARED_SAYS = "shared this with every bot: ";
+const SHARED_PREFIX = /^.*? shared this with every bot: /su;
 
 interface Episode {
   readonly id: string;
@@ -200,10 +202,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     yield* send(saveGroup(bot, memory), [
       {
         id: savedEpisodeId(bot, saveId ?? `${yield* Clock.currentTimeMillis}-${saves}`),
-        body: clip(
-          memory === "own" ? text : `${name} shared this with every bot: ${text}`,
-          LINE_LIMIT,
-        ),
+        body: clip(memory === "own" ? text : `${name} ${SHARED_SAYS}${text}`, LINE_LIMIT),
         source: "text",
         description: memory === "own" ? "A Nuko bot's note" : `Shared by ${name}`,
         author: bot,
@@ -250,12 +249,23 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     reason: string,
   ) {
     const group = saveGroup(bot, memory);
+    const retired: string[] = [];
+    let failure: string | undefined;
+    // A save Graphiti has not received yet would bring the line back after this.
+    for (const episode of send.pending(group)) {
+      const saved = episode.body.replace(SHARED_PREFIX, "");
+      if (episode.source !== "text" || !nearDuplicate(saved, text)) continue;
+      if (send.cancel(group, episode.id) === "sending") {
+        failure =
+          "Graphiti is still reading a save that repeats it. Forget it again in a few minutes.";
+      } else retired.push(saved);
+    }
     const found = yield* call("v1/search", { group, query: text, limit: 10 }, 10_000).pipe(
       Effect.filterOrFail(isFacts, () => "unexpected response"),
       Effect.option,
     );
     if (found._tag === "None") {
-      return { retired: [], failure: "Graphiti did not answer." } satisfies RetireResult;
+      return { retired, failure: failure ?? "Graphiti did not answer." } satisfies RetireResult;
     }
     // A fact due to end later is still true now.
     const now = yield* Clock.currentTimeMillis;
@@ -264,8 +274,6 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         !(fact.invalid_at !== null && Date.parse(fact.invalid_at) <= now) &&
         nearDuplicate(fact.fact, text),
     );
-    const retired: string[] = [];
-    let failure: string | undefined;
     for (const fact of matches) {
       if (fact.uuid === undefined) {
         failure = "Graphiti's service is older than forgetting (update scripts/nuko/graphiti).";

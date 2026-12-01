@@ -8,9 +8,9 @@ const DATE_SUFFIX = /\s*\((?:true from|true since|no longer true since|learned) 
 const STATUS =
   /\b(?:is|are|was|were) (?:still |now |currently )?(?:(?:running|in progress|in flight|underway|ongoing|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|(?:pending|queued)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|waiting(?=\s*(?:$|[.,;:!)]|(?:on|for|since|until)\b)))/iu;
 
-// Words that change no fact, so "the hold is still on" repeats "hold is on".
+// Words that change no fact. "on" is not one: "on" and "off" are two states.
 const FILLER = new Set(
-  "a an the is are was were be been on of to in at for still now currently also just that this it its".split(
+  "a an the is are was were be been of to in at for still now currently also just that this it its".split(
     " ",
   ),
 );
@@ -33,6 +33,7 @@ const CHANGES_MEANING = new Set([
   "without",
   "nor",
   "t",
+  "off",
   "and",
   "or",
   "but",

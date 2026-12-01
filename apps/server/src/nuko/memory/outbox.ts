@@ -131,5 +131,7 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
     }
     yield* drain(key, outbox);
   });
-  return Object.assign(enqueue, { cancel });
+  /** What is still waiting to reach the engine under `key`, including what is being sent. */
+  const pending = (key: K): ReadonlyArray<T> => outboxes.get(key)?.items ?? [];
+  return Object.assign(enqueue, { cancel, pending });
 }
