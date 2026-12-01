@@ -129,6 +129,7 @@ const writeFailure = Effect.fn("test.writeMaintenanceFailure")(function* (
     readonly night?: string;
     readonly kind?: "update" | "catch-up";
     readonly status?: "ok";
+    readonly reason?: string;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -171,7 +172,7 @@ it.effect("delivers both failed jobs on one night and still honors old markers",
     const retryAfter = new Map<string, number>();
     const catchUp = yield* writeFailure(queue, 1);
     yield* deliverMaintenanceFailures(queue, [catchUp], chief, send, retryAfter);
-    const update = yield* writeFailure(queue, 2, { kind: "update" });
+    const update = yield* writeFailure(queue, 2, { kind: "update", reason: "Build failed." });
     const repeatedCatchUp = yield* writeFailure(queue, 3);
     yield* deliverMaintenanceFailures(queue, [update, repeatedCatchUp], chief, send, retryAfter);
 
@@ -181,6 +182,10 @@ it.effect("delivers both failed jobs on one night and still honors old markers",
     ]);
     expect(sent[0]?.text).toContain("Nuko catch-up failed at Run changed-file checks.");
     expect(sent[1]?.text).toContain("Nuko update failed at Run changed-file checks.");
+    // A later run can overwrite last.json, so the notice names this failure's reason and log.
+    expect(sent[1]?.text).toContain(
+      `Reason: Build failed. Log: ${path.join(queue, "nightly.log")}.`,
+    );
 
     const legacyNight = "2026-11-29";
     const legacyMarker = `sent-${legacyNight}`;

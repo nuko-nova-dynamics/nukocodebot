@@ -268,7 +268,8 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
             projectId: chief.projectId,
             commandId: CommandId.make(key),
             messageId: id,
-            text: `${summary}${upstream} Read t3_bot_nuko_status for the result, then use send_to_user to tell Julio.`,
+            // A later run can replace last.json, so the notice carries this failure's details.
+            text: `${summary}${upstream}${failed && result.reason ? ` Reason: ${result.reason}` : ""} Log: ${result.logPath}. Read t3_bot_nuko_status for the latest result, then use send_to_user to tell Julio.`,
             notification: {
               source: { kind: "system" },
               outcome: failed ? "failed" : "updated",

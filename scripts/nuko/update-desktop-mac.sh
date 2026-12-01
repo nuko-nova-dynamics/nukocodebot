@@ -19,6 +19,8 @@ publish_dir="$NUKO_DESKTOP_UPDATE_DIRECTORY/$arch"
 state="$HOME/Library/Application Support/Nuko Desktop Publisher"
 umask 077
 mkdir -p "$state/runs"
+# Runs every 30 minutes, so diagnostics are kept for two weeks.
+find "$state/runs" -type f -mtime +14 -delete 2>/dev/null || true
 exec 9>>"$state/publisher.lock"
 if ! /usr/bin/perl -e 'use Fcntl qw(:flock); flock(STDIN, LOCK_EX | LOCK_NB) or exit 1' <&9; then
   echo 'The desktop publisher is locked.' >&2

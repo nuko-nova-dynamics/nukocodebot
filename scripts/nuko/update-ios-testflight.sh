@@ -22,6 +22,8 @@ refresh_days=60
 state="$HOME/Library/Application Support/Nuko iOS Publisher"
 umask 077
 mkdir -p "$state/runs"
+# Runs every 30 minutes, so diagnostics are kept for two weeks.
+find "$state/runs" -type f -mtime +14 -delete 2>/dev/null || true
 exec 9>>"$state/publisher.lock"
 if ! /usr/bin/perl -e 'use Fcntl qw(:flock); flock(STDIN, LOCK_EX | LOCK_NB) or exit 1' <&9; then
   echo 'The iOS publisher is locked.' >&2
@@ -142,6 +144,13 @@ if [[ -f $record && $(cat "$record") == "$commit" ]] &&
   exit 0
 fi
 
+# Testers get at most one build every 3 hours, and a failing build is not retried sooner.
+attempt="$state/last-build-attempt"
+if [[ -n $(find "$attempt" -mmin -180 2>/dev/null) ]]; then
+  echo "The last TestFlight build is under 3 hours old; $commit waits for a later run."
+  exit 0
+fi
+
 verifier="$HOME/.nuko/maintenance/acceptance.ts"
 if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi
 if ! mise exec "node@$node_version" -- node "$verifier" "$repo" "$commit" "$HOME/.nuko" 2>&1 | log_details; then
@@ -149,6 +158,7 @@ if ! mise exec "node@$node_version" -- node "$verifier" "$repo" "$commit" "$HOME
   exit 1
 fi
 
+touch "$attempt"
 work=$(mktemp -d "$(dirname "$repo")/.nuko-ios-build.XXXXXX")
 git -C "$repo" worktree add --quiet --detach "$work/source" "$commit" 2>&1 | log_details
 cd "$work/source"

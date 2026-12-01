@@ -128,16 +128,21 @@ function placeJobs(build: string) {
         "@HOME@",
         home,
       );
+      // Reloading the server would stop it; its plist does not change with schedules.
       const refresh =
-        label === "com.nukonova.nuko.catch-up" &&
+        label !== service &&
         NodeFS.existsSync(target) &&
         NodeFS.readFileSync(target, "utf8") !== content;
-      NodeFS.writeFileSync(target, content);
-      if (refresh && run(repo, "launchctl", ["print", `${domain}/${label}`]).status === 0)
+      const loaded = () => run(repo, "launchctl", ["print", `${domain}/${label}`]).status === 0;
+      if (refresh && loaded()) {
         checked(repo, "launchctl", ["bootout", `${domain}/${label}`]);
-      if (run(repo, "launchctl", ["print", `${domain}/${label}`]).status !== 0) {
-        checked(repo, "launchctl", ["bootstrap", domain, target]);
+        // bootout returns before launchd forgets the job, and bootstrap fails until it does.
+        for (let i = 0; i < 10 && loaded(); i++) run(repo, "sleep", ["1"]);
+        // The old plist stays on disk, so running the installer again retries the reload.
+        if (loaded()) throw new Error(`launchd did not unload ${label}. Run the installer again.`);
       }
+      NodeFS.writeFileSync(target, content);
+      if (!loaded()) checked(repo, "launchctl", ["bootstrap", domain, target]);
     }
   }
 }

@@ -268,7 +268,7 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("checks shortly after startup and then every four hours", () => {
+  it.effect("checks shortly after startup and then every thirty minutes", () => {
     const harness = makeHarness();
 
     return Effect.scoped(
@@ -279,10 +279,10 @@ describe("DesktopUpdates", () => {
         yield* TestClock.adjust("15 seconds");
         assert.equal(harness.checkCount(), 1);
 
-        yield* TestClock.adjust("3 hours");
+        yield* TestClock.adjust("29 minutes");
         assert.equal(harness.checkCount(), 1);
 
-        yield* TestClock.adjust("1 hour");
+        yield* TestClock.adjust("1 minute");
         assert.equal(harness.checkCount(), 2);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
@@ -1494,6 +1494,125 @@ describe("DesktopUpdates under a managed policy", () => {
         yield* flushCallbacks;
 
         assert.equal(harness.downloadCount(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("installs a downloaded tailnet update once the user is idle", () => {
+    const harness = makeHarness({
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.setIdleSeconds(5);
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        yield* TestClock.adjust("1 minute");
+        assert.equal(harness.quitAndInstalls(), 0);
+
+        harness.setIdleSeconds(30);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect.each(["automatic", "manual"] as const)(
+    "does not retry a failed %s tailnet install on its own",
+    (start) => {
+      const harness = makeHarness({
+        appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+        env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+        // A failed feed check clears the install error while keeping the download.
+        checkForUpdates: Effect.fail(
+          new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+            channel: null,
+            cause: new Error("feed offline"),
+          }),
+        ),
+        quitAndInstall: Effect.fail(
+          new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+            channel: "latest",
+            isSilent: true,
+            isForceRunAfter: true,
+            cause: new Error("installer refused"),
+          }),
+        ),
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          harness.emit("update-available", { version: "1.2.4" });
+          yield* flushCallbacks;
+          harness.emit("update-downloaded", { version: "1.2.4" });
+          yield* flushCallbacks;
+          if (start === "manual") {
+            harness.setIdleSeconds(0);
+            yield* updates.install;
+            harness.setIdleSeconds(3_600);
+          }
+
+          yield* TestClock.adjust("1 hour");
+          assert.isAtLeast(harness.checkCount(), 3);
+          assert.equal(harness.quitAndInstalls(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
+  it.effect("holds a tailnet install when the user acts during the feed refresh", () => {
+    let busy = () => {};
+    const harness = makeHarness({
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+      checkForUpdates: Effect.sync(() => busy()),
+    });
+    busy = () => harness.setIdleSeconds(5);
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(harness.checkCount(), 1);
+        assert.equal(harness.quitAndInstalls(), 0);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("does not reinstall a tailnet update that did not apply", () => {
+    const harness = makeHarness({
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/arm64/\n",
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: undefined },
+      installRecord: JSON.stringify({ fromVersion: "1.2.3", targetVersion: "1.2.4" }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        yield* TestClock.adjust("1 minute");
+        assert.equal((yield* updates.getState).status, "downloaded");
+        assert.equal(harness.quitAndInstalls(), 0);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

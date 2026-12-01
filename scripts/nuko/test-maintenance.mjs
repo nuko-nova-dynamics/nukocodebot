@@ -271,3 +271,22 @@ NodeTest.test("a failed git command leaves git's message in the log and the reas
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
+
+NodeTest.test("the update job deletes its logs older than a week", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-prune-"));
+  try {
+    const folder = NodePath.join(root, "update");
+    NodeFS.mkdirSync(folder);
+    const old = NodePath.join(folder, "old.log");
+    const recent = NodePath.join(folder, "recent.log");
+    NodeFS.writeFileSync(old, "");
+    NodeFS.writeFileSync(recent, "");
+    const eightDaysAgo = new Date(Date.now() - 8 * 86_400_000);
+    NodeFS.utimesSync(old, eightDaysAgo, eightDaysAgo);
+    await job(root, "update", async () => {});
+    NodeAssert.strict.equal(NodeFS.existsSync(old), false);
+    NodeAssert.strict.equal(NodeFS.existsSync(recent), true);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});

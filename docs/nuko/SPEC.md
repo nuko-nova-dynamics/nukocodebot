@@ -89,7 +89,8 @@ Two separate jobs, because a server cannot restart itself from one of its own th
 **Service** (every machine that runs Nuko):
 
 - `scripts/nuko/install-service.sh` installs Nuko from a checkout as a user service (systemd on Linux, launchd on macOS): built server and web app, data in `~/.nuko`, Nuko's own port, restart on failure. It never touches the official app's service, data or port.
-- `scripts/nuko/update.sh`, on its own timer after the catch-up: when `origin/main` moved and no thread is running, build the new commit in a second directory, run the database test against a copy of the live data, switch the service to it, and keep the previous build. A failed build or test leaves yesterday's build running.
+- `scripts/nuko/update.sh`, on its own timer every 10 minutes: when `origin/main` moved and no thread is running, build the new commit in a second directory, run the database test against a copy of the live data, switch the service to it, and keep the previous build. A failed build or test leaves the previous build running, and that commit is not tried again until the next day. A run skipped for a running thread tries again 10 minutes later.
+- On the Mac that publishes the apps, the desktop publisher checks `origin/main` every 30 minutes and the iOS publisher uploads to TestFlight at most once every 3 hours. The Mac app checks its feed every 30 minutes and installs a downloaded update by restarting once Julio has been idle for 30 seconds; its local server's interrupted threads continue after the restart.
 - Bots can read both jobs' result files with `t3_bot_nuko_status`. Each failed job wakes the chief once per night with the failed step so it can tell Julio.
 
 ### P10. A bot answers its workers' approvals

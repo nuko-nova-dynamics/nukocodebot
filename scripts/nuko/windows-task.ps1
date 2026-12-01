@@ -62,9 +62,10 @@ if ($Action -eq 'Restart') {
     $signIn = New-ScheduledTaskTrigger -AtLogOn -User $user
     # conhost returns zero even if the server crashes. IgnoreNew keeps the running instance.
     $recover = New-ScheduledTaskTrigger -Once -At ([DateTime]::Today.AddDays(-1)) -RepetitionInterval (New-TimeSpan -Minutes 1)
-    $nightly = @('05:15', '05:45', '06:15', '06:45', '07:15', '07:45', '08:00') | ForEach-Object { New-ScheduledTaskTrigger -Daily -At $_ }
+    # Every 10 minutes: a new main installs soon, and a run skipped for a busy thread retries.
+    $updateEvery = New-ScheduledTaskTrigger -Once -At ([DateTime]::Today.AddDays(-1)) -RepetitionInterval (New-TimeSpan -Minutes 10)
     Register-ScheduledTask -TaskName $server -Action $serverAction -Trigger @($signIn, $recover) -Settings $serverSettings -Principal $principal -Force | Out-Null
-    Register-ScheduledTask -TaskName $update -Action $updateAction -Trigger $nightly -Settings $updateSettings -Principal $principal -Force | Out-Null
+    Register-ScheduledTask -TaskName $update -Action $updateAction -Trigger $updateEvery -Settings $updateSettings -Principal $principal -Force | Out-Null
 
     # Tasks created through an elevated token still belong to this user's service.
     $identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())

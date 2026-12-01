@@ -6,7 +6,7 @@ The installer builds Nuko's `origin/main` and installs the user service and upda
 
 To set up just the routine on a running server, run `node scripts/nuko/install-routine.ts` from the checkout with the pinned Node version. Repeating the command finds the existing routine. To move it to another Bot, pause the old routine, copy its one-line instruction, then create a daily 04:00 routine on the other Bot's Routines panel with that instruction and the same checkout project. Delete the old routine once the new one is saved.
 
-The update timer tries at 5:15 and 5:45, 6:15 and 6:45, 7:15 and 7:45, and again at 8:00 AM. It waits for a maintenance command that is running and skips when a thread is active or queued. It installs only commits that pass the accepted upstream history check. See [Catching Nuko up to upstream](../../docs/nuko/CATCHING-UP.md) for the three catch-up commands and how the fallback works.
+The update timer runs every 10 minutes, so a merge to `main` reaches the server within minutes. It skips while another maintenance job runs or a thread is active or queued; the next run tries again. A commit that fails to build or install is not retried until the next day or a newer commit. Update logs older than a week are deleted. On an existing host, rerun the installer from a checkout of the new `main` to replace the old morning schedule. It installs only commits that pass the accepted upstream history check. See [Catching Nuko up to upstream](../../docs/nuko/CATCHING-UP.md) for the three catch-up commands and how the fallback works.
 
 The installer creates `~/.nuko/service.env` with mode 600 and preserves any existing file. The server and both jobs load it. Use one literal `KEY=value` per line. Empty lines and lines beginning with `#` are allowed.
 
@@ -82,11 +82,11 @@ NUKO_DESKTOP_UPDATE_URL='https://your-host.your-tailnet.ts.net:9443/arm64/'
 NUKO_DESKTOP_UPDATE_DIRECTORY="$HOME/Library/Application Support/Nuko Desktop Publisher/feed"
 ```
 
-Install the publisher and feed login agents with `scripts/nuko/install-desktop-publisher-mac.sh /path/to/nuko /path/to/config`. The feed listens on loopback and Tailscale serves it over HTTPS on port 9443. The publisher runs at 8:30 a.m. local time. Use `launchctl kickstart "gui/$(id -u)/com.nukonova.nuko.desktop-publisher"` to run it on demand. The publisher writes status to `~/Library/Application Support/Nuko Desktop Publisher/publisher.log` and redacted diagnostics to the `runs` folder beside it.
+Install the publisher and feed login agents with `scripts/nuko/install-desktop-publisher-mac.sh /path/to/nuko /path/to/config`. The feed listens on loopback and Tailscale serves it over HTTPS on port 9443. The publisher checks `origin/main` every 30 minutes. Use `launchctl kickstart "gui/$(id -u)/com.nukonova.nuko.desktop-publisher"` to run it on demand. The publisher writes status to `~/Library/Application Support/Nuko Desktop Publisher/publisher.log` and redacted diagnostics to the `runs` folder beside it.
 
 The publisher fetches `origin/main` and builds in a disposable checkout. It checks the same upstream acceptance record as the server updater before building. It keeps the version increasing even if the feed is lost, makes the manifest visible after the stapled ZIP is in place, and retains the two newest ZIPs. Stable and Nightly read the same private release stream. A run for the same published commit skips the build.
 
-An existing copy without an update feed needs a one-time bootstrap. Install the notarized app from the publisher’s ZIP, or install a signed, notarized disk image built with `NUKO_DESKTOP_UPDATE_URL` set. Once bootstrapped, Nuko downloads new versions from the feed and offers to restart.
+An existing copy without an update feed needs a one-time bootstrap. Install the notarized app from the publisher’s ZIP, or install a signed, notarized disk image built with `NUKO_DESKTOP_UPDATE_URL` set. Once bootstrapped, Nuko checks the feed every 30 minutes, downloads a new version, and restarts to install it once you have been idle for 30 seconds. The app's local server restarts with it, and its interrupted threads continue when **Continue threads after restarts** is on. If an install did not apply, the app does not retry that version on its own.
 
 ## Nightly iPhone builds through TestFlight
 
@@ -104,7 +104,7 @@ NUKO_IOS_DISTRIBUTION_CERTIFICATE="$HOME/.nuko/keys/nuko-ios-dist.cer"
 NUKO_IOS_TIME_SENSITIVE=1
 ```
 
-Install the login agent with `scripts/nuko/install-ios-publisher-mac.sh /path/to/nuko /path/to/config`. It runs at 9:30 a.m. local time, an hour after the desktop publisher. Use `launchctl kickstart "gui/$(id -u)/com.nukonova.nuko.ios-publisher"` to run it on demand. Status goes to `~/Library/Application Support/Nuko iOS Publisher/publisher.log` and redacted diagnostics to the `runs` folder beside it.
+Install the login agent with `scripts/nuko/install-ios-publisher-mac.sh /path/to/nuko /path/to/config`. It checks `origin/main` every 30 minutes and uploads a new commit at most once every 3 hours, so testers are not flooded. Runs in between finish an upload Apple is still processing. Use `launchctl kickstart "gui/$(id -u)/com.nukonova.nuko.ios-publisher"` to run it on demand. Status goes to `~/Library/Application Support/Nuko iOS Publisher/publisher.log` and redacted diagnostics to the `runs` folder beside it.
 
 A run does nothing when `origin/main` is at the commit it last uploaded, unless that upload is 60 days old; TestFlight builds expire after 90. Otherwise it checks the upstream acceptance record, builds in a disposable checkout with the next free build number, uploads with the commit in the What to Test note, waits for Apple to finish processing and checks that the build reached the group. The group must have access to all builds; Apple then adds each build to it and refuses adding one by hand. Before uploading it notes the commit and build number. If a run stops after Apple has the file, the next run finishes that build instead of uploading the same commit again; if Apple never received it, the next run builds again. `build-ios.sh` lets one App Store build sign at a time and removes its temporary keychain and profile when stopped.
 

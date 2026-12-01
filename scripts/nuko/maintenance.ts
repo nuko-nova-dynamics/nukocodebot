@@ -453,15 +453,27 @@ export async function job(
   };
 
   try {
-    const timeout = kind === "update" && !request ? 3 * 60 * 60_000 : 0;
+    // A waiting run would hold the updater past the button request it already skipped reading;
+    // the next 10-minute run tries again instead.
     using lock = new NodeSqlite.DatabaseSync(NodePath.join(root, "maintenance.sqlite"), {
-      timeout,
+      timeout: 0,
     });
     try {
       lock.exec("BEGIN EXCLUSIVE");
     } catch (error) {
       if ((error as { errcode?: number }).errcode !== 5) throw error;
       throw new Skip("Another maintenance job is running.");
+    }
+    // The updater runs every 10 minutes, so its logs are kept for a week.
+    if (kind === "update") {
+      for (const name of NodeFS.readdirSync(folder)) {
+        const file = NodePath.join(folder, name);
+        if (
+          name.endsWith(".log") &&
+          date.getTime() - NodeFS.statSync(file).mtimeMs > 7 * 86_400_000
+        )
+          NodeFS.rmSync(file, { force: true });
+      }
     }
     try {
       await task({

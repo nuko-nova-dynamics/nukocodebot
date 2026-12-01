@@ -30,7 +30,8 @@ plutil -insert ProgramArguments -json '[]' "$plist"
 plutil -insert ProgramArguments.0 -string "$state/publish.sh" "$plist"
 plutil -insert ProgramArguments.1 -string "$repo" "$plist"
 plutil -insert ProgramArguments.2 -string "$config" "$plist"
-plutil -insert StartCalendarInterval -json '{"Hour":8,"Minute":30}' "$plist"
+# A run with nothing new on main only fetches and reads the feed manifest.
+plutil -insert StartInterval -integer 1800 "$plist"
 plutil -insert ProcessType -string Background "$plist"
 plutil -insert LowPriorityIO -bool YES "$plist"
 plutil -insert StandardOutPath -string "$state/publisher.log" "$plist"
@@ -38,6 +39,11 @@ plutil -insert StandardErrorPath -string "$state/publisher.log" "$plist"
 plutil -lint "$plist"
 if launchctl print "$domain/$label" >/dev/null 2>&1; then
   launchctl bootout "$domain/$label"
+  # bootout returns before launchd forgets the job, and bootstrap fails until it does.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print "$domain/$label" >/dev/null 2>&1 || break
+    sleep 1
+  done
 fi
 install -m 600 "$plist" "$agent"
 launchctl bootstrap "$domain" "$agent"
@@ -53,6 +59,10 @@ plutil -insert KeepAlive -bool YES "$plist"
 plutil -lint "$plist"
 if launchctl print "$domain/$serve_label" >/dev/null 2>&1; then
   launchctl bootout "$domain/$serve_label"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print "$domain/$serve_label" >/dev/null 2>&1 || break
+    sleep 1
+  done
 fi
 install -m 600 "$plist" "$serve_agent"
 launchctl bootstrap "$domain" "$serve_agent"

@@ -25,8 +25,8 @@ plutil -insert ProgramArguments -json '[]' "$plist"
 plutil -insert ProgramArguments.0 -string "$state/publish.sh" "$plist"
 plutil -insert ProgramArguments.1 -string "$repo" "$plist"
 plutil -insert ProgramArguments.2 -string "$config" "$plist"
-# An hour after the desktop publisher, so the two builds rarely overlap.
-plutil -insert StartCalendarInterval -json '{"Hour":9,"Minute":30}' "$plist"
+# publish.sh builds at most once every 3 hours; runs between finish Apple's processing.
+plutil -insert StartInterval -integer 1800 "$plist"
 plutil -insert ProcessType -string Background "$plist"
 plutil -insert LowPriorityIO -bool YES "$plist"
 plutil -insert StandardOutPath -string "$state/publisher.log" "$plist"
