@@ -6,6 +6,7 @@ import {
   nukoDeleteSection,
   nukoEmptySidebarLayout,
   nukoMoveBot,
+  nukoMoveSection,
   nukoNewestSidebarLayout,
   nukoSetBotHidden,
 } from "./botRoster.ts";
@@ -96,6 +97,20 @@ describe("nukoMoveBot", () => {
     );
     expect(moved.sections[0]!.bots).toEqual(["e:a", "other:x", "e:c", "e:b"]);
     expect(moved.updatedAt).toBe(T1);
+  });
+});
+
+describe("nukoMoveSection", () => {
+  it("swaps a section with its neighbour and leaves the ends alone", () => {
+    let layout = nukoEmptySidebarLayout(T0);
+    for (const id of ["a", "b", "c"]) layout = nukoCreateSection(layout, { id, name: id }, T0);
+    const order = (next: typeof layout) => next.sections.map((section) => section.id);
+    const down = nukoMoveSection(layout, "a", 1, T1);
+    expect(order(down)).toEqual(["b", "a", "c"]);
+    expect(down.updatedAt).toBe(T1);
+    expect(order(nukoMoveSection(layout, "c", -1, T1))).toEqual(["a", "c", "b"]);
+    expect(nukoMoveSection(layout, "a", -1, T1)).toBe(layout);
+    expect(nukoMoveSection(layout, "c", 1, T1)).toBe(layout);
   });
 });
 

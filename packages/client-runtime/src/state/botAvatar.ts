@@ -316,6 +316,23 @@ export function botLiveMomentMs(state: AvatarState): number {
   return 2000;
 }
 
+/** Below this many pixels a thinking avatar keeps its body; see `botAvatarShownState`. */
+const BOT_AVATAR_COMPACT_BELOW = 64;
+
+/**
+ * The pose to draw at `size`. open-bot-avatar's `thinking` replaces the body with three dots,
+ * which in a sidebar tile or row reads as a broken avatar, so small avatars stay idle and the
+ * host adds a dots badge (`botAvatarThinkingBadge`).
+ */
+export function botAvatarShownState(state: AvatarState, size: number): AvatarState {
+  return state === "thinking" && size < BOT_AVATAR_COMPACT_BELOW ? "idle" : state;
+}
+
+/** Whether a host should badge the avatar as thinking, because `botAvatarShownState` hid the dots. */
+export function botAvatarThinkingBadge(state: AvatarState, size: number): boolean {
+  return botAvatarShownState(state, size) !== state;
+}
+
 /** Eases an avatar between poses for a host that draws its own frames, as mobile does. */
 export const createBotAvatarAnimator = createAnimator;
 

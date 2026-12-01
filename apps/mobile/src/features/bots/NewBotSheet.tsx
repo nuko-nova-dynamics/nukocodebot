@@ -10,12 +10,16 @@ import {
   type ModelSelection,
   nukoHomeProjectOptions,
 } from "@t3tools/contracts";
+import { nukoAvatarPlateColor } from "@t3tools/client-runtime/nuko/bot-chat-tint"; // nuko:
+import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
+import Animated, { ReduceMotion, ZoomIn } from "react-native-reanimated";
 
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { FitSheet } from "../../components/ui/FitSheet";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -28,12 +32,23 @@ import {
   withImplicitFastModeSelection,
 } from "../../lib/providerOptions";
 import { botFilesEnvironment } from "../../state/botFiles";
+import { threadEnvironment } from "../../state/threads";
 import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTaskDraft";
 import { ThreadSettingsPickerScreen } from "../threads/ThreadSettingsSheet";
+import { BotAvatar } from "./BotAvatar";
+import { BotAvatarChooser, randomBotAvatarChoice } from "./BotAvatarChooser";
 import { updateNewBotDraft, useBotMachines, useNewBotDraft } from "./new-bot";
+
+const PREVIEW_PLATE = 104;
+// Each pick pops the preview in again, so the new look lands with a little bounce.
+const PREVIEW_ENTER = ZoomIn.springify()
+  .damping(11)
+  .stiffness(240)
+  .reduceMotion(ReduceMotion.System);
 
 /** The draft's model, or the machine's default until one is picked. */
 function useNewBotModel() {
@@ -70,6 +85,10 @@ export function NewBotRouteScreen() {
   const home = homeOptions.find((project) => project.id === draft?.homeProjectId);
   const canCreate = useAtomValue(botFilesEnvironment.create.permissionAtom(environmentId));
   const create = useAtomCommand(botFilesEnvironment.create, { reportFailure: false });
+  const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
+  const [avatar, setAvatarChoice] = useState(randomBotAvatarChoice);
+  const { themeAppearance } = useAppearancePreferences();
+  const look = botAvatarFor("new-bot", avatar);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ready = canCreate && !pending && selection !== null;
@@ -92,6 +111,17 @@ export function NewBotRouteScreen() {
     });
     setPending(false);
     if (result._tag === "Success") {
+      // Creating takes no avatar, so the pick is set right after.
+      void setAvatar({
+        environmentId,
+        input: { threadId: result.value.threadId, botAvatar: avatar },
+      }).then((saved) => {
+        if (saved._tag === "Success" || isAtomCommandInterrupted(saved)) return;
+        Dialog.alert(
+          gt("Could not set the Bot's look"),
+          gt("The Bot was created. Pick its look again on its page under Edit."),
+        );
+      });
       selectDetail({
         name: "Thread",
         params: { environmentId: String(environmentId), threadId: String(result.value.threadId) },
@@ -122,6 +152,35 @@ export function NewBotRouteScreen() {
       }
     >
       <View className="gap-6">
+        <View className="items-center pt-2">
+          <Animated.View
+            key={`${avatar.shape}:${avatar.color}`}
+            entering={PREVIEW_ENTER}
+            className="items-center justify-center rounded-full"
+            style={{
+              width: PREVIEW_PLATE,
+              height: PREVIEW_PLATE,
+              backgroundColor: nukoAvatarPlateColor(look.color, themeAppearance),
+            }}
+          >
+            <BotAvatar
+              threadId="new-bot"
+              choice={avatar}
+              state="idle"
+              mood="happy"
+              size={Math.round(PREVIEW_PLATE * 0.72)}
+            />
+          </Animated.View>
+        </View>
+        <ListSection title={gt("Look", { $context: "a Bot's avatar shape and color" })}>
+          <BotAvatarChooser
+            threadId="new-bot"
+            value={avatar}
+            disabled={pending}
+            onChange={setAvatarChoice}
+            centered
+          />
+        </ListSection>
         <Text textRole="footnote" className="px-2 text-foreground-muted">
           {gt(
             "A Bot coordinates other threads for you. Pick where it runs and its model, then tell it in the chat what to look after.",

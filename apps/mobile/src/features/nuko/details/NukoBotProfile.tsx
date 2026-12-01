@@ -5,6 +5,7 @@ import type { BotWorkersBoard } from "@t3tools/client-runtime/state/thread-group
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { Pressable, View } from "react-native";
+import Animated, { ReduceMotion, ZoomIn } from "react-native-reanimated";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -38,6 +39,12 @@ export function useNukoBotDetailsFacts(
   };
 }
 
+// The avatar springs up as the page opens, as if the Bot steps forward.
+const AVATAR_ENTER = ZoomIn.springify()
+  .damping(13)
+  .stiffness(170)
+  .reduceMotion(ReduceMotion.System);
+
 /** The top of a Bot's details: its avatar large, its name and title, and Edit. */
 export function NukoBotProfile(props: {
   readonly bot: EnvironmentThreadShell;
@@ -49,7 +56,9 @@ export function NukoBotProfile(props: {
   const title = props.bot.botConfig?.title;
   return (
     <View className="items-center gap-1.5 pt-2 pb-5">
-      <NukoAvatarPlate bot={props.bot} status={props.status} size={112} />
+      <Animated.View entering={AVATAR_ENTER}>
+        <NukoAvatarPlate bot={props.bot} status={props.status} size={112} />
+      </Animated.View>
       <Text
         role="heading"
         className="mt-2 text-center text-2xl font-semibold text-foreground"

@@ -4,7 +4,9 @@ import {
   type BotAvatar as BotAvatarLook,
   botAvatarFor,
   botAvatarFrameSvg,
+  botAvatarShownState,
   botAvatarStillSvg,
+  botAvatarThinkingBadge,
   createBotAvatarAnimator,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice } from "@t3tools/contracts";
@@ -98,6 +100,7 @@ export const BotAvatar = memo(function BotAvatar(props: {
   const reducedMotion = useReduceMotionEnabled();
   const avatar = botAvatarFor(props.threadId, props.choice);
   const mood = props.mood ?? "neutral";
+  const state = botAvatarShownState(props.state, props.size);
   return (
     <View
       accessibilityElementsHidden
@@ -107,18 +110,44 @@ export const BotAvatar = memo(function BotAvatar(props: {
       {props.live === true && !reducedMotion ? (
         <LiveAvatarSvg
           avatar={avatar}
-          state={props.state}
+          state={state}
           mood={mood}
           size={props.size}
           gaze={props.gaze ?? null}
         />
       ) : (
         <SvgXml
-          xml={botAvatarStillSvg(avatar, props.state, mood)}
+          xml={botAvatarStillSvg(avatar, state, mood)}
           width={props.size}
           height={props.size}
         />
       )}
+      {botAvatarThinkingBadge(props.state, props.size) ? <ThinkingBadge size={props.size} /> : null}
     </View>
   );
 });
+
+/** Three still dots on a pill at a small avatar's corner, saying it is thinking. */
+function ThinkingBadge(props: { readonly size: number }) {
+  const dot = Math.max(2, Math.round(props.size * 0.08));
+  return (
+    <View
+      className="absolute flex-row items-center justify-center rounded-full border border-border bg-card"
+      style={{
+        right: -dot,
+        bottom: -dot / 2,
+        gap: dot * 0.6,
+        paddingHorizontal: dot * 0.9,
+        height: dot * 2.6,
+      }}
+    >
+      {[0, 1, 2].map((index) => (
+        <View
+          key={index}
+          className="rounded-full bg-foreground-muted"
+          style={{ width: dot, height: dot }}
+        />
+      ))}
+    </View>
+  );
+}

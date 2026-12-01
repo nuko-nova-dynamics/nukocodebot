@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { botAvatarReaction, botHasUnseenMessage, botProgressLine } from "./botAvatar.ts";
+import {
+  botAvatarReaction,
+  botAvatarShownState,
+  botAvatarThinkingBadge,
+  botHasUnseenMessage,
+  botProgressLine,
+} from "./botAvatar.ts";
 
 describe("botHasUnseenMessage", () => {
   const messagedAt = "2026-11-29T06:00:00.000Z";
@@ -56,5 +62,16 @@ describe("botAvatarReaction", () => {
     expect(botAvatarReaction("thinking", "waiting")).toBe("waiting");
     expect(botAvatarReaction("blocked", "idle")).toBe("idle");
     expect(botAvatarReaction("waiting", "waiting")).toBeNull();
+  });
+});
+
+describe("botAvatarShownState", () => {
+  it("keeps a small thinking avatar's body and badges it, and leaves large ones and other states", () => {
+    expect(botAvatarShownState("thinking", 28)).toBe("idle");
+    expect(botAvatarThinkingBadge("thinking", 28)).toBe(true);
+    expect(botAvatarShownState("thinking", 96)).toBe("thinking");
+    expect(botAvatarThinkingBadge("thinking", 96)).toBe(false);
+    expect(botAvatarShownState("working", 28)).toBe("working");
+    expect(botAvatarThinkingBadge("blocked", 28)).toBe(false);
   });
 });

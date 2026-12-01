@@ -1,16 +1,10 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { View } from "react-native";
 
-import { AppText as Text } from "../../components/ui/AppText";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import { RowPressable } from "../../components/ui/RowPressable";
-import { cn } from "../../lib/cn";
 import { ThreadListV2SectionDivider } from "../threads/thread-list-v2-items";
-import { THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME } from "../threads/thread-list-v2-row-appearance";
-import { botRowAppearance } from "./bot-row-appearance";
 import type { HomeBotRow } from "./homeBots";
 import { useBotMachines } from "./new-bot";
 import { NukoNeedsYou } from "../nuko/NukoHomeBots"; // nuko:
@@ -24,55 +18,21 @@ import { useNukoBotRoster } from "../nuko/home/useNukoBotRoster";
 
 type Pane = "screen" | "sidebar";
 
-const AVATAR_SIZE = 48;
-
-function NewBotRow(props: { readonly pane: Pane; readonly onPress: () => void }) {
-  const gt = useGT();
-  const sidebarPane = props.pane === "sidebar";
-  const appearance = botRowAppearance(props.pane, false);
-  return (
-    <RowPressable
-      interactionClassName={appearance.interactionClassName}
-      className={appearance.className}
-      accessibilityRole="button"
-      accessibilityLabel={gt("New Bot")}
-      onPress={props.onPress}
-    >
-      <View
-        className={cn(
-          THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME,
-          "min-h-[44px] flex-row items-center gap-3 py-2",
-          sidebarPane && "px-3",
-        )}
-      >
-        <View className="items-center justify-center" style={{ width: AVATAR_SIZE }}>
-          <SymbolView
-            name="plus"
-            size={16}
-            tintColorClassName={appearance.mutedIconTintClassName}
-            type="monochrome"
-          />
-        </View>
-        <Text className={cn("text-base", appearance.mutedForegroundClassName)} numberOfLines={1}>
-          {gt("New Bot")}
-        </Text>
-      </View>
-    </RowPressable>
-  );
-}
-
 /**
- * Every Bot, as the user arranged them on any of their machines: pinned Bots as tiles, then each
- * of their sections, then the rest in reporting order, and the hidden ones folded at the end.
+ * Every Bot, as the user arranged them on any of their machines: pinned Bots as a centered row of
+ * tiles ending in New Bot, then `belowPinned`, then each of their sections, then the rest in
+ * reporting order, and the hidden ones folded at the end.
  */
 function NukoBotRoster(props: {
   readonly rows: ReadonlyArray<HomeBotRow>;
   readonly pane: Pane;
   readonly selectedThreadKey: string | null;
   readonly onSelect: (bot: EnvironmentThreadShell) => void;
+  readonly onNewBot: (() => void) | null;
+  readonly belowPinned: ReactNode;
 }) {
   const gt = useGT();
-  const { roster, menu, setCollapsed } = useNukoBotRoster(props.rows);
+  const { roster, menu, setCollapsed, sectionMenu } = useNukoBotRoster(props.rows);
   const sections = roster.sections.filter((section) => section.entries.length > 0);
   const rest = roster.unassigned;
   // Hidden Bots stay reachable on the phone, folded away as on desktop.
@@ -93,22 +53,21 @@ function NukoBotRoster(props: {
         menu={menu}
       />
     ));
-  if (roster.pinned.length + sections.length + rest.length + roster.hidden.length === 0) {
-    return null;
-  }
   return (
     <>
-      {roster.pinned.length > 0 || sections.length === 0 ? (
-        <ThreadListV2SectionDivider label={gt("Bots")} pane={props.pane} />
-      ) : null}
       <NukoPinnedBots
         rows={roster.pinned.map((entry) => entry.bot)}
         pane={props.pane}
         selectedThreadKey={props.selectedThreadKey}
         onSelect={props.onSelect}
         menu={menu}
+        onNewBot={props.onNewBot}
       />
-      {sections.map((section) => (
+      {props.belowPinned}
+      {sections.length === 0 && rest.length > 0 ? (
+        <ThreadListV2SectionDivider label={gt("Bots")} pane={props.pane} />
+      ) : null}
+      {sections.map((section, index) => (
         <View key={section.id}>
           <NukoRosterSectionHeader
             name={section.name}
@@ -117,6 +76,16 @@ function NukoBotRoster(props: {
             pane={props.pane}
             onToggle={
               setCollapsed === null ? null : () => setCollapsed(section.id, !section.collapsed)
+            }
+            edit={
+              sectionMenu === null
+                ? null
+                : {
+                    id: section.id,
+                    above: sections[index - 1]?.id ?? null,
+                    below: sections[index + 1]?.id ?? null,
+                    menu: sectionMenu,
+                  }
             }
           />
           {folded(section) ? null : rowsOf(section.entries)}
@@ -146,8 +115,8 @@ function NukoBotRoster(props: {
 }
 
 /**
- * Bots above the thread list: what waits on the user, then the Bot roster as the user arranged it,
- * then a row to start one where a machine can host it.
+ * Bots above the thread list: the pinned Bots with a tile to start one where a machine can host
+ * it, what waits on the user, then the rest of the roster as the user arranged it.
  */
 export function HomeBotSection(props: {
   readonly rows: ReadonlyArray<HomeBotRow>;
@@ -170,15 +139,16 @@ export function HomeBotSection(props: {
   if (props.hidden || (props.rows.length === 0 && newBotEnvironmentId === null)) return null;
   return (
     <View>
-      {
-        // nuko:
-        <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} omitMessages />
-      }
       <NukoBotRoster
         rows={props.rows}
         pane={props.pane}
         selectedThreadKey={props.selectedThreadKey}
         onSelect={props.onSelectBot}
+        onNewBot={newBotEnvironmentId === null ? null : () => props.onNewBot(newBotEnvironmentId)}
+        belowPinned={
+          // nuko:
+          <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} omitMessages />
+        }
       />
       {
         // nuko: copies of bots whose home this client has not seen.
@@ -188,9 +158,6 @@ export function HomeBotSection(props: {
           selectedThreadKey={props.selectedThreadKey}
         />
       }
-      {newBotEnvironmentId === null ? null : (
-        <NewBotRow pane={props.pane} onPress={() => props.onNewBot(newBotEnvironmentId)} />
-      )}
     </View>
   );
 }

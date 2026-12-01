@@ -3,8 +3,14 @@ import {
   type NukoRoster,
   type NukoRosterGroup,
   nukoArrangeRoster,
+  nukoCreateSection,
+  nukoDeleteSection,
   nukoEmptySidebarLayout,
+  nukoMoveBot,
+  nukoMoveSection,
   nukoNewestSidebarLayout,
+  nukoRenameSection,
+  nukoSectionName,
   nukoSetBotHidden,
   nukoSetSectionCollapsed,
 } from "@t3tools/client-runtime/nuko/bot-roster";
@@ -108,17 +114,33 @@ export interface NukoRosterMenu {
   /** Whether this phone may change the layout now. */
   readonly canEdit: boolean;
   readonly isHidden: (row: HomeBotRow) => boolean;
+  /** Folds a Bot into Hidden Bots on every device. */
+  readonly hide: (row: HomeBotRow) => void;
   /** Shows a Bot hidden on another device in the roster again. */
   readonly unhide: (row: HomeBotRow) => void;
   readonly unpin: (row: HomeBotRow) => void;
   readonly move: (row: HomeBotRow, to: NukoRosterGroup) => void;
+  /** Makes a section named `name` with the Bot in it, in one save. */
+  readonly moveToNewSection: (row: HomeBotRow, name: string) => void;
+}
+
+/** What a section header's long-press menu can do; null when this phone cannot write. */
+export interface NukoSectionMenu {
+  readonly rename: (sectionId: string, name: string) => void;
+  /** Moves a section to the other side of `besideId`, the section shown next to it. */
+  readonly move: (sectionId: string, besideId: string) => void;
+  /** Its Bots go back to the list outside any section. */
+  readonly remove: (sectionId: string) => void;
 }
 
 export interface NukoBotRosterView {
   readonly roster: NukoRoster<HomeBotRow>;
   readonly menu: NukoRosterMenu;
   readonly setCollapsed: ((sectionId: string, collapsed: boolean) => void) | null;
+  readonly sectionMenu: NukoSectionMenu | null;
 }
+
+const newSectionId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 const sortPinnedRows = (rows: ReadonlyArray<HomeBotRow>) => {
   const byBot = new Map(rows.map((row) => [row.bot, row]));
@@ -207,6 +229,55 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
     );
   });
 
+  const hide = useStableCallback((row: HomeBotRow) => {
+    const stamp = nukoLayoutStamp(new Date(), layout);
+    void write(
+      nukoSetBotHidden(layout ?? nukoEmptySidebarLayout(stamp), row.key, true, stamp),
+      m(msg("Could not hide the Bot")),
+    );
+  });
+
+  const moveToNewSection = useStableCallback((row: HomeBotRow, typed: string) => {
+    const name = nukoSectionName(typed);
+    if (name === null) return;
+    const stamp = nukoLayoutStamp(new Date(), layout);
+    const id = newSectionId();
+    // One save makes the section with the Bot in it, so a failed save leaves no empty section.
+    const next = nukoMoveBot(
+      nukoCreateSection(layout ?? nukoEmptySidebarLayout(stamp), { id, name }, stamp),
+      { key: row.key, to: { kind: "section", id }, index: 0, shown: [] },
+      stamp,
+    );
+    void write(next, m(msg("Could not move the Bot"))).then((moved) => {
+      if (moved && row.bot.pinnedAt != null) void unpinThread(row.bot);
+    });
+  });
+
+  const renameSection = useStableCallback((sectionId: string, typed: string) => {
+    const name = nukoSectionName(typed);
+    if (layout === null || name === null) return;
+    const stamp = nukoLayoutStamp(new Date(), layout);
+    void write(
+      nukoRenameSection(layout, sectionId, name, stamp),
+      m(msg("Could not rename the section")),
+    );
+  });
+
+  const moveSection = useStableCallback((sectionId: string, besideId: string) => {
+    if (layout === null) return;
+    // Empty sections are not shown, so the neighbour on screen may be several slots away.
+    const index = (id: string) => layout.sections.findIndex((section) => section.id === id);
+    const stamp = nukoLayoutStamp(new Date(), layout);
+    const next = nukoMoveSection(layout, sectionId, index(besideId) - index(sectionId), stamp);
+    if (next !== layout) void write(next, m(msg("Could not move the section")));
+  });
+
+  const removeSection = useStableCallback((sectionId: string) => {
+    if (layout === null) return;
+    const stamp = nukoLayoutStamp(new Date(), layout);
+    void write(nukoDeleteSection(layout, sectionId, stamp), m(msg("Could not delete the section")));
+  });
+
   const setCollapsed = useStableCallback((sectionId: string, collapsed: boolean) => {
     if (layout === null) return;
     const stamp = nukoLayoutStamp(new Date(), layout);
@@ -226,11 +297,16 @@ export function useNukoBotRoster(rows: ReadonlyArray<HomeBotRow>): NukoBotRoster
       sectionOf: (row) => nukoSectionOf(layout, row.key),
       canEdit: canWrite,
       isHidden: (row) => layout?.hidden.includes(row.key) === true,
+      hide,
       unhide,
       pin: (row) => void pinThread(row.bot),
       unpin: (row) => void unpinThread(row.bot),
       move,
+      moveToNewSection,
     },
     setCollapsed: canWrite ? setCollapsed : null,
+    sectionMenu: canWrite
+      ? { rename: renameSection, move: moveSection, remove: removeSection }
+      : null,
   };
 }

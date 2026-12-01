@@ -170,6 +170,22 @@ export function nukoSetSectionCollapsed(
   );
 }
 
+/** Moves a section `offset` places up (negative) or down; unchanged at either end. */
+export function nukoMoveSection(
+  layout: NukoSidebarLayout,
+  id: string,
+  offset: number,
+  now: string,
+): NukoSidebarLayout {
+  const from = layout.sections.findIndex((section) => section.id === id);
+  const to = from + offset;
+  if (from === -1 || to < 0 || to >= layout.sections.length || to === from) return layout;
+  const sections = [...layout.sections];
+  const [moved] = sections.splice(from, 1);
+  sections.splice(to, 0, moved!);
+  return touch(layout, now, { sections });
+}
+
 /** Its Bots go back to the list outside any section. */
 export function nukoDeleteSection(
   layout: NukoSidebarLayout,

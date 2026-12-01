@@ -1,11 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import {
-  BOT_AVATAR_COLORS,
-  BOT_AVATAR_GALLERY,
-  botAvatarFor,
-} from "@t3tools/client-runtime/state/bot-avatar";
 import { noteSlugFromTitle } from "@t3tools/client-runtime/state/bot-files";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -16,7 +11,6 @@ import {
 import {
   BOT_FILE_MAX_CHARS,
   type BotAvatarChoice,
-  type BotAvatarShape,
   type BotFilesReadResult,
   type BotNote,
   type BotNoteSummary,
@@ -24,7 +18,7 @@ import {
 } from "@t3tools/contracts";
 import { msg, T, useGT } from "gt-react-native";
 import { type Ref, useEffect, useState, type ReactNode } from "react";
-import { Pressable, type ScrollViewInstance, View } from "react-native";
+import { type ScrollViewInstance, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RelativeTime } from "../../components/RelativeTime";
@@ -48,7 +42,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { BotRoutinesSection } from "../nuko/routines/BotRoutinesSection"; // nuko: routines
-import { BotAvatar } from "./BotAvatar";
+import { BotAvatarChooser } from "./BotAvatarChooser";
 import { useBotBoard } from "./useBotBoard";
 import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
 import { NukoBotGoalsSection } from "../nuko/NukoBotGoalsSection"; // nuko: the Bot's goals
@@ -60,13 +54,6 @@ import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotP
 import { NukoBackGuardContext, useNukoBackGuardHolder } from "../nuko/details/backGuard"; // nuko:
 import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
 import { nukoBotPageScrollRef, useNukoRoutineFocus } from "../nuko/routines/routineFocus"; // nuko:
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider"; // nuko:
-import {
-  nukoAvatarNeedsPlate,
-  nukoAvatarPlateColor,
-} from "@t3tools/client-runtime/nuko/bot-chat-tint"; // nuko:
-
-const SWATCH_RING_LIGHT = "#86868b"; // nuko:
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -385,85 +372,19 @@ function AvatarPicker(props: {
 }) {
   const gt = useGT();
   const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
-  const current = botAvatarFor(props.threadRef.threadId, props.choice);
-  const currentShape = current.definition.id as BotAvatarShape;
-  const { themeAppearance } = useAppearancePreferences(); // nuko:
-  const plate = nukoAvatarNeedsPlate(current.color)
-    ? nukoAvatarPlateColor(current.color, themeAppearance)
-    : null; // nuko:
-  const pick = (avatar: BotAvatarChoice) =>
-    void setAvatar({
-      environmentId: props.threadRef.environmentId,
-      input: { threadId: props.threadRef.threadId, botAvatar: avatar },
-    }).then((result) => alertOnFailure(gt("Failed to update Bot"), result));
   return (
     <ListSection title={gt("Avatar")}>
-      <View className={cn("gap-3 p-3", !props.canWrite && "opacity-45")}>
-        <View className="flex-row flex-wrap gap-1">
-          {BOT_AVATAR_GALLERY.map((avatar) => {
-            const shape = avatar.definition.id as BotAvatarShape;
-            const selected = shape === currentShape;
-            return (
-              <Pressable
-                key={shape}
-                accessibilityRole="button"
-                accessibilityLabel={avatar.definition.name}
-                accessibilityState={{ selected, disabled: !props.canWrite }}
-                disabled={!props.canWrite}
-                onPress={() => pick({ shape, color: current.color })}
-                className={cn(
-                  "size-11 items-center justify-center rounded-xl active:opacity-70",
-                  selected && "bg-subtle-strong",
-                )}
-              >
-                {
-                  // nuko: a white or black Bot sits on its plate, as in the chat, so it shows.
-                  <View
-                    className="size-9 items-center justify-center rounded-full"
-                    style={plate === null ? undefined : { backgroundColor: plate }}
-                  >
-                    <BotAvatar
-                      threadId={props.threadRef.threadId}
-                      choice={{ shape, color: current.color }}
-                      state="idle"
-                      size={plate === null ? 30 : 26}
-                    />
-                  </View>
-                }
-              </Pressable>
-            );
-          })}
-        </View>
-        <View className="flex-row flex-wrap gap-2 border-t border-separator pt-3">
-          {BOT_AVATAR_COLORS.map((color) => {
-            const selected = color === current.color;
-            return (
-              <Pressable
-                key={color}
-                accessibilityRole="button"
-                accessibilityLabel={color}
-                accessibilityState={{ selected, disabled: !props.canWrite }}
-                disabled={!props.canWrite}
-                hitSlop={4}
-                onPress={() => pick({ shape: currentShape, color })}
-                className={cn(
-                  "size-8 items-center justify-center rounded-full border-2 active:opacity-70",
-                  selected ? "border-foreground" : "border-transparent",
-                )}
-              >
-                <View
-                  className="size-6 rounded-full border border-separator"
-                  style={{
-                    backgroundColor: color,
-                    // nuko: a gray ring 3.3:1 on the light card, so the white swatch shows.
-                    ...(themeAppearance === "light" ? { borderColor: SWATCH_RING_LIGHT } : {}),
-                  }}
-                />
-              </Pressable>
-            );
-          })}
-        </View>
-      </View>
+      <BotAvatarChooser
+        threadId={props.threadRef.threadId}
+        value={props.choice}
+        disabled={!props.canWrite}
+        onChange={(avatar) =>
+          void setAvatar({
+            environmentId: props.threadRef.environmentId,
+            input: { threadId: props.threadRef.threadId, botAvatar: avatar },
+          }).then((result) => alertOnFailure(gt("Failed to update Bot"), result))
+        }
+      />
     </ListSection>
   );
 }

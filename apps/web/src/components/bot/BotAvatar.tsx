@@ -1,7 +1,9 @@
 import {
   type BotAvatar as BotAvatarDefinition,
   botAvatarFor,
+  botAvatarShownState,
   botAvatarStillSvg,
+  botAvatarThinkingBadge,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice } from "@t3tools/contracts";
 import type { AvatarMood, AvatarState } from "open-bot-avatar";
@@ -110,19 +112,47 @@ export function BotAvatar(props: {
   lookAt?: AvatarGaze;
 }) {
   const avatar = botAvatarFor(props.threadId, props.choice);
-  if (props.live === true) {
-    return (
+  const state = botAvatarShownState(props.state, props.size);
+  const drawn =
+    props.live === true ? (
       <LiveOrStillAvatar
         avatar={avatar}
-        state={props.state}
+        state={state}
         mood={props.mood ?? "neutral"}
         size={props.size}
         followPointer={props.followPointer === true}
         lookAt={props.lookAt ?? null}
       />
+    ) : (
+      <StillAvatar avatar={avatar} state={state} mood={props.mood} size={props.size} />
     );
-  }
-  return <StillAvatar avatar={avatar} state={props.state} mood={props.mood} size={props.size} />;
+  // Always wrapped, so a live avatar keeps running when the badge comes and goes.
+  return (
+    <span className="relative block shrink-0" style={{ width: props.size, height: props.size }}>
+      {drawn}
+      {botAvatarThinkingBadge(props.state, props.size) ? <ThinkingBadge size={props.size} /> : null}
+    </span>
+  );
+}
+
+/** Three still dots on a pill at a small avatar's corner, saying it is thinking. */
+function ThinkingBadge(props: { size: number }) {
+  const dot = Math.max(2, Math.round(props.size * 0.08));
+  return (
+    <span
+      aria-hidden
+      className="absolute -bottom-0.5 -right-1 flex items-center justify-center rounded-full bg-background shadow-xs ring-1 ring-border"
+      style={{ gap: dot * 0.6, paddingInline: dot * 0.9, height: dot * 2.6 }}
+    >
+      {[0, 1, 2].map((index) => (
+        <span
+          key={index}
+          className="block rounded-full bg-foreground/70"
+          style={{ width: dot, height: dot }}
+        />
+      ))}
+    </span>
+  );
 }
 
 /** The animated avatar, or its still pose when reduced motion is on. */
