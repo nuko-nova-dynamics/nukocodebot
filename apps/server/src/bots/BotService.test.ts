@@ -346,6 +346,43 @@ it.effect("creates a Bot outside any project, from instructions or with a greeti
   }).pipe(provideBots(orchestration));
 });
 
+// nuko:
+it.effect("creates a Bot with a home project on its own machine, and refuses one elsewhere", () => {
+  const orchestration = makeOrchestration();
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const homeProject = {
+      environmentId: EnvironmentId.make("env:here"),
+      projectId: ProjectId.make("project:mwa"),
+    };
+    const { threadId } = yield* bots.create({
+      title: "MWA",
+      instructions: "Look after the Miami Web AI repos.",
+      modelSelection: model,
+      nukoChain: { homeProject },
+    });
+    // It still launches in scratch; the home only moves where its turns run.
+    assert.strictEqual(orchestration.launched[0]?.projectId, ProjectId.make("project:scratch"));
+    assert.deepStrictEqual(
+      orchestration.threads.get(threadId)?.botConfig?.homeProject,
+      homeProject,
+    );
+
+    const refused = yield* bots
+      .create({
+        title: "Elsewhere",
+        instructions: "",
+        modelSelection: model,
+        nukoChain: {
+          homeProject: { ...homeProject, environmentId: EnvironmentId.make("env:far") },
+        },
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(refused.reason, "cannot_start");
+    assert.lengthOf(orchestration.launched, 1);
+  }).pipe(provideBots(orchestration));
+});
+
 let fixtureId = 0;
 const setupWorker = () => {
   const key = fixtureId++;

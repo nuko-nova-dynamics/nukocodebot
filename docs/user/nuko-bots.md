@@ -56,6 +56,27 @@ project's or a machine's name. A project's settings page shows which Bots look a
 project that was deleted shows as gone, and one on a machine you are not connected to shows as not
 connected; both can be removed.
 
+## Home project
+
+A Bot can have a **home project**: a project on the machine the Bot runs on. The Bot then works in
+that project's folder. It reads the project's files directly, including every folder of a
+multi-repo project, and follows the project's own agent instructions (`CLAUDE.md`, `AGENTS.md`). It
+still sends every change to the project's files to a worker in its own worktree, with review.
+
+Pick one when you create the Bot (**Home project** in the New Bot form), or later in the **Home
+project** section of its page, on web or mobile. Remove it there to send the Bot back to a scratch
+folder. You can also ask a Bot to create a new Bot with a home project. A Bot has none unless you
+give it one.
+
+Change the home while the Bot is idle: a Bot in the middle of a turn refuses the change. The new home
+applies from the Bot's next turn. If the project is deleted or its folder is gone, the Bot works in
+a scratch folder until it is back, and so does the Bot's stand-in on a standby machine. Deleting
+the home project, or changing its folder or its extra folders in the project's settings, applies
+from the Bot's next turn too.
+
+The home project is separate from the **Projects** list: giving a Bot a home does not add it to the
+list, and the list still decides which Bot looks after which project.
+
 ## Needs you
 
 Above the Bots, **Needs you** lists what waits on you across every Bot, newest first: approvals,

@@ -7,7 +7,9 @@ import { afterAll, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
+  ProjectId,
   ProviderInstanceId,
+  type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -21,6 +23,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { PeerForwarding } from "../../peer/PeerForwarding.ts";
 import { PeerLinks } from "../../peer/PeerLinks.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
+import * as Project from "../../project/ProjectService.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { nukoBotFileWrite } from "./tool.ts";
 
@@ -40,6 +43,7 @@ const write = (relative: string, content: string | Uint8Array) => {
 const services = (
   forwarding?: PeerForwarding["Service"],
   runtimeMode: "auto" | "full-access" = "full-access",
+  botConfig?: ThreadBotConfig,
 ) =>
   Layer.mergeAll(
     Layer.mock(BotService.BotService)({ isBot: (threadId) => Effect.succeed(threadId === botId) }),
@@ -49,7 +53,12 @@ const services = (
     } as never),
     Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: () =>
-        Effect.succeed({ deletedAt: null, runtimeMode, interactionMode: "default" } as never),
+        Effect.succeed({
+          deletedAt: null,
+          runtimeMode,
+          interactionMode: "default",
+          botConfig,
+        } as never),
     }),
     Layer.mock(PeerLinks)({
       get: () => Effect.succeedSome({ label: "Workshop Mac" } as never),
@@ -76,11 +85,12 @@ const run = (
   input: Parameters<typeof nukoBotFileWrite>[0],
   forwarding?: PeerForwarding["Service"],
   runtimeMode?: "auto" | "full-access",
+  botConfig?: ThreadBotConfig,
 ) =>
   nukoBotFileWrite(input).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
     Effect.provideService(HostProcess.HomeDirectory, home),
-    Effect.provide(services(forwarding, runtimeMode)),
+    Effect.provide(services(forwarding, runtimeMode, botConfig)),
   );
 
 const refusal = (
@@ -207,6 +217,46 @@ it.layer(Sqlite.layerMemory)("Bot file changes", (it) => {
         );
       }
       expect(NodeFS.existsSync(NodePath.join(home, "limited.txt"))).toBe(false);
+    }),
+  );
+
+  // nuko: the Bot reads its home project, and workers change it.
+  it.effect("refuses changes inside the Bot's home project and its tracked folders", () =>
+    Effect.gen(function* () {
+      const homed = {
+        enabled: true,
+        muteChildren: false,
+        homeProject: {
+          environmentId: EnvironmentId.make("env-home"),
+          projectId: ProjectId.make("project:mwa"),
+        },
+      } as ThreadBotConfig;
+      const projectRoot = write("mwa/README.md", "old");
+      const tracked = write("client/app.ts", "old");
+      const projects = Layer.mock(Project.ProjectService)({
+        getById: () =>
+          Effect.succeedSome({
+            workspaceRoot: NodePath.dirname(projectRoot),
+            trackedFolders: [{ name: "client", path: NodePath.dirname(tracked) }],
+          } as never),
+      });
+      const attempt = (path: string) =>
+        run(
+          bot(),
+          { action: "replace", path, oldText: "old", newText: "new" },
+          undefined,
+          "full-access",
+          homed,
+        ).pipe(Effect.provide(projects));
+      for (const path of [projectRoot, tracked]) {
+        expect((yield* attempt(path).pipe(Effect.flip)).message).toContain(
+          "it is in your home project",
+        );
+        expect(NodeFS.readFileSync(path, "utf8")).toBe("old");
+      }
+      const outside = write("notes/todo.md", "old");
+      yield* attempt(outside);
+      expect(NodeFS.readFileSync(outside, "utf8")).toBe("new");
     }),
   );
 

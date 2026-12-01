@@ -6,6 +6,7 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ModelSelection,
+  type ProjectId,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -18,6 +19,8 @@ export interface NewBotDraft {
   readonly environmentId: EnvironmentId;
   /** Null until picked: the machine's default model applies. */
   readonly modelSelection: ModelSelection | null;
+  /** nuko: a project on the same machine it runs in and reads. Null: a scratch folder. */
+  readonly homeProjectId: ProjectId | null;
 }
 
 /** The form lives in an atom, so it survives while the model picker is on top of it. */
@@ -27,7 +30,11 @@ export const newBotDraftAtom = Atom.make<NewBotDraft | null>(null).pipe(
 );
 
 export function startNewBotDraft(environmentId: EnvironmentId): void {
-  appAtomRegistry.set(newBotDraftAtom, { environmentId, modelSelection: null });
+  appAtomRegistry.set(newBotDraftAtom, {
+    environmentId,
+    modelSelection: null,
+    homeProjectId: null,
+  });
 }
 
 export function updateNewBotDraft(update: (draft: NewBotDraft) => NewBotDraft): void {

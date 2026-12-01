@@ -28,6 +28,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { NukoAuthorityEditor } from "./actsForMe.ts";
+import { nukoHomeSessionsEnd } from "./botHome.ts";
 import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
@@ -116,6 +117,16 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     remove: settings.removeGoal,
   });
   if (goalsRefusal !== null) return yield* Effect.fail(goalsRefusal);
+  // A turn that has started keeps the folder it resolved, even before its session is recorded.
+  if (nukoHomeSessionsEnd(thread, settings)) {
+    const { runs } = yield* projectionStore
+      .getThreadRecords(command.threadId, ["runs"], {
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+      })
+      .pipe(Effect.mapError(unreadable));
+    if (runs.length > 0)
+      return yield* Effect.fail("Stop the Bot's current turn, then change its home project.");
+  }
   // Notification settings, goals and the message mark do not touch the chain, so no roster is read.
   if (
     settings.reportsTo === undefined &&

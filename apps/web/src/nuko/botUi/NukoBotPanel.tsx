@@ -6,6 +6,7 @@ import { useState, type ReactNode } from "react";
 
 import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
 import { useQuietThreadShell } from "~/state/entities";
+import { NukoBotHomeSection } from "../NukoBotHomeSection";
 import { NukoBotProjectsSection } from "../NukoBotProjectsSection";
 import { BotNotificationsSection } from "../notifications/BotNotificationsSection";
 import { BotRoutinesSection } from "../routines/BotRoutinesSection";
@@ -99,6 +100,7 @@ export function NukoBotPanel(props: {
           >
             {props.notes}
           </ThreadDetailsSection>
+          <NukoBotHomeSection threadRef={props.threadRef} />
           <NukoBotProjectsSection threadRef={props.threadRef} />
           <BotNotificationsSection threadRef={props.threadRef} />
         </Tabs.Panel>

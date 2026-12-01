@@ -2,7 +2,8 @@
 
 A Bot is a conversation that coordinates instead of coding. It hands work to worker threads,
 follows them, and keeps notes. A Bot belongs to no project: it sends each worker to the project the
-work is in, and can reach your linked environments. Bots show at the top of the sidebar; their
+work is in, and can reach your linked environments. In Nuko you can give a Bot a
+[home project](./nuko-bots.md#home-project) to read from. Bots show at the top of the sidebar; their
 workers stay out of the thread list.
 
 ## Starting a Bot

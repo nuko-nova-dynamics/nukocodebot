@@ -52,6 +52,7 @@ import { BotAvatar } from "./BotAvatar";
 import { useBotBoard } from "./useBotBoard";
 import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
 import { NukoBotGoalsSection } from "../nuko/NukoBotGoalsSection"; // nuko: the Bot's goals
+import { NukoBotHomeSection } from "../nuko/NukoBotHomeSection"; // nuko: the Bot's home project
 import { NukoBotProjectsSection } from "../nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
 import { BotNotificationsSection } from "../nuko/notifications/BotNotificationsSection"; // nuko:
 import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotProfile"; // nuko:
@@ -262,8 +263,11 @@ function BotOverview(props: {
               )
             ) : null}
             {page === "projects" ? (
-              // nuko: the Bot's projects.
-              <NukoBotProjectsSection threadRef={props.threadRef} canWrite={props.canWrite} />
+              // nuko: the Bot's home project and the projects it looks after.
+              <>
+                <NukoBotHomeSection threadRef={props.threadRef} canWrite={props.canWrite} />
+                <NukoBotProjectsSection threadRef={props.threadRef} canWrite={props.canWrite} />
+              </>
             ) : null}
             {page === "notifications" ? (
               <>
