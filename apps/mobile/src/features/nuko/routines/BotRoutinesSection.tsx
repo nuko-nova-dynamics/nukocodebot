@@ -218,7 +218,6 @@ const RUN_DOT_CLASS: Record<RoutineRunStatus, string> = {
  * line what its status means. A run with a thread opens it.
  */
 function RoutineRunEntry(props: {
-  readonly title: string;
   readonly run: RoutineRun;
   readonly view: RoutineRunView;
   readonly latest: boolean;
@@ -233,10 +232,7 @@ function RoutineRunEntry(props: {
   return (
     <Pressable
       accessibilityRole={threadId === null ? undefined : "button"}
-      accessibilityLabel={
-        threadId === null ? undefined : gt("Open the run of {title}", { title: props.title })
-      }
-      accessibilityHint={help}
+      accessibilityHint={threadId === null ? undefined : gt("Opens the run")}
       disabled={threadId === null}
       onPress={() => {
         if (threadId !== null) props.onOpenThread({ environmentId: props.environmentId, threadId });
@@ -318,7 +314,6 @@ function RunHistory(props: {
           {props.runs.map((run) => (
             <RoutineRunEntry
               key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}
-              title={props.title}
               run={run}
               view={routineRunStatus(run)}
               latest={false}
@@ -531,7 +526,6 @@ function RoutineRow(props: {
         </View>
       ) : lead !== undefined ? (
         <RoutineRunEntry
-          title={task.title}
           run={lead}
           view={routineRunStatus(lead, { waitingOnAnswer: leadWaitingOnAnswer })}
           latest

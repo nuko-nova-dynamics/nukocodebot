@@ -78,19 +78,9 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
     ),
   );
   for (const [name, type] of RUN_COLUMNS) {
-    if (runColumns.has(name)) continue;
-    const add = sql.unsafe(`ALTER TABLE nuko_routine_runs ADD COLUMN ${name} ${type}`);
-    // Wakes that reached their Bot before this column existed were handled long ago.
-    yield* name === "handled_at"
-      ? sql.withTransaction(
-          add.pipe(
-            Effect.andThen(sql`
-              UPDATE nuko_routine_runs SET handled_at = COALESCE(settled_at, started_at)
-              WHERE wake_state = 'sent'
-            `),
-          ),
-        )
-      : add;
+    if (!runColumns.has(name)) {
+      yield* sql.unsafe(`ALTER TABLE nuko_routine_runs ADD COLUMN ${name} ${type}`);
+    }
   }
   // Built-in routines the server set up once on its own, so one the user deleted stays deleted.
   yield* sql`
@@ -486,7 +476,7 @@ export const occurrenceSummaries = Effect.fn("RoutineStore.occurrenceSummaries")
 // A run's result or reason, clipped like the routine's last result.
 const RUN_TEXT_MAX_CHARS = 1_000;
 
-/** Every routine's latest `perRoutine` occurrences, newest first. */
+/** Every routine's latest `perRoutine` occurrences and any still running, newest first. */
 export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(function* (
   sql: SqlClient.SqlClient,
   perRoutine: number,
@@ -509,7 +499,8 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
       SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC) AS position
       FROM nuko_routine_runs
     )
-    WHERE position <= ${perRoutine}
+    -- A run still in progress stays listed, even behind many skips it caused.
+    WHERE position <= ${perRoutine} OR state IN ('launching', 'running')
     ORDER BY task_id, started_at DESC
   `;
   const byTask = new Map<string, RoutineRun[]>();

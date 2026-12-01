@@ -281,16 +281,14 @@ export function routineRunHelp(view: RoutineRunView, resolve: MFunctionType = mF
     case "nothing":
       return resolve(msg("The run checked and found nothing to tell you."));
     case "reported":
-      return view.handled
-        ? resolve(msg("The run found something and the Bot has dealt with it."))
-        : resolve(msg("The run found something and passed it to the Bot."));
+      return resolve(msg("The run found something and reported it."));
     case "needsYou":
       return view.needsYou === "question"
         ? resolve(msg("The run is waiting for your answer. Open it to reply."))
         : resolve(msg("The run found something only you can decide. Open it to see what."));
     case "failed":
       return view.handled
-        ? resolve(msg("The run could not finish its job. The Bot has seen it."))
+        ? resolve(msg("The run could not finish its job, and that was reported."))
         : resolve(msg("The run could not finish its job. The Bot will look at it."));
     case "skipped":
       return resolve(msg("This run did not start. The line below says why."));

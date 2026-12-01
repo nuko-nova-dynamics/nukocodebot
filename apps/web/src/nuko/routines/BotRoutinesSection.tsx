@@ -100,13 +100,11 @@ const RUN_DOT_CLASS: Record<RoutineRunStatus, string> = {
  * a run with a thread opens it.
  */
 function RoutineRunEntry(props: {
-  title: string;
   run: RoutineRun;
   view: RoutineRunView;
   latest: boolean;
   onOpenRun: (threadId: ThreadId) => void;
 }) {
-  const gt = useGT();
   const m = useMessages();
   const { run, view } = props;
   const help = routineRunHelp(view, m);
@@ -158,7 +156,6 @@ function RoutineRunEntry(props: {
               entryClass,
               "outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             )}
-            aria-label={gt("Open the run of {title}", { title: props.title })}
           >
             {body}
           </button>
@@ -182,7 +179,6 @@ function RoutineRuns(props: {
   return (
     <div className="ml-4 flex min-w-0 flex-col">
       <RoutineRunEntry
-        title={props.title}
         run={lead}
         view={routineRunStatus(lead, { waitingOnAnswer: leadWaitingOnAnswer })}
         latest
@@ -212,7 +208,6 @@ function RoutineRuns(props: {
               {older.map((run) => (
                 <li key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}>
                   <RoutineRunEntry
-                    title={props.title}
                     run={run}
                     view={routineRunStatus(run)}
                     latest={false}
