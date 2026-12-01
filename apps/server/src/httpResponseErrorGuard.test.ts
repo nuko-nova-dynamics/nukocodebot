@@ -337,4 +337,20 @@ describe("allowSlowRequestBodies", () => {
     expect(upload.destroyed).toBe(false);
     expect(absoluteUpload.destroyed).toBe(false);
   });
+  it("arms the deadline when a serving handler answers 100-continue itself", async () => {
+    const server = HttpResponseErrorGuard.allowSlowRequestBodies(NodeHttp.createServer(), {
+      exemptPostPath: () => false,
+      timeoutMs: 50,
+    });
+    // A second listener turns off the startup fallback, as Effect's handler does once serving.
+    server.on("checkContinue", (_request, response) => response.writeContinue());
+    const port = await listen(server);
+    const socket = NodeNet.connect(port, "127.0.0.1");
+    sockets.push(socket);
+    socket.resume();
+    socket.write(
+      "POST /api/guest/redeem HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\nx",
+    );
+    await new Promise<void>((resolve) => socket.once("close", () => resolve()));
+  });
 });
