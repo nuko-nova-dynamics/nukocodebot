@@ -17,11 +17,15 @@ const FILLER = new Set(
 
 /** What `nearDuplicate` compares, worth computing once per line when comparing many. */
 export function factWords(text: string): ReadonlyArray<string> {
-  return text
-    .replace(DATE_SUFFIX, "")
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word !== "" && !FILLER.has(word));
+  return (
+    text
+      .replace(DATE_SUFFIX, "")
+      .toLowerCase()
+      // A sign is part of the number: "-500" is not "500".
+      .replace(/(^|[^\p{L}\p{N}])-(?=\p{N})/gu, "$1minus")
+      .split(/[^\p{L}\p{N}]+/u)
+      .filter((word) => word !== "" && !FILLER.has(word))
+  );
 }
 
 // Words that turn a fact into another when added: negations ("isn't" splits into "isn" and "t")

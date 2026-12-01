@@ -18,6 +18,7 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
     ),
   ).toBe(false);
   expect(nearDuplicate("Acme first", "Acme second")).toBe(false);
+  expect(nearDuplicate("Acme balance is -500 USD.", "Acme balance is 500 USD.")).toBe(false);
   expect(
     nearDuplicate("The production approval rule is on.", "The production approval rule is off."),
   ).toBe(false);
