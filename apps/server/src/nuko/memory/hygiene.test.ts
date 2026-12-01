@@ -57,6 +57,21 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
       "Archive files matched by release *backup*",
     ),
   ).toBe(false);
+  for (const [a, b] of [
+    [
+      "Archive `release*` logs after each deployment.",
+      "Archive `release* backup*` logs after each deployment.",
+    ],
+    [
+      "Skip deployment for PRs labeled `don't merge`.",
+      "Skip deployment for PRs labeled `do not merge`.",
+    ],
+  ]) {
+    expect(nearDuplicate(a ?? "", b ?? "")).toBe(false);
+  }
+  expect(
+    nearDuplicate("“-500 USD was reserved for Acme.”", "-500 USD was reserved for Acme."),
+  ).toBe(true);
   // A dash with a space after it is a separator or a list marker, not a sign.
   expect(nearDuplicate("Quotes run 500 - 600 USD.", "Quotes run 500 600 USD.")).toBe(true);
   expect(nearDuplicate("- 500 USD reserved for Acme.", "500 USD reserved for Acme.")).toBe(true);

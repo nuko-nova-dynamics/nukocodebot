@@ -31,18 +31,20 @@ export function factWords(text: string): ReadonlyArray<string> {
       // Markdown code marks only format a word.
       .replace(/`/gu, "")
       .toLowerCase()
-      .replace(/n['’]t\b/gu, " not")
-      // A sign is part of the number: "-500", "−500" and "minus 500" all read "minus 500".
-      .replace(/(^|\s)[-\u2212](?=[$€£¥]?\p{N})/gu, "$1minus ")
       .split(/\s+/u)
-      .map((word) => word.replace(EDGE, ""))
+      // A sign is part of the number: "-500", "−500" and "minus 500" all read "minus 500".
+      .flatMap((word) => {
+        const bare = word.replace(EDGE, "");
+        const signed = /^[-\u2212]([$€£¥]?\p{N}.*)$/u.exec(bare);
+        return signed === null ? [bare] : ["minus", signed[1] ?? ""];
+      })
       // A dash on its own separates ("500 - 600", a list item); it says nothing.
       .filter((word) => word !== "" && !/^[-‐–—]+$/u.test(word) && !FILLER.has(word))
   );
 }
 
-// Words that turn a fact into another when added: negations ("isn't" reads "is not") and
-// connectors ("Alice and Bob" is not "Alice or Bob").
+// Words that turn a fact into another when added: negations and connectors ("Alice and Bob" is
+// not "Alice or Bob"). Any other extra word must be plain letters; "isn't" or "backup*" is not.
 const CHANGES_MEANING = new Set([
   "not",
   "no",
@@ -74,8 +76,8 @@ export function sameFact(a: ReadonlyArray<string>, b: ReadonlyArray<string>) {
   let next = 0;
   for (const word of large) {
     if (word === small[next]) next += 1;
-    // An extra number or symbol changes the fact: "500" is not "1,500", "50%" is not "50".
-    else if (CHANGES_MEANING.has(word) || !/^\p{L}/u.test(word)) return false;
+    // An extra word that is not plain letters changes the fact: "500" is not "1,500", "50%" is not "50".
+    else if (CHANGES_MEANING.has(word) || !/^\p{L}+$/u.test(word)) return false;
   }
   return next === small.length;
 }
