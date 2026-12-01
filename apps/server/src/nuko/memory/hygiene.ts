@@ -15,9 +15,9 @@ const FILLER = new Set(
   ),
 );
 
-// Punctuation at a word's edges, which never decides whether two lines say the same. "!" and "?"
-// end a sentence but start "!=".
-const EDGE = /^[.,;:'"‘“”([{…]+|[.,;:!?'"‘“”)\]}…]+$/gu;
+// Punctuation at a word's edges, which never decides whether two lines say the same. Sentence
+// marks only end a word: "!=", "./dist" and ".env" start with one.
+const EDGE = /^['"‘“”([{]+|[.,;:!?'"‘“”)\]}…]+$/gu;
 
 /**
  * What `nearDuplicate` compares: the line's words, split only at spaces, so a symbol stays with the

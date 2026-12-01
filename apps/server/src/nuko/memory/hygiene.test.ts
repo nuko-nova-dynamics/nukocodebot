@@ -26,6 +26,7 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
   ).toBe(true);
   expect(nearDuplicate("Skip PRs labeled “-1”.", "Skip PRs labeled “minus 1”.")).toBe(false);
   expect(nearDuplicate("“Don’t deploy on Fridays.”", "Don't deploy on Fridays.")).toBe(true);
+  expect(nearDuplicate("Deploy artifacts to ./dist.", "Deploy artifacts to /dist.")).toBe(false);
   expect(nearDuplicate("Acme balance is -$500.", "Acme balance is $500.")).toBe(false);
   expect(nearDuplicate("Acme invoice total is 500 USD.", "Acme invoice total is 1,500 USD.")).toBe(
     false,
