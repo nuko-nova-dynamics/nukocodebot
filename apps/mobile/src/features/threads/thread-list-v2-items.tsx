@@ -1054,10 +1054,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
   const handleRename = useCallback(() => onRenameThread(thread), [onRenameThread, thread]);
   const { canOperateThread, triageOnly, canShareWithGuest } = props;
-  const canContinueElsewhere = 
-    props.canMoveThreads &&
-    threadCanStartHandoff(thread.handoff) &&
-    !nukoIsBot(thread, true); // nuko: a Bot stays on its machine
+  const canContinueElsewhere =
+    props.canMoveThreads && threadCanStartHandoff(thread.handoff) && !nukoIsBot(thread, true); // nuko: a Bot stays on its machine
   const navigation = useNavigation();
   const handleRegenerateTitle = useCallback(
     () => onRegenerateThreadTitle(thread),
