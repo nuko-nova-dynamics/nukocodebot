@@ -38,7 +38,7 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
       return Effect.gen(function* () {
         while (box.items.length > 0) {
           const batch = box.items.slice(0, options.batchSize);
-          for (const { id } of batch) inFlight.add(id);
+          for (const item of batch) inFlight.set(item.id, { key, item });
           markAttempted(batch.map(({ id }) => id));
           const sent = yield* Effect.result(options.send(key, batch)).pipe(
             Effect.ensuring(
@@ -88,8 +88,8 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
       Effect.asVoid,
     );
 
-  // Ids in a batch being sent: too late to take back, maybe not held by the engine yet.
-  const inFlight = new Set<string>();
+  // The batch being sent: too late to take back, maybe not held by the engine yet.
+  const inFlight = new Map<string, { readonly key: K; readonly item: T }>();
   // Ids sent at least once. A send that timed out may still have reached the engine.
   const attempted = new Set<string>();
   const markAttempted = (ids: Iterable<string>) => {
@@ -132,6 +132,13 @@ export function makeOutboxes<K, T extends { readonly id: string }, E>(options: {
     yield* drain(key, outbox);
   });
   /** What is still waiting to reach the engine under `key`, including what is being sent. */
-  const pending = (key: K): ReadonlyArray<T> => outboxes.get(key)?.items ?? [];
+  const pending = (key: K): ReadonlyArray<T> => {
+    const queued = outboxes.get(key)?.items ?? [];
+    // A full outbox can drop an item while its send is still running.
+    const sending = [...inFlight.values()].flatMap((entry) =>
+      entry.key === key && !queued.includes(entry.item) ? [entry.item] : [],
+    );
+    return [...queued, ...sending];
+  };
   return Object.assign(enqueue, { cancel, pending });
 }

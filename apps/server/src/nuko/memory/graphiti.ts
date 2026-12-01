@@ -56,7 +56,7 @@ const saveGroup = (bot: ThreadId, memory: "own" | "shared") =>
   memory === "own" ? botGroup(bot) : SHARED_GROUP;
 const savedEpisodeId = (bot: ThreadId, saveId: string) => `saved-${bot}-${saveId}`;
 const SHARED_SAYS = "shared this with every bot: ";
-const SHARED_PREFIX = /^.*? shared this with every bot: /su;
+const SHARED_PREFIX = /^(?:A Nuko bot|The Nuko bot “[^”]*”) shared this with every bot: /u;
 
 interface Episode {
   readonly id: string;
@@ -253,12 +253,14 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     let failure: string | undefined;
     // A save Graphiti has not received yet would bring the line back after this.
     for (const episode of send.pending(group)) {
-      const saved = episode.body.replace(SHARED_PREFIX, "");
+      const saved = memory === "shared" ? episode.body.replace(SHARED_PREFIX, "") : episode.body;
       if (episode.source !== "text" || !nearDuplicate(saved, text)) continue;
-      if (send.cancel(group, episode.id) === "sending") {
+      // Only a save never sent is surely gone; Graphiti may hold one it was sent.
+      if (send.cancel(group, episode.id) === "queued") retired.push(saved);
+      else {
         failure =
-          "Graphiti is still reading a save that repeats it. Forget it again in a few minutes.";
-      } else retired.push(saved);
+          "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.";
+      }
     }
     const found = yield* call("v1/search", { group, query: text, limit: 10 }, 10_000).pipe(
       Effect.filterOrFail(isFacts, () => "unexpected response"),

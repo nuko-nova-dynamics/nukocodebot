@@ -283,25 +283,29 @@ it.live("ends the facts that repeat a line the Bot forgets, as of now", () =>
   }),
 );
 
-it.live("takes back a save Graphiti has not received when the Bot forgets it", () =>
-  Effect.gen(function* () {
-    const graphiti = yield* graphitiFixture;
-    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
-      background: inline,
-    });
+it.live(
+  "takes back a save Graphiti has not received, and says it may still hold one it was sent",
+  () =>
+    Effect.gen(function* () {
+      const graphiti = yield* graphitiFixture;
+      const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+        background: inline,
+      });
 
-    graphiti.setMode("down");
-    yield* memory.remember(threadId, "The staging deletion is running.");
-    graphiti.setMode("up");
-    const receipt = yield* memory.forget(threadId, "The staging deletion is running.", "Done.");
-    // The next save sends what is still queued; the forgotten one is no longer there.
-    yield* memory.remember(threadId, "Acme deploys on Thursdays.");
+      graphiti.setMode("down");
+      yield* memory.remember(threadId, "The staging deletion is running.");
+      graphiti.setMode("up");
+      const receipt = yield* memory.forget(threadId, "The staging deletion is running.", "Done.");
+      // The next save sends what is still queued; the forgotten one is no longer there.
+      yield* memory.remember(threadId, "Acme deploys on Thursdays.");
 
-    expect(receipt.forgotten).toContainEqual({
-      engine: "graphiti",
-      memory: "own",
-      text: "The staging deletion is running.",
-    });
-    expect(graphiti.episodes.map(({ body }) => body)).toEqual(["Acme deploys on Thursdays."]);
-  }),
+      // The failed send may have reached Graphiti, so the line is not reported gone.
+      expect(receipt).toEqual({
+        forgotten: [],
+        unavailable: [
+          "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.",
+        ],
+      });
+      expect(graphiti.episodes.map(({ body }) => body)).toEqual(["Acme deploys on Thursdays."]);
+    }),
 );
