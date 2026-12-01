@@ -4,9 +4,9 @@ const STATUS_LIFETIME_MS = 24 * 60 * 60 * 1_000;
 // Graphiti's dates, which `datedFact` appends, are not part of what a fact says.
 const DATE_SUFFIX = /\s*\((?:true from|true since|no longer true since|learned) [^)]*\)$/u;
 // Work in progress, which is true for hours, not days: the verb ends its clause ("the deletion is
-// running", "is waiting for Julio"), unlike "is running PostgreSQL 16" or "is running on Linux".
+// running", "is waiting on approval"), unlike "is running PostgreSQL 16" or "is running on Linux".
 const STATUS =
-  /\b(?:is|are|was|were) (?:still |now |currently )?(?:running|in progress|in flight|underway|pending|ongoing|waiting|queued|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))/iu;
+  /\b(?:is|are|was|were) (?:still |now |currently )?(?:(?:running|in progress|in flight|underway|ongoing|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|(?:waiting|pending|queued)(?=\s*(?:$|[.,;:!)]|(?:on|for|since|until)\b)))/iu;
 
 // Words that change no fact, so "the hold is still on" repeats "hold is on".
 const FILLER = new Set(

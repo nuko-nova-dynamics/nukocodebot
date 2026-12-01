@@ -44,9 +44,12 @@ it("marks a fact that ended, and a status said more than a day ago", () => {
     "ended",
   );
   expect(staleness({ text: status, said: "2026-11-29T06:00:00Z" }, now)).toBe("old status");
-  expect(
-    staleness({ text: "The staging deletion is in flight.", said: "2026-11-29T06:00:00Z" }, now),
-  ).toBe("old status");
+  for (const text of [
+    "The staging deletion is in flight.",
+    "The staging deletion is waiting on approval.",
+  ]) {
+    expect(staleness({ text, said: "2026-11-29T06:00:00Z" }, now)).toBe("old status");
+  }
   expect(staleness({ text: status, said: "2026-11-30T06:00:00Z" }, now)).toBeUndefined();
   expect(staleness({ text: status }, now)).toBeUndefined();
   for (const text of [

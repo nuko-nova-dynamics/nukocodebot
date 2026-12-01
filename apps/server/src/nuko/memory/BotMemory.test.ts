@@ -92,6 +92,8 @@ async function startHindsight() {
   ]);
   /** The facts behind an observation, by its id, as Hindsight's memory detail lists them. */
   const sources = new Map<string, { id: string; text: string }[]>();
+  /** Memory ids whose invalidation the service refuses. */
+  const refused = new Set<string>();
   const stalled = new Set<string>();
   const { promise: stalledRequest, resolve: markStalled } = Promise.withResolvers<void>();
   const unavailable = new Set<string>();
@@ -140,7 +142,8 @@ async function startHindsight() {
       // An observation's detail names the facts it was drawn from.
       response.end(JSON.stringify({ source_memories: sources.get(path.split("/").at(-1) ?? "") }));
     } else if (request.method === "PATCH") {
-      response.end(JSON.stringify({ state: "invalidated" }));
+      if (refused.has(path.split("/").at(-1) ?? "")) response.writeHead(503).end();
+      else response.end(JSON.stringify({ state: "invalidated" }));
     } else {
       response.end(JSON.stringify({ success: true, bank_id: bank, items_count: 1, async: false }));
     }
@@ -176,6 +179,7 @@ async function startHindsight() {
     retains: () => calls.filter(({ path }) => path.endsWith("/memories")),
     texts,
     sources,
+    refused,
     stalled,
     /** Settles when a request for a stalled bank reaches the server. */
     stalledRequest,
@@ -561,6 +565,28 @@ it.live(
       const methods = hindsight.calls.map(({ method }) => method);
       expect(methods.lastIndexOf("GET")).toBeLessThan(methods.indexOf("PATCH"));
     }),
+);
+
+it.live("does not report a line forgotten when one of its facts was not retired", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const line = "Deletion of the staging cluster is running.";
+    hindsight.texts.set("acme", [
+      { text: line, type: "observation" },
+      { text: "Deletion of the staging cluster is running", type: "observation" },
+    ]);
+    hindsight.sources.set("0", [{ id: "fact-a", text: line }]);
+    hindsight.sources.set("1", [{ id: "fact-b", text: line }]);
+    hindsight.refused.add("fact-a");
+    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+
+    expect(yield* memory.forget(threadId, line, "It finished.")).toEqual({
+      forgotten: [
+        { engine: "hindsight", memory: "own", text: "Deletion of the staging cluster is running" },
+      ],
+      unavailable: ["Hindsight did not retire every match."],
+    });
+  }),
 );
 
 it.live("retires an older save in the same words, and not a newer or undoable one", () =>

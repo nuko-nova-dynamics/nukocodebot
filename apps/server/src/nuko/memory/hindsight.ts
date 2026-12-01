@@ -250,12 +250,18 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
     else if (sources.value.length === 0) failures.add(SUMMARY_KEPT);
     else targets.push({ shown: match.text, ids: sources.value.map(({ id }) => id) });
   }
-  const done = new Set<string>();
+  // Each fact once, on its own; a line counts as retired only when all its facts were.
+  const confirmed = new Set<string>();
+  for (const id of new Set(targets.flatMap(({ ids }) => ids))) {
+    const ok = yield* invalidate(config, bank, id, reason).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (ok) confirmed.add(id);
+  }
   for (const { shown, ids } of targets) {
-    const fresh = ids.filter((id) => !done.has(id));
-    for (const id of fresh) done.add(id);
-    if (fresh.length === 0) retired.push(shown);
-    else yield* retireIds(shown, fresh);
+    if (ids.every((id) => confirmed.has(id))) retired.push(shown);
+    else failures.add("Hindsight did not retire every match.");
   }
   return { retired, failures: [...failures] };
 });
