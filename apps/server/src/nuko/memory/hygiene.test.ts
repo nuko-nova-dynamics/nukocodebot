@@ -20,8 +20,12 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
   expect(nearDuplicate("Acme first", "Acme second")).toBe(false);
   for (const negative of ["-500 USD", "−500 USD", "minus 500 USD"]) {
     expect(nearDuplicate(`Acme balance is ${negative}.`, "Acme balance is 500 USD.")).toBe(false);
-    expect(nearDuplicate(`Acme balance is ${negative}.`, "Acme balance is -500 USD.")).toBe(true);
   }
+  expect(
+    nearDuplicate("“-500 USD was reserved for Acme.”", "-500 USD was reserved for Acme."),
+  ).toBe(true);
+  expect(nearDuplicate("Skip PRs labeled “-1”.", "Skip PRs labeled “minus 1”.")).toBe(false);
+  expect(nearDuplicate("“Don’t deploy on Fridays.”", "Don't deploy on Fridays.")).toBe(true);
   expect(nearDuplicate("Acme balance is -$500.", "Acme balance is $500.")).toBe(false);
   expect(nearDuplicate("Acme invoice total is 500 USD.", "Acme invoice total is 1,500 USD.")).toBe(
     false,
@@ -30,9 +34,6 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
     false,
   );
   expect(nearDuplicate("Acme invoice total is $500.", "Acme invoice total is €500.")).toBe(false);
-  expect(nearDuplicate("Acme invoice total is -$500.", "Acme invoice total is minus $500.")).toBe(
-    true,
-  );
   for (const [a, b] of [
     ["Deploy only when the replica count is > 3.", "Deploy only when the replica count is < 3."],
     ["The Acme discount is 50%.", "The Acme discount is 50."],

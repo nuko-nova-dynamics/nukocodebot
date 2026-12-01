@@ -17,7 +17,7 @@ const FILLER = new Set(
 
 // Punctuation at a word's edges, which never decides whether two lines say the same. "!" and "?"
 // end a sentence but start "!=".
-const EDGE = /^[.,;:'"‘’“”([{…]+|[.,;:!?'"‘’“”)\]}…]+$/gu;
+const EDGE = /^[.,;:'"‘“”([{…]+|[.,;:!?'"‘“”)\]}…]+$/gu;
 
 /**
  * What `nearDuplicate` compares: the line's words, split only at spaces, so a symbol stays with the
@@ -31,13 +31,10 @@ export function factWords(text: string): ReadonlyArray<string> {
       // Markdown code marks only format a word.
       .replace(/`/gu, "")
       .toLowerCase()
+      // A curly apostrophe is the same letter: "don’t" is "don't".
+      .replace(/’/gu, "'")
       .split(/\s+/u)
-      // A sign is part of the number: "-500", "−500" and "minus 500" all read "minus 500".
-      .flatMap((word) => {
-        const bare = word.replace(EDGE, "");
-        const signed = /^[-\u2212]([$€£¥]?\p{N}.*)$/u.exec(bare);
-        return signed === null ? [bare] : ["minus", signed[1] ?? ""];
-      })
+      .map((word) => word.replace(EDGE, ""))
       // A dash on its own separates ("500 - 600", a list item); it says nothing.
       .filter((word) => word !== "" && !/^[-‐–—]+$/u.test(word) && !FILLER.has(word))
   );
