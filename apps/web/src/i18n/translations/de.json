@@ -13332,8 +13332,8 @@
   "3293010d90143c3b": "Changes to its instructions",
   "0078320865a6df5c": "Removed:",
   "4ccf22f547a9c2cf": "Added:",
-  "7c106e4a8d192322": "a routine",
-  "379185f5ebf39478": "Ran {name} {count} times",
+  "7c106e4a8d192322": "eine Routine",
+  "379185f5ebf39478": "{name} {count}-mal ausgeführt",
   "7e009c64c4c3d2b7": [
     "Created routine ",
     {
@@ -13375,10 +13375,10 @@
       "v": "v"
     }
   ],
-  "1ed9f840a4a70e61": "needs you",
-  "a3264801fdd8cf4b": "finished",
-  "9c2cec068192e092": "failed",
-  "4e4a18022322e86e": "stopped",
+  "1ed9f840a4a70e61": "braucht dich",
+  "a3264801fdd8cf4b": "fertig",
+  "9c2cec068192e092": "fehlgeschlagen",
+  "4e4a18022322e86e": "gestoppt",
   "8b3a7efb03ae9054": "Started a worker",
   "a4996353b85ca0bf": [
     "Started a worker: ",
@@ -13436,12 +13436,12 @@
     }
   ],
   "15b41c066a04e308": [
-    "Ran ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
-    }
+    },
+    " ausgeführt"
   ],
   "499f37587cce8356": "Avatar ändern",
   "f11d8c9f4a9ee220": "Avatar",
@@ -13492,12 +13492,12 @@
   "c3156a2f683bc0db": "Bot-Bereich",
   "5511e975ba69f726": "Computer",
   "1519a364f1312d30": "Anweisungen & Notizen",
-  "bf52c39ace93117b": "{count, plural, one {{count} step} other {{count} steps}}",
-  "45a22cfd374d4701": "Yesterday",
+  "bf52c39ace93117b": "{count, plural, one {{count} Schritt} other {{count} Schritte}}",
+  "45a22cfd374d4701": "Gestern",
   "51fdc8323e1628d3": "{count, plural, one {Braucht dich} other {{count} brauchen dich}}",
   "005726d9d0bfa0de": "wartet auf {count}",
   "7cda14a9e8aaefb0": "Angehalten",
-  "55a6c05d1e9b90fb": "Stopped. Open its chat to see what failed.",
+  "55a6c05d1e9b90fb": "Gestoppt. Öffne den Chat, um zu sehen, was fehlgeschlagen ist.",
   "0b90a02aadbbb16f": [
     {
       "i": 1,

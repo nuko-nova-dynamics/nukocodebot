@@ -1,4 +1,4 @@
-import type { TimelineEntry } from "../../session-logic";
+import { type TimelineEntry, workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import { nukoBotActionEventRow } from "./botActions.logic";
 
 /** One thing a running Bot did, for the step list under its working line. */
@@ -25,23 +25,23 @@ export function nukoBotRunSteps(
     if (entry.kind !== "work" || entry.entry.runId !== runId) continue;
     const work = entry.entry;
     // A provider failure projects as `info`; the chat shows the same entries as failures.
-    const failed =
+    const providerFailed =
       work.tone === "error" ||
       work.sourceActivityKind === "runtime.error" ||
       (work.itemType === "error" && work.toolLifecycleStatus === "failed");
-    if (work.tone !== "tool" && !failed) continue;
+    if (work.tone !== "tool" && !providerFailed) continue;
+    // A command can complete with a nonzero exit, and a tool call with an error result.
+    const failed =
+      providerFailed ||
+      work.toolLifecycleStatus === "failed" ||
+      workEntryDisplayIndicatesToolFailure(work);
     if (nukoBotActionEventRow(entry) !== null) continue;
     const detail = (work.detail ?? work.command)?.trim();
     steps.push({
       id: entry.id,
       label: work.toolTitle ?? work.label,
       ...(detail ? { detail } : {}),
-      state:
-        failed || work.toolLifecycleStatus === "failed"
-          ? "failed"
-          : work.toolLifecycleStatus === "inProgress"
-            ? "running"
-            : "done",
+      state: failed ? "failed" : work.toolLifecycleStatus === "inProgress" ? "running" : "done",
     });
   }
   return steps.slice(-MAX_STEPS);
