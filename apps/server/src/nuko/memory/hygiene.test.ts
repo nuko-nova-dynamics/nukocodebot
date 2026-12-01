@@ -28,6 +28,10 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
   expect(nearDuplicate("Acme invoice total is 15 USD.", "Acme invoice total is 1.5 USD.")).toBe(
     false,
   );
+  expect(nearDuplicate("Acme invoice total is $500.", "Acme invoice total is €500.")).toBe(false);
+  expect(nearDuplicate("Acme invoice total is -$500.", "Acme invoice total is minus $500.")).toBe(
+    true,
+  );
   // A dash with a space after it is a separator or a list marker, not a sign.
   expect(nearDuplicate("Quotes run 500 - 600 USD.", "Quotes run 500 600 USD.")).toBe(true);
   expect(nearDuplicate("- 500 USD reserved for Acme.", "500 USD reserved for Acme.")).toBe(true);

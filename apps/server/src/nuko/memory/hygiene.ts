@@ -15,6 +15,8 @@ const FILLER = new Set(
   ),
 );
 
+const CURRENCY: Record<string, string> = { $: "dollar", "€": "euro", "£": "pound", "¥": "yen" };
+
 /** What `nearDuplicate` compares, worth computing once per line when comparing many. */
 export function factWords(text: string): ReadonlyArray<string> {
   return (
@@ -22,7 +24,9 @@ export function factWords(text: string): ReadonlyArray<string> {
       .replace(DATE_SUFFIX, "")
       .toLowerCase()
       // A sign is part of the number: "-500", "−500" and "-$500" all read "minus 500", not "500".
-      .replace(/(^|[^\p{L}\p{N}])[-\u2212][$€£¥]?(?=\p{N})/gu, "$1 minus ")
+      .replace(/(^|[^\p{L}\p{N}])[-\u2212]([$€£¥]?)(?=\p{N})/gu, "$1 minus $2")
+      // A currency symbol is a word, so "$500" is not "€500".
+      .replace(/[$€£¥]/gu, (symbol) => ` ${CURRENCY[symbol]} `)
       .split(/[^\p{L}\p{N}]+/u)
       .filter((word) => word !== "" && !FILLER.has(word))
   );
