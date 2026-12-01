@@ -16,7 +16,8 @@ const FILLER = new Set(
 );
 
 // A word, a comparison ("!=", ">="), or one symbol that carries meaning ("$", ">", "%", "&").
-// Punctuation, spaces and Markdown's ` only separate words, so they never decide a match.
+// Punctuation, spaces and Markdown's ` only separate words. When unsure, two lines stay apart: a
+// missed repeat costs a line, a false match hides or retires a fact. So "*" is always a symbol.
 const WORD = /[\p{L}\p{N}]+|!=|[<>=]=|[^\s\p{L}\p{N}.,;:!?'"‘’“”()[\]{}\-‐–—_/\\…`]/gu;
 
 /** What `nearDuplicate` compares, worth computing once per line when comparing many. */
@@ -25,11 +26,6 @@ export function factWords(text: string): ReadonlyArray<string> {
     (
       text
         .replace(DATE_SUFFIX, "")
-        // Markdown emphasis is not part of a fact; a lone "*", as in "*.env", is.
-        .replace(
-          /\*\*(\S(?:.*?\S)?)\*\*|(?<![\p{L}\p{N}*])\*(\S(?:.*?\S)?)\*(?![\p{L}\p{N}*])/gu,
-          "$1$2",
-        )
         .toLowerCase()
         // A sign is part of the number: "-500", "−500" and "-$500" read "minus 500" and "minus $ 500".
         .replace(/(^|[^\p{L}\p{N}])[-\u2212]([$€£¥]?)(?=\p{N})/gu, "$1 minus $2")

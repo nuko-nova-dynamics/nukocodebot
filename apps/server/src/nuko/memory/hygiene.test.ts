@@ -41,9 +41,13 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
   ]) {
     expect(nearDuplicate(a ?? "", b ?? "")).toBe(false);
   }
-  expect(nearDuplicate("Deploy to `staging` first.", "Deploy to **staging** first.")).toBe(true);
   expect(nearDuplicate("Deploy to `staging` first.", "Deploy to staging first.")).toBe(true);
-  expect(nearDuplicate("Deploy to *staging* first.", "Deploy to staging first.")).toBe(true);
+  expect(
+    nearDuplicate(
+      "Never check in `*.env` or `*.pem` files.",
+      "Never check in `.env` or `.pem` files.",
+    ),
+  ).toBe(false);
   expect(nearDuplicate("Never check in `.env` files.", "Never check in `*.env` files.")).toBe(
     false,
   );
