@@ -8,12 +8,16 @@ import {
   type RoutineListResult,
   type RoutineRun,
   type RoutineSaveInput,
+  ROUTINE_NEEDS_JULIO_NOW,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
+  routineNeedsJulioNow,
   type ScheduledTaskId,
   type ScheduledTaskUpsertSchedule,
   type ThreadId,
 } from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
+import { mFallback, msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";
@@ -170,32 +174,170 @@ export function heartbeatSaveInput(
   };
 }
 
-/** What one run of a routine came to, as its run list shows it. */
+/**
+ * What one run of a routine came to. `nothing`: it found nothing to tell. `reported`: it passed a
+ * result to the Bot. `needsYou`: Julio has to look, because the result says NEEDS JULIO NOW or the
+ * run waits on his answer. `abandoned`: it stopped before it had a result.
+ */
 export type RoutineRunStatus =
   | "running"
   | "nothing"
-  | "attention"
+  | "reported"
+  | "needsYou"
   | "failed"
   | "skipped"
   | "abandoned"
   | "finished";
 
-/**
- * A run's status, and the reason a failed, skipped or abandoned run gives. A run that found
- * something shows its result instead of a reason.
- */
-export function routineRunStatus(run: RoutineRun): {
+export interface RoutineRunView {
   readonly status: RoutineRunStatus;
-  readonly reason: string | null;
-} {
-  const text = run.text.trim() === "" ? null : run.text.trim();
-  if (run.state === "launching" || run.state === "running")
-    return { status: "running", reason: null };
-  if (run.state === "skipped") return { status: "skipped", reason: text };
-  if (run.state === "abandoned") return { status: "abandoned", reason: text };
-  if (run.resultKind === "nothing" || run.resultKind === "attention") {
-    return { status: run.resultKind, reason: null };
+  /** Why it needs Julio: a question the run waits on, or a result marked NEEDS JULIO NOW. */
+  readonly needsYou: "question" | "result" | null;
+  /** Nothing waits on the Bot for this run any more. */
+  readonly handled: boolean;
+  /** Shown in the warning color: it needs Julio, or failed and the Bot has not dealt with it. */
+  readonly attention: boolean;
+  /** The result or reason, cut to its first line. */
+  readonly summary: string | null;
+}
+
+const MARKDOWN_LEAD = /^(?:#{1,6}\s+|[-*+]\s+|>\s*|\d+[.)]\s+)/u;
+
+/**
+ * The first line of a result worth showing, without the NEEDS JULIO NOW marker or markdown. A
+ * heading such as "## Heartbeat" names the report, so the line after it says more.
+ */
+function routineRunSummary(text: string): string | null {
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && line !== ROUTINE_NEEDS_JULIO_NOW);
+  const line = lines.find((candidate) => !candidate.startsWith("#")) ?? lines[0];
+  const first = line?.replace(MARKDOWN_LEAD, "").replaceAll("**", "").trim();
+  return first === undefined || first === "" ? null : first;
+}
+
+/**
+ * How the run list shows a run. A result the Bot already dealt with (it finished the turn the
+ * result started) no longer needs Julio: a NEEDS JULIO NOW result reads as reported, and a failure
+ * keeps its label without the warning color.
+ */
+export function routineRunStatus(
+  run: RoutineRun,
+  options: {
+    /** The run's worker thread waits on the user's answer to a question. */
+    readonly waitingOnAnswer?: boolean;
+  } = {},
+): RoutineRunView {
+  const handled = run.handled === true;
+  const summary = routineRunSummary(run.text);
+  const view = (status: RoutineRunStatus, attention = false): RoutineRunView => ({
+    status,
+    needsYou: null,
+    handled,
+    attention,
+    summary,
+  });
+  if (run.state === "launching" || run.state === "running") {
+    return options.waitingOnAnswer === true
+      ? { status: "needsYou", needsYou: "question", handled: false, attention: true, summary }
+      : view("running");
   }
-  if (run.resultKind === "failed") return { status: "failed", reason: text };
-  return { status: "finished", reason: null };
+  if (run.state === "skipped") return view("skipped");
+  if (run.state === "abandoned") return view("abandoned");
+  if (run.resultKind === "nothing") return view("nothing");
+  if (run.resultKind === "attention") {
+    return routineNeedsJulioNow(run.text) && !handled
+      ? { status: "needsYou", needsYou: "result", handled, attention: true, summary }
+      : view("reported");
+  }
+  if (run.resultKind === "failed") return view("failed", !handled);
+  return view("finished");
+}
+
+const RUN_STATUS_LABELS: Record<RoutineRunStatus, string> = {
+  running: msg("Running", { $context: "routine run state" }),
+  nothing: msg("Nothing new", { $context: "routine run result" }),
+  reported: msg("Reported", { $context: "routine run result" }),
+  needsYou: msg("Needs you", { $context: "routine run result" }),
+  failed: msg("Failed", { $context: "routine run result" }),
+  skipped: msg("Skipped", { $context: "routine run state" }),
+  abandoned: msg("Did not finish", { $context: "routine run state" }),
+  finished: msg("Finished", { $context: "routine run result" }),
+};
+
+export function routineRunLabel(
+  status: RoutineRunStatus,
+  resolve: MFunctionType = mFallback,
+): string {
+  return resolve(RUN_STATUS_LABELS[status]);
+}
+
+/** One plain sentence on what a run's status means and whether Julio has anything to do. */
+export function routineRunHelp(view: RoutineRunView, resolve: MFunctionType = mFallback): string {
+  switch (view.status) {
+    case "running":
+      return resolve(msg("This run is still going."));
+    case "nothing":
+      return resolve(msg("The run checked and found nothing to tell you."));
+    case "reported":
+      return resolve(msg("The run found something and reported it."));
+    case "needsYou":
+      return view.needsYou === "question"
+        ? resolve(msg("The run is waiting for your answer. Open it to reply."))
+        : resolve(msg("The run found something only you can decide. Open it to see what."));
+    case "failed":
+      return view.handled
+        ? resolve(msg("The run could not finish its job, and that was reported."))
+        : resolve(msg("The run could not finish its job. The Bot will look at it."));
+    case "skipped":
+      return resolve(msg("This run did not start. The line below says why."));
+    case "abandoned":
+      return resolve(msg("This run stopped before it had a result."));
+    case "finished":
+      return resolve(msg("This run finished."));
+  }
+}
+
+/**
+ * A routine's runs, newest first. Servers before run history send only the last result, which
+ * reads as a single settled run.
+ */
+export function routineRuns(routine: Routine): ReadonlyArray<RoutineRun> {
+  if (routine.recentRuns !== undefined) return routine.recentRuns;
+  const last = routine.lastResult;
+  if (last === null) return [];
+  return [
+    {
+      startedAt: last.at,
+      settledAt: last.at,
+      state: "settled",
+      resultKind: last.kind,
+      text: last.text,
+      threadId: last.threadId,
+    },
+  ];
+}
+
+/**
+ * The run a routine's panel leads with, and the runs behind History, newest first. A run whose
+ * worker waits on the user's answer leads, even when a later occurrence was skipped because of it.
+ */
+export function routinePanelRuns(
+  runs: ReadonlyArray<RoutineRun>,
+  /** The worker thread of the run in progress, when it waits on the user's answer. */
+  waitingThreadId: ThreadId | null,
+): {
+  readonly lead: RoutineRun | undefined;
+  readonly leadWaitingOnAnswer: boolean;
+  readonly older: ReadonlyArray<RoutineRun>;
+} {
+  const waiting =
+    waitingThreadId === null ? undefined : runs.find((run) => run.threadId === waitingThreadId);
+  const lead = waiting ?? runs[0];
+  return {
+    lead,
+    leadWaitingOnAnswer: waiting !== undefined,
+    older: runs.filter((run) => run !== lead),
+  };
 }

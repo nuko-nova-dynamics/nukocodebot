@@ -1,12 +1,7 @@
 import type { ScheduledTaskSchedule } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  describeTrigger,
-  resultLabel,
-  scheduleFromTrigger,
-  triggerDraftFor,
-} from "./routineTrigger";
+import { describeTrigger, scheduleFromTrigger, triggerDraftFor } from "./routineTrigger";
 
 const now = new Date("2026-11-28T10:20:00.000Z");
 
@@ -79,14 +74,5 @@ describe("describeTrigger", () => {
     expect(describeTrigger({ type: "interval", everyMs: 900_000 })).toBe("Every 15 minutes");
     expect(describeTrigger({ type: "webhook", signature: null })).toBe("On webhook");
     expect(describeTrigger({ type: "fixed_time", timeOfDay: "09:00" })).toMatch(/^Every day at /u);
-  });
-});
-
-describe("resultLabel", () => {
-  it("names each result kind, and reads an unknown kind as finished", () => {
-    expect(resultLabel("nothing")).toBe("Nothing to report");
-    expect(resultLabel("attention")).toBe("Needs attention");
-    expect(resultLabel("failed")).toBe("Failed");
-    expect(resultLabel("later-kind")).toBe("Finished");
   });
 });

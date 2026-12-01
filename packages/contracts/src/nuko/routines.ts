@@ -53,6 +53,10 @@ export const NUKO_HEARTBEAT_CHECKLIST = `Heartbeat checklist. Check each line. R
  */
 export const ROUTINE_NEEDS_JULIO_NOW = "NEEDS JULIO NOW";
 
+/** Whether a result's first line is exactly the NEEDS JULIO NOW marker. */
+export const routineNeedsJulioNow = (text: string): boolean =>
+  text.trim().split("\n")[0]?.trim() === ROUTINE_NEEDS_JULIO_NOW;
+
 export const NUKO_ROUTINE_WS_METHODS = {
   routinesSubscribe: "nuko.routines.subscribe",
   routinesSave: "nuko.routines.save",
@@ -91,6 +95,11 @@ export const RoutineRun = Schema.Struct({
   text: Schema.String,
   /** The run's worker thread; none for a run that never started one. */
   threadId: Schema.NullOr(ThreadId),
+  /**
+   * Nothing waits on the Bot for this run: its result needed no wake, or the Bot finished the turn
+   * its wake started. Absent from servers before this field.
+   */
+  handled: Schema.optional(Schema.Boolean),
 });
 export type RoutineRun = typeof RoutineRun.Type;
 

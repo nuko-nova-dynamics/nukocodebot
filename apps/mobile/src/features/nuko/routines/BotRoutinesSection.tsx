@@ -2,7 +2,13 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   heartbeatSaveInput,
   routineLastSkip,
+  routineRunHelp,
+  routineRunLabel,
+  routinePanelRuns,
+  routineRuns,
   routineRunStatus,
+  type RoutineRunStatus,
+  type RoutineRunView,
   routinesForBot,
 } from "@t3tools/client-runtime/nuko/routines";
 import {
@@ -27,14 +33,14 @@ import { ListSection } from "../../../components/ui/ListSection";
 import { Menu } from "../../../components/ui/Menu";
 import { ThemedSwitch } from "../../../components/ui/ThemedSwitch";
 import { cn } from "../../../lib/cn";
-import { useProjects } from "../../../state/entities";
+import { useProjects, useQuietThreadShell } from "../../../state/entities";
 import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { alertOnFailure } from "./routineFailure";
 import { RoutineEditor } from "./RoutineEditor";
-import { describeTrigger, resultLabel, runStatusLabel } from "./routineTrigger";
+import { describeTrigger } from "./routineTrigger";
 import {
   nukoBotPageScrollView,
   nukoClearRoutineFocus,
@@ -196,78 +202,129 @@ export function BotRoutinesSection(props: {
 // Room above the routine for the sheet's header.
 const SCROLL_MARGIN = 96;
 
-const RESULT_DOT_CLASS: Record<string, string> = {
-  nothing: "bg-foreground-tertiary",
-  attention: "bg-warning",
-  failed: "bg-danger",
+const RUN_DOT_CLASS: Record<RoutineRunStatus, string> = {
   running: "bg-primary",
+  nothing: "bg-foreground-tertiary",
+  reported: "bg-foreground-muted",
+  needsYou: "bg-warning",
+  failed: "bg-foreground-muted",
   skipped: "bg-foreground-tertiary",
-  abandoned: "bg-danger",
+  abandoned: "bg-foreground-tertiary",
+  finished: "bg-foreground-tertiary",
 };
 
 /**
- * The routine's earlier runs, below the latest one the row already shows: when each ran, what it
- * came to, and why one failed, was skipped or did not finish. A run with a thread opens it.
+ * One run: its status, when it started and its result's first line. The latest run also says in a
+ * line what its status means. A run with a thread opens it.
  */
-function EarlierRuns(props: {
+function RoutineRunEntry(props: {
+  readonly run: RoutineRun;
+  readonly view: RoutineRunView;
+  readonly latest: boolean;
+  readonly environmentId: EnvironmentId;
+  readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { run, view } = props;
+  const threadId = run.threadId;
+  const help = routineRunHelp(view, m);
+  return (
+    <Pressable
+      accessibilityRole={threadId === null ? undefined : "button"}
+      accessibilityHint={threadId === null ? undefined : gt("Opens the run")}
+      disabled={threadId === null}
+      onPress={() => {
+        if (threadId !== null) props.onOpenThread({ environmentId: props.environmentId, threadId });
+      }}
+      className="gap-0.5 rounded-lg py-1 active:opacity-70"
+    >
+      <View className="flex-row items-center gap-2">
+        <View
+          className={cn(
+            "size-2 rounded-full",
+            view.attention ? "bg-warning" : RUN_DOT_CLASS[view.status],
+          )}
+        />
+        <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+          <Text
+            textRole="footnote"
+            className={cn(
+              "font-t3-medium",
+              view.attention ? "text-warning-foreground" : "text-foreground",
+            )}
+          >
+            {routineRunLabel(view.status, m)}
+          </Text>
+          {" · "}
+          <RelativeTime timestamp={run.startedAt} />
+        </Text>
+      </View>
+      {view.summary === null ? null : (
+        <Text
+          textRole="footnote"
+          className={cn("pl-4", props.latest ? "text-foreground" : "text-foreground-muted")}
+          numberOfLines={1}
+        >
+          {view.summary}
+        </Text>
+      )}
+      {props.latest ? (
+        <Text textRole="footnote" className="pl-4 text-foreground-muted">
+          {help}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
+/** Runs other than the lead one, behind a History toggle that starts closed. */
+function RunHistory(props: {
   readonly title: string;
   readonly runs: ReadonlyArray<RoutineRun>;
   readonly environmentId: EnvironmentId;
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
 }) {
   const gt = useGT();
-  const m = useMessages();
+  const [open, setOpen] = useState(false);
   if (props.runs.length === 0) return null;
   return (
-    <View
-      className="gap-1"
-      accessibilityLabel={gt("Earlier runs of {title}", { title: props.title })}
-    >
-      <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
-        <T>Earlier runs</T>
-      </Text>
-      {props.runs.map((run) => {
-        const { status, reason } = routineRunStatus(run);
-        const threadId = run.threadId;
-        return (
-          <Pressable
-            key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}
-            accessibilityRole={threadId === null ? undefined : "button"}
-            disabled={threadId === null}
-            onPress={() => {
-              if (threadId !== null)
-                props.onOpenThread({ environmentId: props.environmentId, threadId });
-            }}
-            className="gap-0.5 rounded-lg py-1 active:opacity-70"
-          >
-            <View className="flex-row items-center gap-2">
-              <View
-                className={cn(
-                  "size-2 rounded-full",
-                  RESULT_DOT_CLASS[status] ?? "bg-foreground-tertiary",
-                )}
-              />
-              <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
-                {runStatusLabel(status, m)}
-                {" · "}
-                <RelativeTime timestamp={run.startedAt} />
-              </Text>
-            </View>
-            {reason === null ? null : (
-              <Text textRole="footnote" className="pl-4 text-foreground-muted" numberOfLines={2}>
-                {reason}
-              </Text>
-            )}
-          </Pressable>
-        );
-      })}
+    <View className="gap-1">
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={gt("Earlier runs of {title}", { title: props.title })}
+        onPress={() => setOpen(!open)}
+        className="min-h-9 flex-row items-center gap-1.5 self-start active:opacity-70"
+      >
+        <SymbolView
+          name={open ? "chevron.down" : "chevron.right"}
+          size={11}
+          tintColorClassName="accent-icon-subtle"
+          type="monochrome"
+        />
+        <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+          <T>
+            History (<Var>{props.runs.length}</Var>)
+          </T>
+        </Text>
+      </Pressable>
+      {open ? (
+        <View className="ml-1 gap-0.5 border-l border-separator pl-3">
+          {props.runs.map((run) => (
+            <RoutineRunEntry
+              key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}
+              run={run}
+              view={routineRunStatus(run)}
+              latest={false}
+              environmentId={props.environmentId}
+              onOpenThread={props.onOpenThread}
+            />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
-}
-
-/** Long enough that three lines may cut it off. */
-function mayTruncate(text: string): boolean {
-  return text.length > 120 || text.split("\n").length > 3;
 }
 
 function RoutineRow(props: {
@@ -287,7 +344,6 @@ function RoutineRow(props: {
   const locale = useLocale();
   const { task, lastResult, pendingChange, disabledReason, activeRunThreadId } = props.routine;
   const environmentId = props.environmentId;
-  const [expanded, setExpanded] = useState(false);
   // The switch shows the value it was moved to until the save lands and the live list catches up.
   const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
   const setEnabled = useAtomCommand(serverEnvironment.setScheduledTaskEnabled, {
@@ -343,23 +399,15 @@ function RoutineRow(props: {
     task.lastRunStatus === "failed" &&
     task.lastRunError !== null &&
     (lastResult === null || (task.lastRunAt !== null && lastResult.at < task.lastRunAt));
-  const running = activeRunThreadId !== null || task.lastRunStatus === "running";
-  const status = running
-    ? { label: gt("Running now"), dot: "bg-primary" }
-    : startFailed
-      ? { label: gt("Could not start"), dot: "bg-danger" }
-      : lastResult !== null
-        ? {
-            label: resultLabel(lastResult.kind, m),
-            dot: RESULT_DOT_CLASS[lastResult.kind] ?? "bg-foreground-tertiary",
-          }
-        : task.lastRunAt === null
-          ? { label: gt("Not run yet"), dot: null }
-          : { label: resultLabel("", m), dot: "bg-foreground-tertiary" };
-  const lastRunAt = task.lastRunAt ?? lastResult?.at ?? null;
-  const resultText = startFailed ? task.lastRunError : lastResult?.text.trim() || null;
+  const runs = routineRuns(props.routine);
+  const waitingThreadId =
+    useQuietThreadShell(
+      activeRunThreadId === null ? null : { environmentId, threadId: activeRunThreadId },
+    )?.hasPendingUserInput === true
+      ? activeRunThreadId
+      : null;
+  const { lead, leadWaitingOnAnswer, older } = routinePanelRuns(runs, waitingThreadId);
   const enabled = pendingEnabled ?? task.enabled;
-  const skip = routineLastSkip(props.routine);
 
   return (
     <View
@@ -456,35 +504,41 @@ function RoutineRow(props: {
           canDecide={props.canDecide}
         />
       )}
-      <View className="flex-row items-center gap-2">
-        {status.dot === null ? null : <View className={cn("size-2 rounded-full", status.dot)} />}
-        <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
-          {status.label}
-          {lastRunAt === null ? null : (
-            <>
-              {" · "}
-              <RelativeTime timestamp={lastRunAt} />
-            </>
-          )}
-        </Text>
-        {activeRunThreadId === null ? null : (
-          <Button
-            size="compact"
-            tone="text"
-            label={gt("Open run")}
-            onPress={() => props.onOpenThread({ environmentId, threadId: activeRunThreadId })}
-          />
-        )}
-      </View>
-      {skip === null ? null : (
+      {startFailed ? (
+        <View className="gap-0.5">
+          <View className="flex-row items-center gap-2">
+            <View className="size-2 rounded-full bg-warning" />
+            <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+              <Text textRole="footnote" className="font-t3-medium text-warning-foreground">
+                <T>Could not start</T>
+              </Text>
+              {task.lastRunAt === null ? null : (
+                <>
+                  {" · "}
+                  <RelativeTime timestamp={task.lastRunAt} />
+                </>
+              )}
+            </Text>
+          </View>
+          <Text textRole="footnote" className="pl-4 text-foreground">
+            {task.lastRunError}
+          </Text>
+        </View>
+      ) : lead !== undefined ? (
+        <RoutineRunEntry
+          run={lead}
+          view={routineRunStatus(lead, { waitingOnAnswer: leadWaitingOnAnswer })}
+          latest
+          environmentId={environmentId}
+          onOpenThread={props.onOpenThread}
+        />
+      ) : (
         <Text textRole="footnote" className="text-foreground-muted">
-          <T>
-            Skipped{" "}
-            <Var>
-              <RelativeTime timestamp={skip.at} />
-            </Var>{" "}
-            ago: <Var>{skip.reason}</Var>
-          </T>
+          {activeRunThreadId !== null || task.lastRunStatus === "running" ? (
+            <T>Running now</T>
+          ) : (
+            <T>Not run yet</T>
+          )}
         </Text>
       )}
       {task.blockedByPolicy ? (
@@ -492,33 +546,9 @@ function RoutineRow(props: {
           {task.blockedByPolicy}
         </Text>
       ) : null}
-      {resultText === null ? null : (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={resultText}
-          accessibilityHint={expanded ? gt("Shows less") : gt("Shows the whole result")}
-          disabled={!mayTruncate(resultText)}
-          onPress={() => setExpanded(!expanded)}
-          className="gap-1 rounded-lg bg-subtle px-3 py-2 active:opacity-70"
-        >
-          <Text
-            selectable={expanded}
-            textRole="footnote"
-            className={startFailed ? "text-danger-foreground" : "text-foreground"}
-            numberOfLines={expanded ? undefined : 3}
-          >
-            {resultText}
-          </Text>
-          {mayTruncate(resultText) ? (
-            <Text textRole="footnote" className="font-t3-medium text-primary-text">
-              {expanded ? <T>Show less</T> : <T>Show more</T>}
-            </Text>
-          ) : null}
-        </Pressable>
-      )}
-      <EarlierRuns
+      <RunHistory
         title={task.title}
-        runs={(props.routine.recentRuns ?? []).slice(1)}
+        runs={startFailed ? runs : older}
         environmentId={environmentId}
         onOpenThread={props.onOpenThread}
       />

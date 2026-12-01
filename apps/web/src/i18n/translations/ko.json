@@ -610,6 +610,24 @@
   "0108edbdb5f27c83": "이 브라우저는 이 기기의 스트림을 디코딩할 수 없습니다(WebCodecs 사용 불가).",
   "427315dd0d2b7941": "DNS 또는 방화벽이 Nuko Connect를 차단하고 있을 수 있습니다. 다른 Wi-Fi나 모바일 데이터 같은 다른 네트워크를 사용해 보세요.",
   "c039a54c8238eafe": "과부하 상태이거나, 절전 중이거나, 네트워크에 연결되어 있지 않을 수 있습니다.",
+  "3754618b5be07aa2": "Running",
+  "871611f3e5f55b2c": "Nothing new",
+  "5066f00b1020db9b": "Reported",
+  "067479afe0d7ce05": "Needs you",
+  "aa309095b63db4fb": "Failed",
+  "ad06939a77aca694": "Skipped",
+  "c9e7a66ac1085c86": "Did not finish",
+  "0d2f3743cbe2ccc2": "Finished",
+  "86517af443aa4a6d": "This run is still going.",
+  "48470db3962de90a": "The run checked and found nothing to tell you.",
+  "86e935de7ed8ff7e": "The run found something and reported it.",
+  "0f5e85516c80312e": "The run is waiting for your answer. Open it to reply.",
+  "15f839f12ff7c800": "The run found something only you can decide. Open it to see what.",
+  "c43699bd2ac4fd49": "The run could not finish its job, and that was reported.",
+  "dbd57bd313725bc9": "The run could not finish its job. The Bot will look at it.",
+  "9d5f06779a6ab4d7": "This run did not start. The line below says why.",
+  "e41a8dccb3f05e0c": "This run stopped before it had a result.",
+  "77a2210e70528ba3": "This run finished.",
   "ffbf1ff8108860e4": "대기 머신 없음",
   "835bab1b9a4eae1a": "대기 머신 준비됨",
   "342e48439eda009e": "대기 머신 준비 안 됨",
@@ -13415,17 +13433,9 @@
   "7e9d2dc802200f81": "Apple 마지막 수락: {time}",
   "103e72895a270b50": "푸시 등록됨",
   "642816f303de433f": "푸시 등록 안 됨",
-  "dbcead2dc01ca18e": "Nothing to report",
-  "aa309095b63db4fb": "Failed",
-  "0d2f3743cbe2ccc2": "Finished",
-  "3754618b5be07aa2": "Running",
-  "ad06939a77aca694": "Skipped",
-  "c9e7a66ac1085c86": "Did not finish",
-  "25f0882af17a5ebf": "Recent runs of {title}",
-  "badd7e8159939b19": "Open the run of {title}",
+  "f84f4b2e83038fcc": "Earlier runs of {title}",
   "f39fd421312b1e18": "Copy the webhook URL of {title}",
   "cbcf2ae9563f3135": "Open the run of {title} in progress",
-  "84bd65ef987f19b9": "Open the last run of {title}",
   "b1ac04e717178555": "Every few hours",
   "2cfab8d44df7f9a3": "Every few minutes",
   "4499f9e3c14712dd": "Every day at a time",
@@ -13443,6 +13453,15 @@
   "7212b0e2653b17f3": "Date and time",
   "d2561f7e72055a1f": "Routines",
   "07e75e9df4ca8f3a": "New routine",
+  "8ecdf11e3f5ce172": [
+    "History (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
   "865a98a2d1bbf2de": "Copy webhook URL",
   "d1db56b4c40dcb2d": "Edit routine",
   "5e789977f64db548": "off",
@@ -13459,28 +13478,6 @@
   "571fb1eb9e321356": "Starts at most once an hour.",
   "8cfd1cdbc773df82": "Running now",
   "955779a0f820e716": "Not run yet",
-  "0d9e160f78a92635": [
-    "Last run ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    }
-  ],
-  "22efd3ee514fe0e0": [
-    "Skipped ",
-    {
-      "i": 1,
-      "k": "_gt_time_1",
-      "v": "rt"
-    },
-    ": ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
   "30fa578e61264c24": [
     "Could not start: ",
     {

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -413,6 +414,67 @@ it.effect("lists a routine's latest runs, newest first, saying why one was skipp
           ["settled", "attention", "CI on main is red.", runThread],
         ],
       );
+    }),
+  );
+});
+
+it.effect("counts a run handled once the Bot finishes the turn its wake started", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const runThread = world.launched.at(-1)!.threadId!;
+      const workerRun = world.finishRun(runThread, "completed", "CI on main is red.");
+      yield* routines.handleRunSettled({
+        threadId: runThread,
+        runId: workerRun.id,
+        outcome: "completed",
+      });
+      const handled = routineOf(routine.task.id).pipe(
+        Effect.map((listed) => listed.recentRuns?.[0]?.handled),
+      );
+      assert.isFalse(yield* handled);
+
+      // The wake starts a turn in the Bot's thread; while it works, the run still waits on it.
+      const wake = world.messages.get(botId)!.at(-1)!;
+      const botRun = {
+        id: RunId.make("run:bot:1"),
+        ordinal: 1,
+        userMessageId: wake.id,
+        startedAt: DateTime.makeUnsafe(1),
+        status: "running" as const,
+      };
+      world.runs.set(botId, [botRun]);
+      yield* routines.handleRunSettled({ threadId: botId, runId: botRun.id, outcome: "completed" });
+      assert.isFalse(yield* handled);
+
+      world.finishRun(botId, "completed", "Told Julio CI is red.");
+      assert.isFalse(
+        yield* routines.handleRunSettled({
+          threadId: botId,
+          runId: botRun.id,
+          outcome: "completed",
+        }),
+      );
+      assert.isTrue(yield* handled);
+
+      // A later turn of the run replaces the result with a new wake, which waits on the Bot again,
+      // and the old wake's turn ending again does not mark it.
+      const report = world.startReportRun(runThread, "delegated");
+      world.finishRun(runThread, "completed", "NEEDS JULIO NOW\nCI is still red after the retry.");
+      yield* routines.handleRunSettled({
+        threadId: runThread,
+        runId: report.id,
+        outcome: "completed",
+      });
+      yield* routines.handleRunSettled({ threadId: botId, runId: botRun.id, outcome: "completed" });
+      assert.isFalse(yield* handled);
     }),
   );
 });

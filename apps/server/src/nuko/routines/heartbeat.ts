@@ -106,8 +106,6 @@ const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
 };
 
 /** A heartbeat said Julio must hear now: its first line is the marker, alone. */
-export const heartbeatNeedsJulioNow = (text: string): boolean =>
-  text.trim().split("\n")[0]?.trim() === ROUTINE_NEEDS_JULIO_NOW;
 
 interface MaintenanceResult {
   readonly status: string;

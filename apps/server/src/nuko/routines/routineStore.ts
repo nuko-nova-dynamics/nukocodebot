@@ -30,6 +30,7 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
 const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["result_run_ordinal", "INTEGER"],
   ["wake_id", "TEXT"],
+  ["handled_at", "TEXT"],
 ];
 
 export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(function* (
@@ -417,6 +418,7 @@ export const settleOccurrence = (
             result_text = ${result.text}, result_run_ordinal = ${result.runOrdinal},
             wake_state = ${result.wakeText === null ? "none" : "pending"},
             wake_text = ${result.wakeText}, wake_summary = ${result.wakeSummary},
+            handled_at = NULL,
             -- A replaced result's wake is a new message; the first one's id is already used.
             wake_id = CASE WHEN state = 'settled'
               THEN ${`${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}:${result.runOrdinal}`}
@@ -474,7 +476,7 @@ export const occurrenceSummaries = Effect.fn("RoutineStore.occurrenceSummaries")
 // A run's result or reason, clipped like the routine's last result.
 const RUN_TEXT_MAX_CHARS = 1_000;
 
-/** Every routine's latest `perRoutine` occurrences, newest first. */
+/** Every routine's latest `perRoutine` occurrences and any still running, newest first. */
 export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(function* (
   sql: SqlClient.SqlClient,
   perRoutine: number,
@@ -488,14 +490,17 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
     skip_reason: string | null;
     result_kind: string | null;
     result_text: string | null;
+    wake_state: WakeState;
+    handled_at: string | null;
   }>`
     SELECT task_id, thread_id, state, started_at, settled_at, skip_reason, result_kind,
-      substr(result_text, 1, ${RUN_TEXT_MAX_CHARS}) AS result_text
+      substr(result_text, 1, ${RUN_TEXT_MAX_CHARS}) AS result_text, wake_state, handled_at
     FROM (
       SELECT *, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY started_at DESC) AS position
       FROM nuko_routine_runs
     )
-    WHERE position <= ${perRoutine}
+    -- A run still in progress stays listed, even behind many skips it caused.
+    WHERE position <= ${perRoutine} OR state IN ('launching', 'running')
     ORDER BY task_id, started_at DESC
   `;
   const byTask = new Map<string, RoutineRun[]>();
@@ -511,11 +516,46 @@ export const recentOccurrences = Effect.fn("RoutineStore.recentOccurrences")(fun
           ? (row.skip_reason ?? "")
           : (row.result_text ?? ""),
       threadId: row.thread_id === null ? null : ThreadId.make(row.thread_id),
+      // A result with no wake never waited on the Bot: it found nothing, or went to Julio directly.
+      handled: row.handled_at !== null || (row.state === "settled" && row.wake_state === "none"),
     });
     byTask.set(row.task_id, runs);
   }
   return byTask;
 });
+
+/** Wakes that reached a Bot whose turn on them has not ended, per Bot when one is named. */
+export const unhandledWakes = (sql: SqlClient.SqlClient, botThreadId?: ThreadId) =>
+  sql<{ occurrence_id: string; wake_id: string | null; bot_thread_id: string }>`
+    SELECT runs.occurrence_id, runs.wake_id, owners.bot_thread_id
+    FROM nuko_routine_runs AS runs
+    JOIN nuko_routines AS owners ON owners.task_id = runs.task_id
+    WHERE runs.wake_state = 'sent' AND runs.handled_at IS NULL
+      ${botThreadId === undefined ? sql`` : sql`AND owners.bot_thread_id = ${botThreadId}`}
+  `.pipe(
+    Effect.map((rows) =>
+      rows.map((row) => ({
+        occurrenceId: row.occurrence_id,
+        wakeId: row.wake_id ?? `routine-wake:${row.occurrence_id}`,
+        botThreadId: ThreadId.make(row.bot_thread_id),
+      })),
+    ),
+  );
+
+/**
+ * The Bot finished the turn its wake started, so the run no longer waits on anyone. A replacement
+ * result's wake has a new id, so an older wake's turn never marks it.
+ */
+export const markHandled = (
+  sql: SqlClient.SqlClient,
+  wake: { readonly occurrenceId: string; readonly wakeId: string },
+  at: string,
+) =>
+  sql`
+    UPDATE nuko_routine_runs SET handled_at = ${at}
+    WHERE occurrence_id = ${wake.occurrenceId} AND handled_at IS NULL
+      AND COALESCE(wake_id, 'routine-wake:' || occurrence_id) = ${wake.wakeId}
+  `.pipe(Effect.asVoid);
 
 /** Worker threads of runs that started since `since`, for clients to keep quiet. */
 export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>

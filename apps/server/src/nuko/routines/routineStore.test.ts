@@ -60,10 +60,18 @@ it.effect(
       assert.strictEqual(rows[1]?.occurrence_id, "run-last-started");
       assert.strictEqual(rows[2]?.occurrence_id, "run-31");
       assert.strictEqual(yield* lastStartedAt(sql, taskId), at(0.5));
+      // The run still going stays listed behind the skips, so a question it waits on still shows.
       const recent = (yield* recentOccurrences(sql, 5)).get(taskId) ?? [];
       assert.deepStrictEqual(
-        recent.map((run) => run.text),
-        ["Skip 130", "Skip 129", "Skip 128", "Skip 127", "Skip 126"],
+        recent.map((run) => [run.state, run.text]),
+        [
+          ["skipped", "Skip 130"],
+          ["skipped", "Skip 129"],
+          ["skipped", "Skip 128"],
+          ["skipped", "Skip 127"],
+          ["skipped", "Skip 126"],
+          ["launching", ""],
+        ],
       );
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
