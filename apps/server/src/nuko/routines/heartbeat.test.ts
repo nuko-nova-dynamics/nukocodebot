@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   NUKO_HEARTBEAT_CHECKLIST,
@@ -6,10 +7,13 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -321,4 +325,142 @@ it.effect(
       }),
     );
   },
+);
+
+it.effect("a heartbeat leaves out open work that was closed without a report", () => {
+  const world = makeRoutineWorld();
+  const item = {
+    threadId: ThreadId.make("thread:watched"),
+    startedAt: "2026-11-30T10:00:00.000Z",
+    changedAt: "2026-11-30T11:00:00.000Z",
+  };
+  world.bot.botConfig = {
+    enabled: true,
+    muteChildren: false,
+    openWork: [
+      { ...item, id: "item-running", title: "Fix the invoice export", state: "running" },
+      {
+        ...item,
+        id: "item-closed",
+        title: "Watch the desktop builds",
+        state: "closed",
+        outcome: "completed",
+        reason: "Julio already has the outcome.",
+        closedBy: "bot",
+      },
+    ],
+  };
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      const text = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT")).initialMessage!
+        .text;
+      assert.include(text, '"Fix the invoice export" (running');
+      assert.notInclude(text, "Watch the desktop builds");
+    }),
+  );
+});
+
+it.effect("a heartbeat with no projects leaves the projects line out", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      const text = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT")).initialMessage!
+        .text;
+      assert.include(text, "Other routines: none.");
+      assert.notInclude(text, "Projects the Bot looks after");
+    }),
+  );
+});
+
+it.effect(
+  "the chief's heartbeat shows a catch-up failure only until it was sent or a heartbeat saw it",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-heartbeat-" });
+      const queue = path.join(home, "maintenance-failures");
+      yield* fs.makeDirectory(queue);
+      const writeLast = (kind: string, result: object) =>
+        fs.makeDirectory(path.join(home, kind), { recursive: true }).pipe(
+          Effect.andThen(
+            fs.writeFileString(
+              path.join(home, kind, "last.json"),
+              JSON.stringify({
+                id: "67c019ba-59cb-4d62-9f61-d077cabcbac5",
+                night: "2026-11-30",
+                at: "2026-11-30T09:16:00.000Z",
+                status: "failed",
+                step: "Merge upstream main",
+                reason: "Conflict.",
+                logPath: path.join(home, kind, "nightly.log"),
+                commit: null,
+                upstream: { main: null },
+                ...result,
+              }),
+            ),
+          ),
+        );
+      yield* writeLast("catch-up", {});
+      yield* writeLast("update", { status: "ok", step: null, reason: null });
+
+      const world = makeRoutineWorld();
+      world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
+      yield* run(
+        world,
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-11-30T09:00:00.000Z"));
+          const { routines } = yield* services;
+          const heartbeat = yield* routines.save(
+            { botThreadId: botId, kind: "heartbeat" },
+            { kind: "bot" },
+          );
+          const textOf = Effect.map(
+            runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"),
+            (launch) => launch.initialMessage!.text,
+          );
+          // A first heartbeat shows it, and so does one whose previous run started before it.
+          assert.include(yield* textOf, "- Nuko: catch-up failed for 2026-11-30");
+          yield* TestClock.setTime(Date.parse("2026-11-30T10:00:00.000Z"));
+          const first = yield* textOf;
+          assert.include(first, 'catch-up failed for 2026-11-30 at "Merge upstream main"');
+          // The previous heartbeat already saw it.
+          const second = yield* textOf;
+          assert.notInclude(second, "catch-up failed");
+          assert.include(second, "- Nuko: service update ok for 2026-11-30.");
+        }),
+      ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+
+      // A failure already sent to the chief is not new, even to a first heartbeat.
+      yield* fs.writeFileString(path.join(queue, "sent-2026-11-30-catch-up"), "");
+      const fresh = makeRoutineWorld();
+      fresh.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
+      yield* run(
+        fresh,
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-11-30T12:00:00.000Z"));
+          const { routines } = yield* services;
+          const heartbeat = yield* routines.save(
+            { botThreadId: botId, kind: "heartbeat" },
+            { kind: "bot" },
+          );
+          const text = (yield* runOnce(fresh, heartbeat.task.id, "NOTHING TO REPORT"))
+            .initialMessage!.text;
+          assert.include(text, "Last heartbeat: none");
+          assert.notInclude(text, "catch-up failed");
+        }),
+      ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
