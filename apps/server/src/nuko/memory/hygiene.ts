@@ -62,7 +62,8 @@ export function sameFact(a: ReadonlyArray<string>, b: ReadonlyArray<string>) {
   let next = 0;
   for (const word of large) {
     if (word === small[next]) next += 1;
-    else if (CHANGES_MEANING.has(word)) return false;
+    // An extra number changes a quantity: "500" is not "1,500".
+    else if (CHANGES_MEANING.has(word) || /^\p{N}/u.test(word)) return false;
   }
   return next === small.length;
 }
