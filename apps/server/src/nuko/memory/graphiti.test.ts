@@ -334,3 +334,24 @@ it.live("takes back a queued shared save from a Bot whose name has quotes", () =
     });
   }),
 );
+
+it.live("ages a status line from when Graphiti learned it, not when the work began", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    graphiti.facts.set("nuko-shared", [
+      {
+        fact: "The production migration is running.",
+        valid_at: "2026-01-01T00:00:00+00:00",
+        invalid_at: null,
+        // Learned after any run of this test, so never more than a day old.
+        created_at: "2099-01-01T00:00:00+00:00",
+      },
+    ]);
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot));
+
+    const { matches } = yield* memory.recall(threadId, "migration");
+    expect(matches.find(({ text }) => text.startsWith("The production migration"))?.stale).toBe(
+      undefined,
+    );
+  }),
+);

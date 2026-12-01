@@ -40,8 +40,8 @@ const RecallResponse = Schema.Struct({
       /** world, experience or observation. */
       type: OptionalText,
       document_id: OptionalText,
+      /** When it was said, which is how old a status line is. */
       mentioned_at: OptionalText,
-      occurred_start: OptionalText,
     }),
   ),
 });
@@ -310,10 +310,7 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
       }
       groups.push(
         matches.map((match) => {
-          const stale = staleness(
-            { text: match.text, said: match.mentioned_at ?? match.occurred_start },
-            now,
-          );
+          const stale = staleness({ text: match.text, said: match.mentioned_at }, now);
           return {
             engine: "hindsight" as const,
             memory: label.memory,

@@ -128,7 +128,8 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         result.value.facts.map((fact) => {
           const bot = label.bot ?? fact.authors?.[0];
           const stale = staleness(
-            { text: fact.fact, said: fact.valid_at ?? fact.created_at, ended: fact.invalid_at },
+            // A status ages from when it was reported, not from when the work began.
+            { text: fact.fact, said: fact.created_at, ended: fact.invalid_at },
             now,
           );
           return {
