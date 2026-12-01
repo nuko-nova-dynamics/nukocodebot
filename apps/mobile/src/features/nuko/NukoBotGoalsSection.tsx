@@ -130,8 +130,13 @@ export function NukoBotGoalsSection(props: {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
-  // Two submits in one event batch both see the old state, so the lock is a ref.
+  // Two submits in one event batch see the old state, so the lock and the draft are refs too.
   const savingLock = useRef(false);
+  const draft = useRef("");
+  const changeText = (value: string) => {
+    draft.current = value;
+    setText(value);
+  };
   const nowMs = useNowMinuteMs();
   const bot = shells.find(
     (shell) =>
@@ -161,7 +166,7 @@ export function NukoBotGoalsSection(props: {
   // The draft stays until the server takes it, so a refused goal is not lost.
   const add = (thenClose: boolean) => {
     if (savingLock.current) return;
-    const trimmed = text.trim();
+    const trimmed = draft.current.trim();
     if (trimmed === "") {
       if (thenClose) setAdding(false);
       return;
@@ -180,11 +185,10 @@ export function NukoBotGoalsSection(props: {
         changedAt: at,
       },
     }).then((saved) => {
+      if (saved) changeText("");
       savingLock.current = false;
       setSaving(false);
-      if (!saved) return;
-      setText("");
-      if (thenClose) setAdding(false);
+      if (saved && thenClose) setAdding(false);
     });
   };
   return (
@@ -206,7 +210,7 @@ export function NukoBotGoalsSection(props: {
               placeholder={gt("Such as Keep the release notes current")}
               value={text}
               maxLength={NUKO_BOT_GOAL_TEXT_MAX_CHARS}
-              onChangeText={setText}
+              onChangeText={changeText}
               editable={!saving}
               onSubmitEditing={() => add(false)}
               returnKeyType="done"
