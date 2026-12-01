@@ -9,9 +9,11 @@ import {
   type ProjectId,
   type Routine,
   RoutineError,
+  type RoutineApproval,
   type RoutineKind,
   type RoutineListResult,
   type RoutinePendingChange,
+  ROUTINE_FASTEST_INTERVAL_MS,
   ROUTINE_RECENT_RUNS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   routineNeedsJulioNow,
@@ -33,7 +35,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
-import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -65,6 +66,7 @@ import {
   intervalApproved,
   isFasterThanHourly,
   routineLaunchInput,
+  webhookEveryMs,
 } from "./routineTriggers.ts";
 import {
   ensureRoutineTables,
@@ -104,13 +106,18 @@ export interface RoutineSaveRequest {
   readonly projectId?: ProjectId | null | undefined;
   /** Creates a built-in routine; ignored on a change. */
   readonly kind?: RoutineKind | undefined;
+  /** A webhook routine: start at most once per this many ms. Omitted: keep the current limit. */
+  readonly webhookEveryMs?: number | undefined;
 }
 
 /**
- * Who asks. The user saves anything from the Bot's page. A Bot's save that would run faster than
- * hourly waits for the user's approval instead of taking effect.
+ * Who asks. The user saves anything from the Bot's page (`by` says where they approved a Bot's
+ * change). A Bot's save that would run faster than hourly waits for the user's approval instead
+ * of taking effect, unless the user's own message (`julioMessageId`) started the Bot's turn.
  */
-export type RoutineActor = { readonly kind: "user" } | { readonly kind: "bot" };
+export type RoutineActor =
+  | { readonly kind: "user"; readonly by?: "page" | "card" | undefined }
+  | { readonly kind: "bot"; readonly julioMessageId?: string | undefined };
 
 const DEFAULT_ROUTINE_SCHEDULE: ScheduledTaskUpsertSchedule = {
   type: "interval",
@@ -134,14 +141,18 @@ export class RoutineService extends Context.Service<
     readonly list: () => Effect.Effect<RoutineListResult, RoutineError>;
     /** The whole list, again after every change to a routine, its task, a run or a result. */
     readonly subscribe: () => Stream.Stream<RoutineListResult, RoutineError>;
+    /** `createdRequestId`: this save left a new request waiting for the user. */
     readonly save: (
       request: RoutineSaveRequest,
       actor: RoutineActor,
-    ) => Effect.Effect<Routine, RoutineError>;
+    ) => Effect.Effect<Routine & { readonly createdRequestId?: string }, RoutineError>;
     /** The user approves or declines a Bot's change that waits for them. */
     readonly decide: (input: {
       readonly id: ScheduledTaskId;
       readonly approve: boolean;
+      readonly from?: "chat" | "page" | undefined;
+      /** The request the user decided on; a newer one is refused. */
+      readonly requestId?: string | undefined;
     }) => Effect.Effect<Routine, RoutineError>;
     /**
      * Records a routine run's end and wakes its Bot when the result needs attention. False when
@@ -252,6 +263,10 @@ const make = Effect.gen(function* () {
           lastResult: owner.lastResult,
           pendingChange: owner.pendingChange,
           fastApproved: owner.approvedTrigger !== null,
+          approval: owner.approval,
+          ...(task.schedule.type === "webhook"
+            ? { webhookEveryMs: webhookEveryMs(owner.approvedTrigger) || null }
+            : {}),
           disabledReason: owner.disabledReason,
           pausedWithBot: owner.pausedWithBot,
           lastSkip:
@@ -296,12 +311,11 @@ const make = Effect.gen(function* () {
     return bot;
   });
 
-  // One heartbeat per Bot: creating one checks and saves under this lock.
-  const heartbeatLock = yield* Semaphore.make(1);
+  // Saves, decisions and page toggles run one at a time, so a decision checks and answers the
+  // same request and a Bot has at most one heartbeat.
+  const saveLock = events.lock;
   const save: RoutineService["Service"]["save"] = (request, actor) =>
-    request.id === undefined && request.kind === "heartbeat"
-      ? heartbeatLock.withPermit(saveRoutine(request, actor))
-      : saveRoutine(request, actor);
+    saveLock.withPermit(saveRoutine(request, actor));
 
   const saveRoutine: RoutineService["Service"]["save"] = Effect.fn("RoutineService.save")(
     function* (request, actor) {
@@ -346,9 +360,19 @@ const make = Effect.gen(function* () {
       if (title === undefined || prompt === undefined) {
         return yield* fail("A new routine needs a title and a prompt.");
       }
+      const approved = owner?.approvedTrigger ?? null;
+      // A task can hold a fast clock nobody approved, such as one saved off while it waited
+      // before requests kept it apart; an edit that omits the schedule runs it hourly instead.
+      const live = existing?.schedule;
       const schedule: ScheduledTaskUpsertSchedule =
-        request.schedule ?? (existing === null ? DEFAULT_ROUTINE_SCHEDULE : existing.schedule);
-      const enabled = request.enabled ?? existing?.enabled ?? true;
+        request.schedule ??
+        (live === undefined || (isFasterThanHourly(live) && !intervalApproved(approved, live))
+          ? DEFAULT_ROUTINE_SCHEDULE
+          : live);
+      // The task's own on/off changes only when the save says so. A waiting request keeps the
+      // intended one: a new routine's task is held off only until the user decides.
+      const liveEnabled = request.enabled ?? existing?.enabled ?? true;
+      const enabled = request.enabled ?? owner?.pendingChange?.enabled ?? liveEnabled;
       const scratch = Effect.map(managedFolders.ensureScratchProject, ({ projectId }) => projectId);
       const projectId =
         request.projectId === undefined
@@ -359,14 +383,53 @@ const make = Effect.gen(function* () {
         ScheduledTaskId.make(
           `scheduled-task:${yield* random.uuidV4().pipe(Effect.mapError(() => fail("Could not make an id.")))}`,
         );
-      // Checked on the trigger the routine would run with, on create, change and resume alike.
-      const waitsForUser =
+      const requestedWebhookMs = request.webhookEveryMs;
+      if (requestedWebhookMs !== undefined) {
+        if (schedule.type !== "webhook") {
+          return yield* fail(
+            "A start rate is for webhook routines; a clock routine's rate is its schedule's everyMs.",
+            request.id,
+          );
+        }
+        if (
+          !Number.isInteger(requestedWebhookMs) ||
+          requestedWebhookMs < ROUTINE_FASTEST_INTERVAL_MS ||
+          requestedWebhookMs > ROUTINE_UNAPPROVED_MIN_INTERVAL_MS
+        ) {
+          return yield* fail(
+            "A routine starts at most once a minute and at least hourly.",
+            request.id,
+          );
+        }
+      }
+      if (
         actor.kind === "bot" &&
-        enabled &&
-        isFasterThanHourly(schedule) &&
-        !intervalApproved(owner?.approvedTrigger ?? null, schedule);
+        schedule.type === "interval" &&
+        schedule.everyMs < ROUTINE_FASTEST_INTERVAL_MS
+      ) {
+        return yield* fail("A routine runs at most once a minute.", request.id);
+      }
+      // Checked on the trigger the routine would run with, paused or not, so a later resume from
+      // the page never starts a rate nobody approved.
+      const clockFaster = isFasterThanHourly(schedule) && !intervalApproved(approved, schedule);
+      const rateFaster =
+        requestedWebhookMs !== undefined && requestedWebhookMs < webhookEveryMs(approved);
+      const fasterThanApproved = clockFaster || rateFaster;
+      const julioMessageId = actor.kind === "bot" ? actor.julioMessageId : undefined;
+      const asksUser = actor.kind === "bot" && julioMessageId === undefined;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const approval: RoutineApproval | null =
+        actor.kind === "user"
+          ? { by: actor.by ?? "page", at: now, messageId: null }
+          : julioMessageId !== undefined && fasterThanApproved
+            ? { by: "message", at: now, messageId: julioMessageId }
+            : null;
+      const key = approvalKey(schedule, requestedWebhookMs);
 
-      const upsert = (fields: { readonly enabled: boolean }) =>
+      const upsert = (fields: {
+        readonly enabled: boolean;
+        readonly schedule?: ScheduledTaskUpsertSchedule;
+      }) =>
         scheduledTasks
           .upsert({
             id,
@@ -374,7 +437,7 @@ const make = Effect.gen(function* () {
             title,
             prompt,
             enabled: fields.enabled,
-            schedule,
+            schedule: fields.schedule ?? schedule,
             projectId,
             threadMode: "new_thread",
             workspaceStrategy: existing?.workspaceStrategy ?? { type: "root" },
@@ -408,39 +471,111 @@ const make = Effect.gen(function* () {
         ).pipe(Effect.mapError(() => fail("Could not save the routine.")));
       }
       const saveFailed = () => fail("Could not save the routine.", id);
-      if (waitsForUser) {
+      let createdRequestId: string | undefined;
+      const pendingProject = (yield* managedFolders.isScratchProject(projectId)) ? null : projectId;
+      const requestId = yield* random
+        .uuidV4()
+        .pipe(Effect.mapError(() => fail("Could not make an id.")));
+      if (asksUser && clockFaster) {
         const pending: RoutinePendingChange = {
           title,
           prompt,
           schedule,
-          projectId: (yield* managedFolders.isScratchProject(projectId)) ? null : projectId,
-          enabled: true,
-          requestedAt: DateTime.formatIso(yield* DateTime.now),
+          projectId: pendingProject,
+          enabled,
+          requestedAt: now,
+          requestId,
         };
-        // A new routine exists but stays off; a changed one keeps running as it was.
-        if (existing === null) yield* upsert({ enabled: false });
+        // A new routine exists but stays off at the hourly default; a changed one keeps running
+        // as it was.
+        if (existing === null) {
+          yield* upsert({ enabled: false, schedule: DEFAULT_ROUTINE_SCHEDULE });
+        } else if (!liveEnabled && existing.enabled) {
+          // A pause in the same request takes effect now; only the faster clock waits.
+          yield* scheduledTasks
+            .setEnabled({ id, enabled: false })
+            .pipe(asRoutineSave, Effect.mapError(fromTaskError));
+        }
         yield* updateRoutineOwner(sql, id, { pending }).pipe(Effect.mapError(saveFailed));
+        createdRequestId = requestId;
+      } else if (asksUser && rateFaster && requestedWebhookMs !== undefined) {
+        // Everything but the rate applies now; the pending change holds only the rate, so it
+        // never carries the webhook's signing settings.
+        yield* upsert({ enabled: liveEnabled });
+        const pending: RoutinePendingChange = {
+          title,
+          prompt,
+          schedule: { type: "webhook" },
+          projectId: pendingProject,
+          enabled,
+          requestedAt: now,
+          requestId,
+          webhookEveryMs: requestedWebhookMs,
+        };
+        yield* updateRoutineOwner(sql, id, { pending }).pipe(Effect.mapError(saveFailed));
+        createdRequestId = requestId;
       } else {
-        yield* upsert({ enabled });
+        yield* upsert({ enabled: liveEnabled });
+        // The user's own save is their approval of how often it runs; so is a Bot's change in a
+        // turn the user's message started. A Bot may always slow its webhook down.
+        const trigger =
+          approval !== null || requestedWebhookMs !== undefined
+            ? {
+                approvedTrigger: key,
+                ...(key === null ? { approval: null } : approval === null ? {} : { approval }),
+              }
+            : {};
+        // A Bot's save that leaves the rate alone keeps a request still waiting, updated with
+        // only the fields this save names, so an approval later applies them and nothing reverts.
+        const waiting = owner?.pendingChange ?? null;
+        const keeps =
+          actor.kind === "bot" &&
+          waiting !== null &&
+          request.schedule === undefined &&
+          requestedWebhookMs === undefined;
         yield* updateRoutineOwner(sql, id, {
-          pending: null,
-          // The user's own save is their approval of how often it runs.
-          ...(actor.kind === "user" ? { approvedTrigger: approvalKey(schedule) } : {}),
+          pending: keeps
+            ? {
+                ...waiting,
+                ...(request.title === undefined ? {} : { title }),
+                ...(request.prompt === undefined ? {} : { prompt }),
+                ...(request.projectId === undefined ? {} : { projectId: pendingProject }),
+                ...(request.enabled === undefined ? {} : { enabled }),
+              }
+            : null,
+          ...trigger,
         }).pipe(Effect.mapError(saveFailed));
       }
       yield* notify;
-      return yield* routineById(id);
+      const saved = yield* routineById(id);
+      return createdRequestId === undefined ? saved : { ...saved, createdRequestId };
     },
   );
 
-  const decide: RoutineService["Service"]["decide"] = Effect.fn("RoutineService.decide")(
-    function* ({ id, approve }) {
+  const decide: RoutineService["Service"]["decide"] = (input) =>
+    saveLock.withPermit(decideRoutine(input));
+
+  const decideRoutine: RoutineService["Service"]["decide"] = Effect.fn("RoutineService.decide")(
+    function* ({ id, approve, from, requestId }) {
       const owner = yield* findRoutineOwner(sql, id).pipe(
         Effect.mapError(() => fail("Could not read routines.", id)),
       );
       if (owner === null) return yield* fail("No routine with that id.", id);
       const pending = owner.pendingChange;
       if (pending === null) return yield* fail("Nothing waits for approval on this routine.", id);
+      // A decision answers the request the user saw, never a newer one that replaced it, so a
+      // request with an id needs that id; a client too old to send it is told to update.
+      if (
+        (requestId !== undefined || pending.requestId !== undefined) &&
+        requestId !== pending.requestId
+      ) {
+        return yield* fail(
+          requestId === undefined
+            ? "Update Nuko to answer this request."
+            : "The Bot replaced this request with a newer one.",
+          id,
+        );
+      }
       if (!approve) {
         yield* updateRoutineOwner(sql, id, { pending: null }).pipe(
           Effect.mapError(() => fail("Could not save the routine.", id)),
@@ -448,7 +583,21 @@ const make = Effect.gen(function* () {
         yield* notify;
         return yield* routineById(id);
       }
-      return yield* save(
+      const by = from === "chat" ? "card" : "page";
+      if (pending.webhookEveryMs !== undefined) {
+        const routine = yield* routineById(id);
+        if (routine.task.schedule.type !== "webhook") {
+          return yield* fail("This routine no longer starts on a webhook.", id);
+        }
+        yield* updateRoutineOwner(sql, id, {
+          pending: null,
+          approvedTrigger: approvalKey(routine.task.schedule, pending.webhookEveryMs),
+          approval: { by, at: DateTime.formatIso(yield* DateTime.now), messageId: null },
+        }).pipe(Effect.mapError(() => fail("Could not save the routine.", id)));
+        yield* notify;
+        return yield* routineById(id);
+      }
+      return yield* saveRoutine(
         {
           id,
           botThreadId: owner.botThreadId,
@@ -458,7 +607,7 @@ const make = Effect.gen(function* () {
           projectId: pending.projectId,
           enabled: pending.enabled,
         },
-        { kind: "user" },
+        { kind: "user", by },
       );
     },
   );
@@ -754,22 +903,24 @@ const make = Effect.gen(function* () {
             ? "The routine's project was deleted."
             : null;
       if (gone !== null) {
-        if (task.enabled) yield* scheduledTasks.setEnabled({ id: task.id, enabled: false });
+        if (task.enabled) {
+          yield* scheduledTasks.setEnabled({ id: task.id, enabled: false }).pipe(asRoutineSave);
+        }
         yield* updateRoutineOwner(sql, owner.taskId, { disabledReason: gone, pending: null });
         continue;
       }
       if (bot?.archivedAt != null) {
         if (task.enabled) {
-          yield* scheduledTasks.setEnabled({ id: task.id, enabled: false });
+          yield* scheduledTasks.setEnabled({ id: task.id, enabled: false }).pipe(asRoutineSave);
           yield* updateRoutineOwner(sql, owner.taskId, { pausedWithBot: true });
         }
       } else if (owner.pausedWithBot) {
-        yield* scheduledTasks.setEnabled({ id: task.id, enabled: true });
+        yield* scheduledTasks.setEnabled({ id: task.id, enabled: true }).pipe(asRoutineSave);
         yield* updateRoutineOwner(sql, owner.taskId, { pausedWithBot: false });
       }
     }
     yield* notify;
-  });
+  }, saveLock.withPermit);
 
   /** Launches, results and wakes a restart left unfinished. */
   const reconcileOccurrences = Effect.fn("RoutineService.reconcileOccurrences")(function* () {
@@ -894,7 +1045,7 @@ const make = Effect.gen(function* () {
     const name = `heartbeat:${chief.id}`;
     if (yield* routineDefaultDone(sql, name)) return;
     // Under the creation lock, so a heartbeat another save is still making counts only once made.
-    yield* heartbeatLock.withPermit(
+    yield* saveLock.withPermit(
       Effect.gen(function* () {
         const owners = yield* listRoutineOwners(sql);
         const { tasks } = yield* scheduledTasks.list();

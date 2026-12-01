@@ -24,6 +24,7 @@ export function nukoCompactChatOutput(
 /** The tools whose results may carry a chat event. */
 const NUKO_CHAT_TOOLS: ReadonlySet<string> = new Set([
   "t3_bot_routine_save",
+  "t3_bot_routine_watch",
   "t3_bot_remember",
   "t3_bot_share",
   "t3_bot_instructions",

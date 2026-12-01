@@ -79,6 +79,7 @@ import {
 } from "./routineTrigger.logic";
 import { useNukoRoutineFocus } from "../botUi/botPanelFocus";
 import { RoutinePendingChangeBlock } from "./RoutinePendingChangeBlock";
+import { RoutineRateLine } from "./RoutineRateLine";
 import { routineEnvironment } from "./state";
 
 type Editing = { readonly kind: "new" } | { readonly kind: "edit"; readonly routine: Routine };
@@ -369,11 +370,7 @@ function RoutineRow(props: {
           </T>
         </p>
       ) : null}
-      {task.schedule.type === "webhook" && !props.routine.fastApproved ? (
-        <p className="pl-5.5 text-2xs text-muted-foreground">
-          <T>Starts at most once an hour.</T>
-        </p>
-      ) : null}
+      <RoutineRateLine routine={props.routine} />
       {runs.length > 0 ? null : (
         <p className="truncate pl-5.5 text-2xs text-muted-foreground">
           {activeRunThreadId !== null ? (
@@ -760,7 +757,16 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
                 }
                 onDecide={(approve) =>
                   void withBusy(routine.task.id, () =>
-                    decide({ environmentId, input: { id: routine.task.id, approve } }),
+                    decide({
+                      environmentId,
+                      input: {
+                        id: routine.task.id,
+                        approve,
+                        ...(routine.pendingChange?.requestId === undefined
+                          ? {}
+                          : { requestId: routine.pendingChange.requestId }),
+                      },
+                    }),
                   )
                 }
                 onOpenRun={(runThreadId) =>

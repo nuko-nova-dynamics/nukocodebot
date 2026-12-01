@@ -16,6 +16,22 @@ describe("Nuko chat events", () => {
     ).toEqual(event);
   });
 
+  it("keeps the approval card a routine watch asks for", () => {
+    const waiting = {
+      kind: "routine",
+      action: "waiting",
+      routineId: "task-1",
+      title: "Mail",
+      requestedAt: "2026-12-01T10:00:00.000Z",
+    };
+    const output = compactDynamicToolOutput([
+      { type: "text", text: JSON.stringify({ routineId: "task-1", nukoChat: waiting }) },
+    ]);
+    expect(
+      nukoChatEventFromToolItem({ toolName: "mcp__t3-code__t3_bot_routine_watch", output }),
+    ).toEqual(waiting);
+  });
+
   it("draws no line for another tool, a failed call, or an event it does not know", () => {
     const output = compactDynamicToolOutput(raw);
     expect(nukoChatEventFromToolItem({ toolName: "mcp__acme__t3_bot_routine_save", output })).toBe(

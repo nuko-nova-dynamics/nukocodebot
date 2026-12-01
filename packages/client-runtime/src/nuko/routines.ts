@@ -93,6 +93,47 @@ export function routineApprovals(
 }
 
 /**
+ * The state of the card in a Bot's chat that asks the user to allow a routine change:
+ * `open` while that request still waits, `allowed` once the user allowed it (or a later one),
+ * `replaced` when a newer request waits instead, `notNow` otherwise, `gone` when the routine is.
+ */
+export type RoutineApprovalCardState =
+  | { readonly kind: "open"; readonly change: NonNullable<Routine["pendingChange"]> }
+  | { readonly kind: "allowed" | "replaced" | "notNow" | "gone" };
+
+export function routineApprovalCardState(
+  routine: Routine | undefined,
+  request: { readonly requestId?: string | undefined; readonly requestedAt?: string | undefined },
+): RoutineApprovalCardState {
+  if (routine === undefined) return { kind: "gone" };
+  const pending = routine.pendingChange;
+  const { requestId, requestedAt } = request;
+  const same =
+    requestId !== undefined
+      ? pending?.requestId === requestId
+      : requestedAt === undefined || pending?.requestedAt === requestedAt;
+  if (pending !== null && same) return { kind: "open", change: pending };
+  if (requestedAt !== undefined && routine.approval != null && routine.approval.at >= requestedAt) {
+    return { kind: "allowed" };
+  }
+  return { kind: pending === null ? "notNow" : "replaced" };
+}
+
+/**
+ * Whether the routine runs faster than hourly by the user's leave, so its row says who allowed it:
+ * a fast clock, or a webhook with a start limit under an hour.
+ */
+export function routineRunsFast(routine: Routine): boolean {
+  if (!routine.fastApproved) return false;
+  const { schedule } = routine.task;
+  if (schedule.type === "interval") return schedule.everyMs < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS;
+  if (schedule.type === "webhook") {
+    return (routine.webhookEveryMs ?? 0) < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS;
+  }
+  return false;
+}
+
+/**
  * Whether a thread is a routine's worker. Clients never raise a thread-finished notification or
  * an unread mark for one; only its Bot tells the user.
  */

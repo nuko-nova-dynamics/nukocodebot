@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -96,7 +97,11 @@ const setup = Effect.fnUntraced(function* () {
   );
   yield* runNukoPushEvents((item) => Queue.offer(deliveries, item).pipe(Effect.asVoid)).pipe(
     Effect.provide(services),
-    Effect.provideService(RoutineEvents, { changed: changes, ownersChanged: changes }),
+    Effect.provideService(RoutineEvents, {
+      changed: changes,
+      ownersChanged: changes,
+      lock: yield* Semaphore.make(1),
+    }),
     Effect.provideService(ServerEnvironment.ServerEnvironment, {
       getEnvironmentId: Effect.succeed(environmentId),
       getDescriptor: Effect.die("Descriptor was requested"),

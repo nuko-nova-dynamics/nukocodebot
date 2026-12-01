@@ -43,8 +43,9 @@ import {
   markOccurrence,
   type Occurrence,
   type RoutineOwnerRow,
+  updateRoutineOwner,
 } from "./routineStore.ts";
-import { routineLaunchInput, webhookApproved } from "./routineTriggers.ts";
+import { routineLaunchInput, webhookEveryMs } from "./routineTriggers.ts";
 
 // A launch claimed this long ago that never reached a worker died with its server.
 const STALE_LAUNCH_MS = 10 * 60_000;
@@ -227,14 +228,17 @@ export const routineLaunches = Layer.effect(
           return yield* skip(input, owner, startedAt, "The last run was still working.");
         }
       }
-      if (isWebhookFire(input.commandId) && !webhookApproved(owner.approvedTrigger)) {
+      const everyMs = webhookEveryMs(owner.approvedTrigger);
+      if (isWebhookFire(input.commandId) && everyMs > 0) {
         const last = yield* lastStartedAt(sql, taskId);
-        if (last !== null && nowMs - Date.parse(last) < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS) {
+        if (last !== null && nowMs - Date.parse(last) < everyMs) {
           return yield* skip(
             input,
             owner,
             startedAt,
-            "It ran less than an hour ago. A webhook routine runs at most hourly unless the user allows more.",
+            everyMs >= ROUTINE_UNAPPROVED_MIN_INTERVAL_MS
+              ? "It ran less than an hour ago. A webhook routine runs at most hourly unless the user allows more."
+              : `It ran less than ${Math.round(everyMs / 60_000)} minutes ago, the fastest rate the user allowed.`,
           );
         }
       }
@@ -287,6 +291,7 @@ export const routineScheduledTasks = <E, R, E2, R2>(
     Effect.gen(function* () {
       const base = yield* ScheduledTaskService.ScheduledTaskService;
       const sql = yield* SqlClient.SqlClient;
+      const events = yield* RoutineEvents.RoutineEvents;
       return ScheduledTaskService.ScheduledTaskService.of({
         ...base,
         upsert: Effect.fn("RoutineTasks.upsert")(function* (input) {
@@ -305,6 +310,34 @@ export const routineScheduledTasks = <E, R, E2, R2>(
           // A routine runs each time in a fresh worker, never in a bound thread.
           const { threadId: _threadId, ...rest } = input;
           return yield* base.upsert({ ...rest, threadMode: "new_thread", unbindThread: true });
+        }),
+        setEnabled: Effect.fn("RoutineTasks.setEnabled")(function* (input) {
+          // The routine service's own toggles (archive and restore) leave a waiting request be.
+          if (Option.isSome(yield* Effect.serviceOption(RoutineEvents.RoutineSaveScope))) {
+            return yield* base.setEnabled(input);
+          }
+          // A user's pause or resume also applies to a request still waiting, so Allow never
+          // undoes it; under the routine lock, so a decision cannot interleave.
+          return yield* events.lock.withPermit(
+            Effect.gen(function* () {
+              const result = yield* base.setEnabled(input);
+              const owner = yield* findRoutineOwner(sql, input.id).pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              // The user's own toggle also outranks a pause the Bot's archive made, so a later
+              // restore does not undo it.
+              if (owner !== null && (owner.pendingChange !== null || owner.pausedWithBot)) {
+                yield* updateRoutineOwner(sql, input.id, {
+                  pausedWithBot: false,
+                  ...(owner.pendingChange === null
+                    ? {}
+                    : { pending: { ...owner.pendingChange, enabled: input.enabled } }),
+                }).pipe(Effect.ignoreCause({ log: true }));
+                yield* PubSub.publish(events.changed, undefined);
+              }
+              return result;
+            }),
+          );
         }),
       });
     }),

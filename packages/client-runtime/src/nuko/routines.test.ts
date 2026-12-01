@@ -1,7 +1,7 @@
-import { type RoutineRun, ThreadId } from "@t3tools/contracts";
+import { type Routine, type RoutineRun, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { routinePanelRuns, routineRunStatus } from "./routines.ts";
+import { routineApprovalCardState, routinePanelRuns, routineRunStatus } from "./routines.ts";
 
 const run = (fields: Partial<RoutineRun>): RoutineRun => ({
   startedAt: "2026-11-29T06:00:00.000Z",
@@ -140,5 +140,32 @@ describe("routinePanelRuns", () => {
     // A later failure or skip does not clear an earlier one.
     const skipped = run({ startedAt: at(6), state: "skipped", text: "Paused." });
     expect(views([skipped, failed])[1]).toMatchObject({ attention: true, superseded: false });
+  });
+});
+
+describe("routineApprovalCardState", () => {
+  const asked = "2026-12-01T10:00:00.000Z";
+  const routine = (fields: Partial<Routine>): Routine =>
+    ({ pendingChange: null, approval: null, ...fields }) as Routine;
+  const pending = (requestId: string) =>
+    ({ title: "Mail", requestedAt: asked, requestId }) as NonNullable<Routine["pendingChange"]>;
+  const card = { requestId: "request-1", requestedAt: asked };
+
+  it("offers Allow and Not now only while its own request waits", () => {
+    expect(
+      routineApprovalCardState(routine({ pendingChange: pending("request-1") }), card).kind,
+    ).toBe("open");
+    // Same millisecond, different request: the card does not answer it.
+    expect(
+      routineApprovalCardState(routine({ pendingChange: pending("request-2") }), card).kind,
+    ).toBe("replaced");
+    expect(
+      routineApprovalCardState(
+        routine({ approval: { by: "card", at: "2026-12-01T10:05:00.000Z", messageId: null } }),
+        card,
+      ).kind,
+    ).toBe("allowed");
+    expect(routineApprovalCardState(routine({}), card).kind).toBe("notNow");
+    expect(routineApprovalCardState(undefined, card).kind).toBe("gone");
   });
 });

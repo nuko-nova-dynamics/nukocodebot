@@ -26,7 +26,13 @@ export function RoutinePendingChangeBlock(props: {
           (candidate) =>
             candidate.environmentId === props.environmentId && candidate.id === change.projectId,
         );
-  const trigger = pendingTriggerLabel(change.schedule, timestampFormat, props.timeZone, m);
+  const trigger = pendingTriggerLabel(
+    change.schedule,
+    timestampFormat,
+    props.timeZone,
+    m,
+    change.webhookEveryMs,
+  );
   return (
     <div
       role="group"

@@ -3,14 +3,18 @@ import {
   OrchestratorMcpFailure,
   type Routine,
   type RoutineError,
+  type ScheduledTaskId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import { nukoClip } from "../botChat/clip.ts";
+import { nukoCallerTurn } from "../callerTurn.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { type RoutineSummary, RoutineToolkit } from "./tools.ts";
@@ -31,6 +35,25 @@ const callerBot = Effect.gen(function* () {
   const bots = yield* BotService.BotService;
   if (!(yield* bots.isBot(thread.threadId))) return yield* notABot;
   return thread.threadId;
+});
+
+/** A Bot's save, which applies a faster rate at once only in a turn Julio's own message started. */
+const botActor = Effect.fn("RoutineTools.botActor")(function* (botThreadId: ThreadId) {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const { julioMessageId } = yield* nukoCallerTurn(threads, botThreadId);
+  return {
+    kind: "bot" as const,
+    ...(julioMessageId === null ? {} : { julioMessageId }),
+  };
+});
+
+const routineById = Effect.fn("RoutineTools.routineById")(function* (id: ScheduledTaskId) {
+  const routines = yield* RoutineService.RoutineService;
+  return (yield* routines
+    .list()
+    .pipe(Effect.orElseSucceed(() => ({ routines: [] })))).routines.find(
+    (routine) => routine.task.id === id,
+  );
 });
 
 const watcherFailure = (error: WatcherService.WatcherError) =>
@@ -55,6 +78,13 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
     lastRunStatus: task.lastRunStatus,
     lastResult: routine.lastResult,
     waitingForUser: routine.pendingChange !== null,
+    ...(routine.webhookEveryMs === undefined
+      ? {}
+      : {
+          minIntervalMinutes:
+            routine.webhookEveryMs === null ? null : Math.round(routine.webhookEveryMs / 60_000),
+        }),
+    ...(routine.approval == null || !routine.fastApproved ? {} : { approval: routine.approval }),
     ...(routine.disabledReason !== null
       ? { note: routine.disabledReason }
       : routine.lastSkip !== null &&
@@ -90,37 +120,37 @@ export const layer = McpToolAccess.toLayer(RoutineToolkit, {
       return { routines: yield* Effect.forEach(own, summarize) };
     }),
   ),
-  t3_bot_routine_save: McpToolAccess.actsAsCaller(({ routineId, paused, heartbeat, ...fields }) =>
-    Effect.gen(function* () {
-      const botThreadId = yield* callerBot;
-      const routines = yield* RoutineService.RoutineService;
-      const before =
-        routineId === undefined
-          ? undefined
-          : (yield* routines
-              .list()
-              .pipe(Effect.orElseSucceed(() => ({ routines: [] })))).routines.find(
-              (routine) => routine.task.id === routineId,
-            );
-      const routine = yield* routines
-        .save(
-          {
-            ...fields,
-            id: routineId,
-            botThreadId,
-            ...(paused === undefined ? {} : { enabled: !paused }),
-            ...(heartbeat === true ? { kind: "heartbeat" as const } : {}),
-          },
-          { kind: "bot" },
-        )
-        .pipe(Effect.mapError(routineFailure));
-      return { ...(yield* summarize(routine)), nukoChat: routineChatEvent(before, routine) };
-    }),
-  ),
-  t3_bot_routine_watch: McpToolAccess.actsAsCaller(
-    ({ routineId, source, filters, dailyCap, remove }) =>
+  t3_bot_routine_save: McpToolAccess.actsAsCaller(
+    ({ routineId, paused, heartbeat, minIntervalMinutes, ...fields }) =>
       Effect.gen(function* () {
         const botThreadId = yield* callerBot;
+        const routines = yield* RoutineService.RoutineService;
+        const before = routineId === undefined ? undefined : yield* routineById(routineId);
+        const routine = yield* routines
+          .save(
+            {
+              ...fields,
+              id: routineId,
+              botThreadId,
+              ...(paused === undefined ? {} : { enabled: !paused }),
+              ...(heartbeat === true ? { kind: "heartbeat" as const } : {}),
+              ...(minIntervalMinutes === undefined
+                ? {}
+                : { webhookEveryMs: minIntervalMinutes * 60_000 }),
+            },
+            yield* botActor(botThreadId),
+          )
+          .pipe(Effect.mapError(routineFailure));
+        return { ...(yield* summarize(routine)), nukoChat: routineChatEvent(before, routine) };
+      }),
+  ),
+  t3_bot_routine_watch: McpToolAccess.actsAsCaller(
+    ({ routineId, source, filters, dailyCap, remove, minIntervalMinutes }) =>
+      Effect.gen(function* () {
+        const botThreadId = yield* callerBot;
+        // Read at entry: the watcher's source I/O can outlast this turn.
+        const actor = yield* botActor(botThreadId);
+        const before = yield* routineById(routineId);
         const watchers = yield* WatcherService.WatcherService;
         if (remove === true) {
           yield* watchers
@@ -142,6 +172,15 @@ export const layer = McpToolAccess.toLayer(RoutineToolkit, {
             .pipe(Effect.mapError(watcherFailure));
         }
         const routines = yield* RoutineService.RoutineService;
+        if (minIntervalMinutes !== undefined && remove !== true) {
+          const routine = yield* routines
+            .save(
+              { id: routineId, botThreadId, webhookEveryMs: minIntervalMinutes * 60_000 },
+              actor,
+            )
+            .pipe(Effect.mapError(routineFailure));
+          return { ...(yield* summarize(routine)), nukoChat: routineChatEvent(before, routine) };
+        }
         const routine = (yield* routines
           .list()
           .pipe(Effect.mapError(routineFailure))).routines.find(
@@ -161,24 +200,31 @@ export const layer = McpToolAccess.toLayer(RoutineToolkit, {
 /** The line the Bot's chat shows for a save: what changed, as Julio would ask about it. */
 export const routineChatEvent = (
   before: Routine | undefined,
-  after: Routine,
+  after: Routine & { readonly createdRequestId?: string },
 ): Extract<NukoBotChatEvent, { readonly kind: "routine" }> => {
-  const action =
-    after.pendingChange !== null && before?.pendingChange === null
-      ? "waiting"
-      : before === undefined
-        ? after.pendingChange !== null
-          ? "waiting"
-          : "created"
-        : before.task.enabled && !after.task.enabled
-          ? "paused"
-          : !before.task.enabled && after.task.enabled
-            ? "resumed"
-            : "changed";
+  // Only the save that made a request shows its card, even when another save raced it.
+  const waiting = after.pendingChange !== null && after.createdRequestId !== undefined;
+  const action = waiting
+    ? "waiting"
+    : before === undefined
+      ? "created"
+      : before.task.enabled && !after.task.enabled
+        ? "paused"
+        : !before.task.enabled && after.task.enabled
+          ? "resumed"
+          : "changed";
   return {
     kind: "routine",
     action,
     routineId: after.task.id,
     title: nukoClip(after.pendingChange?.title ?? after.task.title, 300),
+    ...(waiting && after.pendingChange !== null
+      ? {
+          requestedAt: after.pendingChange.requestedAt,
+          ...(after.pendingChange.requestId === undefined
+            ? {}
+            : { requestId: after.pendingChange.requestId }),
+        }
+      : {}),
   };
 };

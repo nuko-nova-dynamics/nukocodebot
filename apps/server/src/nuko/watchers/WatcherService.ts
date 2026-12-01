@@ -3,7 +3,6 @@ import * as NodeChildProcess from "node:child_process";
 
 import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   type ScheduledTask,
   type ScheduledTaskId,
   type ScheduledTaskWebhookFilter,
@@ -33,7 +32,7 @@ import {
   HANDED_OFF_REASON,
   lastStartedAt,
 } from "../routines/routineStore.ts";
-import { webhookApproved } from "../routines/routineTriggers.ts";
+import { webhookEveryMs } from "../routines/routineTriggers.ts";
 import {
   type BehestAccess,
   batchBody,
@@ -636,12 +635,12 @@ const make = Effect.gen(function* () {
           continue;
         }
         // Read only when the routine would start now, so no event is lost to its own limits:
-        // a run still open (however old) or the hourly limit would skip the delivery.
+        // a run still open (however old) or its rate limit would skip the delivery.
         if ((yield* activeOccurrences(sql, watcher.taskId)).length > 0) continue;
-        if (!webhookApproved(owner.approvedTrigger)) {
+        const everyMs = webhookEveryMs(owner.approvedTrigger);
+        if (everyMs > 0) {
           const last = yield* lastStartedAt(sql, watcher.taskId);
-          if (last !== null && nowMs - Date.parse(last) < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS)
-            continue;
+          if (last !== null && nowMs - Date.parse(last) < everyMs) continue;
         }
         yield* pollOne(watcher, task, now).pipe(
           Effect.catchCause((cause) =>

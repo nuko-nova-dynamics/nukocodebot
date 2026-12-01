@@ -37,6 +37,7 @@ import {
   type NukoWorkerLineState,
   nukoWorkerLineState,
 } from "./botActions.logic";
+import { RoutineApprovalCard } from "../routines/RoutineApprovalCard";
 import { nukoShowRoutine } from "./botPanelFocus";
 import { botChatEnvironment } from "./state";
 
@@ -116,10 +117,6 @@ function RoutineLine(props: {
       ) : action === "resumed" ? (
         <T>
           Resumed routine <Var>{title}</Var>
-        </T>
-      ) : action === "waiting" ? (
-        <T>
-          Routine <Var>{title}</Var> waits for your OK
         </T>
       ) : (
         <T>
@@ -384,7 +381,16 @@ export function NukoBotActionTimelineRow(props: { item: OrchestrationV2TurnItem 
   if (bot === null || action === null) return null;
   switch (action.kind) {
     case "routine":
-      return (
+      return action.action === "waiting" ? (
+        <RoutineApprovalCard
+          environmentId={environmentId}
+          botName={bot.name}
+          event={action}
+          onOpen={() =>
+            nukoShowRoutine(scopeThreadRef(environmentId, bot.threadId), action.routineId)
+          }
+        />
+      ) : (
         <RoutineLine
           event={action}
           onOpen={() =>

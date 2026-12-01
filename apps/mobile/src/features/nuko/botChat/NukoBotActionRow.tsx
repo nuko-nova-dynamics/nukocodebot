@@ -5,6 +5,7 @@ import {
   type NukoWorkerLineState,
   nukoWorkerLineState,
 } from "@t3tools/client-runtime/nuko/bot-transcript";
+import { routineApprovalCardState } from "@t3tools/client-runtime/nuko/routines";
 import type {
   EnvironmentId,
   NukoBotChatEvent,
@@ -17,7 +18,7 @@ import {
   nukoMemorySaveView,
 } from "@t3tools/shared/nuko/chatCards";
 import type { NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
-import { T, useGT, useLocale, Var } from "gt-react-native";
+import { T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { type ReactNode, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -30,7 +31,10 @@ import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
+import { alertOnFailure } from "../routines/routineFailure";
 import { nukoShowRoutine } from "../routines/routineFocus";
+import { routineEnvironment } from "../routines/routinesState";
+import { describeTrigger, webhookRateLabel } from "../routines/routineTrigger";
 import { botChatEnvironment } from "./botChatState";
 import { nukoCardOutcomeUnknown, type NukoCardRequestFailure } from "./cardRequest";
 
@@ -98,13 +102,111 @@ function RoutineLine(props: {
         ? gt("Paused routine {title}", { title })
         : action === "resumed"
           ? gt("Resumed routine {title}", { title })
-          : action === "waiting"
-            ? gt("Routine {title} waits for your OK", { title })
-            : gt("Changed routine {title}", { title });
+          : gt("Changed routine {title}", { title });
   return (
     <ActionLine icon="calendar.badge.clock" label={label} onOpen={props.onOpen}>
       {label}
     </ActionLine>
+  );
+}
+
+/** A Bot's request to run a routine faster than hourly, with Allow and Not now. */
+function RoutineApprovalCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly event: Extract<NukoBotChatEvent, { kind: "routine" }>;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const locale = useLocale();
+  const live = useEnvironmentQuery(
+    routineEnvironment.live({ environmentId: props.environmentId, input: {} }),
+  );
+  const decide = useAtomCommand(routineEnvironment.decide, {
+    label: "routine decide",
+    reportFailure: false,
+  });
+  const canOperate = useAtomValue(routineEnvironment.decide.permissionAtom(props.environmentId));
+  const [busy, setBusy] = useState<"allow" | "notNow" | null>(null);
+  if (live.data == null) return null;
+  const routine = live.data.routines.find((r) => r.task.id === props.event.routineId);
+  const state = routineApprovalCardState(routine, props.event);
+  const title = state.kind === "open" ? state.change.title : props.event.title;
+  const answer = async (approve: boolean) => {
+    setBusy(approve ? "allow" : "notNow");
+    const result = await decide({
+      environmentId: props.environmentId,
+      input: {
+        id: props.event.routineId,
+        approve,
+        from: "chat",
+        ...(state.kind === "open" && state.change.requestId !== undefined
+          ? { requestId: state.change.requestId }
+          : {}),
+      },
+    });
+    setBusy(null);
+    alertOnFailure(
+      approve ? gt("Could not approve routine") : gt("Could not decline routine"),
+      result,
+    );
+  };
+  const status =
+    state.kind === "allowed"
+      ? gt("Allowed. It runs at the new rate now.")
+      : state.kind === "replaced"
+        ? gt("A newer request replaced this one.")
+        : state.kind === "gone"
+          ? gt("This routine no longer exists.")
+          : state.kind === "notNow"
+            ? gt("Not now. It keeps its current settings.")
+            : null;
+  return (
+    <Card>
+      <Pressable accessibilityRole="button" onPress={props.onOpen}>
+        <CardTitle icon="calendar.badge.clock">
+          <T>
+            Run <Var>{title}</Var> more often?
+          </T>
+        </CardTitle>
+      </Pressable>
+      {state.kind === "open" ? (
+        <>
+          <Text className="font-sans text-sm text-foreground">
+            {gt("{rate}. Until you allow it, the routine keeps its current settings.", {
+              rate:
+                state.change.webhookEveryMs === undefined
+                  ? describeTrigger(
+                      state.change.schedule,
+                      { timeZone: live.data.timeZone, locale },
+                      m,
+                    )
+                  : webhookRateLabel(state.change.webhookEveryMs, m),
+            })}
+          </Text>
+          <View className="flex-row flex-wrap items-center gap-2 pt-1">
+            <Button
+              size="compact"
+              tone="primary"
+              label={gt("Allow", { $context: "let a Bot's routine run faster" })}
+              disabled={!canOperate || busy !== null}
+              loading={busy === "allow"}
+              onPress={() => void answer(true)}
+            />
+            <Button
+              size="compact"
+              tone="secondary"
+              label={gt("Not now")}
+              disabled={!canOperate || busy !== null}
+              loading={busy === "notNow"}
+              onPress={() => void answer(false)}
+            />
+          </View>
+        </>
+      ) : (
+        <Text className="font-sans text-xs text-foreground-muted">{status}</Text>
+      )}
+    </Card>
   );
 }
 
@@ -470,7 +572,15 @@ export function NukoBotActionRow(props: {
   const open = (threadId: ThreadId) => openThread(scopeThreadRef(environmentId, threadId));
   switch (action.kind) {
     case "routine":
-      return (
+      return action.action === "waiting" ? (
+        <RoutineApprovalCard
+          environmentId={environmentId}
+          event={action}
+          onOpen={() =>
+            nukoShowRoutine(scopeThreadRef(environmentId, bot.threadId), action.routineId)
+          }
+        />
+      ) : (
         <RoutineLine
           event={action}
           onOpen={() =>

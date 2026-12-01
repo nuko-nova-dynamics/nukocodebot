@@ -107,14 +107,31 @@ export function intervalLabel(everyMs: number, resolve: MessageResolver = m): st
   );
 }
 
+/** How often a webhook routine may start, from its limit in ms. */
+export function webhookRateLabel(everyMs: number, resolve: MessageResolver = m): string {
+  if (everyMs >= HOUR_MS) return resolve(msg("Starts at most once an hour"));
+  const count = Math.max(1, Math.round(everyMs / MINUTE_MS));
+  return resolve(
+    msg(
+      "{count, plural, =1 {Starts at most once a minute} other {Starts at most every {count} minutes}}",
+      { count },
+    ),
+  );
+}
+
 /** A trigger a Bot asked for, in words; an interval says its unit, so a fast one is obvious. */
 export function pendingTriggerLabel(
   schedule: ScheduledTaskUpsertSchedule,
   timestampFormat: TimestampFormat,
   timeZone: string | undefined,
   resolve: MessageResolver = m,
+  webhookEveryMs?: number,
 ): string {
   if (schedule.type === "interval") return intervalLabel(schedule.everyMs, resolve);
-  if (schedule.type === "webhook") return resolve(msg("On webhook"));
+  if (schedule.type === "webhook") {
+    return webhookEveryMs === undefined
+      ? resolve(msg("On webhook"))
+      : webhookRateLabel(webhookEveryMs, resolve);
+  }
   return scheduleLabel(schedule, timestampFormat, timeZone, null, resolve);
 }

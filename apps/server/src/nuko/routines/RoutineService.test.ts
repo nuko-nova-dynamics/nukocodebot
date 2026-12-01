@@ -102,15 +102,48 @@ it.effect("holds a Bot's faster-than-hourly change for the user's approval (1)",
       assert.isFalse(created.task.enabled);
       assert.deepStrictEqual(created.pendingChange?.schedule, fifteenMinutes);
 
-      // Resuming it without a schedule is checked on the trigger it would run with.
+      // Renaming it while it waits keeps the request on, though its task is still off.
+      const renamed = yield* routines.save(
+        { botThreadId: botId, id: created.task.id, title: "Deploy queue" },
+        { kind: "bot" },
+      );
+      assert.isTrue(renamed.pendingChange?.enabled);
+      assert.strictEqual(renamed.pendingChange?.title, "Deploy queue");
+      assert.isFalse(renamed.task.enabled);
+
+      // Revising the requested clock keeps the request on, though its task is still held off.
+      const revised = yield* routines.save(
+        {
+          botThreadId: botId,
+          id: created.task.id,
+          schedule: { type: "interval", everyMs: 20 * 60_000 },
+        },
+        { kind: "bot" },
+      );
+      assert.isTrue(revised.pendingChange?.enabled);
+      assert.isFalse(revised.task.enabled);
+      yield* routines.save(
+        { botThreadId: botId, id: created.task.id, schedule: fifteenMinutes },
+        { kind: "bot" },
+      );
+
+      // Resuming it runs it at the hourly default while the faster clock keeps waiting.
       const resumed = yield* routines.save(
         { botThreadId: botId, id: created.task.id, enabled: true },
         { kind: "bot" },
       );
-      assert.isFalse(resumed.task.enabled);
-      assert.isNotNull(resumed.pendingChange);
+      assert.isTrue(resumed.task.enabled);
+      assert.deepStrictEqual(resumed.task.schedule, { type: "interval", everyMs: 3_600_000 });
+      assert.deepStrictEqual(resumed.pendingChange?.schedule, fifteenMinutes);
 
-      const approved = yield* routines.decide({ id: created.task.id, approve: true });
+      // A request with an id is answered only by that id.
+      const unnamed = yield* Effect.flip(routines.decide({ id: created.task.id, approve: true }));
+      assert.include(unnamed.message, "Update Nuko");
+      const approved = yield* routines.decide({
+        id: created.task.id,
+        approve: true,
+        requestId: resumed.pendingChange!.requestId!,
+      });
       assert.isTrue(approved.task.enabled);
       assert.isNull(approved.pendingChange);
       assert.isTrue(approved.fastApproved);
@@ -134,7 +167,11 @@ it.effect("holds a Bot's faster-than-hourly change for the user's approval (1)",
       );
       assert.deepStrictEqual(faster.task.schedule, fifteenMinutes);
       assert.isTrue(faster.task.enabled);
-      const declined = yield* routines.decide({ id: created.task.id, approve: false });
+      const declined = yield* routines.decide({
+        id: created.task.id,
+        approve: false,
+        requestId: faster.pendingChange!.requestId!,
+      });
       assert.isNull(declined.pendingChange);
       assert.deepStrictEqual(declined.task.schedule, fifteenMinutes);
 
@@ -197,6 +234,290 @@ it.effect("starts a webhook routine at most hourly unless the user allowed more 
     assert.strictEqual(world.launched.length, 2);
   }).pipe(
     // The routine launch decorator itself, over the world's base launch.
+    Effect.provide(routineLaunches.pipe(Layer.provideMerge(world.layer))),
+    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provide(SqlitePersistence.layerMemory),
+  );
+});
+
+const fiveMinutes = 5 * 60_000;
+
+it.effect("applies a Bot's faster webhook rate at once in a turn Julio's message started", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const hook = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "Sort mail.", schedule: { type: "webhook" } },
+        { kind: "bot" },
+      );
+      assert.strictEqual(hook.webhookEveryMs, 3_600_000);
+      const fast = yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
+        { kind: "bot", julioMessageId: "message:julio" },
+      );
+      assert.isNull(fast.pendingChange);
+      assert.strictEqual(fast.webhookEveryMs, fiveMinutes);
+      assert.strictEqual(fast.approval?.by, "message");
+      assert.strictEqual(fast.approval?.messageId, "message:julio");
+
+      // Slowing down needs nobody, and keeps who approved the faster rate.
+      const slower = yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, webhookEveryMs: 10 * 60_000 },
+        { kind: "bot" },
+      );
+      assert.isNull(slower.pendingChange);
+      assert.strictEqual(slower.webhookEveryMs, 10 * 60_000);
+      assert.strictEqual(slower.approval?.messageId, "message:julio");
+    }),
+  );
+});
+
+it.effect("holds a Bot's faster webhook rate from any other turn for Allow or Not now", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const hook = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "Sort mail.", schedule: { type: "webhook" } },
+        { kind: "bot" },
+      );
+      const held = yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
+        { kind: "bot" },
+      );
+      assert.strictEqual(held.pendingChange?.webhookEveryMs, fiveMinutes);
+      assert.strictEqual(held.webhookEveryMs, 3_600_000);
+      assert.isTrue(held.task.enabled);
+      // Pausing does not slip a faster rate past the user either.
+      const paused = yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, enabled: false, webhookEveryMs: fiveMinutes },
+        { kind: "bot" },
+      );
+      assert.strictEqual(paused.webhookEveryMs, 3_600_000);
+      assert.isFalse(paused.pendingChange?.enabled);
+      const asked = yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, enabled: true, webhookEveryMs: fiveMinutes },
+        { kind: "bot" },
+      );
+
+      const allowed = yield* routines.decide({
+        id: hook.task.id,
+        approve: true,
+        from: "chat",
+        requestId: asked.pendingChange!.requestId!,
+      });
+      assert.isNull(allowed.pendingChange);
+      assert.isTrue(allowed.task.enabled);
+      assert.strictEqual(allowed.webhookEveryMs, fiveMinutes);
+      assert.strictEqual(allowed.approval?.by, "card");
+      assert.isNull(allowed.approval?.messageId);
+
+      const again = yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, webhookEveryMs: 60_000 },
+        { kind: "bot" },
+      );
+      const notNow = yield* routines.decide({
+        id: hook.task.id,
+        approve: false,
+        from: "chat",
+        requestId: again.pendingChange!.requestId!,
+      });
+      assert.isNull(notNow.pendingChange);
+      assert.strictEqual(notNow.webhookEveryMs, fiveMinutes);
+    }),
+  );
+});
+
+it.effect("answers only the request the user saw, and never stores a fast clock unapproved", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const hook = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "Sort mail.", schedule: { type: "webhook" } },
+        { kind: "bot" },
+      );
+      const first = yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
+        { kind: "bot" },
+      );
+      // In the same millisecond, so only the request id tells them apart.
+      yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, webhookEveryMs: 60_000 },
+        { kind: "bot" },
+      );
+      // The five-minute card cannot approve the one-minute request that replaced it.
+      const stale = yield* Effect.flip(
+        routines.decide({
+          id: hook.task.id,
+          approve: true,
+          from: "chat",
+          requestId: first.pendingChange!.requestId!,
+        }),
+      );
+      assert.include(stale.message, "newer one");
+      // A client that cannot name the rate request cannot approve it.
+      const unnamed = yield* Effect.flip(routines.decide({ id: hook.task.id, approve: true }));
+      assert.include(unnamed.message, "Update Nuko");
+      assert.strictEqual((yield* routineOf(hook.task.id)).webhookEveryMs, 3_600_000);
+
+      // A paused or new routine's fast clock waits too, and the task keeps an hourly clock.
+      const created = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Deploys",
+          prompt: "Check deploys.",
+          enabled: false,
+          schedule: fifteenMinutes,
+        },
+        { kind: "bot" },
+      );
+      assert.deepStrictEqual(created.task.schedule, { type: "interval", everyMs: 3_600_000 });
+      assert.isFalse(created.pendingChange?.enabled);
+    }),
+  );
+});
+
+it.effect("keeps a waiting clock separate from a Bot's later edits and pauses", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const hourly = yield* routines.save(
+        { botThreadId: botId, title: "Deploys", prompt: "Check deploys." },
+        { kind: "bot" },
+      );
+      yield* routines.save(
+        { botThreadId: botId, id: hourly.task.id, schedule: fifteenMinutes },
+        { kind: "bot" },
+      );
+      // A rename in Julio's turn renames it; it neither starts nor approves the waiting clock.
+      const renamed = yield* routines.save(
+        { botThreadId: botId, id: hourly.task.id, title: "Deploy queue" },
+        { kind: "bot", julioMessageId: "message:julio" },
+      );
+      assert.strictEqual(renamed.task.title, "Deploy queue");
+      assert.deepStrictEqual(renamed.task.schedule, { type: "interval", everyMs: 3_600_000 });
+      assert.isFalse(renamed.fastApproved);
+      assert.strictEqual(renamed.pendingChange?.title, "Deploy queue");
+      assert.isTrue(renamed.pendingChange?.enabled);
+      // A pause from the Bot's page also reaches the waiting request.
+      yield* (yield* ScheduledTaskService.ScheduledTaskService).setEnabled({
+        id: hourly.task.id,
+        enabled: false,
+      });
+      assert.isFalse((yield* routineOf(hourly.task.id)).pendingChange?.enabled);
+      yield* (yield* ScheduledTaskService.ScheduledTaskService).setEnabled({
+        id: hourly.task.id,
+        enabled: true,
+      });
+      // Pausing pauses the running routine at once, and a later approval keeps it paused.
+      const paused = yield* routines.save(
+        { botThreadId: botId, id: hourly.task.id, enabled: false },
+        { kind: "bot" },
+      );
+      assert.isFalse(paused.task.enabled);
+      const approved = yield* routines.decide({
+        id: hourly.task.id,
+        approve: true,
+        requestId: paused.pendingChange!.requestId!,
+      });
+      assert.deepStrictEqual(approved.task.schedule, fifteenMinutes);
+      assert.isFalse(approved.task.enabled);
+      assert.strictEqual(approved.task.title, "Deploy queue");
+    }),
+  );
+});
+
+it.effect("refuses a Bot's rate faster than once a minute or on the wrong trigger", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const hook = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "Sort mail.", schedule: { type: "webhook" } },
+        { kind: "bot" },
+      );
+      const tooFast = yield* Effect.flip(
+        routines.save(
+          { botThreadId: botId, id: hook.task.id, webhookEveryMs: 30_000 },
+          { kind: "bot", julioMessageId: "message:julio" },
+        ),
+      );
+      assert.include(tooFast.message, "once a minute");
+      const clock = yield* Effect.flip(
+        routines.save(
+          {
+            botThreadId: botId,
+            title: "Fast clock",
+            prompt: "Check.",
+            schedule: { type: "interval", everyMs: 30_000 },
+          },
+          { kind: "bot", julioMessageId: "message:julio" },
+        ),
+      );
+      assert.include(clock.message, "once a minute");
+      const hourly = yield* routines.save(
+        { botThreadId: botId, title: "Hourly", prompt: "Check." },
+        { kind: "bot" },
+      );
+      const wrongTrigger = yield* Effect.flip(
+        routines.save(
+          { botThreadId: botId, id: hourly.task.id, webhookEveryMs: fiveMinutes },
+          { kind: "bot" },
+        ),
+      );
+      assert.include(wrongTrigger.message, "webhook routines");
+    }),
+  );
+});
+
+it.effect("starts a webhook routine no sooner than the rate the user allowed", () => {
+  const world = makeRoutineWorld();
+  return Effect.gen(function* () {
+    const { routines } = yield* services;
+    const hook = yield* routines.save(
+      { botThreadId: botId, title: "Mail", prompt: "Sort mail.", schedule: { type: "webhook" } },
+      { kind: "bot" },
+    );
+    yield* routines.save(
+      { botThreadId: botId, id: hook.task.id, webhookEveryMs: fiveMinutes },
+      { kind: "bot", julioMessageId: "message:julio" },
+    );
+    const launches = yield* ThreadLaunchService.ThreadLaunchService;
+    const fire = (delivery: string) =>
+      launches.launch({
+        commandId: commandFor(hook.task.id, `webhook:${delivery}`),
+        projectId: scratch,
+        title: "Mail",
+        modelSelection: model,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        initialMessage: {
+          messageId: MessageId.make(`message:${delivery}`),
+          scheduledTaskId: hook.task.id,
+          text: "Sort mail.",
+          attachments: [],
+        },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+    yield* fire("one");
+    world.finishRun(world.launched[0]!.threadId!, "completed", "NOTHING TO REPORT");
+    yield* TestClock.adjust("2 minutes");
+    yield* Effect.flip(fire("two"));
+    assert.include((yield* routineOf(hook.task.id)).lastSkip?.reason, "less than 5 minutes ago");
+    yield* TestClock.adjust("3 minutes");
+    yield* fire("three");
+    assert.strictEqual(world.launched.length, 2);
+  }).pipe(
     Effect.provide(routineLaunches.pipe(Layer.provideMerge(world.layer))),
     Effect.provideService(ServerActivation, Effect.never),
     Effect.provide(SqlitePersistence.layerMemory),
@@ -355,6 +676,17 @@ it.effect("pauses a Bot's routines while it is archived and turns them off when 
         { kind: "user" },
       );
 
+      // A pause sent with a faster clock pauses it now; archive and restore leave the request be.
+      const pausedFast = yield* routines.save(
+        { botThreadId: botId, id: routine.task.id, enabled: false, schedule: fifteenMinutes },
+        { kind: "bot" },
+      );
+      assert.isFalse(pausedFast.task.enabled);
+      yield* routines.save(
+        { botThreadId: botId, id: routine.task.id, enabled: true },
+        { kind: "bot" },
+      );
+
       world.bot.archivedAt = "2026-11-28T00:00:00.000Z";
       yield* routines.reconcile();
       let paused = yield* routineOf(routine.task.id);
@@ -366,6 +698,20 @@ it.effect("pauses a Bot's routines while it is archived and turns them off when 
       paused = yield* routineOf(routine.task.id);
       assert.isTrue(paused.task.enabled);
       assert.isFalse(paused.pausedWithBot);
+      assert.isTrue(paused.pendingChange?.enabled);
+
+      // A pause Julio makes while the Bot is archived survives its restore.
+      world.bot.archivedAt = "2026-11-29T00:00:00.000Z";
+      yield* routines.reconcile();
+      yield* (yield* ScheduledTaskService.ScheduledTaskService).setEnabled({
+        id: routine.task.id,
+        enabled: false,
+      });
+      world.bot.archivedAt = null;
+      yield* routines.reconcile();
+      paused = yield* routineOf(routine.task.id);
+      assert.isFalse(paused.task.enabled);
+      assert.isFalse(paused.pendingChange?.enabled);
 
       world.deletedProjects.add(acme);
       yield* routines.reconcile();

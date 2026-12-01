@@ -12,9 +12,11 @@ A routine is a standing job that belongs to a Bot and starts by itself: on a clo
 ## How often a routine runs
 
 - A new routine runs every hour unless you or the Bot pick another trigger.
-- **A Bot's change that runs faster than hourly waits for you.** When a Bot creates, changes or resumes a routine whose clock is faster than hourly, the change is stored and nothing runs faster yet. A new routine stays off, and a changed one keeps its current settings. The Bot's page shows the change, with what would run and how often, and an Approve and a Decline button. It also appears in the Needs you list. Your approval covers that rate or slower; a later change to a faster rate waits again.
-- **A webhook routine starts at most once an hour** unless you saved it yourself on the Bot's page. A request that comes sooner is skipped, and the page shows that it was skipped and why.
-- Your own saves on the Bot's page have no floor.
+- **A webhook routine starts at most once an hour** unless you allow more. A request that comes sooner is skipped, and the page shows that it was skipped and why. A Bot can ask for a faster start limit, down to once a minute.
+- **When you ask a Bot for something faster, it applies at once.** If your own message started the Bot's turn, a faster clock or webhook limit the Bot saves takes effect right away. The routine records that your message allowed it.
+- **Otherwise a faster change waits for you.** When a turn you did not start (a routine result, a watch update, another thread) asks for a faster rate, the change is stored and nothing runs faster yet. A new clock routine stays off and a new webhook routine starts at most hourly; a changed one keeps its current settings, and the Bot's later edits apply now while the faster rate keeps waiting. The Bot's chat shows a card with Allow and Not now; the Bot's page and the Needs you list show the same change. Your approval covers that rate or slower; a later change to a faster rate waits again. A Bot can always slow a routine down.
+- The routine's row shows how often a webhook routine may start, and, for a routine that runs faster than hourly, whether you allowed it in a message, on the chat card or on the page.
+- Nothing a Bot asks for runs more than once a minute. On the Bot's page you can pick any clock the form allows, and a webhook routine you save there has no start limit.
 
 ## How a run reports
 
@@ -41,10 +43,10 @@ While a routine's run is still working, its next occurrence is skipped and recor
 
 These are the choices a maintainer would otherwise have to rediscover.
 
-- **Ownership lives beside the task.** A routine is an upstream scheduled task plus one row in `nuko_routines`, which holds the owning Bot, the last result, a pending change, what the user approved, and why it was turned off. Each time the routine comes due there is a row in `nuko_routine_runs`, written before its worker launches, with the worker's thread id chosen up front. Nuko's code creates both tables (`CREATE TABLE IF NOT EXISTS`, plus any columns added since), not a numbered migration, so upstream's migration numbers never collide with Nuko's.
+- **Ownership lives beside the task.** A routine is an upstream scheduled task plus one row in `nuko_routines`, which holds the owning Bot, the last result, a pending change, what the user approved (`interval:<ms>`, `webhook` for no limit, or `webhook:<ms>`, never the schedule, which can carry a webhook secret), who approved it, and why it was turned off. Each time the routine comes due there is a row in `nuko_routine_runs`, written before its worker launches, with the worker's thread id chosen up front. Nuko's code creates both tables (`CREATE TABLE IF NOT EXISTS`, plus any columns added since), not a numbered migration, so upstream's migration numbers never collide with Nuko's.
 - **Bot in No project, routine in any project.** A Bot runs in the scratch project and a scheduled task needs a project, so a routine stores the project it names. "No project" is stored as the scratch project's id. The Bot itself never moves.
 - **One decorator around upstream's scheduled tasks** ([`routineTasks.ts`](../../apps/server/src/nuko/routines/routineTasks.ts)). It does three things:
-  - It decorates the scheduled tasks' `ThreadLaunchService`, so a routine's launch records its occurrence, runs under the Bot, and is refused with a recorded reason when it must not run. The reasons are another run still working, the hourly limit on webhooks, or the Bot or project being gone.
+  - It decorates the scheduled tasks' `ThreadLaunchService`, so a routine's launch records its occurrence, runs under the Bot, and is refused with a recorded reason when it must not run. The reasons are another run still working, a webhook's start limit, or the Bot or project being gone.
   - It decorates `upsert`, so only the routine service may change a routine's task, and always in "new thread" mode. Settings, `schedule_task` and any other caller get an error that points to the Bot's page.
   - The routine service marks its own saves with `RoutineSaveScope`.
 - **Wakes go through the Bot service.** A worker's turn ending normally wakes its Bot. A decorated `BotService` ([`routineWakes.ts`](../../apps/server/src/nuko/routines/routineWakes.ts)) hands the one milestone that ends a routine's own run to the routine service. Later turns in that thread, such as the Bot following up, wake the Bot as upstream does.

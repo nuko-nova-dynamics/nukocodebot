@@ -27,6 +27,9 @@ import { ScheduledTask, ScheduledTaskUpsertSchedule } from "../scheduledTask.ts"
  */
 export const ROUTINE_UNAPPROVED_MIN_INTERVAL_MS = 3_600_000;
 
+/** The fastest rate a Bot may ask for, even with the user's approval: once a minute. */
+export const ROUTINE_FASTEST_INTERVAL_MS = 60_000;
+
 /** The last line a run writes when it found nothing that needs the Bot. */
 export const ROUTINE_NOTHING_TO_REPORT = "NOTHING TO REPORT";
 
@@ -112,8 +115,25 @@ export const RoutinePendingChange = Schema.Struct({
   projectId: Schema.NullOr(ProjectId),
   enabled: Schema.Boolean,
   requestedAt: IsoDateTime,
+  /** A webhook routine: start at most once per this many ms. */
+  webhookEveryMs: Schema.optional(Schema.Number),
+  /** Names this request, so a decision answers it and not a newer one. */
+  requestId: Schema.optional(Schema.String),
 });
 export type RoutinePendingChange = typeof RoutinePendingChange.Type;
+
+/**
+ * Who let a routine run faster than hourly. `page`: the user saved or approved it on the Bot's
+ * page. `card`: the user tapped Allow on the card in the Bot's chat. `message`: the Bot applied it
+ * in a turn the user's own message (`messageId`) started.
+ */
+export const RoutineApproval = Schema.Struct({
+  // Any string, so a source added later does not break an older client's whole list.
+  by: Schema.Union([Schema.Literals(["page", "card", "message"]), Schema.String]),
+  at: IsoDateTime,
+  messageId: Schema.NullOr(Schema.String),
+});
+export type RoutineApproval = typeof RoutineApproval.Type;
 
 export const Routine = Schema.Struct({
   task: ScheduledTask,
@@ -123,6 +143,13 @@ export const Routine = Schema.Struct({
   pendingChange: Schema.NullOr(RoutinePendingChange),
   /** The user approved this routine's trigger to run more often than hourly. */
   fastApproved: Schema.Boolean,
+  /** The latest approval of a faster rate. Absent from older servers and older approvals. */
+  approval: Schema.optional(Schema.NullOr(RoutineApproval)),
+  /**
+   * A webhook routine starts at most once per this many ms; null: no limit, as the user saved it.
+   * Absent for other triggers and from older servers.
+   */
+  webhookEveryMs: Schema.optional(Schema.NullOr(Schema.Number)),
   /** Why the routine was turned off for good, such as its Bot or project being deleted. */
   disabledReason: Schema.NullOr(Schema.String),
   /** Paused because its Bot is archived; resumes when the Bot is restored. */
@@ -175,6 +202,10 @@ export type RoutineSaveResult = typeof RoutineSaveResult.Type;
 export const RoutineDecideInput = Schema.Struct({
   id: ScheduledTaskId,
   approve: Schema.Boolean,
+  /** Where the user decided: the card in the Bot's chat, or the Bot's page (the default). */
+  from: Schema.optional(Schema.Literals(["chat", "page"])),
+  /** The pending change's `requestId` the user saw; the server refuses a newer request. */
+  requestId: Schema.optional(Schema.String),
 });
 export type RoutineDecideInput = typeof RoutineDecideInput.Type;
 

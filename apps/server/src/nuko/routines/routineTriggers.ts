@@ -15,13 +15,18 @@ export const isFasterThanHourly = (schedule: AnySchedule) =>
 
 /**
  * What a user's approval covers, stored instead of the schedule: a schedule can carry a webhook
- * secret. Null when the trigger needs no approval.
+ * secret. Null when the trigger needs no approval. A webhook without `webhookEveryMs` has no
+ * limit (`webhook`); with it, it starts at most once per that many ms (`webhook:<ms>`).
  */
-export const approvalKey = (schedule: AnySchedule): string | null =>
+export const approvalKey = (schedule: AnySchedule, webhookEveryMs?: number): string | null =>
   isFasterThanHourly(schedule) && schedule.type === "interval"
     ? `interval:${schedule.everyMs}`
     : schedule.type === "webhook"
-      ? "webhook"
+      ? webhookEveryMs === undefined
+        ? "webhook"
+        : webhookEveryMs < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS
+          ? `webhook:${webhookEveryMs}`
+          : null
       : null;
 
 /** The user approved this interval, or a faster one. */
@@ -32,8 +37,15 @@ export const intervalApproved = (approved: string | null, schedule: AnySchedule)
   return Number(approved.slice("interval:".length)) <= schedule.everyMs;
 };
 
-/** The user let this routine's webhook start more often than hourly. */
-export const webhookApproved = (approved: string | null) => approved === "webhook";
+/** How soon after its last start a webhook routine may start again; 0 is no limit. */
+export const webhookEveryMs = (approved: string | null): number => {
+  if (approved === "webhook") return 0;
+  if (approved?.startsWith("webhook:") === true) {
+    const ms = Number(approved.slice("webhook:".length));
+    if (Number.isFinite(ms) && ms >= 0) return ms;
+  }
+  return ROUTINE_UNAPPROVED_MIN_INTERVAL_MS;
+};
 
 /** A routine's launch: a worker under its Bot, in the thread chosen for it, told how to report. */
 export const routineLaunchInput = (

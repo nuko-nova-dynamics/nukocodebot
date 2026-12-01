@@ -10,6 +10,7 @@ import {
   type RoutineRunStatus,
   type RoutineRunView,
   routinesForBot,
+  routineRunsFast,
 } from "@t3tools/client-runtime/nuko/routines";
 import {
   AuthOrchestrationOperateScope,
@@ -19,6 +20,7 @@ import {
   type RoutineRun,
   type ScheduledTaskId,
   type ScopedThreadRef,
+  ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
 } from "@t3tools/contracts";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
@@ -40,7 +42,7 @@ import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { alertOnFailure } from "./routineFailure";
 import { RoutineEditor } from "./RoutineEditor";
-import { describeTrigger } from "./routineTrigger";
+import { describeTrigger, webhookRateLabel } from "./routineTrigger";
 import {
   nukoBotPageScrollView,
   nukoClearRoutineFocus,
@@ -490,11 +492,7 @@ function RoutineRow(props: {
           <T>Paused while its Bot is archived</T>
         </Text>
       ) : null}
-      {task.schedule.type === "webhook" && !props.routine.fastApproved ? (
-        <Text textRole="footnote" className="text-foreground-muted">
-          <T>Starts at most once an hour, however often the webhook fires.</T>
-        </Text>
-      ) : null}
+      <RoutineRateLine routine={props.routine} />
       {pendingChange === null ? null : (
         <PendingRoutineChange
           change={pendingChange}
@@ -556,6 +554,39 @@ function RoutineRow(props: {
   );
 }
 
+/** How often a webhook routine may start, and who let a routine run faster than hourly. */
+function RoutineRateLine(props: { readonly routine: Routine }) {
+  const gt = useGT();
+  const m = useMessages();
+  const { routine } = props;
+  // Servers before start limits sent only whether the user allowed more than hourly.
+  const everyMs =
+    routine.webhookEveryMs !== undefined
+      ? routine.webhookEveryMs
+      : routine.fastApproved
+        ? null
+        : ROUTINE_UNAPPROVED_MIN_INTERVAL_MS;
+  const rate =
+    routine.task.schedule.type === "webhook" && everyMs !== null
+      ? webhookRateLabel(everyMs, m)
+      : null;
+  const approval = routineRunsFast(routine) ? (routine.approval ?? null) : null;
+  const approvedBy =
+    approval === null
+      ? null
+      : approval.by === "message"
+        ? gt("You allowed it in a message to the Bot.")
+        : approval.by === "card"
+          ? gt("You allowed it in the Bot's chat.")
+          : gt("You allowed it on this page.");
+  if (rate === null && approvedBy === null) return null;
+  return (
+    <Text textRole="footnote" className="text-foreground-muted">
+      {[rate === null ? null : `${rate}.`, approvedBy].filter((part) => part !== null).join(" ")}
+    </Text>
+  );
+}
+
 /** A Bot's change that runs faster than hourly, shown as it will run once approved. */
 export function PendingRoutineChange(props: {
   readonly change: RoutinePendingChange;
@@ -584,12 +615,22 @@ export function PendingRoutineChange(props: {
     change.projectId === null || project?.isScratch === true
       ? gt("No project")
       : (project?.title ?? gt("Unknown project"));
-  const trigger = describeTrigger(change.schedule, { timeZone: props.timeZone, locale }, m);
+  const trigger =
+    change.webhookEveryMs === undefined
+      ? describeTrigger(change.schedule, { timeZone: props.timeZone, locale }, m)
+      : webhookRateLabel(change.webhookEveryMs, m);
 
   const answer = async (approve: boolean) => {
     if (deciding || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
     setDeciding(true);
-    const result = await decide({ environmentId, input: { id: props.taskId, approve } });
+    const result = await decide({
+      environmentId,
+      input: {
+        id: props.taskId,
+        approve,
+        ...(change.requestId === undefined ? {} : { requestId: change.requestId }),
+      },
+    });
     setDeciding(false);
     alertOnFailure(
       approve ? gt("Could not approve routine") : gt("Could not decline routine"),

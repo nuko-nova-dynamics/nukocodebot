@@ -3,6 +3,7 @@ import {
   NukoChatOutputFields,
   OrchestratorMcpFailure,
   ProjectId,
+  RoutineApproval,
   RoutineResult,
   ScheduledTaskId,
   ScheduledTaskRunStatus,
@@ -60,6 +61,10 @@ export const RoutineSummary = Schema.Struct({
   lastResult: Schema.NullOr(RoutineResult),
   /** A change of yours that runs faster than hourly, held until the user approves it. */
   waitingForUser: Schema.Boolean,
+  /** A webhook routine starts at most once every this many minutes; null: no limit. */
+  minIntervalMinutes: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** Who let it run faster than hourly, and when. */
+  approval: Schema.optional(RoutineApproval),
   /** Why the routine was turned off for good, or why its last occurrence did not run. */
   note: Schema.optional(Schema.String),
   webhookUrl: Schema.optional(Schema.String),
@@ -69,6 +74,15 @@ export const RoutineSummary = Schema.Struct({
   heartbeat: Schema.optional(Schema.Literal(true)),
 });
 export type RoutineSummary = typeof RoutineSummary.Type;
+
+const RATE_RULE =
+  "Faster than hourly needs the user: it applies at once in a turn the user's own message started and asked for it; otherwise the user gets an Allow / Not now card in your chat and nothing changes until they tap Allow (waitingForUser). Never faster than once a minute.";
+
+const MinIntervalMinutes = Schema.optional(
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 })).annotate({
+    description: `For a webhook routine: start at most once every this many minutes (1-60; default 60). ${RATE_RULE}`,
+  }),
+);
 
 // The `t3_bot_` prefix lists these to Bots without a tool search, like upstream's Bot tools.
 const RoutineList = Tool.make("t3_bot_routine_list", {
@@ -87,7 +101,9 @@ const RoutineList = Tool.make("t3_bot_routine_list", {
 const RoutineSave = Tool.make("t3_bot_routine_save", {
   ...shared,
   description:
-    "Create one of your routines, or change one by routineId (omitted fields stay as they are; paused=true pauses it). Use this, not schedule_task, for a standing job of yours. Each run is a fresh worker thread: write the prompt as a complete task. A run that finds nothing ends silently; one that finds something wakes you with its result. Runs at most hourly: a faster clock, or resuming one, waits for the user's OK on your page (waitingForUser), and a webhook routine starts at most hourly unless the user allows more. Tell the user when something waits for them.",
+    "Create one of your routines, or change one by routineId (omitted fields stay as they are; paused=true pauses it). Use this, not schedule_task, for a standing job of yours. Each run is a fresh worker thread: write the prompt as a complete task. A run that finds nothing ends silently; one that finds something wakes you with its result. Runs at most hourly unless the user allows more: a faster clock (schedule.everyMs) or webhook rate (minIntervalMinutes). " +
+    RATE_RULE +
+    " Tell the user when something waits for them.",
   parameters: Schema.Struct({
     routineId: Schema.optional(ScheduledTaskId),
     title: Schema.optional(
@@ -118,6 +134,7 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
         description: "The project runs work in, from t3_project_list. Default: No project.",
       }),
     ),
+    minIntervalMinutes: MinIntervalMinutes,
   }),
   success: Schema.Struct({ ...RoutineSummary.fields, ...NukoChatOutputFields }),
 })
@@ -131,7 +148,7 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
 const RoutineWatch = Tool.make("t3_bot_routine_watch", {
   ...shared,
   description:
-    "Start one of your webhook routines from outside events. Nuko's server polls the source about every minute in plain code, with no model turn: github (activity on issues and pull requests in the repos you name) or behest (your Behest agent's events: new mail, approvals, triage matches). Only events that match every filter start a run; one run takes up to 25 events, and a routine runs at most dailyCap times a day (default 12) and at most hourly unless the user allows more. The routine's prompt receives {source, events:[...]} as JSON where it says {{body}}. Filters test one event, such as {path:'body.type',op:'equals',value:'mail.arrived'}. GitHub events: type (issue or pull_request), repo, number, title, state, author, labels, url. Behest events: type, mailboxId, threadId, payload. remove=true stops watching.",
+    "Start one of your webhook routines from outside events. Nuko's server polls the source about every minute in plain code, with no model turn: github (activity on issues and pull requests in the repos you name) or behest (your Behest agent's events: new mail, approvals, triage matches). Only events that match every filter start a run; one poll's matches start one run of up to 25 events, and a routine runs at most dailyCap times a day (default 12) and at most hourly unless the user allows more (minIntervalMinutes). The routine's prompt receives {source, events:[...]} as JSON where it says {{body}}. Filters test one event, such as {path:'body.type',op:'equals',value:'mail.arrived'}. GitHub events: type (issue or pull_request), repo, number, title, state, author, labels, url. Behest events: type, mailboxId, threadId, payload. remove=true stops watching.",
   parameters: Schema.Struct({
     routineId: ScheduledTaskId,
     source: Schema.optional(
@@ -151,8 +168,9 @@ const RoutineWatch = Tool.make("t3_bot_routine_watch", {
       ),
     ),
     remove: Schema.optional(Schema.Boolean),
+    minIntervalMinutes: MinIntervalMinutes,
   }),
-  success: RoutineSummary,
+  success: Schema.Struct({ ...RoutineSummary.fields, ...NukoChatOutputFields }),
 })
   .annotate(Tool.Title, "Feed a routine from outside events")
   .annotate(Tool.Readonly, false)

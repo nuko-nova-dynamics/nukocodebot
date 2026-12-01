@@ -1,4 +1,5 @@
 import {
+  RoutineApproval,
   type RoutineKind,
   RoutinePendingChange,
   type RoutineResult,
@@ -26,6 +27,7 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["disabled_reason", "TEXT"],
   ["paused_with_bot", "INTEGER NOT NULL DEFAULT 0"],
   ["kind", "TEXT"],
+  ["approval_json", "TEXT"],
 ];
 const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["result_run_ordinal", "INTEGER"],
@@ -105,6 +107,7 @@ interface RoutineRow {
   readonly disabled_reason: string | null;
   readonly paused_with_bot: number;
   readonly kind: string | null;
+  readonly approval_json: string | null;
 }
 
 export interface RoutineOwnerRow {
@@ -117,6 +120,8 @@ export interface RoutineOwnerRow {
    * for a webhook. Never the schedule itself, which can carry a webhook secret.
    */
   readonly approvedTrigger: string | null;
+  /** Who approved `approvedTrigger` and when; null for approvals before this was recorded. */
+  readonly approval: RoutineApproval | null;
   readonly disabledReason: string | null;
   readonly pausedWithBot: boolean;
   readonly kind: RoutineKind | null;
@@ -125,6 +130,9 @@ export interface RoutineOwnerRow {
 const PendingJson = Schema.fromJsonString(RoutinePendingChange);
 const decodePending = Schema.decodeUnknownOption(PendingJson);
 const encodePending = Schema.encodeEffect(PendingJson);
+const ApprovalJson = Schema.fromJsonString(RoutineApproval);
+const decodeApproval = Schema.decodeUnknownOption(ApprovalJson);
+const encodeApproval = Schema.encodeEffect(ApprovalJson);
 
 const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   taskId: ScheduledTaskId.make(row.task_id),
@@ -143,6 +151,7 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   pendingChange:
     row.pending_json === null ? null : Option.getOrNull(decodePending(row.pending_json)),
   approvedTrigger: row.approved_trigger,
+  approval: row.approval_json === null ? null : Option.getOrNull(decodeApproval(row.approval_json)),
   disabledReason: row.disabled_reason,
   pausedWithBot: row.paused_with_bot === 1,
   kind: row.kind === "heartbeat" ? "heartbeat" : null,
@@ -187,6 +196,7 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
   fields: {
     readonly pending?: RoutinePendingChange | null;
     readonly approvedTrigger?: string | null;
+    readonly approval?: RoutineApproval | null;
     readonly disabledReason?: string | null;
     readonly pausedWithBot?: boolean;
   },
@@ -197,6 +207,10 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
   }
   if (fields.approvedTrigger !== undefined) {
     yield* sql`UPDATE nuko_routines SET approved_trigger = ${fields.approvedTrigger} WHERE task_id = ${taskId}`;
+  }
+  if (fields.approval !== undefined) {
+    const json = fields.approval === null ? null : yield* encodeApproval(fields.approval);
+    yield* sql`UPDATE nuko_routines SET approval_json = ${json} WHERE task_id = ${taskId}`;
   }
   if (fields.disabledReason !== undefined) {
     yield* sql`UPDATE nuko_routines SET disabled_reason = ${fields.disabledReason} WHERE task_id = ${taskId}`;

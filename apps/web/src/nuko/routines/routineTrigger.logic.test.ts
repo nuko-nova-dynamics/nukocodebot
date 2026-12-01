@@ -5,6 +5,7 @@ import {
   pendingTriggerLabel,
   scheduleFromTrigger,
   triggerDraftFor,
+  webhookRateLabel,
 } from "./routineTrigger.logic";
 
 const now = new Date("2026-11-28T12:00:00.000Z");
@@ -55,6 +56,12 @@ describe("pending trigger label", () => {
     expect(intervalLabel(3_600_000)).toBe("Every hour");
     expect(intervalLabel(7_200_000)).toBe("Every 2 hours");
     expect(intervalLabel(90_000)).toBe("Every 90 seconds");
+  });
+
+  it("says how often a webhook routine may start", () => {
+    expect(webhookRateLabel(3_600_000)).toBe("Starts at most once an hour");
+    expect(webhookRateLabel(300_000)).toBe("Starts at most every 5 minutes");
+    expect(webhookRateLabel(60_000)).toBe("Starts at most once a minute");
   });
 
   it("falls back to the schedule label for other triggers", () => {

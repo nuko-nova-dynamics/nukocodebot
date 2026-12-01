@@ -28,6 +28,9 @@ export const NukoBotChatEvent = Schema.Union([
     action: Schema.Literals(["created", "changed", "paused", "resumed", "waiting"]),
     routineId: ScheduledTaskId,
     title: Line,
+    /** `waiting`: the pending change this card asks about, so a later one does not reuse it. */
+    requestedAt: Schema.optional(IsoDateTime),
+    requestId: Schema.optional(Id),
   }),
   /** Work handed to another Bot with t3_thread_send. */
   Schema.Struct({

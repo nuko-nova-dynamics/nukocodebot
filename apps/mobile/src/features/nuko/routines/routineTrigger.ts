@@ -110,6 +110,18 @@ function weekdayNames(weekdays: ReadonlyArray<number>, locale: string): string {
     .join(", ");
 }
 
+/** How often a webhook routine may start, from its limit in ms. */
+export function webhookRateLabel(everyMs: number, resolve: MessageResolver = m): string {
+  if (everyMs >= HOUR_MS) return resolve(msg("Starts at most once an hour"));
+  const count = Math.max(1, Math.round(everyMs / MINUTE_MS));
+  return resolve(
+    msg(
+      "{count, plural, =1 {Starts at most once a minute} other {Starts at most every {count} minutes}}",
+      { count },
+    ),
+  );
+}
+
 /** The trigger in plain words, such as "Every 2 hours" or "Every day at 9:00 AM". */
 export function describeTrigger(
   schedule: ScheduledTaskSchedule | ScheduledTaskUpsertSchedule,

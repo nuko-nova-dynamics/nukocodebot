@@ -13363,15 +13363,6 @@
       "v": "v"
     }
   ],
-  "77e2144e54fea0aa": [
-    "Routine ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " waits for your OK"
-  ],
   "0644fde42d853623": [
     "Changed routine ",
     {
@@ -13575,7 +13566,6 @@
       "v": "v"
     }
   ],
-  "571fb1eb9e321356": "Starts at most once an hour.",
   "8cfd1cdbc773df82": "Running now",
   "955779a0f820e716": "Not run yet",
   "30fa578e61264c24": [
@@ -13597,6 +13587,22 @@
   "674fece548820818": "Routines are standing jobs this Bot runs by itself, on a clock or a webhook.",
   "1a9297f7010b87fd": "Turn on heartbeat",
   "4612820b58f52558": "An hourly look around this Bot's area that only speaks up when something changed.",
+  "7c1caea2aababb64": "{name} asks to run {title} more often",
+  "c09b9420b2094483": [
+    "Run ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " more often?"
+  ],
+  "b98acde757d9be9e": "Until you allow it, the routine keeps its current settings.",
+  "dacb926e1810e043": "Allow",
+  "78bbf6ff408a7865": "Allowed. It runs at the new rate now.",
+  "ba451e6551f8ca34": "A newer request replaced this one.",
+  "32f20e20f8bbeb34": "This routine no longer exists.",
+  "c1b51b43368b053c": "Not now. It keeps its current settings.",
   "5696fabe04d6c9a9": "Change to {title} waiting for your OK",
   "290803205a0443c7": "Approve the change to {title}",
   "2c08a012d42318d8": "Decline the change to {title}",
@@ -13604,6 +13610,9 @@
   "cf13d3cec58613fb": "No project",
   "9f8865a7da2b28b4": "Until you decide, it keeps its current settings, or stays off if it is new.",
   "4307bb6e7ae3d6ea": "Decline",
+  "ef8a954a78852ace": "You allowed it in a message to the Bot.",
+  "58945dc7f2337c51": "You allowed it in the Bot's chat.",
+  "0207575d0c083e55": "You allowed it on this page.",
   "b231982b29fe1898": [
     "This is a routine of ",
     {
@@ -13618,6 +13627,8 @@
   "4fa0522d1987762e": "{count, plural, =1 {Every hour} other {Every {count} hours}}",
   "388b143bdd16e037": "{count, plural, =1 {Every minute} other {Every {count} minutes}}",
   "9a32ffc229753176": "{count, plural, =1 {Every second} other {Every {count} seconds}}",
+  "0d3a3eeb64c56331": "Starts at most once an hour",
+  "996a5bbadd24d536": "{count, plural, =1 {Starts at most once a minute} other {Starts at most every {count} minutes}}",
   "4a00619d5e59cc02": "Falha ao atualizar a reserva",
   "e7c9224775c51ef1": "Falha ao atualizar a solicitação de reserva",
   "b59ae4e033c69836": "Reserva",

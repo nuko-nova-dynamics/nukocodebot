@@ -232,6 +232,71 @@ it.effect(
   },
 );
 
+it.effect("runs a burst of mail as one run, no sooner than the allowed rate, up to the cap", () => {
+  const { world, commands, state, run } = setup();
+  return run(
+    Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const routine = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Mail",
+          prompt: "Sort:\n{{body}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+      yield* routines.save(
+        { botThreadId: botId, id: routine.task.id, webhookEveryMs: 5 * 60_000 },
+        { kind: "bot", julioMessageId: "message:julio" },
+      );
+      state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 0 }));
+      yield* watchers.save({
+        taskId: routine.task.id,
+        botThreadId: botId,
+        source: { type: "behest" },
+        dailyCap: 2,
+      });
+      let seq = 0;
+      const burst = () => {
+        const events = [1, 2, 3].map(() => {
+          seq += 1;
+          return behestEvent(seq, "mail.arrived", `Mail ${seq}`);
+        });
+        state.answer = () => Effect.succeed(JSON.stringify({ events, cursor: seq }));
+      };
+
+      yield* TestClock.adjust("1 minute");
+      burst();
+      yield* pollAndLaunch(world);
+      assert.strictEqual(world.launched.length, 1, "three mails in one poll start one run");
+      const text = world.launched[0]!.initialMessage!.text;
+      assert.include(text, "behest:evt_1");
+      assert.include(text, "behest:evt_3");
+      yield* settleLastRun(world);
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      const reads = commands.length;
+      yield* TestClock.adjust("2 minutes");
+      yield* watchers.pollDue();
+      assert.strictEqual(commands.length, reads, "nothing is read sooner than the allowed rate");
+
+      yield* TestClock.adjust("3 minutes");
+      burst();
+      yield* pollAndLaunch(world);
+      assert.strictEqual(world.launched.length, 2);
+      yield* settleLastRun(world);
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      yield* TestClock.adjust("10 minutes");
+      burst();
+      yield* watchers.pollDue();
+      assert.strictEqual((yield* watcherOf(routine.task.id)).runsToday, 2);
+      assert.strictEqual(world.launched.length, 2, "the daily cap holds at a faster rate");
+    }),
+  );
+});
+
 it.effect("keeps its place and says why when the source's CLI fails", () => {
   const { commands, state, run } = setup();
   return run(
