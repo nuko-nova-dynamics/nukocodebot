@@ -67,6 +67,14 @@ workers stay out of the thread list.
   never sends, replies or pays because of it. GitHub uses the server's `gh` sign-in. Behest uses
   the agent token saved for Behest's [MCP server](tools.md), or, without one, the `behest`
   command's sign-in on the server.
+- When you ask a Bot in its chat to do something in your mail, Behest can run it without asking you
+  again, even after the Bot read mail from a stranger. Nuko signs each of the Bot's Behest calls
+  in a turn your own message started, and never one a routine, watch or heartbeat
+  started, even if you steer it, or while the Bot has its own subagents working. Turn it on once per Behest agent: on the server, run
+  `cd ~/.nuko/current && node apps/server/dist/bin.mjs behest-key --base-dir ~/.nuko`, then
+  `behest agents update <agentId> --owner-instruction-key <key>` with the key it prints. It needs
+  Behest's MCP server saved with its agent token; Behest still asks you about permanent deletes,
+  first mail to a new address, trusted contacts and forwarding rules.
 - A Bot's **heartbeat** is a routine that looks around its area every hour: its open work, its
   workers, its other routines, Nuko's nightly jobs, linked machines and pull requests in the
   projects it looks after. Its job text is the checklist it works from; edit it like any routine.

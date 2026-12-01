@@ -64,6 +64,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { NukoBotToolsService, nukoBotSessionTools } from "../nuko/botTools/tag.ts"; // nuko:
+import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -779,7 +780,10 @@ export const layerWithOptions = (
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit.
-                    yield* mcpSessions.set({ ...existing, tools });
+                    yield* mcpSessions.set({
+                      ...existing,
+                      ...nukoProxyBehest(bot, tools, existing), // nuko: Behest through the proxy
+                    });
                     return { mcpCredentialId: existing.providerSessionId, issued: false };
                   }
                   dropMcpCredentialReservation(threadId, existing.providerSessionId);
@@ -795,7 +799,7 @@ export const layerWithOptions = (
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
-                  tools,
+                  ...nukoProxyBehest(bot, tools, credential.config), // nuko: Behest through the proxy
                   hasPendingWake: projectionStore
                     .getThreadRecords(threadId, ["runs", "subagents"])
                     .pipe(

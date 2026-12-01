@@ -61,6 +61,16 @@ export interface McpProviderSessionConfig {
   readonly hasPendingWake?: Effect.Effect<boolean>;
   /** The user's servers and skill switches; absent means none. */
   readonly tools?: McpProviderSessionTools;
+  /** nuko: the Behest server a Bot reaches through the server's proxy; it stays on the server. */
+  readonly nukoBehestUpstream?:
+    | {
+        readonly name: string;
+        readonly url: string;
+        readonly authorization: string;
+        /** The entry's other configured headers, sent upstream as the provider would have. */
+        readonly headers: Readonly<Record<string, string>>;
+      }
+    | undefined;
 }
 
 export function withAgentDeviceEnvironment(

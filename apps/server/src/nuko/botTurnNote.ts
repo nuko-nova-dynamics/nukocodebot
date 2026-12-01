@@ -588,6 +588,25 @@ export const nukoBotTurnByPerson = (
     Effect.map((origin) => origin === "julio"),
   );
 
+/**
+ * For a Bot run the person's own message started, by the same attestation: their latest message in
+ * it (a steer, else the starter). A steer alone does not count; it is saved before the provider
+ * reads it.
+ */
+export const nukoBotTurnOwnerMessage = (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+  runId: RunId,
+  enteredAt: number,
+) =>
+  nukoBotTurnInputs(threads, threadId, runId, enteredAt).pipe(
+    Effect.map((turn) =>
+      turn?.attested !== true || turn.starter === undefined
+        ? undefined
+        : (turn.steers.at(-1) ?? turn.starter),
+    ),
+  );
+
 const nukoPriorBotText = Effect.fn("Nuko.priorBotText")(function* (
   threads: BotTurnThreads,
   threadId: ThreadId,

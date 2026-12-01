@@ -169,44 +169,48 @@ export interface BehestAccess {
   readonly authorization: string;
 }
 
-const BEHEST_HOST = "atmybehest.com";
+export const BEHEST_HOST = "atmybehest.com";
 
 /**
- * Behest's API, signed in with the agent token saved for its MCP server: the server named
+ * The Behest MCP server among `servers`, with the agent token it signs in with: the server named
  * `behest`, else one at atmybehest.com. `null` when no such server holds a usable token; a header
  * naming an environment variable does not count.
  */
-export const behestAccess = (
-  mcpServers: Readonly<Record<string, McpServerConfig>>,
-): BehestAccess | null => {
-  const usable = Object.entries(mcpServers).flatMap(([name, server]) => {
-    if (server.transport.type !== "http") return [];
-    const value = server.transport.headers
+export const findBehestServer = (
+  servers: Iterable<{ readonly name: string; readonly transport: McpServerConfig["transport"] }>,
+): { readonly name: string; readonly url: URL; readonly authorization: string } | null => {
+  const usable = Array.from(servers).flatMap(({ name, transport }) => {
+    if (transport.type !== "http") return [];
+    const value = transport.headers
       .find((header) => header.name.toLowerCase() === "authorization")
       ?.value.trim();
     if (value === undefined || value === "" || value.includes("${")) return [];
     let url: URL;
     try {
-      url = new URL(server.transport.url);
+      url = new URL(transport.url);
     } catch {
       return [];
     }
     if (url.protocol !== "https:" && url.protocol !== "http:") return [];
-    return [
-      {
-        name,
-        host: url.hostname,
-        access: {
-          apiBase: `${url.origin}/api`,
-          authorization: /^bearer\s/iu.test(value) ? value : `Bearer ${value}`,
-        },
-      },
-    ];
+    return [{ name, url, authorization: /^bearer\s/iu.test(value) ? value : `Bearer ${value}` }];
   });
-  const found =
+  return (
     usable.find(({ name }) => name.toLowerCase() === "behest") ??
-    usable.find(({ host }) => host === BEHEST_HOST);
-  return found?.access ?? null;
+    usable.find(({ url }) => url.hostname === BEHEST_HOST) ??
+    null
+  );
+};
+
+/** Behest's API, signed in with the agent token saved for its MCP server. */
+export const behestAccess = (
+  mcpServers: Readonly<Record<string, McpServerConfig>>,
+): BehestAccess | null => {
+  const found = findBehestServer(
+    Object.entries(mcpServers).map(([name, server]) => ({ name, transport: server.transport })),
+  );
+  return found === null
+    ? null
+    : { apiBase: `${found.url.origin}/api`, authorization: found.authorization };
 };
 
 /** Events after `after`, answered at once (no long poll), as `{events, cursor}`. */
