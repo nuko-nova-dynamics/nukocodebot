@@ -30,7 +30,7 @@ import { readHonchoConfig, readMemoryConfig } from "./config.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
 import { registerBotMemoryTools } from "./register.ts";
-import { retireInBank } from "./hindsight.ts";
+import { retireInBank, unreadableBanks } from "./hindsight.ts";
 import { makeTurnMemory, nukoTurnPrompt } from "./turnMemory.ts";
 
 const threadId = ThreadId.make("bot-acme");
@@ -138,6 +138,8 @@ async function startHindsight() {
           ),
         }),
       );
+    } else if (path.includes("/memories/list?")) {
+      response.end(JSON.stringify({ items: [], total: 0 }));
     } else if (request.method === "GET") {
       // An observation's detail names the facts it was drawn from.
       response.end(JSON.stringify({ source_memories: sources.get(path.split("/").at(-1) ?? "") }));
@@ -461,6 +463,43 @@ it.live("routes a configured bot's MCP recall to Hindsight and refuses a plain t
       expect(denied._tag === "Failure" || denied.success.isError).toBe(true);
       expect(hindsight.calls).toHaveLength(3);
     }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.live("searches a turn with the start of a long message and skips one that holds a secret", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    const turnMemory = makeTurnMemory({ hindsight: hindsight.config });
+    const update = `Watch update. ${"The worker finished. ".repeat(100)}`;
+
+    yield* turnMemory(threadId, julioSays(update), [], "Original prompt");
+    expect(hindsight.calls.map(({ body }) => body)).toEqual(
+      Array.from({ length: 2 }, () => expect.objectContaining({ query: update.slice(0, 200) })),
+    );
+
+    hindsight.calls.length = 0;
+    const secret = `${update}\nghp_${"a".repeat(36)}`;
+    expect(yield* turnMemory(threadId, julioSays(secret), [], "Original prompt")).toBe(
+      "Original prompt",
+    );
+    expect(hindsight.calls).toHaveLength(0);
+  }),
+);
+
+it.live("checks that banks answer with a listing, not a search", () =>
+  Effect.gen(function* () {
+    const hindsight = yield* hindsightFixture;
+    hindsight.unavailable.add("old");
+    hindsight.missing.add("team");
+
+    expect(yield* unreadableBanks(hindsight.config, ["acme", "team", "old"], 5_000)).toEqual([
+      "old",
+    ]);
+    expect(hindsight.calls.map(({ path, method }) => `${method} ${path}`).toSorted()).toEqual([
+      "GET /v1/default/banks/acme/memories/list?limit=1",
+      "GET /v1/default/banks/old/memories/list?limit=1",
+      "GET /v1/default/banks/team/memories/list?limit=1",
+    ]);
   }),
 );
 

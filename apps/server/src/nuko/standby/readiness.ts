@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 
 import { banksForBot } from "../memory/banks.ts";
 import { configuredMemory } from "../memory/config.ts";
-import { recallBanks } from "../memory/hindsight.ts";
+import { unreadableBanks } from "../memory/hindsight.ts";
 import { standbyError } from "./peerCopy.ts";
 import type { StandbySnapshot } from "./snapshot.ts";
 import { standbyReplyModel } from "./standbyReply.ts";
@@ -37,9 +37,8 @@ export const checkStandbyReadiness = Effect.fn("StandbyCopy.checkReadiness")(fun
     ...expected.archives,
     ...expected.chiefOwnBanks.map(({ own }) => own),
   ];
-  // A large bank answers a recall in 3 to 4 seconds; this only proves the standby can read it.
-  const checked = yield* recallBanks(config, allBanks, "Nuko standby connection check", 1, 12_000);
-  if (checked.unavailableBanks.length > 0) {
+  const unreadable = yield* unreadableBanks(config, allBanks, 12_000);
+  if (unreadable.length > 0) {
     return yield* standbyError("The standby could not read the configured Hindsight banks.");
   }
 });
