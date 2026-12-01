@@ -51,6 +51,12 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
   expect(nearDuplicate("Never check in `.env` files.", "Never check in `*.env` files.")).toBe(
     false,
   );
+  expect(
+    nearDuplicate(
+      "Archive files matched by release* backup*",
+      "Archive files matched by release *backup*",
+    ),
+  ).toBe(false);
   // A dash with a space after it is a separator or a list marker, not a sign.
   expect(nearDuplicate("Quotes run 500 - 600 USD.", "Quotes run 500 600 USD.")).toBe(true);
   expect(nearDuplicate("- 500 USD reserved for Acme.", "500 USD reserved for Acme.")).toBe(true);

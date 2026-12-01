@@ -15,34 +15,40 @@ const FILLER = new Set(
   ),
 );
 
-// A word, a comparison ("!=", ">="), or one symbol that carries meaning ("$", ">", "%", "&").
-// Punctuation, spaces and Markdown's ` only separate words. When unsure, two lines stay apart: a
-// missed repeat costs a line, a false match hides or retires a fact. So "*" is always a symbol.
-const WORD = /[\p{L}\p{N}]+|!=|[<>=]=|[^\s\p{L}\p{N}.,;:!?'"‘’“”()[\]{}\-‐–—_/\\…`]/gu;
+// Punctuation at a word's edges, which never decides whether two lines say the same. "!" and "?"
+// end a sentence but start "!=".
+const EDGE = /^[.,;:'"‘’“”([{…]+|[.,;:!?'"‘’“”)\]}…]+$/gu;
 
-/** What `nearDuplicate` compares, worth computing once per line when comparing many. */
+/**
+ * What `nearDuplicate` compares: the line's words, split only at spaces, so a symbol stays with the
+ * text it touches ("release*" is not "*backup*", "$500" is not "€500"). When unsure, two lines
+ * stay apart: a missed repeat costs a line, a false match hides or retires a fact.
+ */
 export function factWords(text: string): ReadonlyArray<string> {
   return (
-    (
-      text
-        .replace(DATE_SUFFIX, "")
-        .toLowerCase()
-        // A sign is part of the number: "-500", "−500" and "-$500" read "minus 500" and "minus $ 500".
-        .replace(/(^|[^\p{L}\p{N}])[-\u2212]([$€£¥]?)(?=\p{N})/gu, "$1 minus $2")
-        .match(WORD) ?? []
-    ).filter((word) => !FILLER.has(word))
+    text
+      .replace(DATE_SUFFIX, "")
+      // Markdown code marks only format a word.
+      .replace(/`/gu, "")
+      .toLowerCase()
+      .replace(/n['’]t\b/gu, " not")
+      // A sign is part of the number: "-500", "−500" and "minus 500" all read "minus 500".
+      .replace(/(^|\s)[-\u2212](?=[$€£¥]?\p{N})/gu, "$1minus ")
+      .split(/\s+/u)
+      .map((word) => word.replace(EDGE, ""))
+      // A dash on its own separates ("500 - 600", a list item); it says nothing.
+      .filter((word) => word !== "" && !/^[-‐–—]+$/u.test(word) && !FILLER.has(word))
   );
 }
 
-// Words that turn a fact into another when added: negations ("isn't" splits into "isn" and "t")
-// and connectors ("Alice and Bob" is not "Alice or Bob").
+// Words that turn a fact into another when added: negations ("isn't" reads "is not") and
+// connectors ("Alice and Bob" is not "Alice or Bob").
 const CHANGES_MEANING = new Set([
   "not",
   "no",
   "never",
   "without",
   "nor",
-  "t",
   "off",
   "minus",
   "and",
