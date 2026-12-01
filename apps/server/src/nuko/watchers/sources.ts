@@ -211,5 +211,12 @@ export const batchBody = (
     ...(more ? { more: "More events matched; they come in the next run." } : {}),
   });
 
-/** How much of a run's prompt one event takes. */
-export const eventChars = (event: WatchEvent): number => JSON.stringify(event).length;
+/** The webhook request a batch is delivered as, in-process; the hook id and token are added. */
+export const watchRequest = (source: WatchSource["type"], bodyText: string) => ({
+  method: "POST",
+  path: "/nuko/watch",
+  query: "",
+  headers: { "content-type": "application/json", "x-nuko-watch": source },
+  bodyText,
+  body: new TextEncoder().encode(bodyText),
+});

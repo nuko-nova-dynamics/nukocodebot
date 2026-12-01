@@ -107,7 +107,10 @@ export const listWatchers = (sql: SqlClient.SqlClient) =>
     Effect.map((rows) => rows.flatMap((row) => fromRow(row) ?? [])),
   );
 
-/** The caller sets where reading starts, so events after the save are never missed. */
+/**
+ * The caller sets where reading starts, so events after the save are never missed. A batch still
+ * waiting for its run stays with an unchanged source.
+ */
 export const upsertWatcher = (
   sql: SqlClient.SqlClient,
   input: {
@@ -129,7 +132,8 @@ export const upsertWatcher = (
     filters_json = excluded.filters_json,
     daily_cap = excluded.daily_cap,
     last_error = NULL,
-    pending_json = NULL
+    pending_json = CASE WHEN nuko_watchers.source_json = excluded.source_json
+      THEN nuko_watchers.pending_json ELSE NULL END
 `;
 
 export const deleteWatcher = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>

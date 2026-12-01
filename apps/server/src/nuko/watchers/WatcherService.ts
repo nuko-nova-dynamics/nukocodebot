@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 
 import {
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   type ScheduledTask,
   type ScheduledTaskId,
@@ -19,19 +20,20 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import { renderWebhookPrompt } from "../../scheduledTasks/webhookTemplate.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoLoginPath } from "../loginPath.ts";
 import {
   activeOccurrences,
   findOccurrence,
   findRoutineOwner,
+  HANDED_OFF_REASON,
   lastStartedAt,
 } from "../routines/routineStore.ts";
 import { webhookApproved } from "../routines/routineTriggers.ts";
 import {
   batchBody,
   behestCommand,
-  eventChars,
   eventMatches,
   githubCommand,
   githubStart,
@@ -42,6 +44,7 @@ import {
   type WatchEvent,
   type WatchRead,
   type WatchSource,
+  watchRequest,
 } from "./sources.ts";
 import {
   deleteWatcher,
@@ -57,7 +60,8 @@ import {
 const WATCH_POLL_MS = 55_000;
 /** Events one run receives, within a size budget; the rest wait for the next run. */
 const WATCH_BATCH = 25;
-const WATCH_BATCH_CHARS = 60_000;
+/** Room under the provider's prompt limit for the run text Nuko adds after the routine's prompt. */
+const WATCH_PROMPT_CHARS = PROVIDER_SEND_TURN_MAX_INPUT_CHARS - 4_000;
 /** A pending batch whose worker never appeared by then is read again. */
 const WATCH_PENDING_MS = 10 * 60_000;
 const WATCH_DEFAULT_DAILY_CAP = 12;
@@ -171,7 +175,7 @@ const watcherRoutineProblem = (task: ScheduledTask): string | null => {
   if ((schedule.filters?.length ?? 0) > 0 || schedule.dedupe !== undefined) {
     return "This routine has webhook filters or dedupe. Put filters on the watcher and save the routine without them.";
   }
-  if (!/\{\{\s*(body|request|body\.events\b[^}]*)\s*\}\}/u.test(task.prompt)) {
+  if (!/\{\{\s*(body|request|body\.events(\[\][^}]*)?)\s*\}\}/u.test(task.prompt)) {
     return "The routine's prompt must say where the events go with {{body}}.";
   }
   return null;
@@ -220,14 +224,17 @@ const make = Effect.gen(function* () {
     function* (input) {
       const task = yield* ownRoutine(input.taskId, input.botThreadId);
       // The server has one Behest sign-in, so its feed goes to one Bot.
-      if (
-        input.source.type === "behest" &&
-        (yield* list()).some(
-          (watcher) =>
-            watcher.source.type === "behest" && watcher.botThreadId !== input.botThreadId,
-        )
-      ) {
-        return yield* fail("Another Bot already watches Behest on this server.");
+      if (input.source.type === "behest") {
+        for (const other of yield* list()) {
+          if (other.source.type !== "behest" || other.botThreadId === input.botThreadId) continue;
+          // A routine turned off for good (its Bot deleted) no longer holds the feed.
+          const owner = yield* findRoutineOwner(sql, other.taskId).pipe(
+            Effect.mapError(() => fail("Could not read routines.")),
+          );
+          if (owner !== null && owner.disabledReason === null) {
+            return yield* fail("Another Bot already watches Behest on this server.");
+          }
+        }
       }
       const problem = watcherRoutineProblem(task);
       if (problem !== null) return yield* fail(problem);
@@ -236,10 +243,18 @@ const make = Effect.gen(function* () {
       if (!Number.isInteger(dailyCap) || dailyCap < 1 || dailyCap > WATCH_MAX_DAILY_CAP) {
         return yield* fail(`dailyCap is a whole number from 1 to ${WATCH_MAX_DAILY_CAP}.`);
       }
-      const records = yield* listWatchers(sql).pipe(
+      const readRecord = listWatchers(sql).pipe(
+        Effect.map((records) => records.find((record) => record.taskId === input.taskId)),
         Effect.mapError(() => fail("Could not read watchers.")),
       );
-      const previous = records.find((record) => record.taskId === input.taskId)?.cursor ?? null;
+      // Settle a batch already handed over first, so its run is neither sent again nor uncounted.
+      const before = yield* readRecord;
+      if (before?.pending != null) {
+        yield* settlePending({ ...before, pending: before.pending }, yield* nowIso).pipe(
+          Effect.mapError(() => fail("Could not save the watcher.")),
+        );
+      }
+      const previous = (yield* readRecord)?.cursor ?? null;
       const cursor = yield* startCursor(input.source, previous).pipe(
         Effect.mapError((error) => fail(`Could not read the source: ${error.message}`)),
       );
@@ -362,28 +377,54 @@ const make = Effect.gen(function* () {
 
     // Events are consumed in order; matches past one batch stay unread for the next run.
     let cursor: WatchCursor = answer.start;
-    const matched: Array<WatchEvent> = [];
+    const picked: Array<{ event: WatchEvent; before: WatchCursor; after: WatchCursor }> = [];
     let more = false;
-    let size = 0;
     for (const { event, cursor: next } of answer.events) {
+      const before = cursor;
       if (eventMatches(watcher.filters, event)) {
-        const eventSize = eventChars(event);
-        if (
-          matched.length === WATCH_BATCH ||
-          (matched.length > 0 && size + eventSize > WATCH_BATCH_CHARS)
-        ) {
+        if (picked.length === WATCH_BATCH) {
           more = true;
           break;
         }
-        matched.push(event);
-        size += eventSize;
+        cursor = advance(cursor, next);
+        picked.push({ event, before, after: cursor });
+        continue;
       }
       cursor = advance(cursor, next);
     }
     if (!more) cursor = answer.cursor;
 
-    if (matched.length === 0) {
+    if (picked.length === 0) {
       yield* record({ cursor, error: readError });
+      return;
+    }
+    // The run's prompt has a size limit; what does not fit waits, and an event too large alone
+    // is skipped and named.
+    const requestFor = (events: ReadonlyArray<WatchEvent>, later: boolean) =>
+      watchRequest(watcher.source.type, batchBody(watcher.source.type, events, later));
+    const fits = (events: ReadonlyArray<WatchEvent>, later: boolean) =>
+      renderWebhookPrompt(task.prompt, requestFor(events, later), "000000000000").prompt.length <=
+      WATCH_PROMPT_CHARS;
+    while (
+      picked.length > 1 &&
+      !fits(
+        picked.map((item) => item.event),
+        true,
+      )
+    ) {
+      cursor = picked.pop()!.before;
+      more = true;
+    }
+    if (
+      !fits(
+        picked.map((item) => item.event),
+        more,
+      )
+    ) {
+      yield* record({
+        cursor: picked[0]!.after,
+        error: `The event ${picked[0]!.event.id} was too large for the routine's prompt and was skipped.`,
+      });
       return;
     }
     const [tokenRow] = yield* sql<{ webhook_token: string | null }>`
@@ -393,18 +434,12 @@ const make = Effect.gen(function* () {
       yield* record({ error: "The routine has no webhook to deliver to." });
       return;
     }
-    const bodyText = batchBody(watcher.source.type, matched, more);
+    const request = requestFor(
+      picked.map((item) => item.event),
+      more,
+    );
     const result = yield* scheduledTasks
-      .triggerWebhook({
-        hookId: task.id,
-        token: tokenRow.webhook_token,
-        method: "POST",
-        path: "/nuko/watch",
-        query: "",
-        headers: { "content-type": "application/json", "x-nuko-watch": watcher.source.type },
-        bodyText,
-        body: new TextEncoder().encode(bodyText),
-      })
+      .triggerWebhook({ ...request, hookId: task.id, token: tokenRow.webhook_token })
       .pipe(Effect.orElseSucceed(() => ({ _tag: "error" as const })));
     if (result._tag === "accepted" && result.outcome === "accepted") {
       yield* record({
@@ -433,16 +468,29 @@ const make = Effect.gen(function* () {
     );
     const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
       recordPoll(sql, watcher.taskId, { at: now, ...fields });
+    // Wait while the worker is being launched; startup reconciliation settles a launch a crash cut.
+    if (
+      occurrence?.state === "launching" &&
+      Date.parse(now) - Date.parse(occurrence.startedAt) < WATCH_PENDING_MS
+    ) {
+      return;
+    }
     const started =
-      occurrence?.state === "launching" ||
       occurrence?.state === "running" ||
-      occurrence?.state === "settled";
+      occurrence?.state === "settled" ||
+      (occurrence?.state === "abandoned" && occurrence.skipReason === HANDED_OFF_REASON);
     if (started) {
-      const today = utcDay(now);
+      // A run counts on the day it started, even when confirmed after midnight.
+      const day = utcDay(occurrence.startedAt);
       yield* record({
         cursor: pending.cursor,
-        capDay: today,
-        capCount: (watcher.capDay === today ? watcher.capCount : 0) + 1,
+        capDay: watcher.capDay !== null && watcher.capDay > day ? watcher.capDay : day,
+        capCount:
+          watcher.capDay === day
+            ? watcher.capCount + 1
+            : watcher.capDay !== null && watcher.capDay > day
+              ? watcher.capCount
+              : 1,
         deliveredAt: pending.at,
         pending: null,
         error: watcher.lastError,

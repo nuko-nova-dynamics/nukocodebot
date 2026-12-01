@@ -311,6 +311,16 @@ it.effect("feeds only a plain webhook routine whose prompt has a place for the e
         { kind: "bot" },
       );
       assert.include(yield* attach(typeOnly.task.id), "{{body}}");
+      const fieldOfList = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Titles",
+          prompt: "{{body.events.title}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+      assert.include(yield* attach(fieldOfList.task.id), "{{body}}");
     }),
   );
 });
@@ -408,6 +418,51 @@ it.effect("reads the same events again when the routine skips their run", () => 
       yield* TestClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_4");
+    }),
+  );
+});
+
+it.effect("skips one event too large for the run's prompt and names it", () => {
+  const { world, state, run } = setup();
+  const block = Object.fromEntries(
+    Array.from({ length: 30 }, (_, index) => [`k${index}`, "x".repeat(300)]),
+  );
+  const huge = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`n${index}`, block]));
+  return run(
+    Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "{{body}}", schedule: { type: "webhook" } },
+        { kind: "user" },
+      );
+      state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 1 }));
+      yield* watchers.save({
+        taskId: routine.task.id,
+        botThreadId: botId,
+        source: { type: "behest" },
+      });
+      state.answer = (command) =>
+        Effect.succeed(
+          JSON.stringify(
+            command.args.includes("1")
+              ? {
+                  events: [
+                    { ...behestEvent(2, "mail.arrived", "Big"), payload: huge },
+                    behestEvent(3, "mail.arrived", "Small"),
+                  ],
+                  cursor: 3,
+                }
+              : { events: [behestEvent(3, "mail.arrived", "Small")], cursor: 3 },
+          ),
+        );
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.strictEqual(world.launched.length, 0);
+      assert.include((yield* watcherOf(routine.task.id)).lastError, "behest:evt_2");
+
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_3");
     }),
   );
 });
