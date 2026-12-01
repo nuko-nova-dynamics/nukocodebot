@@ -46,6 +46,10 @@ workers stay out of the thread list.
   finds in the text.
 - Each routine on the Bot's page lists its last runs with their time and result. A failed or
   skipped run says why; click a run to open its thread.
+- The chief sends you a **Morning brief** every day at 8:00 AM, server time: what needs you, what
+  finished and what is still running, across all your Bots, plus last night's catch-up and update.
+  A day with nothing new gets one line. It is a routine on the chief's page, so change its time
+  or pause it there; a brief you delete is not made again.
 - On Claude with **Compact idle threads** set to **Before the cache expires**, a Bot's chat
   compacts from 100,000 tokens instead of 200,000, because its lasting knowledge is in notes and
   memory. The summary keeps your unanswered questions, its open work, pending approvals and what

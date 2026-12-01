@@ -61,6 +61,18 @@ const readStatus = Effect.fn("NukoMaintenance.readStatus")(function* <A>(
   );
 });
 
+export type NukoMaintenanceResult = typeof Result.Type;
+
+/** The last catch-up and update results; null for a job that has none yet. */
+export const readMaintenanceResults = Effect.fn("NukoMaintenance.readResults")(function* () {
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const path = yield* Path.Path;
+  return {
+    catchUp: yield* readStatus(decodeResult, path.join(baseDir, "catch-up", "last.json")),
+    update: yield* readStatus(decodeResult, path.join(baseDir, "update", "last.json")),
+  };
+});
+
 export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRoutineFailure")(
   function* (threadId: ThreadId, startedAt: string, reason: string) {
     const config = yield* ServerConfig.ServerConfig;
@@ -145,8 +157,6 @@ const handlers = McpToolAccess.toLayer(NukoMaintenanceToolkit, {
           message: "Only a bot can read Nuko maintenance status.",
         });
       }
-      const { baseDir } = yield* ServerConfig.ServerConfig;
-      const path = yield* Path.Path;
       const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
       const chief =
         Option.isSome(threads) &&
@@ -154,11 +164,7 @@ const handlers = McpToolAccess.toLayer(NukoMaintenanceToolkit, {
           .getThreadShell(thread.threadId)
           .pipe(Effect.orElseSucceed(() => null)))?.botConfig?.chief === true;
       const links = chief ? yield* chiefLinkHealth : null;
-      return {
-        catchUp: yield* readStatus(decodeResult, path.join(baseDir, "catch-up", "last.json")),
-        update: yield* readStatus(decodeResult, path.join(baseDir, "update", "last.json")),
-        ...(links === null ? {} : { links }),
-      };
+      return { ...(yield* readMaintenanceResults()), ...(links === null ? {} : { links }) };
     }),
   ),
 });

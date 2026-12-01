@@ -7,8 +7,10 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -18,6 +20,15 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import * as ServerConfig from "../../config.ts";
+import { readMaintenanceResults } from "../maintenanceStatus.ts";
+import {
+  ensureMorningBriefTable,
+  isMorningBrief,
+  lastBriefAt,
+  morningBriefRunText,
+  readMorningBriefFacts,
+} from "../morningBrief.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
@@ -63,6 +74,20 @@ export const routineLaunches = Layer.effect(
     const events = yield* RoutineEvents.RoutineEvents;
     const random = yield* SecureRandom.SecureRandom;
     yield* ensureRoutineTables(sql);
+    yield* ensureMorningBriefTable(sql);
+    const maintenance = Option.all({
+      config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
+      fs: yield* Effect.serviceOption(FileSystem.FileSystem),
+      path: yield* Effect.serviceOption(Path.Path),
+    });
+    const lastNight = Option.isNone(maintenance)
+      ? Effect.succeed(null)
+      : readMaintenanceResults().pipe(
+          Effect.provideService(ServerConfig.ServerConfig, maintenance.value.config),
+          Effect.provideService(FileSystem.FileSystem, maintenance.value.fs),
+          Effect.provideService(Path.Path, maintenance.value.path),
+          Effect.orElseSucceed(() => null),
+        );
 
     /** Why this routine cannot run now under its Bot, if it cannot. */
     const ownerProblem = Effect.fn("RoutineLaunch.ownerProblem")(function* (
@@ -134,9 +159,26 @@ export const routineLaunches = Layer.effect(
       const bot = yield* projections
         .findThread(owner.botThreadId)
         .pipe(Effect.orElseSucceed(() => null));
+      const text = (yield* isMorningBrief(sql, taskId).pipe(Effect.orElseSucceed(() => false)))
+        ? yield* readMorningBriefFacts({
+            sql,
+            projections,
+            threads,
+            briefTaskId: taskId,
+            since: yield* lastBriefAt(sql, taskId),
+            lastNight,
+          }).pipe(
+            Effect.map((facts) => `${message.text}\n\n${morningBriefRunText(facts)}`),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not read the morning brief's facts.", { cause }).pipe(
+                Effect.as(message.text),
+              ),
+            ),
+          )
+        : message.text;
       const routine = (threadId: ThreadId) =>
         routineLaunchInput(
-          { ...input, initialMessage: message },
+          { ...input, initialMessage: { ...message, text } },
           { threadId, botThreadId: owner.botThreadId, botName: bot?.title ?? "your Bot" },
         );
 
