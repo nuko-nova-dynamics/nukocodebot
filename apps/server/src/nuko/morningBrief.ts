@@ -114,6 +114,12 @@ export interface MorningBriefFacts {
     readonly guestMessages: number;
     readonly approvalQuestions: ReadonlyArray<Pick<NukoApprovalQuestion, "question" | "askedAt">>;
     readonly openWork: ReadonlyArray<NukoOpenWorkItem>;
+    /** Work that ended and was reported to Julio since the previous brief. */
+    readonly reported: ReadonlyArray<{
+      readonly title: string;
+      readonly outcome: string | null;
+      readonly at: string;
+    }>;
   }>;
   readonly routines: ReadonlyArray<{
     readonly bot: string;
@@ -152,6 +158,18 @@ export const readMorningBriefFacts = Effect.fn("NukoMorningBrief.readFacts")(fun
     (bot) => bot.archivedAt === null && bot.deletedAt === null,
   );
   const names = new Map<ThreadId, string>(roster.map((bot) => [bot.id, bot.title]));
+  // A reported item leaves the Bot's config, but it is still news since the previous brief.
+  const now = yield* DateTime.now;
+  const cutoff = input.since ?? DateTime.formatIso(DateTime.subtract(now, { days: 1 }));
+  const reported = yield* input.sql<{
+    bot_thread_id: string;
+    title: string;
+    outcome: string | null;
+    changed_at: string;
+  }>`
+    SELECT bot_thread_id, title, outcome, changed_at FROM nuko_open_work
+    WHERE state = 'reported' AND changed_at >= ${cutoff} ORDER BY changed_at
+  `.pipe(Effect.orElseSucceed(() => []));
   const bots = yield* Effect.forEach(roster, (bot) =>
     input.threads.getThreadShell(bot.id).pipe(
       Effect.orElseSucceed(() => null),
@@ -168,6 +186,9 @@ export const readMorningBriefFacts = Effect.fn("NukoMorningBrief.readFacts")(fun
             ({ question, askedAt }) => ({ question, askedAt }),
           ),
           openWork: bot.botConfig.openWork ?? [],
+          reported: reported
+            .filter((row) => row.bot_thread_id === bot.id)
+            .map((row) => ({ title: row.title, outcome: row.outcome, at: row.changed_at })),
         };
       }),
     ),
@@ -193,7 +214,7 @@ export const readMorningBriefFacts = Effect.fn("NukoMorningBrief.readFacts")(fun
     ];
   });
   return {
-    now: DateTime.formatIso(yield* DateTime.now),
+    now: DateTime.formatIso(now),
     since: input.since,
     bots,
     routines,
@@ -250,6 +271,10 @@ export const morningBriefRunText = (facts: MorningBriefFacts): string => {
       else if (item.state === "needsInput") waiting.push(workLine(bot.name, item));
       else work.push(workLine(bot.name, item));
     }
+    for (const done of bot.reported)
+      work.push(
+        `- ${bot.name}: "${done.title}", ended (${done.outcome ?? "completed"}) and reported to Julio at ${done.at}`,
+      );
   }
   const routines: Array<string> = [];
   for (const routine of facts.routines) {

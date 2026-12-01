@@ -7,6 +7,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { ServerActivation } from "../serverActivation.ts";
+import { ensureOpenWorkTable } from "./openWork/openWorkStore.ts";
 import { ensureMorningBriefTable, morningBriefRunText, withNewBuild } from "./morningBrief.ts";
 import * as RoutineService from "./routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "./routines/RoutineTestkit.ts";
@@ -94,6 +95,14 @@ it.effect("gives the run what waits on Julio, open work and each routine's last 
     world,
     Effect.gen(function* () {
       const { routines, scheduled } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureOpenWorkTable(sql);
+      yield* sql`
+        INSERT INTO nuko_open_work
+          (id, bot_thread_id, thread_id, title, state, outcome, started_at, changed_at, last_activity_at)
+        VALUES
+          (${"w0"}, ${botId}, ${"thread:w0"}, ${"Rotate logs"}, ${"reported"}, ${"completed"}, ${at}, ${"1969-12-31T06:00:00.000Z"}, ${at})
+      `;
       world.bot.botConfig = {
         ...chief,
         openWork: [
@@ -165,6 +174,7 @@ it.effect("gives the run what waits on Julio, open work and each routine's last 
       assert.include(text, '"Two PRs wait for review."');
       assert.notInclude(text, '"Morning brief", ', "the brief leaves out its own results");
       assert.include(text, "Last night: this server keeps no catch-up or update results.");
+      assert.include(text, '- Scout: "Rotate logs", ended (completed) and reported to Julio at');
 
       // A failed brief never reached Julio, so the next one counts from the last one that did.
       const sent = /Now: (\S+)\./.exec(text)![1]!;
@@ -218,7 +228,16 @@ it("says how last night ended and lists guest messages as waiting on Julio", () 
   const text = morningBriefRunText({
     now: "2026-12-01T13:00:00.000Z",
     since: "2026-11-30T13:00:00.000Z",
-    bots: [{ name: "Scout", waiting: null, guestMessages: 2, approvalQuestions: [], openWork: [] }],
+    bots: [
+      {
+        name: "Scout",
+        waiting: null,
+        guestMessages: 2,
+        approvalQuestions: [],
+        openWork: [],
+        reported: [],
+      },
+    ],
     routines: [],
     lastNight: {
       catchUp: { ...night, status: "failed", step: "verify", reason: "Bot tests failed." },
