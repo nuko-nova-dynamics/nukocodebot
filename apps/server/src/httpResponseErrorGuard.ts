@@ -47,6 +47,15 @@ export function keepIdleConnections<T extends NodeHttp.Server>(server: T): T {
 }
 
 /**
+ * Node ends any request whose body takes over 5 minutes (`requestTimeout`), which cuts off an
+ * attachment upload on a slow link. The upload route times out a stalled body itself.
+ */
+export function allowSlowRequestBodies<T extends NodeHttp.Server>(server: T): T {
+  server.requestTimeout = 0;
+  return server;
+}
+
+/**
  * NodeHttpServer listens before serve() attaches its handlers, so requests in
  * between would hang. Its own pre-listen fallback stays silent while any other
  * request listener exists, so only a listener added after listening takes over.
