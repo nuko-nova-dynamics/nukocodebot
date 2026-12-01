@@ -56,7 +56,8 @@ const saveGroup = (bot: ThreadId, memory: "own" | "shared") =>
   memory === "own" ? botGroup(bot) : SHARED_GROUP;
 const savedEpisodeId = (bot: ThreadId, saveId: string) => `saved-${bot}-${saveId}`;
 const SHARED_SAYS = "shared this with every bot: ";
-const SHARED_PREFIX = /^(?:A Nuko bot|The Nuko bot “[^”]*”) shared this with every bot: /u;
+// The name may hold quotes of its own, so the prefix ends at the first closing quote before it.
+const SHARED_PREFIX = /^(?:A Nuko bot|The Nuko bot “.*?”) shared this with every bot: /su;
 
 interface Episode {
   readonly id: string;

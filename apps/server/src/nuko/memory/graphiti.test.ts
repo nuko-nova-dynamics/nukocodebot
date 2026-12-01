@@ -309,3 +309,28 @@ it.live(
       expect(graphiti.episodes.map(({ body }) => body)).toEqual(["Acme deploys on Thursdays."]);
     }),
 );
+
+it.live("takes back a queued shared save from a Bot whose name has quotes", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    let saves = 0;
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+      botName: () => Effect.succeed("Release “West”"),
+      // The first save holds Graphiti's line open; the second then waits in the outbox, never sent.
+      background: (write) => (saves++ === 0 ? Effect.forkDetach(write) : write),
+    });
+
+    graphiti.setMode("stalled");
+    yield* memory.share(threadId, "Acme deploys on Thursdays.");
+    yield* Effect.promise(() => graphiti.requested);
+    yield* memory.share(threadId, "The staging deletion is running.");
+    graphiti.setMode("up");
+    const receipt = yield* memory.forget(threadId, "The staging deletion is running.", "Done.");
+
+    expect(receipt.forgotten).toContainEqual({
+      engine: "graphiti",
+      memory: "shared",
+      text: "The staging deletion is running.",
+    });
+  }),
+);
