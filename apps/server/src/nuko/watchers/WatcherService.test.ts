@@ -263,8 +263,8 @@ it.effect("keeps its place and says why when the source's CLI fails", () => {
   );
 });
 
-it.effect("feeds only a plain webhook routine whose prompt has a place for the events (3)", () => {
-  const { run } = setup();
+it.effect("feeds only a plain webhook routine whose prompt has a place for the events (6)", () => {
+  const { state, run } = setup();
   return run(
     Effect.gen(function* () {
       const { routines, watchers } = yield* services;
@@ -331,6 +331,31 @@ it.effect("feeds only a plain webhook routine whose prompt has a place for the e
         { kind: "bot" },
       );
       assert.include(yield* attach(noField.task.id), "{{body}}");
+      const emptySegment = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Empty segment",
+          prompt: "{{body.events[].payload..subject}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+      assert.include(yield* attach(emptySegment.task.id), "{{body}}");
+      const wildcard = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Wildcard",
+          prompt: "{{body.events[]}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+      state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 1 }));
+      yield* watchers.save({
+        taskId: wildcard.task.id,
+        botThreadId: botId,
+        source: { type: "behest" },
+      });
     }),
   );
 });

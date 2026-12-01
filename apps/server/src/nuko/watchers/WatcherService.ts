@@ -176,7 +176,9 @@ const watcherRoutineProblem = (task: ScheduledTask): string | null => {
   if ((schedule.filters?.length ?? 0) > 0 || schedule.dedupe !== undefined) {
     return "This routine has webhook filters or dedupe. Put filters on the watcher and save the routine without them.";
   }
-  if (!/\{\{\s*(body|request|body\.events(\[\]\.[A-Za-z0-9_.[\]-]+)?)\s*\}\}/u.test(task.prompt)) {
+  if (
+    !/\{\{\s*(body|request|body\.events(\[\](\.[A-Za-z0-9_-]+(\[\])?)*)?)\s*\}\}/u.test(task.prompt)
+  ) {
     return "The routine's prompt must say where the events go with {{body}}.";
   }
   return null;
