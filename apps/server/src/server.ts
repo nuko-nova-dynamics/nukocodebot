@@ -4,6 +4,7 @@ import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay
 import * as Random from "effect/Random";
 import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
+import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "./assets/AttachmentUpload.ts";
 import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -408,6 +409,7 @@ const layerHttpServer = Layer.unwrap(
         const server = rejectRequestsUntilServing(
           allowSlowRequestBodies(
             keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+            { exempt: (url) => url.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`) },
           ),
           () => Ref.getUnsafe(migrationProgress.current),
         );

@@ -3165,6 +3165,7 @@
   "5ff49c8addea4bf3": "Za duże do skopiowania.",
   "adc97408ec076a65": "Nie udało się skopiować {count, plural, one {{count} pliku} few {{count} plików} many {{count} plików} other {{count} plików}} do {target}",
   "ef58bc15680de002": "Przesyłanie utknęło. Sprawdź połączenie i spróbuj ponownie.",
+  "5541ef5d4cbb2c04": "Serwer nie potwierdził przesłania. Spróbuj ponownie, aby wysłać plik jeszcze raz.",
   "22e580950b9d3e8b": "Serwer lub serwer proxy przed nim odrzucił tak duży plik.",
   "fc362be86e600369": "Przesyłanie odrzucone ({status})",
   "545070bc2b104854": "Przesyłanie nie powiodło się",

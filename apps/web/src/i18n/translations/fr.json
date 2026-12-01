@@ -3165,6 +3165,7 @@
   "5ff49c8addea4bf3": "Trop volumineux pour être copié.",
   "adc97408ec076a65": "Impossible de copier {count, plural, one {{count} fichier} other {{count} fichiers}} vers {target}",
   "ef58bc15680de002": "Le téléversement est bloqué. Vérifiez la connexion et réessayez.",
+  "5541ef5d4cbb2c04": "Le serveur n'a pas confirmé le téléversement. Réessayez pour l'envoyer à nouveau.",
   "22e580950b9d3e8b": "Le serveur ou un proxy placé devant lui a refusé un fichier aussi volumineux.",
   "fc362be86e600369": "Envoi refusé ({status})",
   "545070bc2b104854": "Échec de l’envoi",

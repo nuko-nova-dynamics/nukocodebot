@@ -1,5 +1,5 @@
 import {
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  ATTACHMENT_UPLOAD_MAX_FILE_BYTES,
   WS_METHODS,
   type AttachmentCreateUploadUrlInput,
   type AttachmentCreateUploadUrlResult,
@@ -201,7 +201,7 @@ export function runAttachmentUploadCycle<E, RE, TE>(input: {
  * files the send would then refuse.
  */
 export function clampFileAttachmentUploadBytes(advertisedMaxUploadBytes: number): number {
-  return Math.min(advertisedMaxUploadBytes, PROVIDER_SEND_TURN_MAX_FILE_BYTES);
+  return Math.min(advertisedMaxUploadBytes, ATTACHMENT_UPLOAD_MAX_FILE_BYTES);
 }
 
 export function formatAttachmentSize(

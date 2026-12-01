@@ -43,6 +43,7 @@ import { m } from "../i18n/messages";
 const MAX_UPLOADS_PER_ENVIRONMENT = 3;
 /** Longer than the server's own stall limit, so its answer usually arrives first. */
 const UPLOAD_STALL_TIMEOUT_MS = 90_000;
+const UPLOAD_RESPONSE_TIMEOUT_MS = 5 * 60_000;
 
 interface AttachmentUploadStore {
   readonly uploadsByImageId: Readonly<Record<string, AttachmentUploadState>>;
@@ -154,16 +155,17 @@ function uploadBytes(input: {
   return new Promise<void>((resolve, reject) => {
     const stalledError = () =>
       new Error(m(msg("The upload stalled. Check the connection and retry.")));
-    let stalled = false;
+    let abortError: Error | undefined;
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
-    // A large file on a slow link outlasts any fixed limit, so only a transfer that stops moving fails.
-    const watchForStall = () => {
+    const abortAfter = (ms: number, error: () => Error) => {
       clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
-        stalled = true;
+        abortError = error();
         xhr.abort();
-      }, UPLOAD_STALL_TIMEOUT_MS);
+      }, ms);
     };
+    // A large file on a slow link outlasts any fixed limit, so only a transfer that stops moving fails.
+    const watchForStall = () => abortAfter(UPLOAD_STALL_TIMEOUT_MS, stalledError);
     const fail = (error: Error) => {
       clearTimeout(stallTimer);
       reject(error);
@@ -176,6 +178,13 @@ function uploadBytes(input: {
         input.onProgress(event.loaded / event.total);
       }
     });
+    // Every byte is sent; a proxy may still be forwarding them, so wait longer for the answer.
+    xhr.upload.addEventListener("load", () =>
+      abortAfter(
+        UPLOAD_RESPONSE_TIMEOUT_MS,
+        () => new Error(m(msg("The server did not confirm the upload. Retry to send it again."))),
+      ),
+    );
     xhr.addEventListener("load", () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         clearTimeout(stallTimer);
@@ -189,9 +198,7 @@ function uploadBytes(input: {
       }
     });
     xhr.addEventListener("error", () => fail(new Error(m(msg("Upload failed")))));
-    xhr.addEventListener("abort", () =>
-      fail(stalled ? stalledError() : new Error(m(msg("Upload cancelled")))),
-    );
+    xhr.addEventListener("abort", () => fail(abortError ?? new Error(m(msg("Upload cancelled")))));
     input.signal.addEventListener("abort", () => xhr.abort(), { once: true });
     watchForStall();
     xhr.send(input.file);

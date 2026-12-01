@@ -46,12 +46,27 @@ export function keepIdleConnections<T extends NodeHttp.Server>(server: T): T {
   return server;
 }
 
+const REQUEST_BODY_TIMEOUT_MS = 5 * 60_000;
+
 /**
- * Node ends any request whose body takes over 5 minutes (`requestTimeout`), which cuts off an
- * attachment upload on a slow link. The upload route times out a stalled body itself.
+ * Node's `requestTimeout` ends any body that takes over 5 minutes, which cuts off an attachment
+ * upload on a slow link, and it cannot exempt one route. So it is off, every other request keeps
+ * the same deadline here, and the upload route times out a stalled body itself.
  */
-export function allowSlowRequestBodies<T extends NodeHttp.Server>(server: T): T {
+export function allowSlowRequestBodies<T extends NodeHttp.Server>(
+  server: T,
+  options: { readonly exempt: (url: string) => boolean; readonly timeoutMs?: number },
+): T {
   server.requestTimeout = 0;
+  server.on("request", (request, response) => {
+    if (options.exempt(request.url ?? "")) return;
+    // @effect-diagnostics-next-line globalTimers:off -- runs on the raw Node server, before Effect handles the request.
+    const timer = setTimeout(() => {
+      if (!request.complete) request.socket.destroy();
+    }, options.timeoutMs ?? REQUEST_BODY_TIMEOUT_MS);
+    timer.unref();
+    response.once("close", () => clearTimeout(timer));
+  });
   return server;
 }
 

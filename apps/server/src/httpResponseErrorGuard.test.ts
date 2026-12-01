@@ -305,3 +305,25 @@ describe("rejectRequestsUntilServing", () => {
       ),
   );
 });
+
+describe("allowSlowRequestBodies", () => {
+  it("keeps a body deadline for other routes but not for attachment uploads", async () => {
+    const server = HttpResponseErrorGuard.allowSlowRequestBodies(NodeHttp.createServer(), {
+      exempt: (url) => url.startsWith("/api/attachments/upload/"),
+      timeoutMs: 50,
+    });
+    expect(server.requestTimeout).toBe(0);
+    const port = await listen(server);
+    const sendPartialBody = (path: string) => {
+      const socket = NodeNet.connect(port, "127.0.0.1");
+      sockets.push(socket);
+      socket.write(`POST ${path} HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\n\r\nx`);
+      return socket;
+    };
+
+    const upload = sendPartialBody("/api/attachments/upload/token");
+    const redeem = sendPartialBody("/api/guest/redeem");
+    await new Promise<void>((resolve) => redeem.once("close", () => resolve()));
+    expect(upload.destroyed).toBe(false);
+  });
+});

@@ -3165,6 +3165,7 @@
   "5ff49c8addea4bf3": "För stor för att kopiera.",
   "adc97408ec076a65": "Kunde inte kopiera {count, plural, one {{count} fil} other {{count} filer}} till {target}",
   "ef58bc15680de002": "Uppladdningen har stannat. Kontrollera anslutningen och försök igen.",
+  "5541ef5d4cbb2c04": "Servern bekräftade inte uppladdningen. Försök igen för att skicka den på nytt.",
   "22e580950b9d3e8b": "Servern eller en proxy framför den avvisade en så stor fil.",
   "fc362be86e600369": "Uppladdningen avvisades ({status})",
   "545070bc2b104854": "Uppladdningen misslyckades",

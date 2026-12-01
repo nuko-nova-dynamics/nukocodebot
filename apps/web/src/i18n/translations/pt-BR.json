@@ -3165,6 +3165,7 @@
   "5ff49c8addea4bf3": "Grande demais para copiar.",
   "adc97408ec076a65": "Não foi possível copiar {count, plural, one {{count} arquivo} other {{count} arquivos}} para {target}",
   "ef58bc15680de002": "O envio travou. Verifique a conexão e tente novamente.",
+  "5541ef5d4cbb2c04": "O servidor não confirmou o envio. Tente novamente para enviar de novo.",
   "22e580950b9d3e8b": "O servidor ou um proxy à frente dele recusou um arquivo deste tamanho.",
   "fc362be86e600369": "Upload rejeitado ({status})",
   "545070bc2b104854": "Falha no upload",
