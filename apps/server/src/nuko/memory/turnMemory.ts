@@ -158,7 +158,7 @@ export function makeTurnMemory(
     const query = message.text.trim();
     if (engines.length === 0 || query === "" || prompt.trim() === "") return prompt;
     // The engines check only the start they are sent, and a secret can begin before the cut.
-    if (holdsSecret(query)) return prompt;
+    if (holdsSecret(query.slice(0, 4_000))) return prompt;
 
     // An engine that models Julio is asked only with his own words.
     const julioAsked = typedByJulio(message);
@@ -166,7 +166,12 @@ export function makeTurnMemory(
     const scope = { caller: threadId, own: [threadId], shared: true, archives: false };
     const recalls = yield* Effect.forEach(
       asked,
-      (engine) => engine.recall(scope, query.slice(0, TURN_QUERY_CHARS), TURN_BUDGETS[engine.name]),
+      (engine) =>
+        engine.recall(
+          scope,
+          query.slice(0, TURN_QUERY_CHARS).toWellFormed(),
+          TURN_BUDGETS[engine.name],
+        ),
       { concurrency: "unbounded" },
     );
     const searched = recalls.filter(
