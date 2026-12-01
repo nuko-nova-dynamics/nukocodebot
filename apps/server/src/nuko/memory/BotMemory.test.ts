@@ -575,7 +575,10 @@ it.live("does not report a line forgotten when one of its facts was not retired"
       { text: line, type: "observation" },
       { text: "Deletion of the staging cluster is running", type: "observation" },
     ]);
-    hindsight.sources.set("0", [{ id: "fact-a", text: line }]);
+    hindsight.sources.set("0", [
+      { id: "fact-a", text: line },
+      { id: "fact-b", text: line },
+    ]);
     hindsight.sources.set("1", [{ id: "fact-b", text: line }]);
     hindsight.refused.add("fact-a");
     const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
@@ -586,6 +589,10 @@ it.live("does not report a line forgotten when one of its facts was not retired"
       ],
       unavailable: ["Hindsight did not retire every match."],
     });
+    // A refused fact does not stop the next one.
+    expect(
+      hindsight.calls.filter(({ method }) => method === "PATCH").map(({ path }) => path),
+    ).toEqual(["fact-a", "fact-b"].map((id) => `/v1/default/banks/acme/memories/${id}`));
   }),
 );
 

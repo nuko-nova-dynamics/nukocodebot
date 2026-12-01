@@ -6,7 +6,7 @@ const DATE_SUFFIX = /\s*\((?:true from|true since|no longer true since|learned) 
 // Work in progress, which is true for hours, not days: the verb ends its clause ("the deletion is
 // running", "is waiting on approval"), unlike "is running PostgreSQL 16" or "is running on Linux".
 const STATUS =
-  /\b(?:is|are|was|were) (?:still |now |currently )?(?:(?:running|in progress|in flight|underway|ongoing|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|(?:waiting|pending|queued)(?=\s*(?:$|[.,;:!)]|(?:on|for|since|until)\b)))/iu;
+  /\b(?:is|are|was|were) (?:still |now |currently )?(?:(?:running|in progress|in flight|underway|ongoing|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|(?:pending|queued)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|waiting(?=\s*(?:$|[.,;:!)]|(?:on|for|since|until)\b)))/iu;
 
 // Words that change no fact, so "the hold is still on" repeats "hold is on".
 const FILLER = new Set(

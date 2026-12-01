@@ -57,6 +57,7 @@ it("marks a fact that ended, and a status said more than a day ago", () => {
     "Julio currently prefers Spanish replies.",
     "Production is running PostgreSQL 16.",
     "The deploy worker is running on Linux.",
+    "Build jobs are queued on Redis.",
   ]) {
     expect(staleness({ text, said: "2026-10-01T00:00:00Z" }, now)).toBeUndefined();
   }
