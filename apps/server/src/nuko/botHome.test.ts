@@ -35,7 +35,12 @@ const emptyId = ProjectId.make("project:no-folder");
 const instanceId = ProviderInstanceId.make("claude");
 const modelSelection = { instanceId, model: "claude-haiku-5-5" } satisfies ModelSelection;
 
-const thread = (botConfig: ThreadBotConfig | null, now: DateTime.Utc): OrchestrationV2AppThread => {
+// A Bot launched in scratch works in its own folder there, kept as the thread's worktreePath.
+const thread = (
+  botConfig: ThreadBotConfig | null,
+  now: DateTime.Utc,
+  worktreePath: string | null = null,
+): OrchestrationV2AppThread => {
   const id = ThreadId.make("thread:bot");
   return {
     createdBy: "user",
@@ -48,7 +53,7 @@ const thread = (botConfig: ThreadBotConfig | null, now: DateTime.Utc): Orchestra
     runtimeMode: "full-access",
     interactionMode: "default",
     branch: null,
-    worktreePath: null,
+    worktreePath,
     activeProviderThreadId: null,
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
     forkedFrom: null,
@@ -79,7 +84,9 @@ const roots = Effect.gen(function* () {
   const home = path.join(base, "mwa");
   yield* fileSystem.makeDirectory(scratch);
   yield* fileSystem.makeDirectory(home);
-  return { scratch, home, missing: path.join(base, "deleted") };
+  const own = path.join(scratch, "2026-12-01-new-bot");
+  yield* fileSystem.makeDirectory(own);
+  return { scratch, home, own, missing: path.join(base, "deleted") };
 });
 
 const policyFor = (folders: { scratch: string; home: string; missing: string }) => {
@@ -143,7 +150,10 @@ const resolve = (botConfig: ThreadBotConfig | null) =>
     const folders = yield* roots;
     const now = yield* DateTime.now;
     const policy = yield* RuntimePolicy.RuntimePolicyV2.pipe(Effect.provide(policyFor(folders)));
-    const resolved = yield* policy.resolve({ thread: thread(botConfig, now), modelSelection });
+    const resolved = yield* policy.resolve({
+      thread: thread(botConfig, now, folders.own),
+      modelSelection,
+    });
     return { folders, cwd: resolved.cwd, extraRoots: resolved.workspace?.extraRoots };
   });
 
@@ -162,7 +172,7 @@ it.layer(NodeServices.layer)("A Bot's home project", (it) => {
     Effect.gen(function* () {
       for (const config of [bot(), null]) {
         const { folders, cwd, extraRoots } = yield* resolve(config);
-        assert.equal(cwd, folders.scratch);
+        assert.equal(cwd, folders.own);
         assert.deepEqual(extraRoots, [`/tracked/${scratchId}`]);
       }
     }),
@@ -180,7 +190,7 @@ it.layer(NodeServices.layer)("A Bot's home project", (it) => {
       } as ThreadBotConfig;
       for (const config of [elsewhere, gone, noFolder, standIn]) {
         const { folders, cwd } = yield* resolve(config);
-        assert.equal(cwd, folders.scratch);
+        assert.equal(cwd, folders.own);
       }
     }),
   );

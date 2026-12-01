@@ -171,7 +171,7 @@ export function NukoBotHomeSection(props: { threadRef: ScopedThreadRef }) {
             >
               {title}
             </span>
-            <span className="truncate text-2xs text-muted-foreground">
+            <span className="text-2xs text-muted-foreground">
               {project === undefined ? (
                 <T>Runs in a scratch folder until the project is back</T>
               ) : (

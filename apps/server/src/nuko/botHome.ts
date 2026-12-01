@@ -68,11 +68,11 @@ export const nukoLayerBotHome = Layer.effect(
         const projectId = yield* nukoBotHomeProjectId(input.thread, here).pipe(
           Effect.provideContext(context),
         );
-        // A Bot launches at its project's root, so the home's root and tracked folders follow.
+        // A Bot's own folder is its scratch folder, so a home replaces it with the home's root.
         return yield* base.resolve(
-          projectId === undefined || input.thread.worktreePath !== null
+          projectId === undefined
             ? input
-            : { ...input, thread: { ...input.thread, projectId } },
+            : { ...input, thread: { ...input.thread, projectId, worktreePath: null } },
         );
       }),
     });
