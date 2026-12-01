@@ -22,14 +22,17 @@ const homeOwned = 78;
 let build = "no build";
 const stamper = lineStamper(() => `${new Date().toISOString()} ${build}`);
 
+// A log that cannot be written must not stop the server from starting or shutting down.
 function append(text: string) {
   if (text === "") return;
-  if (
-    (NodeFS.statSync(log, { throwIfNoEntry: false })?.size ?? 0) + Buffer.byteLength(text) >
-    limit
-  )
-    NodeFS.writeFileSync(log, "");
-  NodeFS.appendFileSync(log, text.slice(-limit));
+  try {
+    if (
+      (NodeFS.statSync(log, { throwIfNoEntry: false })?.size ?? 0) + Buffer.byteLength(text) >
+      limit
+    )
+      NodeFS.writeFileSync(log, "");
+    NodeFS.appendFileSync(log, text.slice(-limit));
+  } catch {}
 }
 
 const note = (message: string) => append(stamper.flush() + stamper.write(`${message}\n`));
