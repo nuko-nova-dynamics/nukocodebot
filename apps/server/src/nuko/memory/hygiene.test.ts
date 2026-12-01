@@ -37,9 +37,12 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
     ["Deploy only when the replica count is > 3.", "Deploy only when the replica count is < 3."],
     ["The Acme discount is 50%.", "The Acme discount is 50."],
     ["Retry when the error rate is >= 2.", "Retry when the error rate is <= 2."],
+    ["Retry when the exit code != 0.", "Retry when the exit code = 0."],
   ]) {
     expect(nearDuplicate(a ?? "", b ?? "")).toBe(false);
   }
+  expect(nearDuplicate("Deploy to `staging` first.", "Deploy to **staging** first.")).toBe(true);
+  expect(nearDuplicate("Deploy to `staging` first.", "Deploy to staging first.")).toBe(true);
   // A dash with a space after it is a separator or a list marker, not a sign.
   expect(nearDuplicate("Quotes run 500 - 600 USD.", "Quotes run 500 600 USD.")).toBe(true);
   expect(nearDuplicate("- 500 USD reserved for Acme.", "500 USD reserved for Acme.")).toBe(true);

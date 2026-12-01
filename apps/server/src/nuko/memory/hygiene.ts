@@ -15,9 +15,9 @@ const FILLER = new Set(
   ),
 );
 
-// A word, or one symbol that carries meaning ("$", ">", "%", "&"). Punctuation and spaces only
-// separate words, so they never decide whether two lines say the same.
-const WORD = /[\p{L}\p{N}]+|[^\s\p{L}\p{N}.,;:!?'"‘’“”()[\]{}\-‐–—_/\\…]/gu;
+// A word, a comparison ("!=", ">="), or one symbol that carries meaning ("$", ">", "%", "&").
+// Punctuation, spaces and Markdown's ` and * only separate words, so they never decide a match.
+const WORD = /[\p{L}\p{N}]+|!=|[<>=]=|[^\s\p{L}\p{N}.,;:!?'"‘’“”()[\]{}\-‐–—_/\\…`*]/gu;
 
 /** What `nearDuplicate` compares, worth computing once per line when comparing many. */
 export function factWords(text: string): ReadonlyArray<string> {
