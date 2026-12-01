@@ -127,6 +127,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   removeProject: Schema.optional(NukoBotProject),
   /** Sets the Bot's home project; null takes it back to a scratch folder. */
   homeProject: Schema.optional(Schema.NullOr(NukoBotProject)),
+  /** Only the server sets it: the home project was deleted or its folders changed. Not stored. */
+  homeMoved: Schema.optional(Schema.Literal(true)),
   /** Each changes one goal, so two edits at once cannot undo each other. */
   addGoal: Schema.optional(NukoBotGoal),
   changeGoal: Schema.optional(NukoBotGoalChange),

@@ -70,7 +70,9 @@ give it one.
 
 Change the home while the Bot is idle: a Bot in the middle of a turn refuses the change. The new home
 applies from the Bot's next turn. If the project is deleted or its folder is gone, the Bot works in
-a scratch folder until it is back, and so does the Bot's stand-in on a standby machine.
+a scratch folder until it is back, and so does the Bot's stand-in on a standby machine. Deleting
+the home project, or changing its folder or its extra folders in the project's settings, applies
+from the Bot's next turn too.
 
 The home project is separate from the **Projects** list: giving a Bot a home does not add it to the
 list, and the list still decides which Bot looks after which project.

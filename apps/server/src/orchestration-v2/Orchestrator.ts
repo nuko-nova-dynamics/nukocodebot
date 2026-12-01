@@ -244,7 +244,7 @@ import {
   nukoCheckUpdate,
   nukoWithChainLock,
 } from "../nuko/botChain.ts"; // nuko:
-import { nukoHomeProjectChanges } from "../nuko/botHome.ts"; // nuko:
+import { nukoHomeSessionsEnd } from "../nuko/botHome.ts"; // nuko:
 import { nukoBotMarkUnreadAfter } from "../nuko/botMarkUnread.ts"; // nuko:
 
 const isMessageQuestionAnswer = Schema.is(
@@ -5062,7 +5062,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !threadToolOverridesEqual(command.toolOverrides, thread.toolOverrides);
     const nukoHomeChanged =
       command.type === "thread.metadata.update" &&
-      nukoHomeProjectChanges(thread, command.nukoBotChain?.homeProject); // nuko:
+      nukoHomeSessionsEnd(thread, command.nukoBotChain); // nuko:
     const needsProviderState =
       toolOverridesChanged ||
       command.type === "thread.runtime-mode.set" ||

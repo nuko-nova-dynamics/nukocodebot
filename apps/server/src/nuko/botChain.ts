@@ -28,7 +28,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { NukoAuthorityEditor } from "./actsForMe.ts";
-import { nukoHomeProjectChanges } from "./botHome.ts";
+import { nukoHomeSessionsEnd } from "./botHome.ts";
 import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
@@ -118,7 +118,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   });
   if (goalsRefusal !== null) return yield* Effect.fail(goalsRefusal);
   // A turn that has started keeps the folder it resolved, even before its session is recorded.
-  if (nukoHomeProjectChanges(thread, settings.homeProject)) {
+  if (nukoHomeSessionsEnd(thread, settings)) {
     const { runs } = yield* projectionStore
       .getThreadRecords(command.threadId, ["runs"], {
         runStatuses: ["preparing", "starting", "running", "waiting"],

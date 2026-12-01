@@ -21,7 +21,9 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   Nuko's optional home project (`botConfig.homeProject`) keeps the thread there and only changes the
   folder a turn runs in, in [`nuko/botHome.ts`](../../apps/server/src/nuko/botHome.ts), so lists,
   grouping and stand-ins are untouched. A provider session keeps the folder it opened in, so changing
-  the home drops the Bot's sessions, as switching a thread's worktree does.
+  the home drops the Bot's sessions, as switching a thread's worktree does, and so does deleting the
+  home project or changing its root or tracked folders
+  ([`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts)).
 - Workers are `groupedUnderThreadId`, one level deep. Threads a thread launches join its group, so a
   Bot's launches become its workers, in whatever project each one names.
 - Memory is `<base>/bots/thread-<id>/`: `preferences.md` (the user's instructions) and one file per

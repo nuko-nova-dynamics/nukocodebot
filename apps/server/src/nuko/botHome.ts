@@ -20,7 +20,18 @@ type HomeCandidate = Pick<OrchestrationV2AppThread, "botConfig" | "lineage">;
 const nukoHomeProjectOf = (thread: HomeCandidate | null | undefined) =>
   nukoIsBot(thread) ? thread.botConfig.homeProject : undefined;
 
-/** Whether `next` points a Bot at another home, so its provider session must start over. */
+/** Whether an update moves where a Bot runs, so its provider sessions must start over. */
+export const nukoHomeSessionsEnd = (
+  thread: HomeCandidate,
+  update:
+    | {
+        readonly homeProject?: NukoBotProject | null | undefined;
+        readonly homeMoved?: true | undefined;
+      }
+    | undefined,
+) => update?.homeMoved === true || nukoHomeProjectChanges(thread, update?.homeProject);
+
+/** Whether `next` points a Bot at another home. */
 export const nukoHomeProjectChanges = (
   thread: HomeCandidate,
   next: NukoBotProject | null | undefined,

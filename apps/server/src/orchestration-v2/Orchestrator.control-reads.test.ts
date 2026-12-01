@@ -1088,6 +1088,17 @@ it.effect("ends a Bot's provider session only when its home project changes", ()
     });
     assert.deepEqual(yield* sessions, [ProviderSessionId.make("session:home")]);
 
+    // The home project was deleted or its folders changed: same home, new session.
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("home-moved"),
+      threadId,
+      nukoBotChain: { homeMoved: true },
+    });
+    assert.deepEqual(yield* sessions, []);
+    assert.deepEqual((yield* projections.getThread(threadId)).botConfig?.homeProject, home);
+    assert.notProperty((yield* projections.getThread(threadId)).botConfig ?? {}, "homeMoved");
+
     yield* orchestrator.dispatch({
       type: "thread.metadata.update",
       commandId: CommandId.make("home-clear"),
