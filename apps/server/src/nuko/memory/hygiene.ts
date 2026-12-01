@@ -22,7 +22,7 @@ export function factWords(text: string): ReadonlyArray<string> {
       .replace(DATE_SUFFIX, "")
       .toLowerCase()
       // A sign is part of the number: "-500", "−500" and "-$500" all read "minus 500", not "500".
-      .replace(/(^|[^\p{L}\p{N}])[-\u2212]\s*[$€£¥]?\s*(?=\p{N})/gu, "$1 minus ")
+      .replace(/(^|[^\p{L}\p{N}])[-\u2212][$€£¥]?(?=\p{N})/gu, "$1 minus ")
       .split(/[^\p{L}\p{N}]+/u)
       .filter((word) => word !== "" && !FILLER.has(word))
   );
