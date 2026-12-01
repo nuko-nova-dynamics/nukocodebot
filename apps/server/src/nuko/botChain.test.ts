@@ -290,6 +290,37 @@ it.effect("keeps a Bot's projects through the chain update, one entry at a time"
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("keeps a Bot's goals one change at a time and refuses a change to a missing goal", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const goal = {
+      id: "g1",
+      text: "Keep the release notes current",
+      priority: "normal",
+      state: "open",
+      setBy: "julio",
+      createdAt: "2026-11-30T10:00:00.000Z",
+      changedAt: "2026-11-30T10:00:00.000Z",
+    } as const;
+    yield* t.create(named("ada"), bot);
+    yield* t.chain(named("ada"), { addGoal: goal });
+    const changedAt = "2026-11-30T12:00:00.000Z";
+    yield* t.chain(named("ada"), { changeGoal: { id: "g1", state: "done", changedAt } });
+    assert.deepEqual(yield* t.configOf(named("ada")), {
+      ...bot,
+      goals: [{ ...goal, state: "done", changedAt }],
+    });
+    assert.isTrue(
+      yield* t
+        .chain(named("ada"), { changeGoal: { id: "gone", state: "done", changedAt } })
+        .pipe(Effect.isFailure),
+    );
+    assert.isTrue(yield* t.chain(named("ada"), { addGoal: goal }).pipe(Effect.isFailure));
+    yield* t.chain(named("ada"), { removeGoal: "g1" });
+    assert.deepEqual(yield* t.configOf(named("ada")), bot);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("only a settings-capable client can give or revoke Bot standing authority", () =>
   Effect.gen(function* () {
     const t = yield* harness;

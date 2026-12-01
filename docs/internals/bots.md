@@ -72,3 +72,23 @@ matches its agent-step threads' milestones (they carry `workflowRunId`) except t
 which `workflow.run_ended` reports for the run. A thread watch ends when the thread's turn settles
 and a run watch when the run ends; workers are never unwatched. Milestones are local, so wakes cover
 this environment's threads and runs only.
+
+## Goals
+
+A Bot's standing goals live on `botConfig.goals`, not in a table: the list is small (at most 20 open
+and the 5 newest settled), it then reaches every client, the standby copy and the memory read with
+the thread, and it changes through the same checked `thread.metadata.update` as the reporting chain.
+Each change names one goal (`nukoBotChain.addGoal`, `changeGoal` or `removeGoal`), so two edits at
+once cannot undo each other; the server refuses an unknown id or a 21st open goal.
+
+To read a Bot's goals from server code (a heartbeat, a brief), take the Bot's thread shell and pass
+`botConfig.goals` to `nukoOpenBotGoals` or `nukoBotGoalsInOrder` from
+[`contracts/nuko/botGoals.ts`](../../packages/contracts/src/nuko/botGoals.ts). Both use the one order
+every reader shows: open goals by priority, then nearest due day, then oldest; settled goals after,
+newest first. The Bot itself sees them as `goals` in `t3_bot_memory_read`, and the open goals of
+every Bot below it in the chain as `reportsGoals`.
+
+`setBy` records who set a goal: `julio` from his page or a Bot turn his own message started, `bot`
+otherwise. A turn he did not start may only complete his goals
+([`botGoalsTool.ts`](../../apps/server/src/nuko/botGoalsTool.ts)), because text from a worker or a
+web page can steer such a turn.

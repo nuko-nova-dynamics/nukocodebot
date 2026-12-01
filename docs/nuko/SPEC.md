@@ -165,6 +165,12 @@ Replaying three days of upstream history showed conflicts on most nights, so the
 - Each run is a fresh worker on the text generation model from Settings when that is an enabled agent provider, else the Bot's model. The server adds a snapshot of the Bot's open work, projects, other routines' last results, Nuko's nightly jobs (chief only) and the last heartbeat's result (`apps/server/src/nuko/routines/heartbeat.ts`). The run only reads, and ends with NOTHING TO REPORT when nothing changed.
 - What a Bot raises on its own is list only by default. A heartbeat's wake marks the Bot's message from that turn `messagedListOnly`, so it goes on Julio's list without a notification, unless the run's first line is NEEDS JULIO NOW (a failure, a decision that is his, or a result he asked for) or the heartbeat run itself failed and the one before it did not. The Bot rules state the same rule for its other private turns.
 
+### Standing goals (issue #68)
+
+- A Bot keeps a short list of standing goals on its config (`goals`): text, priority (high, normal, low), an optional due day, a state (open, done, dropped) and who set it (Julio or the Bot). At most 20 are open; the 5 most recently settled stay for reference.
+- The Bot reads its own goals, and every Bot below it in the chain reads as `reportsGoals`, in `t3_bot_memory_read`. It adds, updates and completes its own with `t3_bot_goals_update`. In a turn Julio's own message did not start, it may complete a goal Julio set but not change, drop or reopen it.
+- Julio adds, completes, reopens and removes goals on the Bot's page, on web and mobile.
+
 ### Later packages (do not start)
 
 None listed.

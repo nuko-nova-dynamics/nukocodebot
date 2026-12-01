@@ -14,9 +14,15 @@ export const nukoCallerTurn = Effect.fn("Nuko.callerTurn")(function* (
 ) {
   const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
   const runId = shell?.activeRunId ?? null;
-  if (runId === null) return { runId, byJulio: false };
+  if (runId === null) return { runId, byJulio: false, someByJulio: false };
   const { messages } = yield* threads
     .getThreadRecords(threadId, ["messages"], { messageRunIds: [runId], messageRoles: ["user"] })
     .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
-  return { runId, byJulio: messages.length > 0 && messages.every(nukoIsJulioMessage) };
+  const julio = messages.filter(nukoIsJulioMessage).length;
+  return {
+    runId,
+    byJulio: messages.length > 0 && julio === messages.length,
+    /** At least one message, though maybe not all, is Julio's. */
+    someByJulio: julio > 0,
+  };
 });

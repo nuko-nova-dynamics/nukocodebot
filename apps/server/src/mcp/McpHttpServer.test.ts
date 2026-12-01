@@ -2800,6 +2800,7 @@ it.effect("lists and runs Bot tools only for a Bot thread, deferred or not", () 
         "t3_bot_create", // nuko: P1 adds Bot creation to the Bot toolkit
         "t3_bot_file_read", // nuko: P35 lets a Bot read a file here or on a linked machine
         "t3_bot_file_write", // nuko: P38 lets a Bot change a file here or on a linked machine
+        "t3_bot_goals_update", // nuko: a Bot's standing goals
         "t3_bot_instructions", // nuko: Bots can manage their instructions
         "t3_bot_memory_read",
         "t3_bot_note_delete",
