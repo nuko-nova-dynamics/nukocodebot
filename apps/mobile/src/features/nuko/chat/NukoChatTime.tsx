@@ -57,14 +57,47 @@ function subscribe(listener: () => void) {
 
 const getToday = () => today;
 
+/** Today's local date (`YYYY-MM-DD`), which moves at midnight and when the app comes back. */
+function useNukoToday(): Date {
+  const day = useSyncExternalStore(subscribe, getToday, getToday);
+  return new Date(`${day}T12:00:00`);
+}
+
+/**
+ * When a Bot last wrote, as a chat list says it: a time today, "Yesterday", a weekday within the
+ * week, then a date.
+ */
+export function NukoBotRowTime(props: { readonly at: string; readonly className: string }) {
+  const gt = useGT();
+  const locale = useLocale();
+  const today = useNukoToday();
+  const at = new Date(props.at);
+  if (Number.isNaN(at.getTime())) return null;
+  const dayKey = nukoChatDayKey(at, today);
+  const label =
+    dayKey === "today"
+      ? at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
+      : dayKey === "yesterday"
+        ? gt("Yesterday", { $context: "when a Bot last sent a message" })
+        : at.toLocaleDateString(
+            locale,
+            dayKey === "week" ? { weekday: "short" } : { month: "short", day: "numeric" },
+          );
+  return (
+    <Text className={props.className} numberOfLines={1}>
+      {label}
+    </Text>
+  );
+}
+
 /** The time above a message that opens a group in a Bot's chat: Today, Yesterday, a weekday or a date. */
 export function NukoChatTime(props: { readonly createdAt: string }) {
   const gt = useGT();
   const locale = useLocale();
-  const day = useSyncExternalStore(subscribe, getToday, getToday);
+  const today = useNukoToday();
   const at = new Date(props.createdAt);
   const time = at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
-  const dayKey = nukoChatDayKey(at, new Date(`${day}T12:00:00`));
+  const dayKey = nukoChatDayKey(at, today);
   const label =
     dayKey === "today"
       ? gt("Today {time}", { time })

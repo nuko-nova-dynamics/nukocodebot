@@ -2123,7 +2123,9 @@ function renderFeedEntry(
   }
 
   if (entry.type === "bot-typing") {
-    return props.bot === null ? null : <BotTypingRow bot={props.bot} detail={entry.detail} />;
+    return props.bot === null ? null : (
+      <BotTypingRow bot={props.bot} detail={entry.detail} steps={entry.steps} /> // nuko: steps
+    );
   }
 
   if (entry.type === "pending-fold") {

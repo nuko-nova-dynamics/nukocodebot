@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { makeThreadShellFixture } from "../../../test-fixtures";
 import { buildHomeBots } from "../../bots/homeBots";
-import { nukoAvatarPlateColor, nukoBotRowView, nukoSplitChief } from "./botHomeView";
+import { nukoAvatarPlateColor, nukoBotRowView } from "./botHomeView";
 
 const local = EnvironmentId.make("local");
 const bot = (id: string, botConfig: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
@@ -32,29 +32,54 @@ describe("nukoBotRowView", () => {
         { lastVisitedAt: "2026-11-29T07:00:00.000Z" },
       ),
     ]);
-    expect(nukoBotRowView(seen!)).toMatchObject({
-      unread: false,
-      line: { kind: "preview", text: "All good." },
-    });
+    expect(nukoBotRowView(seen!)).toMatchObject({ unread: false, preview: "All good." });
     expect(nukoBotRowView(unseen!)).toMatchObject({
       unread: true,
-      messagedAt: "2026-11-29T08:00:00.000Z",
+      at: "2026-11-29T08:00:00.000Z",
     });
   });
 
-  it("says a Bot waits on the user instead of its last message", () => {
+  it("puts a Bot waiting on the user before its last message, which stays, and drops unread", () => {
     const [waiting] = rows([
-      bot("waiting", { messagePreview: "Old news." }, { hasPendingUserInput: true }),
+      bot(
+        "waiting",
+        { messagedAt: "2026-11-29T08:00:00.000Z", messagePreview: "Old news." },
+        { hasPendingUserInput: true },
+      ),
     ]);
-    expect(nukoBotRowView(waiting!).line).toEqual({ kind: "needs-you", count: 1 });
+    expect(nukoBotRowView(waiting!)).toMatchObject({
+      mark: { kind: "needs-you", count: 1 },
+      preview: "Old news.",
+      unread: false,
+    });
   });
 });
 
-describe("nukoSplitChief", () => {
-  it("takes the chief out of the rows and keeps the others in order", () => {
-    const split = nukoSplitChief(rows([bot("a", {}), bot("chief", { chief: true }), bot("b", {})]));
-    expect(split.chief?.bot.title).toBe("chief");
-    expect(split.others.map((row) => row.bot.title)).toEqual(["a", "b"]);
+describe("nukoBotRowView for a working Bot", () => {
+  it("says what it is doing and when its turn started, even before it ever wrote", () => {
+    const [idle] = rows([
+      bot(
+        "captain",
+        { messagePreview: "Old news." },
+        {
+          latestRun: {
+            runId: "run-1",
+            status: "running",
+            requestedAt: null,
+            startedAt: "2026-11-29T08:00:00.000Z",
+            completedAt: null,
+            assistantMessageId: null,
+          },
+        },
+      ),
+    ]);
+    const working = { ...idle!, status: { ...idle!.status, state: "working" as const } };
+    expect(nukoBotRowView(working, "Running vp test")).toMatchObject({
+      working: true,
+      preview: "Running vp test",
+      at: "2026-11-29T08:00:00.000Z",
+    });
+    expect(nukoBotRowView(working).preview).toBeNull();
   });
 });
 

@@ -49,7 +49,7 @@ export function NukoBotProfile(props: {
   const title = props.bot.botConfig?.title;
   return (
     <View className="items-center gap-1.5 pt-2 pb-5">
-      <NukoAvatarPlate bot={props.bot} status={props.status} size={112} unread={false} />
+      <NukoAvatarPlate bot={props.bot} status={props.status} size={112} />
       <Text
         role="heading"
         className="mt-2 text-center text-2xl font-semibold text-foreground"

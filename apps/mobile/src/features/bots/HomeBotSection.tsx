@@ -14,8 +14,7 @@ import type { HomeBotRow } from "./homeBots";
 import { useBotMachines } from "./new-bot";
 import { NukoNeedsYou } from "../nuko/NukoHomeBots"; // nuko:
 import { NukoStandbyOnlyRows } from "../nuko/standby/NukoStandbyChat"; // nuko:
-import { NukoBotMessageRow, NukoChiefHero } from "../nuko/home/NukoBotHome";
-import { nukoSplitChief } from "../nuko/home/botHomeView";
+import { NukoBotMessageRow } from "../nuko/home/NukoBotHome";
 
 type Pane = "screen" | "sidebar";
 
@@ -57,8 +56,8 @@ function NewBotRow(props: { readonly pane: Pane; readonly onPress: () => void })
 }
 
 /**
- * Bots above the thread list: the chief large at the top, every other Bot as a message row, then a
- * row to start one where a machine can host it.
+ * Bots above the thread list: what waits on the user, then every Bot as a message row in
+ * reporting order, the chief first, then a row to start one where a machine can host it.
  */
 export function HomeBotSection(props: {
   readonly rows: ReadonlyArray<HomeBotRow>;
@@ -80,20 +79,16 @@ export function HomeBotSection(props: {
         ? props.environmentId
         : null;
   if (props.hidden || (props.rows.length === 0 && newBotEnvironmentId === null)) return null;
-  const { chief, others } = nukoSplitChief(props.rows);
   return (
     <View>
-      {chief === null ? null : (
-        <NukoChiefHero row={chief} pane={props.pane} onSelect={props.onSelectBot} />
-      )}
       {
         // nuko:
         <NukoNeedsYou pane={props.pane} onSelect={props.onSelectBot} omitMessages />
       }
-      {chief === null || others.length === 0 ? null : (
+      {props.rows.length === 0 ? null : (
         <ThreadListV2SectionDivider label={gt("Bots")} pane={props.pane} />
       )}
-      {others.map((row) => (
+      {props.rows.map((row) => (
         <NukoBotMessageRow
           key={row.key}
           row={row}

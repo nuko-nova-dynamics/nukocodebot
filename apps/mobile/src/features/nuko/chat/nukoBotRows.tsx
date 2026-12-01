@@ -18,7 +18,8 @@ import { View } from "react-native";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { BotNameLine } from "../../bots/BotFeedRows";
-import { botFeedOpensTimeGroup } from "../../bots/botFeed.logic";
+import { botFeedOpensTimeGroup, nukoRoutineRunOf } from "../../bots/botFeed.logic";
+import { NukoRoutineRunRow } from "../botChat/NukoBotActionRow";
 import type { BotIdentity } from "../../bots/useBotSenders";
 import { NukoBotBubble } from "./NukoBotBubble";
 import { nukoReplyKind } from "./bubbleMenu";
@@ -211,6 +212,17 @@ export function nukoBotRows<
   render: (info: Info, props: Props) => ReactNode,
 ): (info: Info, props: Props & { readonly nukoFeed: string }) => ReactNode {
   return (info, props) => {
+    // A routine's run is a line of its own; upstream's renderer never draws it.
+    const run = nukoRoutineRunOf((info.item as unknown as FeedRow).message);
+    if (props.bot !== null && run !== null) {
+      return (
+        <NukoRoutineRunRow
+          environmentId={props.environmentId}
+          botThreadId={props.bot.threadId}
+          run={run}
+        />
+      );
+    }
     const rendered = render(info, props);
     // Only message rows are reshaped, and those carry every field `FeedRow` reads.
     return props.bot === null

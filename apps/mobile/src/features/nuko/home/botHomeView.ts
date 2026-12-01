@@ -1,57 +1,53 @@
-import { nukoIsBot } from "@t3tools/contracts";
 import { contrastRatio, parseCssColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";
 import { botHasUnseenMessage } from "@t3tools/client-runtime/state/bot-avatar";
 
 import type { HomeBotRow } from "../../bots/homeBots";
 
-/** What a Bot's row says under its name, most urgent first. */
-export type NukoBotRowLine =
+/** What needs the user, or that the Bot stopped, at the start of its row's preview line. */
+export type NukoBotRowMark =
   | { readonly kind: "needs-you"; readonly count: number }
-  | { readonly kind: "stopped" }
-  | { readonly kind: "progress"; readonly text: string }
-  | { readonly kind: "preview"; readonly text: string }
-  | { readonly kind: "none" };
+  | { readonly kind: "stopped" };
 
 export interface NukoBotRowView {
-  /** The web sidebar's rule: a message the user has not opened, or a chat never opened. */
+  /**
+   * A message the user has not opened, or a chat never opened. A Bot waiting on the user already
+   * says so louder, so it is not also unread.
+   */
   readonly unread: boolean;
-  readonly line: NukoBotRowLine;
-  /** When the Bot last told the user something. */
-  readonly messagedAt: string | null;
+  readonly mark: NukoBotRowMark | null;
+  /** The Bot is thinking or working, so its line says what it is doing instead of its message. */
+  readonly working: boolean;
+  /**
+   * The line after the mark: what a working Bot is doing (null while it has not said), else the
+   * first line of its last message to the user.
+   */
+  readonly preview: string | null;
+  /** When the Bot last told the user something, else when its latest turn started. */
+  readonly at: string | null;
 }
 
 /**
- * A Bot's row on the phone home. `progress` is the working Bot's latest progress line
- * (`nukoBotRowProgress`), shown under its name in place of the last message.
+ * A Bot's row in the phone's Bot list, as web's roster draws it. `progress` is the working Bot's
+ * latest progress line (`botProgressLine`).
  */
-export function nukoBotRowView(row: HomeBotRow, progress?: string | null): NukoBotRowView {
+export function nukoBotRowView(row: HomeBotRow, progress: string | null = null): NukoBotRowView {
   const config = row.bot.botConfig;
   const preview = config?.messagePreview?.trim() ?? "";
-  const line: NukoBotRowLine =
+  const mark: NukoBotRowMark | null =
     row.status.needsYou > 0
       ? { kind: "needs-you", count: row.status.needsYou }
       : row.status.state === "blocked"
         ? { kind: "stopped" }
-        : progress != null && progress !== ""
-          ? { kind: "progress", text: progress }
-          : preview !== ""
-            ? { kind: "preview", text: preview }
-            : { kind: "none" };
+        : null;
+  const working =
+    mark === null && (row.status.state === "thinking" || row.status.state === "working");
   return {
-    unread: botHasUnseenMessage(row.bot),
-    line,
-    messagedAt: config?.messagedAt ?? null,
+    unread: row.status.needsYou === 0 && botHasUnseenMessage(row.bot),
+    mark,
+    working,
+    preview: working ? progress : preview === "" ? null : preview,
+    at: config?.messagedAt ?? row.bot.latestRun?.startedAt ?? null,
   };
-}
-
-/** The chief leads the home on its own; every other Bot keeps its place in the reporting tree. */
-export function nukoSplitChief(candidates: ReadonlyArray<HomeBotRow>): {
-  readonly chief: HomeBotRow | null;
-  readonly others: ReadonlyArray<HomeBotRow>;
-} {
-  const rows = candidates.filter(({ bot }) => nukoIsBot(bot));
-  const chief = rows.find(({ bot }) => bot.botConfig?.chief === true) ?? null;
-  return { chief, others: chief === null ? rows : rows.filter((row) => row !== chief) };
 }
 
 // Close to the home's background in each theme; only used to tell when a Bot would vanish on it.

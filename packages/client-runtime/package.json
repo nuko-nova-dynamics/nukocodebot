@@ -459,6 +459,10 @@
       "types": "./src/nuko/botChatTimes.ts",
       "default": "./src/nuko/botChatTimes.ts"
     },
+    "./nuko/bot-transcript": {
+      "types": "./src/nuko/botTranscript.ts",
+      "default": "./src/nuko/botTranscript.ts"
+    },
     "./nuko/bot-chat-tint": {
       "types": "./src/nuko/botChatTint.ts",
       "default": "./src/nuko/botChatTint.ts"

@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  type NukoRoutineRun,
+  type NukoWorkerLineState,
+  nukoWorkerLineState,
+} from "@t3tools/client-runtime/nuko/bot-transcript";
 import type {
   EnvironmentId,
   NukoBotChatEvent,
@@ -12,7 +17,7 @@ import {
   nukoMemorySaveView,
 } from "@t3tools/shared/nuko/chatCards";
 import type { NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
-import { T, useGT, Var } from "gt-react-native";
+import { T, useGT, useLocale, Var } from "gt-react-native";
 import { type ReactNode, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -22,6 +27,7 @@ import { Button } from "../../../components/ui/Button";
 import { cn } from "../../../lib/cn";
 import { useQuietThreadShell } from "../../../state/entities";
 import { useEnvironmentQuery } from "../../../state/query";
+import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useOpenBotThread } from "../../bots/BotHeaderAvatar";
 import { nukoShowRoutine } from "../routines/routineFocus";
@@ -34,6 +40,8 @@ function ActionLine(props: {
   readonly label: string;
   readonly children: ReactNode;
   readonly onOpen?: () => void;
+  /** A short state after the text, kept visible when the text wraps. */
+  readonly end?: ReactNode;
 }) {
   const body = (
     <>
@@ -46,6 +54,7 @@ function ActionLine(props: {
       <Text className="min-w-0 flex-1 font-sans text-sm text-foreground-muted" numberOfLines={2}>
         {props.children}
       </Text>
+      {props.end}
       {props.onOpen === undefined ? null : (
         <SymbolView
           name="chevron.right"
@@ -99,6 +108,24 @@ function RoutineLine(props: {
   );
 }
 
+/** A worker's state at the end of its line, once it has one worth saying. */
+function useWorkerStateText(state: NukoWorkerLineState | null): string | null {
+  const gt = useGT();
+  switch (state) {
+    case null:
+    case "working":
+      return null;
+    case "needs-you":
+      return gt("needs you");
+    case "finished":
+      return gt("finished", { $context: "a worker thread's run ended" });
+    case "failed":
+      return gt("failed", { $context: "a worker thread's run ended with an error" });
+    case "stopped":
+      return gt("stopped", { $context: "a worker thread was stopped before it finished" });
+  }
+}
+
 function WorkerLine(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -108,11 +135,33 @@ function WorkerLine(props: {
   const gt = useGT();
   const worker = useQuietThreadShell(scopeThreadRef(props.environmentId, props.threadId));
   const title = worker?.title ?? props.title;
-  const label =
-    title === null ? gt("Started a worker") : gt("Started a worker: {title}", { title });
+  const state = nukoWorkerLineState(worker);
+  const stateText = useWorkerStateText(state);
+  const line = title === null ? gt("Started a worker") : gt("Started a worker: {title}", { title });
   return (
-    <ActionLine icon="bubble.left" label={label} onOpen={props.onOpen}>
-      {label}
+    <ActionLine
+      icon="bubble.left"
+      label={stateText === null ? line : `${line}, ${stateText}`}
+      onOpen={props.onOpen}
+      end={
+        stateText === null ? null : (
+          <Text
+            className={cn(
+              "shrink-0 text-sm",
+              state === "needs-you"
+                ? "text-warning-foreground"
+                : state === "failed"
+                  ? "text-danger-foreground"
+                  : "text-foreground-muted",
+            )}
+            numberOfLines={1}
+          >
+            {stateText}
+          </Text>
+        )
+      }
+    >
+      {line}
     </ActionLine>
   );
 }
@@ -468,4 +517,47 @@ export function NukoBotActionRow(props: {
         />
       );
   }
+}
+
+/** One line for a routine that ran in the Bot's own chat, once or several times in a row. */
+export function NukoRoutineRunRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly botThreadId: ThreadId;
+  readonly run: NukoRoutineRun;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const tasks = useEnvironmentQuery(
+    serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} }),
+  );
+  const title = tasks.data?.tasks.find((task) => task.id === props.run.taskId)?.title;
+  const name = title ?? gt("a routine", { $context: "a routine whose name is not loaded" });
+  const time = new Date(props.run.lastRunAt).toLocaleTimeString(locale, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const label =
+    props.run.runs === 1
+      ? gt("Ran {name}", { name, $context: "a Bot's routine ran" })
+      : gt("Ran {name} {count} times", {
+          name,
+          count: props.run.runs,
+          $context: "a Bot's routine ran several times in a row",
+        });
+  return (
+    <ActionLine
+      icon="calendar.badge.clock"
+      label={`${label}, ${time}`}
+      onOpen={() =>
+        nukoShowRoutine(scopeThreadRef(props.environmentId, props.botThreadId), props.run.taskId)
+      }
+      end={
+        <Text className="shrink-0 text-xs tabular-nums text-foreground-muted" numberOfLines={1}>
+          {time}
+        </Text>
+      }
+    >
+      {label}
+    </ActionLine>
+  );
 }

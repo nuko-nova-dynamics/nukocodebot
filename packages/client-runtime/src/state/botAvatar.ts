@@ -1,9 +1,12 @@
 import type { BotAvatarChoice } from "@t3tools/contracts";
 import {
+  createAnimator,
+  DONE_CYCLE_S,
   examples,
   renderAvatarSvg,
   type AvatarDefinition,
   type AvatarMood,
+  type AvatarMotionBlend,
   type AvatarState,
 } from "open-bot-avatar";
 
@@ -300,6 +303,42 @@ export function botAvatarReaction(
   if (previous === next) return null;
   if (next === "idle" && (previous === "thinking" || previous === "working")) return "done";
   return next;
+}
+
+/**
+ * How long a live moment lasts so the state's motion completes. A working avatar first turns its
+ * ribbons 1.2-2.4 s in, for 1.5 s (open-bot-avatar's WORK_FIRST_S, WORK_FIRST_JITTER_S and
+ * WORK_TURN_S); a done one celebrates for DONE_CYCLE_S. The rest move continuously.
+ */
+export function botLiveMomentMs(state: AvatarState): number {
+  if (state === "working") return 4200;
+  if (state === "done") return DONE_CYCLE_S * 1000;
+  return 2000;
+}
+
+/** Eases an avatar between poses for a host that draws its own frames, as mobile does. */
+export const createBotAvatarAnimator = createAnimator;
+
+/** One frame of a live avatar as SVG markup, for a host that draws its own frames. */
+export function botAvatarFrameSvg(
+  avatar: BotAvatar,
+  frame: {
+    readonly state: AvatarState;
+    readonly mood: AvatarMood;
+    /** Animation clock, in seconds. */
+    readonly time: number;
+    readonly stateAge: number;
+    readonly motionBlend?: AvatarMotionBlend | undefined;
+  },
+): string {
+  return renderAvatarSvg(avatar.definition, {
+    color: avatar.color,
+    state: frame.state,
+    mood: frame.mood,
+    time: frame.time,
+    stateAge: frame.stateAge,
+    ...(frame.motionBlend === undefined ? {} : { motionBlend: frame.motionBlend }),
+  });
 }
 
 // Times at which each state's still pose reads clearly; working shows its ribbons at 2s.

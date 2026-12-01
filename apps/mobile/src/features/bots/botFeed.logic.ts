@@ -1,5 +1,12 @@
 import { nukoOpensTimeGap } from "@t3tools/client-runtime/nuko/bot-chat-times";
 import {
+  type NukoBotStep,
+  type NukoRoutineRun,
+  nukoBotStepOf,
+  nukoRoutineRunLine,
+  nukoSameBotSteps,
+} from "@t3tools/client-runtime/nuko/bot-transcript";
+import {
   isBotChatMessage,
   MessageId,
   type OrchestrationV2TurnItem,
@@ -22,6 +29,17 @@ export interface BotTypingFeedEntry {
   readonly createdAt: string;
   /** The last line of the running turn's latest progress message. */
   readonly detail?: string;
+  /** nuko: what the running turn did, for a step list that opens on tap. */
+  readonly steps?: ReadonlyArray<NukoBotStep>;
+}
+
+// nuko: the rows that stand for a routine's runs, by their message, which the feed shares. The
+// row is a message so the list's row type stays upstream's; the Bot chat's renderer draws it.
+const routineRuns = new WeakMap<object, NukoRoutineRun>();
+
+/** The routine runs a row of a Bot's chat stands for, when it is one of those lines. */
+export function nukoRoutineRunOf(message: object | undefined): NukoRoutineRun | null {
+  return message === undefined ? null : (routineRuns.get(message) ?? null);
 }
 
 // nuko: whether each message of a Bot's chat opens a group under its own time, by message id.
@@ -31,7 +49,7 @@ const opensTimeGroup = new Map<string, boolean>();
 function markTimeGroups(rows: ReadonlyArray<ThreadFeedEntry>) {
   let previousAt: string | null = null;
   for (const row of rows) {
-    if (row.type !== "message") continue;
+    if (row.type !== "message" || routineRuns.has(row.message)) continue;
     opensTimeGroup.set(row.id, nukoOpensTimeGap(row.createdAt, previousAt));
     previousAt = row.createdAt;
   }
@@ -126,6 +144,27 @@ function progressLine(
     .trim();
 }
 
+/**
+ * The steps of the Bot's running turn: its tool calls and failures in order. The actions the chat
+ * already shows as their own lines stay out.
+ */
+function runSteps(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  activeRunId: string,
+): ReadonlyArray<NukoBotStep> {
+  const steps: NukoBotStep[] = [];
+  for (const entry of feed) {
+    if (entry.type !== "activity-group") continue;
+    for (const activity of entry.activities) {
+      if (activity.runId !== activeRunId) continue;
+      if (nukoBotActionOf(activity.projectedItem.item) !== null) continue;
+      const step = nukoBotStepOf(activity.id, activity.workEntry);
+      if (step !== null) steps.push(step);
+    }
+  }
+  return steps;
+}
+
 /** A message the Bot wrote to the user outside a reply: its greeting, or `send_to_user`. */
 function botMessage(
   id: MessageId,
@@ -211,6 +250,41 @@ export function createBotFeedDeriver() {
   };
 
   const sentRows = new WeakMap<SentMessageEntry, MessageEntry>();
+  const routineRows = new Map<string, MessageEntry>();
+
+  /** The row for a routine's line, kept while its runs stay the same. */
+  const routineRow = (line: NukoRoutineRun, prompt: MessageEntry, threadId: ThreadId) => {
+    const cached = routineRows.get(line.id);
+    const cachedLine = cached === undefined ? null : nukoRoutineRunOf(cached.message);
+    if (
+      cached !== undefined &&
+      cachedLine?.runs === line.runs &&
+      cachedLine.lastRunAt === line.lastRunAt
+    ) {
+      return cached;
+    }
+    const base = botMessage(
+      MessageId.make(`nuko-routine-run:${line.id}`),
+      threadId,
+      "",
+      line.createdAt,
+      null,
+    );
+    // The latest run's item, so the list's history paging still finds where this line sits,
+    // without the prompt's session and model dividers.
+    const projectedItem = prompt.message.projectedItem;
+    const item =
+      projectedItem?.item.type === "user_message"
+        ? (({ freshContext: _fresh, modelSwitch: _switch, ...rest }) => rest)(projectedItem.item)
+        : projectedItem?.item;
+    const row =
+      projectedItem === undefined || item === undefined
+        ? base
+        : { ...base, message: { ...base.message, projectedItem: { ...projectedItem, item } } };
+    routineRuns.set(row.message, line);
+    routineRows.set(line.id, row);
+    return row;
+  };
 
   const greeting = (input: BotGreeting) => {
     if (
@@ -255,9 +329,14 @@ export function createBotFeedDeriver() {
     readonly rows: ReadonlyArray<ThreadFeedEntry>;
     readonly typing: BotTypingFeedEntry | null;
   } => {
+    // The setup prompt is the thread's first message, so a window that opens on a routine's
+    // prompt starts after it and holds none.
+    const firstUserMessage = feed.find(
+      (entry): entry is MessageEntry => entry.type === "message" && entry.message.role === "user",
+    );
     const setupPromptId =
-      input.greeting === null
-        ? feed.find((entry) => entry.type === "message" && entry.message.role === "user")?.id
+      input.greeting === null && firstUserMessage?.message.scheduledTaskId === undefined
+        ? firstUserMessage?.id
         : undefined;
     const running = threadFeedRunIsUnsettled(input.latestRun) && input.latestRun.turnEnded !== true;
     const activeRunId = running ? (input.latestRun?.runId ?? null) : null;
@@ -273,11 +352,24 @@ export function createBotFeedDeriver() {
       }
     }
     const rows: ThreadFeedEntry[] = input.greeting === null ? [] : [greeting(input.greeting)];
+    // nuko: each routine line by the prompt that stands for it until the rows are done.
+    const routineLines = new Map<ThreadFeedEntry, NukoRoutineRun>();
     for (const entry of feed) {
       if (entry.id === setupPromptId) continue;
       if (entry.type === "message") {
         const { message } = entry;
-        if (message.role === "user" && message.scheduledTaskId !== undefined) continue;
+        if (message.role === "user" && message.scheduledTaskId !== undefined) {
+          // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
+          const last = rows.at(-1);
+          const { line, merged } = nukoRoutineRunLine(
+            last === undefined ? null : (routineLines.get(last) ?? null),
+            { id: entry.id, createdAt: entry.createdAt, taskId: message.scheduledTaskId },
+          );
+          if (merged) rows.pop();
+          routineLines.set(entry, line);
+          rows.push(entry);
+          continue;
+        }
         if (
           message.role === "assistant" &&
           (!replies.has(message.id) ||
@@ -295,19 +387,32 @@ export function createBotFeedDeriver() {
         rows.push(entry);
       }
     }
+    for (const [index, row] of rows.entries()) {
+      const line = routineLines.get(row);
+      if (line !== undefined && row.type === "message") {
+        rows[index] = routineRow(line, row, input.threadId);
+      }
+    }
     markTimeGroups(rows); // nuko: the chat's time separators
     // A private turn types nothing to the user; the avatar still shows the Bot thinking.
     if (!running || input.awaitingUser || activeRunId === null || !chatRunIds.has(activeRunId)) {
       return { rows, typing: null };
     }
     const detail = progressLine(feed, activeRunId);
+    const steps = runSteps(feed, activeRunId); // nuko: the step list
     const createdAt = input.latestRun?.startedAt ?? feed.at(-1)?.createdAt ?? "";
-    if (typingRow === null || typingRow.detail !== detail || typingRow.createdAt !== createdAt) {
+    if (
+      typingRow === null ||
+      typingRow.detail !== detail ||
+      typingRow.createdAt !== createdAt ||
+      !nukoSameBotSteps(typingRow.steps ?? [], steps)
+    ) {
       typingRow = {
         type: "bot-typing",
         id: "bot-typing",
         createdAt,
         ...(detail === undefined ? {} : { detail }),
+        ...(steps.length === 0 ? {} : { steps }),
       };
     }
     return { rows, typing: typingRow };

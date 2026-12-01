@@ -1,4 +1,4 @@
-import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ThreadFeedEntry, ThreadFeedLatestRun } from "../../lib/threadActivity";
@@ -7,6 +7,7 @@ import {
   createBotFeedDeriver,
   nukoBotFeedAction,
   nukoBotRowIsMeasured,
+  nukoRoutineRunOf,
 } from "./botFeed.logic";
 import { nukoFeedHoldsSentMessage, nukoIsSentMessage } from "../nuko/chat/sentMessageId";
 
@@ -266,5 +267,99 @@ describe("botFeedOpensTimeGroup", () => {
     expect(botFeedOpensTimeGroup("bot-greeting")).toBe(true);
     expect(botFeedOpensTimeGroup("soon")).toBe(false);
     expect(botFeedOpensTimeGroup("after-pause")).toBe(true);
+  });
+  it("lists the running turn's tool calls and failures as steps, not its actions", () => {
+    const step = (id: string, second: number, item: object, workEntry: object = {}) =>
+      ({ ...(activity(id, second, item, workEntry) as object), runId }) as never;
+    const { typing } = createBotFeedDeriver()(
+      [
+        message("ask", "user", 0),
+        group("tools", 1, [
+          step("read", 1, { type: "dynamic_tool" }, { toolLifecycleStatus: "completed" }),
+          step("thought", 2, { type: "reasoning" }, { tone: "thinking" }),
+          step("launched", 3, { type: "thread_created", targetThreadId: "worker-1" }),
+          step("test", 4, { type: "command_execution" }, { toolLifecycleStatus: "failed" }),
+          step("edit", 5, { type: "file_change" }, { toolLifecycleStatus: "inProgress" }),
+        ]),
+      ],
+      { ...settled, latestRun: running, chatRunIds: new Set([runId]) },
+    );
+    expect(typing?.steps?.map((entry) => [entry.id, entry.state])).toEqual([
+      ["read", "done"],
+      ["test", "failed"],
+      ["edit", "running"],
+    ]);
+
+    // A long turn keeps every step, so the toggle's count is the true one.
+    const long = createBotFeedDeriver()(
+      [
+        message("ask", "user", 0),
+        group(
+          "tools",
+          1,
+          Array.from({ length: 45 }, (_, index) =>
+            step(
+              `call-${index}`,
+              1,
+              { type: "dynamic_tool" },
+              { toolLifecycleStatus: "completed" },
+            ),
+          ),
+        ),
+      ],
+      { ...settled, latestRun: running, chatRunIds: new Set([runId]) },
+    );
+    expect(long.typing?.steps).toHaveLength(45);
+  });
+
+  it("shows a routine's runs as one line, merging runs with nothing between them", () => {
+    const morning = ScheduledTaskId.make("morning");
+    const routine = (id: string, second: number, taskId = morning): ThreadFeedEntry => {
+      const entry = message(id, "user", second, "Routine prompt");
+      if (entry.type !== "message") throw new Error("not a message");
+      return { ...entry, message: { ...entry.message, scheduledTaskId: taskId } };
+    };
+    const derive = createBotFeedDeriver();
+    const feed = [
+      message("setup", "user", 0),
+      routine("run-1", 1),
+      routine("run-2", 2),
+      message("ask", "user", 3),
+      routine("run-3", 4),
+    ];
+    const { rows } = derive(feed, settled);
+    expect(
+      rows.map((row) => (row.type === "message" ? nukoRoutineRunOf(row.message) : null)),
+    ).toEqual([
+      { id: "run-1", createdAt: at(1), taskId: morning, runs: 2, lastRunAt: at(2) },
+      null,
+      { id: "run-3", createdAt: at(4), taskId: morning, runs: 1, lastRunAt: at(4) },
+    ]);
+    // The rows keep their identity while nothing changes, which the list's memoization needs.
+    expect(derive(feed, settled).rows[0]).toBe(rows[0]);
+
+    // The line keeps the prompt's place in history, not its "New session" divider.
+    const fresh = routine("run-4", 5);
+    if (fresh.type !== "message") throw new Error("not a message");
+    const freshRun = derive(
+      [
+        {
+          ...fresh,
+          message: {
+            ...fresh.message,
+            projectedItem: { item: { type: "user_message", ordinal: 9, freshContext: true } },
+          },
+        } as ThreadFeedEntry,
+      ],
+      settled,
+    ).rows[0];
+    expect(freshRun?.type === "message" && freshRun.message.projectedItem?.item).toEqual({
+      type: "user_message",
+      ordinal: 9,
+    });
+
+    // A window of history that opens on a routine's prompt holds no setup prompt to hide.
+    const paged = derive([routine("run-1", 1), message("ask", "user", 3)], settled);
+    expect(paged.rows.map((row) => row.id)).toEqual(["nuko-routine-run:run-1", "ask"]);
   });
 });

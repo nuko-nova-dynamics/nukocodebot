@@ -1,8 +1,5 @@
 import { nukoBotActionOf, type NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
 
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { type GroupableThread, workerStatus } from "@t3tools/client-runtime/state/thread-grouping";
-
 import type { TimelineEntry } from "../../session-logic";
 
 export { nukoBotActionOf, type NukoBotAction };
@@ -22,30 +19,7 @@ export function nukoBotActionEventRow(entry: Extract<TimelineEntry, { kind: "wor
   };
 }
 
-/** How a worker the Bot started stands now, for the line that opens it. */
-export type NukoWorkerLineState = "working" | "needs-you" | "finished" | "failed" | "stopped";
-
-/**
- * Where a worker stands, read from its shell: waiting on Julio, still running, or how its last run
- * ended. Null when this client has not loaded the worker, or it has not run yet.
- */
-export function nukoWorkerLineState(
-  worker: (GroupableThread & Pick<EnvironmentThreadShell, "latestRun">) | null,
-): NukoWorkerLineState | null {
-  if (worker === null) return null;
-  const status = workerStatus(worker);
-  if (status === "needs-input") return "needs-you";
-  if (status === "working") return "working";
-  switch (worker.latestRun?.status) {
-    case "completed":
-      return "finished";
-    case "failed":
-      return "failed";
-    case "interrupted":
-    case "cancelled":
-    case "rolled_back":
-      return "stopped";
-    default:
-      return null;
-  }
-}
+export {
+  type NukoWorkerLineState,
+  nukoWorkerLineState,
+} from "@t3tools/client-runtime/nuko/bot-transcript";

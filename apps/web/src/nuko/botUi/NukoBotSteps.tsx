@@ -59,7 +59,7 @@ export function NukoBotWorkingLine(props: {
       {open && steps.length > 0 ? (
         <ol
           aria-label={gt("Steps so far")}
-          className="nuko-steps-enter ms-7 flex max-w-xl flex-col gap-1 border-s border-border/70 ps-3 text-xs"
+          className="nuko-steps-enter ms-7 flex max-h-80 max-w-xl flex-col gap-1 overflow-y-auto border-s border-border/70 ps-3 text-xs"
         >
           {steps.map((step) => (
             <li key={step.id} className="flex min-w-0 items-center gap-2">

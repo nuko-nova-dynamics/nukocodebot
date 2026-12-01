@@ -1,0 +1,114 @@
+import type { NukoBotStep } from "@t3tools/client-runtime/nuko/bot-transcript";
+import { useGT } from "gt-react-native";
+import { useState } from "react";
+import { Pressable, View } from "react-native";
+import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
+
+import { type AppSymbolName, SymbolView } from "../../../components/ui/AppSymbol";
+import { AppText as Text } from "../../../components/ui/AppText";
+import { cn } from "../../../lib/cn";
+
+// As short and calm as web's: the list eases in when opened, and not at all under Reduce Motion.
+const STEPS_ENTERING = FadeIn.duration(160).reduceMotion(ReduceMotion.System);
+
+// The chat follows its end, so a list taller than the screen would scroll its toggle away: the
+// latest steps show first, and the rest on request.
+const SHOWN_STEPS = 8;
+
+const STEP_ICON: Record<NukoBotStep["state"], { name: AppSymbolName; tint: string }> = {
+  done: { name: "checkmark.circle", tint: "accent-icon-muted" },
+  running: { name: "circle.dashed", tint: "accent-foreground-muted" },
+  failed: { name: "xmark.circle.fill", tint: "accent-danger-foreground" },
+};
+
+/**
+ * The "N steps" toggle after a working Bot's line, and the list of what its turn has done, folded
+ * under it. It starts closed: the avatar already shows the Bot is busy, and the list is there for
+ * when the user wants to check it is on track.
+ */
+export function useNukoBotSteps(steps: ReadonlyArray<NukoBotStep> | undefined) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const [showsAll, setShowsAll] = useState(false);
+  const list = steps ?? [];
+  if (list.length === 0) return { toggle: null, list: null };
+  const count = gt("{count, plural, one {{count} step} other {{count} steps}}", {
+    count: list.length,
+    $context: "toggle that shows what a working Bot has done so far",
+  });
+  const shown = showsAll ? list : list.slice(-SHOWN_STEPS);
+  const earlier = list.length - shown.length;
+  const toggle = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      accessibilityLabel={count}
+      hitSlop={8}
+      onPress={() => setOpen((value) => !value)}
+      className="shrink-0 flex-row items-center gap-1 rounded-full px-2 py-1 active:opacity-60"
+    >
+      <View style={open ? { transform: [{ rotate: "90deg" }] } : undefined}>
+        <SymbolView
+          name="chevron.right"
+          size={10}
+          tintColorClassName="accent-foreground-muted"
+          type="monochrome"
+        />
+      </View>
+      <Text className="text-xs text-foreground-muted">{count}</Text>
+    </Pressable>
+  );
+  return {
+    toggle,
+    list: open ? (
+      <Animated.View
+        entering={STEPS_ENTERING}
+        accessibilityLabel={gt("Steps so far")}
+        className="ms-9 mb-2 gap-1.5 border-s border-border-subtle ps-3"
+      >
+        {earlier === 0 ? null : (
+          <Pressable
+            accessibilityRole="button"
+            hitSlop={6}
+            onPress={() => setShowsAll(true)}
+            className="self-start active:opacity-60"
+          >
+            <Text className="text-xs text-foreground-muted underline">
+              {gt("{count, plural, one {{count} earlier step} other {{count} earlier steps}}", {
+                count: earlier,
+                $context: "steps a working Bot took before the ones listed; tapping shows them",
+              })}
+            </Text>
+          </Pressable>
+        )}
+        {shown.map((step) => (
+          <View key={step.id} className="min-w-0 flex-row items-center gap-2">
+            <SymbolView
+              name={STEP_ICON[step.state].name}
+              size={12}
+              tintColorClassName={STEP_ICON[step.state].tint}
+              type="monochrome"
+            />
+            <Text
+              className={cn(
+                "min-w-0 shrink text-xs",
+                step.state === "failed" ? "text-danger-foreground" : "text-foreground-secondary",
+              )}
+              numberOfLines={1}
+            >
+              {step.label}
+            </Text>
+            {step.detail === undefined ? null : (
+              <Text
+                className="min-w-0 flex-1 font-mono text-2xs text-foreground-muted"
+                numberOfLines={1}
+              >
+                {step.detail}
+              </Text>
+            )}
+          </View>
+        ))}
+      </Animated.View>
+    ) : null,
+  };
+}

@@ -1,3 +1,4 @@
+import { nukoRoutineRunLine } from "@t3tools/client-runtime/nuko/bot-transcript";
 import type { ScheduledTaskId } from "@t3tools/contracts";
 
 import type { MessagesTimelineRow } from "~/components/chat/MessagesTimeline.logic";
@@ -13,9 +14,12 @@ export function nukoAddRoutineRun(
   taskId: ScheduledTaskId,
 ): void {
   const last = rows.at(-1);
-  if (last?.kind === "nuko-routine-run" && last.taskId === taskId) {
-    rows[rows.length - 1] = { ...last, runs: last.runs + 1, lastRunAt: createdAt };
-    return;
-  }
-  rows.push({ kind: "nuko-routine-run", id, createdAt, taskId, runs: 1, lastRunAt: createdAt });
+  const { line, merged } = nukoRoutineRunLine(last?.kind === "nuko-routine-run" ? last : null, {
+    id,
+    createdAt,
+    taskId,
+  });
+  const row = { kind: "nuko-routine-run" as const, ...line };
+  if (merged) rows[rows.length - 1] = row;
+  else rows.push(row);
 }

@@ -1,4 +1,5 @@
 import { StackActions, useNavigation } from "@react-navigation/native";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { Pressable, View } from "react-native";
@@ -9,26 +10,32 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useQuietThreadShell } from "../../state/entities";
 import { BotAvatar } from "./BotAvatar";
 import { resolveBotStatus, useBotBoard } from "./useBotBoard";
+import { useBotAvatarReaction } from "./useBotAvatarReaction";
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { nukoAvatarPlateColor } from "../nuko/home/botHomeView";
 
-/** A Bot's avatar in a thread's bar, showing what the Bot and its workers are doing. */
+/**
+ * A Bot's avatar in a thread's bar, showing what the Bot and its workers are doing, and playing
+ * each change once.
+ */
 export function BotHeaderAvatar(props: {
   readonly botRef: ScopedThreadRef;
   readonly size?: number;
 }) {
   const bot = useQuietThreadShell(props.botRef);
   const board = useBotBoard(props.botRef);
-  if (bot?.botConfig == null) return null;
-  const status = resolveBotStatus(bot, board);
+  const status = bot?.botConfig == null ? null : resolveBotStatus(bot, board);
+  const reaction = useBotAvatarReaction(scopedThreadKey(props.botRef), status?.state ?? "idle");
+  if (bot?.botConfig == null || status === null) return null;
   return (
     <BotAvatar
       threadId={bot.id}
       choice={bot.botConfig.avatar}
-      state={status.state}
+      state={reaction.pose}
       mood={status.mood}
       size={props.size ?? 28}
+      live={reaction.reacting}
     />
   );
 }

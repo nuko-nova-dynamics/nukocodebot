@@ -1,15 +1,86 @@
 import {
   type AvatarMood,
   type AvatarState,
+  type BotAvatar as BotAvatarLook,
   botAvatarFor,
+  botAvatarFrameSvg,
   botAvatarStillSvg,
+  createBotAvatarAnimator,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import type { BotAvatarChoice } from "@t3tools/contracts";
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import { View } from "react-native";
 import { SvgXml } from "react-native-svg";
 
-/** A Bot's avatar as a still pose for its state, drawn from the same SVG the web shows. */
+import { useReduceMotionEnabled } from "../../lib/appState";
+
+// Each frame is a fresh SVG (a `done` frame is about 34 KB) built and parsed on the JS thread, so
+// a live moment draws at a modest rate; it lasts only a few seconds.
+const FRAME_MS = 1000 / 24;
+
+/**
+ * Draws the avatar's motion frame by frame while it is mounted. Only mounted for a Bot's brief
+ * reaction to a state change, so nothing repaints once it settles.
+ */
+function LiveAvatarSvg(props: {
+  readonly avatar: BotAvatarLook;
+  readonly state: AvatarState;
+  readonly mood: AvatarMood;
+  readonly size: number;
+}) {
+  const { state, mood } = props;
+  const { definition, color } = props.avatar;
+  const [xml, setXml] = useState(() => botAvatarStillSvg(props.avatar, state, mood));
+  // One animator and clock for the mount, so a change of state while live eases into the next.
+  const [animator] = useState(() => {
+    const created = createBotAvatarAnimator();
+    // A fresh animator treats its first state as long under way, which would skip most of
+    // `done`'s celebration; that state enters from idle instead.
+    if (state === "done") {
+      created.step({
+        now: performance.now(),
+        state: "idle",
+        mood,
+        target: null,
+        reducedMotion: false,
+      });
+    }
+    return created;
+  });
+  const [startedAt] = useState(() => performance.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives the avatar's frames from the display's clock while it reacts, and stops on unmount
+  useEffect(() => {
+    let lastDrawnAt = -Infinity;
+    let frame = 0;
+    const draw = (now: number) => {
+      frame = requestAnimationFrame(draw);
+      if (now - lastDrawnAt < FRAME_MS) return;
+      lastDrawnAt = now;
+      const step = animator.step({ now, state, mood, target: null, reducedMotion: false });
+      setXml(
+        botAvatarFrameSvg(
+          { definition, color },
+          {
+            state,
+            mood,
+            time: (now - startedAt) / 1000,
+            stateAge: step.stateAge,
+            motionBlend: step.motionBlend,
+          },
+        ),
+      );
+    };
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
+  }, [animator, startedAt, definition, color, state, mood]);
+  return <SvgXml xml={xml} width={props.size} height={props.size} />;
+}
+
+/**
+ * A Bot's avatar: a still pose for its state, drawn from the same SVG the web shows, or its
+ * motion while `live`. With Reduce Motion on, it always shows the still pose, which already
+ * carries the state.
+ */
 export const BotAvatar = memo(function BotAvatar(props: {
   readonly threadId: string;
   /** The avatar the Bot chose; absent picks one from its thread id. */
@@ -17,16 +88,27 @@ export const BotAvatar = memo(function BotAvatar(props: {
   readonly state: AvatarState;
   readonly mood?: AvatarMood;
   readonly size: number;
+  /** Plays the state's motion, for a Bot's short reaction to a change. */
+  readonly live?: boolean;
 }) {
+  const reducedMotion = useReduceMotionEnabled();
   const avatar = botAvatarFor(props.threadId, props.choice);
-  const xml = botAvatarStillSvg(avatar, props.state, props.mood ?? "neutral");
+  const mood = props.mood ?? "neutral";
   return (
     <View
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       style={{ width: props.size, height: props.size }}
     >
-      <SvgXml xml={xml} width={props.size} height={props.size} />
+      {props.live === true && !reducedMotion ? (
+        <LiveAvatarSvg avatar={avatar} state={props.state} mood={mood} size={props.size} />
+      ) : (
+        <SvgXml
+          xml={botAvatarStillSvg(avatar, props.state, mood)}
+          width={props.size}
+          height={props.size}
+        />
+      )}
     </View>
   );
 });
