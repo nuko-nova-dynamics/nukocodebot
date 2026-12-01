@@ -244,6 +244,26 @@ it.effect("saves notification settings and marks a failed-night message with its
       messagedAt,
       messagedKind: "failedNight",
     });
+
+    // A heartbeat's quiet message is marked list only; the next ordinary message clears it.
+    assert.isTrue(yield* refused({ messagedListOnly: true }));
+    const quietAt = "2026-11-28T09:00:00.000Z";
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("nuko:messaged-quiet"),
+      threadId: named("nico"),
+      botMessagedAt: quietAt,
+      nukoBotChain: { messagedKind: null, messagedListOnly: true },
+    });
+    assert.isTrue((yield* t.configOf(named("nico")))?.messagedListOnly);
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("nuko:messaged-plain"),
+      threadId: named("nico"),
+      botMessagedAt: "2026-11-28T10:00:00.000Z",
+      nukoBotChain: { messagedKind: null, messagedListOnly: null },
+    });
+    assert.isUndefined((yield* t.configOf(named("nico")))?.messagedListOnly);
   }).pipe(Effect.provide(layerTest)),
 );
 

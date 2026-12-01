@@ -18,13 +18,16 @@ const PREVIEW_SECRET_SCAN_CHARS = 600;
 /** Starts the id of the message that wakes the chief about a failed night. */
 export const NUKO_MAINTENANCE_MESSAGE_PREFIX = "nuko-maintenance:";
 
+/** Starts the id of a wake whose turn's message only goes on Julio's list, such as a heartbeat's. */
+export const NUKO_LIST_ONLY_MESSAGE_PREFIX = "nuko-list-only:";
+
 /**
  * Marks a Bot's message as a failed-night report when the turn that sent it began with the
  * failed-night wake, so clients and the push relay can apply that setting instead of the
  * message one. It rides on the same command as `messagedAt`, so no client sees one without the
  * other.
  */
-const nukoMessagedKind = (
+export const nukoMessagedKind = (
   startedBy: Pick<OrchestrationV2ConversationMessage, "id"> | undefined,
   messagePreview: string | null = null,
 ) => ({
@@ -33,6 +36,8 @@ const nukoMessagedKind = (
       startedBy?.id.startsWith(NUKO_MAINTENANCE_MESSAGE_PREFIX) === true
         ? ("failedNight" as const)
         : null,
+    messagedListOnly:
+      startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true ? (true as const) : null,
     messagePreview,
   },
 });

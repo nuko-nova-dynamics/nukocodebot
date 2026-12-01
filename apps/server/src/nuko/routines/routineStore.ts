@@ -1,4 +1,5 @@
 import {
+  type RoutineKind,
   RoutinePendingChange,
   type RoutineResult,
   type RoutineRun,
@@ -11,6 +12,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
+
 /**
  * Which Bot owns each routine, its last result and its approvals, and one row per occurrence of
  * a routine. Nuko's own tables, created here rather than by a numbered migration, so upstream's
@@ -22,6 +25,7 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["approved_trigger", "TEXT"],
   ["disabled_reason", "TEXT"],
   ["paused_with_bot", "INTEGER NOT NULL DEFAULT 0"],
+  ["kind", "TEXT"],
 ];
 const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["result_run_ordinal", "INTEGER"],
@@ -77,6 +81,13 @@ export const ensureRoutineTables = Effect.fn("RoutineStore.ensureTables")(functi
       yield* sql.unsafe(`ALTER TABLE nuko_routine_runs ADD COLUMN ${name} ${type}`);
     }
   }
+  // Built-in routines the server set up once on its own, so one the user deleted stays deleted.
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_routine_defaults (
+      name TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL
+    )
+  `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_task ON nuko_routine_runs (task_id, started_at)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_routine_runs_thread ON nuko_routine_runs (thread_id)`;
 });
@@ -92,6 +103,7 @@ interface RoutineRow {
   readonly approved_trigger: string | null;
   readonly disabled_reason: string | null;
   readonly paused_with_bot: number;
+  readonly kind: string | null;
 }
 
 export interface RoutineOwnerRow {
@@ -106,6 +118,7 @@ export interface RoutineOwnerRow {
   readonly approvedTrigger: string | null;
   readonly disabledReason: string | null;
   readonly pausedWithBot: boolean;
+  readonly kind: RoutineKind | null;
 }
 
 const PendingJson = Schema.fromJsonString(RoutinePendingChange);
@@ -131,6 +144,7 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   approvedTrigger: row.approved_trigger,
   disabledReason: row.disabled_reason,
   pausedWithBot: row.paused_with_bot === 1,
+  kind: row.kind === "heartbeat" ? "heartbeat" : null,
 });
 
 export const listRoutineOwners = (sql: SqlClient.SqlClient) =>
@@ -146,10 +160,24 @@ export const insertRoutineOwner = (
   sql: SqlClient.SqlClient,
   taskId: ScheduledTaskId,
   botThreadId: ThreadId,
+  kind: RoutineKind | null = null,
 ) =>
   sql`
-    INSERT INTO nuko_routines (task_id, bot_thread_id) VALUES (${taskId}, ${botThreadId})
+    INSERT INTO nuko_routines (task_id, bot_thread_id, kind) VALUES (${taskId}, ${botThreadId}, ${kind})
     ON CONFLICT (task_id) DO NOTHING
+  `.pipe(Effect.asVoid);
+
+/** Whether the server already set up the built-in routine `name` once. */
+export const routineDefaultDone = (sql: SqlClient.SqlClient, name: string) =>
+  sql<{ name: string }>`SELECT name FROM nuko_routine_defaults WHERE name = ${name}`.pipe(
+    Effect.map((rows) => rows.length > 0),
+  );
+
+/** Records that `name` is set up, once it exists, so a deleted one is not made again. */
+export const markRoutineDefaultDone = (sql: SqlClient.SqlClient, name: string, at: string) =>
+  sql`
+    INSERT INTO nuko_routine_defaults (name, created_at) VALUES (${name}, ${at})
+    ON CONFLICT (name) DO NOTHING
   `.pipe(Effect.asVoid);
 
 export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function* (
@@ -326,6 +354,21 @@ export const lastStartedAt = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId)
     WHERE task_id = ${taskId} AND ${startedWorker(sql)}
   `.pipe(Effect.map((rows) => rows[0]?.started_at ?? null));
 
+/**
+ * Whether the run that started just before `occurrence` failed. A run whose result is not
+ * recorded yet counts as not failed, so a delayed result never silences a new failure.
+ */
+export const previousRunFailed = (
+  sql: SqlClient.SqlClient,
+  occurrence: Pick<Occurrence, "taskId" | "startedAt">,
+) =>
+  sql<{ result_kind: string | null }>`
+    SELECT result_kind FROM nuko_routine_runs
+    WHERE task_id = ${occurrence.taskId} AND started_at < ${occurrence.startedAt}
+      AND ${startedWorker(sql)}
+    ORDER BY started_at DESC LIMIT 1
+  `.pipe(Effect.map((rows) => rows[0]?.result_kind === "failed"));
+
 /** Every occurrence that still owes something: a launch, a result or a wake. */
 export const unfinishedOccurrences = (sql: SqlClient.SqlClient) =>
   sql<OccurrenceRow>`
@@ -361,10 +404,13 @@ export const settleOccurrence = (
     readonly at: string;
     readonly wakeText: string | null;
     readonly wakeSummary: string | null;
+    /** The wake's message starts the Bot's turn as one whose message only goes on the list. */
+    readonly listOnly?: boolean;
   },
 ) =>
   sql.withTransaction(
     Effect.gen(function* () {
+      const listOnlyPrefix = result.listOnly === true ? NUKO_LIST_ONLY_MESSAGE_PREFIX : "";
       const settled = yield* sql<{ occurrence_id: string }>`
         UPDATE nuko_routine_runs
         SET state = 'settled', settled_at = ${result.at}, result_kind = ${result.kind},
@@ -373,7 +419,8 @@ export const settleOccurrence = (
             wake_text = ${result.wakeText}, wake_summary = ${result.wakeSummary},
             -- A replaced result's wake is a new message; the first one's id is already used.
             wake_id = CASE WHEN state = 'settled'
-              THEN ${`routine-wake:${occurrence.occurrenceId}:${result.runOrdinal}`} ELSE wake_id END
+              THEN ${`${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}:${result.runOrdinal}`}
+              ELSE COALESCE(${result.listOnly === true ? `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}` : null}, wake_id) END
         WHERE occurrence_id = ${occurrence.occurrenceId}
           AND (state IN ('launching', 'running')
             -- A result recorded before turns were numbered came from the first turn.

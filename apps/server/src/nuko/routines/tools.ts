@@ -65,6 +65,8 @@ export const RoutineSummary = Schema.Struct({
   webhookUrl: Schema.optional(Schema.String),
   /** The outside source that feeds this webhook routine, if one does. */
   watcher: Schema.optional(RoutineWatcher),
+  /** Your heartbeat: its prompt is your checklist. */
+  heartbeat: Schema.optional(Schema.Literal(true)),
 });
 export type RoutineSummary = typeof RoutineSummary.Type;
 
@@ -105,6 +107,12 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
       }),
     ),
     paused: Schema.optional(Schema.Boolean),
+    heartbeat: Schema.optional(
+      Schema.Literal(true).annotate({
+        description:
+          "Create your heartbeat: an hourly look around your area that reports only what needs doing or telling. Title, checklist prompt and model have defaults; you have at most one.",
+      }),
+    ),
     projectId: Schema.optional(
       ProjectId.annotate({
         description: "The project runs work in, from t3_project_list. Default: No project.",

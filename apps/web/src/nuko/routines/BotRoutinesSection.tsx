@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  heartbeatSaveInput,
   NEW_ROUTINE_DRAFT,
   routineLastSkip,
   routineRunStatus,
@@ -665,9 +666,11 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
   });
   const runNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, { label: "routine run" });
   const decide = useAtomCommand(routineEnvironment.decide, { label: "routine decide" });
+  const save = useAtomCommand(routineEnvironment.save, { label: "routine save" });
   const [editing, setEditing] = useState<Editing | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const routines = routinesForBot(query.data, threadId);
+  const heartbeat = query.data === undefined ? null : heartbeatSaveInput(threadId, routines);
   const focus = useNukoRoutineFocus(props.threadRef);
 
   const withBusy = async (id: string, action: () => Promise<unknown>) => {
@@ -762,6 +765,20 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
             ))}
           </ul>
         )}
+        {canOperate && heartbeat !== null ? (
+          <p className="mt-1 px-2.5 text-2xs text-muted-foreground">
+            <InlineButton
+              tone="muted"
+              disabled={busyId !== null}
+              onClick={() =>
+                void withBusy("heartbeat", () => save({ environmentId, input: heartbeat }))
+              }
+            >
+              <T>Turn on heartbeat</T>
+            </InlineButton>{" "}
+            <T>An hourly look around this Bot's area that only speaks up when something changed.</T>
+          </p>
+        ) : null}
       </div>
     </ThreadDetailsSection>
   );

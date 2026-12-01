@@ -78,6 +78,8 @@ export const NukoBotChainFields = {
   notifications: Schema.optional(NukoBotNotifications),
   /** Set with `messagedAt` when that message reported a failed night. */
   messagedKind: Schema.optional(Schema.Literal("failedNight")),
+  /** Set with `messagedAt` when that message came from a heartbeat and only goes on the list. */
+  messagedListOnly: Schema.optional(Schema.Literal(true)),
   /** Set with `messagedAt`: the start of that message, so a list of Bots can show it. */
   messagePreview: Schema.optional(NukoBotMessagePreview),
   /** The projects it looks after. Absent: none, and the Bot behaves as one without a list. */
@@ -104,6 +106,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   /** Only the server sets it, together with `messagedAt`. */
   messagedKind: Schema.optional(Schema.NullOr(Schema.Literal("failedNight"))),
   /** Only the server sets it, together with `messagedAt`. */
+  messagedListOnly: Schema.optional(Schema.NullOr(Schema.Literal(true))),
+  /** Only the server sets it, together with `messagedAt`. */
   messagePreview: Schema.optional(Schema.NullOr(NukoBotMessagePreview)),
   addProject: Schema.optional(NukoBotProject),
   removeProject: Schema.optional(NukoBotProject),
@@ -123,6 +127,7 @@ export interface NukoChainConfig {
   readonly chief?: true | undefined;
   readonly notifications?: NukoBotNotifications | undefined;
   readonly messagedKind?: "failedNight" | undefined;
+  readonly messagedListOnly?: true | undefined;
   readonly messagePreview?: string | undefined;
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
   readonly progress?: NukoBotProgress | undefined;
@@ -235,6 +240,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     chief: oldChief,
     notifications: oldNotifications,
     messagedKind: oldMessagedKind,
+    messagedListOnly: oldMessagedListOnly,
     messagePreview: oldMessagePreview,
     projects: oldProjects,
     progress: oldProgress,
@@ -249,6 +255,8 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const notifications =
     update.notifications === undefined ? oldNotifications : update.notifications;
   const messagedKind = update.messagedKind === undefined ? oldMessagedKind : update.messagedKind;
+  const messagedListOnly =
+    update.messagedListOnly === undefined ? oldMessagedListOnly : update.messagedListOnly;
   const messagePreview =
     update.messagePreview === undefined ? oldMessagePreview : update.messagePreview;
   const progress = update.progress === undefined ? oldProgress : update.progress;
@@ -267,6 +275,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...((update.actsForMe ?? oldActsForMe) === true ? { actsForMe: true } : {}),
     ...(notifications == null ? {} : { notifications }),
     ...(messagedKind == null ? {} : { messagedKind }),
+    ...(messagedListOnly == null ? {} : { messagedListOnly }),
     ...(messagePreview == null ? {} : { messagePreview }),
     ...(projects.length === 0 ? {} : { projects }),
     ...(progress == null ? {} : { progress }),

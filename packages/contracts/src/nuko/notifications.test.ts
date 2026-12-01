@@ -5,6 +5,7 @@ import {
   NUKO_BOT_APPROVAL_GRACE_MS,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
+  nukoBotMessageListOnly,
   nukoInQuietHours,
   nukoNotificationsRefusal,
   nukoNotifyDecision,
@@ -64,6 +65,22 @@ describe("Nuko notification settings", () => {
     expect(applyNukoBotNotificationsChange({ quietHours: overnight }, { quietHours: null })).toBe(
       null,
     );
+  });
+
+  it("lists a heartbeat's message without a notification, and never raises one Julio turned off", () => {
+    const fromHeartbeat = { messagedListOnly: true } as const;
+    const listOnly = nukoBotMessageListOnly(fromHeartbeat);
+    expect(listOnly).toBe(true);
+    expect(nukoNotifyDecision({ settings: undefined, kind: "message", now: noon, listOnly })).toBe(
+      "list",
+    );
+    expect(
+      nukoNotifyDecision({ settings: { message: "off" }, kind: "message", now: noon, listOnly }),
+    ).toBe("off");
+    // A failed night the chief reports keeps its own setting.
+    expect(
+      nukoBotMessageListOnly({ chief: true, messagedKind: "failedNight", messagedListOnly: true }),
+    ).toBe(false);
   });
 
   it("counts a failed-night mark only on the chief", () => {

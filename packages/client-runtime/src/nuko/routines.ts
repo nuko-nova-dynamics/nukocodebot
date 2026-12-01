@@ -1,5 +1,7 @@
 import {
   type EnvironmentId,
+  NUKO_HEARTBEAT_CHECKLIST,
+  NUKO_HEARTBEAT_TITLE,
   NUKO_ROUTINE_WS_METHODS,
   type ProjectId,
   type Routine,
@@ -148,6 +150,23 @@ export function routineSaveInput(input: {
     enabled: input.draft.enabled,
     schedule: input.draft.schedule,
     projectId: input.isScratch ? null : input.draft.projectId,
+  };
+}
+
+/** Turns on a Bot's heartbeat, the built-in hourly look around its area; null once it has one. */
+export function heartbeatSaveInput(
+  botThreadId: RoutineSaveInput["botThreadId"],
+  routines: ReadonlyArray<Routine>,
+): RoutineSaveInput | null {
+  if (routines.some((routine) => routine.kind === "heartbeat")) return null;
+  return {
+    botThreadId,
+    title: NUKO_HEARTBEAT_TITLE,
+    prompt: NUKO_HEARTBEAT_CHECKLIST,
+    enabled: true,
+    schedule: { type: "interval", everyMs: ROUTINE_UNAPPROVED_MIN_INTERVAL_MS },
+    projectId: null,
+    kind: "heartbeat",
   };
 }
 

@@ -13,9 +13,11 @@ export const routineRunText = (input: {
   readonly prompt: string;
   /** Started by a webhook or a watcher, so the prompt carries text from outside. */
   readonly outsideEvent?: boolean;
+  /** What the server adds for a built-in routine, such as a heartbeat's snapshot. */
+  readonly builtIn?: string | undefined;
 }): string =>
   `${input.prompt}
-
+${input.builtIn === undefined ? "" : `\n${input.builtIn}\n`}
 [Routine run, from Nuko]
 You are running the routine "${input.title}" for the Bot "${input.botName}", in a fresh thread nobody is watching. Do the job above, then end your turn.${
     input.outsideEvent === true

@@ -29,6 +29,9 @@ import {
   morningBriefRunText,
   readMorningBriefFacts,
 } from "../morningBrief.ts";
+import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
+import { heartbeatLaunchParts } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
@@ -73,6 +76,10 @@ export const routineLaunches = Layer.effect(
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const events = yield* RoutineEvents.RoutineEvents;
     const random = yield* SecureRandom.SecureRandom;
+    const models = {
+      settings: yield* Effect.serviceOption(ServerSettingsService),
+      registry: yield* Effect.serviceOption(ProviderInstanceRegistry),
+    };
     yield* ensureRoutineTables(sql);
     yield* ensureMorningBriefTable(sql);
     const maintenance = Option.all({
@@ -176,18 +183,38 @@ export const routineLaunches = Layer.effect(
             ),
           )
         : message.text;
-      const routine = (threadId: ThreadId) =>
-        routineLaunchInput(
+      // A heartbeat runs on the model Settings name now, and sees the Bot's area as it is now.
+      const routine = Effect.fn("RoutineLaunch.routine")(function* (threadId: ThreadId) {
+        const parts =
+          owner.kind === "heartbeat" && bot !== null
+            ? yield* heartbeatLaunchParts({
+                sql,
+                projections,
+                projects,
+                botThreadId: owner.botThreadId,
+                botModel: bot.modelSelection,
+                taskId,
+                models,
+              })
+            : null;
+        const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
-          { threadId, botThreadId: owner.botThreadId, botName: bot?.title ?? "your Bot" },
+          {
+            threadId,
+            botThreadId: owner.botThreadId,
+            botName: bot?.title ?? "your Bot",
+            builtIn: parts?.builtIn,
+          },
         );
+        return parts === null ? launch : { ...launch, modelSelection: parts.modelSelection };
+      });
 
       // Same command, same occurrence: a replayed launch reuses its worker thread.
       const recorded = yield* findOccurrence(sql, input.commandId);
       if (recorded?.state === "skipped") {
         return yield* refused(input, recorded.skipReason ?? "This run was skipped.");
       }
-      if (recorded?.threadId != null) return routine(recorded.threadId);
+      if (recorded?.threadId != null) return yield* routine(recorded.threadId);
 
       const problem = yield* ownerProblem(owner, input);
       if (problem !== null) {
@@ -223,7 +250,7 @@ export const routineLaunches = Layer.effect(
         startedAt,
       });
       yield* PubSub.publish(events.changed, undefined);
-      return routine(threadId);
+      return yield* routine(threadId);
     });
 
     return ThreadLaunchService.ThreadLaunchService.of({
