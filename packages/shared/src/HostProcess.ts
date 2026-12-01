@@ -27,6 +27,9 @@ export const LinuxLibc = Context.Reference<"gnu" | "musl">(
   "@t3tools/shared/HostProcess/LinuxLibc",
   {
     defaultValue: () => {
+      // On Windows, getReport() walks native stacks with dbghelp, which intermittently crashes
+      // the process during server startup (0xC0000409). The libc only matters on Linux.
+      if (process.platform !== "linux") return "gnu";
       try {
         const report = process.report?.getReport() as
           | { header?: { glibcVersionRuntime?: unknown } }
