@@ -4,13 +4,13 @@ const STATUS_LIFETIME_MS = 24 * 60 * 60 * 1_000;
 // Graphiti's dates, which `datedFact` appends, are not part of what a fact says.
 const DATE_SUFFIX = /\s*\((?:true from|true since|no longer true since|learned) [^)]*\)$/u;
 // Work in progress, which is true for hours, not days: the verb ends its clause ("the deletion is
-// running", "is waiting for Julio"), unlike "is running PostgreSQL 16".
+// running", "is waiting for Julio"), unlike "is running PostgreSQL 16" or "is running on Linux".
 const STATUS =
-  /\b(?:is|are|was|were) (?:still |now |currently )?(?:running|in progress|underway|pending|ongoing|waiting|queued|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:on|in|at|for|since|until|from)\b))/iu;
+  /\b(?:is|are|was|were) (?:still |now |currently )?(?:running|in progress|in flight|underway|pending|ongoing|waiting|queued|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))/iu;
 
 // Words that change no fact, so "the hold is still on" repeats "hold is on".
 const FILLER = new Set(
-  "a an the is are was were be been on of to in at for and or still now currently also just that this it its".split(
+  "a an the is are was were be been on of to in at for still now currently also just that this it its".split(
     " ",
   ),
 );
@@ -24,13 +24,27 @@ export function factWords(text: string): ReadonlyArray<string> {
     .filter((word) => word !== "" && !FILLER.has(word));
 }
 
-// "isn't" splits into "isn" and "t".
-const NEGATION = new Set(["not", "no", "never", "without", "nor", "t"]);
+// Words that turn a fact into another when added: negations ("isn't" splits into "isn" and "t")
+// and connectors ("Alice and Bob" is not "Alice or Bob").
+const CHANGES_MEANING = new Set([
+  "not",
+  "no",
+  "never",
+  "without",
+  "nor",
+  "t",
+  "and",
+  "or",
+  "but",
+  "unless",
+  "except",
+  "only",
+]);
 
 /**
  * Two lines say nearly the same thing: one's words, in order and ignoring case, punctuation,
  * filler and Graphiti's dates, all appear in the other, which adds at most a quarter more and no
- * negation. A changed or moved word ("Monday" for "Tuesday") always makes two facts.
+ * negation or connector. A changed or moved word ("Monday" for "Tuesday") always makes two facts.
  */
 export function nearDuplicate(a: string, b: string) {
   return sameFact(factWords(a), factWords(b));
@@ -42,7 +56,7 @@ export function sameFact(a: ReadonlyArray<string>, b: ReadonlyArray<string>) {
   let next = 0;
   for (const word of large) {
     if (word === small[next]) next += 1;
-    else if (NEGATION.has(word)) return false;
+    else if (CHANGES_MEANING.has(word)) return false;
   }
   return next === small.length;
 }

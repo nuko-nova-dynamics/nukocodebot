@@ -526,6 +526,7 @@ it.live(
         { text: "Acme deploys on Thursdays.", type: "world" },
       ]);
       hindsight.sources.set("1", [
+        { id: "0", text: line },
         { id: "fact-a", text: "The deletion of the staging cluster is running." },
         { id: "fact-b", text: "The staging cluster holds the Acme demo data." },
       ]);
@@ -556,6 +557,9 @@ it.live(
           body: { state: "invalidated", reason: "It finished." },
         })),
       );
+      // Invalidating redraws observations, so their facts are all read first.
+      const methods = hindsight.calls.map(({ method }) => method);
+      expect(methods.lastIndexOf("GET")).toBeLessThan(methods.indexOf("PATCH"));
     }),
 );
 
@@ -579,6 +583,16 @@ it.live("retires an older save in the same words, and not a newer or undoable on
     expect(
       hindsight.calls.filter(({ method }) => method === "PATCH").map(({ path }) => path),
     ).toEqual(["/v1/default/banks/acme/memories/1"]);
+
+    // Without the new save's own facts there is nothing to be older than.
+
+    hindsight.calls.length = 0;
+
+    yield* retireInBank(hindsight.config, "acme", "Hold Acme invoices until Monday.", "Replaced.", {
+      document: "not-recalled",
+    });
+
+    expect(hindsight.calls.filter(({ method }) => method === "PATCH")).toEqual([]);
 
     hindsight.calls.length = 0;
     yield* memory.remember(threadId, "Hold Acme invoices until Monday.", "undoable");

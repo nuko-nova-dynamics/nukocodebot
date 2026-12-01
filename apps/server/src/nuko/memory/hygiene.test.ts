@@ -22,6 +22,18 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
     nearDuplicate("Deploy staging before production.", "Deploy production before staging."),
   ).toBe(false);
   expect(
+    nearDuplicate(
+      "Production requires approval from Alice or Bob.",
+      "Production requires approval from Alice and Bob.",
+    ),
+  ).toBe(false);
+  expect(
+    nearDuplicate(
+      "Production requires approval from Alice.",
+      "Production requires approval from Alice and Bob.",
+    ),
+  ).toBe(false);
+  expect(
     nearDuplicate("The Acme invoice hold is active.", "The Acme invoice hold isn't active."),
   ).toBe(false);
 });
@@ -32,12 +44,16 @@ it("marks a fact that ended, and a status said more than a day ago", () => {
     "ended",
   );
   expect(staleness({ text: status, said: "2026-11-29T06:00:00Z" }, now)).toBe("old status");
+  expect(
+    staleness({ text: "The staging deletion is in flight.", said: "2026-11-29T06:00:00Z" }, now),
+  ).toBe("old status");
   expect(staleness({ text: status, said: "2026-11-30T06:00:00Z" }, now)).toBeUndefined();
   expect(staleness({ text: status }, now)).toBeUndefined();
   for (const text of [
     "Acme deploys on Thursdays.",
     "Julio currently prefers Spanish replies.",
     "Production is running PostgreSQL 16.",
+    "The deploy worker is running on Linux.",
   ]) {
     expect(staleness({ text, said: "2026-10-01T00:00:00Z" }, now)).toBeUndefined();
   }

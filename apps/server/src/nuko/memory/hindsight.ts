@@ -225,6 +225,7 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
   if (replacing !== undefined) {
     const fresh = recalled.results.filter(({ document_id }) => document_id === replacing.document);
     // Older than every new fact, so two saves of one text close together cannot retire each other.
+    if (fresh.length === 0) return { retired, failures: [] };
     const newest = Math.min(...fresh.map(({ mentioned_at }) => Date.parse(mentioned_at ?? "")));
     const references = [text, ...fresh.map((match) => match.text)];
     for (const match of recalled.results) {
@@ -236,20 +237,25 @@ export const retireInBank = Effect.fn("Hindsight.retireInBank")(function* (
     return { retired, failures: [...failures] };
   }
 
+  // Every observation's facts are read before any is invalidated, which redraws observations.
+  const targets: { readonly shown: string; readonly ids: readonly string[] }[] = [];
   for (const match of recalled.results) {
     if (!nearDuplicate(match.text, text)) continue;
     if (match.type !== "observation") {
-      yield* retireIds(match.text, [match.id]);
+      targets.push({ shown: match.text, ids: [match.id] });
       continue;
     }
     const sources = yield* sourcesRepeating(config, bank, match, text).pipe(Effect.option);
     if (sources._tag === "None") failures.add("Hindsight did not retire every match.");
     else if (sources.value.length === 0) failures.add(SUMMARY_KEPT);
-    else
-      yield* retireIds(
-        match.text,
-        sources.value.map(({ id }) => id),
-      );
+    else targets.push({ shown: match.text, ids: sources.value.map(({ id }) => id) });
+  }
+  const done = new Set<string>();
+  for (const { shown, ids } of targets) {
+    const fresh = ids.filter((id) => !done.has(id));
+    for (const id of fresh) done.add(id);
+    if (fresh.length === 0) retired.push(shown);
+    else yield* retireIds(shown, fresh);
   }
   return { retired, failures: [...failures] };
 });
