@@ -30,6 +30,7 @@ import { readHonchoConfig, readMemoryConfig } from "./config.ts";
 import { graphitiFixture } from "./graphiti.testkit.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
 import { registerBotMemoryTools } from "./register.ts";
+import { retireInBank } from "./hindsight.ts";
 import { makeTurnMemory, nukoTurnPrompt } from "./turnMemory.ts";
 
 const threadId = ThreadId.make("bot-acme");
@@ -89,6 +90,8 @@ async function startHindsight() {
     ["old", ["Archived fact"]],
     ["other", ["Private fact"]],
   ]);
+  /** The facts behind an observation, by its id, as Hindsight's memory detail lists them. */
+  const sources = new Map<string, { id: string; text: string }[]>();
   const stalled = new Set<string>();
   const { promise: stalledRequest, resolve: markStalled } = Promise.withResolvers<void>();
   const unavailable = new Set<string>();
@@ -135,7 +138,7 @@ async function startHindsight() {
       );
     } else if (request.method === "GET") {
       // An observation's detail names the facts it was drawn from.
-      response.end(JSON.stringify({ source_memory_ids: [`source-of-${path.split("/").at(-1)}`] }));
+      response.end(JSON.stringify({ source_memories: sources.get(path.split("/").at(-1) ?? "") }));
     } else if (request.method === "PATCH") {
       response.end(JSON.stringify({ state: "invalidated" }));
     } else {
@@ -172,6 +175,7 @@ async function startHindsight() {
     /** The saves, without the lookup each save makes for older ones it replaces. */
     retains: () => calls.filter(({ path }) => path.endsWith("/memories")),
     texts,
+    sources,
     stalled,
     /** Settles when a request for a stalled bank reaches the server. */
     stalledRequest,
@@ -509,73 +513,76 @@ it.live("leaves out of a turn what stopped being true and says a repeated fact o
   }),
 );
 
-it.live("forgets a line in the Bot's memory, and an observation through its facts", () =>
-  Effect.gen(function* () {
-    const hindsight = yield* hindsightFixture;
-    const line = "Deletion of the staging cluster is running.";
-    hindsight.texts.set("acme", [
-      { text: line, type: "world" },
-      { text: "The deletion of the staging cluster is still running.", type: "observation" },
-      { text: "Acme deploys on Thursdays.", type: "world" },
-    ]);
-    const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
+it.live(
+  "forgets a line in the Bot's memory, and an observation through the facts that repeat it",
+  () =>
+    Effect.gen(function* () {
+      const hindsight = yield* hindsightFixture;
+      const line = "Deletion of the staging cluster is running.";
+      hindsight.texts.set("acme", [
+        { text: line, type: "world" },
+        { text: "The deletion of the staging cluster is still running.", type: "observation" },
+        { text: "Deletion of the staging cluster is running", type: "observation" },
+        { text: "Acme deploys on Thursdays.", type: "world" },
+      ]);
+      hindsight.sources.set("1", [
+        { id: "fact-a", text: "The deletion of the staging cluster is running." },
+        { id: "fact-b", text: "The staging cluster holds the Acme demo data." },
+      ]);
+      // A summary drawn only from facts that say other things stays.
+      hindsight.sources.set("2", [{ id: "fact-c", text: "Julio asked to delete staging." }]);
+      const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot));
 
-    expect(yield* memory.forget(threadId, line, "It finished.")).toEqual({
-      forgotten: [
-        { engine: "hindsight", memory: "own", text: line },
-        {
-          engine: "hindsight",
-          memory: "own",
-          text: "The deletion of the staging cluster is still running.",
-        },
-      ],
-      unavailable: [],
-    });
-    expect(
-      hindsight.calls
-        .filter(({ method }) => method !== "POST")
-        .map(({ method, path, body }) => ({
-          method,
-          path,
-          body,
+      expect(yield* memory.forget(threadId, line, "It finished.")).toEqual({
+        forgotten: [
+          { engine: "hindsight", memory: "own", text: line },
+          {
+            engine: "hindsight",
+            memory: "own",
+            text: "The deletion of the staging cluster is still running.",
+          },
+        ],
+        unavailable: [
+          "Hindsight drew a matching summary from facts that say other things; forget those facts instead.",
+        ],
+      });
+      expect(
+        hindsight.calls
+          .filter(({ method }) => method === "PATCH")
+          .map(({ path, body }) => ({ path, body })),
+      ).toEqual(
+        ["0", "fact-a"].map((id) => ({
+          path: `/v1/default/banks/acme/memories/${id}`,
+          body: { state: "invalidated", reason: "It finished." },
         })),
-    ).toEqual([
-      {
-        method: "PATCH",
-        path: "/v1/default/banks/acme/memories/0",
-        body: { state: "invalidated", reason: "It finished." },
-      },
-      { method: "GET", path: "/v1/default/banks/acme/memories/1", body: undefined },
-      {
-        method: "PATCH",
-        path: "/v1/default/banks/acme/memories/source-of-1",
-        body: { state: "invalidated", reason: "It finished." },
-      },
-    ]);
-  }),
+      );
+    }),
 );
 
-it.live("retires an older save that says what a new save says", () =>
+it.live("retires an older save in the same words, and not a newer or undoable one", () =>
   Effect.gen(function* () {
     const hindsight = yield* hindsightFixture;
+    const at = (day: number) => `2026-11-${day}T12:00:00Z`;
     hindsight.texts.set("acme", [
-      { text: "Julio put a hold on Acme invoices until Monday.", document_id: "nuko-save-s2" },
-      { text: "Julio put a hold on the Acme invoices until Monday", document_id: "nuko-save-s1" },
-      { text: "Julio lifted the hold on Acme payroll.", document_id: "nuko-save-s0" },
+      { text: "Hold Acme invoices until Monday.", document_id: "new", mentioned_at: at(20) },
+      { text: "Hold the Acme invoices until Monday", document_id: "old", mentioned_at: at(19) },
+      { text: "Hold Acme invoices until Monday.", document_id: "later", mentioned_at: at(21) },
+      { text: "Until Monday, hold Acme invoices.", document_id: "reworded", mentioned_at: at(18) },
     ]);
     const memory = BotMemory.make({ hindsight: hindsight.config }, () => Effect.succeed(bot), {
       background: (write) => write,
     });
 
-    yield* memory.remember(threadId, "Hold Acme invoices until Monday.", "s2");
+    yield* retireInBank(hindsight.config, "acme", "Hold Acme invoices until Monday.", "Replaced.", {
+      document: "new",
+    });
+    expect(
+      hindsight.calls.filter(({ method }) => method === "PATCH").map(({ path }) => path),
+    ).toEqual(["/v1/default/banks/acme/memories/1"]);
 
-    expect(hindsight.calls.filter(({ method }) => method === "PATCH")).toEqual([
-      {
-        path: "/v1/default/banks/acme/memories/1",
-        method: "PATCH",
-        body: { state: "invalidated", reason: "Replaced by a newer save that says the same." },
-      },
-    ]);
+    hindsight.calls.length = 0;
+    yield* memory.remember(threadId, "Hold Acme invoices until Monday.", "undoable");
+    expect(hindsight.calls.map(({ path }) => path)).toEqual(["/v1/default/banks/acme/memories"]);
   }),
 );
 

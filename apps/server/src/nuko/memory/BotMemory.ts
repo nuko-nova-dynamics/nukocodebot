@@ -46,7 +46,7 @@ export interface ForgetReceipt {
   readonly unavailable: ReadonlyArray<string>;
 }
 
-const REPLACED = "Replaced by a newer save that says the same.";
+const REPLACED = "Replaced by a newer save in the same words.";
 
 /** The chief's search can span every Bot: one deadline, a few requests at a time. */
 const EXPLICIT_BUDGET = { timeoutMs: 10_000, concurrency: 6, maxTokens: 600, limit: 10 };
@@ -245,12 +245,15 @@ export function make(
       text,
       saveId === undefined ? undefined : hindsightSaveDocumentId(saveId),
     );
-    // Hindsight merges facts only within a save; an older save saying the same is retired.
-    yield* background(
-      retireInBank(hindsightBank.config, hindsightBank.bank, text, REPLACED, documentId).pipe(
-        Effect.ignore,
-      ),
-    );
+    // Hindsight merges facts only within a save, so an older save in the same words is retired.
+    // Not when Julio can Undo this save: Undo must leave the earlier one standing.
+    if (saveId === undefined) {
+      yield* background(
+        retireInBank(hindsightBank.config, hindsightBank.bank, text, REPLACED, {
+          document: documentId,
+        }).pipe(Effect.ignore),
+      );
+    }
     return {
       hindsightBank: hindsightBank.bank,
       destinations: ["hindsight", ...saverNames],

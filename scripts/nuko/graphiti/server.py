@@ -191,10 +191,11 @@ async def end_fact(ref: FactRef, client: Client):
             edge = await EntityEdge.get_by_uuid(driver, ref.uuid, group_id=ref.group)
         except EdgeNotFoundError:
             return {'ended': False}
-        if edge.invalid_at is None:
+        now = datetime.now(UTC)
+        # A fact due to end later is still true; it ends now instead.
+        if edge.invalid_at is None or edge.invalid_at > now:
             # Saving writes every field, so the edge needs its embedding back first.
             await edge.load_fact_embedding(driver)
-            now = datetime.now(UTC)
             edge.invalid_at = now
             edge.expired_at = edge.expired_at or now
             edge.attributes = {**(edge.attributes or {}), 'nuko_end_reason': ref.reason}

@@ -257,8 +257,12 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     if (found._tag === "None") {
       return { retired: [], failure: "Graphiti did not answer." } satisfies RetireResult;
     }
+    // A fact due to end later is still true now.
+    const now = yield* Clock.currentTimeMillis;
     const matches = found.value.facts.filter(
-      (fact) => fact.invalid_at === null && nearDuplicate(fact.fact, text),
+      (fact) =>
+        !(fact.invalid_at !== null && Date.parse(fact.invalid_at) <= now) &&
+        nearDuplicate(fact.fact, text),
     );
     const retired: string[] = [];
     let failure: string | undefined;

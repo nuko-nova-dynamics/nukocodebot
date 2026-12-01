@@ -249,6 +249,14 @@ it.live("ends the facts that repeat a line the Bot forgets, as of now", () =>
         created_at: "2026-11-28T10:00:00+00:00",
       },
     ]);
+    // Due to end later, so still true now.
+    graphiti.facts.get("nuko-bot-bot-acme")?.push({
+      uuid: "edge-railway-until",
+      fact: "The deploy target is Railway",
+      valid_at: "2026-11-20T00:00:00+00:00",
+      invalid_at: "2099-01-01T00:00:00+00:00",
+      created_at: "2026-11-29T07:54:55+00:00",
+    });
     const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot));
 
     const receipt = yield* memory.forget(
@@ -257,12 +265,19 @@ it.live("ends the facts that repeat a line the Bot forgets, as of now", () =>
       "Moved to Fly.",
     );
 
-    expect(graphiti.ends).toEqual([
-      { group: "nuko-bot-bot-acme", uuid: "edge-railway", reason: "Moved to Fly." },
-    ]);
+    expect(graphiti.ends).toEqual(
+      ["edge-railway", "edge-railway-until"].map((uuid) => ({
+        group: "nuko-bot-bot-acme",
+        uuid,
+        reason: "Moved to Fly.",
+      })),
+    );
     // The shared fact has no id: the service predates forgetting.
     expect(receipt).toEqual({
-      forgotten: [{ engine: "graphiti", memory: "own", text: "The deploy target is Railway." }],
+      forgotten: [
+        { engine: "graphiti", memory: "own", text: "The deploy target is Railway." },
+        { engine: "graphiti", memory: "own", text: "The deploy target is Railway" },
+      ],
       unavailable: ["Graphiti's service is older than forgetting (update scripts/nuko/graphiti)."],
     });
   }),
