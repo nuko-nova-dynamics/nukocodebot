@@ -87,14 +87,14 @@ function GoalRow(props: {
   goal: NukoBotGoal;
   today: string;
   canWrite: boolean;
-  save: (update: NukoBotChainUpdate) => void;
+  save: (update: NukoBotChainUpdate) => Promise<boolean>;
 }) {
   const gt = useGT();
   const priorityLabel = usePriorityLabel();
   const { goal } = props;
   const open = goal.state === "open";
   const change = (state: NukoBotGoal["state"]) =>
-    props.save({ changeGoal: { id: goal.id, state, changedAt: new Date().toISOString() } });
+    void props.save({ changeGoal: { id: goal.id, state, changedAt: new Date().toISOString() } });
   const overdue = open && goal.due !== undefined && goal.due < props.today;
   const details = [
     open
@@ -161,7 +161,10 @@ function GoalRow(props: {
               <RotateCcwIcon className="size-3.5" />
             </IconAction>
           )}
-          <IconAction label={gt("Remove goal")} onClick={() => props.save({ removeGoal: goal.id })}>
+          <IconAction
+            label={gt("Remove goal")}
+            onClick={() => void props.save({ removeGoal: goal.id })}
+          >
             <XIcon className="size-3.5" />
           </IconAction>
         </div>
@@ -170,26 +173,38 @@ function GoalRow(props: {
   );
 }
 
-function AddGoalForm(props: { onAdd: (goal: NukoBotGoal) => void; onCancel: () => void }) {
+/** The draft stays until `onAdd` resolves true, so a goal the server refuses is not lost. */
+function AddGoalForm(props: {
+  onAdd: (goal: NukoBotGoal) => Promise<boolean>;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
   const gt = useGT();
   const priorityLabel = usePriorityLabel();
   const [text, setText] = useState("");
   const [priority, setPriority] = useState<NukoBotGoalPriority>("normal");
   const [due, setDue] = useState("");
+  const [saving, setSaving] = useState(false);
   const submit = () => {
     const trimmed = text.trim();
-    if (trimmed === "") return;
+    if (trimmed === "" || saving) return;
     const at = new Date().toISOString();
-    props.onAdd({
-      id: randomUUID().slice(0, 8),
-      text: trimmed,
-      priority,
-      ...(due === "" ? {} : { due }),
-      state: "open",
-      setBy: "julio",
-      createdAt: at,
-      changedAt: at,
-    });
+    setSaving(true);
+    void props
+      .onAdd({
+        id: randomUUID().slice(0, 8),
+        text: trimmed,
+        priority,
+        ...(due === "" ? {} : { due }),
+        state: "open",
+        setBy: "julio",
+        createdAt: at,
+        changedAt: at,
+      })
+      .then((saved) => {
+        setSaving(false);
+        if (saved) props.onDone();
+      });
   };
   return (
     <form
@@ -241,7 +256,7 @@ function AddGoalForm(props: { onAdd: (goal: NukoBotGoal) => void; onCancel: () =
         <Button size="xs" variant="ghost" type="button" onClick={props.onCancel}>
           <T>Cancel</T>
         </Button>
-        <Button size="xs" type="submit" disabled={text.trim() === ""}>
+        <Button size="xs" type="submit" disabled={text.trim() === "" || saving}>
           <T>Add goal</T>
         </Button>
       </div>
@@ -270,18 +285,21 @@ export function NukoBotGoals(props: { threadRef: ScopedThreadRef }) {
   const settled = goals.filter((goal) => goal.state !== "open");
   const today = localDay(new Date(Date.parse(`${minute}:00Z`)));
 
+  /** Resolves true once the server took the change. */
   const save = (nukoBotChain: NukoBotChainUpdate) =>
-    void setChain({
+    setChain({
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, nukoBotChain },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+      if (result._tag !== "Failure") return true;
+      if (isAtomCommandInterrupted(result)) return false;
       toastManager.add({
         type: "error",
         title: gt("Failed to update Bot"),
         description:
           thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
       });
+      return false;
     });
 
   return (
@@ -299,10 +317,8 @@ export function NukoBotGoals(props: { threadRef: ScopedThreadRef }) {
       {adding ? (
         <AddGoalForm
           onCancel={() => setAdding(false)}
-          onAdd={(goal) => {
-            save({ addGoal: goal });
-            setAdding(false);
-          }}
+          onDone={() => setAdding(false)}
+          onAdd={(goal) => save({ addGoal: goal })}
         />
       ) : null}
       {open.length === 0 && !adding ? (
