@@ -15,16 +15,23 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoLoginPath } from "../loginPath.ts";
-import { activeOccurrences, findRoutineOwner, lastStartedAt } from "../routines/routineStore.ts";
+import {
+  activeOccurrences,
+  findOccurrence,
+  findRoutineOwner,
+  lastStartedAt,
+} from "../routines/routineStore.ts";
 import { webhookApproved } from "../routines/routineTriggers.ts";
 import {
   batchBody,
   behestCommand,
+  eventChars,
   eventMatches,
   githubCommand,
   githubStart,
@@ -43,12 +50,16 @@ import {
   recordPoll,
   upsertWatcher,
   type WatcherRecord,
+  type WatchPending,
 } from "./watcherStore.ts";
 
 /** How often a due watcher reads its source: a plain command, never a model turn. */
 const WATCH_POLL_MS = 55_000;
-/** Events one run receives; the rest wait for the next run. */
+/** Events one run receives, within a size budget; the rest wait for the next run. */
 const WATCH_BATCH = 25;
+const WATCH_BATCH_CHARS = 60_000;
+/** A pending batch whose worker never appeared by then is read again. */
+const WATCH_PENDING_MS = 10 * 60_000;
 const WATCH_DEFAULT_DAILY_CAP = 12;
 export const WATCH_MAX_DAILY_CAP = 48;
 
@@ -160,7 +171,7 @@ const watcherRoutineProblem = (task: ScheduledTask): string | null => {
   if ((schedule.filters?.length ?? 0) > 0 || schedule.dedupe !== undefined) {
     return "This routine has webhook filters or dedupe. Put filters on the watcher and save the routine without them.";
   }
-  if (!/\{\{\s*(body|request)\b[^}]*\}\}/u.test(task.prompt)) {
+  if (!/\{\{\s*(body|request|body\.events\b[^}]*)\s*\}\}/u.test(task.prompt)) {
     return "The routine's prompt must say where the events go with {{body}}.";
   }
   return null;
@@ -171,6 +182,8 @@ const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const runner = yield* WatchRunner;
   yield* ensureWatcherTable(sql);
+  // A save during a poll would have its cursor overwritten by the poll's older one.
+  const lock = yield* Semaphore.make(1);
 
   const fail = (message: string) => new WatcherError({ message });
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
@@ -206,6 +219,16 @@ const make = Effect.gen(function* () {
   const save: WatcherService["Service"]["save"] = Effect.fn("WatcherService.save")(
     function* (input) {
       const task = yield* ownRoutine(input.taskId, input.botThreadId);
+      // The server has one Behest sign-in, so its feed goes to one Bot.
+      if (
+        input.source.type === "behest" &&
+        (yield* list()).some(
+          (watcher) =>
+            watcher.source.type === "behest" && watcher.botThreadId !== input.botThreadId,
+        )
+      ) {
+        return yield* fail("Another Bot already watches Behest on this server.");
+      }
       const problem = watcherRoutineProblem(task);
       if (problem !== null) return yield* fail(problem);
       const existing = (yield* list()).find((watcher) => watcher.taskId === input.taskId);
@@ -232,6 +255,7 @@ const make = Effect.gen(function* () {
       if (saved === undefined) return yield* fail("Could not save the watcher.");
       return saved;
     },
+    (effect) => lock.withPermits(1)(effect),
   );
 
   const remove: WatcherService["Service"]["remove"] = Effect.fn("WatcherService.remove")(
@@ -340,13 +364,19 @@ const make = Effect.gen(function* () {
     let cursor: WatchCursor = answer.start;
     const matched: Array<WatchEvent> = [];
     let more = false;
+    let size = 0;
     for (const { event, cursor: next } of answer.events) {
       if (eventMatches(watcher.filters, event)) {
-        if (matched.length === WATCH_BATCH) {
+        const eventSize = eventChars(event);
+        if (
+          matched.length === WATCH_BATCH ||
+          (matched.length > 0 && size + eventSize > WATCH_BATCH_CHARS)
+        ) {
           more = true;
           break;
         }
         matched.push(event);
+        size += eventSize;
       }
       cursor = advance(cursor, next);
     }
@@ -374,29 +404,56 @@ const make = Effect.gen(function* () {
         headers: { "content-type": "application/json", "x-nuko-watch": watcher.source.type },
         bodyText,
         body: new TextEncoder().encode(bodyText),
-        // Claimed like a relay delivery, so a batch resent after a crash runs once.
-        relayDeliveryId: `nuko-watch:${task.id}:${matched[0]!.id}:${matched.at(-1)!.id}:${matched.length}`,
       })
       .pipe(Effect.orElseSucceed(() => ({ _tag: "error" as const })));
-    const outcome = "outcome" in result ? result.outcome : result._tag;
-    if (outcome === "accepted") {
+    if (result._tag === "accepted" && result.outcome === "accepted") {
       yield* record({
-        cursor,
-        capDay: today,
-        capCount: runsToday + 1,
-        deliveredAt: now,
+        pending: { deliveryId: result.deliveryId, cursor, at: now },
         error: readError,
-      });
-    } else if (outcome === "duplicate") {
-      yield* record({ cursor, error: readError });
-    } else if (outcome === "prompt_too_long") {
-      yield* record({
-        cursor,
-        error: "The events made the routine's prompt too long; they were dropped.",
       });
     } else {
       // Not taken: read the same events again next time.
+      const outcome = "outcome" in result ? result.outcome : result._tag;
       yield* record({ error: `The routine did not take the events (${outcome}).` });
+    }
+  });
+
+  /**
+   * Settles a batch the routine accepted: its cursor and run count are committed once its worker
+   * started; a skipped launch, or none after a while, leaves the events to be read again.
+   */
+  const settlePending = Effect.fn("WatcherService.settlePending")(function* (
+    watcher: WatcherRecord & { readonly pending: WatchPending },
+    now: string,
+  ) {
+    const { pending } = watcher;
+    const occurrence = yield* findOccurrence(
+      sql,
+      `scheduled-task:${watcher.taskId}:webhook:${pending.deliveryId}`,
+    );
+    const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
+      recordPoll(sql, watcher.taskId, { at: now, ...fields });
+    const started =
+      occurrence?.state === "launching" ||
+      occurrence?.state === "running" ||
+      occurrence?.state === "settled";
+    if (started) {
+      const today = utcDay(now);
+      yield* record({
+        cursor: pending.cursor,
+        capDay: today,
+        capCount: (watcher.capDay === today ? watcher.capCount : 0) + 1,
+        deliveredAt: pending.at,
+        pending: null,
+        error: watcher.lastError,
+      });
+    } else if (occurrence !== null || Date.parse(now) - Date.parse(pending.at) > WATCH_PENDING_MS) {
+      yield* record({
+        pending: null,
+        error: `The routine did not start for the last events${
+          occurrence?.skipReason == null ? "" : ` (${occurrence.skipReason})`
+        }; they will be read again.`,
+      });
     }
   });
 
@@ -412,6 +469,10 @@ const make = Effect.gen(function* () {
         const owner = yield* findRoutineOwner(sql, watcher.taskId);
         if (task === undefined || owner === null) {
           yield* deleteWatcher(sql, watcher.taskId);
+          continue;
+        }
+        if (watcher.pending !== null) {
+          yield* settlePending({ ...watcher, pending: watcher.pending }, now);
           continue;
         }
         if (watcher.lastPollAt !== null && nowMs - Date.parse(watcher.lastPollAt) < WATCH_POLL_MS) {
@@ -440,9 +501,13 @@ const make = Effect.gen(function* () {
       }
     },
     (effect) =>
-      effect.pipe(
-        Effect.catchCause((cause) => Effect.logWarning("Nuko watchers could not poll", { cause })),
-      ),
+      lock
+        .withPermits(1)(effect)
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Nuko watchers could not poll", { cause }),
+          ),
+        ),
   );
 
   return WatcherService.of({ list, save, remove, pollDue });

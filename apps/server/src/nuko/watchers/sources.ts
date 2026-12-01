@@ -210,3 +210,6 @@ export const batchBody = (
     events,
     ...(more ? { more: "More events matched; they come in the next run." } : {}),
   });
+
+/** How much of a run's prompt one event takes. */
+export const eventChars = (event: WatchEvent): number => JSON.stringify(event).length;

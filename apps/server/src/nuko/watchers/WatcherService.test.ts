@@ -133,6 +133,10 @@ it.effect(
         assert.notInclude(text, "behest:evt_11");
         assert.match(text, /<webhook-data-[0-9a-f]+>/u);
         assert.include(text, "An outside event started this run.");
+        // The run counts once the next poll sees its worker started.
+        assert.strictEqual((yield* watcherOf(routine.task.id)).runsToday, 0);
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
         assert.strictEqual((yield* watcherOf(routine.task.id)).runsToday, 1);
 
         // An unapproved webhook routine runs at most hourly, so nothing is read before then.
@@ -199,6 +203,8 @@ it.effect(
         // A run still open, however long it has worked, would skip the delivery, so nothing is read.
         yield* TestClock.adjust("2 hours");
         yield* watchers.pollDue();
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
         assert.strictEqual(commands.length, 1);
 
         yield* settleLastRun(world);
@@ -212,6 +218,9 @@ it.effect(
         yield* settleLastRun(world);
         yield* TestClock.adjust("1 minute");
         yield* watchers.pollDue();
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
+        assert.strictEqual((yield* watcherOf(routine.task.id)).runsToday, 2);
         assert.strictEqual(commands.length, 2, "the cap stops reading for the day");
       }),
     );
@@ -292,6 +301,16 @@ it.effect("feeds only a plain webhook routine whose prompt has a place for the e
       assert.include(yield* attach(hourly.task.id), "webhook routine");
       assert.include(yield* attach(noPlace.task.id), "{{body}}");
       assert.include(yield* attach(filtered.task.id), "webhook filters");
+      const typeOnly = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Type only",
+          prompt: "{{body.type}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+      assert.include(yield* attach(typeOnly.task.id), "{{body}}");
     }),
   );
 });
@@ -334,6 +353,10 @@ it.effect("keeps reading healthy repositories when one fails, and keeps their pl
         "acme/gone: gh failed: HTTP 404",
       );
 
+      yield* TestClock.adjust("1 minute");
+
+      yield* watchers.pollDue();
+
       // Dropping the failing repository keeps acme/app's place.
       yield* watchers.save({
         taskId: routine.task.id,
@@ -349,6 +372,42 @@ it.effect("keeps reading healthy repositories when one fails, and keeps their pl
           seen: ["github:acme/app#7@1970-01-01T00:00:30Z"],
         },
       });
+    }),
+  );
+});
+
+it.effect("reads the same events again when the routine skips their run", () => {
+  const { world, state, run } = setup();
+  return run(
+    Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "{{body}}", schedule: { type: "webhook" } },
+        { kind: "user" },
+      );
+      state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 3 }));
+      yield* watchers.save({
+        taskId: routine.task.id,
+        botThreadId: botId,
+        source: { type: "behest" },
+      });
+      state.answer = () =>
+        Effect.succeed(
+          JSON.stringify({ events: [behestEvent(4, "mail.arrived", "Invoice")], cursor: 4 }),
+        );
+      // The routine's launch refuses while its Bot is archived.
+      world.bot.archivedAt = "1970-01-01T00:00:00.000Z";
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.strictEqual(world.launched.length, 0);
+      assert.include((yield* watcherOf(routine.task.id)).lastError, "did not start");
+
+      world.bot.archivedAt = null;
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_4");
     }),
   );
 });

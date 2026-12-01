@@ -22,7 +22,8 @@ export const ensureWatcherTable = (sql: SqlClient.SqlClient) => sql`
     cap_count INTEGER NOT NULL DEFAULT 0,
     last_poll_at TEXT,
     last_delivery_at TEXT,
-    last_error TEXT
+    last_error TEXT,
+    pending_json TEXT
   )
 `;
 
@@ -38,6 +39,17 @@ interface WatcherRow {
   readonly last_poll_at: string | null;
   readonly last_delivery_at: string | null;
   readonly last_error: string | null;
+  readonly pending_json: string | null;
+}
+
+/**
+ * A batch the routine accepted whose worker has not been seen to start. Its cursor is committed
+ * only once the worker starts, so a skipped or lost launch reads the same events again.
+ */
+export interface WatchPending {
+  readonly deliveryId: string;
+  readonly cursor: WatchCursor;
+  readonly at: string;
 }
 
 export interface WatcherRecord {
@@ -52,7 +64,17 @@ export interface WatcherRecord {
   readonly lastPollAt: string | null;
   readonly lastDeliveryAt: string | null;
   readonly lastError: string | null;
+  readonly pending: WatchPending | null;
 }
+
+const parse = <A>(text: string | null): A | null => {
+  if (text === null) return null;
+  try {
+    return JSON.parse(text) as A;
+  } catch {
+    return null;
+  }
+};
 
 const decodeSource = Schema.decodeUnknownOption(Schema.fromJsonString(WatchSource));
 const decodeFilters = Schema.decodeUnknownOption(
@@ -62,10 +84,7 @@ const decodeFilters = Schema.decodeUnknownOption(
 const fromRow = (row: WatcherRow): WatcherRecord | null => {
   const source = decodeSource(row.source_json);
   if (Option.isNone(source)) return null;
-  let cursor: WatchCursor | null = null;
-  try {
-    cursor = row.cursor_json === null ? null : (JSON.parse(row.cursor_json) as WatchCursor);
-  } catch {}
+  const cursor = parse<WatchCursor>(row.cursor_json);
   return {
     taskId: ScheduledTaskId.make(row.task_id),
     botThreadId: ThreadId.make(row.bot_thread_id),
@@ -79,6 +98,7 @@ const fromRow = (row: WatcherRow): WatcherRecord | null => {
     lastPollAt: row.last_poll_at,
     lastDeliveryAt: row.last_delivery_at,
     lastError: row.last_error,
+    pending: parse<WatchPending>(row.pending_json),
   };
 };
 
@@ -108,7 +128,8 @@ export const upsertWatcher = (
     source_json = excluded.source_json,
     filters_json = excluded.filters_json,
     daily_cap = excluded.daily_cap,
-    last_error = NULL
+    last_error = NULL,
+    pending_json = NULL
 `;
 
 export const deleteWatcher = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
@@ -124,6 +145,8 @@ export const recordPoll = (
     readonly capDay?: string;
     readonly capCount?: number;
     readonly deliveredAt?: string;
+    /** Null clears it; omitted keeps it. */
+    readonly pending?: WatchPending | null;
     readonly error: string | null;
   },
 ) => sql`
@@ -133,6 +156,8 @@ export const recordPoll = (
     cap_day = COALESCE(${fields.capDay ?? null}, cap_day),
     cap_count = COALESCE(${fields.capCount ?? null}, cap_count),
     last_delivery_at = COALESCE(${fields.deliveredAt ?? null}, last_delivery_at),
-    last_error = ${fields.error}
+    last_error = ${fields.error},
+    pending_json = CASE WHEN ${fields.pending === undefined ? 1 : 0} = 1 THEN pending_json
+      ELSE ${fields.pending == null ? null : JSON.stringify(fields.pending)} END
   WHERE task_id = ${taskId}
 `;
