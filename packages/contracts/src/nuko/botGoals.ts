@@ -20,9 +20,18 @@ export type NukoBotGoalState = typeof NukoBotGoalState.Type;
 /** Julio, on the Bot's page or in a turn his own message started, or the Bot on its own. */
 export const NukoBotGoalSetter = Schema.Literals(["julio", "bot"]);
 export type NukoBotGoalSetter = typeof NukoBotGoalSetter.Type;
+const isCalendarDay = (day: string) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (match === null) return false;
+  const [year, month, date] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return days !== undefined && date >= 1 && date <= days;
+};
+
 /** A calendar day in Julio's time zone, such as 2026-12-05. */
 export const NukoBotGoalDue = Schema.String.check(
-  Schema.isPattern(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/),
+  Schema.makeFilter(isCalendarDay, { expected: "a calendar day as YYYY-MM-DD" }),
 );
 
 /** A standing goal: something the Bot works toward until it is done, not work already started. */
@@ -85,6 +94,8 @@ export function nukoBotGoalsRefusal(
 ): string | null {
   const listed = goals ?? [];
   const find = (id: string) => listed.find((goal) => goal.id === id);
+  const changes = [edit.add, edit.change, edit.remove].filter((part) => part !== undefined);
+  if (changes.length > 1) return "Change one goal at a time.";
   if (edit.add !== undefined) {
     if (find(edit.add.id) !== undefined) return `A goal with id ${edit.add.id} already exists.`;
     if (

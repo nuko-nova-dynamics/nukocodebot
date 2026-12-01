@@ -1,8 +1,10 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   NUKO_BOT_GOALS_OPEN_MAX,
   NUKO_BOT_GOALS_SETTLED_KEPT,
+  NukoBotGoalDue,
   type NukoBotGoal,
   nukoBotGoalsAfter,
   nukoBotGoalsInOrder,
@@ -75,6 +77,12 @@ describe("nukoBotGoalsRefusal", () => {
     const full = Array.from({ length: NUKO_BOT_GOALS_OPEN_MAX }, (_, index) => goal(`g${index}`));
     expect(nukoBotGoalsRefusal([goal("a")], { add: goal("a") })).toContain("already exists");
     expect(nukoBotGoalsRefusal([], { remove: "a" })).toBe("No goal a.");
+    expect(
+      nukoBotGoalsRefusal([goal("a", { state: "done" })], {
+        add: goal("b"),
+        change: { id: "a", state: "open", changedAt: "2026-11-30T12:00:00.000Z" },
+      }),
+    ).toBe("Change one goal at a time.");
     expect(nukoBotGoalsRefusal(full, { add: goal("new") })).toContain("open goals");
     expect(
       nukoBotGoalsRefusal([...full, goal("done", { state: "done" })], {
@@ -86,5 +94,14 @@ describe("nukoBotGoalsRefusal", () => {
         change: { id: "g0", state: "done", changedAt: "2026-11-30T12:00:00.000Z" },
       }),
     ).toBeNull();
+  });
+});
+
+describe("NukoBotGoalDue", () => {
+  it("accepts only days that exist", () => {
+    const valid = Schema.is(NukoBotGoalDue);
+    expect(valid("2028-02-29")).toBe(true);
+    expect(valid("2026-04-31")).toBe(false);
+    expect(valid("2026-12-5")).toBe(false);
   });
 });

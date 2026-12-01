@@ -169,7 +169,9 @@ export function NukoBotGoalsSection(props: {
     });
     setText("");
   };
+  // Done keeps what was typed, so a goal is never lost for want of the return key.
   const close = () => {
+    add();
     setAdding(false);
     setText("");
   };
