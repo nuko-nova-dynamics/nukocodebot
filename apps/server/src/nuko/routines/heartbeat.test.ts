@@ -413,7 +413,9 @@ it.effect(
               ...result,
             }),
           );
-          yield* fs.utimes(file, new Date(writtenAt), new Date(writtenAt));
+          // A number here is in seconds, as Node's utimes reads it.
+          const seconds = Date.parse(writtenAt) / 1000;
+          yield* fs.utimes(file, seconds, seconds);
         });
 
       const world = makeRoutineWorld();
