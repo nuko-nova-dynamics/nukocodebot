@@ -8,6 +8,7 @@ import {
 } from "../chat/timelineRowContext";
 import { BotAvatar } from "./BotAvatar";
 import { NukoBotReplyMark } from "~/nuko/botUi/NukoBotChat"; // nuko:
+import { NukoBotWorkingLine } from "~/nuko/botUi/NukoBotSteps"; // nuko:
 
 /** Marks the Bot's reply, which Nuko sets in a bubble; the chat header names the Bot. */
 export function BotReplyHeader() {
@@ -24,17 +25,19 @@ export function BotTypingTimelineRow({
   const { awaitingUser } = use(TimelineRowActivityCtx);
   if (bot === null || awaitingUser) return null;
   return (
-    <div className="flex items-center gap-2 px-1 text-sm text-muted-foreground">
-      <BotAvatar threadId={bot.threadId} choice={bot.avatar} state="working" size={20} />
-      <span className="min-w-0 truncate">
-        {row.detail === undefined ? (
+    // nuko: the working line folds the turn's steps under a toggle
+    <NukoBotWorkingLine
+      avatar={<BotAvatar threadId={bot.threadId} choice={bot.avatar} state="working" size={20} />}
+      line={
+        row.detail === undefined ? (
           <T>
             <Var>{bot.name}</Var> is typing…
           </T>
         ) : (
           row.detail
-        )}
-      </span>
-    </div>
+        )
+      }
+      steps={row.steps}
+    />
   );
 }

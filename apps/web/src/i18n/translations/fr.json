@@ -13330,6 +13330,8 @@
   "3293010d90143c3b": "Changes to its instructions",
   "0078320865a6df5c": "Removed:",
   "4ccf22f547a9c2cf": "Added:",
+  "7c106e4a8d192322": "une routine",
+  "379185f5ebf39478": "A lancé {name} {count} fois",
   "7e009c64c4c3d2b7": [
     "Created routine ",
     {
@@ -13371,6 +13373,10 @@
       "v": "v"
     }
   ],
+  "1ed9f840a4a70e61": "vous attend",
+  "a3264801fdd8cf4b": "terminé",
+  "9c2cec068192e092": "en échec",
+  "4e4a18022322e86e": "arrêté",
   "8b3a7efb03ae9054": "Started a worker",
   "a4996353b85ca0bf": [
     "Started a worker: ",
@@ -13427,6 +13433,14 @@
       "v": "v"
     }
   ],
+  "15b41c066a04e308": [
+    "A lancé ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "499f37587cce8356": "Changer d’avatar",
   "f11d8c9f4a9ee220": "Avatar",
   "2e070165dcdf292d": "Aujourd’hui {time}",
@@ -13476,9 +13490,12 @@
   "c3156a2f683bc0db": "Panneau du Bot",
   "5511e975ba69f726": "Ordinateur",
   "1519a364f1312d30": "Instructions et notes",
+  "bf52c39ace93117b": "{count, plural, one {{count} étape} other {{count} étapes}}",
+  "45a22cfd374d4701": "Hier",
   "51fdc8323e1628d3": "{count, plural, one {Vous attend} other {{count} vous attendent}}",
   "005726d9d0bfa0de": "attend {count}",
   "7cda14a9e8aaefb0": "Arrêté",
+  "55a6c05d1e9b90fb": "Arrêté. Ouvrez sa conversation pour voir ce qui a échoué.",
   "0b90a02aadbbb16f": [
     {
       "i": 1,

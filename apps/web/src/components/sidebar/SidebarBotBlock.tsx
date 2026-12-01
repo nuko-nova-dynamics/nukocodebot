@@ -16,12 +16,13 @@ import { useScratchProject } from "~/hooks/useScratchProject";
 import { cn } from "~/lib/utils";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { BotAvatar } from "../bot/BotAvatar";
-import { type BotAvatarState, botLiveMomentMs, resolveBotStatus } from "../bot/botStatus";
+import { botLiveMomentMs, resolveBotStatus } from "../bot/botStatus";
+import { useBotAvatarReaction } from "../bot/useBotAvatarReaction";
 import { openNewBotDialog } from "../chat/NewBotDialog";
 import { ThreadRenameInput } from "./SidebarThreadRow";
 import { nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
 import { NukoStandbyOnlyRows } from "~/nuko/standby/NukoStandbyChat"; // nuko:
-import * as NukoBotRow from "~/nuko/botUi/NukoSidebarBotRow"; // nuko: rows with a message line, the chief as a tile
+import * as NukoBotRow from "~/nuko/botUi/NukoSidebarBotRow"; // nuko: roster rows with a message line and its time
 import { nukoSidebarBotTree } from "~/nuko/botUi/sidebarBotTree.logic"; // nuko:
 
 // Long enough for a state change to read as the Bot reacting, short enough not to keep painting.
@@ -52,7 +53,6 @@ function BotRow(props: {
   bot: EnvironmentThreadShell;
   board: BotWorkersBoard<EnvironmentThreadShell>;
   depth?: number; // nuko:
-  tile?: boolean; // nuko:
   isActive: boolean;
   rename: SidebarRename;
   onNavigate: (threadRef: ScopedThreadRef) => void;
@@ -61,18 +61,7 @@ function BotRow(props: {
   const threadRef = scopeThreadRef(props.bot.environmentId, props.bot.id);
   const status = resolveBotStatus(props.bot, props.board);
   const [hovered, setHovered] = useState(false);
-  const [shownState, setShownState] = useState(status.state);
-  const [reactingTo, setReactingTo] = useState<BotAvatarState | null>(null);
-  if (shownState !== status.state) {
-    setShownState(status.state);
-    setReactingTo(status.state);
-  }
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer ends the avatar's short live reaction to a state change
-  useEffect(() => {
-    if (reactingTo === null) return;
-    const timer = setTimeout(() => setReactingTo(null), botLiveMomentMs(reactingTo));
-    return () => clearTimeout(timer);
-  }, [reactingTo]);
+  const reaction = useBotAvatarReaction(scopedThreadKey(threadRef), status.state); // nuko: a finished Bot celebrates once
   const [fidgeting, setFidgeting] = useState(false);
   const state = status.state;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a timer chain wakes the avatar briefly every few seconds
@@ -101,10 +90,10 @@ function BotRow(props: {
     <BotAvatar
       threadId={props.bot.id}
       choice={props.bot.botConfig?.avatar}
-      state={status.state}
+      state={reaction.pose}
       mood={status.mood}
-      size={NukoBotRow.nukoBotAvatarSize(props.tile)} // nuko:
-      live={hovered || reactingTo !== null || fidgeting}
+      size={NukoBotRow.nukoBotAvatarSize()} // nuko:
+      live={hovered || reaction.reacting || fidgeting}
     />,
   );
   // An input cannot sit inside the row's button, so renaming swaps the row for a plain one.
@@ -140,7 +129,7 @@ function BotRow(props: {
           );
         }}
         className={cn(
-          NukoBotRow.nukoBotRowClass(props.tile), // nuko:
+          NukoBotRow.nukoBotRowClass(), // nuko:
           props.isActive
             ? "bg-sidebar-row-active text-sidebar-foreground"
             : "text-sidebar-foreground hover:bg-sidebar-row-hover",
@@ -153,7 +142,6 @@ function BotRow(props: {
             threadRef={threadRef}
             avatar={avatar}
             status={status}
-            tile={props.tile}
           />
         }
       </button>
@@ -194,7 +182,7 @@ export function SidebarBotBlock(props: {
   const gt = useGT();
   return (
     <ul aria-label={gt("Bots")} className="mb-2 flex flex-col gap-px">
-      {nukoSidebarBotTree(props.botGroups.bots).map(({ bot, depth, tile }) => {
+      {nukoSidebarBotTree(props.botGroups.bots).map(({ bot, depth }) => {
         // nuko:
         const key = scopedThreadKey(scopeThreadRef(bot.environmentId, bot.id));
         const board = botWorkersBoard(props.botGroups, key);
@@ -213,7 +201,6 @@ export function SidebarBotBlock(props: {
             bot={bot}
             board={board}
             depth={depth} // nuko:
-            tile={tile} // nuko:
             isActive={isActive}
             rename={props.rename}
             onNavigate={props.onNavigate}

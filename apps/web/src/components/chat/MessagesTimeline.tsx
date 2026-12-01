@@ -109,6 +109,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { BotReplyHeader, BotTypingTimelineRow } from "../bot/BotTimelineRows";
+import { NukoRoutineRunTimelineRow } from "~/nuko/botUi/NukoBotActions"; // nuko:
 import { nukoBotTimeAbove } from "~/nuko/botUi/NukoBotChat"; // nuko:
 import { nukoSentMessageSeen } from "~/nuko/botUi/NukoMessageSeen"; // nuko:
 import {
@@ -1618,6 +1619,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                     !row.showAssistantMeta) ||
                   row.kind === "worktree-setup" ||
                   row.kind === "event" ||
+                  row.kind === "nuko-routine-run" || // nuko:
                   row.kind === "attempt-fold" ||
                   row.kind === "html-render" ||
                   row.kind === "sent-message" ||
@@ -1681,6 +1683,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
       {row.kind === "bot-typing" ? <BotTypingTimelineRow row={row} /> : null}
+      {row.kind === "nuko-routine-run" ? <NukoRoutineRunTimelineRow row={row} /> : null}
     </div>
   );
 });

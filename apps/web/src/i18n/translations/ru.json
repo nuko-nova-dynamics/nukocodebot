@@ -13330,6 +13330,8 @@
   "3293010d90143c3b": "Changes to its instructions",
   "0078320865a6df5c": "Removed:",
   "4ccf22f547a9c2cf": "Added:",
+  "7c106e4a8d192322": "рутину",
+  "379185f5ebf39478": "{count, plural, one {Запустил {name} {count} раз} few {Запустил {name} {count} раза} many {Запустил {name} {count} раз} other {Запустил {name} {count} раза}}",
   "7e009c64c4c3d2b7": [
     "Created routine ",
     {
@@ -13371,6 +13373,10 @@
       "v": "v"
     }
   ],
+  "1ed9f840a4a70e61": "ждёт вас",
+  "a3264801fdd8cf4b": "завершён",
+  "9c2cec068192e092": "с ошибкой",
+  "4e4a18022322e86e": "остановлен",
   "8b3a7efb03ae9054": "Started a worker",
   "a4996353b85ca0bf": [
     "Started a worker: ",
@@ -13427,6 +13433,14 @@
       "v": "v"
     }
   ],
+  "15b41c066a04e308": [
+    "Запустил ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "499f37587cce8356": "Сменить аватар",
   "f11d8c9f4a9ee220": "Аватар",
   "2e070165dcdf292d": "Сегодня {time}",
@@ -13476,9 +13490,12 @@
   "c3156a2f683bc0db": "Панель Bot",
   "5511e975ba69f726": "Компьютер",
   "1519a364f1312d30": "Инструкции и заметки",
+  "bf52c39ace93117b": "{count, plural, one {{count} шаг} few {{count} шага} many {{count} шагов} other {{count} шага}}",
+  "45a22cfd374d4701": "Вчера",
   "51fdc8323e1628d3": "{count, plural, =1 {Ждёт вас} one {{count} ждёт вас} few {{count} ждут вас} many {{count} ждут вас} other {{count} ждут вас}}",
   "005726d9d0bfa0de": "ждёт {count}",
   "7cda14a9e8aaefb0": "Остановлен",
+  "55a6c05d1e9b90fb": "Остановлен. Откройте его чат, чтобы увидеть, что пошло не так.",
   "0b90a02aadbbb16f": [
     {
       "i": 1,

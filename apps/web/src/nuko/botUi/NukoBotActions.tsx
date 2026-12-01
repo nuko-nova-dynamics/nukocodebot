@@ -23,26 +23,39 @@ import {
 } from "lucide-react";
 import { use, useState, type ReactNode } from "react";
 
-import { TimelineRowCtx } from "~/components/chat/timelineRowContext";
+import { TimelineRowCtx, type TimelineRow } from "~/components/chat/timelineRowContext";
+import { useScheduledTaskTitle } from "~/components/chat/TimelineUserMessageRow";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useQuietThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { type NukoBotAction, nukoBotActionOf } from "./botActions.logic";
+import {
+  type NukoBotAction,
+  nukoBotActionOf,
+  type NukoWorkerLineState,
+  nukoWorkerLineState,
+} from "./botActions.logic";
 import { nukoShowRoutine } from "./botPanelFocus";
 import { botChatEnvironment } from "./state";
 
 export { nukoBotActionOf };
 
 /** One plain line: an icon, what the Bot did, and, when it has one, a click that opens it. */
-function ActionLine(props: { icon: LucideIcon; children: ReactNode; onOpen?: () => void }) {
+function ActionLine(props: {
+  icon: LucideIcon;
+  children: ReactNode;
+  onOpen?: () => void;
+  /** A short state after the text, kept visible when the text truncates. */
+  end?: ReactNode;
+}) {
   const Icon = props.icon;
   const body = (
     <>
       <Icon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
       <span className="min-w-0 truncate">{props.children}</span>
+      {props.end}
     </>
   );
   return props.onOpen === undefined ? (
@@ -117,6 +130,39 @@ function RoutineLine(props: {
   );
 }
 
+/** The worker's state at the end of its line, once it has one worth saying. */
+function WorkerLineState(props: { state: NukoWorkerLineState | null }) {
+  switch (props.state) {
+    case null:
+    case "working":
+      return null;
+    case "needs-you":
+      return (
+        <span className="shrink-0 text-warning-foreground">
+          <T>needs you</T>
+        </span>
+      );
+    case "finished":
+      return (
+        <span className="shrink-0 text-muted-foreground/80">
+          <T context="a worker thread's run ended">finished</T>
+        </span>
+      );
+    case "failed":
+      return (
+        <span className="shrink-0 text-destructive-foreground">
+          <T context="a worker thread's run ended with an error">failed</T>
+        </span>
+      );
+    case "stopped":
+      return (
+        <span className="shrink-0 text-muted-foreground/80">
+          <T context="a worker thread was stopped before it finished">stopped</T>
+        </span>
+      );
+  }
+}
+
 function WorkerLine(props: {
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -125,8 +171,13 @@ function WorkerLine(props: {
 }) {
   const worker = useQuietThreadShell(scopeThreadRef(props.environmentId, props.threadId));
   const title = worker?.title ?? props.title;
+  const state = nukoWorkerLineState(worker);
   return (
-    <ActionLine icon={MessageSquareIcon} onOpen={props.onOpen}>
+    <ActionLine
+      icon={MessageSquareIcon}
+      onOpen={props.onOpen}
+      end={<WorkerLineState state={state} />}
+    >
       {title === null ? (
         <T>Started a worker</T>
       ) : (
@@ -384,4 +435,53 @@ export function NukoBotActionTimelineRow(props: { item: OrchestrationV2TurnItem 
         />
       );
   }
+}
+
+/** One line for a routine that ran, once or several times in a row; it opens the routine. */
+export function NukoRoutineRunTimelineRow(props: {
+  row: Extract<TimelineRow, { kind: "nuko-routine-run" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const title = useScheduledTaskTitle(ctx.activeThreadEnvironmentId, props.row.taskId);
+  const bot = ctx.bot;
+  const time = new Date(props.row.lastRunAt).toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const name = title ?? gt("a routine", { $context: "a routine whose name is not loaded" });
+  return (
+    <ActionLine
+      icon={CalendarClockIcon}
+      {...(bot === null
+        ? {}
+        : {
+            onOpen: () =>
+              nukoShowRoutine(
+                scopeThreadRef(ctx.activeThreadEnvironmentId, bot.threadId),
+                props.row.taskId,
+              ),
+          })}
+      end={
+        <time
+          dateTime={props.row.lastRunAt}
+          className="shrink-0 tabular-nums text-muted-foreground/70"
+        >
+          {time}
+        </time>
+      }
+    >
+      {props.row.runs === 1 ? (
+        <T>
+          Ran <Var>{name}</Var>
+        </T>
+      ) : (
+        gt("Ran {name} {count} times", {
+          name,
+          count: props.row.runs,
+          $context: "a Bot's routine ran several times in a row",
+        })
+      )}
+    </ActionLine>
+  );
 }

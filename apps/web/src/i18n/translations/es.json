@@ -13325,6 +13325,8 @@
   "3293010d90143c3b": "Changes to its instructions",
   "0078320865a6df5c": "Removed:",
   "4ccf22f547a9c2cf": "Added:",
+  "7c106e4a8d192322": "una rutina",
+  "379185f5ebf39478": "Ejecutó {name} {count} veces",
   "7e009c64c4c3d2b7": [
     "Created routine ",
     {
@@ -13366,6 +13368,10 @@
       "v": "v"
     }
   ],
+  "1ed9f840a4a70e61": "te necesita",
+  "a3264801fdd8cf4b": "terminado",
+  "9c2cec068192e092": "falló",
+  "4e4a18022322e86e": "detenido",
   "8b3a7efb03ae9054": "Started a worker",
   "a4996353b85ca0bf": [
     "Started a worker: ",
@@ -13422,6 +13428,14 @@
       "v": "v"
     }
   ],
+  "15b41c066a04e308": [
+    "Ejecutó ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "499f37587cce8356": "Cambiar avatar",
   "f11d8c9f4a9ee220": "Avatar",
   "2e070165dcdf292d": "Hoy {time}",
@@ -13471,9 +13485,12 @@
   "c3156a2f683bc0db": "Panel del Bot",
   "5511e975ba69f726": "Equipo",
   "1519a364f1312d30": "Instrucciones y notas",
+  "bf52c39ace93117b": "{count, plural, one {{count} paso} other {{count} pasos}}",
+  "45a22cfd374d4701": "Ayer",
   "51fdc8323e1628d3": "{count, plural, one {Te necesita} other {{count} te necesitan}}",
   "005726d9d0bfa0de": "esperando {count}",
   "7cda14a9e8aaefb0": "Detenido",
+  "55a6c05d1e9b90fb": "Se detuvo. Abre su chat para ver qué falló.",
   "0b90a02aadbbb16f": [
     {
       "i": 1,

@@ -388,6 +388,21 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+/* nuko: the step list under a working Bot's line eases in when opened. */
+@keyframes nuko-steps-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+
+@utility nuko-steps-enter {
+  animation: nuko-steps-in 160ms ease-out;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
 @utility surface-glass {
   background: color-mix(in srgb, var(--background) var(--glass-opacity), transparent);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));

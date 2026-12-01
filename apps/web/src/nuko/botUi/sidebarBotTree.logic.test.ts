@@ -22,12 +22,12 @@ describe("nukoSidebarBotTree", () => {
       bot("vps", "manager"),
       bot("vps", "helper", { reportsTo: "manager" }),
     ] as never);
-    expect(tree.map(({ bot, depth, tile }) => [bot.id, depth, tile])).toEqual([
-      ["chief", 0, true],
-      ["sitter", 0, false],
-      ["egg", 1, false],
-      ["manager", 0, false],
-      ["helper", 1, false],
+    expect(tree.map(({ bot, depth }) => [bot.id, depth])).toEqual([
+      ["chief", 0],
+      ["sitter", 0],
+      ["egg", 1],
+      ["manager", 0],
+      ["helper", 1],
     ]);
   });
 });

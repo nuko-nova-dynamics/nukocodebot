@@ -13338,6 +13338,8 @@
   "3293010d90143c3b": "Changes to its instructions",
   "0078320865a6df5c": "Removed:",
   "4ccf22f547a9c2cf": "Added:",
+  "7c106e4a8d192322": "en rutin",
+  "379185f5ebf39478": "Körde {name} {count} gånger",
   "7e009c64c4c3d2b7": [
     "Created routine ",
     {
@@ -13379,6 +13381,10 @@
       "v": "v"
     }
   ],
+  "1ed9f840a4a70e61": "behöver dig",
+  "a3264801fdd8cf4b": "klar",
+  "9c2cec068192e092": "misslyckades",
+  "4e4a18022322e86e": "stoppad",
   "8b3a7efb03ae9054": "Started a worker",
   "a4996353b85ca0bf": [
     "Started a worker: ",
@@ -13435,6 +13441,14 @@
       "v": "v"
     }
   ],
+  "15b41c066a04e308": [
+    "Körde ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "499f37587cce8356": "Byt avatar",
   "f11d8c9f4a9ee220": "Avatar",
   "2e070165dcdf292d": "Idag {time}",
@@ -13484,9 +13498,12 @@
   "c3156a2f683bc0db": "Botpanel",
   "5511e975ba69f726": "Dator",
   "1519a364f1312d30": "Instruktioner och anteckningar",
+  "bf52c39ace93117b": "{count, plural, one {{count} steg} other {{count} steg}}",
+  "45a22cfd374d4701": "I går",
   "51fdc8323e1628d3": "{count, plural, one {Behöver dig} other {{count} behöver dig}}",
   "005726d9d0bfa0de": "väntar på {count}",
   "7cda14a9e8aaefb0": "Stoppad",
+  "55a6c05d1e9b90fb": "Stoppad. Öppna chatten för att se vad som misslyckades.",
   "0b90a02aadbbb16f": [
     {
       "i": 1,

@@ -59,6 +59,7 @@ import {
   type RunAttemptId,
   type RuntimeRequestId,
   RunId,
+  type ScheduledTaskId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -78,6 +79,7 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivityCopy";
 import { isHostPath } from "@t3tools/shared/path";
+import { type NukoBotStep, nukoSameBotSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
 
 export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "message") {
@@ -563,6 +565,17 @@ type MessagesTimelineRowContent =
       createdAt: null;
       /** The last line of the Bot's latest progress message in this turn. */
       detail?: string;
+      /** nuko: what the running turn did, for a step list that opens on click. */
+      steps?: ReadonlyArray<NukoBotStep>;
+    }
+  | {
+      /** nuko: a Bot's routine ran, once or several times in a row; the line opens the routine. */
+      kind: "nuko-routine-run";
+      id: string;
+      createdAt: string;
+      taskId: ScheduledTaskId;
+      runs: number;
+      lastRunAt: string;
     }
   | {
       kind: "thinking";
@@ -2807,8 +2820,15 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return a.snapshot === bw.snapshot && a.embedded === bw.embedded;
     }
 
+    case "nuko-routine-run": {
+      const br = b as typeof a;
+      return a.taskId === br.taskId && a.runs === br.runs && a.lastRunAt === br.lastRunAt;
+    }
+
     case "bot-typing":
-      return a.detail === (b as typeof a).detail;
+      return (
+        a.detail === (b as typeof a).detail && nukoSameBotSteps(a.steps, (b as typeof a).steps) // nuko:
+      );
 
     case "assistant-meta": {
       const bm = b as typeof a;

@@ -13344,6 +13344,8 @@
   "3293010d90143c3b": "Changes to its instructions",
   "0078320865a6df5c": "Removed:",
   "4ccf22f547a9c2cf": "Added:",
+  "7c106e4a8d192322": "例行任务",
+  "379185f5ebf39478": "运行了 {name} {count} 次",
   "7e009c64c4c3d2b7": [
     "Created routine ",
     {
@@ -13385,6 +13387,10 @@
       "v": "v"
     }
   ],
+  "1ed9f840a4a70e61": "等你处理",
+  "a3264801fdd8cf4b": "已完成",
+  "9c2cec068192e092": "失败",
+  "4e4a18022322e86e": "已停止",
   "8b3a7efb03ae9054": "Started a worker",
   "a4996353b85ca0bf": [
     "Started a worker: ",
@@ -13441,6 +13447,14 @@
       "v": "v"
     }
   ],
+  "15b41c066a04e308": [
+    "运行了 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "499f37587cce8356": "更换头像",
   "f11d8c9f4a9ee220": "头像",
   "2e070165dcdf292d": "今天 {time}",
@@ -13490,9 +13504,12 @@
   "c3156a2f683bc0db": "Bot 面板",
   "5511e975ba69f726": "电脑",
   "1519a364f1312d30": "指令与笔记",
+  "bf52c39ace93117b": "{count, plural, other {{count} 个步骤}}",
+  "45a22cfd374d4701": "昨天",
   "51fdc8323e1628d3": "{count, plural, =1 {需要你处理} other {{count} 个需要你处理}}",
   "005726d9d0bfa0de": "等待 {count} 项",
   "7cda14a9e8aaefb0": "已停止",
+  "55a6c05d1e9b90fb": "已停止。打开它的聊天，查看哪里失败了。",
   "0b90a02aadbbb16f": [
     {
       "i": 1,
