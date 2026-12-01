@@ -13,6 +13,7 @@ import {
   nukoNotifyKindCanBeOff,
   type NukoNotifyLevel,
   nukoNotifyLevel,
+  nukoUrgentAlerts,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react-native";
@@ -117,6 +118,18 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
             />
           );
         })}
+      </ListSection>
+      <ListSection
+        footer={gt(
+          "Your decisions, replies you're waiting on, failures and messages the Bot marks urgent arrive as Time Sensitive. Failures and urgent messages also come through quiet hours.",
+        )}
+      >
+        <ListToggleRow
+          label={gt("Urgent alerts (Time Sensitive)")}
+          value={nukoUrgentAlerts(settings)}
+          disabled={!canWrite}
+          onValueChange={(on) => save({ urgent: on ? null : false })}
+        />
       </ListSection>
       <ListSection
         {...(quiet === undefined

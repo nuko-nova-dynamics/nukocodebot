@@ -8,6 +8,7 @@ const handlers = {
     Effect.succeed({
       sentMessage: input.message,
       message: "Shown to the user. Don't repeat it.",
+      ...(input.urgent === true ? { urgent: true as const } : {}),
     }),
   ),
 } satisfies McpToolAccess.Handlers<typeof MessageToolkit.tools>;

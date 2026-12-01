@@ -20,7 +20,11 @@ import {
   NukoBotGoalId,
   nukoBotGoalsAfter,
 } from "./nuko/botGoals.ts";
-import { NukoBotNotifications, nukoNotificationsRefusal } from "./nuko/notifications.ts";
+import {
+  NukoBotMessagePriority,
+  NukoBotNotifications,
+  nukoNotificationsRefusal,
+} from "./nuko/notifications.ts";
 import { NukoBotTools, nukoBotToolsEmpty, nukoBotToolsRefusal } from "./nuko/botTools.ts";
 import { type NukoOpenWorkItem, NukoOpenWorkList } from "./nuko/openWork.ts";
 
@@ -89,6 +93,8 @@ export const NukoBotChainFields = {
   messagedKind: Schema.optional(Schema.Literal("failedNight")),
   /** Set with `messagedAt` when that message came from a heartbeat and only goes on the list. */
   messagedListOnly: Schema.optional(Schema.Literal(true)),
+  /** Set with `messagedAt`: the Bot flagged that message urgent, or it answered Julio's own message. */
+  messagedPriority: Schema.optional(NukoBotMessagePriority),
   /** Set with `messagedAt`: the start of that message, so a list of Bots can show it. */
   messagePreview: Schema.optional(NukoBotMessagePreview),
   /** The projects it looks after. Absent: none, and the Bot behaves as one without a list. */
@@ -126,6 +132,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   /** Only the server sets it, together with `messagedAt`. */
   messagedListOnly: Schema.optional(Schema.NullOr(Schema.Literal(true))),
   /** Only the server sets it, together with `messagedAt`. */
+  messagedPriority: Schema.optional(Schema.NullOr(NukoBotMessagePriority)),
+  /** Only the server sets it, together with `messagedAt`. */
   messagePreview: Schema.optional(Schema.NullOr(NukoBotMessagePreview)),
   addProject: Schema.optional(NukoBotProject),
   removeProject: Schema.optional(NukoBotProject),
@@ -158,6 +166,7 @@ export interface NukoChainConfig {
   readonly notifications?: NukoBotNotifications | undefined;
   readonly messagedKind?: "failedNight" | undefined;
   readonly messagedListOnly?: true | undefined;
+  readonly messagedPriority?: NukoBotMessagePriority | undefined;
   readonly messagePreview?: string | undefined;
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
   readonly homeProject?: NukoBotProject | undefined;
@@ -274,6 +283,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     notifications: oldNotifications,
     messagedKind: oldMessagedKind,
     messagedListOnly: oldMessagedListOnly,
+    messagedPriority: oldMessagedPriority,
     messagePreview: oldMessagePreview,
     projects: oldProjects,
     homeProject: oldHomeProject,
@@ -293,6 +303,8 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const messagedKind = update.messagedKind === undefined ? oldMessagedKind : update.messagedKind;
   const messagedListOnly =
     update.messagedListOnly === undefined ? oldMessagedListOnly : update.messagedListOnly;
+  const messagedPriority =
+    update.messagedPriority === undefined ? oldMessagedPriority : update.messagedPriority;
   const messagePreview =
     update.messagePreview === undefined ? oldMessagePreview : update.messagePreview;
   const progress = update.progress === undefined ? oldProgress : update.progress;
@@ -319,6 +331,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(notifications == null ? {} : { notifications }),
     ...(messagedKind == null ? {} : { messagedKind }),
     ...(messagedListOnly == null ? {} : { messagedListOnly }),
+    ...(messagedPriority == null ? {} : { messagedPriority }),
     ...(messagePreview == null ? {} : { messagePreview }),
     ...(projects.length === 0 ? {} : { projects }),
     ...(homeProject == null ? {} : { homeProject }),

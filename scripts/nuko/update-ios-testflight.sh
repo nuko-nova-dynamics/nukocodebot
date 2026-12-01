@@ -10,6 +10,8 @@ source "$config"
 : "${NUKO_IOS_DISTRIBUTION_KEY:?Set the distribution private key path in the publisher configuration}"
 : "${NUKO_IOS_DISTRIBUTION_CERTIFICATE:?Set the distribution certificate path in the publisher configuration}"
 if [[ -n ${ASC_PROFILE:-} ]]; then export ASC_PROFILE; fi
+# Only once the App ID has the Time Sensitive Notifications capability and the profile includes it.
+if [[ ${NUKO_IOS_TIME_SENSITIVE:-} == 1 ]]; then export NUKO_IOS_TIME_SENSITIVE; fi
 export PATH="$HOME/.local/bin:$HOME/.local/share/vite-plus/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 # launchd starts jobs without a locale, and CocoaPods fails without UTF-8.
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8

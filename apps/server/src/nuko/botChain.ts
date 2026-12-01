@@ -98,6 +98,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   const {
     messagedKind,
     messagedListOnly,
+    messagedPriority,
     messagePreview,
     progress,
     openWork,
@@ -106,7 +107,10 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   } = update;
   // Set only with messagedAt, like the message's kind and preview.
   const messageMark =
-    messagedKind !== undefined || messagedListOnly !== undefined || messagePreview !== undefined;
+    messagedKind !== undefined ||
+    messagedListOnly !== undefined ||
+    messagedPriority !== undefined ||
+    messagePreview !== undefined;
   if (
     progress !== undefined &&
     (messageMark ||

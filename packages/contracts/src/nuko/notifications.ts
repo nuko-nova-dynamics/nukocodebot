@@ -61,8 +61,21 @@ export const NukoBotNotifications = Schema.Struct({
   failedNight: Schema.optional(NukoNotifyLevel),
   /** Inside them, notify becomes list only. */
   quietHours: Schema.optional(NukoQuietHours),
+  /** Off: no Time Sensitive alerts, and nothing breaks through quiet hours. Absent: on. */
+  urgent: Schema.optional(Schema.Boolean),
 });
 export type NukoBotNotifications = typeof NukoBotNotifications.Type;
+
+/** Whether a Bot may send Time Sensitive alerts and break through its quiet hours. */
+export const nukoUrgentAlerts = (settings: NukoBotNotifications | null | undefined) =>
+  settings?.urgent !== false;
+
+/**
+ * Why a Bot's message matters now: `urgent` when the Bot flagged it (`send_to_user` with
+ * `urgent: true`), `reply` when it answers a message Julio wrote and is waiting on.
+ */
+export const NukoBotMessagePriority = Schema.Literals(["urgent", "reply"]);
+export type NukoBotMessagePriority = typeof NukoBotMessagePriority.Type;
 
 /** The level Julio chose for `kind`, or its default, never below the list for a waiting kind. */
 export function nukoNotifyLevel(
@@ -129,6 +142,16 @@ export function nukoApprovalSurfacesAt(input: {
 }
 
 /**
+ * Only a failure and what a Bot flags urgent break through its quiet hours, and only while urgent
+ * alerts are on. They never raise a kind above the level Julio chose for it.
+ */
+export const nukoBreaksQuietHours = (input: {
+  readonly settings: NukoBotNotifications | null | undefined;
+  readonly kind: NukoNotifyKind;
+  readonly urgent?: boolean;
+}) => (input.kind === "failedNight" || input.urgent === true) && nukoUrgentAlerts(input.settings);
+
+/**
  * Whether an event of `kind` from a Bot or its workers notifies Julio, only lists, or neither,
  * at `now` (epoch milliseconds). Every place that raises a notification for a Bot asks this. A
  * worker's approval passes `surfacesAt` (`nukoApprovalSurfacesAt`): before then it is the Bot's
@@ -141,13 +164,43 @@ export function nukoNotifyDecision(input: {
   readonly surfacesAt?: number;
   /** The item may go on the list but never raises a notification (`nukoBotMessageListOnly`). */
   readonly listOnly?: boolean;
+  /** A Bot's message it flagged urgent (`nukoBotMessageUrgent`). */
+  readonly urgent?: boolean;
 }): NukoNotifyLevel {
   if (input.surfacesAt !== undefined && !(input.now >= input.surfacesAt)) return "off";
   const level = nukoNotifyLevel(input.settings, input.kind);
   return level === "notify" &&
-    (input.listOnly === true || nukoInQuietHours(input.settings?.quietHours, input.now))
+    (input.listOnly === true ||
+      (!nukoBreaksQuietHours(input) && nukoInQuietHours(input.settings?.quietHours, input.now)))
     ? "list"
     : level;
+}
+
+export type NukoInterruptionLevel = "active" | "time-sensitive";
+
+/**
+ * How an alert interrupts on iOS (APNs `interruption-level`) and where it ranks in the notification
+ * summary (`relevance-score`, 0 to 1). Time Sensitive is for what needs Julio now: a failure, his
+ * decision, a reply he is waiting on, or a message the Bot flagged urgent. Focus can still hold it
+ * back with the iPhone's per-app Time Sensitive switch.
+ */
+export function nukoAlertInterruption(input: {
+  readonly settings: NukoBotNotifications | null | undefined;
+  readonly kind: NukoNotifyKind;
+  readonly priority?: NukoBotMessagePriority | undefined;
+}): { readonly level: NukoInterruptionLevel; readonly relevance: number } {
+  const relevance =
+    input.kind === "failedNight" || input.priority === "urgent"
+      ? 1
+      : input.kind === "approval" || input.kind === "question"
+        ? 0.8
+        : input.priority === "reply"
+          ? 0.6
+          : input.kind === "routine"
+            ? 0.4
+            : 0.2;
+  const timeSensitive = relevance >= 0.6 && nukoUrgentAlerts(input.settings);
+  return { level: timeSensitive ? "time-sensitive" : "active", relevance };
 }
 
 /** The parts of a Bot's config these settings read. */
@@ -155,15 +208,26 @@ export interface NukoNotifyBotConfig {
   readonly chief?: true | undefined;
   readonly messagedKind?: "failedNight" | undefined;
   readonly messagedListOnly?: true | undefined;
+  readonly messagedPriority?: NukoBotMessagePriority | undefined;
   readonly notifications?: NukoBotNotifications | undefined;
 }
 
 /**
  * A Bot's last message raises no notification when a heartbeat started the turn and the
  * heartbeat did not say Julio is needed now: what a Bot raises on its own waits on the list.
+ * A message the Bot flagged urgent notifies anyway, unless Julio turned urgent alerts off.
  */
 export function nukoBotMessageListOnly(botConfig: NukoNotifyBotConfig | null | undefined): boolean {
-  return botConfig?.messagedListOnly === true && nukoBotMessageKind(botConfig) === "message";
+  return (
+    botConfig?.messagedListOnly === true &&
+    nukoBotMessageKind(botConfig) === "message" &&
+    !nukoBotMessageUrgent(botConfig)
+  );
+}
+
+/** Whether a Bot's last message was flagged urgent and its settings let urgent alerts through. */
+export function nukoBotMessageUrgent(botConfig: NukoNotifyBotConfig | null | undefined): boolean {
+  return botConfig?.messagedPriority === "urgent" && nukoUrgentAlerts(botConfig.notifications);
 }
 
 /** A Bot's own message is a failed night when the chief sent it from a failed-night wake. */

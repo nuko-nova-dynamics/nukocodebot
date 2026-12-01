@@ -3,6 +3,7 @@ import {
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
   nukoBotMessageListOnly,
+  nukoBotMessageUrgent,
   nukoIsBot,
   type NukoBotCandidate,
   type NukoNotifyBotConfig,
@@ -215,6 +216,7 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
     kind,
     now,
     listOnly: phase === "completed" && ownConfig != null && nukoBotMessageListOnly(botConfig),
+    urgent: phase === "completed" && ownConfig != null && nukoBotMessageUrgent(botConfig),
     ...(surfacesAt === undefined ? {} : { surfacesAt }),
   });
   if (level === "notify") return snapshot;

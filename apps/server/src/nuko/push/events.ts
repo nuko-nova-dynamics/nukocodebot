@@ -5,11 +5,16 @@ import {
   isProviderNativeSubagentThread,
   nukoApprovalIsForPerson,
   nukoApprovalOffers,
+  nukoAlertInterruption,
   nukoApprovalSurfacesAt,
+  type NukoBotMessagePriority,
   nukoBotMessageKind,
   nukoBotMessageListOnly,
   nukoBotMessagePreview,
+  nukoBotMessageUrgent,
+  nukoBreaksQuietHours,
   nukoInQuietHours,
+  type NukoInterruptionLevel,
   type NukoNotifyKind,
   nukoNotifyDecision,
   type NukoQuietHours,
@@ -71,6 +76,8 @@ export type NukoPushEventDelivery = {
             readonly body: string;
           };
           readonly sound: "default";
+          readonly "interruption-level": NukoInterruptionLevel;
+          readonly "relevance-score": number;
           readonly category?: "NUKO_APPROVAL";
         };
         readonly body: NukoPushRouting;
@@ -126,6 +133,8 @@ interface CurrentItem {
   readonly surfacesAt?: number;
   /** A Bot's message that goes on the list without an alert (`nukoBotMessageListOnly`). */
   readonly listOnly?: true;
+  /** Why a Bot's message matters now (`NukoBotMessagePriority`). */
+  readonly priority?: NukoBotMessagePriority;
   /** What the item says: the start of the message, the question, or what needs approval. */
   readonly text?: string | null | undefined;
 }
@@ -255,6 +264,7 @@ const notificationLevel = (item: CurrentItem, now: number) =>
     kind: item.kind,
     now,
     listOnly: item.listOnly === true,
+    urgent: item.priority === "urgent",
     ...(item.surfacesAt === undefined ? {} : { surfacesAt: item.surfacesAt }),
   });
 
@@ -273,13 +283,26 @@ function deliveryFor(
       payload: { aps: { "content-available": 1 }, body: { nukoPush: 1, environmentId } },
     };
   }
+  const settings = item.bot.botConfig.notifications;
+  const interruption = nukoAlertInterruption({
+    settings,
+    kind: item.kind,
+    priority: item.priority,
+  });
+  const breaksQuiet = nukoBreaksQuietHours({
+    settings,
+    kind: item.kind,
+    urgent: item.priority === "urgent",
+  });
   return {
     kind: "alert",
-    expiration: alertExpiration(item.bot.botConfig.notifications?.quietHours, now, until),
+    expiration: alertExpiration(breaksQuiet ? undefined : settings?.quietHours, now, until),
     payload: {
       aps: {
         alert: { title: item.bot.title.slice(0, 120), ...alertText(item) },
         sound: "default",
+        "interruption-level": interruption.level,
+        "relevance-score": interruption.relevance,
         ...(item.canApprove ? { category: "NUKO_APPROVAL" } : {}),
       },
       body: {
@@ -331,6 +354,11 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         threadId: thread.id,
         kind: nukoBotMessageKind(thread.botConfig),
         ...(nukoBotMessageListOnly(thread.botConfig) ? { listOnly: true as const } : {}),
+        ...(nukoBotMessageUrgent(thread.botConfig)
+          ? { priority: "urgent" as const }
+          : thread.botConfig.messagedPriority === "reply"
+            ? { priority: "reply" as const }
+            : {}),
         text: thread.botConfig.messagePreview,
       };
     }

@@ -5,11 +5,12 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { sentMessageFromToolItem, sentUrgentFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
 
 /** How much of a message's start is checked for a secret before its preview is kept. */
@@ -22,14 +23,15 @@ export const NUKO_MAINTENANCE_MESSAGE_PREFIX = "nuko-maintenance:";
 export const NUKO_LIST_ONLY_MESSAGE_PREFIX = "nuko-list-only:";
 
 /**
- * Marks a Bot's message as a failed-night report when the turn that sent it began with the
- * failed-night wake, so clients and the push relay can apply that setting instead of the
- * message one. It rides on the same command as `messagedAt`, so no client sees one without the
- * other.
+ * Marks how a Bot's message notifies: a failed-night report, list only, urgent, or a reply to Julio.
+ * It rides on the same command as `messagedAt`, so no client sees one without the other.
  */
 export const nukoMessagedKind = (
-  startedBy: Pick<OrchestrationV2ConversationMessage, "id"> | undefined,
+  startedBy: OrchestrationV2ConversationMessage | undefined,
   messagePreview: string | null = null,
+  urgent = false,
+  /** Julio's own message joined the run after something else started it. */
+  julioJoined = false,
 ) => ({
   nukoBotChain: {
     messagedKind:
@@ -38,6 +40,11 @@ export const nukoMessagedKind = (
         : null,
     messagedListOnly:
       startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true ? (true as const) : null,
+    messagedPriority: urgent
+      ? ("urgent" as const)
+      : julioJoined || (startedBy !== undefined && nukoIsJulioMessage(startedBy))
+        ? ("reply" as const)
+        : null,
     messagePreview,
   },
 });
@@ -96,9 +103,25 @@ const latestShownText = Effect.fnUntraced(function* (
     const text = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
     return text === undefined
       ? []
-      : [{ text, at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt) }];
+      : [
+          {
+            text,
+            at: DateTime.toEpochMillis(item.completedAt ?? item.updatedAt),
+            urgent: sentUrgentFromToolItem({ toolName: item.toolName, output: item.output }),
+          },
+        ];
   });
-  return nukoShownText({ chatTurn, replies, sent });
+  // When the run last showed Julio something: a reply to his steer must come after it.
+  const lastAt = Math.max(
+    -Infinity,
+    ...sent.map((entry) => entry.at),
+    ...replies.filter((reply) => reply.text.trim() !== "").map((reply) => reply.at),
+  );
+  // An urgent alert shows what the Bot flagged, not a later reply.
+  const urgent = sent.filter((entry) => entry.urgent);
+  return urgent.length > 0
+    ? { text: nukoShownText({ chatTurn: false, replies, sent: urgent }), urgent: true, lastAt }
+    : { text: nukoShownText({ chatTurn, replies, sent }), urgent: false, lastAt };
 });
 
 /**
@@ -118,8 +141,20 @@ export const nukoMessaged = Effect.fnUntraced(function* (
   runId: RunId,
   startedBy: OrchestrationV2ConversationMessage | undefined,
 ) {
-  const text = yield* latestShownText(projectionStore, threadId, runId, startedBy).pipe(
-    Effect.orElseSucceed(() => undefined),
+  const shown = yield* latestShownText(projectionStore, threadId, runId, startedBy).pipe(
+    Effect.orElseSucceed(() => ({ text: undefined, urgent: false, lastAt: -Infinity })),
   );
-  return nukoMessagedKind(startedBy, nukoStoredPreview(text));
+  const julioJoined = yield* projectionStore
+    .getThreadRecords(threadId, ["messages"], { messageRunIds: [runId], messageRoles: ["user"] })
+    .pipe(
+      Effect.map(({ messages }) =>
+        messages.some(
+          (message) =>
+            nukoIsJulioMessage(message) &&
+            DateTime.toEpochMillis(message.createdAt) <= shown.lastAt,
+        ),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+  return nukoMessagedKind(startedBy, nukoStoredPreview(shown.text), shown.urgent, julioJoined);
 });

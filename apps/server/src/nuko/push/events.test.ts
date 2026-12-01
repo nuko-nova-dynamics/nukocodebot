@@ -211,7 +211,8 @@ it.effect("uses live messages and checks quiet hours again when a send starts", 
         chief: true,
         messagedAt: at,
         messagedKind: "failedNight",
-        notifications: { quietHours: quiet },
+        // With urgent alerts off, even a failed night waits for the end of quiet hours.
+        notifications: { quietHours: quiet, urgent: false },
       }),
     );
 
@@ -223,6 +224,7 @@ it.effect("uses live messages and checks quiet hours again when a send starts", 
     if (alert?.kind !== "alert") throw new Error("Expected an alert");
     assert.equal(alert.payload.body.kind, "failedNight");
     assert.equal(alert.payload.body.botThreadId, botId);
+    assert.equal(alert.payload.aps["interruption-level"], "active");
 
     yield* TestClock.adjust("2 minutes");
     const background = yield* item.read;
@@ -234,6 +236,64 @@ it.effect("uses live messages and checks quiet hours again when a send starts", 
     const shell = shells.get(botId)!;
     shells.set(botId, { ...shell, lastVisitedAt: DateTime.makeUnsafe(baseTime + 1) });
     assert.isNull(yield* item.read);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
+  Effect.gen(function* () {
+    const { setBot, request, next } = yield* setup();
+    const interruption = function* () {
+      const alert = yield* (yield* next).read;
+      if (alert?.kind !== "alert") throw new Error("Expected an alert");
+      return [alert.payload.aps["interruption-level"], alert.payload.aps["relevance-score"]];
+    };
+    const message = (input: Partial<ThreadBotConfig>) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("1 second");
+        yield* setBot(
+          botConfig({ messagedAt: timeText(yield* Clock.currentTimeMillis), ...input }),
+        );
+      });
+
+    yield* message({});
+    assert.deepEqual(yield* interruption(), ["active", 0.2]);
+    yield* message({ messagedPriority: "reply" });
+    assert.deepEqual(yield* interruption(), ["time-sensitive", 0.6]);
+    // A heartbeat's message is list only unless the Bot flags it urgent.
+    yield* message({ messagedListOnly: true, messagedPriority: "urgent" });
+    assert.deepEqual(yield* interruption(), ["time-sensitive", 1]);
+    yield* message({ chief: true, messagedKind: "failedNight" });
+    assert.deepEqual(yield* interruption(), ["time-sensitive", 1]);
+    yield* request({ id: "deploy", threadId: botId, choices: ["accept", "decline"] });
+    assert.deepEqual(yield* interruption(), ["time-sensitive", 0.8]);
+
+    // Julio turned urgent alerts off: everything is an ordinary alert again.
+    yield* message({ messagedPriority: "reply", notifications: { urgent: false } });
+    assert.deepEqual(yield* interruption(), ["active", 0.6]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("lets failures and urgent messages through quiet hours, and nothing else", () =>
+  Effect.gen(function* () {
+    const { setBot, next } = yield* setup();
+    // 23:30 in New York.
+    yield* TestClock.setTime(Date.parse("2026-11-29T04:30:00.000Z"));
+    const notifications = {
+      quietHours: { start: "22:00", end: "07:00", timeZone: "America/New_York" },
+    };
+    const send = function* (input: Partial<ThreadBotConfig>) {
+      yield* TestClock.adjust("1 second");
+      const at = yield* Clock.currentTimeMillis;
+      yield* setBot(botConfig({ messagedAt: timeText(at), notifications, ...input }));
+      return yield* (yield* next).read;
+    };
+
+    assert.equal((yield* send({ messagedPriority: "reply" }))?.kind, "background");
+    const urgent = yield* send({ messagedPriority: "urgent" });
+    assert.equal(urgent?.kind, "alert");
+    // It is not cut short at the start of quiet hours.
+    assert.equal(urgent?.expiration, (yield* Clock.currentTimeMillis) / 1_000 + 5 * 60);
+    assert.equal((yield* send({ chief: true, messagedKind: "failedNight" }))?.kind, "alert");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

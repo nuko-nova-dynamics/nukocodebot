@@ -100,6 +100,8 @@ NUKO_IOS_TESTFLIGHT_GROUP='internal TestFlight group ID'
 NUKO_IOS_APP_STORE_PROFILE="$HOME/.nuko/keys/Nuko_App_Store.mobileprovision"
 NUKO_IOS_DISTRIBUTION_KEY="$HOME/.nuko/keys/nuko-ios-dist.key"
 NUKO_IOS_DISTRIBUTION_CERTIFICATE="$HOME/.nuko/keys/nuko-ios-dist.cer"
+# After the App ID has Time Sensitive Notifications and the profile is regenerated:
+NUKO_IOS_TIME_SENSITIVE=1
 ```
 
 Install the login agent with `scripts/nuko/install-ios-publisher-mac.sh /path/to/nuko /path/to/config`. It runs at 9:30 a.m. local time, an hour after the desktop publisher. Use `launchctl kickstart "gui/$(id -u)/com.nukonova.nuko.ios-publisher"` to run it on demand. Status goes to `~/Library/Application Support/Nuko iOS Publisher/publisher.log` and redacted diagnostics to the `runs` folder beside it.

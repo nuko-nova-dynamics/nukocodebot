@@ -8,6 +8,7 @@ vi.mock("../../scripts/lib/public-config.ts", () => ({
         "APP_VARIANT",
         "NUKO_IOS_AD_HOC",
         "NUKO_IOS_BUILD_NUMBER",
+        "NUKO_IOS_TIME_SENSITIVE",
         "NUKO_EXPO_OWNER",
         "NUKO_EAS_PROJECT_ID",
         "T3CODE_RELAY_URL",
@@ -56,6 +57,19 @@ it("stamps the TestFlight build number and rejects one App Store Connect would r
   await expect(loadConfig("production")).rejects.toThrow(
     "NUKO_IOS_BUILD_NUMBER must be a positive integer.",
   );
+});
+
+it("adds the Time Sensitive entitlement only when the signed App ID has the capability", async () => {
+  const timeSensitive = "com.apple.developer.usernotifications.time-sensitive";
+  vi.stubEnv("NUKO_IOS_AD_HOC", "1");
+  expect((await loadConfig("production")).ios?.entitlements?.[timeSensitive]).toBeUndefined();
+
+  vi.stubEnv("NUKO_IOS_TIME_SENSITIVE", "1");
+  const entitlements = (await loadConfig("production")).ios?.entitlements;
+  expect(entitlements?.[timeSensitive]).toBe(true);
+  expect(entitlements?.["keychain-access-groups"]).toEqual([
+    "$(AppIdentifierPrefix)com.nukonova.nuko",
+  ]);
 });
 
 async function loadConfig(variant: string | undefined) {

@@ -2,6 +2,7 @@ import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import {
   nukoBotMessageKind,
   nukoBotMessageListOnly,
+  nukoBotMessageUrgent,
   type NukoNotifyBotConfig,
   type NukoNotifyKind,
   nukoNotifyDecision,
@@ -61,6 +62,7 @@ export function nukoPresentsWith(
       kind,
       now,
       listOnly: notification === "completion" && nukoBotMessageListOnly(bot.botConfig),
+      urgent: notification === "completion" && nukoBotMessageUrgent(bot.botConfig),
     }) === "notify"
   );
 }

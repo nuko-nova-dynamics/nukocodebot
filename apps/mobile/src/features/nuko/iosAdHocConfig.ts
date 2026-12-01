@@ -39,6 +39,15 @@ export function nukoIosAdHocConfig(config: ExpoConfig, env: Environment): ExpoCo
       ...config.ios,
       associatedDomains: undefined,
       ...(buildNumber ? { buildNumber } : {}),
+      // Signing fails until the App ID has the Time Sensitive Notifications capability.
+      ...(env.NUKO_IOS_TIME_SENSITIVE === "1"
+        ? {
+            entitlements: {
+              ...config.ios?.entitlements,
+              "com.apple.developer.usernotifications.time-sensitive": true,
+            },
+          }
+        : {}),
     },
     updates: { enabled: false },
     plugins: [

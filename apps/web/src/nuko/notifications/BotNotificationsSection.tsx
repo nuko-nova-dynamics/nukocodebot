@@ -12,6 +12,7 @@ import {
   nukoNotifyKindCanBeOff,
   type NukoNotifyLevel,
   nukoNotifyLevel,
+  nukoUrgentAlerts,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
@@ -129,6 +130,27 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
         <p className="text-muted-foreground text-xs">
           <T>Routine results reach you as the Bot's messages.</T>
         </p>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-3">
+            <Label htmlFor="nuko-bot-urgent-alerts">
+              <T>Urgent alerts (Time Sensitive)</T>
+            </Label>
+            <Switch
+              id="nuko-bot-urgent-alerts"
+              size="sm"
+              checked={nukoUrgentAlerts(settings)}
+              disabled={!canWrite}
+              onCheckedChange={(checked) => save({ urgent: checked ? null : false })}
+            />
+          </div>
+          <p className="text-muted-foreground text-xs">
+            <T>
+              Your decisions, replies you're waiting on, failures and messages the Bot marks urgent
+              arrive on iPhone as Time Sensitive. Failures and urgent messages also come through
+              quiet hours.
+            </T>
+          </p>
+        </div>
         <div className="flex items-center justify-between gap-3">
           <Label htmlFor="nuko-bot-quiet-hours">
             <T>Quiet hours</T>

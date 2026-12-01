@@ -3,9 +3,11 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   applyNukoBotNotificationsChange,
   NUKO_BOT_APPROVAL_GRACE_MS,
+  nukoAlertInterruption,
   nukoApprovalSurfacesAt,
   nukoBotMessageKind,
   nukoBotMessageListOnly,
+  nukoBotMessageUrgent,
   nukoInQuietHours,
   nukoNotificationsRefusal,
   nukoNotifyDecision,
@@ -81,6 +83,52 @@ describe("Nuko notification settings", () => {
     expect(
       nukoBotMessageListOnly({ chief: true, messagedKind: "failedNight", messagedListOnly: true }),
     ).toBe(false);
+  });
+
+  it("lets only failures and urgent messages through quiet hours, while urgent alerts are on", () => {
+    const settings = { quietHours: overnight };
+    const decide = (input: { kind: "message" | "failedNight" | "approval"; urgent?: boolean }) =>
+      nukoNotifyDecision({ settings, now: lateEvening, ...input });
+    expect(decide({ kind: "failedNight" })).toBe("notify");
+    expect(decide({ kind: "message", urgent: true })).toBe("notify");
+    expect(decide({ kind: "approval" })).toBe("list");
+    const off = { ...settings, urgent: false };
+    expect(nukoNotifyDecision({ settings: off, kind: "failedNight", now: lateEvening })).toBe(
+      "list",
+    );
+    // Urgency never raises a kind above the level Julio chose.
+    expect(
+      nukoNotifyDecision({
+        settings: { ...settings, message: "list" },
+        kind: "message",
+        now: noon,
+        urgent: true,
+      }),
+    ).toBe("list");
+  });
+
+  it("notifies for a heartbeat's message the Bot flagged urgent, unless urgent alerts are off", () => {
+    const urgent = { messagedListOnly: true, messagedPriority: "urgent" } as const;
+    expect(nukoBotMessageListOnly(urgent)).toBe(false);
+    expect(nukoBotMessageUrgent(urgent)).toBe(true);
+    const off = { ...urgent, notifications: { urgent: false } };
+    expect(nukoBotMessageListOnly(off)).toBe(true);
+    expect(nukoBotMessageUrgent(off)).toBe(false);
+  });
+
+  it("makes an alert Time Sensitive only for what needs Julio now", () => {
+    const level = (input: Omit<Parameters<typeof nukoAlertInterruption>[0], "settings">) =>
+      nukoAlertInterruption({ settings: undefined, ...input }).level;
+    expect(level({ kind: "message" })).toBe("active");
+    expect(level({ kind: "routine" })).toBe("active");
+    expect(level({ kind: "message", priority: "reply" })).toBe("time-sensitive");
+    expect(level({ kind: "message", priority: "urgent" })).toBe("time-sensitive");
+    expect(level({ kind: "question" })).toBe("time-sensitive");
+    expect(level({ kind: "approval" })).toBe("time-sensitive");
+    expect(level({ kind: "failedNight" })).toBe("time-sensitive");
+    expect(nukoAlertInterruption({ settings: { urgent: false }, kind: "failedNight" }).level).toBe(
+      "active",
+    );
   });
 
   it("counts a failed-night mark only on the chief", () => {

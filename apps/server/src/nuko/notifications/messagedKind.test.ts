@@ -20,6 +20,21 @@ describe("nukoMessagedKind", () => {
   });
 });
 
+describe("nukoMessagedKind priority", () => {
+  it("marks a message urgent when the Bot flagged it, and a reply when Julio started the turn", () => {
+    const julio = { id: "m1", createdBy: "user" } as never;
+    const wake = { id: "routine-wake:2", createdBy: "system" } as never;
+    expect(nukoMessagedKind(wake, null, true).nukoBotChain.messagedPriority).toBe("urgent");
+    expect(nukoMessagedKind(julio).nukoBotChain.messagedPriority).toBe("reply");
+    expect(nukoMessagedKind(wake).nukoBotChain.messagedPriority).toBeNull();
+    // Julio steered a heartbeat's turn: a reply, and still list only by the heartbeat's rule.
+    const heartbeat = { id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:3` } as never;
+    const steered = nukoMessagedKind(heartbeat, null, false, true).nukoBotChain;
+    expect(steered.messagedPriority).toBe("reply");
+    expect(steered.messagedListOnly).toBe(true);
+  });
+});
+
 describe("nukoShownText", () => {
   it("keeps a routine's or wake's reply private and previews what it sent", () => {
     expect(

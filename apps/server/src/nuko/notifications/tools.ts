@@ -9,6 +9,7 @@ import {
   nukoNotifyLevel,
   NukoNotifyLevel,
   NukoQuietHours,
+  nukoUrgentAlerts,
   NukoWaitingNotifyLevel,
   OrchestratorMcpFailure,
   ThreadId,
@@ -40,6 +41,7 @@ const NotificationParameters = Schema.Struct({
         "Local start and end as HH:MM and an IANA time zone such as America/New_York. null turns them off.",
     }),
   ),
+  urgent: Schema.optional(Schema.Boolean),
 });
 
 const NotificationSettings = Schema.Struct({
@@ -54,6 +56,7 @@ const NotificationSettings = Schema.Struct({
   quietHours: Schema.NullOr(NukoQuietHours),
   /** Whether it is quiet hours now, when notify works as list. */
   quietNow: Schema.Boolean,
+  urgent: Schema.Boolean,
 });
 
 // The `t3_bot_` prefix lists it to Bots without a tool search, like upstream's Bot tools.
@@ -67,7 +70,7 @@ export const NukoBotNotificationsTool = Tool.make("t3_bot_notifications", {
     SecureRandom.SecureRandom,
   ],
   description:
-    "Read or change what reaches Julio from you. Kinds: message (what you tell him, routine results included), question, approval (one you passed up to him), routine (a routine change waiting for his OK), failedNight (the chief's report of a failed night). Levels: notify (a notification and his list), list (his list only), off (neither; never for question, approval or routine). In quietHours notify works as list. Without changes it only reads. Change only what Julio asked for, in a turn his own message started. The chief may pass another Bot's botThreadId.",
+    "Read or change what reaches Julio from you. Kinds: message (what you tell him, routine results included), question, approval (one you passed up to him), routine (a routine change waiting for his OK), failedNight (the chief's report of a failed night). Levels: notify (a notification and his list), list (his list only), off (neither; never for question, approval or routine). In quietHours notify works as list. urgent (default true): his decisions, replies he is waiting on, failures, and messages you send with send_to_user urgent: true reach his iPhone as Time Sensitive, and failures and urgent messages break through quietHours. Without changes it only reads. Change only what Julio asked for, in a turn his own message started. The chief may pass another Bot's botThreadId.",
   parameters: NotificationParameters,
   success: NotificationSettings,
 })
@@ -103,6 +106,7 @@ const settingsOf = (
   ...(chief ? { failedNight: nukoNotifyLevel(settings, "failedNight") } : {}),
   quietHours: settings?.quietHours ?? null,
   quietNow: nukoInQuietHours(settings?.quietHours, now),
+  urgent: nukoUrgentAlerts(settings),
 });
 
 export const nukoBotNotificationsHandler = McpToolAccess.actsAsCaller(

@@ -5917,6 +5917,8 @@
   "7a13af3c3f13fbcd": "Routine approvals",
   "9a7aa5b36c49c848": "Failed nights",
   "6e45546433aaeccc": "Routine results reach you as the Bot's messages.",
+  "bf37d60fa636f232": "Your decisions, replies you're waiting on, failures and messages the Bot marks urgent arrive as Time Sensitive. Failures and urgent messages also come through quiet hours.",
+  "b4bace403fd927a2": "Urgent alerts (Time Sensitive)",
   "f016dcb3eaa99d50": "In {zone}. Inside them, Notify works as List only.",
   "8ad6415140ec6870": "In {zone}, not this device's {device}. Inside them, Notify works as List only.",
   "ed2a7edf70be6763": "Quiet hours",
