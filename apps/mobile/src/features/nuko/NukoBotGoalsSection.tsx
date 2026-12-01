@@ -129,6 +129,7 @@ export function NukoBotGoalsSection(props: {
   const setChain = useAtomCommand(threadEnvironment.setNukoBotChain, { reportFailure: false });
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
   const nowMs = useNowMinuteMs();
   const bot = shells.find(
     (shell) =>
@@ -157,12 +158,14 @@ export function NukoBotGoalsSection(props: {
     });
   // The draft stays until the server takes it, so a refused goal is not lost.
   const add = (thenClose: boolean) => {
+    if (saving) return;
     const trimmed = text.trim();
     if (trimmed === "") {
       if (thenClose) setAdding(false);
       return;
     }
     const at = new Date().toISOString();
+    setSaving(true);
     void save({
       addGoal: {
         id: uuidv4().slice(0, 8),
@@ -174,6 +177,7 @@ export function NukoBotGoalsSection(props: {
         changedAt: at,
       },
     }).then((saved) => {
+      setSaving(false);
       if (!saved) return;
       setText("");
       if (thenClose) setAdding(false);
@@ -199,6 +203,7 @@ export function NukoBotGoalsSection(props: {
               value={text}
               maxLength={NUKO_BOT_GOAL_TEXT_MAX_CHARS}
               onChangeText={setText}
+              editable={!saving}
               onSubmitEditing={() => add(false)}
               returnKeyType="done"
               submitBehavior="submit"
