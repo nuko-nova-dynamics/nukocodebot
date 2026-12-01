@@ -1096,6 +1096,41 @@ it.effect("ends a Bot's provider session only when its home project changes", ()
     });
     assert.deepEqual(yield* sessions, []);
     assert.isUndefined((yield* projections.getThread(threadId)).botConfig?.homeProject);
+
+    // A starting turn has resolved its folder before any session is recorded, so it blocks a change.
+    yield* projections.apply({
+      id: EventId.make("home-bot:run"),
+      type: "run.created",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: RunId.make("run:home-bot"),
+        threadId,
+        ordinal: 1,
+        providerInstanceId: instanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make("message:home-bot"),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "starting",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    });
+    const refused = yield* orchestrator
+      .dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("home-while-starting"),
+        threadId,
+        nukoBotChain: { homeProject: home },
+      })
+      .pipe(Effect.flip);
+    assert.include(String(refused.cause ?? refused.message), "Stop the Bot's current turn");
+    assert.isUndefined((yield* projections.getThread(threadId)).botConfig?.homeProject);
   }).pipe(Effect.provide(layerTest)),
 );
 
