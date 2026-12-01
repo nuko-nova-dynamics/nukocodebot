@@ -40,6 +40,11 @@ workers stay out of the thread list.
   Bot is reminded; if it is still quiet after an hour, it shows under **Needs you** as finished,
   not reported, and your phone notifies you as it would for a message from that Bot. Open the
   work, open the Bot to ask, or dismiss it.
+- **Goals** on the Bot's page are lasting aims it works toward, such as "Keep the release notes
+  current", each with a priority and an optional due date. Add, complete, reopen or remove them
+  there, or tell the Bot; it can also add its own and complete one once it is met. A goal you set
+  can be reworded, rescheduled or dropped only when you ask, though the Bot may mark it done. A
+  Bot that others report to sees their open goals too.
 - A Bot reads text files and lists folders itself, on its own machine or on a machine linked with
   full access, so it can read a report a worker wrote to a file. It reads a large file in parts. It
   never opens keys, `.env` files, tools' token files or browser profiles, and it hides secrets it

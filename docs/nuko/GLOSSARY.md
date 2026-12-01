@@ -36,6 +36,10 @@ _Avoid_: Backup server, replica
 A body of work a bot looks after. A bot may have several projects or none.
 _Avoid_: Workspace, repo (a project may contain no repository)
 
+**Goal**:
+A lasting aim on a bot's list, with a priority and maybe a due date, that the bot works toward until it is done. Work the bot has already started is open work, not a goal.
+_Avoid_: Task, todo, backlog item
+
 **Thread**:
 One piece of work with a start and an end, inside a project. A bot starts threads; a thread is never a bot.
 _Avoid_: Chat (reserved for a bot's one continuing conversation), session, run

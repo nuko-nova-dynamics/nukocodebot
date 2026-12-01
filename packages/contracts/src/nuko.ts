@@ -14,9 +14,16 @@ import {
   nukoBotProjectsAfter,
   nukoSameProject,
 } from "./nuko/botProjects.ts";
+import {
+  NukoBotGoal,
+  NukoBotGoalChange,
+  NukoBotGoalId,
+  nukoBotGoalsAfter,
+} from "./nuko/botGoals.ts";
 import { NukoBotNotifications, nukoNotificationsRefusal } from "./nuko/notifications.ts";
 import { type NukoOpenWorkItem, NukoOpenWorkList } from "./nuko/openWork.ts";
 
+export * from "./nuko/botGoals.ts";
 export * from "./nuko/botProjects.ts";
 export * from "./nuko/notifications.ts";
 export * from "./nuko/openWork.ts";
@@ -84,6 +91,8 @@ export const NukoBotChainFields = {
   messagePreview: Schema.optional(NukoBotMessagePreview),
   /** The projects it looks after. Absent: none, and the Bot behaves as one without a list. */
   projects: Schema.optional(Schema.Array(NukoBotProject)),
+  /** Its standing goals and the few it settled last. Absent: none. */
+  goals: Schema.optional(Schema.Array(NukoBotGoal)),
   /** Only the server sets it: what the Bot's running turn last said it is doing. */
   progress: Schema.optional(NukoBotProgress),
   /** Only the server sets it: the threads the Bot owes Julio a result for. */
@@ -111,6 +120,10 @@ export const NukoBotChainUpdate = Schema.Struct({
   messagePreview: Schema.optional(Schema.NullOr(NukoBotMessagePreview)),
   addProject: Schema.optional(NukoBotProject),
   removeProject: Schema.optional(NukoBotProject),
+  /** Each changes one goal, so two edits at once cannot undo each other. */
+  addGoal: Schema.optional(NukoBotGoal),
+  changeGoal: Schema.optional(NukoBotGoalChange),
+  removeGoal: Schema.optional(NukoBotGoalId),
   /** Only the server sets it, on its own. */
   progress: Schema.optional(Schema.NullOr(NukoBotProgress)),
   /** Only the server sets it, on its own. Replaces the whole list; null or empty clears it. */
@@ -130,6 +143,7 @@ export interface NukoChainConfig {
   readonly messagedListOnly?: true | undefined;
   readonly messagePreview?: string | undefined;
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
+  readonly goals?: ReadonlyArray<NukoBotGoal> | undefined;
   readonly progress?: NukoBotProgress | undefined;
   readonly openWork?: ReadonlyArray<NukoOpenWorkItem> | undefined;
   readonly openWorkHidden?: number | undefined;
@@ -243,6 +257,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     messagedListOnly: oldMessagedListOnly,
     messagePreview: oldMessagePreview,
     projects: oldProjects,
+    goals: oldGoals,
     progress: oldProgress,
     openWork: oldOpenWork,
     openWorkHidden: oldOpenWorkHidden,
@@ -267,6 +282,11 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     add: update.addProject,
     remove: update.removeProject,
   });
+  const goals = nukoBotGoalsAfter(oldGoals, {
+    add: update.addGoal,
+    change: update.changeGoal,
+    remove: update.removeGoal,
+  });
   return {
     ...rest,
     ...(reportsTo == null ? {} : { reportsTo }),
@@ -278,6 +298,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(messagedListOnly == null ? {} : { messagedListOnly }),
     ...(messagePreview == null ? {} : { messagePreview }),
     ...(projects.length === 0 ? {} : { projects }),
+    ...(goals.length === 0 ? {} : { goals }),
     ...(progress == null ? {} : { progress }),
     ...(openWork == null || openWork.length === 0 ? {} : { openWork }),
     ...(openWorkHidden == null || openWorkHidden <= 0 ? {} : { openWorkHidden }),

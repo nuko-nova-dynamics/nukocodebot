@@ -51,6 +51,7 @@ import { BotRoutinesSection } from "../nuko/routines/BotRoutinesSection"; // nuk
 import { BotAvatar } from "./BotAvatar";
 import { useBotBoard } from "./useBotBoard";
 import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
+import { NukoBotGoalsSection } from "../nuko/NukoBotGoalsSection"; // nuko: the Bot's goals
 import { NukoBotProjectsSection } from "../nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
 import { BotNotificationsSection } from "../nuko/notifications/BotNotificationsSection"; // nuko:
 import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotProfile"; // nuko:
@@ -153,6 +154,7 @@ function PaneScroll({
 /** A page of the Bot's details beyond the overview. */
 type DetailsPage =
   | "edit"
+  | "goals"
   | "routines"
   | "computer"
   | "instructions"
@@ -187,10 +189,12 @@ function BotOverview(props: {
   const board = useBotBoard(props.threadRef);
   const facts = useNukoBotDetailsFacts(props.bot, props.threadRef, board); // nuko:
   const notes = props.files === null ? null : props.files.notes.length;
+  const openGoals = (botConfig?.goals ?? []).filter((goal) => goal.state === "open").length;
 
   if (page !== null) {
     const titles: Record<DetailsPage, string> = {
       edit: gt("Edit", { $context: "title of the page that edits a Bot's look and place" }),
+      goals: gt("Goals"),
       routines: gt("Routines"),
       computer: gt("Computer", { $context: "the machine a Bot runs on" }),
       instructions: gt("Instructions"),
@@ -223,6 +227,10 @@ function BotOverview(props: {
                   <NukoBotChainSection threadRef={props.threadRef} canWrite={props.canWrite} />
                 }
               </>
+            ) : null}
+            {page === "goals" ? (
+              // nuko: the Bot's standing goals.
+              <NukoBotGoalsSection threadRef={props.threadRef} canWrite={props.canWrite} />
             ) : null}
             {page === "routines" ? (
               // nuko: the Bot's routines.
@@ -300,6 +308,12 @@ function BotOverview(props: {
           />
         }
         <ListSection>
+          <ListRow
+            icon="target"
+            label={gt("Goals")}
+            detail={openGoals === 0 ? undefined : String(openGoals)}
+            onPress={() => setPage("goals")}
+          />
           <ListRow
             icon="calendar.badge.clock"
             label={gt("Routines")}

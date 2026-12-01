@@ -3,6 +3,7 @@ import {
   type NukoBotChainUpdate,
   type NukoNamedChainBot,
   nukoBotChainRefusal,
+  nukoBotGoalsRefusal,
   nukoChainOfConfig,
   nukoChief,
   nukoIsBot,
@@ -28,6 +29,7 @@ import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { NukoAuthorityEditor } from "./actsForMe.ts";
 import { nukoBotRoster } from "./botRoster.ts";
+import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
@@ -108,7 +110,13 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   ) {
     return yield* Effect.fail("Change a Bot's place in the chain on its own.");
   }
-  // Notification settings and the message mark do not touch the chain, so no roster is read.
+  const goalsRefusal = nukoBotGoalsRefusal(thread.botConfig.goals, {
+    add: settings.addGoal,
+    change: settings.changeGoal,
+    remove: settings.removeGoal,
+  });
+  if (goalsRefusal !== null) return yield* Effect.fail(goalsRefusal);
+  // Notification settings, goals and the message mark do not touch the chain, so no roster is read.
   if (
     settings.reportsTo === undefined &&
     settings.title === undefined &&
@@ -342,7 +350,7 @@ const ChainBot = Schema.Struct({
   title: Schema.optional(Schema.String),
 });
 
-/** What t3_bot_memory_read adds: the Bot's own title, its place in the chain, and its projects. */
+/** What t3_bot_memory_read adds: the Bot's own title, its place in the chain, projects and goals. */
 export const NukoMemoryReadFields = {
   actsForMe: Schema.optional(Schema.Literal(true)),
   title: Schema.optional(Schema.String),
@@ -350,6 +358,7 @@ export const NukoMemoryReadFields = {
   reportsTo: Schema.optional(ChainBot),
   reportsToYou: Schema.optional(Schema.Array(ChainBot)),
   ...NukoMemoryReadProjectFields,
+  ...NukoMemoryReadGoalFields,
   /** Threads you started or handed work to that you still owe Julio a result for. */
   openWork: Schema.optional(Schema.Array(NukoOpenWorkItem)),
 };
@@ -391,6 +400,7 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
     ...(manager === undefined ? {} : { reportsTo: chainBot(manager) }),
     ...(reports.length === 0 ? {} : { reportsToYou: reports.map(chainBot) }),
     ...(yield* nukoMemoryReadProjects(me, roster, scope.environmentId)),
+    ...nukoMemoryReadGoals(me, roster),
     ...nukoMemoryReadOpenWork(me.botConfig?.openWork),
     ...(me.botConfig?.actsForMe === true ? { actsForMe: true as const } : {}),
   };

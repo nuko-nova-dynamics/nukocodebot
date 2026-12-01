@@ -11,6 +11,7 @@ import { BotNotificationsSection } from "../notifications/BotNotificationsSectio
 import { BotRoutinesSection } from "../routines/BotRoutinesSection";
 import { NukoBotStandby } from "../standby/NukoBotStandby";
 import { NukoBotAvatarPicker } from "./NukoBotAvatarPicker";
+import { NukoBotGoals } from "./NukoBotGoals";
 import { NukoBotLibrary } from "./NukoBotLibrary";
 import { NukoBotOpenWork } from "./NukoBotOpenWork";
 import { useNukoRoutineFocus } from "./botPanelFocus";
@@ -20,7 +21,7 @@ type Tab = "activity" | "library" | "settings";
 const AVATAR_PX = 64;
 
 /**
- * A Bot's panel: its avatar and name, then what it does (routines, where it runs, open work,
+ * A Bot's panel: its avatar and name, then what it does (goals, routines, where it runs, open work,
  * workers), what it has made (pages and media), and how it is set up (instructions, chain,
  * projects, alerts).
  */
@@ -77,6 +78,7 @@ export function NukoBotPanel(props: {
           ))}
         </Tabs.List>
         <Tabs.Panel value="activity" keepMounted>
+          <NukoBotGoals threadRef={props.threadRef} />
           <BotRoutinesSection threadRef={props.threadRef} />
           <ThreadDetailsSection headingId="bot-board-computer" title={gt("Computer")}>
             <div className="px-2.5">
