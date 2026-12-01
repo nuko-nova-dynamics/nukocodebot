@@ -5,6 +5,7 @@ import {
   EventId,
   type MilestoneEvent,
   type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2Command,
   ProjectId,
   RunId,
@@ -85,7 +86,8 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
           ? command.threadId
           : `unexpected ${command.type}`,
       );
-    return { ended, onRunSettled: moves.onRunSettled };
+    const ids = () => sent.map((command) => command.commandId);
+    return { ended, ids, onRunSettled: moves.onRunSettled, onDomainEvent: moves.onDomainEvent };
   });
 
 /** The Bots whose sessions end after these project events. */
@@ -131,5 +133,30 @@ it.effect("retries a Bot that was mid-turn when its home moved, once that turn e
     // Done once: a later turn of the same Bot sends nothing more.
     yield* onRunSettled(settled("bot:mwa"));
     assert.deepEqual(ended(), ["bot:mwa"]);
+  }),
+);
+
+const commandDone = (threadId: string, id: string, status: "running" | "completed") =>
+  ({
+    id: EventId.make(id),
+    type: "turn-item.updated",
+    threadId: ThreadId.make(threadId),
+    payload: { type: "command_execution", status },
+  }) as unknown as OrchestrationV2DomainEvent;
+
+it.effect("retries when background work ends after the turn, with a fresh command each try", () =>
+  Effect.gen(function* () {
+    const busy = new Set(["bot:mwa"]);
+    const moves = yield* follow([event(1, "project.deleted", mwa)], busy);
+    // The turn settles while its background command still runs, so the retry is refused again.
+    yield* moves.onRunSettled(settled("bot:mwa"));
+    yield* moves.onDomainEvent(commandDone("bot:mwa", "item:still-running", "running"));
+    assert.deepEqual(moves.ended(), []);
+    busy.clear();
+    yield* moves.onDomainEvent(commandDone("bot:docs", "item:other-bot", "completed"));
+    assert.deepEqual(moves.ended(), []);
+    yield* moves.onDomainEvent(commandDone("bot:mwa", "item:done", "completed"));
+    assert.deepEqual(moves.ended(), ["bot:mwa"]);
+    assert.deepEqual(moves.ids(), ["nuko-home-moved:bot:mwa:event:item:done"]);
   }),
 );

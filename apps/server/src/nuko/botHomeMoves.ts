@@ -2,11 +2,13 @@ import {
   type ApplicationStoredEvent,
   CommandId,
   type MilestoneEvent,
+  type OrchestrationV2DomainEvent,
   nukoIsBot,
   nukoSameProject,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -69,11 +71,20 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
     event.type === "thread.run_settled" && event.threadId !== null && pending.has(event.threadId)
       ? endSessions(event.threadId, `settled:${event.runId}`)
       : Effect.void;
+  // Background work can outlive the turn and ends without another settle; each try gets its own id.
+  const onDomainEvent = (event: OrchestrationV2DomainEvent) =>
+    pending.has(event.threadId) &&
+    (event.type === "run.updated" ||
+      event.type === "subagent.updated" ||
+      event.type === "provider-thread.updated" ||
+      (event.type === "turn-item.updated" && turnItemUpdateCanEndBackgroundWork(event.payload)))
+      ? endSessions(event.threadId, `event:${event.id}`)
+      : Effect.void;
 
   const events = yield* Effect.serviceOption(OrchestrationEventStore.OrchestrationEventStore);
   const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   if (Option.isNone(events) || Option.isNone(environment))
-    return { follow: Effect.void, onRunSettled };
+    return { follow: Effect.void, onRunSettled, onDomainEvent };
   const here = yield* environment.value.getEnvironmentId;
   const afterSequence = yield* events.value.latestApplicationSequence.pipe(
     Effect.orElseSucceed(() => 0),
@@ -92,5 +103,5 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
     events.value.streamApplicationEvents({ afterSequence }),
     (event) => onEvent(event).pipe(Effect.ignoreCause({ log: true })),
   ).pipe(Effect.ignoreCause({ log: true }));
-  return { follow, onRunSettled };
+  return { follow, onRunSettled, onDomainEvent };
 });

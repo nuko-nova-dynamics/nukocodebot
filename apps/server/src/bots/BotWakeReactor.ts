@@ -102,6 +102,7 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
           Effect.andThen(nukoProgress.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
+          Effect.andThen(nukoHomeMoves.onDomainEvent(event)), // nuko:
           Effect.andThen(bots.settledAfterBackgroundWork(event)),
           Effect.flatMap((settled) =>
             settled === undefined ? Effect.void : applyWorkerEnd(settled),
