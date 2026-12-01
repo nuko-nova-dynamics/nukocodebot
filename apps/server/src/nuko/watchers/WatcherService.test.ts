@@ -4,16 +4,18 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { ServerActivation } from "../../serverActivation.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "../routines/RoutineTestkit.ts";
-import type { WatchCommand } from "./sources.ts";
+import { behestCommand, type WatchCommand } from "./sources.ts";
 import * as WatcherService from "./WatcherService.ts";
 
-/** A world whose source CLIs answer from `answer`, recording each command. */
+/** A world whose sources answer from `answer`, recording each read as its CLI command. */
 const setup = () => {
   const world = makeRoutineWorld();
   const commands: Array<WatchCommand> = [];
@@ -22,8 +24,11 @@ const setup = () => {
   } = {
     answer: () => Effect.succeed("[]"),
   };
+  const answer = (command: WatchCommand) =>
+    Effect.suspend(() => (commands.push(command), state.answer(command)));
   const runner = Layer.succeed(WatcherService.WatchRunner)({
-    run: (command) => Effect.suspend(() => (commands.push(command), state.answer(command))),
+    run: answer,
+    behestEvents: (after) => answer(behestCommand(after)),
   });
   const run = <A, E>(
     body: Effect.Effect<
@@ -498,6 +503,187 @@ it.effect("skips one event too large for the run's prompt and names it", () => {
       yield* TestClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_3");
+    }),
+  );
+});
+
+/** A world reading Behest over HTTP from `api`, with `mcpServers` as the server's settings. */
+const setupHttp = (
+  mcpServers: Record<string, unknown>,
+  api: (request: HttpClientRequest.HttpClientRequest) => Response,
+) => {
+  const world = makeRoutineWorld();
+  const requests: Array<HttpClientRequest.HttpClientRequest> = [];
+  const cliCommands: Array<WatchCommand> = [];
+  const http = Layer.succeed(HttpClient.HttpClient)(
+    HttpClient.make((request) =>
+      Effect.sync(() => {
+        requests.push(request);
+        return HttpClientResponse.fromWeb(request, api(request));
+      }),
+    ),
+  );
+  const runner = WatcherService.makeRunnerLayer((command) =>
+    Effect.suspend(() => {
+      cliCommands.push(command);
+      return Effect.fail(
+        new WatcherService.WatchRunError({
+          message: `${command.command} failed: spawn ${command.command} ENOENT`,
+          notInstalled: true,
+        }),
+      );
+    }),
+  ).pipe(
+    Layer.provide(http),
+    Layer.provide(
+      ServerSettings.layerTest({ mcpServers } as Parameters<typeof ServerSettings.layerTest>[0]),
+    ),
+  );
+  const run = <A, E>(
+    body: Effect.Effect<
+      A,
+      E,
+      WatcherService.WatcherService | RoutineService.RoutineService | SqlClient.SqlClient
+    >,
+  ) =>
+    body.pipe(
+      Effect.provide(
+        WatcherService.layer.pipe(Layer.provide(runner), Layer.provideMerge(world.layer)),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  return { world, requests, cliCommands, run };
+};
+
+const TOKEN = "pm_agent_secret_123";
+const behestServer = (authorization: string) => ({
+  behest: {
+    enabled: true,
+    transport: {
+      type: "http",
+      url: "https://atmybehest.com/mcp",
+      headers: [{ name: "Authorization", value: authorization, sensitive: true }],
+    },
+  },
+});
+
+it.effect(
+  "reads Behest over HTTP with the token saved for its MCP server, from its own cursor",
+  () => {
+    let answer = { events: [] as Array<unknown>, cursor: 30 };
+    const { world, requests, cliCommands, run } = setupHttp(behestServer(TOKEN), () =>
+      Response.json(answer),
+    );
+    return run(
+      Effect.gen(function* () {
+        const { routines, watchers } = yield* services;
+        const routine = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "AHF mail",
+            prompt: "Look at:\n{{body}}",
+            schedule: { type: "webhook" },
+          },
+          { kind: "bot" },
+        );
+        yield* watchers.save({
+          taskId: routine.task.id,
+          botThreadId: botId,
+          source: { type: "behest" },
+          filters: [{ path: "body.type", op: "equals", value: "triage.matched" }],
+        });
+        assert.strictEqual(
+          requests[0]!.url,
+          "https://atmybehest.com/api/v1/events?after=latest&limit=100",
+        );
+        assert.strictEqual(requests[0]!.headers.authorization, `Bearer ${TOKEN}`);
+
+        yield* TestClock.adjust("1 minute");
+        answer = {
+          events: [
+            behestEvent(31, "mail.arrived", "Invoice"),
+            behestEvent(32, "triage.matched", "Board packet"),
+          ],
+          cursor: 32,
+        };
+        yield* pollAndLaunch(world);
+        assert.strictEqual(
+          requests[1]!.url,
+          "https://atmybehest.com/api/v1/events?after=30&limit=100",
+        );
+        const text = world.launched[0]!.initialMessage!.text;
+        assert.include(text, "behest:evt_32");
+        assert.notInclude(text, "behest:evt_31");
+        assert.notInclude(text, TOKEN);
+        assert.lengthOf(cliCommands, 0);
+
+        // The next read starts past what the run took.
+        yield* TestClock.adjust("1 minute");
+        yield* watchers.pollDue();
+        yield* settleLastRun(world);
+        yield* TestClock.adjust("1 hour");
+        answer = { events: [], cursor: 32 };
+        yield* watchers.pollDue();
+        assert.lengthOf(requests, 3);
+        assert.strictEqual(
+          requests.at(-1)!.url,
+          "https://atmybehest.com/api/v1/events?after=32&limit=100",
+        );
+      }),
+    );
+  },
+);
+
+it.effect("says the token is missing when no Behest MCP server holds one and no CLI exists", () => {
+  const { requests, cliCommands, run } = setupHttp({}, () => Response.json({}));
+  return run(
+    Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "{{body}}", schedule: { type: "webhook" } },
+        { kind: "bot" },
+      );
+      const error = yield* watchers
+        .save({ taskId: routine.task.id, botThreadId: botId, source: { type: "behest" } })
+        .pipe(Effect.flip);
+      assert.include(error.message, "No Behest token is saved on this server.");
+      assert.lengthOf(requests, 0);
+      assert.strictEqual(cliCommands[0]!.command, "behest");
+    }),
+  );
+});
+
+it.effect("names a refused token in the watcher's error without printing it", () => {
+  let status = 200;
+  const { requests, run } = setupHttp(behestServer(`Bearer ${TOKEN}`), () =>
+    status === 200
+      ? Response.json({ events: [], cursor: 5 })
+      : Response.json(
+          { error: { code: "unauthorized", message: `Token ${TOKEN} is not valid` } },
+          { status },
+        ),
+  );
+  return run(
+    Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "{{body}}", schedule: { type: "webhook" } },
+        { kind: "bot" },
+      );
+      yield* watchers.save({
+        taskId: routine.task.id,
+        botThreadId: botId,
+        source: { type: "behest" },
+      });
+      assert.strictEqual(requests[0]!.headers.authorization, `Bearer ${TOKEN}`);
+      status = 401;
+      yield* TestClock.adjust("1 minute");
+      yield* (yield* WatcherService.WatcherService).pollDue();
+      const lastError = (yield* watcherOf(routine.task.id)).lastError!;
+      assert.include(lastError, "Behest answered 401.");
+      assert.include(lastError, "Check the Behest token");
+      assert.notInclude(lastError, TOKEN);
     }),
   );
 });

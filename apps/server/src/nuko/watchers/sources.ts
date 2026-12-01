@@ -1,4 +1,4 @@
-import type { ScheduledTaskWebhookFilter } from "@t3tools/contracts";
+import type { McpServerConfig, ScheduledTaskWebhookFilter } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -163,10 +163,60 @@ export const behestCommand = (after: number | "latest"): WatchCommand => ({
   args: ["events", "poll", "--after", String(after), "--limit", String(BEHEST_PAGE), "--json"],
 });
 
+/** Where the watcher reads Behest over HTTP, and the header it signs in with. */
+export interface BehestAccess {
+  readonly apiBase: string;
+  readonly authorization: string;
+}
+
+const BEHEST_HOST = "atmybehest.com";
+
+/**
+ * Behest's API, signed in with the agent token saved for its MCP server: the server named
+ * `behest`, else one at atmybehest.com. `null` when no such server holds a usable token; a header
+ * naming an environment variable does not count.
+ */
+export const behestAccess = (
+  mcpServers: Readonly<Record<string, McpServerConfig>>,
+): BehestAccess | null => {
+  const usable = Object.entries(mcpServers).flatMap(([name, server]) => {
+    if (server.transport.type !== "http") return [];
+    const value = server.transport.headers
+      .find((header) => header.name.toLowerCase() === "authorization")
+      ?.value.trim();
+    if (value === undefined || value === "" || value.includes("${")) return [];
+    let url: URL;
+    try {
+      url = new URL(server.transport.url);
+    } catch {
+      return [];
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") return [];
+    return [
+      {
+        name,
+        host: url.hostname,
+        access: {
+          apiBase: `${url.origin}/api`,
+          authorization: /^bearer\s/iu.test(value) ? value : `Bearer ${value}`,
+        },
+      },
+    ];
+  });
+  const found =
+    usable.find(({ name }) => name.toLowerCase() === "behest") ??
+    usable.find(({ host }) => host === BEHEST_HOST);
+  return found?.access ?? null;
+};
+
+/** Events after `after`, answered at once (no long poll), as `{events, cursor}`. */
+export const behestEventsUrl = (apiBase: string, after: number | "latest") =>
+  `${apiBase}/v1/events?after=${after}&limit=${BEHEST_PAGE}`;
+
 export const readBehest = (stdout: string): WatchRead => {
   const answer = record(JSON.parse(stdout) as unknown);
   if (!Array.isArray(answer.events) || typeof answer.cursor !== "number") {
-    throw new Error("behest events poll did not return events and a cursor.");
+    throw new Error("Behest did not return events and a cursor.");
   }
   const events: Array<WatchRead["events"][number]> = [];
   for (const raw of answer.events) {

@@ -64,8 +64,9 @@ workers stay out of the thread list.
   minute without running a model, and starts the routine only for events that pass the Bot's
   filters, at most a set number of times a day (12 unless you ask for another number) and, unless
   you allow more on the Bot's page, at most hourly. The run treats the event's text as data: it
-  never sends, replies or pays because of it. GitHub uses the server's `gh` sign-in; Behest uses
-  the `behest` command's sign-in on the server.
+  never sends, replies or pays because of it. GitHub uses the server's `gh` sign-in. Behest uses
+  the agent token saved for Behest's [MCP server](tools.md), or, without one, the `behest`
+  command's sign-in on the server.
 - A Bot's **heartbeat** is a routine that looks around its area every hour: its open work, its
   workers, its other routines, Nuko's nightly jobs, linked machines and pull requests in the
   projects it looks after. Its job text is the checklist it works from; edit it like any routine.

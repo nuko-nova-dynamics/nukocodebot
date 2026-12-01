@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
-import { eventMatches, readBehest, readGithub } from "./sources.ts";
+import { behestAccess, eventMatches, readBehest, readGithub } from "./sources.ts";
 
 const issue = (number: number, updatedAt: string, fields: Record<string, unknown> = {}) => ({
   number,
@@ -80,4 +80,31 @@ it("filters an event with the webhook filter language, reading it as the body", 
   );
   assert.isFalse(eventMatches([{ path: "body.type", op: "equals", value: "mail.arrived" }], event));
   assert.isTrue(eventMatches([], event));
+});
+
+it("finds Behest's token on its MCP server, by name or by host", () => {
+  const server = (url: string, value: string) => ({
+    enabled: true,
+    transport: {
+      type: "http" as const,
+      url,
+      headers: [{ name: "authorization", value, sensitive: true }],
+    },
+  });
+  assert.deepStrictEqual(behestAccess({ mail: server("https://atmybehest.com/mcp", "pm_1") }), {
+    apiBase: "https://atmybehest.com/api",
+    authorization: "Bearer pm_1",
+  });
+  assert.deepStrictEqual(
+    behestAccess({ behest: server("https://mail.example.com/mcp", "") }),
+    null,
+  );
+  // A named server with no usable token does not hide one saved on another Behest entry.
+  assert.deepStrictEqual(
+    behestAccess({
+      behest: server("https://atmybehest.com/mcp", "Bearer ${BEHEST}"),
+      mail: server("https://atmybehest.com/mcp", "Bearer pm_2"),
+    }),
+    { apiBase: "https://atmybehest.com/api", authorization: "Bearer pm_2" },
+  );
 });

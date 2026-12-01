@@ -14,14 +14,17 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { renderWebhookPrompt } from "../../scheduledTasks/webhookTemplate.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { nukoLoginPath } from "../loginPath.ts";
 import {
   activeOccurrences,
@@ -32,8 +35,11 @@ import {
 } from "../routines/routineStore.ts";
 import { webhookApproved } from "../routines/routineTriggers.ts";
 import {
+  type BehestAccess,
   batchBody,
+  behestAccess,
   behestCommand,
+  behestEventsUrl,
   eventMatches,
   githubCommand,
   githubStart,
@@ -74,12 +80,17 @@ export class WatcherError extends Schema.TaggedError<WatcherError>()("NukoWatche
 
 export class WatchRunError extends Schema.TaggedError<WatchRunError>()("NukoWatchRunError", {
   message: Schema.String,
+  /** The source's command is not on the server's PATH. */
+  notInstalled: Schema.optional(Schema.Boolean),
 }) {}
 
-/** Runs a source's CLI and returns its stdout. Tests replace it. */
+/** Reads a source: its CLI's stdout, or Behest's events as `{events, cursor}`. Tests replace it. */
 export class WatchRunner extends Context.Service<
   WatchRunner,
-  { readonly run: (command: WatchCommand) => Effect.Effect<string, WatchRunError> }
+  {
+    readonly run: (command: WatchCommand) => Effect.Effect<string, WatchRunError>;
+    readonly behestEvents: (after: number | "latest") => Effect.Effect<string, WatchRunError>;
+  }
 >()("t3/nuko/watchers/WatcherService/WatchRunner") {}
 
 const RUN_TIMEOUT_MS = 60_000;
@@ -95,18 +106,116 @@ const execute = (command: WatchCommand, path: string) =>
         const detail = String(stderr).trim().split("\n").at(-1) ?? "";
         resume(
           Effect.fail(
-            new WatchRunError({ message: `${command.command} failed: ${detail || error.message}` }),
+            new WatchRunError({
+              message: `${command.command} failed: ${detail || error.message}`,
+              ...((error as NodeJS.ErrnoException).code === "ENOENT" ? { notInstalled: true } : {}),
+            }),
           ),
         );
       },
     );
   });
 
-export const runnerLayer = Layer.succeed(WatchRunner)({
-  run: Effect.fn("WatchRunner.run")(function* (command) {
+const NO_BEHEST_TOKEN =
+  "No Behest token is saved on this server. Add Behest's MCP server (https://atmybehest.com/mcp) with the agent token in its Authorization header to watch Behest.";
+
+const decodeBehestPage = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      events: Schema.Array(Schema.Unknown),
+      cursor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    }),
+  ),
+);
+
+/**
+ * One read of Behest's events over HTTP. The token goes only in the header: error text never
+ * carries it, and a redirect, which could take it to another origin, is refused.
+ */
+const fetchBehestEvents = Effect.fn("WatchRunner.fetchBehestEvents")(
+  function* (access: BehestAccess, after: number | "latest") {
+    // Scoped, so a response left unread (an error status) closes its connection.
+    const http = HttpClient.withScope(yield* HttpClient.HttpClient);
+    const token = access.authorization.replace(/^bearer\s+/iu, "");
+    const fail = (message: string) =>
+      new WatchRunError({ message: token === "" ? message : message.replaceAll(token, "[token]") });
+    const response = yield* http
+      .execute(
+        HttpClientRequest.get(behestEventsUrl(access.apiBase, after)).pipe(
+          HttpClientRequest.setHeader("Authorization", access.authorization),
+          HttpClientRequest.acceptJson,
+        ),
+      )
+      .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        Effect.mapError((error) => fail(`Could not reach Behest: ${error.message}`)),
+      );
+    if (response.status === 401 || response.status === 403) {
+      return yield* fail(
+        `Behest answered ${response.status}. Check the Behest token saved for its MCP server.`,
+      );
+    }
+    if (response.status < 200 || response.status >= 300) {
+      return yield* fail(`Behest answered ${response.status}.`);
+    }
+    const text = yield* response.text.pipe(
+      Effect.mapError(() => fail("Could not read Behest's answer.")),
+    );
+    if (Option.isNone(decodeBehestPage(text)))
+      return yield* fail("Behest did not return events and a cursor.");
+    return text;
+  },
+  Effect.scoped,
+  Effect.timeoutOrElse({
+    duration: "30 seconds",
+    orElse: () =>
+      Effect.fail(new WatchRunError({ message: "Behest did not answer within 30 seconds." })),
+  }),
+);
+
+/**
+ * Behest is read over HTTP with the token saved for its MCP server; without one, through the
+ * `behest` CLI when the server has it. `run` executes a CLI command.
+ */
+export const makeRunnerLayer = (
+  run: (command: WatchCommand) => Effect.Effect<string, WatchRunError>,
+) =>
+  Layer.effect(
+    WatchRunner,
+    Effect.gen(function* () {
+      const settings = yield* ServerSettingsService;
+      const http = yield* HttpClient.HttpClient;
+      const behestEvents = Effect.fn("WatchRunner.behestEvents")(function* (
+        after: number | "latest",
+      ) {
+        const current = yield* settings.getSettings.pipe(
+          Effect.mapError(
+            () => new WatchRunError({ message: "Could not read the server's settings." }),
+          ),
+        );
+        const access = behestAccess(current.mcpServers);
+        if (access === null) {
+          return yield* run(behestCommand(after)).pipe(
+            Effect.catchIf(
+              (error) => error.notInstalled === true,
+              () => Effect.fail(new WatchRunError({ message: NO_BEHEST_TOKEN })),
+            ),
+          );
+        }
+        return yield* fetchBehestEvents(access, after).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+        );
+      });
+      return WatchRunner.of({ run, behestEvents });
+    }),
+  );
+
+export const runnerLayer = makeRunnerLayer(
+  Effect.fn("WatchRunner.run")(function* (command: WatchCommand) {
     return yield* execute(command, yield* nukoLoginPath());
   }),
-});
+).pipe(Layer.provide(FetchHttpClient.layer));
 
 export interface Watcher {
   readonly taskId: ScheduledTaskId;
@@ -301,7 +410,7 @@ const make = Effect.gen(function* () {
   ) {
     if (source.type === "behest") {
       if (previous?.type === "behest") return previous;
-      return readBehest(yield* runner.run(behestCommand("latest"))).cursor;
+      return readBehest(yield* runner.behestEvents("latest")).cursor;
     }
     const known = previous?.type === "github" ? previous.repos : {};
     const fresh = githubStart(
@@ -330,7 +439,7 @@ const make = Effect.gen(function* () {
     const start = yield* startCursor(source, cursor);
     if (start.type === "behest") {
       if (cursor?.type !== "behest") return { events: [], start, cursor: start, errors: [] };
-      const answer = readBehest(yield* runner.run(behestCommand(start.after)));
+      const answer = readBehest(yield* runner.behestEvents(start.after));
       return { ...answer, start, errors: [] };
     }
     if (source.type !== "github") return { events: [], start, cursor: start, errors: [] };
