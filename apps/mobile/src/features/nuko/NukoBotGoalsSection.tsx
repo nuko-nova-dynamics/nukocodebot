@@ -42,7 +42,7 @@ function GoalRow(props: {
   readonly goal: NukoBotGoal;
   readonly today: string;
   readonly canWrite: boolean;
-  readonly save: (update: NukoBotChainUpdate) => void;
+  readonly save: (update: NukoBotChainUpdate) => Promise<boolean>;
 }) {
   const gt = useGT();
   const { goal } = props;
@@ -67,7 +67,7 @@ function GoalRow(props: {
       : gt("Set by the Bot", { $context: "who set a Bot's goal" }),
   ].filter((part) => part !== null);
   const change = (state: NukoBotGoal["state"]) =>
-    props.save({ changeGoal: { id: goal.id, state, changedAt: new Date().toISOString() } });
+    void props.save({ changeGoal: { id: goal.id, state, changedAt: new Date().toISOString() } });
   return (
     <ListRow
       icon={open ? "circle" : "checkmark.circle"}
@@ -82,7 +82,7 @@ function GoalRow(props: {
           {
             text: gt("Remove goal"),
             style: "destructive",
-            onPress: () => props.save({ removeGoal: goal.id }),
+            onPress: () => void props.save({ removeGoal: goal.id }),
           },
           { text: m(msg("Cancel")), style: "cancel" },
         ])
@@ -141,22 +141,29 @@ export function NukoBotGoalsSection(props: {
   const settled = goals.filter((goal) => goal.state !== "open");
   const today = localDay(new Date(nowMs));
 
+  /** Resolves true once the server took the change. */
   const save = (nukoBotChain: NukoBotChainUpdate) =>
-    void setChain({
+    setChain({
       environmentId: props.threadRef.environmentId,
       input: { threadId: props.threadRef.threadId, nukoBotChain },
     }).then((result) => {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      Dialog.alert(
-        gt("Failed to update Bot"),
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
-      );
+      if (result._tag !== "Failure") return true;
+      if (!isAtomCommandInterrupted(result))
+        Dialog.alert(
+          gt("Failed to update Bot"),
+          errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
+        );
+      return false;
     });
-  const add = () => {
+  // The draft stays until the server takes it, so a refused goal is not lost.
+  const add = (thenClose: boolean) => {
     const trimmed = text.trim();
-    if (trimmed === "") return;
+    if (trimmed === "") {
+      if (thenClose) setAdding(false);
+      return;
+    }
     const at = new Date().toISOString();
-    save({
+    void save({
       addGoal: {
         id: uuidv4().slice(0, 8),
         text: trimmed,
@@ -166,16 +173,12 @@ export function NukoBotGoalsSection(props: {
         createdAt: at,
         changedAt: at,
       },
+    }).then((saved) => {
+      if (!saved) return;
+      setText("");
+      if (thenClose) setAdding(false);
     });
-    setText("");
   };
-  // Done keeps what was typed, so a goal is never lost for want of the return key.
-  const close = () => {
-    add();
-    setAdding(false);
-    setText("");
-  };
-
   return (
     <>
       <ListSection
@@ -196,12 +199,12 @@ export function NukoBotGoalsSection(props: {
               value={text}
               maxLength={NUKO_BOT_GOAL_TEXT_MAX_CHARS}
               onChangeText={setText}
-              onSubmitEditing={add}
+              onSubmitEditing={() => add(false)}
               returnKeyType="done"
               submitBehavior="submit"
               className="rounded-none border-0 bg-transparent px-4 py-3"
             />
-            <ActionRow icon="checkmark" label={gt("Done")} onPress={close} />
+            <ActionRow icon="checkmark" label={gt("Done")} onPress={() => add(true)} />
           </>
         ) : props.canWrite ? (
           <ActionRow icon="plus" label={gt("Add a goal")} onPress={() => setAdding(true)} />

@@ -76,6 +76,8 @@ export function nukoBotGoalToolEdit(input: {
   readonly params: GoalsUpdateInput;
   readonly goals: ReadonlyArray<NukoBotGoal>;
   readonly byJulio: boolean;
+  /** Julio's message and another thread's share the turn, so who asked is unclear. */
+  readonly mixed?: boolean;
   readonly at: string;
   readonly newId: string;
 }): NukoBotChainUpdate | string {
@@ -83,6 +85,8 @@ export function nukoBotGoalToolEdit(input: {
   if (params.action === "add") {
     if (params.text === undefined) return "Give the goal's text.";
     if (params.state !== undefined) return "A new goal is open. Leave out state.";
+    if (input.mixed === true)
+      return "This turn holds Julio's message and another thread's, so it cannot tell who set the goal. Ask Julio to add it on your page or in a message of his own.";
     return {
       addGoal: {
         id: input.newId,
@@ -142,6 +146,7 @@ export const nukoBotGoalsUpdateHandler = McpToolAccess.actsAsCaller((params: Goa
       params,
       goals: shell.botConfig.goals ?? [],
       byJulio: turn.byJulio,
+      mixed: turn.someByJulio && !turn.byJulio,
       at,
       newId,
     });

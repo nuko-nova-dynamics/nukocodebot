@@ -33,6 +33,15 @@ describe("nukoBotGoalToolEdit", () => {
     });
     const own = edit({ action: "add", text: "Tidy notes", priority: "low" }, false);
     expect(typeof own === "object" && own.addGoal?.setBy).toBe("bot");
+    const mixed = nukoBotGoalToolEdit({
+      params: { action: "add", text: "Tidy notes" },
+      goals: [],
+      byJulio: false,
+      mixed: true,
+      at,
+      newId: "new2",
+    });
+    expect(mixed).toContain("cannot tell who set the goal");
   });
 
   it("lets a turn Julio did not start complete his goal but not change or drop it", () => {
