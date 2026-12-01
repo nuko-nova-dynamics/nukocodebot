@@ -8,6 +8,7 @@ import {
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
+  ScheduledTaskWebhookFilter,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -17,6 +18,8 @@ import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import { WatchSource } from "../watchers/sources.ts";
+import * as WatcherService from "../watchers/WatcherService.ts";
 import * as RoutineService from "./RoutineService.ts";
 
 const shared = {
@@ -27,9 +30,21 @@ const shared = {
     ThreadManagementService.ThreadManagementService,
     BotService.BotService,
     RoutineService.RoutineService,
+    WatcherService.WatcherService,
     ManagedProjectFolders.ManagedProjectFolders,
   ],
 };
+
+const RoutineWatcher = Schema.Struct({
+  source: WatchSource,
+  filters: Schema.Array(ScheduledTaskWebhookFilter),
+  dailyCap: Schema.Number,
+  runsToday: Schema.Number,
+  lastPollAt: Schema.NullOr(Schema.String),
+  lastDeliveryAt: Schema.NullOr(Schema.String),
+  /** Why the last poll read or delivered nothing, if it failed. */
+  lastError: Schema.NullOr(Schema.String),
+});
 
 export const RoutineSummary = Schema.Struct({
   routineId: ScheduledTaskId,
@@ -48,6 +63,8 @@ export const RoutineSummary = Schema.Struct({
   /** Why the routine was turned off for good, or why its last occurrence did not run. */
   note: Schema.optional(Schema.String),
   webhookUrl: Schema.optional(Schema.String),
+  /** The outside source that feeds this webhook routine, if one does. */
+  watcher: Schema.optional(RoutineWatcher),
 });
 export type RoutineSummary = typeof RoutineSummary.Type;
 
@@ -103,4 +120,37 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-export const RoutineToolkit = Toolkit.make(RoutineList, RoutineSave);
+const RoutineWatch = Tool.make("t3_bot_routine_watch", {
+  ...shared,
+  description:
+    "Start one of your webhook routines from outside events. Nuko's server polls the source about every minute in plain code, with no model turn: github (activity on issues and pull requests in the repos you name) or behest (your Behest agent's events: new mail, approvals, triage matches). Only events that match every filter start a run; one run takes up to 25 events, and a routine runs at most dailyCap times a day (default 12) and at most hourly unless the user allows more. The routine's prompt receives {source, events:[...]} as JSON where it says {{body}}. Filters test one event, such as {path:'body.type',op:'equals',value:'mail.arrived'}. GitHub events: type (issue or pull_request), repo, number, title, state, author, labels, url. Behest events: type, mailboxId, threadId, payload. remove=true stops watching.",
+  parameters: Schema.Struct({
+    routineId: ScheduledTaskId,
+    source: Schema.optional(
+      WatchSource.annotate({
+        description:
+          "{type:'github',repos:['owner/name']} or {type:'behest'}. Needed to start watching; a new source reads only what happens after it is saved.",
+      }),
+    ),
+    filters: Schema.optional(
+      Schema.Array(ScheduledTaskWebhookFilter)
+        .check(Schema.isMaxLength(16))
+        .annotate({ description: "All must match. Omitted: keep stored. [] matches every event." }),
+    ),
+    dailyCap: Schema.optional(
+      Schema.Int.check(
+        Schema.isBetween({ minimum: 1, maximum: WatcherService.WATCH_MAX_DAILY_CAP }),
+      ),
+    ),
+    remove: Schema.optional(Schema.Boolean),
+  }),
+  success: RoutineSummary,
+})
+  .annotate(Tool.Title, "Feed a routine from outside events")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+export const RoutineToolkit = Toolkit.make(RoutineList, RoutineSave, RoutineWatch);

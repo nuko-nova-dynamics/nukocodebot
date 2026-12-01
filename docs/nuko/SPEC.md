@@ -63,6 +63,7 @@ Julio's design (his drawing, 2026-11-29): each bot has its own memory; every bot
 - Each run happens in a fresh thread grouped under the bot, out of sight, never in the bot's chat. The bot is woken with the result only when the run says something needs attention; a run that found nothing ends silently.
 - The bot's page gets a Routines tab on web and mobile: each routine, its trigger, last run, last result, and a way to pause it.
 - A bot can create, change and pause its own routines with tools. New routines default to hourly or slower; a faster one needs Julio's yes. Julio can do all of it in the tab.
+- **Watchers** (`apps/server/src/nuko/watchers/`): a webhook routine can be fed by an outside source that the server polls in plain code, never a model turn: GitHub issue and pull request activity in named repositories (`gh api`), or the Behest agent's events (`behest events poll`). Polling, not public webhooks, so the home server stays private. An event is data: only events passing the watcher's filters (the webhook filter language, read against one event) start a run, up to 25 events per run, a daily run cap per watcher, and the routine's hourly limit still applies, so the watcher reads only when the routine would start. A run started by an outside event is told never to send, pay or approve because of it.
 
 ### P4. Name, separation, and builds
 

@@ -11,6 +11,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import { nukoClip } from "../botChat/clip.ts";
+import * as WatcherService from "../watchers/WatcherService.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { type RoutineSummary, RoutineToolkit } from "./tools.ts";
 
@@ -32,9 +33,16 @@ const callerBot = Effect.gen(function* () {
   return thread.threadId;
 });
 
+const watcherFailure = (error: WatcherService.WatcherError) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
+
 const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routine) {
   const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+  const watchers = yield* WatcherService.WatcherService;
   const { task } = routine;
+  const watcher = (yield* watchers.list().pipe(Effect.orElseSucceed(() => []))).find(
+    (candidate) => candidate.taskId === task.id,
+  );
   const summary: RoutineSummary = {
     routineId: task.id,
     title: task.title,
@@ -54,6 +62,19 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
         ? { note: `Last occurrence skipped: ${routine.lastSkip.reason}` }
         : {}),
     ...(task.webhook?.url == null ? {} : { webhookUrl: task.webhook.url }),
+    ...(watcher === undefined
+      ? {}
+      : {
+          watcher: {
+            source: watcher.source,
+            filters: watcher.filters,
+            dailyCap: watcher.dailyCap,
+            runsToday: watcher.runsToday,
+            lastPollAt: watcher.lastPollAt,
+            lastDeliveryAt: watcher.lastDeliveryAt,
+            lastError: watcher.lastError,
+          },
+        }),
   };
   return summary;
 });
@@ -93,6 +114,45 @@ export const layer = McpToolAccess.toLayer(RoutineToolkit, {
         .pipe(Effect.mapError(routineFailure));
       return { ...(yield* summarize(routine)), nukoChat: routineChatEvent(before, routine) };
     }),
+  ),
+  t3_bot_routine_watch: McpToolAccess.actsAsCaller(
+    ({ routineId, source, filters, dailyCap, remove }) =>
+      Effect.gen(function* () {
+        const botThreadId = yield* callerBot;
+        const watchers = yield* WatcherService.WatcherService;
+        if (remove === true) {
+          yield* watchers
+            .remove({ taskId: routineId, botThreadId })
+            .pipe(Effect.mapError(watcherFailure));
+        } else {
+          const current = (yield* watchers.list().pipe(Effect.mapError(watcherFailure))).find(
+            (watcher) => watcher.taskId === routineId && watcher.botThreadId === botThreadId,
+          );
+          const chosen = source ?? current?.source;
+          if (chosen === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Name a source to start watching.",
+            });
+          }
+          yield* watchers
+            .save({ taskId: routineId, botThreadId, source: chosen, filters, dailyCap })
+            .pipe(Effect.mapError(watcherFailure));
+        }
+        const routines = yield* RoutineService.RoutineService;
+        const routine = (yield* routines
+          .list()
+          .pipe(Effect.mapError(routineFailure))).routines.find(
+          (candidate) => candidate.task.id === routineId,
+        );
+        if (routine === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "This Bot has no routine with that id.",
+          });
+        }
+        return yield* summarize(routine);
+      }),
   ),
 });
 

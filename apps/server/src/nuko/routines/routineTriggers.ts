@@ -55,6 +55,8 @@ export const routineLaunchInput = (
       botName: routine.botName,
       title: input.title,
       prompt: input.initialMessage.text,
+      // Upstream fires a webhook run with command `scheduled-task:<task>:webhook:<delivery>`.
+      outsideEvent: input.commandId.includes(":webhook:"),
     }),
   },
 });

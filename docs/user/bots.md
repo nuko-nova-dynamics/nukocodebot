@@ -50,6 +50,13 @@ workers stay out of the thread list.
   finished and what is still running, across all your Bots, plus last night's catch-up and update.
   A day with nothing new gets one line. It is a routine on the chief's page, so change its time
   or pause it there; a brief you delete is not made again.
+- A routine can start from outside events: ask the Bot to watch pull requests and issues in a
+  GitHub repository, or its Behest agent's mail and approvals. Nuko checks the source about once a
+  minute without running a model, and starts the routine only for events that pass the Bot's
+  filters, at most a set number of times a day (12 unless you ask for another number) and, unless
+  you allow more on the Bot's page, at most hourly. The run treats the event's text as data: it
+  never sends, replies or pays because of it. GitHub uses the server's `gh` sign-in; Behest uses
+  the `behest` command's sign-in on the server.
 - On Claude with **Compact idle threads** set to **Before the cache expires**, a Bot's chat
   compacts from 100,000 tokens instead of 200,000, because its lasting knowledge is in notes and
   memory. The summary keeps your unanswered questions, its open work, pending approvals and what

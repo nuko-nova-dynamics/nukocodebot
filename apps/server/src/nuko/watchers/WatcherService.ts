@@ -1,0 +1,440 @@
+// @effect-diagnostics nodeBuiltinImport:off - Runs the source's own CLI (gh, behest) with fixed arguments.
+import * as NodeChildProcess from "node:child_process";
+
+import {
+  ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
+  type ScheduledTask,
+  type ScheduledTaskId,
+  type ScheduledTaskWebhookFilter,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import { forkParkedFiber } from "../../serverActivation.ts";
+import { nukoLoginPath } from "../loginPath.ts";
+import { activeOccurrences, findRoutineOwner, lastStartedAt } from "../routines/routineStore.ts";
+import { webhookApproved } from "../routines/routineTriggers.ts";
+import {
+  batchBody,
+  behestCommand,
+  eventMatches,
+  githubCommand,
+  githubStart,
+  readBehest,
+  readGithub,
+  type WatchCommand,
+  type WatchCursor,
+  type WatchEvent,
+  type WatchRead,
+  type WatchSource,
+} from "./sources.ts";
+import {
+  deleteWatcher,
+  ensureWatcherTable,
+  listWatchers,
+  recordPoll,
+  upsertWatcher,
+  type WatcherRecord,
+} from "./watcherStore.ts";
+
+/** How often a due watcher reads its source: a plain command, never a model turn. */
+const WATCH_POLL_MS = 55_000;
+/** Events one run receives; the rest wait for the next run. */
+const WATCH_BATCH = 25;
+const WATCH_DEFAULT_DAILY_CAP = 12;
+export const WATCH_MAX_DAILY_CAP = 48;
+
+export class WatcherError extends Schema.TaggedError<WatcherError>()("NukoWatcherError", {
+  message: Schema.String,
+}) {}
+
+export class WatchRunError extends Schema.TaggedError<WatchRunError>()("NukoWatchRunError", {
+  message: Schema.String,
+}) {}
+
+/** Runs a source's CLI and returns its stdout. Tests replace it. */
+export class WatchRunner extends Context.Service<
+  WatchRunner,
+  { readonly run: (command: WatchCommand) => Effect.Effect<string, WatchRunError> }
+>()("t3/nuko/watchers/WatcherService/WatchRunner") {}
+
+const RUN_TIMEOUT_MS = 60_000;
+
+const execute = (command: WatchCommand, path: string) =>
+  Effect.callback<string, WatchRunError>((resume) => {
+    NodeChildProcess.execFile(
+      command.command,
+      [...command.args],
+      { timeout: RUN_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PATH: path } },
+      (error, stdout, stderr) => {
+        if (error === null) return resume(Effect.succeed(stdout));
+        const detail = String(stderr).trim().split("\n").at(-1) ?? "";
+        resume(
+          Effect.fail(
+            new WatchRunError({ message: `${command.command} failed: ${detail || error.message}` }),
+          ),
+        );
+      },
+    );
+  });
+
+export const runnerLayer = Layer.succeed(WatchRunner)({
+  run: Effect.fn("WatchRunner.run")(function* (command) {
+    return yield* execute(command, yield* nukoLoginPath());
+  }),
+});
+
+export interface Watcher {
+  readonly taskId: ScheduledTaskId;
+  readonly botThreadId: ThreadId;
+  readonly source: WatchSource;
+  readonly filters: ReadonlyArray<ScheduledTaskWebhookFilter>;
+  readonly dailyCap: number;
+  readonly runsToday: number;
+  readonly lastPollAt: string | null;
+  readonly lastDeliveryAt: string | null;
+  readonly lastError: string | null;
+}
+
+export class WatcherService extends Context.Service<
+  WatcherService,
+  {
+    readonly list: () => Effect.Effect<ReadonlyArray<Watcher>, WatcherError>;
+    /** Attaches a source to one of the Bot's webhook routines, or changes it. */
+    readonly save: (input: {
+      readonly taskId: ScheduledTaskId;
+      readonly botThreadId: ThreadId;
+      readonly source: WatchSource;
+      readonly filters?: ReadonlyArray<ScheduledTaskWebhookFilter> | undefined;
+      readonly dailyCap?: number | undefined;
+    }) => Effect.Effect<Watcher, WatcherError>;
+    readonly remove: (input: {
+      readonly taskId: ScheduledTaskId;
+      readonly botThreadId: ThreadId;
+    }) => Effect.Effect<void, WatcherError>;
+    /** Reads every due source once and hands what matched to its routine. */
+    readonly pollDue: () => Effect.Effect<void>;
+  }
+>()("t3/nuko/watchers/WatcherService") {}
+
+const utcDay = (iso: string) => iso.slice(0, 10);
+const clipError = (message: string) =>
+  message.length <= 300 ? message : `${message.slice(0, 300)}…`;
+
+/** Moves a cursor past one consumed event. GitHub keeps one position per repository. */
+const advance = (base: WatchCursor, next: WatchCursor): WatchCursor =>
+  base.type === "github" && next.type === "github"
+    ? { type: "github", repos: { ...base.repos, ...next.repos } }
+    : next;
+
+const toWatcher = (record: WatcherRecord, today: string): Watcher => ({
+  taskId: record.taskId,
+  botThreadId: record.botThreadId,
+  source: record.source,
+  filters: record.filters,
+  dailyCap: record.dailyCap,
+  runsToday: record.capDay === today ? record.capCount : 0,
+  lastPollAt: record.lastPollAt,
+  lastDeliveryAt: record.lastDeliveryAt,
+  lastError: record.lastError,
+});
+
+/** Why a routine cannot take a watcher's events, if it cannot. */
+const watcherRoutineProblem = (task: ScheduledTask): string | null => {
+  if (task.schedule.type !== "webhook") {
+    return "A watcher feeds a webhook routine. Save the routine with schedule {type:'webhook'} first.";
+  }
+  if (task.schedule.signature !== null) {
+    return "This routine checks a webhook signature, which a watcher's events do not carry. Save it without one.";
+  }
+  if (!/\{\{\s*(body|request)\s*\}\}/u.test(task.prompt)) {
+    return "The routine's prompt must say where the events go with {{body}}.";
+  }
+  return null;
+};
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const runner = yield* WatchRunner;
+  yield* ensureWatcherTable(sql);
+
+  const fail = (message: string) => new WatcherError({ message });
+  const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+
+  const taskById = (taskId: ScheduledTaskId) =>
+    scheduledTasks.list().pipe(
+      Effect.map(({ tasks }) => tasks.find((task) => task.id === taskId) ?? null),
+      Effect.mapError(() => fail("Could not read routines.")),
+    );
+
+  const list: WatcherService["Service"]["list"] = Effect.fn("WatcherService.list")(function* () {
+    const today = utcDay(yield* nowIso);
+    const records = yield* listWatchers(sql).pipe(
+      Effect.mapError(() => fail("Could not read watchers.")),
+    );
+    return records.map((record) => toWatcher(record, today));
+  });
+
+  const ownRoutine = Effect.fn("WatcherService.ownRoutine")(function* (
+    taskId: ScheduledTaskId,
+    botThreadId: ThreadId,
+  ) {
+    const owner = yield* findRoutineOwner(sql, taskId).pipe(
+      Effect.mapError(() => fail("Could not read routines.")),
+    );
+    const task = yield* taskById(taskId);
+    if (owner === null || owner.botThreadId !== botThreadId || task === null) {
+      return yield* fail("This Bot has no routine with that id.");
+    }
+    return task;
+  });
+
+  const save: WatcherService["Service"]["save"] = Effect.fn("WatcherService.save")(
+    function* (input) {
+      const task = yield* ownRoutine(input.taskId, input.botThreadId);
+      const problem = watcherRoutineProblem(task);
+      if (problem !== null) return yield* fail(problem);
+      const existing = (yield* list()).find((watcher) => watcher.taskId === input.taskId);
+      const dailyCap = input.dailyCap ?? existing?.dailyCap ?? WATCH_DEFAULT_DAILY_CAP;
+      if (!Number.isInteger(dailyCap) || dailyCap < 1 || dailyCap > WATCH_MAX_DAILY_CAP) {
+        return yield* fail(`dailyCap is a whole number from 1 to ${WATCH_MAX_DAILY_CAP}.`);
+      }
+      yield* upsertWatcher(sql, {
+        taskId: input.taskId,
+        botThreadId: input.botThreadId,
+        source: input.source,
+        filters: input.filters ?? existing?.filters ?? [],
+        dailyCap,
+      }).pipe(Effect.mapError(() => fail("Could not save the watcher.")));
+      const saved = (yield* list()).find((watcher) => watcher.taskId === input.taskId);
+      if (saved === undefined) return yield* fail("Could not save the watcher.");
+      return saved;
+    },
+  );
+
+  const remove: WatcherService["Service"]["remove"] = Effect.fn("WatcherService.remove")(
+    function* (input) {
+      yield* ownRoutine(input.taskId, input.botThreadId);
+      yield* deleteWatcher(sql, input.taskId).pipe(
+        Effect.mapError(() => fail("Could not remove the watcher.")),
+      );
+    },
+  );
+
+  /**
+   * Reads the source from its cursor. `start` is where reading began (repositories new to the
+   * list start now, removed ones are dropped); `cursor` is past every event read. A first read
+   * only finds where "now" is.
+   */
+  const read = Effect.fn("WatcherService.read")(function* (
+    source: WatchSource,
+    cursor: WatchCursor | null,
+    nowMs: number,
+  ) {
+    if (source.type === "behest") {
+      const after = cursor?.type === "behest" ? cursor.after : null;
+      const answer = readBehest(yield* runner.run(behestCommand(after ?? "latest")));
+      return after === null
+        ? { events: [], start: answer.cursor, cursor: answer.cursor }
+        : { ...answer, start: { type: "behest", after } satisfies WatchCursor };
+    }
+    const known = cursor?.type === "github" ? cursor.repos : {};
+    const fresh = githubStart(
+      source.repos.filter((repo) => known[repo] === undefined),
+      nowMs,
+    );
+    const start: WatchCursor = {
+      type: "github",
+      repos: Object.fromEntries(
+        source.repos.map((repo) => [
+          repo,
+          known[repo] ?? (fresh.type === "github" ? fresh.repos[repo]! : { since: "", seen: [] }),
+        ]),
+      ),
+    };
+    let current = start;
+    const events: Array<WatchRead["events"][number]> = [];
+    for (const repo of source.repos) {
+      if (known[repo] === undefined) continue;
+      const answer = readGithub(
+        current,
+        repo,
+        yield* runner.run(githubCommand(repo, current.repos[repo]!.since)),
+      );
+      // Each event's cursor names only its own repository, so a stop mid-list keeps the rest.
+      events.push(
+        ...answer.events.map(({ event, cursor: next }) => ({
+          event,
+          cursor: {
+            type: "github",
+            repos: { [repo]: (next as typeof start).repos[repo]! },
+          } satisfies WatchCursor,
+        })),
+      );
+      current = answer.cursor as typeof start;
+    }
+    return { events, start, cursor: current as WatchCursor };
+  });
+
+  const pollOne = Effect.fn("WatcherService.pollOne")(function* (
+    watcher: WatcherRecord,
+    task: ScheduledTask,
+    now: string,
+  ) {
+    const nowMs = Date.parse(now);
+    const today = utcDay(now);
+    const runsToday = watcher.capDay === today ? watcher.capCount : 0;
+    if (runsToday >= watcher.dailyCap) return;
+    const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
+      recordPoll(sql, watcher.taskId, { at: now, ...fields });
+
+    const answer = yield* read(watcher.source, watcher.cursor, nowMs).pipe(
+      Effect.catchCause((cause) => {
+        const error = Cause.squash(cause);
+        return record({
+          error: clipError(error instanceof Error ? error.message : String(error)),
+        }).pipe(Effect.as(null));
+      }),
+    );
+    if (answer === null) return;
+
+    // Events are consumed in order; matches past one batch stay unread for the next run.
+    let cursor: WatchCursor = answer.start;
+    const matched: Array<WatchEvent> = [];
+    let more = false;
+    for (const { event, cursor: next } of answer.events) {
+      if (eventMatches(watcher.filters, event)) {
+        if (matched.length === WATCH_BATCH) {
+          more = true;
+          break;
+        }
+        matched.push(event);
+      }
+      cursor = advance(cursor, next);
+    }
+    if (!more) cursor = answer.cursor;
+
+    if (matched.length === 0) {
+      yield* record({ cursor, error: null });
+      return;
+    }
+    const [tokenRow] = yield* sql<{ webhook_token: string | null }>`
+      SELECT webhook_token FROM scheduled_tasks WHERE task_id = ${task.id}
+    `;
+    if (tokenRow?.webhook_token == null) {
+      yield* record({ error: "The routine has no webhook to deliver to." });
+      return;
+    }
+    const bodyText = batchBody(watcher.source.type, matched, more);
+    const result = yield* scheduledTasks
+      .triggerWebhook({
+        hookId: task.id,
+        token: tokenRow.webhook_token,
+        method: "POST",
+        path: "/nuko/watch",
+        query: "",
+        headers: { "content-type": "application/json", "x-nuko-watch": watcher.source.type },
+        bodyText,
+        body: new TextEncoder().encode(bodyText),
+        // Claimed like a relay delivery, so a batch resent after a crash runs once.
+        relayDeliveryId: `nuko-watch:${task.id}:${matched[0]!.id}:${matched.at(-1)!.id}:${matched.length}`,
+      })
+      .pipe(Effect.orElseSucceed(() => ({ _tag: "error" as const })));
+    const outcome = "outcome" in result ? result.outcome : result._tag;
+    if (outcome === "accepted") {
+      yield* record({
+        cursor,
+        capDay: today,
+        capCount: runsToday + 1,
+        deliveredAt: now,
+        error: null,
+      });
+    } else if (outcome === "duplicate" || outcome === "filtered" || outcome === "coalesced") {
+      yield* record({ cursor, error: null });
+    } else if (outcome === "prompt_too_long") {
+      yield* record({
+        cursor,
+        error: "The events made the routine's prompt too long; they were dropped.",
+      });
+    } else {
+      // Not taken: read the same events again next time.
+      yield* record({ error: `The routine did not take the events (${outcome}).` });
+    }
+  });
+
+  const pollDue: WatcherService["Service"]["pollDue"] = Effect.fn("WatcherService.pollDue")(
+    function* () {
+      const now = yield* nowIso;
+      const nowMs = Date.parse(now);
+      const watchers = yield* listWatchers(sql);
+      if (watchers.length === 0) return;
+      const { tasks } = yield* scheduledTasks.list();
+      for (const watcher of watchers) {
+        const task = tasks.find((candidate) => candidate.id === watcher.taskId);
+        const owner = yield* findRoutineOwner(sql, watcher.taskId);
+        if (task === undefined || owner === null) {
+          yield* deleteWatcher(sql, watcher.taskId);
+          continue;
+        }
+        if (watcher.lastPollAt !== null && nowMs - Date.parse(watcher.lastPollAt) < WATCH_POLL_MS) {
+          continue;
+        }
+        // A paused routine reads nothing; on resume it picks up where it stopped, within its cap.
+        if (!task.enabled || owner.disabledReason !== null) continue;
+        const problem = watcherRoutineProblem(task);
+        if (problem !== null) {
+          yield* recordPoll(sql, watcher.taskId, { at: now, error: problem });
+          continue;
+        }
+        // Read only when the routine would start now, so no event is lost to its own limits.
+        const active = yield* activeOccurrences(sql, watcher.taskId);
+        if (
+          active.some(
+            (run) => nowMs - Date.parse(run.startedAt) < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
+          )
+        ) {
+          continue;
+        }
+        if (!webhookApproved(owner.approvedTrigger)) {
+          const last = yield* lastStartedAt(sql, watcher.taskId);
+          if (last !== null && nowMs - Date.parse(last) < ROUTINE_UNAPPROVED_MIN_INTERVAL_MS)
+            continue;
+        }
+        yield* pollOne(watcher, task, now).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Nuko watcher could not poll", { taskId: watcher.taskId, cause }),
+          ),
+        );
+      }
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Nuko watchers could not poll", { cause })),
+      ),
+  );
+
+  return WatcherService.of({ list, save, remove, pollDue });
+});
+
+export const layer = Layer.effect(WatcherService, make);
+
+/**
+ * Polls every minute once the server is active, for its life; each watcher decides whether it
+ * is due.
+ */
+export const daemon = Layer.effectDiscard(
+  WatcherService.pipe(
+    Effect.flatMap((watchers) =>
+      forkParkedFiber(watchers.pollDue().pipe(Effect.repeat(Schedule.spaced("1 minute")))),
+    ),
+  ),
+);
