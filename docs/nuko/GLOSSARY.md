@@ -36,6 +36,10 @@ _Avoid_: Backup server, replica
 A body of work a bot looks after. A bot may have several projects or none.
 _Avoid_: Workspace, repo (a project may contain no repository)
 
+**Home project**:
+A project on the bot's home machine whose folder the bot works in, so it reads that project's files and instructions directly. Changes to its files still go to threads. Optional; a bot without one works in a scratch folder, and so does its stand-in on a standby.
+_Avoid_: Home (that is the machine), workspace, owned project
+
 **Goal**:
 A lasting aim on a bot's list, with a priority and maybe a due date, that the bot works toward until it is done. Work the bot has already started is open work, not a goal.
 _Avoid_: Task, todo, backlog item

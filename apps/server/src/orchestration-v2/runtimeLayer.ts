@@ -66,6 +66,7 @@ import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { routineScheduledTasks } from "../nuko/routines/routineTasks.ts";
+import { nukoLayerBotHome } from "../nuko/botHome.ts"; // nuko:
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -80,8 +81,10 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
   Layer.provide(Layer.merge(ProjectStore.layer, TaskFolderStore.layer)),
 );
 
-const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
-  Layer.provide(layerWorkspaceFoldersProvided),
+const layerRuntimePolicyProvided = nukoLayerBotHome.pipe(
+  Layer.provide(
+    RuntimePolicy.layerFromProjectStore.pipe(Layer.provide(layerWorkspaceFoldersProvided)),
+  ), // nuko: a Bot's home project
   Layer.provide(ProjectStore.layer),
 );
 

@@ -6,6 +6,8 @@ import {
   NUKO_BOT_PROJECTS_MAX,
   NUKO_PROJECT_PICKER_LIMIT,
   nukoBotsLookingAfter,
+  nukoHomeProjectChoices,
+  nukoHomeProjectOptions,
   nukoProjectChoices,
 } from "./botProjects.ts";
 
@@ -66,6 +68,23 @@ describe("A Bot's projects", () => {
   });
 });
 
+describe("A Bot's home project", () => {
+  it("sets, replaces and clears the home without touching the projects list", () => {
+    const listed = { enabled: true, projects: [infra] };
+    const homed = applyNukoBotChainUpdate(listed, { homeProject: app });
+    expect(homed).toEqual({ ...listed, homeProject: app });
+    expect(applyNukoBotChainUpdate(homed, { title: "Web lead" })).toEqual({
+      ...homed,
+      title: "Web lead",
+    });
+    expect(applyNukoBotChainUpdate(homed, { homeProject: infra })).toEqual({
+      ...listed,
+      homeProject: infra,
+    });
+    expect(applyNukoBotChainUpdate(homed, { homeProject: null })).toEqual(listed);
+  });
+});
+
 describe("The add picker", () => {
   const machines = [
     { environmentId: "laptop", label: "Laptop" },
@@ -88,6 +107,19 @@ describe("The add picker", () => {
     expect(titles("")).toEqual(["acme/infra", "acme/web"]);
     expect(titles("hermes")).toEqual(["acme/infra"]);
     expect(titles("acme web")).toEqual(["acme/web"]);
+  });
+
+  it("offers a home only from the Bot's own machine, without its current home", () => {
+    const titles = (home: typeof app | undefined) =>
+      nukoHomeProjectChoices({ projects, environmentId: "laptop", home, query: "" }).choices.map(
+        (choice) => choice.project.title,
+      );
+    expect(titles(undefined)).toEqual(["acme/app", "acme/web"]);
+    expect(titles(app)).toEqual(["acme/web"]);
+    expect(nukoHomeProjectOptions(projects, "laptop").map((project) => project.id)).toEqual([
+      "app",
+      "web",
+    ]);
   });
 
   it("shows the first matches and counts the rest", () => {

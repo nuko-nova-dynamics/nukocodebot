@@ -101,3 +101,36 @@ export function nukoProjectChoices<P extends PickableProject>(input: {
     more: Math.max(0, matches.length - NUKO_PROJECT_PICKER_LIMIT),
   };
 }
+
+/**
+ * What the home picker offers: projects on the Bot's own machine other than its current home,
+ * since a Bot runs only in a home on the machine it lives on.
+ */
+export function nukoHomeProjectChoices<P extends PickableProject>(input: {
+  readonly projects: ReadonlyArray<P>;
+  readonly environmentId: string;
+  readonly home: NukoProjectRef | undefined;
+  readonly query: string;
+}) {
+  return nukoProjectChoices({
+    projects: input.projects,
+    listed: input.home === undefined ? [] : [input.home],
+    machines: [{ environmentId: input.environmentId, label: "" }],
+    query: input.query,
+  });
+}
+
+/** Every project a new Bot on `environmentId` can take as its home, by title, for a form. */
+export function nukoHomeProjectOptions<P extends PickableProject>(
+  projects: ReadonlyArray<P>,
+  environmentId: string,
+): ReadonlyArray<P> {
+  return projects
+    .filter(
+      (project) =>
+        project.environmentId === environmentId &&
+        project.isScratch !== true &&
+        project.archivedAt == null,
+    )
+    .sort((left, right) => left.title.localeCompare(right.title));
+}

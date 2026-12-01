@@ -91,6 +91,11 @@ export const NukoBotChainFields = {
   messagePreview: Schema.optional(NukoBotMessagePreview),
   /** The projects it looks after. Absent: none, and the Bot behaves as one without a list. */
   projects: Schema.optional(Schema.Array(NukoBotProject)),
+  /**
+   * The project on the Bot's own machine whose folder its turns run in, so it reads the project's
+   * repos and instructions directly. Absent, or not on this machine: a scratch folder.
+   */
+  homeProject: Schema.optional(NukoBotProject),
   /** Its standing goals and the few it settled last. Absent: none. */
   goals: Schema.optional(Schema.Array(NukoBotGoal)),
   /** Only the server sets it: what the Bot's running turn last said it is doing. */
@@ -120,6 +125,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   messagePreview: Schema.optional(Schema.NullOr(NukoBotMessagePreview)),
   addProject: Schema.optional(NukoBotProject),
   removeProject: Schema.optional(NukoBotProject),
+  /** Sets the Bot's home project; null takes it back to a scratch folder. */
+  homeProject: Schema.optional(Schema.NullOr(NukoBotProject)),
   /** Each changes one goal, so two edits at once cannot undo each other. */
   addGoal: Schema.optional(NukoBotGoal),
   changeGoal: Schema.optional(NukoBotGoalChange),
@@ -143,6 +150,7 @@ export interface NukoChainConfig {
   readonly messagedListOnly?: true | undefined;
   readonly messagePreview?: string | undefined;
   readonly projects?: ReadonlyArray<NukoBotProject> | undefined;
+  readonly homeProject?: NukoBotProject | undefined;
   readonly goals?: ReadonlyArray<NukoBotGoal> | undefined;
   readonly progress?: NukoBotProgress | undefined;
   readonly openWork?: ReadonlyArray<NukoOpenWorkItem> | undefined;
@@ -257,6 +265,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     messagedListOnly: oldMessagedListOnly,
     messagePreview: oldMessagePreview,
     projects: oldProjects,
+    homeProject: oldHomeProject,
     goals: oldGoals,
     progress: oldProgress,
     openWork: oldOpenWork,
@@ -278,6 +287,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const openWork = update.openWork === undefined ? oldOpenWork : update.openWork;
   const openWorkHidden =
     update.openWorkHidden === undefined ? oldOpenWorkHidden : update.openWorkHidden;
+  const homeProject = update.homeProject === undefined ? oldHomeProject : update.homeProject;
   const projects = nukoBotProjectsAfter(oldProjects, {
     add: update.addProject,
     remove: update.removeProject,
@@ -298,6 +308,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(messagedListOnly == null ? {} : { messagedListOnly }),
     ...(messagePreview == null ? {} : { messagePreview }),
     ...(projects.length === 0 ? {} : { projects }),
+    ...(homeProject == null ? {} : { homeProject }),
     ...(goals.length === 0 ? {} : { goals }),
     ...(progress == null ? {} : { progress }),
     ...(openWork == null || openWork.length === 0 ? {} : { openWork }),
@@ -350,6 +361,8 @@ export function nukoBotChainRefusal(input: {
 export const NukoBotCreateChain = Schema.Struct({
   reportsTo: Schema.optional(ThreadId),
   title: Schema.optional(NukoBotTitle),
+  /** Must be a project on the machine the Bot is created on. */
+  homeProject: Schema.optional(NukoBotProject),
 });
 export type NukoBotCreateChain = typeof NukoBotCreateChain.Type;
 

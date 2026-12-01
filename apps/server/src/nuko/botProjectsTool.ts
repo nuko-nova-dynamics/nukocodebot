@@ -21,7 +21,7 @@ import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as Project from "../project/ProjectService.ts";
-import { nukoIsJulioMessage } from "./botCreateTool.ts";
+import { nukoIsJulioMessage } from "./julioMessage.ts";
 import { NukoListedProject, makeProjectDescriber } from "./botProjects.ts";
 
 // Not the linked-environment target: these calls stay here and only name where the project is.

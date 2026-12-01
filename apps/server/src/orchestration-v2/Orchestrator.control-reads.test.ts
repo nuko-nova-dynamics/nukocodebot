@@ -3,6 +3,7 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   EventId,
   NodeId,
@@ -1018,6 +1019,84 @@ it.effect(
       });
       assert.isNotNull((yield* projections.getThread(threadId)).deletedAt);
     }).pipe(Effect.provide(layerTest)),
+);
+
+// nuko: a provider session keeps the folder it opened in, so a new home needs a new session.
+it.effect("ends a Bot's provider session only when its home project changes", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:home-bot");
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-home-bot"),
+      threadId,
+      projectId: ProjectId.make("project:scratch"),
+      title: "MWA",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "server",
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    const attach = (id: string) =>
+      projections.apply({
+        id: EventId.make(`attach:${id}`),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: ProviderSessionId.make(id),
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/scratch",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+    const sessions = projections
+      .getThreadProviderContext(threadId)
+      .pipe(Effect.map((context) => context.providerSessions.map((session) => session.id)));
+    const home = {
+      environmentId: EnvironmentId.make("env:local"),
+      projectId: ProjectId.make("project:mwa"),
+    };
+    yield* attach("session:scratch");
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("home-set"),
+      threadId,
+      nukoBotChain: { homeProject: home },
+    });
+    assert.deepEqual(yield* sessions, []);
+    assert.deepEqual((yield* projections.getThread(threadId)).botConfig?.homeProject, home);
+
+    yield* attach("session:home");
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("home-same"),
+      threadId,
+      nukoBotChain: { homeProject: home, title: "Web lead" },
+    });
+    assert.deepEqual(yield* sessions, [ProviderSessionId.make("session:home")]);
+
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("home-clear"),
+      threadId,
+      nukoBotChain: { homeProject: null },
+    });
+    assert.deepEqual(yield* sessions, []);
+    assert.isUndefined((yield* projections.getThread(threadId)).botConfig?.homeProject);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("keeps the store's read failure as the cause when a command projection fails", () =>

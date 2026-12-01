@@ -18,6 +18,10 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   auto-settle skips Bots, so a quiet Bot is never put away behind the user's back.
 - Every Bot runs in the "No project" scratch project. Its instructions forbid touching files, so its
   folder holds nothing; a project would only tie it to one repo and hide that its workers go anywhere.
+  Nuko's optional home project (`botConfig.homeProject`) keeps the thread there and only changes the
+  folder a turn runs in, in [`nuko/botHome.ts`](../../apps/server/src/nuko/botHome.ts), so lists,
+  grouping and stand-ins are untouched. A provider session keeps the folder it opened in, so changing
+  the home drops the Bot's sessions, as switching a thread's worktree does.
 - Workers are `groupedUnderThreadId`, one level deep. Threads a thread launches join its group, so a
   Bot's launches become its workers, in whatever project each one names.
 - Memory is `<base>/bots/thread-<id>/`: `preferences.md` (the user's instructions) and one file per

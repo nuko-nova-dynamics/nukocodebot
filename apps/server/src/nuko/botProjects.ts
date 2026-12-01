@@ -29,6 +29,8 @@ export type NukoListedProject = typeof NukoListedProject.Type;
 /** What t3_bot_memory_read adds: the Bot's projects and, for the chief, a preview of every other Bot's. */
 export const NukoMemoryReadProjectFields = {
   projects: Schema.optional(Schema.Array(NukoListedProject)),
+  /** The project whose folder your turns run in. Changes to its files go to workers. */
+  homeProject: Schema.optional(NukoListedProject),
   otherBotsProjects: Schema.optional(
     Schema.Array(
       Schema.Struct({
@@ -85,13 +87,15 @@ export const nukoMemoryReadProjects = Effect.fn("Nuko.memoryReadProjects")(funct
   here: string,
 ) {
   const own = me.botConfig?.projects ?? [];
+  const home = me.botConfig?.homeProject;
   const others =
     me.botConfig?.chief === true
       ? roster.filter((bot) => bot.id !== me.id && (bot.botConfig?.projects?.length ?? 0) > 0)
       : [];
-  if (own.length === 0 && others.length === 0) return {};
+  if (own.length === 0 && others.length === 0 && home === undefined) return {};
   const describe = yield* makeProjectDescriber(here);
   const projects = yield* describe(own);
+  const [homeProject] = home === undefined ? [] : yield* describe([home]);
   const previews = yield* Effect.forEach(others, (bot) => {
     const listed = bot.botConfig?.projects ?? [];
     return describe(listed.slice(0, NUKO_CHIEF_PROJECTS_PREVIEW)).pipe(
@@ -105,6 +109,7 @@ export const nukoMemoryReadProjects = Effect.fn("Nuko.memoryReadProjects")(funct
   });
   return {
     ...(projects.length === 0 ? {} : { projects }),
+    ...(homeProject === undefined ? {} : { homeProject }),
     ...(previews.length === 0 ? {} : { otherBotsProjects: previews }),
   };
 });

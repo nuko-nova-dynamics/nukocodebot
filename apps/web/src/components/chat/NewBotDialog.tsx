@@ -8,9 +8,11 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  nukoHomeProjectOptions,
   resolveEnvironmentMachineKind,
   type EnvironmentId,
   type ModelSelection,
+  type ProjectId,
   type ProviderInstanceId,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -25,6 +27,7 @@ import { getCustomModelOptionsByInstance, selectsPlanAgent } from "~/modelSelect
 import { providerInstanceEntriesFor } from "~/providerInstances";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { botFilesEnvironment } from "~/state/botFiles";
+import { useProjects } from "~/state/entities";
 import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
 import { useEnvironmentsWithScope } from "~/state/session";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
@@ -58,6 +61,9 @@ export function openNewBotDialog(environmentId: EnvironmentId): void {
 }
 
 const close = () => appAtomRegistry.set(newBotEnvironmentAtom, null);
+
+// nuko: the Select's value for "no home project".
+const NO_HOME = "none";
 
 /** Hosted once at the root, so the command palette can open it from anywhere. */
 export function NewBotDialogHost() {
@@ -96,6 +102,10 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
   const canCreate = useAtomValue(botFilesEnvironment.create.permissionAtom(environmentId));
   const create = useAtomCommand(botFilesEnvironment.create, { reportFailure: false });
   const [picked, setPicked] = useState<ModelSelection | null>(null);
+  const [homeId, setHomeId] = useState<ProjectId | null>(null); // nuko:
+  const projects = useProjects();
+  const homeOptions = nukoHomeProjectOptions(projects, environmentId);
+  const home = homeOptions.find((project) => project.id === homeId);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -121,7 +131,14 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
     const result = await create({
       environmentId,
       // The Bot names itself once it knows its job.
-      input: { title: gt("New Bot"), instructions: "", modelSelection: selection },
+      input: {
+        title: gt("New Bot"),
+        instructions: "",
+        modelSelection: selection,
+        ...(home === undefined
+          ? {}
+          : { nukoChain: { homeProject: { environmentId, projectId: home.id } } }),
+      },
     });
     setPending(false);
     if (result._tag === "Success") {
@@ -170,6 +187,7 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
                     setEnvironmentId(value);
                     // Each machine has its own providers, so its default model applies.
                     setPicked(null);
+                    setHomeId(null);
                   }}
                 >
                   <SelectTrigger aria-label={gt("Machine")} className="w-full" size="sm">
@@ -235,6 +253,42 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
                 ) : null}
               </div>
             </div>
+            {homeOptions.length === 0 ? null : (
+              <div className="flex flex-col gap-1.5">
+                <Label>
+                  <T>Home project</T>
+                </Label>
+                <Select
+                  value={home?.id ?? NO_HOME}
+                  disabled={pending}
+                  onValueChange={(value) =>
+                    setHomeId(value === null || value === NO_HOME ? null : (value as ProjectId))
+                  }
+                >
+                  <SelectTrigger aria-label={gt("Home project")} className="w-full" size="sm">
+                    <SelectValue>
+                      <span className="truncate">{home?.title ?? gt("None")}</span>
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value={NO_HOME}>
+                      <T>None</T>
+                    </SelectItem>
+                    {homeOptions.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        <span className="truncate">{project.title}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                <p className="text-muted-foreground text-xs">
+                  <T>
+                    Optional. The Bot runs in this project's folder and reads its files. Changes
+                    still go to workers.
+                  </T>
+                </p>
+              </div>
+            )}
             {error === null ? null : (
               <p className="text-destructive text-xs" role="alert">
                 {error}

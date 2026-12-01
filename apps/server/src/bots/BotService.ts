@@ -1367,9 +1367,18 @@ const make = Effect.gen(function* () {
     const failed = (cause: unknown) =>
       new BotError({ threadId: botThreadId, reason: "launch_failed", cause });
     const instructions = input.instructions.trim();
+    // nuko: a Bot runs only in a home on its own machine; elsewhere it would sit in scratch unseen.
+    const home = input.nukoChain?.homeProject;
+    if (home !== undefined && home.environmentId !== (yield* environment.getEnvironmentId))
+      return yield* new BotError({
+        threadId: botThreadId,
+        reason: "cannot_start",
+        detail: "A Bot's home project must be on the machine the Bot runs on.",
+      });
     if (instructions !== "")
       yield* store(botThreadId, preferencesPath(botThreadId), `${instructions}\n`);
-    // A Bot belongs to no project: it runs in a scratch folder and sends workers anywhere.
+    // A Bot belongs to no project: it launches in scratch and sends workers anywhere. A home
+    // project only changes the folder its turns run in (nuko/botHome.ts).
     const { projectId } = yield* managedFolders.ensureScratchProject.pipe(Effect.mapError(failed));
     // Without instructions the chat opens on the Bot's greeting, and the user's reply is the first turn.
     const text =

@@ -5,7 +5,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { DEFAULT_RUNTIME_MODE, type ModelSelection } from "@t3tools/contracts";
+import {
+  DEFAULT_RUNTIME_MODE,
+  type ModelSelection,
+  nukoHomeProjectOptions,
+} from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
@@ -24,7 +28,7 @@ import {
   withImplicitFastModeSelection,
 } from "../../lib/providerOptions";
 import { botFilesEnvironment } from "../../state/botFiles";
-import { useEnvironmentServerConfig } from "../../state/entities";
+import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTaskDraft";
@@ -60,6 +64,10 @@ export function NewBotRouteScreen() {
   const machines = useBotMachines();
   const { draft, config, selection, options, option } = useNewBotModel();
   const environmentId = draft?.environmentId ?? null;
+  const projects = useProjects();
+  // nuko: a home must be on the machine the Bot runs on.
+  const homeOptions = environmentId === null ? [] : nukoHomeProjectOptions(projects, environmentId);
+  const home = homeOptions.find((project) => project.id === draft?.homeProjectId);
   const canCreate = useAtomValue(botFilesEnvironment.create.permissionAtom(environmentId));
   const create = useAtomCommand(botFilesEnvironment.create, { reportFailure: false });
   const [pending, setPending] = useState(false);
@@ -77,6 +85,9 @@ export function NewBotRouteScreen() {
         title: gt("New Bot"),
         instructions: "",
         modelSelection: withImplicitFastModeSelection(selection, config?.providers ?? []),
+        ...(home === undefined
+          ? {}
+          : { nukoChain: { homeProject: { environmentId, projectId: home.id } } }),
       },
     });
     setPending(false);
@@ -137,7 +148,11 @@ export function NewBotRouteScreen() {
                   updateNewBotDraft((current) =>
                     current.environmentId === machine.environmentId
                       ? current
-                      : { environmentId: machine.environmentId, modelSelection: null },
+                      : {
+                          environmentId: machine.environmentId,
+                          modelSelection: null,
+                          homeProjectId: null,
+                        },
                   )
                 }
               />
@@ -156,6 +171,30 @@ export function NewBotRouteScreen() {
             onPress={() => navigation.navigate("NewBotModel")}
           />
         </ListSection>
+        {homeOptions.length === 0 ? null : (
+          <ListSection
+            title={gt("Home project")}
+            footer={gt(
+              "Optional. The Bot runs in this project's folder and reads its files. Changes still go to workers.",
+            )}
+          >
+            {[null, ...homeOptions].map((project, index) => (
+              <ListChoiceRow
+                key={project?.id ?? "none"}
+                label={project?.title ?? gt("None")}
+                selected={(home?.id ?? null) === (project?.id ?? null)}
+                separated={index > 0}
+                disabled={pending}
+                onPress={() =>
+                  updateNewBotDraft((current) => ({
+                    ...current,
+                    homeProjectId: project?.id ?? null,
+                  }))
+                }
+              />
+            ))}
+          </ListSection>
+        )}
         {error === null ? null : <ErrorBanner message={error} />}
       </View>
     </FitSheet>

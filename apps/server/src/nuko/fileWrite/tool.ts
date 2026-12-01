@@ -1,5 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Resolve paths according to the receiving host.
-import { EnvironmentId, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  OrchestratorMcpFailure,
+  type ThreadBotConfig,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -20,7 +25,8 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import { linkedEnvironmentsOff, PeerForwarding, remoteTarget } from "../../peer/PeerForwarding.ts";
 import { PeerLinks } from "../../peer/PeerLinks.ts";
 import { LINKED_FILE_WRITE, linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
-import { refusedWritePath } from "./refusedPaths.ts";
+import * as Project from "../../project/ProjectService.ts";
+import { refusedHomePath, refusedWritePath } from "./refusedPaths.ts";
 import { errno, isWriteRefusal, prepareChange, realOrSelf, writeRefusal } from "./change.ts";
 
 const target = {
@@ -97,7 +103,27 @@ const fs = <A>(run: () => Promise<A>) =>
       ),
   });
 
-const writeHere = Effect.fn("Nuko.botFileWriteHere")(function* (input: Parameters) {
+/** The folders of the calling Bot's home project here: its root and every tracked folder. */
+const homeRootsOf = Effect.fn("Nuko.botFileWriteHomeRoots")(function* (
+  botConfig: ThreadBotConfig | null | undefined,
+  environmentId: EnvironmentId,
+) {
+  const home = botConfig?.homeProject;
+  if (home === undefined || home.environmentId !== environmentId) return [];
+  const projects = yield* Effect.serviceOption(Project.ProjectService);
+  if (Option.isNone(projects)) return [];
+  const project = yield* projects.value
+    .getById(home.projectId)
+    .pipe(Effect.orElseSucceed(Option.none));
+  if (Option.isNone(project)) return [];
+  const { workspaceRoot, trackedFolders = [] } = project.value;
+  return [workspaceRoot, ...trackedFolders.map((folder) => folder.path)];
+});
+
+const writeHere = Effect.fn("Nuko.botFileWriteHere")(function* (
+  input: Parameters,
+  homeRoots: ReadonlyArray<string> = [],
+) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const sender =
     scope.thread === undefined
@@ -130,7 +156,10 @@ const writeHere = Effect.fn("Nuko.botFileWriteHere")(function* (input: Parameter
   const homes = [home, yield* fs(() => realOrSelf(home))];
   const protectedFolders = [stateDir, secretsDir].filter(Boolean);
   const resolvedFolders = yield* fs(() => Promise.all(protectedFolders.map(realOrSelf)));
+  const resolvedHomeRoots = yield* fs(() => Promise.all(homeRoots.map(realOrSelf)));
   const refuse = (path: string) => {
+    const homeReason = refusedHomePath(path, [...homeRoots, ...resolvedHomeRoots]);
+    if (homeReason !== undefined) throw writeRefusal(`File change refused because ${homeReason}.`);
     for (const base of homes) {
       const reason = refusedWritePath(path, base, [...protectedFolders, ...resolvedFolders]);
       if (reason !== undefined) throw writeRefusal(`File change refused because ${reason}.`);
@@ -231,7 +260,9 @@ export const nukoBotFileWrite = Effect.fn("Nuko.botFileWrite")(function* (input:
   )
     return yield* failure(message, "capability_denied");
   yield* assertFullAccess(caller, message);
-  return yield* writeHere(input);
+  // nuko: a Bot reads its home project but hands every change there to a worker.
+  const homeRoots = yield* homeRootsOf(caller.caller?.botConfig, scope.environmentId);
+  return yield* writeHere(input, homeRoots);
 });
 
 export const nukoBotFileWriteHandler = McpToolAccess.writes(nukoBotFileWrite, {

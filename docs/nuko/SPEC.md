@@ -116,6 +116,7 @@ Two separate jobs, because a server cannot restart itself from one of its own th
 - The bot's page (web and mobile) shows the list with add and remove. A project's page shows which bots look after it.
 - A bot reads its list, and the chief reads every bot's, in the output of the bot memory read tool. The rules gain one line: work in a listed project is yours to start; for a project on another bot's list, hand the work to that bot; for a project on nobody's list, do it and say so.
 - A bot can add or remove a project on its own list when Julio asks, with a tool, in a turn Julio's own typed message started.
+- **Home project** (issue #137): optional `homeProject` on the bot's config, a project on the bot's own machine. Set it when creating the bot (the New Bot form, or `t3_bot_create` with `homeProjectId`) or later on the bot's page, on web and mobile. The bot thread stays in the scratch project; its turns run in the home's folder, with the home's tracked folders and instructions, and changing the home starts a new provider session. The rules say to read there and hand every change to a worker in its own worktree, with review, and `t3_bot_file_write` refuses paths inside the home. When the project is missing, its folder is gone, or the bot runs elsewhere (a stand-in on a standby), the bot runs in scratch. The list of projects and the project lookup do not change.
 
 ### P7. A home and a standby for each bot
 

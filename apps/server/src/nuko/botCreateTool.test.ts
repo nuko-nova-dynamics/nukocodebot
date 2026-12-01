@@ -1,13 +1,24 @@
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  type ThreadBotConfig,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { describe, expect } from "vite-plus/test";
 
 import * as BotService from "../bots/BotService.ts";
 import { makeOrchestration, model, provideBots } from "../bots/BotTestkit.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
-import { nukoIsJulioMessage } from "./botCreateTool.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as Project from "../project/ProjectService.ts";
+import { nukoBotCreateAction, nukoIsJulioMessage } from "./botCreateTool.ts";
 
 describe("t3_bot_create", () => {
   it("counts only a message Julio typed as one that may create a Bot", () => {
@@ -53,6 +64,64 @@ describe("t3_bot_create", () => {
       for (const message of firstMessages) assert.isFalse(nukoIsJulioMessage(message));
     }).pipe(
       provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, recordingLaunch) }),
+    );
+  });
+
+  // nuko: a Bot can be born with a home project on this machine.
+  it.effect("gives the new Bot the home project Julio named, and refuses an unknown one", () => {
+    const here = EnvironmentId.make("env:here");
+    const chiefId = ThreadId.make("bot-chief");
+    const orchestration = makeOrchestration();
+    const chief = orchestration.addThread(chiefId, {
+      botConfig: { enabled: true, muteChildren: false } as ThreadBotConfig,
+      activeRunId: RunId.make("run-julio"),
+    });
+    const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (threadId) => Effect.succeed((threadId === chiefId ? chief : null) as never),
+      getThreadRecords: () =>
+        Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
+    });
+    const projects = Layer.mock(Project.ProjectService)({
+      getById: (projectId) =>
+        Effect.succeed(
+          projectId === ProjectId.make("project:mwa") ? Option.some({} as never) : Option.none(),
+        ),
+    });
+    const create = (homeProjectId?: string) =>
+      nukoBotCreateAction({
+        name: "MWA",
+        job: "Look after the Miami Web AI repos.",
+        mustNot: "Change files itself.",
+        tools: "Read access to the repos.",
+        ...(homeProjectId === undefined ? {} : { homeProjectId: ProjectId.make(homeProjectId) }),
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          environmentId: here,
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 1,
+          requestNamespace: "create-test",
+          client: undefined,
+          thread: {
+            threadId: chiefId,
+            providerSessionId: "provider-chief",
+            providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+            bot: true,
+          },
+        }),
+      );
+    return Effect.gen(function* () {
+      const homed = yield* create("project:mwa");
+      assert.deepStrictEqual(orchestration.threads.get(homed.threadId)?.botConfig?.homeProject, {
+        environmentId: here,
+        projectId: ProjectId.make("project:mwa"),
+      });
+      const plain = yield* create();
+      assert.isUndefined(orchestration.threads.get(plain.threadId)?.botConfig?.homeProject);
+      const refused = yield* Effect.flip(create("project:gone"));
+      assert.include(refused.message, "No project project:gone");
+    }).pipe(
+      Effect.provide(projects),
+      provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
     );
   });
 });

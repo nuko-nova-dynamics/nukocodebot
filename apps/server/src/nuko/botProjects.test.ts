@@ -49,6 +49,20 @@ it.effect("names this machine's projects, marks deleted ones gone, and keeps oth
   }).pipe(Effect.provide(projects)),
 );
 
+it.effect("names the home project apart from the projects it looks after", () =>
+  Effect.gen(function* () {
+    const ada = {
+      id: "ada",
+      name: "Ada",
+      lineage: { parentThreadId: null },
+      botConfig: { homeProject: listed(here, "app") },
+    };
+    assert.deepEqual(yield* nukoMemoryReadProjects(ada, [ada], here), {
+      homeProject: { projectId: ProjectId.make("app"), title: "acme/app" },
+    });
+  }).pipe(Effect.provide(projects)),
+);
+
 it.effect("shows the chief a count and the first few of each other Bot's projects", () =>
   Effect.gen(function* () {
     const many = Array.from({ length: 8 }, (_, index) => listed(there, `p${index}`));

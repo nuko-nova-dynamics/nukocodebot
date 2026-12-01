@@ -56,3 +56,10 @@ export function refusedWritePath(path: string, home: string, protectedFolders: s
     return "it configures system, login, or scheduled processes";
   return undefined;
 }
+
+/** Why a Bot may not change `path` itself: it is inside its home project, which workers change. */
+export function refusedHomePath(path: string, homeRoots: ReadonlyArray<string>) {
+  return homeRoots.some((root) => within(root, path))
+    ? "it is in your home project. Send changes to its files to a worker thread with t3_thread_launch, with review"
+    : undefined;
+}
