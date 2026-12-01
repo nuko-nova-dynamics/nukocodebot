@@ -623,6 +623,7 @@
   "86e935de7ed8ff7e": "The run found something and reported it.",
   "0f5e85516c80312e": "The run is waiting for your answer. Open it to reply.",
   "15f839f12ff7c800": "The run found something only you can decide. Open it to see what.",
+  "93c0e1b3e4232ef6": "The run could not finish its job, but a later run did. Nothing to do.",
   "c43699bd2ac4fd49": "The run could not finish its job, and that was reported.",
   "dbd57bd313725bc9": "The run could not finish its job. The Bot will look at it.",
   "9d5f06779a6ab4d7": "This run did not start. The line below says why.",

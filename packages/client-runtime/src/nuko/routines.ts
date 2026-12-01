@@ -195,6 +195,8 @@ export interface RoutineRunView {
   readonly needsYou: "question" | "result" | null;
   /** Nothing waits on the Bot for this run any more. */
   readonly handled: boolean;
+  /** A later run of the same routine did its job, so this run's failure no longer matters. */
+  readonly superseded: boolean;
   /** Shown in the warning color: it needs Julio, or failed and the Bot has not dealt with it. */
   readonly attention: boolean;
   /** The result or reason, cut to its first line. */
@@ -220,27 +222,32 @@ function routineRunSummary(text: string): string | null {
 /**
  * How the run list shows a run. A result the Bot already dealt with (it finished the turn the
  * result started) no longer needs Julio: a NEEDS JULIO NOW result reads as reported, and a failure
- * keeps its label without the warning color.
+ * keeps its label without the warning color. A failure followed by a run that did its job is over
+ * too. A NEEDS JULIO NOW result is not: a later quiet run only means nothing changed since.
  */
 export function routineRunStatus(
   run: RoutineRun,
   options: {
     /** The run's worker thread waits on the user's answer to a question. */
     readonly waitingOnAnswer?: boolean;
+    /** A later run of the same routine settled with a result. */
+    readonly laterRunSucceeded?: boolean;
   } = {},
 ): RoutineRunView {
   const handled = run.handled === true;
+  const superseded = run.resultKind === "failed" && options.laterRunSucceeded === true;
   const summary = routineRunSummary(run.text);
   const view = (status: RoutineRunStatus, attention = false): RoutineRunView => ({
     status,
     needsYou: null,
     handled,
+    superseded,
     attention,
     summary,
   });
   if (run.state === "launching" || run.state === "running") {
     return options.waitingOnAnswer === true
-      ? { status: "needsYou", needsYou: "question", handled: false, attention: true, summary }
+      ? { ...view("needsYou", true), needsYou: "question", handled: false }
       : view("running");
   }
   if (run.state === "skipped") return view("skipped");
@@ -248,10 +255,10 @@ export function routineRunStatus(
   if (run.resultKind === "nothing") return view("nothing");
   if (run.resultKind === "attention") {
     return routineNeedsJulioNow(run.text) && !handled
-      ? { status: "needsYou", needsYou: "result", handled, attention: true, summary }
+      ? { ...view("needsYou", true), needsYou: "result" }
       : view("reported");
   }
-  if (run.resultKind === "failed") return view("failed", !handled);
+  if (run.resultKind === "failed") return view("failed", !handled && !superseded);
   return view("finished");
 }
 
@@ -287,9 +294,11 @@ export function routineRunHelp(view: RoutineRunView, resolve: MFunctionType = mF
         ? resolve(msg("The run is waiting for your answer. Open it to reply."))
         : resolve(msg("The run found something only you can decide. Open it to see what."));
     case "failed":
-      return view.handled
-        ? resolve(msg("The run could not finish its job, and that was reported."))
-        : resolve(msg("The run could not finish its job. The Bot will look at it."));
+      return view.superseded
+        ? resolve(msg("The run could not finish its job, but a later run did. Nothing to do."))
+        : view.handled
+          ? resolve(msg("The run could not finish its job, and that was reported."))
+          : resolve(msg("The run could not finish its job. The Bot will look at it."));
     case "skipped":
       return resolve(msg("This run did not start. The line below says why."));
     case "abandoned":
@@ -319,6 +328,12 @@ export function routineRuns(routine: Routine): ReadonlyArray<RoutineRun> {
   ];
 }
 
+/** A run with how the list shows it. */
+export interface RoutinePanelRun {
+  readonly run: RoutineRun;
+  readonly view: RoutineRunView;
+}
+
 /**
  * The run a routine's panel leads with, and the runs behind History, newest first. A run whose
  * worker waits on the user's answer leads, even when a later occurrence was skipped because of it.
@@ -328,16 +343,30 @@ export function routinePanelRuns(
   /** The worker thread of the run in progress, when it waits on the user's answer. */
   waitingThreadId: ThreadId | null,
 ): {
-  readonly lead: RoutineRun | undefined;
-  readonly leadWaitingOnAnswer: boolean;
-  readonly older: ReadonlyArray<RoutineRun>;
+  readonly lead: RoutinePanelRun | undefined;
+  readonly older: ReadonlyArray<RoutinePanelRun>;
 } {
   const waiting =
     waitingThreadId === null ? undefined : runs.find((run) => run.threadId === waitingThreadId);
   const lead = waiting ?? runs[0];
+  const lastSuccessAt = runs.reduce<string | null>(
+    (latest, run) =>
+      run.state === "settled" &&
+      (run.resultKind === "nothing" || run.resultKind === "attention") &&
+      (latest === null || run.startedAt > latest)
+        ? run.startedAt
+        : latest,
+    null,
+  );
+  const panelRun = (run: RoutineRun): RoutinePanelRun => ({
+    run,
+    view: routineRunStatus(run, {
+      waitingOnAnswer: run === waiting,
+      laterRunSucceeded: lastSuccessAt !== null && lastSuccessAt > run.startedAt,
+    }),
+  });
   return {
-    lead,
-    leadWaitingOnAnswer: waiting !== undefined,
-    older: runs.filter((run) => run !== lead),
+    lead: lead === undefined ? undefined : panelRun(lead),
+    older: runs.filter((run) => run !== lead).map(panelRun),
   };
 }

@@ -8,7 +8,6 @@ import {
   routineRunLabel,
   routinePanelRuns,
   routineRuns,
-  routineRunStatus,
   type RoutineRunStatus,
   type RoutineRunView,
   routineSaveInput,
@@ -174,16 +173,11 @@ function RoutineRuns(props: {
 }) {
   const gt = useGT();
   const [historyOpen, setHistoryOpen] = useState(false);
-  const { lead, leadWaitingOnAnswer, older } = routinePanelRuns(props.runs, props.waitingThreadId);
+  const { lead, older } = routinePanelRuns(props.runs, props.waitingThreadId);
   if (lead === undefined) return null;
   return (
     <div className="ml-4 flex min-w-0 flex-col">
-      <RoutineRunEntry
-        run={lead}
-        view={routineRunStatus(lead, { waitingOnAnswer: leadWaitingOnAnswer })}
-        latest
-        onOpenRun={props.onOpenRun}
-      />
+      <RoutineRunEntry run={lead.run} view={lead.view} latest onOpenRun={props.onOpenRun} />
       {older.length === 0 ? null : (
         <>
           <button
@@ -205,11 +199,11 @@ function RoutineRuns(props: {
               aria-label={gt("Earlier runs of {title}", { title: props.title })}
               className="m-0 list-none border-l border-border/60 p-0 pl-1.5 ml-[0.6rem]"
             >
-              {older.map((run) => (
+              {older.map(({ run, view }) => (
                 <li key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}>
                   <RoutineRunEntry
                     run={run}
-                    view={routineRunStatus(run)}
+                    view={view}
                     latest={false}
                     onOpenRun={props.onOpenRun}
                   />

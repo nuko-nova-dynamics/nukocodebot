@@ -64,6 +64,7 @@ describe("routineRunStatus", () => {
       status: "needsYou",
       needsYou: "result",
       handled: false,
+      superseded: false,
       attention: true,
       summary: "The release is waiting on your signing key.",
     });
@@ -107,15 +108,37 @@ describe("routinePanelRuns", () => {
     const worker = ThreadId.make("thread-worker");
     const skipped = run({ state: "skipped", text: "The last run was still working." });
     const waiting = run({ state: "running", threadId: worker });
-    expect(routinePanelRuns([skipped, waiting], worker)).toEqual({
-      lead: waiting,
-      leadWaitingOnAnswer: true,
-      older: [skipped],
+    const withWorker = routinePanelRuns([skipped, waiting], worker);
+    expect(withWorker.lead).toMatchObject({ run: waiting, view: { needsYou: "question" } });
+    expect(withWorker.older.map((entry) => entry.run)).toEqual([skipped]);
+    const withoutWorker = routinePanelRuns([skipped, waiting], null);
+    expect(withoutWorker.lead).toMatchObject({ run: skipped, view: { status: "skipped" } });
+    expect(withoutWorker.older).toMatchObject([{ run: waiting, view: { status: "running" } }]);
+  });
+
+  it("clears a failure once a later run did its job, but keeps a NEEDS JULIO NOW result", () => {
+    const at = (hour: number) => `2026-12-01T${String(hour).padStart(2, "0")}:00:00.000Z`;
+    const views = (runs: ReadonlyArray<RoutineRun>) => {
+      const { lead, older } = routinePanelRuns(runs, null);
+      return [lead, ...older].map((entry) => entry?.view);
+    };
+    const failed = run({ startedAt: at(4), resultKind: "failed", text: "Verify failed." });
+    const alarm = run({
+      startedAt: at(5),
+      resultKind: "attention",
+      text: "NEEDS JULIO NOW\nThe release is waiting on your signing key.",
     });
-    expect(routinePanelRuns([skipped, waiting], null)).toEqual({
-      lead: skipped,
-      leadWaitingOnAnswer: false,
-      older: [waiting],
-    });
+    const quiet = run({ startedAt: at(6), resultKind: "nothing" });
+    expect(views([quiet, alarm, failed])).toMatchObject([
+      { status: "nothing" },
+      { status: "needsYou", attention: true },
+      { status: "failed", attention: false, superseded: true },
+    ]);
+    expect(views([quiet, failed])[1]).toMatchObject({ attention: false, superseded: true });
+    const reported = run({ startedAt: at(6), resultKind: "attention", text: "Brief sent." });
+    expect(views([reported, failed])[1]).toMatchObject({ attention: false, superseded: true });
+    // A later failure or skip does not clear an earlier one.
+    const skipped = run({ startedAt: at(6), state: "skipped", text: "Paused." });
+    expect(views([skipped, failed])[1]).toMatchObject({ attention: true, superseded: false });
   });
 });

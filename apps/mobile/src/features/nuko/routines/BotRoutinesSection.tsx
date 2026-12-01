@@ -5,8 +5,8 @@ import {
   routineRunHelp,
   routineRunLabel,
   routinePanelRuns,
+  type RoutinePanelRun,
   routineRuns,
-  routineRunStatus,
   type RoutineRunStatus,
   type RoutineRunView,
   routinesForBot,
@@ -269,7 +269,7 @@ function RoutineRunEntry(props: {
           {view.summary}
         </Text>
       )}
-      {props.latest ? (
+      {props.latest || view.superseded ? (
         <Text textRole="footnote" className="pl-4 text-foreground-muted">
           {help}
         </Text>
@@ -281,7 +281,7 @@ function RoutineRunEntry(props: {
 /** Runs other than the lead one, behind a History toggle that starts closed. */
 function RunHistory(props: {
   readonly title: string;
-  readonly runs: ReadonlyArray<RoutineRun>;
+  readonly runs: ReadonlyArray<RoutinePanelRun>;
   readonly environmentId: EnvironmentId;
   readonly onOpenThread: (threadRef: ScopedThreadRef) => void;
 }) {
@@ -311,11 +311,11 @@ function RunHistory(props: {
       </Pressable>
       {open ? (
         <View className="ml-1 gap-0.5 border-l border-separator pl-3">
-          {props.runs.map((run) => (
+          {props.runs.map(({ run, view }) => (
             <RoutineRunEntry
               key={`${run.startedAt}:${run.state}:${run.threadId ?? ""}`}
               run={run}
-              view={routineRunStatus(run)}
+              view={view}
               latest={false}
               environmentId={props.environmentId}
               onOpenThread={props.onOpenThread}
@@ -406,7 +406,7 @@ function RoutineRow(props: {
     )?.hasPendingUserInput === true
       ? activeRunThreadId
       : null;
-  const { lead, leadWaitingOnAnswer, older } = routinePanelRuns(runs, waitingThreadId);
+  const { lead, older } = routinePanelRuns(runs, waitingThreadId);
   const enabled = pendingEnabled ?? task.enabled;
 
   return (
@@ -526,8 +526,8 @@ function RoutineRow(props: {
         </View>
       ) : lead !== undefined ? (
         <RoutineRunEntry
-          run={lead}
-          view={routineRunStatus(lead, { waitingOnAnswer: leadWaitingOnAnswer })}
+          run={lead.run}
+          view={lead.view}
           latest
           environmentId={environmentId}
           onOpenThread={props.onOpenThread}
@@ -548,7 +548,7 @@ function RoutineRow(props: {
       ) : null}
       <RunHistory
         title={task.title}
-        runs={startFailed ? runs : older}
+        runs={startFailed && lead !== undefined ? [lead, ...older] : older}
         environmentId={environmentId}
         onOpenThread={props.onOpenThread}
       />
