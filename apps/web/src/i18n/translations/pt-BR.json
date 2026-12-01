@@ -13330,6 +13330,8 @@
   "3293010d90143c3b": "Changes to its instructions",
   "0078320865a6df5c": "Removed:",
   "4ccf22f547a9c2cf": "Added:",
+  "7c106e4a8d192322": "a routine",
+  "379185f5ebf39478": "Ran {name} {count} times",
   "7e009c64c4c3d2b7": [
     "Created routine ",
     {
@@ -13371,6 +13373,10 @@
       "v": "v"
     }
   ],
+  "1ed9f840a4a70e61": "needs you",
+  "a3264801fdd8cf4b": "finished",
+  "9c2cec068192e092": "failed",
+  "4e4a18022322e86e": "stopped",
   "8b3a7efb03ae9054": "Started a worker",
   "a4996353b85ca0bf": [
     "Started a worker: ",
@@ -13427,6 +13433,14 @@
       "v": "v"
     }
   ],
+  "15b41c066a04e308": [
+    "Ran ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "499f37587cce8356": "Alterar avatar",
   "f11d8c9f4a9ee220": "Avatar",
   "2e070165dcdf292d": "Hoje {time}",
@@ -13476,9 +13490,12 @@
   "c3156a2f683bc0db": "Painel do Bot",
   "5511e975ba69f726": "Computador",
   "1519a364f1312d30": "Instruções e notas",
+  "bf52c39ace93117b": "{count, plural, one {{count} step} other {{count} steps}}",
+  "45a22cfd374d4701": "Yesterday",
   "51fdc8323e1628d3": "{count, plural, one {Precisa de você} other {{count} precisam de você}}",
   "005726d9d0bfa0de": "aguardando {count}",
   "7cda14a9e8aaefb0": "Parado",
+  "55a6c05d1e9b90fb": "Stopped. Open its chat to see what failed.",
   "0b90a02aadbbb16f": [
     {
       "i": 1,

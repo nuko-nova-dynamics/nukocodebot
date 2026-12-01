@@ -1,6 +1,6 @@
 import { nukoIsBot, type NukoBotCandidate } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import type { TimelineRow } from "~/components/chat/timelineRowContext";
 import { nukoBotTint, parseCssColor } from "@t3tools/client-runtime/nuko/bot-chat-tint";
@@ -72,6 +72,27 @@ function subscribeToTheme(onChange: () => void): () => void {
 
 type ChatBot = NukoBotCandidate & { readonly title: string };
 
+const SWITCH_FADE_MS = 180;
+
+/** Fades the chat in when it mounts, which its key makes happen each time Julio switches Bots. */
+function SwitchFade() {
+  const markRef = useRef<HTMLSpanElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the chat lane in the DOM once per Bot switch and cancels it when the next switch starts
+  useEffect(() => {
+    // The conversation area, not a row: rows are virtualized, and the area exists while loading.
+    const lane = markRef.current
+      ?.closest("[data-chat-column]")
+      ?.querySelector<HTMLElement>('[data-workspace-area="conversation"]');
+    if (lane == null || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const fade = lane.animate([{ opacity: 0.35 }, { opacity: 1 }], {
+      duration: SWITCH_FADE_MS,
+      easing: "ease-out",
+    });
+    return () => fade.cancel();
+  }, []);
+  return <span hidden ref={markRef} />;
+}
+
 /**
  * A Bot chat's own styles, mounted in its header, which stays put while the message list mounts
  * and unmounts rows. Julio's messages take a tint of the Bot's color as far as their text stays
@@ -103,6 +124,7 @@ export function NukoBotChatStyles(props: {
   return (
     <>
       <span hidden data-nuko-bot-chat={props.bot.id} />
+      <SwitchFade key={props.bot.id} />
       {rules.length === 0 ? null : <style>{rules.join("\n")}</style>}
     </>
   );

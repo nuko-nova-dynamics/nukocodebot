@@ -2,6 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_GALLERY,
+  type AvatarMood,
+  type AvatarState,
   botAvatarFor,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
@@ -29,6 +31,11 @@ export function NukoBotAvatarPicker(props: {
   threadRef: ScopedThreadRef;
   choice: BotAvatarChoice | null | undefined;
   size: number;
+  /** The pose that shows what the Bot is doing; idle when absent. */
+  state?: AvatarState;
+  mood?: AvatarMood;
+  /** Plays the pose's motion, as when the Bot just changed state. */
+  live?: boolean;
 }) {
   const gt = useGT();
   const canWrite = useAtomValue(
@@ -75,9 +82,10 @@ export function NukoBotAvatarPicker(props: {
           <BotAvatar
             threadId={threadId}
             choice={props.choice}
-            state="idle"
+            state={props.state ?? "idle"}
+            {...(props.mood === undefined ? {} : { mood: props.mood })}
             size={props.size}
-            live={hovered}
+            live={hovered || props.live === true}
           />
         </span>
       </PopoverTrigger>

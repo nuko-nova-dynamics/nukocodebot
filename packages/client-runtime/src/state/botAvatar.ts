@@ -288,6 +288,20 @@ export function resolveBotAvatarStatus(input: {
   return { state, mood, needsYou };
 }
 
+/**
+ * The motion an avatar plays once when its state changes: the new state's own, except that a Bot
+ * settling to idle from thinking or working celebrates with `done` first. Null when nothing
+ * changed.
+ */
+export function botAvatarReaction(
+  previous: BotAvatarState,
+  next: BotAvatarState,
+): AvatarState | null {
+  if (previous === next) return null;
+  if (next === "idle" && (previous === "thinking" || previous === "working")) return "done";
+  return next;
+}
+
 // Times at which each state's still pose reads clearly; working shows its ribbons at 2s.
 const STILL_TIME: Record<AvatarState, number> = {
   idle: 1.2,

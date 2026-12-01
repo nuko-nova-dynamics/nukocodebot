@@ -1,4 +1,4 @@
-import { MessageId, RunId } from "@t3tools/contracts";
+import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";
@@ -131,6 +131,9 @@ describe("deriveBotTimelineRows", () => {
     });
     expect(toolsOnly.map((row) => row.kind)).toEqual(["message", "bot-typing"]);
     expect(toolsOnly.at(-1)).not.toHaveProperty("detail");
+    expect(toolsOnly.at(-1)).toMatchObject({
+      steps: [{ id: "read-thread", label: "read-thread", state: "done" }],
+    });
 
     const progress = deriveBotTimelineRows({
       timelineEntries: [
@@ -164,6 +167,95 @@ describe("deriveBotTimelineRows", () => {
       ...running,
     });
     expect(approval.map((row) => row.id)).toEqual(["ask", "approve"]);
+  });
+
+  it("shows a routine's runs as one line per routine, merging runs with nothing between", () => {
+    const routine = (id: string, second: number, task: string): TimelineEntry => {
+      const entry = message(id, "user", second, "Run the morning check", RunId.make(id));
+      return entry.kind === "message"
+        ? { ...entry, message: { ...entry.message, scheduledTaskId: ScheduledTaskId.make(task) } }
+        : entry;
+    };
+    const rows = deriveBotTimelineRows({
+      timelineEntries: [
+        message("setup", "user", 0),
+        routine("beat-1", 1, "heartbeat"),
+        routine("beat-2", 2, "heartbeat"),
+        routine("brief", 3, "briefing"),
+        message("ask", "user", 4),
+        routine("beat-3", 5, "heartbeat"),
+      ],
+      isWorking: false,
+    });
+    expect(
+      rows.map((row) =>
+        row.kind === "nuko-routine-run" ? [row.id, row.taskId, row.runs, row.lastRunAt] : row.id,
+      ),
+    ).toEqual([
+      ["beat-1", "heartbeat", 2, at(2)],
+      ["brief", "briefing", 1, at(3)],
+      "ask",
+      ["beat-3", "heartbeat", 1, at(5)],
+    ]);
+
+    // A history page that starts after the setup prompt opens on a routine run; it stays a run,
+    // and the routine's private reply stays out of the chat.
+    const paged = deriveBotTimelineRows({
+      timelineEntries: [
+        routine("beat-4", 6, "heartbeat"),
+        message("routine-reply", "assistant", 7, "Nothing new", RunId.make("beat-4")),
+        message("later-ask", "user", 8, "Anything new?", RunId.make("ask-2")),
+      ],
+      isWorking: false,
+    });
+    expect(paged.map((row) => [row.kind, row.id])).toEqual([
+      ["nuko-routine-run", "beat-4"],
+      ["message", "later-ask"],
+    ]);
+  });
+
+  it("lists the running turn's tool calls and failures as steps, and nothing else", () => {
+    const rows = deriveBotTimelineRows({
+      timelineEntries: [
+        message("ask", "user", 0),
+        work("thought", 1, { itemType: "reasoning", tone: "thinking" }),
+        work("old-turn", 1, { runId: RunId.make("turn-0") }),
+        work("read", 2, { toolTitle: "Read file", detail: "  AGENTS.md  " }),
+        work("tests", 3, {
+          label: "Ran command",
+          command: "vp test",
+          toolLifecycleStatus: "inProgress",
+        }),
+        work("boom", 4, {
+          tone: "info",
+          sourceActivityKind: "runtime.error",
+          label: "Provider failed",
+        }),
+        {
+          id: "launched",
+          kind: "work",
+          createdAt: at(5),
+          entry: {
+            id: "launched",
+            createdAt: at(5),
+            runId,
+            label: "routine",
+            tone: "tool",
+            projectedItem: {
+              item: { type: "thread_created", runId, targetThreadId: "worker-1", title: "Fix CI" },
+            } as never,
+          },
+        },
+      ],
+      ...running,
+    });
+    const typing = rows.at(-1);
+    expect(typing?.kind).toBe("bot-typing");
+    expect(typing?.kind === "bot-typing" ? typing.steps : undefined).toEqual([
+      { id: "read", label: "Read file", detail: "AGENTS.md", state: "done" },
+      { id: "tests", label: "Ran command", detail: "vp test", state: "running" },
+      { id: "boom", label: "Provider failed", state: "failed" },
+    ]);
   });
 
   it("shows the reply and typing row of a turn whose chat message is above the loaded rows", () => {

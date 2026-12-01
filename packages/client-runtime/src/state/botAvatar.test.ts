@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { botHasUnseenMessage, botProgressLine } from "./botAvatar.ts";
+import { botAvatarReaction, botHasUnseenMessage, botProgressLine } from "./botAvatar.ts";
 
 describe("botHasUnseenMessage", () => {
   const messagedAt = "2026-11-29T06:00:00.000Z";
@@ -42,5 +42,19 @@ describe("botProgressLine", () => {
       null,
     );
     expect(botProgressLine({ botConfig: { progress }, runtime: { activeRunId: null } })).toBe(null);
+  });
+});
+
+describe("botAvatarReaction", () => {
+  it("celebrates once when a Bot settles after thinking or working", () => {
+    expect(botAvatarReaction("thinking", "idle")).toBe("done");
+    expect(botAvatarReaction("working", "idle")).toBe("done");
+  });
+
+  it("plays the new state's own motion for every other change, and nothing when unchanged", () => {
+    expect(botAvatarReaction("idle", "thinking")).toBe("thinking");
+    expect(botAvatarReaction("thinking", "waiting")).toBe("waiting");
+    expect(botAvatarReaction("blocked", "idle")).toBe("idle");
+    expect(botAvatarReaction("waiting", "waiting")).toBeNull();
   });
 });

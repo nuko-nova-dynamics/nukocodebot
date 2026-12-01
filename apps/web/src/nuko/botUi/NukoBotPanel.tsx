@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { nukoIsBot } from "@t3tools/contracts";
 import { Tabs } from "@base-ui/react/tabs";
 import type { ScopedThreadRef } from "@t3tools/contracts";
@@ -5,6 +6,9 @@ import { useGT } from "gt-react";
 import { useState, type ReactNode } from "react";
 
 import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
+import { resolveBotStatus } from "~/components/bot/botStatus";
+import { useBotAvatarReaction } from "~/components/bot/useBotAvatarReaction";
+import { useBotBoard } from "~/components/bot/useBotBoard";
 import { useQuietThreadShell } from "~/state/entities";
 import { NukoBotHomeSection } from "../NukoBotHomeSection";
 import { NukoBotProjectsSection } from "../NukoBotProjectsSection";
@@ -19,7 +23,7 @@ import { useNukoRoutineFocus } from "./botPanelFocus";
 
 type Tab = "activity" | "library" | "settings";
 
-const AVATAR_PX = 64;
+const AVATAR_PX = 56;
 
 /**
  * A Bot's panel: its avatar and name, then what it does (goals, routines, where it runs, open work,
@@ -35,6 +39,9 @@ export function NukoBotPanel(props: {
 }) {
   const gt = useGT();
   const bot = useQuietThreadShell(props.threadRef);
+  const board = useBotBoard(props.threadRef);
+  const status = bot === null ? null : resolveBotStatus(bot, board);
+  const reaction = useBotAvatarReaction(scopedThreadKey(props.threadRef), status?.state ?? "idle");
   const [tab, setTab] = useState<Tab>("activity");
   // A routine line in the chat asked for this panel: show the tab that lists routines.
   const focus = useNukoRoutineFocus(props.threadRef);
@@ -52,11 +59,14 @@ export function NukoBotPanel(props: {
   ];
   return (
     <>
-      <div className="flex flex-col items-center gap-2 px-4 pt-5 pb-2">
+      <div className="flex flex-col items-center gap-1.5 px-4 pt-4 pb-1.5">
         <NukoBotAvatarPicker
           threadRef={props.threadRef}
           choice={bot.botConfig.avatar}
           size={AVATAR_PX}
+          state={reaction.pose}
+          {...(status === null ? {} : { mood: status.mood })}
+          live={reaction.reacting}
         />
         <div className="flex max-w-full min-w-0 flex-col items-center">
           <h2 className="max-w-full truncate text-base font-semibold">{bot.title}</h2>

@@ -10,6 +10,8 @@ import {
 import { nukoMarkTimeGaps } from "~/nuko/botUi/botChatTimes.logic"; // nuko:
 import { nukoBotActionEventRow } from "~/nuko/botUi/botActions.logic"; // nuko:
 import { nukoMarkSentMessageRow } from "~/nuko/botUi/sentMessageRows.logic"; // nuko:
+import { nukoBotRunSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
+import { nukoAddRoutineRun } from "~/nuko/botUi/routineRunRows.logic"; // nuko:
 
 export type BotTimelineRowsInput = Pick<
   MessagesTimelineRowsInput,
@@ -59,8 +61,11 @@ export function deriveBotTimelineRows(
       entry.kind === "message" &&
       entry.message.role === "user" &&
       entry.message.scheduledTaskId !== undefined
-    )
+    ) {
+      // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
+      nukoAddRoutineRun(rows, entry.id, entry.createdAt, entry.message.scheduledTaskId);
       continue;
+    }
     const row = botRow(entry, rules, activeRunId, input.pendingApprovalRequestIds);
     if (row !== null) rows.push(row);
   }
@@ -72,11 +77,13 @@ export function deriveBotTimelineRows(
     !input.pendingApprovalRequestIds?.size
   ) {
     const detail = progressLine(input.timelineEntries, activeRunId);
+    const steps = nukoBotRunSteps(input.timelineEntries, activeRunId); // nuko: the step list
     rows.push({
       kind: "bot-typing",
       id: "bot-typing",
       createdAt: null,
       ...(detail === undefined ? {} : { detail }),
+      ...(steps.length === 0 ? {} : { steps }),
     });
   }
   return nukoMarkTimeGaps(groupOwnUserMessages(rows)); // nuko: times between groups
@@ -143,7 +150,11 @@ export function botChatRules(
   greets: boolean,
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
 ) {
-  const setupPromptId = greets ? undefined : lines.find((line) => line.role === "user")?.id;
+  // The setup prompt is the thread's first message, so a window that opens on a routine's prompt
+  // starts after it and holds none.
+  const firstUserLine = lines.find((line) => line.role === "user");
+  const setupPromptId =
+    greets || firstUserLine?.scheduledTaskId !== undefined ? undefined : firstUserLine?.id;
   // A turn's reply is its last message with text: models often end on an empty one after tools.
   const lastReplyByRun = new Map<string, string>();
   const chatRunIds = new Set<string>(knownChatRunIds);
