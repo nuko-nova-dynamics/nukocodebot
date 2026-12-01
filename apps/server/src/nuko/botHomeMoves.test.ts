@@ -3,9 +3,11 @@ import {
   type ApplicationStoredEvent,
   EnvironmentId,
   EventId,
+  type MilestoneEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   ProjectId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -53,15 +55,17 @@ const event = (
     payload: { projectId, ...payload },
   }) as unknown as ApplicationStoredEvent;
 
-/** The Bots whose sessions end after these project events. */
-const endedFor = (events: ReadonlyArray<ApplicationStoredEvent>) =>
+/** Follows `events`; `busy` Bots refuse, as one in the middle of a turn does. */
+const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<string>()) =>
   Effect.gen(function* () {
     const sent: Array<OrchestrationV2Command> = [];
     const dispatch = ((command: OrchestrationV2Command) =>
-      Effect.sync(() => {
-        sent.push(command);
-      })) as unknown as Orchestrator.OrchestratorV2["Service"]["dispatch"];
-    const follow = yield* nukoFollowHomeMoves(projections, dispatch).pipe(
+      command.type === "thread.metadata.update" && busy.has(command.threadId)
+        ? Effect.fail("Stop the Bot's current turn, then change its home project.")
+        : Effect.sync(() => {
+            sent.push(command);
+          })) as unknown as Orchestrator.OrchestratorV2["Service"]["dispatch"];
+    const moves = yield* nukoFollowHomeMoves(projections, dispatch).pipe(
       Effect.provide(
         Layer.mergeAll(
           Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
@@ -74,13 +78,26 @@ const endedFor = (events: ReadonlyArray<ApplicationStoredEvent>) =>
         ),
       ),
     );
-    yield* follow;
-    return sent.map((command) =>
-      command.type === "thread.metadata.update" && command.nukoBotChain?.homeMoved === true
-        ? command.threadId
-        : `unexpected ${command.type}`,
-    );
+    yield* moves.follow;
+    const ended = () =>
+      sent.map((command) =>
+        command.type === "thread.metadata.update" && command.nukoBotChain?.homeMoved === true
+          ? command.threadId
+          : `unexpected ${command.type}`,
+      );
+    return { ended, onRunSettled: moves.onRunSettled };
   });
+
+/** The Bots whose sessions end after these project events. */
+const endedFor = (events: ReadonlyArray<ApplicationStoredEvent>) =>
+  follow(events).pipe(Effect.map(({ ended }) => ended()));
+
+const settled = (threadId: string) =>
+  ({
+    type: "thread.run_settled",
+    threadId: ThreadId.make(threadId),
+    runId: RunId.make(`run:${threadId}`),
+  }) as unknown as MilestoneEvent;
 
 it.effect("ends the session of a Bot whose home project is deleted", () =>
   Effect.gen(function* () {
@@ -98,5 +115,21 @@ it.effect("ends it when the home's root or tracked folders change, and not for o
       ]),
       ["bot:mwa", "bot:docs"],
     );
+  }),
+);
+
+it.effect("retries a Bot that was mid-turn when its home moved, once that turn ends", () =>
+  Effect.gen(function* () {
+    const busy = new Set(["bot:mwa"]);
+    const { ended, onRunSettled } = yield* follow([event(1, "project.deleted", mwa)], busy);
+    assert.deepEqual(ended(), []);
+    yield* onRunSettled(settled("bot:docs"));
+    assert.deepEqual(ended(), []);
+    busy.clear();
+    yield* onRunSettled(settled("bot:mwa"));
+    assert.deepEqual(ended(), ["bot:mwa"]);
+    // Done once: a later turn of the same Bot sends nothing more.
+    yield* onRunSettled(settled("bot:mwa"));
+    assert.deepEqual(ended(), ["bot:mwa"]);
   }),
 );

@@ -1,10 +1,11 @@
 import {
   type ApplicationStoredEvent,
   CommandId,
-  type EnvironmentId,
+  type MilestoneEvent,
   nukoIsBot,
   nukoSameProject,
   type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -31,62 +32,65 @@ const nukoMovedHomeProject = (
   return moved ? { projectId: event.aggregateId, eventId: event.eventId } : undefined;
 };
 
-/** Ends the provider sessions of every Bot homed in `projectId`, as changing its home does. */
-const nukoEndHomedSessions = Effect.fn("Nuko.endHomedSessions")(function* (input: {
-  readonly projectId: ProjectId;
-  readonly here: EnvironmentId;
-  readonly eventId: string;
-  readonly projections: Pick<
-    ProjectionStore.ProjectionStoreV2["Service"],
-    "listBots" | "findThread"
-  >;
-  readonly dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"];
-}) {
-  const home = { environmentId: input.here, projectId: input.projectId };
-  const bots = yield* nukoBotRoster(input.projections);
-  for (const bot of bots) {
-    const current = nukoIsBot(bot) ? bot.botConfig.homeProject : undefined;
-    if (current === undefined || !nukoSameProject(current, home)) continue;
-    yield* input
-      .dispatch({
-        type: "thread.metadata.update",
-        commandId: CommandId.make(`nuko-home-moved:${bot.id}:${input.eventId}`),
-        threadId: bot.id,
-        nukoBotChain: { homeMoved: true },
-      })
-      .pipe(
-        // A Bot in the middle of a turn refuses; its session ends with that turn's next change.
-        Effect.catchCause((cause) =>
-          Effect.logWarning("A Bot's session was kept after its home project moved.", {
-            threadId: bot.id,
-            cause,
-          }),
-        ),
-      );
-  }
-});
+type Dispatch = Orchestrator.OrchestratorV2["Service"]["dispatch"];
 
 /**
- * Follows committed project events from now on. Optional services, so test layers built without
- * them still start the Bot reactor.
+ * Follows committed project events from now on, and ends the provider sessions of every Bot
+ * homed in a moved project, as changing its home does. A Bot in the middle of a turn refuses,
+ * so it is retried when that turn ends. Optional services, so test layers built without them
+ * still start the Bot reactor.
  */
 export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
   projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "listBots" | "findThread">,
-  dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"],
+  dispatch: Dispatch,
 ) {
+  // In memory: a restart ends every provider session anyway.
+  const pending = new Set<ThreadId>();
+  const endSessions = (threadId: ThreadId, key: string) =>
+    dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`nuko-home-moved:${threadId}:${key}`),
+      threadId,
+      nukoBotChain: { homeMoved: true },
+    }).pipe(
+      Effect.tap(() => Effect.sync(() => pending.delete(threadId))),
+      Effect.catchCause((cause) =>
+        Effect.sync(() => pending.add(threadId)).pipe(
+          Effect.andThen(
+            Effect.logInfo("A Bot's home project moved during its turn; retrying after it.", {
+              threadId,
+              cause,
+            }),
+          ),
+        ),
+      ),
+    );
+  const onRunSettled = (event: MilestoneEvent) =>
+    event.type === "thread.run_settled" && event.threadId !== null && pending.has(event.threadId)
+      ? endSessions(event.threadId, `settled:${event.runId}`)
+      : Effect.void;
+
   const events = yield* Effect.serviceOption(OrchestrationEventStore.OrchestrationEventStore);
   const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
-  if (Option.isNone(events) || Option.isNone(environment)) return Effect.void;
+  if (Option.isNone(events) || Option.isNone(environment))
+    return { follow: Effect.void, onRunSettled };
   const here = yield* environment.value.getEnvironmentId;
   const afterSequence = yield* events.value.latestApplicationSequence.pipe(
     Effect.orElseSucceed(() => 0),
   );
-  return Stream.runForEach(events.value.streamApplicationEvents({ afterSequence }), (event) => {
+  const onEvent = Effect.fn("Nuko.endHomedSessions")(function* (event: ApplicationStoredEvent) {
     const moved = nukoMovedHomeProject(event);
-    return moved === undefined
-      ? Effect.void
-      : nukoEndHomedSessions({ ...moved, here, projections, dispatch }).pipe(
-          Effect.ignoreCause({ log: true }),
-        );
-  }).pipe(Effect.ignoreCause({ log: true }));
+    if (moved === undefined) return;
+    const home = { environmentId: here, projectId: moved.projectId };
+    for (const bot of yield* nukoBotRoster(projections)) {
+      const current = nukoIsBot(bot) ? bot.botConfig.homeProject : undefined;
+      if (current !== undefined && nukoSameProject(current, home))
+        yield* endSessions(bot.id, moved.eventId);
+    }
+  });
+  const follow = Stream.runForEach(
+    events.value.streamApplicationEvents({ afterSequence }),
+    (event) => onEvent(event).pipe(Effect.ignoreCause({ log: true })),
+  ).pipe(Effect.ignoreCause({ log: true }));
+  return { follow, onRunSettled };
 });

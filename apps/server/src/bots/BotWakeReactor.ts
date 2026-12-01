@@ -91,6 +91,7 @@ const make = Effect.gen(function* () {
         bots.handleMilestone(event).pipe(
           Effect.andThen(nukoProgress.onRunSettled(event)), // nuko: an idle Bot shows no line
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onMilestone(event))), // nuko:
+          Effect.andThen(nukoHomeMoves.onRunSettled(event)), // nuko:
           Effect.ignoreCause({ log: true }),
         ),
       ),
@@ -108,7 +109,7 @@ const make = Effect.gen(function* () {
         ),
       ).pipe(Effect.ignoreCause({ log: true })),
     );
-    yield* forkParked(nukoHomeMoves); // nuko:
+    yield* forkParked(nukoHomeMoves.follow); // nuko:
     yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
     yield* forkParked(
       Effect.forever(
