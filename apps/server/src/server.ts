@@ -409,7 +409,7 @@ const layerHttpServer = Layer.unwrap(
         const server = rejectRequestsUntilServing(
           allowSlowRequestBodies(
             keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
-            { exempt: (url) => url.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`) },
+            { exemptPostPath: (path) => path.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`) },
           ),
           () => Ref.getUnsafe(migrationProgress.current),
         );

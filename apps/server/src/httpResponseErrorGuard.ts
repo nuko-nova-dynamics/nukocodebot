@@ -55,17 +55,31 @@ const REQUEST_BODY_TIMEOUT_MS = 5 * 60_000;
  */
 export function allowSlowRequestBodies<T extends NodeHttp.Server>(
   server: T,
-  options: { readonly exempt: (url: string) => boolean; readonly timeoutMs?: number },
+  options: { readonly exemptPostPath: (pathname: string) => boolean; readonly timeoutMs?: number },
 ): T {
   server.requestTimeout = 0;
-  server.on("request", (request, response) => {
-    if (options.exempt(request.url ?? "")) return;
+  const armed = new WeakSet<NodeHttp.IncomingMessage>();
+  const arm = (request: NodeHttp.IncomingMessage) => {
+    if (armed.has(request)) return;
+    armed.add(request);
+    const pathname = URL.parse(request.url ?? "", "http://localhost")?.pathname ?? "";
+    if (request.method === "POST" && options.exemptPostPath(pathname)) return;
     // @effect-diagnostics-next-line globalTimers:off -- runs on the raw Node server, before Effect handles the request.
     const timer = setTimeout(() => {
       if (!request.complete) request.socket.destroy();
     }, options.timeoutMs ?? REQUEST_BODY_TIMEOUT_MS);
     timer.unref();
-    response.once("close", () => clearTimeout(timer));
+    // `close` waits for the whole body or a closed socket, even after an early response.
+    request.once("close", () => clearTimeout(timer));
+  };
+  server.on("request", arm);
+  server.on("checkContinue", (request, response) => {
+    arm(request);
+    // Node answers 100-continue itself only while nothing else listens for this event.
+    if (server.listenerCount("checkContinue") === 1) {
+      response.writeContinue();
+      server.emit("request", request, response);
+    }
   });
   return server;
 }
