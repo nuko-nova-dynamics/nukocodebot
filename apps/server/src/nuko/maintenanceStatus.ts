@@ -195,7 +195,9 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
     const prior = yield* readStatus(decodeResult, last);
     if (
       prior &&
-      (cycleOf(prior) > cycle || (cycleOf(prior) === cycle && prior.status !== "skipped"))
+      // Six-hour cycle keys from the day nightly cycles began sort after that day's nightly key.
+      (cycleOf(prior).slice(0, 10) > cycle.slice(0, 10) ||
+        (cycleOf(prior) === cycle && prior.status !== "skipped"))
     )
       return;
 

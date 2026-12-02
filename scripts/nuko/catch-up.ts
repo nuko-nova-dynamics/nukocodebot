@@ -362,6 +362,8 @@ await job(
       // An agent can resolve the merge or fix a check and publish again, so only the fallback
       // records a failure here.
       terminal = action === "fallback";
+      step("Check for running threads");
+      idle();
       note(`Nuko main moved from ${prepared.base} to ${main}. Merging it and verifying again.`);
       prepared.base = main;
       prepared.mainMoves = moves;
@@ -370,6 +372,7 @@ await job(
       const conflicts = await merge(prepared);
       if (conflicts.length > 0) return { conflicts };
       await verify(prepared);
+      terminal = true;
       return { commit: prepared.verdict!.commit };
     }
 
