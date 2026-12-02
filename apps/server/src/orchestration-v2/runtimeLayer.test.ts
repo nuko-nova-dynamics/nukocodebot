@@ -13810,7 +13810,13 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         .moveWorkspace({ threadId, target: { type: "project", projectId: newProjectId } })
         .pipe(Effect.flip);
       assert.match(error.message, /A Bot keeps its project/);
-      assert.equal((yield* shellOf(threadId))?.projectId, SCRATCH_PROJECT_ID);
+      const folderError = yield* workspace
+        .moveWorkspace({ threadId, target: { type: "directory", path: destination } })
+        .pipe(Effect.flip);
+      assert.match(folderError.message, /A Bot keeps its project/);
+      const shell = yield* shellOf(threadId);
+      assert.equal(shell?.projectId, SCRATCH_PROJECT_ID);
+      assert.equal(shell?.worktreePath, folder);
     }).pipe(Effect.scoped),
   );
 

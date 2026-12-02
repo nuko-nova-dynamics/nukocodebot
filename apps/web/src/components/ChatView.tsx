@@ -73,6 +73,7 @@ import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Schema from "effect/Schema";
 import {
@@ -1304,6 +1305,7 @@ export default function ChatView(props: ChatViewProps) {
       ? {
           path: workspacePath,
           changeProject: !activeThread?.worktreePath && activeProject?.isScratch !== true,
+          chooseFolder: !nukoIsBot(activeThreadShell, true), // nuko: a Bot keeps its folder
           canMove:
             canMoveWorkspace &&
             canOperateThread &&

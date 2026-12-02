@@ -235,10 +235,13 @@ const make = Effect.gen(function* () {
           reason: "The destination project is unavailable.",
         });
       }
-      // nuko: a Bot's thread stays in its project; its turns follow its home project instead.
-      if (nukoIsBot(thread, true) && projectId !== thread.projectId) {
+      // nuko: a Bot's thread stays in its project and folder; its turns follow its home project.
+      if (
+        nukoIsBot(thread, true) &&
+        (projectId !== thread.projectId || target.type === "directory")
+      ) {
         return yield* new ThreadWorkspaceError({
-          reason: "A Bot keeps its project. Set its home project on its page instead.",
+          reason: "A Bot keeps its project and folder. Set its home project on its page instead.",
         });
       }
       const isScratch = yield* managedFolders.isScratchProject(projectId);

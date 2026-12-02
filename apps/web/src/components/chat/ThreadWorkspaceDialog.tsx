@@ -32,6 +32,7 @@ export function MissingWorkspaceWarning({
   path,
   changeProject,
   canMove,
+  chooseFolder = true,
   checking,
   onCheck,
 }: {
@@ -39,6 +40,8 @@ export function MissingWorkspaceWarning({
   readonly path: string;
   readonly changeProject: boolean;
   readonly canMove: boolean;
+  /** nuko: false for a Bot, whose thread keeps its No project folder. */
+  readonly chooseFolder?: boolean;
   readonly checking: boolean;
   readonly onCheck: () => void;
 }) {
@@ -55,17 +58,19 @@ export function MissingWorkspaceWarning({
           <div className="flex flex-wrap gap-1.5">
             {canMove ? (
               <>
-                <Button
-                  size="xs"
-                  onClick={() =>
-                    openThreadWorkspaceDialog(
-                      thread,
-                      changeProject ? "project-directory" : "directory",
-                    )
-                  }
-                >
-                  {changeProject ? <T>Change project folder</T> : <T>Choose folder</T>}
-                </Button>
+                {chooseFolder ? (
+                  <Button
+                    size="xs"
+                    onClick={() =>
+                      openThreadWorkspaceDialog(
+                        thread,
+                        changeProject ? "project-directory" : "directory",
+                      )
+                    }
+                  >
+                    {changeProject ? <T>Change project folder</T> : <T>Choose folder</T>}
+                  </Button>
+                ) : null}
                 <Button
                   size="xs"
                   variant="outline"
