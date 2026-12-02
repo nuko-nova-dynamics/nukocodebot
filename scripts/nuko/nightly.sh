@@ -4,8 +4,9 @@ set -euo pipefail
 # late after the machine wakes, so a scheduled start outside the night does nothing.
 if [[ ${1:-} == --scheduled ]]; then
   shift
-  hour=$((10#$(date +%H)))
-  if ((hour < 1 || hour > 7)); then exit 0; fi
+  # Minutes since midnight: 1:00 through the 7:00 start, with 10 minutes of timer delay.
+  now=$((10#$(date +%H) * 60 + 10#$(date +%M)))
+  if ((now < 60 || now > 430)); then exit 0; fi
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 source "$here/runtime.sh"
