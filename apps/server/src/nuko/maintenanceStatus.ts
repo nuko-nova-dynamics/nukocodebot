@@ -36,6 +36,8 @@ const Result = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   botPaths: Schema.optional(Schema.Array(Schema.String)),
   night: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
+  /** The catch-up cycle, such as 2026-12-02T06. Absent from updates and older catch-ups. */
+  cycle: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}$/))),
   at: Schema.String,
   status: Schema.Literals(["ok", "failed", "skipped"]),
   step: Schema.NullOr(Schema.String),
@@ -65,6 +67,19 @@ const readStatus = Effect.fn("NukoMaintenance.readStatus")(function* <A>(
 
 export type NukoMaintenanceResult = typeof Result.Type;
 
+/**
+ * The six-hour catch-up cycle a local time falls in, as scripts/nuko/maintenance.ts names it. A
+ * record from before cycles ran once a night, early in the day's first cycle.
+ */
+const catchUpCycle = (date: DateTime.Zoned) => {
+  const hour = Math.floor(DateTime.getPart(date, "hour") / 6) * 6;
+  return `${DateTime.formatIsoDate(date)}T${String(hour).padStart(2, "0")}`;
+};
+const cycleOf = (result: NukoMaintenanceResult) => result.cycle ?? `${result.night}T00`;
+
+/** Names one failure notice: a catch-up per cycle, anything else per night. */
+const noticeKey = (result: NukoMaintenanceResult) => result.cycle ?? result.night;
+
 /** The last catch-up and update results; null for a job that has none yet. */
 export const readMaintenanceResults = Effect.fn("NukoMaintenance.readResults")(function* () {
   const { baseDir } = yield* ServerConfig.ServerConfig;
@@ -91,8 +106,8 @@ const maintenanceFailureIsNew = Effect.fn("NukoMaintenance.failureIsNew")(functi
   const queue = path.join(baseDir, "maintenance-failures");
   // The markers deliverMaintenanceFailures leaves once the chief was told; the second is older.
   const sent =
-    (yield* fs.exists(path.join(queue, `sent-${result.night}-${kind}`))) ||
-    (yield* fs.exists(path.join(queue, `sent-${result.night}`)));
+    (yield* fs.exists(path.join(queue, `sent-${noticeKey(result)}-${kind}`))) ||
+    (result.cycle === undefined && (yield* fs.exists(path.join(queue, `sent-${result.night}`))));
   if (sent) return false;
   if (previousHeartbeatAt === null) return true;
   const written = yield* fs.stat(path.join(baseDir, kind, "last.json")).pipe(
@@ -175,15 +190,16 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
     const path = yield* Path.Path;
     const random = yield* SecureRandom.SecureRandom;
     const at = DateTime.formatIso(yield* DateTime.now);
-    const night = DateTime.formatIsoDate(
-      DateTime.makeZonedUnsafe(startedAt, {
-        timeZone: DateTime.zoneMakeLocal(),
-      }),
-    );
+    const started = DateTime.makeZonedUnsafe(startedAt, { timeZone: DateTime.zoneMakeLocal() });
+    const night = DateTime.formatIsoDate(started);
+    const cycle = catchUpCycle(started);
     const directory = path.join(config.baseDir, "catch-up");
     const last = path.join(directory, "last.json");
     const prior = yield* readStatus(decodeResult, last);
-    if (prior && (prior.night > night || (prior.night === night && prior.status !== "skipped")))
+    if (
+      prior &&
+      (cycleOf(prior) > cycle || (cycleOf(prior) === cycle && prior.status !== "skipped"))
+    )
       return;
 
     const attempt = yield* readStatus(decodeResult, path.join(directory, "attempt.json"));
@@ -191,12 +207,13 @@ export const recordCatchUpRoutineFailure = Effect.fn("NukoMaintenance.catchUpRou
     const queue = path.join(config.baseDir, "maintenance-failures");
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
     yield* fs.makeDirectory(queue, { recursive: true, mode: 0o700 });
-    const detail = attempt?.threadId === threadId && attempt.night === night ? attempt : null;
+    const detail = attempt?.threadId === threadId && cycleOf(attempt) === cycle ? attempt : null;
     const logPath = detail?.logPath ?? path.join(directory, `routine-${id}.log`);
     if (!detail) yield* fs.writeFileString(logPath, reason, { mode: 0o600 });
     const result = {
       id,
       night,
+      cycle,
       at,
       threadId,
       status: "failed",
@@ -353,12 +370,14 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
   for (const { file, result } of ordered) {
     yield* Effect.gen(function* () {
       const failed = result.status === "failed";
-      const suffix = `${result.night}-${failed ? result.kind : "bot-paths"}`;
+      const suffix = `${noticeKey(result)}-${failed ? result.kind : "bot-paths"}`;
       const marker = path.join(queue, `sent-${suffix}`);
       // An old marker records the whole night and doesn't identify the job.
       const marked =
         (yield* fs.exists(marker)) ||
-        (failed && (yield* fs.exists(path.join(queue, `sent-${result.night}`))));
+        (failed &&
+          result.cycle === undefined &&
+          (yield* fs.exists(path.join(queue, `sent-${result.night}`))));
       if (!marked) {
         const key = `${NUKO_MAINTENANCE_MESSAGE_PREFIX}${suffix}`;
         const id = MessageId.make(key);

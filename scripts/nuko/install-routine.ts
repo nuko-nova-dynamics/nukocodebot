@@ -11,7 +11,13 @@ import {
   toolchain,
 } from "./maintenance.ts";
 
-export async function installCatchUpRoutine(repo: string, root: string, sandbox?: string) {
+/** Posts the checkout to a local catch-up route with a two-minute maintenance session. */
+async function catchUpRoute<T>(
+  repo: string,
+  root: string,
+  sandbox: string | undefined,
+  route: "routine" | "run",
+): Promise<T> {
   const runtime = json<{ port: number }>(NodePath.join(root, "userdata", "server-runtime.json"));
   if (
     !Number.isInteger(runtime.port) ||
@@ -51,7 +57,7 @@ export async function installCatchUpRoutine(repo: string, root: string, sandbox?
     ),
   ) as { sessionId: string; token: string };
   try {
-    const response = await fetch(`http://127.0.0.1:${runtime.port}/api/nuko/catch-up/routine`, {
+    const response = await fetch(`http://127.0.0.1:${runtime.port}/api/nuko/catch-up/${route}`, {
       method: "POST",
       redirect: "error",
       headers: { authorization: `Bearer ${issued.token}`, "content-type": "application/json" },
@@ -59,14 +65,30 @@ export async function installCatchUpRoutine(repo: string, root: string, sandbox?
       signal: AbortSignal.timeout(30_000),
     });
     if (response.status === 404)
-      throw new Error("Update the running Nuko server before setting up its catch-up routine.");
-    const payload = (await response.json()) as { id?: string; created?: boolean; reason?: string };
-    if (!response.ok) throw new Error(payload.reason ?? "Could not set up the catch-up routine.");
-    console.log(`${payload.created ? "Created" : "Found"} Nuko catch-up routine ${payload.id}.`);
+      throw new Error("Update the running Nuko server before using its catch-up routine.");
+    const payload = (await response.json()) as T & { reason?: string };
+    if (!response.ok) throw new Error(payload.reason ?? "The catch-up routine request failed.");
+    return payload;
   } finally {
     run(active, node, cli(["revoke", issued.sessionId]), env);
   }
 }
+
+export async function installCatchUpRoutine(repo: string, root: string, sandbox?: string) {
+  const payload = await catchUpRoute<{ id: string; created: boolean }>(
+    repo,
+    root,
+    sandbox,
+    "routine",
+  );
+  console.log(`${payload.created ? "Created" : "Found"} Nuko catch-up routine ${payload.id}.`);
+}
+
+/** Starts a run of the catch-up routine now: a fresh worker thread under the chief. */
+export async function startCatchUpAgent(repo: string, root: string, sandbox?: string) {
+  return await catchUpRoute<{ threadId: string }>(repo, root, sandbox, "run");
+}
+
 if (import.meta.main) {
   const { repo, root, sandbox, dryRun } = args();
   if (dryRun) throw new Error("Use a sandbox server to test routine setup.");
