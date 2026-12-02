@@ -3,12 +3,13 @@ import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_GALLERY,
   type AvatarMood,
+  botAvatarColorName,
   type AvatarState,
   botAvatarFor,
 } from "@t3tools/client-runtime/state/bot-avatar";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { BotAvatarChoice, BotAvatarShape, ScopedThreadRef } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
@@ -38,6 +39,7 @@ export function NukoBotAvatarPicker(props: {
   live?: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const canWrite = useAtomValue(
     botFilesEnvironment.writeNote.permissionAtom(props.threadRef.environmentId),
   );
@@ -139,7 +141,7 @@ export function NukoBotAvatarPicker(props: {
               <button
                 key={color}
                 type="button"
-                aria-label={color}
+                aria-label={botAvatarColorName(color, m)}
                 aria-pressed={selected}
                 onClick={() => pick({ shape: currentChoice.shape, color })}
                 className={cn(

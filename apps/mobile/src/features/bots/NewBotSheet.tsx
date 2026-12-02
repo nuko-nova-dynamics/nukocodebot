@@ -7,9 +7,13 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   DEFAULT_RUNTIME_MODE,
+  type EnvironmentId,
   type ModelSelection,
+  NUKO_BOT_TITLE_MAX_CHARS,
   nukoHomeProjectOptions,
+  nukoIsBot,
 } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { nukoAvatarPlateColor } from "@t3tools/client-runtime/nuko/bot-chat-tint"; // nuko:
 import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import { useGT, useMessages } from "gt-react-native";
@@ -18,7 +22,7 @@ import { View } from "react-native";
 import Animated, { ReduceMotion, ZoomIn } from "react-native-reanimated";
 
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { FitSheet } from "../../components/ui/FitSheet";
@@ -32,7 +36,8 @@ import {
   withImplicitFastModeSelection,
 } from "../../lib/providerOptions";
 import { botFilesEnvironment } from "../../state/botFiles";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import { stickyComposerModelSelectionAtom } from "../../state/use-composer-drafts";
 import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
@@ -50,11 +55,19 @@ const PREVIEW_ENTER = ZoomIn.springify()
   .stiffness(240)
   .reduceMotion(ReduceMotion.System);
 
-/** The draft's model, or the machine's default until one is picked. */
+/**
+ * The draft's model. Until one is picked: the user's default model, else the newest Bot's model
+ * on that machine, else the last model picked in the composer.
+ */
 function useNewBotModel() {
   const draft = useNewBotDraft();
-  const config = useEnvironmentServerConfig(draft?.environmentId ?? null);
-  const selection = draft?.modelSelection ?? scheduledTaskDefaultModel(config, null);
+  const environmentId = draft?.environmentId ?? null;
+  const config = useEnvironmentServerConfig(environmentId);
+  const shells = useAtomValue(environmentThreadShells.threadShellsAtom);
+  const composerModel = useAtomValue(stickyComposerModelSelectionAtom);
+  const selection =
+    draft?.modelSelection ??
+    scheduledTaskDefaultModel(config, null, [newestBotModel(shells, environmentId), composerModel]);
   const options = buildModelOptions(config, selection, undefined, null);
   const option =
     selection === null
@@ -65,6 +78,18 @@ function useNewBotModel() {
             entry.selection.model === selection.model,
         );
   return { draft, config, selection, options, option };
+}
+
+function newestBotModel(
+  shells: ReadonlyArray<EnvironmentThreadShell>,
+  environmentId: EnvironmentId | null,
+): ModelSelection | null {
+  let newest: EnvironmentThreadShell | null = null;
+  for (const shell of shells) {
+    if (shell.environmentId !== environmentId || !nukoIsBot(shell)) continue;
+    if (newest === null || shell.createdAt > newest.createdAt) newest = shell;
+  }
+  return newest?.modelSelection ?? null;
 }
 
 const setModel = (modelSelection: ModelSelection) =>
@@ -87,6 +112,7 @@ export function NewBotRouteScreen() {
   const create = useAtomCommand(botFilesEnvironment.create, { reportFailure: false });
   const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
   const [avatar, setAvatarChoice] = useState(randomBotAvatarChoice);
+  const [name, setName] = useState("");
   const { themeAppearance } = useAppearancePreferences();
   const look = botAvatarFor("new-bot", avatar);
   const [pending, setPending] = useState(false);
@@ -99,9 +125,9 @@ export function NewBotRouteScreen() {
     setError(null);
     const result = await create({
       environmentId,
-      // The Bot names itself once it knows its job.
+      // Unnamed, the Bot names itself once it knows its job.
       input: {
-        title: gt("New Bot"),
+        title: name.trim() === "" ? gt("New Bot") : name.trim(),
         instructions: "",
         modelSelection: withImplicitFastModeSelection(selection, config?.providers ?? []),
         ...(home === undefined
@@ -137,6 +163,8 @@ export function NewBotRouteScreen() {
 
   return (
     <FitSheet
+      // A tap on the look or a model row while naming the Bot acts, not just closes the keyboard.
+      keyboardShouldPersistTaps="handled"
       header={
         <SheetHeader
           title={gt("New Bot")}
@@ -172,6 +200,22 @@ export function NewBotRouteScreen() {
             />
           </Animated.View>
         </View>
+        <ListSection
+          title={gt("Name", { $context: "a Bot's name" })}
+          footer={gt("Optional. Without a name, the Bot names itself once it knows its job.")}
+        >
+          <TextInput
+            accessibilityLabel={gt("Name", { $context: "a Bot's name" })}
+            placeholder={gt("Name your Bot")}
+            value={name}
+            onChangeText={setName}
+            maxLength={NUKO_BOT_TITLE_MAX_CHARS}
+            editable={!pending}
+            autoCapitalize="words"
+            returnKeyType="done"
+            className="rounded-none border-0 bg-transparent px-4 py-3"
+          />
+        </ListSection>
         <ListSection title={gt("Look", { $context: "a Bot's avatar shape and color" })}>
           <BotAvatarChooser
             threadId="new-bot"

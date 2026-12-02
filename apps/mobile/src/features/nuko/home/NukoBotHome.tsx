@@ -245,7 +245,7 @@ function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
                 : [
                     {
                       id: MENU_MOVE_NONE,
-                      title: gt("No section", { $context: "moves a Bot out of every section" }),
+                      title: gt("Unassigned", { $context: "Bots outside any section" }),
                       state: current === null ? ("on" as const) : ("off" as const),
                     },
                   ]),
@@ -399,6 +399,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const title = bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
   const showsTitle = useWindowDimensions().fontScale < LARGE_TEXT_SCALE;
+  const hasDetailLine = markText !== null || (previewText ?? "") !== "" || view.unread;
   const label = [bot.title, title, view.unread ? gt("Unread") : null, markText, previewText]
     .filter((part): part is string => part != null && part !== "")
     .join(", ");
@@ -453,37 +454,47 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
                 />
               )}
             </View>
-            <View className="min-h-5 flex-row items-center gap-1.5">
-              {markText === null ? null : (
-                <Text
-                  className={cn(
-                    "shrink-0 text-sm",
-                    view.mark?.kind === "needs-you"
-                      ? "font-t3-medium text-warning-foreground"
-                      : "text-danger-foreground",
-                  )}
-                  numberOfLines={1}
-                >
-                  {markText}
-                </Text>
-              )}
+            {!hasDetailLine ? (
+              // A Bot that has not written yet shows its name alone, centered on the avatar.
               <NukoStandbyRowLabel
                 threadRef={scopeThreadRef(bot.environmentId, bot.id)}
                 className={appearance.mutedForegroundClassName}
               />
-              <Text
-                className={cn(
-                  "min-w-0 flex-1 text-sm",
-                  view.unread && !view.working
-                    ? appearance.foregroundClassName
-                    : appearance.mutedForegroundClassName,
+            ) : (
+              <View className="min-h-5 flex-row items-center gap-1.5">
+                {markText === null ? null : (
+                  <Text
+                    className={cn(
+                      "shrink-0 text-sm",
+                      view.mark?.kind === "needs-you"
+                        ? "font-t3-medium text-warning-foreground"
+                        : "text-danger-foreground",
+                    )}
+                    numberOfLines={1}
+                  >
+                    {markText}
+                  </Text>
                 )}
-                numberOfLines={1}
-              >
-                {previewText ?? ""}
-              </Text>
-              {view.unread ? <View className="size-2.5 shrink-0 rounded-full bg-primary" /> : null}
-            </View>
+                <NukoStandbyRowLabel
+                  threadRef={scopeThreadRef(bot.environmentId, bot.id)}
+                  className={appearance.mutedForegroundClassName}
+                />
+                <Text
+                  className={cn(
+                    "min-w-0 flex-1 text-sm",
+                    view.unread && !view.working
+                      ? appearance.foregroundClassName
+                      : appearance.mutedForegroundClassName,
+                  )}
+                  numberOfLines={1}
+                >
+                  {previewText ?? ""}
+                </Text>
+                {view.unread ? (
+                  <View className="size-2.5 shrink-0 rounded-full bg-primary" />
+                ) : null}
+              </View>
+            )}
           </View>
         </View>
       </RowPressable>

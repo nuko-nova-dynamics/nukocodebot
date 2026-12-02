@@ -106,7 +106,7 @@ export function nukoBotMenuItems(
                     })),
                     {
                       id: "nuko-bot:section-none" as const,
-                      label: m(msg("No section")),
+                      label: m(msg("Unassigned", { $context: "Bots in no section" })),
                       checked: inSection === undefined,
                       separatorBefore: (layout?.sections.length ?? 0) > 0,
                     },

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  BOT_AVATAR_COLORS,
+  botAvatarColorName,
   botAvatarReaction,
   botAvatarShownState,
   botAvatarThinkingBadge,
@@ -73,5 +75,13 @@ describe("botAvatarShownState", () => {
     expect(botAvatarThinkingBadge("thinking", 96)).toBe(false);
     expect(botAvatarShownState("working", 28)).toBe("working");
     expect(botAvatarThinkingBadge("blocked", 28)).toBe(false);
+  });
+});
+
+describe("botAvatarColorName", () => {
+  it("names every picker color, so a screen reader never reads a hex code", () => {
+    const names = BOT_AVATAR_COLORS.map((color) => botAvatarColorName(color));
+    expect(names.filter((name) => name.startsWith("#"))).toEqual([]);
+    expect(new Set(names).size).toBe(BOT_AVATAR_COLORS.length);
   });
 });

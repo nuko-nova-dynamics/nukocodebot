@@ -185,6 +185,20 @@ describe("scheduled task model defaults", () => {
       }),
     ).toEqual(environmentSelection);
   });
+  it("skips a recent model the machine no longer offers or that needs a CLI update", () => {
+    const noDefault = {
+      ...config,
+      settings: { ...config.settings, defaultModelSelection: null },
+      providers: config.providers.map((provider) => ({
+        ...provider,
+        updateRequiredModels: [{ slug: "project-model" }],
+      })),
+    } as unknown as ServerConfig;
+    const retired = { instanceId, model: "retired-model" };
+    const gated = { instanceId, model: "project-model" };
+    const available = { instanceId, model: "first-model" };
+    expect(resolve(noDefault, null, [retired, gated, available])).toEqual(available);
+  });
   it("does not choose an implicit model on a disabled provider", () => {
     expect(
       resolve(

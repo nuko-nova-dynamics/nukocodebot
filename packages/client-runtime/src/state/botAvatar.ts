@@ -1,4 +1,6 @@
 import type { BotAvatarChoice } from "@t3tools/contracts";
+import { mFallback, msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 import {
   createAnimator,
   DONE_CYCLE_S,
@@ -196,6 +198,26 @@ const AVATARS: ReadonlyArray<BotAvatar> = [...examples, ...GALLERY].map((definit
 
 /** The gallery's colors, for a picker. */
 export const BOT_AVATAR_COLORS: ReadonlyArray<string> = [...new Set(Object.values(COLORS))];
+
+const COLOR_NAMES: Readonly<Record<string, string>> = {
+  "#ff6a1a": msg("Orange", { $context: "a Bot avatar color" }),
+  "#f2384b": msg("Red", { $context: "a Bot avatar color" }),
+  "#f4f4f4": msg("White", { $context: "a Bot avatar color" }),
+  "#f8a01c": msg("Yellow", { $context: "a Bot avatar color" }),
+  "#8b5cf6": msg("Purple", { $context: "a Bot avatar color" }),
+  "#1fbf68": msg("Green", { $context: "a Bot avatar color" }),
+  "#14b3a5": msg("Teal", { $context: "a Bot avatar color" }),
+  "#a8693f": msg("Brown", { $context: "a Bot avatar color" }),
+  "#ec4899": msg("Pink", { $context: "a Bot avatar color" }),
+  "#7a7a7a": msg("Gray", { $context: "a Bot avatar color" }),
+  "#1f7cf2": msg("Blue", { $context: "a Bot avatar color" }),
+};
+
+/** A picker color's name for screen readers; the hex code for a color outside the gallery. */
+export function botAvatarColorName(color: string, resolve: MFunctionType = mFallback): string {
+  const name = COLOR_NAMES[color.toLowerCase()];
+  return name === undefined ? color : resolve(name);
+}
 
 /** The shapes a Bot can pick, in the order a picker shows them. */
 export const BOT_AVATAR_GALLERY: ReadonlyArray<BotAvatar> = AVATARS;
