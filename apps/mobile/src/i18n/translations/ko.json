@@ -6002,6 +6002,7 @@
   "d7c78000ce5070b6": "{trigger} · Paused",
   "0e7a9c55264a7566": "{title} runs",
   "e2af40649d45661d": "Open last run",
+  "f694390957442adc": "Use the Bot's servers and secrets",
   "5a1d3650f6b4b71b": "Use the Bot's model",
   "fd8f394e8463072f": "You allowed it in a message to the Bot.",
   "ba3abf968426c516": "You allowed it in the Bot's chat.",
@@ -6022,6 +6023,7 @@
     ")"
   ],
   "a18cdeda4a46fc15": "Paused while its Bot is archived",
+  "bbe609e583f15c1d": "Use the Bot's servers and secrets. Off by default: outside events start these runs.",
   "9bf7882b7db1ec52": [
     "Model: ",
     {

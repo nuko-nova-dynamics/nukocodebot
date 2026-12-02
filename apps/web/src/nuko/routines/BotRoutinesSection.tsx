@@ -231,6 +231,7 @@ function RoutineRow(props: {
   onRun: () => void;
   onDecide: (approve: boolean) => void;
   onUseBotModel: () => void;
+  onBotServers: (allowed: boolean) => void;
   onOpenRun: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
@@ -372,6 +373,17 @@ function RoutineRow(props: {
         </p>
       ) : null}
       <RoutineRateLine routine={props.routine} />
+      {props.routine.botServers !== undefined ? (
+        <label className="flex items-center gap-2 pl-5.5 text-2xs text-muted-foreground">
+          <Switch
+            size="sm"
+            checked={props.routine.botServers}
+            disabled={!props.canOperate || props.busy || retired}
+            onCheckedChange={props.onBotServers}
+          />
+          <T>Use the Bot's servers and secrets. Off by default: outside events start these runs.</T>
+        </label>
+      ) : null}
       {props.routine.ownModel === true ? (
         <p className="pl-5.5 text-2xs text-muted-foreground">
           <T>
@@ -768,6 +780,14 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
                 onRun={() =>
                   void withBusy(routine.task.id, () =>
                     runNow({ environmentId, input: { id: routine.task.id } }),
+                  )
+                }
+                onBotServers={(allowed) =>
+                  void withBusy(routine.task.id, () =>
+                    save({
+                      environmentId,
+                      input: { id: routine.task.id, botThreadId: threadId, botServers: allowed },
+                    }),
                   )
                 }
                 onUseBotModel={() =>

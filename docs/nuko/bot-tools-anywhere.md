@@ -1,6 +1,6 @@
 # A Bot's skills and tools on any provider, model and machine
 
-Design for Julio's review, written 2026-12-01. Packages 1 to 4 are built (routines follow their Bot's model, a machine name means the machine, skills carried by Nuko, an MCP decision for every provider), and package 5 (a missing tool no longer stops the turn, and each tool has a real status); the rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
+Design for Julio's review, written 2026-12-01. Packages 1 to 4 are built (routines follow their Bot's model, a machine name means the machine, skills carried by Nuko, an MCP decision for every provider), package 5 (a missing tool no longer stops the turn, and each tool has a real status), and package 8's first half (routine runs and heartbeats get the Bot's tools); the rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
 
 Two words used throughout. A **provider** is the agent program that runs a Bot's turns: Claude, Codex, OpenCode, Cursor, or an agent that speaks ACP (Agent Client Protocol, the common protocol Kiro, fx and the registry agents use). An **MCP server** is a program or web address that gives an agent extra tools, such as Linear or Sentry.
 
@@ -159,7 +159,7 @@ One button at the top, **Fix on VPS**, applies everything Nuko may do alone and 
 ### 4. Workers and routine runs
 
 - **Routine runs and heartbeats get the Bot's tools.** A routine is the Bot's own standing job, so "check Linear every morning" must have Linear. The names are worked out on the machine and provider the run uses, with the same statuses.
-- **A run started by an outside event gets them only if you allow it on that routine.** A webhook or a watched GitHub event brings text from outside into the run. Skills stay on; the Bot's MCP servers and secrets need the routine's **Use the Bot's servers** switch, off by default.
+- **A run started by an outside event gets them only if you allow it on that routine.** A webhook or a watched GitHub event brings text from outside into the run. Skills stay on; the Bot's MCP servers and secrets need the routine's **Use the Bot's servers and secrets** switch, off by default.
 - **A worker gets what the Bot hands it, and nothing by default.** Workers run code from repositories, where text in a file or an issue can steer an agent. A Bot's servers carry your accounts. So the Bot names the tools a task needs when it starts the worker, the worker gets exactly those, and the worker's row shows which. Workers still get everything their machine and project give every session.
 
 ### 5. Home project, and names that clash
@@ -343,7 +343,7 @@ Smallest first. Each is one pull request and updates the docs it makes wrong: `d
 
 **8. Routine runs use the Bot's tools, and workers get what they are handed.**
 
-- Routine runs and heartbeats resolve the Bot's names for their own machine and provider. Outside-event routines get servers and secrets only with **Use the Bot's servers** on.
+- Routine runs and heartbeats resolve the Bot's names for their own machine and provider. Outside-event routines get servers and secrets only with **Use the Bot's servers and secrets** on.
 - The Bot's launch and delegate calls take an optional list of its own tool names. The Bot rules gain one line: hand a worker a tool only when its task needs it.
 - Accept when: a clock routine calls a tool on the Bot's server; a webhook routine cannot until the switch is on; a worker launched without names has none of the Bot's tools, and with names has exactly those; evals cover both rules.
 

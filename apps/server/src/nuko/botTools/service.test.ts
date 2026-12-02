@@ -16,8 +16,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { ensureRoutineTables } from "../routines/routineStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
@@ -40,6 +43,8 @@ const bot = (tools: object) =>
   }) as unknown as OrchestrationV2AppThread;
 const githubOnly = bot({ mcpServers: [{ name: "github", from: { kind: "nuko" } }] });
 let current = githubOnly;
+// Threads other than `current` the store can find, such as a routine run.
+const others = new Map<string, OrchestrationV2AppThread>();
 
 const layer = (home: string) =>
   NukoBotTools.layer.pipe(
@@ -49,7 +54,7 @@ const layer = (home: string) =>
           get: () => Effect.succeedNone,
         } as unknown as ProjectStore.ProjectStoreV2["Service"]),
         Layer.succeed(ProjectionStore.ProjectionStoreV2, {
-          findThread: () => Effect.succeed(current),
+          findThread: (id: string) => Effect.succeed(others.get(id) ?? current),
         } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
         Layer.succeed(ServerSettings.ServerSettingsService, {
           getSettings: Effect.succeed({
@@ -78,10 +83,13 @@ const layer = (home: string) =>
 
 /** Runs `body` against the service, with HOME in an empty folder so no real config is read. */
 const withService = <A, E>(
-  body: (service: NukoBotToolsService["Service"]) => Effect.Effect<A, E, FileSystem.FileSystem>,
+  body: (
+    service: NukoBotToolsService["Service"],
+  ) => Effect.Effect<A, E, FileSystem.FileSystem | SqlClient.SqlClient>,
 ) =>
   Effect.gen(function* () {
     current = githubOnly;
+    others.clear();
     const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
       prefix: "t3-nuko-bot-tools-",
     });
@@ -90,7 +98,10 @@ const withService = <A, E>(
       Effect.provideService(HostProcess.Environment, { HOME: home }),
       Effect.provideService(HostProcess.HomeDirectory, home),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)),
+  );
 
 // Fails instead of hanging when nothing is published.
 const published = <A, E>(fiber: Fiber.Fiber<A, E>) =>
@@ -308,4 +319,31 @@ it.effect(
         assert.deepEqual(tools.nukoBotServers, ["linear"]);
       }),
     ),
+);
+
+it.effect("counts a routine run's failed starts on the run, not on its Bot", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureRoutineTables(sql);
+      const run = {
+        id: ThreadId.make("run:1"),
+        lineage: { parentThreadId: null },
+        modelSelection: on(claudeA),
+      } as unknown as OrchestrationV2AppThread;
+      others.set(run.id, run);
+      yield* sql`INSERT INTO nuko_routines (task_id, bot_thread_id) VALUES ('task:1', ${githubOnly.id})`;
+      yield* sql`INSERT INTO nuko_routine_runs (occurrence_id, task_id, thread_id, state, started_at)
+        VALUES ('scheduled-task:task:1:1:manual', 'task:1', ${run.id}, 'launching', '2026-12-01T00:00:00Z')`;
+      yield* service.sessionTools(run.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      for (let start = 0; start < NUKO_SERVER_FAILED_STARTS_MAX; start++)
+        yield* service.observeServerStatus(run.id, claudeA, failedStart);
+      const names = (thread: OrchestrationV2AppThread) =>
+        service
+          .prepare(thread, on(claudeA))
+          .pipe(Effect.map((prepared) => prepared.servers.map((server) => server.name)));
+      assert.deepEqual(yield* names(run), []);
+      assert.deepEqual(yield* names(githubOnly), ["github"]);
+    }),
+  ),
 );

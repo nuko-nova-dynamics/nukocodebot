@@ -376,6 +376,16 @@ function RoutineRow(props: {
     setResetting(false);
     alertOnFailure(gt("Could not update routine"), result);
   };
+  const setBotServers = async (botServers: boolean) => {
+    if (resetting || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    setResetting(true);
+    const result = await save({
+      environmentId,
+      input: { id: task.id, botThreadId: props.routine.botThreadId, botServers },
+    });
+    setResetting(false);
+    alertOnFailure(gt("Could not update routine"), result);
+  };
 
   const toggle = async (enabled: boolean) => {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
@@ -509,6 +519,21 @@ function RoutineRow(props: {
         </Text>
       ) : null}
       <RoutineRateLine routine={props.routine} />
+      {props.routine.botServers !== undefined ? (
+        <View className="flex-row items-center gap-2">
+          <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+            <T>
+              Use the Bot's servers and secrets. Off by default: outside events start these runs.
+            </T>
+          </Text>
+          <ThemedSwitch
+            accessibilityLabel={gt("Use the Bot's servers and secrets")}
+            disabled={!props.canOperate || resetting || disabledReason !== null}
+            value={props.routine.botServers}
+            onValueChange={(next) => void setBotServers(next)}
+          />
+        </View>
+      ) : null}
       {props.routine.ownModel === true ? (
         <View className="flex-row items-center gap-2">
           <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">

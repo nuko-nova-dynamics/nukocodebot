@@ -10,7 +10,6 @@ import type {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
-import { nukoIsBot } from "@t3tools/contracts";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,6 +21,8 @@ import type { NukoResolvedBotTools } from "./resolve.ts";
 export interface NukoPreparedBotTools extends NukoResolvedBotTools {
   /** The folder to add to the session so Claude loads the linked skills; absent when none. */
   readonly skillsRoot: string | undefined;
+  /** A routine run working for its Bot, which reads carried skills from their folders. */
+  readonly run?: boolean | undefined;
 }
 
 export interface NukoLoadedSkill {
@@ -140,6 +141,6 @@ export const nukoBotToolsTurn = (
   modelSelection: ModelSelection,
   sessionLive: Effect.Effect<boolean>,
 ): Effect.Effect<NukoBotToolsTurn> =>
-  Option.isNone(service) || !nukoIsBot(thread, true)
+  Option.isNone(service)
     ? Effect.succeed({ note: undefined, notices: [], noticesShown: Effect.void })
     : service.value.turn(thread, modelSelection, sessionLive);

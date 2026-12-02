@@ -30,6 +30,8 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["approval_json", "TEXT"],
   // Null on routines made before this column: `settleRoutineModels` decides them once.
   ["own_model", "INTEGER"],
+  // A webhook routine's runs get the Bot's MCP servers and secrets only when this is on.
+  ["bot_servers", "INTEGER NOT NULL DEFAULT 0"],
 ];
 const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["result_run_ordinal", "INTEGER"],
@@ -111,6 +113,7 @@ interface RoutineRow {
   readonly kind: string | null;
   readonly approval_json: string | null;
   readonly own_model: number | null;
+  readonly bot_servers: number;
 }
 
 export interface RoutineOwnerRow {
@@ -133,6 +136,8 @@ export interface RoutineOwnerRow {
    * routines followed their Bot and not settled yet, so it keeps its task's model meanwhile.
    */
   readonly ownModel: boolean | null;
+  /** A webhook routine's runs may use the Bot's MCP servers and secrets. */
+  readonly botServers: boolean;
 }
 
 const PendingJson = Schema.fromJsonString(RoutinePendingChange);
@@ -164,6 +169,7 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   pausedWithBot: row.paused_with_bot === 1,
   kind: row.kind === "heartbeat" ? "heartbeat" : null,
   ownModel: row.own_model === null ? null : row.own_model === 1,
+  botServers: row.bot_servers === 1,
 });
 
 export const listRoutineOwners = (sql: SqlClient.SqlClient) =>
@@ -211,6 +217,7 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
     readonly disabledReason?: string | null;
     readonly pausedWithBot?: boolean;
     readonly ownModel?: boolean;
+    readonly botServers?: boolean;
   },
 ) {
   if (fields.pending !== undefined) {
@@ -232,6 +239,9 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
   }
   if (fields.ownModel !== undefined) {
     yield* sql`UPDATE nuko_routines SET own_model = ${fields.ownModel ? 1 : 0} WHERE task_id = ${taskId}`;
+  }
+  if (fields.botServers !== undefined) {
+    yield* sql`UPDATE nuko_routines SET bot_servers = ${fields.botServers ? 1 : 0} WHERE task_id = ${taskId}`;
   }
 });
 
@@ -593,6 +603,29 @@ export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>
     WHERE thread_id IS NOT NULL AND started_at >= ${since}
     ORDER BY started_at DESC LIMIT 500
   `.pipe(Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))));
+
+/**
+ * The Bot a routine run's worker thread works for, and whether the run may use the Bot's MCP
+ * servers and secrets: a run an outside event started (a webhook request or a watcher, whose
+ * command carries `:webhook:`) only with its routine's switch on, any other run always.
+ */
+export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
+  sql<{ bot_thread_id: string; bot_servers: number; occurrence_id: string }>`
+    SELECT r.bot_thread_id, r.bot_servers, o.occurrence_id
+    FROM nuko_routine_runs o
+    JOIN nuko_routines r ON r.task_id = o.task_id
+    WHERE o.thread_id = ${threadId}
+    LIMIT 1
+  `.pipe(
+    Effect.map((rows) =>
+      rows[0] === undefined
+        ? null
+        : {
+            botThreadId: ThreadId.make(rows[0].bot_thread_id),
+            servers: !rows[0].occurrence_id.includes(":webhook:") || rows[0].bot_servers === 1,
+          },
+    ),
+  );
 
 export const isRoutineRunThread = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{

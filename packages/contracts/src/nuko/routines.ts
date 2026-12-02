@@ -168,6 +168,12 @@ export const Routine = Schema.Struct({
    * Bot's model as it is then. Absent from older servers, whose routines keep their own model.
    */
   ownModel: Schema.optional(Schema.Boolean),
+  /**
+   * A webhook routine's runs use the Bot's MCP servers and secrets. Off by default, since a run
+   * started by an outside event carries text from outside. Present for a webhook routine, or
+   * while on. Absent from older servers.
+   */
+  botServers: Schema.optional(Schema.Boolean),
 });
 export type Routine = typeof Routine.Type;
 
@@ -201,6 +207,8 @@ export const RoutineSaveInput = Schema.Struct({
   kind: Schema.optional(RoutineKind),
   /** The routine's own model. Null: follow the Bot's model again. Not for a heartbeat. */
   modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  /** A webhook routine's runs may use the Bot's MCP servers and secrets. Only from the page. */
+  botServers: Schema.optional(Schema.Boolean),
 });
 export type RoutineSaveInput = typeof RoutineSaveInput.Type;
 

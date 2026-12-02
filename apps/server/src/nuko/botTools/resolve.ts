@@ -752,15 +752,28 @@ export function nukoUnavailableToolsNote(
  * The note a Bot's turn gets for the skills Nuko carries, the way a provider lists its own: names
  * and descriptions here, the full text on demand. Skills for the user to start stay off the list.
  */
-export function nukoCarriedSkillsNote(skills: ReadonlyArray<NukoCarriedSkill>): string | undefined {
-  const listed = skills.filter((skill) => !skill.userInvokedOnly);
+export function nukoCarriedSkillsNote(
+  skills: ReadonlyArray<NukoCarriedSkill>,
+  /** A routine run, which has no t3_bot_skill and reads each SKILL.md itself. */
+  byPath = false,
+): string | undefined {
+  // A run has no t3_bot_skill to fetch the rest, so it gets every path.
+  const listed = byPath ? skills : skills.filter((skill) => !skill.userInvokedOnly);
   if (listed.length === 0) return undefined;
   return [
     "[Your skills, carried by Nuko]",
-    "This provider does not load these skills of yours by itself. When a task matches one, call t3_bot_skill with its name before you start, then follow what it returns; its scripts and reference files are in the folder it gives, so run them by full path.",
-    ...listed.map((skill) =>
-      skill.description === undefined ? `- ${skill.name}` : `- ${skill.name}: ${skill.description}`,
-    ),
+    byPath
+      ? "This provider does not load these skills of your Bot by itself. When a task matches one, read its SKILL.md at the path given before you start, then follow it; its scripts and reference files are in the same folder, so run them by full path."
+      : "This provider does not load these skills of yours by itself. When a task matches one, call t3_bot_skill with its name before you start, then follow what it returns; its scripts and reference files are in the folder it gives, so run them by full path.",
+    ...listed.map((skill) => {
+      const line =
+        skill.description === undefined
+          ? `- ${skill.name}`
+          : `- ${skill.name}: ${skill.description}`;
+      if (!byPath) return line;
+      const only = skill.userInvokedOnly ? ", only when the task names it" : "";
+      return `${line} (${skill.path}/SKILL.md${only})`;
+    }),
   ].join("\n");
 }
 

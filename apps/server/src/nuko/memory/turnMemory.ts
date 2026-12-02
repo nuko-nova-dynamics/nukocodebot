@@ -202,7 +202,10 @@ export const nukoTurnPrompt = Effect.fn("Nuko.turnPrompt")(function* (
   /** A Bot's own names missing here, and the skills Nuko carries for it. */
   skillsNote?: string | undefined,
 ) {
-  if (plainCommand || !nukoIsBot(thread, true)) return prompt;
+  if (plainCommand) return prompt;
+  // A routine run working for a Bot gets only the note, not the Bot's rules or memory.
+  if (!nukoIsBot(thread, true))
+    return skillsNote === undefined || prompt.trim() === "" ? prompt : `${prompt}\n\n${skillsNote}`;
   const instructed = withBotInstructions(prompt);
   return yield* withBotMemory(
     thread.id,

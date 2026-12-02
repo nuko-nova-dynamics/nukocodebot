@@ -255,6 +255,11 @@ describe("nukoResolveBotTools", () => {
     expect(note).toContain("- triage: xxx");
     expect(note).not.toContain("release");
     expect(nukoCarriedSkillsNote([])).toBeUndefined();
+    // A routine run has no t3_bot_skill, so it reads each skill from its folder.
+    const runNote = nukoCarriedSkillsNote(resolved.carriedSkills, true)!;
+    expect(runNote).not.toContain("t3_bot_skill");
+    expect(runNote).toContain("x (/w/.agents/skills/triage/SKILL.md)");
+    expect(runNote).toMatch(/- release.*only when the task names it\)/);
   });
 
   it("refuses a project on another machine", () => {

@@ -14,7 +14,7 @@ import { nukoIsJulioMessage } from "../botCreateTool.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { acme, botId, commandFor, makeRoutineWorld, model, scratch } from "./RoutineTestkit.ts";
-import { insertOccurrence, lastStartedAt } from "./routineStore.ts";
+import { insertOccurrence, lastStartedAt, routineRunOwner } from "./routineStore.ts";
 import { routineLaunches } from "./routineTasks.ts";
 
 const fifteenMinutes = { type: "interval", everyMs: 15 * 60_000 } as const;
@@ -1171,3 +1171,81 @@ it.effect("changes only the model on a model save: the rate and a waiting reques
     }),
   );
 });
+
+it.effect(
+  "gives runs their Bot's servers, and a webhook's runs only once the user allows it",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const clock = yield* routines.save(
+          { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
+          { kind: "bot" },
+        );
+        assert.isUndefined(clock.botServers);
+        yield* scheduled.runNow({ id: clock.task.id });
+        const clockRun = world.launched.at(-1)!.threadId!;
+        assert.deepStrictEqual(yield* routineRunOwner(sql, clockRun), {
+          botThreadId: botId,
+          servers: true,
+        });
+
+        const hook = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "Mail",
+            prompt: "Sort mail.",
+            schedule: { type: "webhook" },
+          },
+          { kind: "bot" },
+        );
+        assert.isFalse(hook.botServers);
+        const hookRun = ThreadId.make("thread:hook-run");
+        yield* insertOccurrence(sql, {
+          occurrenceId: `scheduled-task:${hook.task.id}:webhook:delivery-1`,
+          taskId: hook.task.id,
+          threadId: hookRun,
+          messageId: null,
+          state: "launching",
+          startedAt: "2026-12-01T00:00:00.000Z",
+        });
+        assert.isFalse((yield* routineRunOwner(sql, hookRun))!.servers);
+
+        const refused = yield* routines
+          .save(
+            { id: hook.task.id, botThreadId: botId, botServers: true },
+            { kind: "bot", julioMessageId: "message:julio" },
+          )
+          .pipe(Effect.flip);
+        assert.include(refused.message, "Only the user");
+        const allowed = yield* routines.save(
+          { id: hook.task.id, botThreadId: botId, botServers: true },
+          { kind: "user" },
+        );
+        assert.isTrue(allowed.botServers);
+        assert.strictEqual(allowed.webhookEveryMs, hook.webhookEveryMs);
+        assert.isTrue((yield* routineRunOwner(sql, hookRun))!.servers);
+        yield* routines.save(
+          { id: hook.task.id, botThreadId: botId, botServers: false },
+          { kind: "user" },
+        );
+        assert.isFalse((yield* routineRunOwner(sql, hookRun))!.servers);
+        // The run's own trigger counts, not the routine's schedule now.
+        yield* routines.save(
+          { id: hook.task.id, botThreadId: botId, schedule: fifteenMinutes },
+          { kind: "user" },
+        );
+        assert.isFalse((yield* routineRunOwner(sql, hookRun))!.servers);
+        // While on, the switch stays on the row after the trigger changes, so it can be undone.
+        yield* routines.save(
+          { id: hook.task.id, botThreadId: botId, botServers: true },
+          { kind: "user" },
+        );
+        assert.isTrue((yield* routineOf(hook.task.id)).botServers);
+      }),
+    );
+  },
+);

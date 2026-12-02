@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as SqlClient from "effect/sql/SqlClient";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import * as ServerConfig from "../../config.ts";
@@ -43,6 +44,7 @@ import {
   readOnePasswordField,
 } from "../linkedCommandOp.ts";
 import { nukoLoginPath } from "../loginPath.ts";
+import { routineRunOwner } from "../routines/routineStore.ts";
 import {
   NUKO_CONFIG_PROVIDERS,
   nukoProjectInventory,
@@ -74,6 +76,7 @@ import {
 const SECRETS_VAULT = "Agent Secrets";
 /** Session start, the MCP prepare and the turn check all ask within moments of each other. */
 const CACHE_MS = 30_000;
+const MAX_REMEMBERED = 500;
 const FAILURE_CACHE_MS = 5_000;
 
 const encodeKey = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -194,6 +197,7 @@ export const layer = Layer.effect(
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
     const environmentService = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
     const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+    const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
     const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
     const cache = new Map<string, { key: string; at: number; value: NukoPreparedBotTools }>();
     // What each Bot's session opened with: a live session keeps its tools, so its turns say so.
@@ -250,6 +254,12 @@ export const layer = Layer.effect(
         driver: resolved.driver,
         unreported: resolved.unreported,
       });
+    };
+    // Every routine run adds a thread, so these maps drop their oldest entries past a bound.
+    const keepBounded = <V>(map: Map<string, V>, key: string, value: V) => {
+      map.delete(key);
+      map.set(key, value);
+      if (map.size > MAX_REMEMBERED) map.delete(map.keys().next().value!);
     };
     // Session start, its MCP prepare and the turn check can resolve the same Bot at once.
     const linking = yield* Semaphore.make(1);
@@ -496,10 +506,37 @@ export const layer = Layer.effect(
     const linkSkills = (threadId: ThreadId, links: NukoResolvedBotTools["skillLinks"]) =>
       linking.withPermits(1)(linkSkillsUnlocked(threadId, links));
 
+    /**
+     * Whose names a thread's session gets: a Bot's own, or for a routine run its Bot's. A webhook
+     * run carries text from outside, so it keeps only skills unless its routine allows servers.
+     */
+    const subjectOf = Effect.fn("Nuko.botToolsSubject")(function* (
+      thread: OrchestrationV2AppThread,
+    ) {
+      if (nukoIsBot(thread, true))
+        return { bot: thread, tools: thread.botConfig.tools, run: false };
+      if (Option.isNone(sql)) return undefined;
+      const owner = yield* routineRunOwner(sql.value, thread.id).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (owner === null) return undefined;
+      const bot = yield* projections
+        .findThread(owner.botThreadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (!nukoIsBot(bot, true)) return undefined;
+      const skills = bot.botConfig.tools?.skills;
+      return {
+        bot,
+        tools: owner.servers ? bot.botConfig.tools : skills === undefined ? undefined : { skills },
+        run: true,
+      };
+    });
+
     const prepare: NukoBotToolsService["Service"]["prepare"] = Effect.fn("Nuko.prepareBotTools")(
       function* (thread, modelSelection) {
-        if (!nukoIsBot(thread, true)) return NUKO_NO_BOT_TOOLS;
-        const tools = thread.botConfig.tools;
+        const subject = yield* subjectOf(thread);
+        if (subject === undefined) return NUKO_NO_BOT_TOOLS;
+        const { bot, tools } = subject;
         if (tools === undefined || nukoBotToolsEmpty(tools)) {
           reports.delete(thread.id);
           latest.delete(thread.id);
@@ -510,15 +547,24 @@ export const layer = Layer.effect(
         const key = encodeKey({
           tools,
           instanceId: modelSelection.instanceId,
-          home: thread.botConfig.homeProject ?? null,
+          home: subject.run ? null : (bot.botConfig.homeProject ?? null),
         });
         forgetRemovedServers(thread.id, tools);
         const now = yield* Clock.currentTimeMillis;
         const cached = cache.get(thread.id);
         if (cached !== undefined && cached.key === key && now - cached.at < CACHE_MS)
           return cached.value;
-        const inventory = yield* inventoryFor(thread, modelSelection, tools, false);
-        const resolved = nukoResolveBotTools(tools, inventory);
+        const found = yield* inventoryFor(bot, modelSelection, tools, false);
+        // A run works in its routine's project, not the Bot's home, so nothing there is native,
+        // and its provider's reports are its own session's, not its Bot's.
+        const inventory = subject.run
+          ? {
+              ...found,
+              homeProjectId: undefined,
+              serverReports: reportsOf(thread.id, modelSelection.instanceId),
+            }
+          : found;
+        const resolved = { ...nukoResolveBotTools(tools, inventory), run: subject.run };
         const linked = yield* linkSkills(thread.id, resolved.skillLinks).pipe(Effect.result);
         // Timed after the lookup, which can be slow, so the entry lasts its full window.
         const done = yield* Clock.currentTimeMillis;
@@ -555,12 +601,16 @@ export const layer = Layer.effect(
               "Nuko could not link this Bot's project skills on this machine, so this session starts without them. If it repeats, check the server log.",
           };
           // Kept briefly, so one turn's policy and its admission check see the same answer.
-          cache.set(thread.id, { key, at: done - CACHE_MS + FAILURE_CACHE_MS, value: refused });
+          keepBounded(cache, thread.id, {
+            key,
+            at: done - CACHE_MS + FAILURE_CACHE_MS,
+            value: refused,
+          });
           return refused;
         }
         const value = { ...resolved, skillsRoot: linked.success };
         remember(thread, modelSelection.instanceId, resolved);
-        cache.set(thread.id, { key, at: done, value });
+        keepBounded(cache, thread.id, { key, at: done, value });
         return value;
       },
       (effect, thread) =>
@@ -591,14 +641,15 @@ export const layer = Layer.effect(
     )(
       function* (threadId, base, providerInstanceId) {
         const thread = yield* projections.findThread(threadId);
-        if (thread === null || !nukoIsBot(thread, true)) return base;
+        if (thread === null) return base;
         // The session's own provider, which a run can set apart from the thread's default.
         const modelSelection =
           providerInstanceId === undefined
             ? thread.modelSelection
             : ({ ...thread.modelSelection, instanceId: providerInstanceId } as ModelSelection);
         const prepared = yield* prepare(thread, modelSelection);
-        opened.set(threadId, prepared);
+        if (prepared === NUKO_NO_BOT_TOOLS) opened.delete(threadId);
+        else keepBounded(opened, threadId, prepared);
         if (prepared.checks.length === 0) return base;
         const merged = nukoMergeBotSessionTools(base, prepared);
         return {
@@ -701,7 +752,7 @@ export const layer = Layer.effect(
             current.checks,
             current.checks.some((check) => check.status === "missing") ? null : prepared.refusal,
           ),
-          nukoCarriedSkillsNote(prepared.carriedSkills),
+          nukoCarriedSkillsNote(prepared.carriedSkills, prepared.run === true),
         ].filter((note): note is string => note !== undefined);
         return {
           note: notes.length === 0 ? undefined : notes.join("\n\n"),

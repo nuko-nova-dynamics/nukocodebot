@@ -111,6 +111,8 @@ export interface RoutineSaveRequest {
   readonly webhookEveryMs?: number | undefined;
   /** The routine's own model; null follows the Bot's model again. Omitted: unchanged. */
   readonly modelSelection?: ModelSelection | null | undefined;
+  /** A webhook routine's runs may use the Bot's MCP servers and secrets. Omitted: unchanged. */
+  readonly botServers?: boolean | undefined;
 }
 
 /** Whether a routine's stored model is its Bot's: the same provider instance and model. */
@@ -285,6 +287,11 @@ const make = Effect.gen(function* () {
           ...(owner.kind === null ? {} : { kind: owner.kind }),
           // A heartbeat's model comes from Settings at each run.
           ...(owner.kind === "heartbeat" ? {} : { ownModel: owner.ownModel ?? true }),
+          // Shown while it is on too, so a routine moved off a webhook can still take it back from
+          // its earlier outside-event runs.
+          ...(task.schedule.type === "webhook" || owner.botServers
+            ? { botServers: owner.botServers }
+            : {}),
         },
       ];
     });
@@ -363,6 +370,12 @@ const make = Effect.gen(function* () {
         request.title ?? existing?.title ?? (heartbeat ? NUKO_HEARTBEAT_TITLE : undefined);
       const prompt =
         request.prompt ?? existing?.prompt ?? (heartbeat ? NUKO_HEARTBEAT_CHECKLIST : undefined);
+      // A Bot never grants its own outside-event runs its servers and secrets.
+      if (request.botServers !== undefined && actor.kind === "bot")
+        return yield* fail(
+          "Only the user can let a webhook routine's runs use your MCP servers and secrets, on your page.",
+          request.id,
+        );
       const isHeartbeat = heartbeat || owner?.kind === "heartbeat";
       if (request.modelSelection !== undefined) {
         if (isHeartbeat)
@@ -506,14 +519,15 @@ const make = Effect.gen(function* () {
       }
       const saveFailed = () => fail("Could not save the routine.", id);
       // Set after the task saved, so a refused save leaves the routine as it was.
-      const setOwnModel =
-        existing !== null && request.modelSelection !== undefined
-          ? updateRoutineOwner(sql, id, { ownModel }).pipe(Effect.mapError(saveFailed))
-          : Effect.void;
-      // A model change alone keeps the routine's trigger, its approval and any waiting request.
+      const setOwnModel = updateRoutineOwner(sql, id, {
+        ...(existing !== null && request.modelSelection !== undefined ? { ownModel } : {}),
+        ...(request.botServers === undefined ? {} : { botServers: request.botServers }),
+      }).pipe(Effect.mapError(saveFailed));
+      // A model or servers change alone keeps the routine's trigger, its approval and any
+      // waiting request.
       if (
         existing !== null &&
-        request.modelSelection !== undefined &&
+        (request.modelSelection !== undefined || request.botServers !== undefined) &&
         [
           request.title,
           request.prompt,
@@ -523,7 +537,8 @@ const make = Effect.gen(function* () {
           request.webhookEveryMs,
         ].every((field) => field === undefined)
       ) {
-        yield* upsert({ enabled: existing.enabled, schedule: existing.schedule });
+        if (request.modelSelection !== undefined)
+          yield* upsert({ enabled: existing.enabled, schedule: existing.schedule });
         yield* setOwnModel;
         yield* notify;
         return yield* routineById(id);
