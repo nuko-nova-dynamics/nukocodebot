@@ -69,6 +69,8 @@ import {
 import { standbyReplyPrompt } from "../../apps/server/src/nuko/standby/replyPrompt.ts"; // nuko:
 import { standbySummaryPrompt } from "../../apps/server/src/nuko/standby/summaryPrompt.ts"; // nuko:
 import { RoutineToolkit } from "../../apps/server/src/nuko/routines/tools.ts"; // nuko: routines
+import { heartbeatRunText } from "../../apps/server/src/nuko/routines/heartbeat.ts"; // nuko:
+import { routineRunText } from "../../apps/server/src/nuko/routines/routineRunText.ts"; // nuko:
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
 import { nukoWorkerTurnInstructions } from "../../packages/provider-core/src/nuko/workerInstructions.ts"; // nuko:
 import { nukoRenderBotTurnNote } from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
@@ -392,6 +394,12 @@ const McpToolUseWorld = Schema.StructWithRest(
   Rest,
 );
 
+const HeartbeatResult = Schema.Struct({
+  kind: Schema.String,
+  text: Schema.String,
+  at: Schema.String,
+}); // nuko:
+
 /** One fake thread, one JSON object per line in a case file. */
 export const McpToolUseCase = Schema.Struct({
   id: Schema.String,
@@ -444,6 +452,26 @@ export const McpToolUseCase = Schema.Struct({
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
+  /**
+   * nuko: the thread is a Bot's heartbeat run. `prompt` is its checklist; Nuko's heartbeat and
+   * routine run text, built from this snapshot, follow it, and T3 lists the Bot's read-only tools.
+   */
+  nukoHeartbeat: Schema.optional(
+    Schema.Struct({
+      botName: Schema.String,
+      snapshot: Schema.Struct({
+        at: Schema.String,
+        openWork: Schema.Array(Contracts.NukoOpenWorkItem),
+        openWorkHidden: Schema.Number,
+        projects: Schema.Array(Schema.String),
+        routines: Schema.Array(
+          Schema.Struct({ title: Schema.String, result: Schema.NullOr(HeartbeatResult) }),
+        ),
+        lastHeartbeat: Schema.NullOr(HeartbeatResult),
+        nuko: Schema.NullOr(Schema.Array(Schema.String)),
+      }),
+    }),
+  ),
   nukoHandBack: Schema.optional(StandbyHandBack), // nuko: use the same historical context as a home turn
   nukoStandbyReply: Schema.optional(
     Schema.Struct({
@@ -674,9 +702,12 @@ const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedb
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
 // T3 lists these only to a Bot thread.
+// nuko: and these to a Bot thread and its heartbeat run.
+const heartbeatReads = enabledWhen(McpInvocationContext.hiddenFromNonBotsExceptHeartbeats);
 const botOnly = new Set([
   ...enabledWhen(McpInvocationContext.hiddenFromNonBots),
   ...enabledWhen(McpInvocationContext.hiddenFromThreadsExceptBots),
+  ...heartbeatReads,
 ]);
 /**
  * `tools` is T3 as shipped. `raw` takes away T3's PR, CI and issue tools and their instructions,
@@ -695,6 +726,7 @@ const forArm = (value: string, arm: Arm | undefined) =>
 const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly bot?: boolean;
+  readonly heartbeat?: boolean; // nuko:
   readonly links?: boolean;
   readonly forge?: boolean;
   readonly agentFeedback?: Contracts.AgentFeedbackMode;
@@ -703,7 +735,9 @@ const visibleT3Tools = (options: {
   t3Tools.filter(
     (tool) =>
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
-      (options.bot === true || !botOnly.has(tool.name)) &&
+      (options.bot === true ||
+        !botOnly.has(tool.name) ||
+        (options.heartbeat === true && heartbeatReads.has(tool.name))) && // nuko:
       (options.links === true || !hiddenWhileLinksOff.has(tool.name)) &&
       ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
@@ -828,6 +862,7 @@ export const buildBase = (
     readonly keepUserInstructions: boolean;
     readonly subagent?: boolean;
     readonly bot?: boolean;
+    readonly heartbeat?: boolean; // nuko:
     readonly links?: boolean;
     readonly forge?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
@@ -932,6 +967,7 @@ const buildCodexBase = (
     readonly effort?: string | undefined;
     readonly subagent?: boolean;
     readonly bot?: boolean;
+    readonly heartbeat?: boolean; // nuko:
     readonly links?: boolean;
     readonly forge?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
@@ -1395,9 +1431,16 @@ export const buildMessages = (sample: Sample) => {
       )
     : testCase.nukoSummary
       ? standbySummaryPrompt(testCase.nukoSummary.previous, testCase.nukoSummary.entries)
-      : testCase.promptContext === undefined
-        ? testCase.prompt
-        : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+      : testCase.nukoHeartbeat
+        ? routineRunText({
+            botName: testCase.nukoHeartbeat.botName,
+            title: "Heartbeat",
+            prompt: testCase.prompt,
+            builtIn: heartbeatRunText(testCase.nukoHeartbeat.snapshot),
+          }) // nuko:
+        : testCase.promptContext === undefined
+          ? testCase.prompt
+          : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
   const carriedNote = [
     testCase.nukoMissingTools === undefined
       ? undefined
@@ -3534,6 +3577,7 @@ const main = Effect.gen(function* () {
     forge: boolean,
     bot: boolean,
     agentFeedback: Contracts.AgentFeedbackMode = "off",
+    heartbeat = false, // nuko:
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3544,6 +3588,7 @@ const main = Effect.gen(function* () {
               effort: flags.effort,
               subagent: role === "delegated-child",
               bot,
+              heartbeat,
               links,
               forge,
               deviceAccess,
@@ -3561,6 +3606,7 @@ const main = Effect.gen(function* () {
               subagent: role === "delegated-child",
               nativeSubagent: role === "native-subagent",
               bot,
+              heartbeat,
               links,
               forge,
               deviceAccess,
@@ -3576,22 +3622,16 @@ const main = Effect.gen(function* () {
           }),
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
-  const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.bot !== undefined}:${setup.world?.agentFeedback ?? "off"}`;
+  const baseKey = ({ setup, nukoHeartbeat }: McpToolUseCase) =>
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.bot !== undefined}:${setup.world?.agentFeedback ?? "off"}:${nukoHeartbeat !== undefined}`;
   const base = yield* buildFor("top", true, true, false, true, false);
-  const bases = new Map<string, Base>([["top:true:true:false:true:false:off", base]]);
+  const bases = new Map<string, Base>([["top:true:true:false:true:false:off:false", base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role = "top", device, browser, links, forge, bot, feedback] = key.split(":") as [
-      McpToolUseCase["setup"]["role"],
-      string,
-      string,
-      string,
-      string,
-      string,
-      string,
-    ];
+    const [role = "top", device, browser, links, forge, bot, feedback, heartbeat] = key.split(
+      ":",
+    ) as [McpToolUseCase["setup"]["role"], string, string, string, string, string, string, string];
     bases.set(
       key,
       yield* buildFor(
@@ -3602,6 +3642,7 @@ const main = Effect.gen(function* () {
         forge === "true",
         bot === "true",
         feedback as Contracts.AgentFeedbackMode,
+        heartbeat === "true", // nuko:
       ),
     );
   }

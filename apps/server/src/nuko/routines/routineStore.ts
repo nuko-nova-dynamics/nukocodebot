@@ -627,6 +627,30 @@ export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
     ),
   );
 
+/** The Bot whose heartbeat a run's worker thread runs; null for every other thread. */
+export const heartbeatRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
+  sql<{ bot_thread_id: string }>`
+    SELECT r.bot_thread_id
+    FROM nuko_routine_runs o
+    JOIN nuko_routines r ON r.task_id = o.task_id
+    WHERE o.thread_id = ${threadId} AND r.kind = 'heartbeat'
+    LIMIT 1
+  `.pipe(
+    Effect.map((rows) => (rows[0] === undefined ? null : ThreadId.make(rows[0].bot_thread_id))),
+  );
+
+/**
+ * When the heartbeat before this run started: the latest settled run of the same routine that
+ * started earlier, which is what this run's snapshot judged news against. Null when none.
+ */
+export const previousHeartbeatStart = (sql: SqlClient.SqlClient, threadId: string) =>
+  sql<{ started_at: string | null }>`
+    SELECT MAX(p.started_at) AS started_at
+    FROM nuko_routine_runs o
+    JOIN nuko_routine_runs p ON p.task_id = o.task_id
+    WHERE o.thread_id = ${threadId} AND p.state = 'settled' AND p.started_at < o.started_at
+  `.pipe(Effect.map((rows) => rows[0]?.started_at ?? null));
+
 export const isRoutineRunThread = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{
     one: number;

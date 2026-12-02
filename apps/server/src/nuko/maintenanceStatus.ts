@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as BotService from "../bots/BotService.ts";
@@ -27,6 +28,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { chiefLinkHealth, checkLinkHealth, NukoLinkHealth } from "./linkHealth.ts";
 import { NUKO_MAINTENANCE_MESSAGE_PREFIX } from "./notifications/messagedKind.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
+import { previousHeartbeatStart } from "./routines/routineStore.ts";
 
 const Sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40,64}$/));
 const Result = Schema.Struct({
@@ -70,6 +72,99 @@ export const readMaintenanceResults = Effect.fn("NukoMaintenance.readResults")(f
   return {
     catchUp: yield* readStatus(decodeResult, path.join(baseDir, "catch-up", "last.json")),
     update: yield* readStatus(decodeResult, path.join(baseDir, "update", "last.json")),
+  };
+});
+
+/**
+ * A failure stays in its job's last result until the job next runs. It is news only when it was
+ * not sent to the chief yet and the previous heartbeat started before it was recorded.
+ * `at` is when the job started, so the result file's write time says when it failed.
+ */
+const maintenanceFailureIsNew = Effect.fn("NukoMaintenance.failureIsNew")(function* (
+  kind: "catch-up" | "update",
+  result: NukoMaintenanceResult,
+  previousHeartbeatAt: string | null,
+) {
+  const { baseDir } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const queue = path.join(baseDir, "maintenance-failures");
+  // The markers deliverMaintenanceFailures leaves once the chief was told; the second is older.
+  const sent =
+    (yield* fs.exists(path.join(queue, `sent-${result.night}-${kind}`))) ||
+    (yield* fs.exists(path.join(queue, `sent-${result.night}`)));
+  if (sent) return false;
+  if (previousHeartbeatAt === null) return true;
+  const written = yield* fs.stat(path.join(baseDir, kind, "last.json")).pipe(
+    Effect.map((info) => Option.getOrUndefined(info.mtime)?.getTime() ?? Number.NaN),
+    Effect.orElseSucceed(() => Number.NaN),
+  );
+  const recordedAt = Number.isNaN(written)
+    ? Date.parse(result.at)
+    : Math.max(written, Date.parse(result.at));
+  // A time that does not parse counts as new.
+  return !(recordedAt <= Date.parse(previousHeartbeatAt));
+});
+
+/**
+ * The last results as a heartbeat sees them: a failure that is not new is left out (undefined),
+ * and the catch-up routine run that reported it is in `hiddenRuns`.
+ */
+export const heartbeatMaintenanceResults = Effect.fn("NukoMaintenance.heartbeatResults")(function* (
+  previousHeartbeatAt: string | null,
+) {
+  const results = yield* readMaintenanceResults();
+  const hiddenRuns = new Set<string>();
+  const seen = Effect.fnUntraced(function* (
+    kind: "catch-up" | "update",
+    result: NukoMaintenanceResult | null,
+  ) {
+    if (result?.status !== "failed") return result;
+    const isNew = yield* maintenanceFailureIsNew(kind, result, previousHeartbeatAt).pipe(
+      Effect.orElseSucceed(() => true),
+    );
+    if (isNew) return result;
+    if (result.threadId !== undefined) hiddenRuns.add(result.threadId);
+    return undefined;
+  });
+  return {
+    catchUp: yield* seen("catch-up", results.catchUp),
+    update: yield* seen("update", results.update),
+    hiddenRuns,
+  };
+});
+
+/**
+ * For a heartbeat run, its Bot's maintenance results by the snapshot's rule, judged against the
+ * heartbeat before this run; undefined for every other caller, who sees all of them.
+ */
+export const heartbeatMaintenanceView = Effect.gen(function* () {
+  const services = yield* Effect.all({
+    sql: Effect.serviceOption(SqlClient.SqlClient),
+    config: Effect.serviceOption(ServerConfig.ServerConfig),
+    fs: Effect.serviceOption(FileSystem.FileSystem),
+    path: Effect.serviceOption(Path.Path),
+  });
+  return (thread: McpInvocationContext.McpThreadCaller | undefined) => {
+    const { sql, config, fs, path } = services;
+    if (
+      thread?.heartbeatOf === undefined ||
+      thread.bot === true ||
+      thread.subagent === true ||
+      Option.isNone(sql) ||
+      Option.isNone(config) ||
+      Option.isNone(fs) ||
+      Option.isNone(path)
+    ) {
+      return Effect.undefined;
+    }
+    return previousHeartbeatStart(sql.value, thread.threadId).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.flatMap(heartbeatMaintenanceResults),
+      Effect.provideService(ServerConfig.ServerConfig, config.value),
+      Effect.provideService(FileSystem.FileSystem, fs.value),
+      Effect.provideService(Path.Path, path.value),
+    );
   };
 });
 
@@ -124,8 +219,9 @@ const Status = Tool.make("t3_bot_nuko_status", {
   description:
     "Read the last Nuko catch-up and service update, including failed steps and upstream commits. The chief also gets each linked machine: reachable or not, and when its link expires.",
   success: Schema.Struct({
-    catchUp: Schema.NullOr(Result),
-    update: Schema.NullOr(Result),
+    // Left out for a heartbeat run when the failure is not new to it.
+    catchUp: Schema.optional(Schema.NullOr(Result)),
+    update: Schema.optional(Schema.NullOr(Result)),
     links: Schema.optional(Schema.Array(NukoLinkHealth)),
   }),
   failure: OrchestratorMcpFailure,
@@ -142,32 +238,51 @@ const Status = Tool.make("t3_bot_nuko_status", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBotsExceptHeartbeats);
 
 export const NukoMaintenanceToolkit = Toolkit.make(Status);
 
-const handlers = McpToolAccess.toLayer(NukoMaintenanceToolkit, {
-  t3_bot_nuko_status: McpToolAccess.readsAsCaller(() =>
-    Effect.gen(function* () {
-      const { thread } = yield* McpInvocationContext.McpInvocationContext;
-      const bots = yield* BotService.BotService;
-      if (!thread?.bot || thread.subagent || !(yield* bots.isBot(thread.threadId))) {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Only a bot can read Nuko maintenance status.",
-        });
-      }
-      const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
-      const chief =
-        Option.isSome(threads) &&
-        (yield* threads.value
-          .getThreadShell(thread.threadId)
-          .pipe(Effect.orElseSucceed(() => null)))?.botConfig?.chief === true;
-      const links = chief ? yield* chiefLinkHealth : null;
-      return { ...(yield* readMaintenanceResults()), ...(links === null ? {} : { links }) };
-    }),
-  ),
-});
+export const nukoMaintenanceHandlers = McpToolAccess.toLayer(
+  NukoMaintenanceToolkit,
+  Effect.map(heartbeatMaintenanceView, (seenByHeartbeat) => ({
+    t3_bot_nuko_status: McpToolAccess.readsAsCaller(() =>
+      Effect.gen(function* () {
+        const { thread } = yield* McpInvocationContext.McpInvocationContext;
+        const bots = yield* BotService.BotService;
+        // A heartbeat run reads for the Bot that owns it.
+        const botThreadId = thread?.bot === true ? thread.threadId : thread?.heartbeatOf;
+        if (
+          botThreadId === undefined ||
+          thread?.subagent === true ||
+          !(yield* bots.isBot(botThreadId))
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only a bot can read Nuko maintenance status.",
+          });
+        }
+        const threads = yield* Effect.serviceOption(
+          ThreadManagementService.ThreadManagementService,
+        );
+        const chief =
+          Option.isSome(threads) &&
+          (yield* threads.value.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null)))
+            ?.botConfig?.chief === true;
+        const links = chief ? yield* chiefLinkHealth : null;
+        // A heartbeat does not get a failure its snapshot leaves out, or it would raise it again.
+        const seen = yield* seenByHeartbeat(thread);
+        const results =
+          seen === undefined
+            ? yield* readMaintenanceResults()
+            : {
+                ...(seen.catchUp === undefined ? {} : { catchUp: seen.catchUp }),
+                ...(seen.update === undefined ? {} : { update: seen.update }),
+              };
+        return { ...results, ...(links === null ? {} : { links }) };
+      }),
+    ),
+  })),
+);
 
 const FAILURE_RETRY_MS = 15 * 60_000;
 
@@ -321,7 +436,7 @@ export function registerNukoMaintenance(
     Effect.asVoid,
   );
   return Layer.mergeAll(
-    register(NukoMaintenanceToolkit, handlers),
+    register(NukoMaintenanceToolkit, nukoMaintenanceHandlers),
     Layer.effectDiscard(delivery),
     Layer.effectDiscard(linkHealth),
   );

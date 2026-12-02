@@ -41,6 +41,11 @@ export interface McpThreadCaller {
    * listed; Bot tools still check on every call that it is a live Bot right now.
    */
   readonly bot?: boolean;
+  /**
+   * nuko: a heartbeat run's worker, and the Bot whose heartbeat it runs. Fixed for its life; it
+   * lists and calls that Bot's read-only tools, which answer for the Bot.
+   */
+  readonly heartbeatOf?: ThreadId | undefined;
 }
 
 export interface McpClientCaller {
@@ -244,6 +249,16 @@ export const hiddenFromNonBots = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return isBotCaller(scope?.thread);
+};
+
+/**
+ * nuko: `McpSchema.EnabledWhen` for a Bot's read-only tools a heartbeat run also needs, such as
+ * its routines. Discovery only; the handlers check the caller and its Bot on every call.
+ */
+export const hiddenFromNonBotsExceptHeartbeats = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const thread = (fiber && Context.getOrUndefined(fiber.context, McpInvocationContext))?.thread;
+  return isBotCaller(thread) || (thread?.heartbeatOf !== undefined && thread.subagent !== true);
 };
 
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */

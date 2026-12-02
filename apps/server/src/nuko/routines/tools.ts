@@ -99,7 +99,7 @@ const RoutineList = Tool.make("t3_bot_routine_list", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBotsExceptHeartbeats);
 
 const RoutineSave = Tool.make("t3_bot_routine_save", {
   ...shared,

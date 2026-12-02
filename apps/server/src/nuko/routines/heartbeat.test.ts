@@ -1,26 +1,36 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   NUKO_HEARTBEAT_CHECKLIST,
   ProviderInstanceId,
   type ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { McpSchema, McpServer } from "effect/ai";
 
+import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
+import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { NukoMaintenanceToolkit, nukoMaintenanceHandlers } from "../maintenanceStatus.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
+import * as WatcherService from "../watchers/WatcherService.ts";
 import { heartbeatModel } from "./heartbeat.ts";
+import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
+import { RoutineToolkit, routineToolHandlers } from "./mcp.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { botId, commandFor, makeRoutineWorld, model } from "./RoutineTestkit.ts";
 import { insertOccurrence } from "./routineStore.ts";
@@ -77,6 +87,16 @@ it.effect("a heartbeat runs from its checklist and a snapshot of the Bot's area"
         startedAt: "2026-11-30T10:00:00.000Z",
         changedAt: "2026-11-30T11:00:00.000Z",
       },
+      {
+        id: "item-2",
+        title: "Rotate the VPS certificates",
+        threadId: ThreadId.make("thread:certs"),
+        environmentId: EnvironmentId.make("environment:vps"),
+        machine: "vps",
+        state: "running",
+        startedAt: "2026-11-30T10:00:00.000Z",
+        changedAt: "2026-11-30T11:00:00.000Z",
+      },
     ],
   };
   return run(
@@ -107,6 +127,10 @@ it.effect("a heartbeat runs from its checklist and a snapshot of the Bot's area"
       assert.include(text, NUKO_HEARTBEAT_CHECKLIST);
       assert.include(text, "[Heartbeat, from Nuko]");
       assert.include(text, '"Fix the invoice export" (ended, failed');
+      assert.notInclude(text, "threadId thread:invoice; environmentId");
+      // A linked machine's worker can only be read with its environmentId.
+      assert.include(text, "threadId thread:certs; environmentId environment:vps)");
+      assert.include(text, 'a gap, not a failure: report it on a separate line starting "Gap:"');
       assert.include(text, '"PR queue": attention at');
       assert.include(text, "PR #12 has failing checks.");
       assert.include(text, "Last heartbeat: none");
@@ -496,5 +520,238 @@ it.effect(
           assert.notInclude(text, "catch-up failed");
         }),
       ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "only a heartbeat run lists and calls its Bot's routine list, and reads it for that Bot",
+  () => {
+    const world = makeRoutineWorld();
+    const otherBot = ThreadId.make("thread:other-bot");
+    world.addThread(otherBot, { botConfig: { enabled: true, muteChildren: false } });
+    const plain = ThreadId.make("thread:plain");
+    world.addThread(plain);
+    const tools = McpHttpServer.toolkitRegistration(RoutineToolkit, routineToolHandlers).pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(
+        Layer.mock(BotService.BotService)({
+          isBot: (threadId) => Effect.succeed(world.threads.get(threadId)?.botConfig != null),
+        }),
+      ),
+      Layer.provide(Layer.mock(WatcherService.WatcherService)({ list: () => Effect.succeed([]) })),
+    );
+    const clientInfo = { name: "heartbeat-tools-test", version: "1" };
+    const client = McpSchema.McpServerClient.of({
+      clientId: 1,
+      clientCapabilities: {},
+      clientInfo,
+      protocolVersion: "2025-06-18",
+      initializePayload: { capabilities: {}, clientInfo, protocolVersion: "2025-06-18" },
+      getClient: Effect.die("In-process calls need no client connection."),
+    });
+    return Effect.gen(function* () {
+      const { routines } = yield* services;
+      yield* routines.save(
+        { botThreadId: otherBot, title: "Other Bot's job", prompt: "Not this Bot's." },
+        { kind: "bot" },
+      );
+      const job = yield* routines.save(
+        { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
+        { kind: "bot" },
+      );
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      const heartbeatRun = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"))
+        .threadId!;
+      const jobRun = (yield* runOnce(world, job.task.id, "NOTHING TO REPORT")).threadId!;
+
+      const ownerOf = yield* heartbeatOwnerCheck;
+      assert.strictEqual(yield* ownerOf(heartbeatRun), botId);
+      assert.isUndefined(yield* ownerOf(jobRun));
+      assert.isUndefined(yield* ownerOf(plain));
+
+      const heartbeatOf = yield* ownerOf(heartbeatRun);
+      const server = yield* McpServer.McpServer;
+      const as = (threadId: ThreadId) =>
+        Effect.provideService(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env:here"),
+          requestNamespace: threadId,
+          capabilities: new Set(["orchestration" as const]),
+          issuedAt: 1,
+          client: undefined,
+          thread: {
+            threadId,
+            providerSessionId: `session:${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            ...(threadId === heartbeatRun ? { heartbeatOf } : {}),
+          },
+        });
+      const listed = (threadId: ThreadId) =>
+        Effect.sync(() =>
+          server.tools
+            .filter(({ annotations }) =>
+              Context.getOrUndefined(annotations, McpSchema.EnabledWhen)!(client.initializePayload),
+            )
+            .map(({ tool }) => tool.name),
+        ).pipe(as(threadId));
+      const call = (threadId: ThreadId, name: string, args: object = {}) =>
+        server
+          .callTool({ name, arguments: args })
+          .pipe(as(threadId), Effect.provideService(McpSchema.McpServerClient, client));
+      // An unlisted tool is not found; a listed one refused for this caller is an error result.
+      const refused = (threadId: ThreadId, name: string, args: object = {}) =>
+        Effect.result(call(threadId, name, args)).pipe(
+          Effect.map((result) => result._tag === "Failure" || result.success.isError === true),
+        );
+
+      assert.deepStrictEqual(yield* listed(heartbeatRun), ["t3_bot_routine_list"]);
+      const own = (yield* call(heartbeatRun, "t3_bot_routine_list")).structuredContent as {
+        readonly routines: ReadonlyArray<{ readonly title: string }>;
+      };
+      assert.deepStrictEqual(own.routines.map((routine) => routine.title).sort(), [
+        "Heartbeat",
+        "PR queue",
+      ]);
+      // Writes stay the Bot's own.
+      assert.isTrue(
+        yield* refused(heartbeatRun, "t3_bot_routine_save", {
+          title: "Sneaky",
+          prompt: "Change something.",
+        }),
+      );
+
+      for (const other of [jobRun, plain]) {
+        assert.deepStrictEqual(yield* listed(other), []);
+        assert.isTrue(yield* refused(other, "t3_bot_routine_list"));
+      }
+    }).pipe(
+      Effect.provide(tools.pipe(Layer.provideMerge(world.layer))),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
+);
+
+it.effect(
+  "a heartbeat run's status and routine list leave out a maintenance failure already sent; the Bot still sees it",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-heartbeat-tools-" });
+      const world = makeRoutineWorld();
+      world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
+      const tools = Layer.mergeAll(
+        McpHttpServer.toolkitRegistration(RoutineToolkit, routineToolHandlers),
+        McpHttpServer.toolkitRegistration(NukoMaintenanceToolkit, nukoMaintenanceHandlers),
+      ).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(
+          Layer.mock(BotService.BotService)({
+            isBot: (threadId) => Effect.succeed(world.threads.get(threadId)?.botConfig != null),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(WatcherService.WatcherService)({ list: () => Effect.succeed([]) }),
+        ),
+      );
+      const clientInfo = { name: "heartbeat-maintenance-test", version: "1" };
+      const client = McpSchema.McpServerClient.of({
+        clientId: 1,
+        clientCapabilities: {},
+        clientInfo,
+        protocolVersion: "2025-06-18",
+        initializePayload: { capabilities: {}, clientInfo, protocolVersion: "2025-06-18" },
+        getClient: Effect.die("In-process calls need no client connection."),
+      });
+      yield* Effect.gen(function* () {
+        const { routines } = yield* services;
+        const catchUp = yield* routines.save(
+          { botThreadId: botId, title: "Nightly catch-up", prompt: "Catch up with upstream." },
+          { kind: "bot" },
+        );
+        const catchUpRun = (yield* runOnce(world, catchUp.task.id, "Merge failed.", "failed"))
+          .threadId!;
+        yield* fs.makeDirectory(path.join(home, "catch-up"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(home, "catch-up", "last.json"),
+          JSON.stringify({
+            id: "67c019ba-59cb-4d62-9f61-d077cabcbac5",
+            threadId: catchUpRun,
+            night: "2026-11-30",
+            at: "2026-11-30T09:10:00.000Z",
+            status: "failed",
+            step: "Merge upstream main",
+            reason: "Conflict.",
+            logPath: path.join(home, "catch-up", "nightly.log"),
+            commit: null,
+            upstream: { main: null },
+          }),
+        );
+        // The chief was already told.
+        yield* fs.makeDirectory(path.join(home, "maintenance-failures"));
+        yield* fs.writeFileString(
+          path.join(home, "maintenance-failures", "sent-2026-11-30-catch-up"),
+          "",
+        );
+        const heartbeat = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "bot" },
+        );
+        const heartbeatRun = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"))
+          .threadId!;
+
+        const server = yield* McpServer.McpServer;
+        const call = (threadId: ThreadId, name: string) =>
+          server.callTool({ name, arguments: {} }).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("env:here"),
+              requestNamespace: threadId,
+              capabilities: new Set(["orchestration" as const]),
+              issuedAt: 1,
+              client: undefined,
+              thread: {
+                threadId,
+                providerSessionId: `session:${threadId}`,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                ...(threadId === botId ? { bot: true } : { heartbeatOf: botId }),
+              },
+            }),
+            Effect.provideService(McpSchema.McpServerClient, client),
+            Effect.map(
+              (result) =>
+                result.structuredContent as {
+                  readonly catchUp?: { readonly status: string } | null;
+                  readonly routines?: ReadonlyArray<{
+                    readonly title: string;
+                    readonly lastResult: unknown;
+                  }>;
+                },
+            ),
+          );
+        // Each routine's title, and whether its last result is shown.
+        const titles = (threadId: ThreadId) =>
+          Effect.map(call(threadId, "t3_bot_routine_list"), (content) =>
+            content
+              .routines!.map((routine) => `${routine.title}: ${routine.lastResult !== null}`)
+              .sort(),
+          );
+
+        assert.notProperty(yield* call(heartbeatRun, "t3_bot_nuko_status"), "catchUp");
+        assert.deepStrictEqual(yield* titles(heartbeatRun), [
+          "Heartbeat: true",
+          "Nightly catch-up: false",
+        ]);
+        assert.strictEqual((yield* call(botId, "t3_bot_nuko_status")).catchUp?.status, "failed");
+        assert.deepStrictEqual(yield* titles(botId), ["Heartbeat: true", "Nightly catch-up: true"]);
+      }).pipe(
+        Effect.provide(tools.pipe(Layer.provideMerge(world.layer))),
+        Effect.provideService(ServerActivation, Effect.never),
+        Effect.provide(
+          Layer.mergeAll(SqlitePersistence.layerMemory, ServerConfig.layerTest(home, home)),
+        ),
+      );
     }).pipe(Effect.provide(NodeServices.layer)),
 );

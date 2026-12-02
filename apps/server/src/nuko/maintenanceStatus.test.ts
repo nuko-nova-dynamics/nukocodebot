@@ -42,7 +42,7 @@ import { catchUpPromptPath } from "./catchUpRoutinePrompt.ts";
 import { checkFailures } from "./maintenanceStatus.ts";
 import { deliverMaintenanceFailures, registerNukoMaintenance } from "./maintenanceStatus.ts";
 
-it.live("returns both maintenance results only to a bot caller", () =>
+it.live("returns both maintenance results only to a bot caller or its heartbeat run", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -69,7 +69,11 @@ it.live("returns both maintenance results only to a bot caller", () =>
     const layer = registerNukoMaintenance(McpHttpServer.toolkitRegistration).pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
-      Layer.provide(Layer.mock(BotService.BotService)({ isBot: () => Effect.succeed(true) })),
+      Layer.provide(
+        Layer.mock(BotService.BotService)({
+          isBot: (threadId) => Effect.succeed(threadId === "maintenance-bot"),
+        }),
+      ),
       Layer.provide(Layer.mock(ProjectionStore.ProjectionStoreV2)({})),
       Layer.provide(ServerConfig.layerTest(home, home)),
     );
@@ -112,7 +116,23 @@ it.live("returns both maintenance results only to a bot caller", () =>
         catchUp: { ...report, upstream: { main: report.upstream.main } },
         update: { status: "skipped" },
       });
-      for (const attempt of [as(false), as(true, true)]) {
+      const run = (heartbeatOf?: ThreadId) =>
+        call.pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            thread: {
+              ...scope.thread,
+              threadId: ThreadId.make("maintenance-run"),
+              bot: false,
+              ...(heartbeatOf === undefined ? {} : { heartbeatOf }),
+            },
+          }),
+        );
+      // A heartbeat run reads for the Bot that owns it; any other routine run does not.
+      expect((yield* run(scope.thread.threadId)).structuredContent).toMatchObject({
+        update: { status: "skipped" },
+      });
+      for (const attempt of [as(false), as(true, true), run()]) {
         const denied = yield* Effect.result(attempt);
         expect(denied._tag === "Failure" || denied.success.isError).toBe(true);
       }
