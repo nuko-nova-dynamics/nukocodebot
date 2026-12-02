@@ -25,7 +25,10 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   home project or changing its root or tracked folders
   ([`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts)).
 - A Bot's own skills, MCP servers and secret names (`botConfig.tools`) are names only, resolved on the
-  machine that runs the session ([`nuko/botTools/`](../../apps/server/src/nuko/botTools/)). Picked
+  machine that runs the session ([`nuko/botTools/`](../../apps/server/src/nuko/botTools/)). A
+  "machine" name is looked up in every provider's own config and skill folders there, not only the
+  session's provider, and one found only in another provider's config is added like a Nuko server.
+  Nothing is copied between configs, so an edit where the server was defined reaches the next session. Picked
   MCP servers join the per-session servers T3 already sends every provider (Claude through the SDK's
   `mcpServers`, Codex through its thread config), so there is no `--strict-mcp-config`: it would drop
   the machine's user and plugin servers that every session relies on. Project skills are symlinked

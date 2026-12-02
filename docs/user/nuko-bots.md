@@ -82,8 +82,13 @@ list, and the list still decides which Bot looks after which project.
 ## Skills & tools
 
 Every session on a machine gets that machine's own skills and MCP servers. A Bot can also have its
-own: skills from one of its projects, MCP servers from a project's `.mcp.json` or Nuko's MCP
-settings, and the names of secrets those servers need. A Bot stores names only. The machine that
+own: skills and servers from the machine, skills from one of its projects, MCP servers from a
+project's `.mcp.json` or Nuko's MCP settings, and the names of secrets those servers need. "From the
+machine" means any provider's setup there: a server defined only in Claude's config still reaches
+the Bot after you move it to Codex, and the reverse. A skill found only in another provider's skill
+folder reaches a Bot on Claude. Nuko reads the
+definition where you made it and adds it to the Bot's session, so a later change there reaches the
+Bot too. A Bot stores names only. The machine that
 runs its session looks each name up when the session starts, and fills each secret in from its own
 1Password vault **Agent Secrets**, the vault secrets-env saves to. Secrets are never copied between
 machines.
@@ -105,7 +110,10 @@ A few limits:
 - A `${NAME}` in a project's `.mcp.json` is filled only from the Bot's own secrets, and a secret
   may appear only in a header or an environment value, never in a URL, command or argument.
 - A server that signs in with OAuth reuses an existing sign-in on the machine only under the same
-  name and URL it was signed in with.
+  name and URL it was signed in with, and each provider keeps its own sign-in: a server you signed
+  in to in Codex needs a sign-in on Claude too.
+- Nuko reads servers from Claude's, Codex's and Cursor's own config. A Codex server that sets a
+  working folder or gets its headers from a helper command stays Codex-only.
 - A Bot's own MCP servers load on Claude, Codex, OpenCode and Cursor, and stdio servers also on ACP
   agents. Otherwise its turn stops and says so.
 - Giving a Bot a new secret name needs a device that can manage providers and secrets.

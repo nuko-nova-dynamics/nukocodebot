@@ -1,10 +1,16 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import { EnvironmentId, type NukoBotTools, ProjectId } from "@t3tools/contracts";
 
 import {
-  nukoCodexEnabledServers,
+  nukoCodexConfigServers,
+  nukoJsonConfigServers,
   nukoMcpJsonTransport,
   nukoRelocateStdio,
+  nukoSkillFolders,
   nukoSkillHeader,
 } from "./inventory.ts";
 import {
@@ -46,7 +52,9 @@ const inventory = (overrides: Partial<NukoToolInventory> = {}): NukoToolInventor
   driver: "claudeAgent",
   homeProjectId: undefined,
   machineSkills: [{ name: "land" }],
+  otherMachineSkills: [],
   machineServers: ["firecrawl"],
+  otherMachineServers: new Map(),
   nukoServers: {
     github: { enabled: false, transport: { type: "stdio", command: "gh-mcp", args: [], env: [] } },
   },
@@ -390,7 +398,198 @@ describe("a Bot's session tools", () => {
   });
 });
 
-it("reads only the enabled MCP servers from a Codex config", () => {
+describe("a name picked from this machine, after a switch of provider", () => {
+  const claudeOnly = new Map([
+    [
+      "notes",
+      {
+        provider: "Claude",
+        transport: {
+          type: "stdio" as const,
+          command: "notes-mcp",
+          args: ["--stdio"],
+          env: [{ name: "NOTES_TOKEN", value: "${NOTES_TOKEN}", sensitive: false }],
+        },
+      },
+    ],
+    [
+      "sentry",
+      {
+        provider: "Claude",
+        transport: { type: "http" as const, url: "https://mcp.sentry.dev/mcp", headers: [] },
+      },
+    ],
+  ]);
+  const picked: NukoBotTools = {
+    mcpServers: [
+      { name: "notes", from: { kind: "machine" } },
+      { name: "sentry", from: { kind: "machine" } },
+    ],
+    secrets: ["NOTES_TOKEN"],
+  };
+
+  it("adds a server only Claude's config defines to a Codex session, secret filled in", () => {
+    const resolved = nukoResolveBotTools(
+      picked,
+      inventory({
+        driver: "codex",
+        machineServers: [],
+        otherMachineServers: claudeOnly,
+        secrets: new Map([["NOTES_TOKEN", { value: "notes-secret-value" }]]),
+      }),
+    );
+    expect(resolved.refusal).toBeNull();
+    expect(resolved.servers).toEqual([
+      {
+        name: "notes",
+        transport: {
+          type: "stdio",
+          command: "notes-mcp",
+          args: ["--stdio"],
+          env: [{ name: "NOTES_TOKEN", value: "notes-secret-value", sensitive: false }],
+        },
+      },
+      {
+        name: "sentry",
+        transport: { type: "http", url: "https://mcp.sentry.dev/mcp", headers: [] },
+      },
+    ]);
+    const details = resolved.checks.map((check) => check.detail).join("\n");
+    expect(details).toContain("Added from Claude's config on this machine.");
+    // A server with no token in its config may sign in through a browser, which stays there.
+    expect(details).toContain("that sign-in stays with Claude");
+    expect(details).not.toContain("notes-secret-value");
+  });
+
+  it("adds a server only Codex's config defines to a Claude session", () => {
+    const codexOnly = nukoCodexConfigServers(
+      [
+        "[mcp_servers.notes]",
+        'command = "notes-mcp"',
+        'env_vars = ["NOTES_TOKEN"]',
+        "[mcp_servers.linear]",
+        'url = "https://mcp.linear.app/mcp"',
+        'bearer_token_env_var = "LINEAR_TOKEN"',
+      ].join("\n"),
+    );
+    const resolved = nukoResolveBotTools(
+      {
+        mcpServers: [
+          { name: "notes", from: { kind: "machine" } },
+          { name: "linear", from: { kind: "machine" } },
+        ],
+        secrets: ["NOTES_TOKEN", "LINEAR_TOKEN"],
+      },
+      inventory({
+        machineServers: [],
+        otherMachineServers: new Map(
+          [...codexOnly].map(([name, transport]) => [name, { provider: "Codex", transport }]),
+        ),
+        secrets: new Map([
+          ["NOTES_TOKEN", { value: "notes-secret-value" }],
+          ["LINEAR_TOKEN", { value: "lin-secret-value" }],
+        ]),
+      }),
+    );
+    expect(resolved.refusal).toBeNull();
+    expect(resolved.servers.map((server) => server.transport)).toEqual([
+      {
+        type: "stdio",
+        command: "notes-mcp",
+        args: [],
+        env: [{ name: "NOTES_TOKEN", value: "notes-secret-value", sensitive: false }],
+      },
+      {
+        type: "http",
+        url: "https://mcp.linear.app/mcp",
+        headers: [{ name: "Authorization", value: "Bearer lin-secret-value", sensitive: false }],
+      },
+    ]);
+  });
+
+  it("refuses a carried server that puts a variable in its command or arguments", () => {
+    const resolved = nukoResolveBotTools(
+      { mcpServers: [{ name: "keyed", from: { kind: "machine" } }] },
+      inventory({
+        machineServers: [],
+        otherMachineServers: new Map([
+          [
+            "keyed",
+            {
+              provider: "Claude",
+              transport: { type: "stdio", command: "srv", args: ["--key", "${API_KEY}"], env: [] },
+            },
+          ],
+        ]),
+        environment: () => "env-secret-value",
+      }),
+    );
+    expect(resolved.servers).toEqual([]);
+    expect(resolved.refusal).toContain("only in headers or env values");
+    expect(resolved.refusal).not.toContain("env-secret-value");
+  });
+
+  it("fills a carried server's variable from the instance that defines it", () => {
+    const resolved = nukoResolveBotTools(
+      { mcpServers: [{ name: "notes", from: { kind: "machine" } }] },
+      inventory({
+        machineServers: [],
+        otherMachineServers: new Map([
+          [
+            "notes",
+            { ...claudeOnly.get("notes")!, environment: { NOTES_TOKEN: "instance-value" } },
+          ],
+        ]),
+      }),
+    );
+    expect(resolved.refusal).toBeNull();
+    expect(resolved.servers[0]?.transport).toMatchObject({
+      env: [{ name: "NOTES_TOKEN", value: "instance-value" }],
+    });
+  });
+
+  it("leaves a server the session's own provider has to that provider", () => {
+    const resolved = nukoResolveBotTools(
+      { mcpServers: [{ name: "notes", from: { kind: "machine" } }] },
+      inventory({ machineServers: ["notes"], otherMachineServers: claudeOnly }),
+    );
+    expect(resolved.servers).toEqual([]);
+    expect(resolved.checks[0]?.detail).toContain("this machine's provider config");
+  });
+
+  it("hands a skill from another provider's folder to Claude, and lists each name once", () => {
+    const other = {
+      name: "triage",
+      folder: "triage",
+      path: "/home/user/.agents/skills/triage",
+      provider: "Codex",
+    };
+    const resolved = nukoResolveBotTools(
+      { skills: [{ name: "triage", from: { kind: "machine" } }] },
+      inventory({ otherMachineSkills: [other] }),
+    );
+    expect(resolved.skillLinks).toEqual([
+      { folder: "triage", target: "/home/user/.agents/skills/triage" },
+    ]);
+    expect(resolved.checks[0]?.detail).toBe("Loaded from Codex's skills on this machine.");
+    const choices = nukoBotToolChoices(
+      inventory({
+        otherMachineSkills: [other, { ...other, name: "land" }],
+        otherMachineServers: claudeOnly,
+      }),
+    );
+    expect(choices.skills.filter((skill) => skill.name === "land")).toHaveLength(1);
+    expect(choices.mcpServers.map((server) => server.name)).toEqual([
+      "firecrawl",
+      "github",
+      "linear",
+      "notes",
+      "sentry",
+    ]);
+  });
+});
+
+it("reads Codex's MCP servers, less the disabled ones, as Nuko transports", () => {
   const toml = [
     'model = "x"',
     "[mcp_servers.linear]",
@@ -400,8 +599,80 @@ it("reads only the enabled MCP servers from a Codex config", () => {
     'A = "1"',
     '[mcp_servers."github-mcp"]',
     'command = "gh"',
+    'args = ["mcp"]',
+    'env = { GH_HOST = "github.com" }',
+    "[mcp_servers.figma]",
+    'url = "https://mcp.figma.com/mcp"',
+    'http_headers = { "X-Region" = "us" }',
+    'env_http_headers = { "X-Key" = "FIGMA_KEY" }',
+    "[mcp_servers.helper]",
+    'url = "https://x/mcp"',
+    'http_headers_helper = "print-headers"',
     "[profiles.fast]",
     "enabled = false",
   ].join("\n");
-  expect(nukoCodexEnabledServers(toml)).toEqual(["github-mcp"]);
+  const servers = nukoCodexConfigServers(toml);
+  expect([...servers.keys()]).toEqual(["github-mcp", "figma", "helper"]);
+  expect(servers.get("github-mcp")).toEqual({
+    type: "stdio",
+    command: "gh",
+    args: ["mcp"],
+    env: [{ name: "GH_HOST", value: "github.com", sensitive: false }],
+  });
+  expect(servers.get("figma")).toEqual({
+    type: "http",
+    url: "https://mcp.figma.com/mcp",
+    headers: [
+      { name: "X-Region", value: "us", sensitive: false },
+      { name: "X-Key", value: "${FIGMA_KEY}", sensitive: false },
+    ],
+  });
+  expect(servers.get("helper")).toHaveProperty("unsupported");
+  expect(
+    nukoCodexConfigServers('[mcp_servers.gh]\ncommand = "gh"\nenabled_tools = ["read"]').get("gh"),
+  ).toHaveProperty("unsupported");
+  expect(nukoCodexConfigServers("not = [toml")).toEqual(new Map());
+  expect(
+    nukoJsonConfigServers('{"mcpServers":{"x":{"type":"streamable-http","url":"https://x/mcp"}}}'),
+  ).toEqual(new Map([["x", { type: "http", url: "https://x/mcp", headers: [] }]]));
+  expect(
+    nukoJsonConfigServers('{"mcpServers":{"z":{"command":"z","enabledTools":["read"]}}}').get("z"),
+  ).toHaveProperty("unsupported");
+  expect(
+    nukoJsonConfigServers('{"mcpServers":{"w":{"command":"node","cwd":"/tools"}}}').get("w"),
+  ).toHaveProperty("unsupported");
+  expect(
+    nukoJsonConfigServers(
+      '{"mcpServers":{"g":{"type":"http","url":"https://g/mcp","oauth":{"clientId":"c"}}}}',
+    ).get("g"),
+  ).toHaveProperty("unsupported");
+  expect(
+    nukoCodexConfigServers(
+      '[mcp_servers.g]\nurl = "https://g/mcp"\n[mcp_servers.g.oauth]\nclient_id = "c"',
+    ).get("g"),
+  ).toHaveProperty("unsupported");
+  // Cursor's mcp.json may hold comments and trailing commas.
+  expect([
+    ...nukoJsonConfigServers(
+      '{\n  // mine\n  "mcpServers": { "y": { "command": "y" }, },\n}',
+    ).keys(),
+  ]).toEqual(["y"]);
 });
+
+it.effect("names a skill by its folder where the provider does (Cursor, OpenCode)", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectory({ prefix: "nuko-skills-" });
+    yield* fs.makeDirectory(path.join(root, "review"));
+    yield* fs.writeFileString(
+      path.join(root, "review", "SKILL.md"),
+      "---\nname: Review changes\n---\nBody",
+    );
+    expect((yield* nukoSkillFolders([root])).map((skill) => skill.name)).toEqual([
+      "Review changes",
+    ]);
+    expect((yield* nukoSkillFolders([root], true)).map((skill) => skill.name)).toEqual(["review"]);
+    yield* fs.remove(root, { recursive: true });
+  }).pipe(Effect.provide(NodeServices.layer)),
+);

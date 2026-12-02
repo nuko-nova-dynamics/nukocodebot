@@ -41,8 +41,12 @@ export interface NukoToolInventory {
     readonly name: string;
     readonly description?: string | undefined;
   }>;
+  /** Skills in other providers' folders on this machine, which Nuko hands to this session. */
+  readonly otherMachineSkills: ReadonlyArray<NukoFoundSkill & { readonly provider: string }>;
   /** MCP servers the provider's own config already gives every session on this machine. */
   readonly machineServers: ReadonlyArray<string>;
+  /** MCP servers only other providers' configs on this machine define; Nuko adds them. */
+  readonly otherMachineServers: ReadonlyMap<string, NukoOtherServer>;
   /** Nuko's own MCP settings, secrets filled in. */
   readonly nukoServers: Readonly<Record<string, McpServerConfig>>;
   /** Keyed by `environmentId/projectId`. Absent: not on this machine. Null: gone or unreadable. */
@@ -51,6 +55,14 @@ export interface NukoToolInventory {
   readonly secrets: ReadonlyMap<string, { readonly value: string } | { readonly error: string }>;
   /** The server process's own environment, which T3 also reads for `${NAME}`. */
   readonly environment: (name: string) => string | undefined;
+}
+
+/** A server only another provider's config defines, and that provider's name. */
+export interface NukoOtherServer {
+  readonly provider: string;
+  readonly transport: McpServerTransport | { readonly unsupported: string };
+  /** Variables the source provider instance sets for itself, which its config may name. */
+  readonly environment?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface NukoSkillLink {
@@ -137,13 +149,37 @@ export function nukoResolveBotTools(
   const elsewhere = (kind: NukoBotToolCheck["kind"], ref: NukoBotToolRef) =>
     missing(kind, ref, "Its project is on another machine. Pick one on this Bot's machine.");
 
+  const deliverSkill = (ref: NukoBotToolRef, skill: NukoFoundSkill, where: string) => {
+    if (inventory.driver === null || !LOADS_ADDED_SKILL_FOLDERS.has(inventory.driver)) {
+      missing(
+        "skill",
+        ref,
+        inventory.driver === "codex"
+          ? "Codex loads skills only from .agents/skills in its working folder and from ~/.agents/skills. Put it there, make its project the Bot's home, or run the Bot on Claude."
+          : "This Bot's provider can't load skills from another folder. Run the Bot on Claude.",
+      );
+      return;
+    }
+    if (skillLinks.some((link) => link.folder === skill.folder)) {
+      missing("skill", ref, `Another picked skill already uses the folder name ${skill.folder}.`);
+      return;
+    }
+    skillLinks.push({ folder: skill.folder, target: skill.path });
+    ready("skill", ref, `Loaded from ${where}.`);
+  };
+
   for (const ref of tools.skills ?? []) {
     if (ref.from.kind === "machine") {
-      const found = inventory.machineSkills.some(
-        (skill) => skill.name.toLowerCase() === ref.name.toLowerCase(),
-      );
-      if (found) ready("skill", ref, "Loaded from this machine's skills.");
-      else missing("skill", ref, "No skill by this name is installed on this machine.");
+      const same = (skill: { readonly name: string }) =>
+        skill.name.toLowerCase() === ref.name.toLowerCase();
+      if (inventory.machineSkills.some(same)) {
+        ready("skill", ref, "Loaded from this machine's skills.");
+        continue;
+      }
+      const other = inventory.otherMachineSkills.find(same);
+      if (other === undefined)
+        missing("skill", ref, "No skill by this name is installed on this machine.");
+      else deliverSkill(ref, other, `${other.provider}'s skills on this machine`);
       continue;
     }
     if (ref.from.kind !== "project") {
@@ -180,22 +216,7 @@ export function nukoResolveBotTools(
       ready("skill", ref, "Loaded from its home project.");
       continue;
     }
-    if (inventory.driver === null || !LOADS_ADDED_SKILL_FOLDERS.has(inventory.driver)) {
-      missing(
-        "skill",
-        ref,
-        inventory.driver === "codex"
-          ? "Codex loads skills only from .agents/skills in its working folder and from ~/.agents/skills. Put it there, make its project the Bot's home, or run the Bot on Claude."
-          : "This Bot's provider can't load skills from another folder. Run the Bot on Claude.",
-      );
-      continue;
-    }
-    if (skillLinks.some((link) => link.folder === skill.folder)) {
-      missing("skill", ref, `Another picked skill already uses the folder name ${skill.folder}.`);
-      continue;
-    }
-    skillLinks.push({ folder: skill.folder, target: skill.path });
-    ready("skill", ref, `Loaded from project ${lookup.project.title}.`);
+    deliverSkill(ref, skill, `project ${lookup.project.title}`);
   }
 
   const pick = (ref: NukoBotToolRef, transport: McpServerTransport) => {
@@ -218,11 +239,37 @@ export function nukoResolveBotTools(
     picked.push({ name: ref.name as McpServerName, transport });
     pickedRefs.push(ref);
   };
+  /** Picked machine names another provider's config defines, by that provider's name. */
+  const carriedFrom = new Map<NukoBotToolRef, string>();
   for (const ref of tools.mcpServers ?? []) {
     if (ref.from.kind === "machine") {
-      if (inventory.machineServers.includes(ref.name))
+      if (inventory.machineServers.includes(ref.name)) {
         ready("mcpServer", ref, "Set up in this machine's provider config, with its own sign-in.");
-      else missing("mcpServer", ref, "This machine's provider config has no server by this name.");
+        continue;
+      }
+      const other = inventory.otherMachineServers.get(ref.name);
+      if (other === undefined) {
+        missing(
+          "mcpServer",
+          ref,
+          "No provider's config on this machine has a server by this name.",
+        );
+        continue;
+      }
+      if ("unsupported" in other.transport) {
+        missing("mcpServer", ref, other.transport.unsupported);
+        continue;
+      }
+      if (pickedRefs.some((picked) => picked.name === ref.name)) {
+        missing("mcpServer", ref, "Another picked server has the same name.");
+        continue;
+      }
+      if (!isServerName(ref.name)) {
+        missing("mcpServer", ref, serverNameProblem(ref.name));
+        continue;
+      }
+      carriedFrom.set(ref, other.provider);
+      pick(ref, other.transport);
       continue;
     }
     if (pickedRefs.some((other) => other.name === ref.name)) {
@@ -285,10 +332,13 @@ export function nukoResolveBotTools(
   };
   // A project's file is repo content, so its `${NAME}` takes only the Bot's own secrets; Nuko's
   // servers also read the server's environment, as T3 does for every session.
-  const lookupFor = (ref: NukoBotToolRef) =>
-    ref.from.kind === "project"
-      ? botSecret
-      : (name: string) => botSecret(name) ?? inventory.environment(name);
+  const lookupFor = (ref: NukoBotToolRef) => {
+    if (ref.from.kind === "project") return botSecret;
+    const source = carriedFrom.has(ref)
+      ? inventory.otherMachineServers.get(ref.name)?.environment
+      : undefined;
+    return (name: string) => botSecret(name) ?? source?.[name] ?? inventory.environment(name);
+  };
   const servers: ResolvedMcpServer[] = [];
   picked.forEach((server, index) => {
     const ref = pickedRefs[index]!;
@@ -307,9 +357,11 @@ export function nukoResolveBotTools(
       );
       return;
     }
-    // Protocol logs redact env and header values only, so a secret may go nowhere else.
-    const exposed = plainFieldReferences(server.transport).filter(
-      (name) => ref.from.kind === "project" || (tools.secrets ?? []).includes(name),
+    // Protocol logs redact env and header values only, so a secret may go nowhere else. A
+    // project's file and another provider's config may name any variable, so all are checked.
+    const exposed = nukoPlainFieldReferences(server.transport).filter(
+      (name) =>
+        ref.from.kind === "project" || carriedFrom.has(ref) || (tools.secrets ?? []).includes(name),
     );
     if (exposed.length > 0) {
       missing(
@@ -347,7 +399,16 @@ export function nukoResolveBotTools(
       return;
     }
     servers.push(...expanded.servers);
-    ready("mcpServer", ref, `Added from ${sourceLabel(ref.from, project)}.`);
+    const carried = carriedFrom.get(ref);
+    ready(
+      "mcpServer",
+      ref,
+      carried === undefined
+        ? `Added from ${sourceLabel(ref.from, project)}.`
+        : server.transport.type === "http" && server.transport.headers.length === 0
+          ? `Added from ${carried}'s config on this machine. It has no token there, so it may sign in through a browser; that sign-in stays with ${carried}, so sign in to it on this Bot's provider if its tools don't appear.`
+          : `Added from ${carried}'s config on this machine.`,
+    );
   });
 
   const kindRank = { skill: 0, mcpServer: 1, secret: 2 } as const;
@@ -380,7 +441,7 @@ export function nukoResolveBotTools(
 const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g;
 
 /** Names a server reads into its URL, command or arguments. */
-function plainFieldReferences(transport: McpServerTransport): ReadonlyArray<string> {
+export function nukoPlainFieldReferences(transport: McpServerTransport): ReadonlyArray<string> {
   const fields =
     transport.type === "stdio"
       ? [transport.command, ...transport.args]
@@ -434,19 +495,25 @@ function variablesOf(transport: McpServerTransport) {
   return transport.type === "stdio" ? transport.env : transport.headers;
 }
 
-/** What a Bot can pick on this machine: its provider's skills and servers, Nuko's, its projects'. */
+/** What a Bot can pick on this machine: any provider's skills and servers, Nuko's, its projects'. */
 export function nukoBotToolChoices(inventory: NukoToolInventory): {
   readonly skills: ReadonlyArray<NukoBotToolChoice>;
   readonly mcpServers: ReadonlyArray<NukoBotToolChoice>;
 } {
   const machine = { kind: "machine" } as const;
-  const skills: NukoBotToolChoice[] = inventory.machineSkills.map((skill) => ({
-    name: skill.name,
-    from: machine,
-    ...(skill.description === undefined ? {} : { description: skill.description }),
-  }));
+  const skills: NukoBotToolChoice[] = [];
+  for (const skill of [...inventory.machineSkills, ...inventory.otherMachineSkills])
+    if (!skills.some((listed) => listed.name.toLowerCase() === skill.name.toLowerCase()))
+      skills.push({
+        name: skill.name,
+        from: machine,
+        ...(skill.description === undefined ? {} : { description: skill.description }),
+      });
+  const machineServerNames = new Set(inventory.machineServers);
+  for (const [name, other] of inventory.otherMachineServers)
+    if (!("unsupported" in other.transport)) machineServerNames.add(name);
   const mcpServers: NukoBotToolChoice[] = [
-    ...inventory.machineServers.map((name) => ({ name, from: machine })),
+    ...[...machineServerNames].map((name) => ({ name, from: machine })),
     ...Object.keys(inventory.nukoServers).map((name) => ({
       name,
       from: { kind: "nuko" } as const,

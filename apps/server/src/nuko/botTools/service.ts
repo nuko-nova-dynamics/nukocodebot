@@ -39,12 +39,20 @@ import {
   readOnePasswordField,
 } from "../linkedCommandOp.ts";
 import { nukoLoginPath } from "../loginPath.ts";
-import { nukoMachineServers, nukoMachineSkillFolders, nukoProjectInventory } from "./inventory.ts";
+import {
+  NUKO_CONFIG_PROVIDERS,
+  nukoProjectInventory,
+  nukoProviderConfigServers,
+  nukoProviderSkillRoots,
+  nukoSkillFolders,
+} from "./inventory.ts";
 import { NUKO_NO_BOT_TOOLS, NukoBotToolsService, type NukoPreparedBotTools } from "./tag.ts";
 import {
   nukoBotToolChoices,
   nukoMergeBotSessionTools,
   nukoProjectKey,
+  type NukoOtherServer,
+  nukoPlainFieldReferences,
   type NukoProjectInventory,
   type NukoResolvedBotTools,
   nukoResolveBotTools,
@@ -90,6 +98,13 @@ const readSecret = (name: string, environment: NodeJS.ProcessEnv) =>
     Effect.map((value) => ({ value }) as const),
     Effect.catch((error) => Effect.succeed({ error } as const)),
   );
+
+const PROVIDER_LABELS: Record<string, string> = {
+  claudeAgent: "Claude",
+  codex: "Codex",
+  cursor: "Cursor",
+  opencode: "OpenCode",
+};
 
 type InstanceConfig =
   ServerSettingsShape["providerInstances"][keyof ServerSettingsShape["providerInstances"]];
@@ -207,13 +222,94 @@ export const layer = Layer.effect(
         for (const name of tools.secrets ?? [])
           secrets.set(name, yield* readSecret(name, secretEnvironment));
       }
-      // A Nuko server's `${NAME}` falls back to the login shell, as T3 reads it for every session.
+      const native = {
+        skills: yield* nukoSkillFolders(
+          nukoProviderSkillRoots(driver, providerEnvironment, path.join),
+          driver === "cursor" || driver === "opencode",
+        ).pipe(Effect.provideContext(context)),
+        servers: yield* nukoProviderConfigServers(driver, providerEnvironment).pipe(
+          Effect.provideContext(context),
+        ),
+      };
+      // Every provider's config and skill folders here, for each instance configured, so a name
+      // picked "from this machine" still resolves after the Bot moves to another provider.
+      const others: Array<{
+        readonly label: string;
+        readonly env: NodeJS.ProcessEnv;
+        readonly driver: string;
+        readonly variables: Readonly<Record<string, string>>;
+      }> = [];
+      const baseEnvironment = { ...environment, HOME: environment.HOME ?? osHome };
+      for (const otherDriver of [...NUKO_CONFIG_PROVIDERS, "opencode"]) {
+        const configured = Object.values(settings?.providerInstances ?? {}).filter(
+          (instance) => instance?.driver === otherDriver,
+        );
+        // Configured instances first: one that reads the default file brings its own variables.
+        for (const instance of [...configured, undefined])
+          others.push({
+            label: PROVIDER_LABELS[otherDriver] ?? otherDriver,
+            driver: otherDriver,
+            env: instanceEnvironment(baseEnvironment, osHome, otherDriver, instance),
+            variables: Object.fromEntries(
+              (instance?.environment ?? []).flatMap((variable) =>
+                typeof variable.value === "string" ? [[variable.name, variable.value]] : [],
+              ),
+            ),
+          });
+      }
+      const otherMachineServers = new Map<string, NukoOtherServer>();
+      const otherMachineSkills: Array<NukoToolInventory["otherMachineSkills"][number]> = [];
+      const nativeSkill = (name: string) =>
+        // A skill the provider reports switched off must not hide another provider's copy.
+        [...(provider?.skills ?? []).filter((skill) => skill.enabled), ...native.skills].some(
+          (skill) => skill.name.toLowerCase() === name.toLowerCase(),
+        );
+      const carriable = (transport: NukoOtherServer["transport"]) =>
+        !("unsupported" in transport) && nukoPlainFieldReferences(transport).length === 0;
+      for (const other of others) {
+        for (const [name, transport] of yield* nukoProviderConfigServers(
+          other.driver,
+          other.env,
+        ).pipe(Effect.provideContext(context))) {
+          const known = otherMachineServers.get(name);
+          // A usable definition wins over an earlier one Nuko can't carry.
+          if (
+            !native.servers.has(name) &&
+            (known === undefined || (!carriable(known.transport) && carriable(transport)))
+          )
+            otherMachineServers.set(name, {
+              provider: other.label,
+              transport,
+              environment: other.variables,
+            });
+        }
+        for (const skill of yield* nukoSkillFolders(
+          nukoProviderSkillRoots(other.driver, other.env, path.join),
+          other.driver === "cursor" || other.driver === "opencode",
+        ).pipe(Effect.provideContext(context)))
+          if (
+            !nativeSkill(skill.name) &&
+            !otherMachineSkills.some(
+              (listed) => listed.name.toLowerCase() === skill.name.toLowerCase(),
+            )
+          )
+            otherMachineSkills.push({ ...skill, provider: other.label });
+      }
+      // A `${NAME}` in a Nuko server or one carried from another provider's config falls back
+      // to the login shell, as T3 reads it for every session.
       const shellNames = environmentReferenceNames(
         (tools.mcpServers ?? []).flatMap((ref) => {
-          const server = ref.from.kind === "nuko" ? settings?.mcpServers[ref.name] : undefined;
-          return server === undefined
-            ? []
-            : [{ name: ref.name as McpServerName, transport: server.transport }];
+          const carried =
+            ref.from.kind === "machine" && !native.servers.has(ref.name)
+              ? otherMachineServers.get(ref.name)?.transport
+              : undefined;
+          const transport =
+            ref.from.kind === "nuko"
+              ? settings?.mcpServers[ref.name]?.transport
+              : carried !== undefined && !("unsupported" in carried)
+                ? carried
+                : undefined;
+          return transport === undefined ? [] : [{ name: ref.name as McpServerName, transport }];
         }),
       ).filter((name) => environment[name] === undefined && !secrets.has(name));
       const shell: Partial<Record<string, string>> =
@@ -234,17 +330,15 @@ export const layer = Layer.effect(
             : undefined,
         machineSkills: [
           ...(provider?.skills ?? []).filter((skill) => skill.enabled),
-          ...(yield* nukoMachineSkillFolders(driver, providerEnvironment).pipe(
-            Effect.provideContext(context),
-          )),
+          ...native.skills,
         ].filter(
           (skill, index, all) =>
             all.findIndex((other) => other.name.toLowerCase() === skill.name.toLowerCase()) ===
             index,
         ),
-        machineServers: yield* nukoMachineServers(driver, providerEnvironment).pipe(
-          Effect.provideContext(context),
-        ),
+        otherMachineSkills,
+        machineServers: [...native.servers.keys()].toSorted(),
+        otherMachineServers,
         nukoServers: settings?.mcpServers ?? {},
         projects: inventories,
         secrets,

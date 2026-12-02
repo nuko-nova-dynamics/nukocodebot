@@ -9,6 +9,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import { parse as parseJsonc, type ParseError } from "jsonc-parser";
+import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
 
 import type * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
@@ -40,7 +42,10 @@ export function nukoSkillHeader(folder: string, contents: string) {
 }
 
 /** Skill folders under `root`, each holding a `SKILL.md`. Symlinked folders count. */
-const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (root: string) {
+const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (
+  root: string,
+  namedByFolder: boolean,
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const entries = yield* fileSystem.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
@@ -53,7 +58,7 @@ const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (root: string) {
       .pipe(Effect.option);
     if (Option.isNone(contents)) continue;
     const header = nukoSkillHeader(folder, contents.value);
-    skills.push({ ...header, folder, path: skillPath });
+    skills.push({ ...header, ...(namedByFolder ? { name: folder } : {}), folder, path: skillPath });
   }
   return skills;
 });
@@ -83,7 +88,10 @@ export function nukoMcpJsonTransport(
       env: variables(record.env),
     };
   }
-  if (typeof record.url === "string" && (type === undefined || type === "http"))
+  if (
+    typeof record.url === "string" &&
+    (type === undefined || type === "http" || type === "streamable-http")
+  )
     return { type: "http", url: record.url, headers: variables(record.headers) };
   return {
     unsupported:
@@ -125,7 +133,7 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
   const skills: NukoFoundSkill[] = [];
   for (const folder of [".claude/skills", ".agents/skills"]) {
     // Both copies stay: each provider reads only its own folder.
-    skills.push(...(yield* scanSkillRoot(path.join(root, folder))));
+    skills.push(...(yield* scanSkillRoot(path.join(root, folder), false)));
   }
   const servers = new Map<string, McpServerTransport | { readonly unsupported: string }>();
   const mcpJson = yield* fileSystem
@@ -179,69 +187,201 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
   } satisfies NukoProjectInventory;
 });
 
-/** The `[mcp_servers.<name>]` tables in a Codex `config.toml`, less those set `enabled = false`. */
-export function nukoCodexEnabledServers(toml: string): ReadonlyArray<string> {
-  const enabled = new Map<string, boolean>();
-  let current: string | undefined;
-  for (const line of toml.split(/\r?\n/u)) {
-    const table = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/u.exec(line);
-    if (table !== null) {
-      const server = /^mcp_servers\.(?:"([^"]+)"|([\w-]+))$/u.exec(table[1]!.trim());
-      current = server === null ? undefined : (server[1] ?? server[2]!);
-      if (current !== undefined && !enabled.has(current)) enabled.set(current, true);
-      continue;
-    }
-    if (current !== undefined && /^\s*enabled\s*=\s*false\b/u.test(line))
-      enabled.set(current, false);
+type ConfigServers = Map<string, McpServerTransport | { readonly unsupported: string }>;
+
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+/** `mcpServers` in a JSON config (Claude's `~/.claude.json`, Cursor's `mcp.json`, which may hold comments). */
+export function nukoJsonConfigServers(json: string): ConfigServers {
+  const servers: ConfigServers = new Map();
+  const errors: ParseError[] = [];
+  const parsed: unknown = parseJsonc(json, errors, { allowTrailingComma: true });
+  const entries = asRecord(asRecord(errors.length === 0 ? parsed : undefined)?.mcpServers);
+  for (const [name, entry] of Object.entries(entries ?? {})) {
+    const record = asRecord(entry);
+    servers.set(
+      name,
+      record !== undefined &&
+        ["enabledTools", "disabledTools", "enabled_tools", "disabled_tools"].some(
+          (key) => key in record,
+        )
+        ? {
+            unsupported:
+              "It limits its tools in its provider's config, which only that provider applies.",
+          }
+        : record !== undefined && ("cwd" in record || "envFile" in record || "oauth" in record)
+          ? {
+              unsupported:
+                "It sets a working folder, an env file or its own OAuth client in its provider's config, which only that provider uses.",
+            }
+          : nukoMcpJsonTransport(entry),
+    );
   }
-  return [...enabled].flatMap(([name, on]) => (on ? [name] : [])).toSorted();
+  return servers;
 }
 
-/** MCP server names in the provider's own config on this machine, which every session gets. */
-export const nukoMachineServers = Effect.fn("Nuko.machineServers")(function* (
+/**
+ * The `[mcp_servers.<name>]` tables in a Codex `config.toml`, less those set `enabled = false`.
+ * Names Codex reads from its own environment become `${NAME}`, filled in where Nuko adds them.
+ */
+export function nukoCodexConfigServers(toml: string): ConfigServers {
+  const servers: ConfigServers = new Map();
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = asRecord(parseToml(toml));
+  } catch {
+    return servers;
+  }
+  const reference = (name: string) => `\${${name}}`;
+  for (const [name, value] of Object.entries(asRecord(parsed?.mcp_servers) ?? {})) {
+    const entry = asRecord(value);
+    if (entry === undefined || entry.enabled === false) continue;
+    if (entry.enabled_tools !== undefined || entry.disabled_tools !== undefined) {
+      servers.set(name, {
+        unsupported: "It limits its tools in Codex's config, which only Codex applies.",
+      });
+      continue;
+    }
+    if (asRecord(entry.oauth)?.client_id !== undefined) {
+      servers.set(name, {
+        unsupported:
+          "It signs in with its own OAuth client in Codex's config, which only Codex uses.",
+      });
+      continue;
+    }
+    const literal = variables(entry.env);
+    if (typeof entry.command === "string") {
+      if (typeof entry.cwd === "string") {
+        servers.set(name, {
+          unsupported: "It sets a working folder (cwd) in Codex's config, which only Codex uses.",
+        });
+        continue;
+      }
+      const forwarded = (Array.isArray(entry.env_vars) ? entry.env_vars : []).flatMap((item) => {
+        const record = asRecord(item);
+        const variable = typeof item === "string" ? item : record?.name;
+        // `source = "remote"` reads a remote executor's environment, which Nuko does not have.
+        return typeof variable === "string" && record?.source !== "remote"
+          ? [{ name: variable, value: reference(variable), sensitive: false }]
+          : [];
+      });
+      servers.set(name, {
+        type: "stdio",
+        command: entry.command,
+        args: Array.isArray(entry.args)
+          ? entry.args.filter((arg): arg is string => typeof arg === "string")
+          : [],
+        env: [...literal, ...forwarded.filter((v) => !literal.some((l) => l.name === v.name))],
+      });
+      continue;
+    }
+    if (typeof entry.url === "string") {
+      if (entry.http_headers_helper !== undefined) {
+        servers.set(name, {
+          unsupported: "It gets its headers from a helper command, which only Codex runs.",
+        });
+        continue;
+      }
+      const fromEnvironment = Object.entries(asRecord(entry.env_http_headers) ?? {}).flatMap(
+        ([header, variable]) =>
+          typeof variable === "string"
+            ? [{ name: header, value: reference(variable), sensitive: false }]
+            : [],
+      );
+      const bearer =
+        typeof entry.bearer_token_env_var === "string"
+          ? [
+              {
+                name: "Authorization",
+                value: `Bearer ${reference(entry.bearer_token_env_var)}`,
+                sensitive: false,
+              },
+            ]
+          : [];
+      servers.set(name, {
+        type: "http",
+        url: entry.url,
+        headers: [...variables(entry.http_headers), ...fromEnvironment, ...bearer],
+      });
+      continue;
+    }
+    servers.set(name, {
+      unsupported: "Its entry in Codex's config has neither a command nor a URL.",
+    });
+  }
+  return servers;
+}
+
+/** Providers whose own MCP config Nuko reads. */
+export const NUKO_CONFIG_PROVIDERS = ["claudeAgent", "codex", "cursor"] as const;
+
+/** The MCP servers one provider's own config gives every session on this machine. */
+export const nukoProviderConfigServers = Effect.fn("Nuko.providerConfigServers")(function* (
   driver: string | null,
   environment: NodeJS.ProcessEnv,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = environment.HOME ?? "";
+  const read = (file: string) => fileSystem.readFileString(file).pipe(Effect.option);
   if (driver === "claudeAgent") {
-    const file = path.join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json");
-    const contents = yield* fileSystem.readFileString(file).pipe(Effect.option);
-    if (Option.isNone(contents)) return [];
-    const parsed = Option.getOrUndefined(decodeJson(contents.value));
-    const servers =
-      parsed !== null && typeof parsed === "object"
-        ? (parsed as { mcpServers?: unknown }).mcpServers
-        : undefined;
-    return servers !== null && typeof servers === "object" ? Object.keys(servers).toSorted() : [];
+    const contents = yield* read(path.join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json"));
+    return Option.isNone(contents) ? new Map() : nukoJsonConfigServers(contents.value);
   }
   if (driver === "codex") {
-    const file = path.join(environment.CODEX_HOME ?? path.join(home, ".codex"), "config.toml");
-    const contents = yield* fileSystem.readFileString(file).pipe(Effect.option);
-    if (Option.isNone(contents)) return [];
-    return nukoCodexEnabledServers(contents.value);
+    const contents = yield* read(
+      path.join(environment.CODEX_HOME ?? path.join(home, ".codex"), "config.toml"),
+    );
+    return Option.isNone(contents) ? new Map() : nukoCodexConfigServers(contents.value);
   }
-  return [];
+  if (driver === "cursor") {
+    const contents = yield* read(path.join(home, ".cursor", "mcp.json"));
+    return Option.isNone(contents) ? new Map() : nukoJsonConfigServers(contents.value);
+  }
+  return new Map() as ConfigServers;
 });
 
-/**
- * Skills the provider loads from its own folders on this machine. The provider's startup scan
- * also lists plugin skills, but it is empty while that scan fails, so the folders are read too.
- */
-export const nukoMachineSkillFolders = Effect.fn("Nuko.machineSkillFolders")(function* (
+/** The home skill folders each provider reads by itself. */
+export function nukoProviderSkillRoots(
   driver: string | null,
   environment: NodeJS.ProcessEnv,
-) {
-  const path = yield* Path.Path;
+  join: (...parts: ReadonlyArray<string>) => string,
+): ReadonlyArray<string> {
   const home = environment.HOME ?? "";
-  const roots =
-    driver === "claudeAgent"
-      ? [path.join(environment.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude"), "skills")]
-      : driver === "codex"
-        ? [path.join(home, ".agents", "skills"), "/etc/codex/skills"]
-        : [];
+  const claude = join(environment.CLAUDE_CONFIG_DIR ?? join(home, ".claude"), "skills");
+  const agents = join(home, ".agents", "skills");
+  switch (driver) {
+    case "claudeAgent":
+      return [claude];
+    case "codex":
+      return [agents, "/etc/codex/skills"];
+    case "opencode":
+      return [join(home, ".config", "opencode", "skills"), join(home, ".claude", "skills"), agents];
+    case "cursor":
+      return [
+        join(home, ".cursor", "skills"),
+        join(home, ".claude", "skills"),
+        join(home, ".codex", "skills"),
+        agents,
+      ];
+    default:
+      return [];
+  }
+}
+
+/** Skills in the given folders, the first folder's copy winning a shared name. */
+export const nukoSkillFolders = Effect.fn("Nuko.skillFolders")(function* (
+  roots: ReadonlyArray<string>,
+  /** Cursor and OpenCode name a skill by its folder; the frontmatter name is only a label. */
+  namedByFolder = false,
+) {
   const skills: NukoFoundSkill[] = [];
-  for (const root of roots) skills.push(...(yield* scanSkillRoot(root)));
+  for (const root of new Set(roots))
+    for (const skill of yield* scanSkillRoot(root, namedByFolder))
+      if (!skills.some((other) => other.name.toLowerCase() === skill.name.toLowerCase()))
+        skills.push(skill);
   return skills;
 });

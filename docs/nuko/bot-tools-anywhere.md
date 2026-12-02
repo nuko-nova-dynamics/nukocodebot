@@ -1,6 +1,6 @@
 # A Bot's skills and tools on any provider, model and machine
 
-Design for Julio's review, written 2026-12-01. Package 1 (routines follow their Bot's model) is built; the rest is being built in order. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
+Design for Julio's review, written 2026-12-01. Packages 1 (routines follow their Bot's model) and 2 (a machine name means the machine) are built; the rest is being built in order. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
 
 Two words used throughout. A **provider** is the agent program that runs a Bot's turns: Claude, Codex, OpenCode, Cursor, or an agent that speaks ACP (Agent Client Protocol, the common protocol Kiro, fx and the registry agents use). An **MCP server** is a program or web address that gives an agent extra tools, such as Linear or Sentry.
 

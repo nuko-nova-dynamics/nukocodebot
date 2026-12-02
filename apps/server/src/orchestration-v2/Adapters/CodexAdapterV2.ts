@@ -2032,16 +2032,30 @@ function redactCodexProtocolValue(value: unknown): unknown {
       return value;
     }
   }
+  // nuko: an MCP server's arguments or URL can carry a token from another provider's config.
+  const stdioServer = "command" in value;
+  const httpServer = "url" in value && "http_headers" in value;
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key)
+      isSensitiveCodexProtocolKey(key) || (stdioServer && key === "args" && Array.isArray(nested))
         ? "[REDACTED]"
-        : isVariableMap(key, nested)
-          ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
-          : redactCodexProtocolValue(nested),
+        : httpServer && key === "url" && typeof nested === "string"
+          ? redactedServerUrl(nested)
+          : isVariableMap(key, nested)
+            ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
+            : redactCodexProtocolValue(nested),
     ]),
   );
+}
+
+// nuko: a credential can sit anywhere in a server's URL, so only its origin is logged.
+function redactedServerUrl(url: string): string {
+  try {
+    return `${new URL(url).origin}/[REDACTED]`;
+  } catch {
+    return "[REDACTED]";
+  }
 }
 
 // Any value in an MCP server's env or headers may be a secret, whatever its name.

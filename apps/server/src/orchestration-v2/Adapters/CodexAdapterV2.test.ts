@@ -432,6 +432,12 @@ describe("CodexAdapterV2 native protocol logging", () => {
               "X-Access-Key": "secret-access-key",
             },
             env: { AWS_ACCESS_KEY_ID: "secret-aws-key" },
+            config: {
+              mcp_servers: {
+                probe: { command: "srv", args: ["--key", "literal-token"] },
+                web: { url: "https://x.example/mcp?key=literal-token", http_headers: {} },
+              },
+            },
             usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
           },
         },
@@ -461,6 +467,13 @@ describe("CodexAdapterV2 native protocol logging", () => {
               // A user MCP server's variables are hidden whatever they're called.
               http_headers: { Authorization: "[REDACTED]", "X-Access-Key": "[REDACTED]" },
               env: { AWS_ACCESS_KEY_ID: "[REDACTED]" },
+              // A stdio server's arguments may hold a token copied from another provider's config.
+              config: {
+                mcp_servers: {
+                  probe: { command: "srv", args: "[REDACTED]" },
+                  web: { url: "https://x.example/[REDACTED]", http_headers: {} },
+                },
+              },
               usage: { inputTokens: 12, outputTokens: 8, totalTokens: 20 },
             },
           },

@@ -13,8 +13,8 @@ export const NUKO_BOT_TOOL_SERVERS_MAX = 20;
 export const NUKO_BOT_TOOL_SECRETS_MAX = 16;
 
 /**
- * Where a name is looked up. `machine`: the skills and MCP servers every session on the machine
- * already gets from the provider's own config. `nuko`: an MCP server in Nuko's MCP settings.
+ * Where a name is looked up. `machine`: the skills and MCP servers any provider's own config or
+ * skill folders hold on the machine, whichever provider runs the session. `nuko`: an MCP server in Nuko's MCP settings.
  * `project`: a project's `.claude/skills`, `.agents/skills`, `.mcp.json` or MCP settings.
  */
 export const NukoBotToolSource = Schema.Union([
