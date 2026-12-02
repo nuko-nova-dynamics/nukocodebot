@@ -14,6 +14,7 @@ import { forkParked } from "../serverActivation.ts";
 import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
+import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import * as BotService from "./BotService.ts";
 
@@ -76,6 +77,9 @@ const make = Effect.gen(function* () {
     run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
 
+  // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
+  const nukoBackup = yield* makeNukoBackupModel(projections, engine.dispatch);
+
   const applyWorkerEnd = (event: Parameters<typeof bots.handleMilestone>[0]) =>
     nukoOpenWorkOn((openWork) => openWork.onMilestone(event)).pipe(
       Effect.andThen(bots.handleMilestone(event, true)),
@@ -92,6 +96,7 @@ const make = Effect.gen(function* () {
           Effect.andThen(nukoProgress.onRunSettled(event)), // nuko: an idle Bot shows no line
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onMilestone(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onRunSettled(event)), // nuko:
+          Effect.andThen(nukoBackup.onRunSettled(event)), // nuko:
           Effect.ignoreCause({ log: true }),
         ),
       ),
@@ -103,6 +108,7 @@ const make = Effect.gen(function* () {
           Effect.andThen(nukoProgress.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onDomainEvent(event)), // nuko:
+          Effect.andThen(nukoBackup.onDomainEvent(event)), // nuko:
           Effect.andThen(bots.settledAfterBackgroundWork(event)),
           Effect.flatMap((settled) =>
             settled === undefined ? Effect.void : applyWorkerEnd(settled),
@@ -111,6 +117,7 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.ignoreCause({ log: true })),
     );
     yield* forkParked(nukoHomeMoves.follow); // nuko:
+    yield* forkParked(nukoBackup.follow); // nuko:
     yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
     yield* forkParked(
       Effect.forever(

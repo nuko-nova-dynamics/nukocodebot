@@ -195,6 +195,7 @@ import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment"; // nuko:
 import { NukoStandbyComposerNotices } from "../nuko/standby/NukoStandbyChat"; // nuko:
+import { NukoBackupNotice } from "../nuko/chat/NukoBackupNotice"; // nuko:
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
@@ -1830,9 +1831,14 @@ function ThreadDetailBody(
                     {
                       // nuko: a standby offered while home is unreachable, and what it answered.
                       props.selectedThread.botConfig != null ? (
-                        <NukoStandbyComposerNotices
-                          threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
-                        />
+                        <>
+                          <NukoStandbyComposerNotices
+                            threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
+                          />
+                          <NukoBackupNotice
+                            threadRef={scopeThreadRef(props.environmentId, props.selectedThread.id)}
+                          />
+                        </>
                       ) : null
                     }
                     {freshSessionAvailable ? (

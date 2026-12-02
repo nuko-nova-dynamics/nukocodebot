@@ -86,6 +86,13 @@ workers stay out of the thread list.
   memory. The summary keeps your unanswered questions, its open work, pending approvals and what
   it promised to tell you. Idle compaction runs only on Claude, and Codex's compaction takes no
   instructions.
+- If a Bot's provider is signed out or not answering, or no longer offers its model, the Bot stops
+  and its chat says so, with **Switch to** another model. The switch continues the turn that
+  failed on that model. Nuko never changes a Bot's provider on its own unless you set a **Backup
+  model** on the Bot's page: then the failed turn continues once on the backup, the chat says
+  which model is answering and why, and the Bot goes back to its main model once that one answers
+  again. Workers it already started keep their own models. A routine with its own model that the
+  provider removed runs on its Bot's model, and its result says so.
 - Bots and their workers run in Auto or Full Access, so they can work without stopping for
   approvals.
 - The panel beside a Bot's conversation holds its avatar, instructions and notes, which you can

@@ -61,7 +61,7 @@ import {
 import * as ServerConfig from "../../config.ts";
 import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
-import { classifyRoutineRun, type RoutineRunOutcome } from "./routineRunText.ts";
+import { classifyRoutineRun, type RoutineRunOutcome, withModelFallback } from "./routineRunText.ts";
 import {
   approvalKey,
   intervalApproved,
@@ -819,7 +819,13 @@ const make = Effect.gen(function* () {
             DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
         )
         .at(-1)?.text ?? null;
-    const classified = classifyRoutineRun({ outcome, finalReply });
+    const { messages: prompts } = yield* threads.getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["user"],
+    });
+    const classified = withModelFallback(
+      classifyRoutineRun({ outcome, finalReply }),
+      prompts.find((message) => message.scheduledTaskId !== undefined)?.text ?? "",
+    );
     const brief =
       classified.kind !== "failed" &&
       (yield* isMorningBrief(sql, occurrence.taskId).pipe(Effect.orElseSucceed(() => false)));

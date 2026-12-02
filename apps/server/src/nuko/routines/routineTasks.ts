@@ -30,6 +30,8 @@ import {
   readMorningBriefFacts,
 } from "../morningBrief.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
+import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
@@ -81,6 +83,7 @@ export const routineLaunches = Layer.effect(
       settings: yield* Effect.serviceOption(ServerSettingsService),
       registry: yield* Effect.serviceOption(ProviderInstanceRegistry),
     };
+    const providers = yield* Effect.serviceOption(ProviderRegistry);
     yield* ensureRoutineTables(sql);
     yield* ensureMorningBriefTable(sql);
     const maintenance = Option.all({
@@ -198,6 +201,15 @@ export const routineLaunches = Layer.effect(
                 models,
               })
             : null;
+        // A routine's own model that its provider no longer offers runs on the Bot's instead.
+        const fallback =
+          parts === null && owner.ownModel !== false && bot !== null && Option.isSome(providers)
+            ? nukoRoutineModelFallback(
+                yield* providers.value.getProviders,
+                input.modelSelection,
+                bot.modelSelection,
+              )
+            : null;
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
           {
@@ -205,9 +217,16 @@ export const routineLaunches = Layer.effect(
             botThreadId: owner.botThreadId,
             botName: bot?.title ?? "your Bot",
             builtIn: parts?.builtIn,
+            modelFallback: fallback?.note,
           },
         );
         if (parts !== null) return { ...launch, modelSelection: parts.modelSelection };
+        if (fallback !== null) {
+          yield* Effect.logInfo("A routine's model is gone; it runs on its Bot's model.", {
+            taskId,
+          });
+          return { ...launch, modelSelection: fallback.modelSelection };
+        }
         // A routine without a model of its own runs on its Bot's model as it is now.
         return owner.ownModel === false && nukoIsBot(bot)
           ? { ...launch, modelSelection: bot.modelSelection }

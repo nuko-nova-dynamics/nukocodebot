@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 
-import { classifyRoutineRun, routineRunText } from "./routineRunText.ts";
+import { classifyRoutineRun, routineRunText, withModelFallback } from "./routineRunText.ts";
 
 it("tells every run how to say it found nothing", () => {
   const text = routineRunText({ botName: "Scout", title: "PR queue", prompt: "Check open PRs." });
@@ -46,4 +46,23 @@ it("is silent only for the exact marker line, alone and last (5)", () => {
     kind: "failed",
     text: "The run's turn failed.",
   });
+});
+
+it("keeps the line saying a routine's model was gone, even when the run failed first", () => {
+  const line =
+    "This routine's model, claude-sonnet-4-5, is no longer offered, so this run used the Bot's model, Claude Opus 5.5.";
+  const text = routineRunText({
+    botName: "Scout",
+    title: "Status",
+    prompt: "Check status.",
+    modelFallback: line,
+  });
+  const failed = classifyRoutineRun({ outcome: "failed", finalReply: null });
+  assert.equal(withModelFallback(failed, text).text, `${line}\n${failed.text}`);
+  const said = { kind: "attention" as const, text: `${line}\nAll good.` };
+  assert.deepEqual(withModelFallback(said, text), said);
+  assert.deepEqual(
+    withModelFallback(failed, routineRunText({ botName: "S", title: line, prompt: line })),
+    failed,
+  );
 });
