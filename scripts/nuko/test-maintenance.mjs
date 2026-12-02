@@ -1,11 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - Exercise the standalone installer with disposable files.
 import * as NodeAssert from "node:assert";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import { verifyUpdate } from "./acceptance.ts";
 import {
+  agentStep,
+  catchUpCycle,
   existingBuild,
   git,
   gitFetch,
@@ -14,14 +18,19 @@ import {
   lineStamper,
   pointLink,
   refreshMaintenance,
-  routineMissReason,
 } from "./maintenance.ts";
+import { mergeCatalog } from "./merge.ts";
 
-NodeTest.test("the fallback says what tonight's routine did with an unfinished merge", () => {
+const catchUpScript = NodePath.join(import.meta.dirname, "catch-up.ts");
+
+NodeTest.test("the fallback starts the routine's agent until one it started fails", () => {
+  const cycle = "2026-12-02T00";
+  const launch = (at, error) => ({ cycle, at, ...(error ? { error } : { threadId: "thread-1" }) });
   const attempt = (fields) => ({
     id: "a",
     night: "2026-12-02",
-    at: "2026-12-02T09:00:00.000Z",
+    cycle,
+    at: "2026-12-02T04:10:00.000Z",
     status: "ok",
     step: null,
     reason: null,
@@ -31,27 +40,212 @@ NodeTest.test("the fallback says what tonight's routine did with an unfinished m
     threadId: "thread-1",
     ...fields,
   });
-  const night = "2026-12-02";
-  NodeAssert.match(routineMissReason(undefined, night), /no catch-up routine attempt was recorded/);
-  NodeAssert.match(
-    routineMissReason(attempt({ night: "2026-12-01", status: "skipped" }), night),
-    /no catch-up routine attempt was recorded/,
-  );
-  NodeAssert.match(
-    routineMissReason(
-      attempt({ status: "skipped", reason: "A thread has an active or queued run." }),
-      night,
+  const started = [launch("2026-12-02T04:00:00.000Z")];
+  // The 4 AM routine's own failure does not count: the fallback starts its own agent first.
+  NodeAssert.deepStrictEqual(agentStep([], attempt({ status: "failed" }), cycle), {
+    launch: true,
+  });
+  NodeAssert.deepStrictEqual(
+    agentStep(
+      started,
+      attempt({ status: "skipped", reason: "Another maintenance job is running." }),
+      cycle,
     ),
-    /routine skipped it: A thread has an active or queued run\./,
+    { launch: true },
   );
   NodeAssert.match(
-    routineMissReason(
+    agentStep(
+      started,
       attempt({ status: "failed", step: "Run changed-file checks", reason: "exit 1" }),
-      night,
-    ),
-    /failed at "Run changed-file checks": exit 1/,
+      cycle,
+    ).reason,
+    /agent failed at "Run changed-file checks": exit 1/,
   );
-  NodeAssert.match(routineMissReason(attempt({}), night), /prepared it but did not finish/);
+  NodeAssert.match(agentStep(started, attempt({}), cycle).reason, /prepared it but did not finish/);
+  // A record from before the latest start, or from another cycle, is not that agent's answer.
+  NodeAssert.deepStrictEqual(
+    agentStep(started, attempt({ status: "failed", at: "2026-12-02T03:00:00.000Z" }), cycle),
+    { launch: true },
+  );
+  NodeAssert.deepStrictEqual(
+    agentStep(started, attempt({ status: "failed", cycle: "2026-12-01T18" }), cycle),
+    { launch: true },
+  );
+  const refused = ["04:00", "04:30", "05:00", "05:30"].map((time) =>
+    launch(`2026-12-02T${time}:00.000Z`, "The Nuko catch-up routine is paused."),
+  );
+  NodeAssert.deepStrictEqual(agentStep(refused.slice(0, 3), undefined, cycle), { launch: true });
+  NodeAssert.match(
+    agentStep(refused, undefined, cycle).reason,
+    /did not start an agent after 4 tries: The Nuko catch-up routine is paused\./,
+  );
+  // Skips count toward the same cap.
+  const skippedAgain = attempt({
+    status: "skipped",
+    at: "2026-12-02T05:40:00.000Z",
+    reason: "Another maintenance job is running.",
+  });
+  const skippedLast = [...refused.slice(0, 3), launch("2026-12-02T05:30:00.000Z")];
+  NodeAssert.deepStrictEqual(agentStep(skippedLast.slice(0, 3), skippedAgain, cycle), {
+    launch: true,
+  });
+  // Another run's skip does not answer a start the server refused.
+  NodeAssert.match(agentStep(refused, skippedAgain, cycle).reason, /did not start an agent/);
+  NodeAssert.deepStrictEqual(agentStep(skippedLast, skippedAgain, cycle), {
+    launch: false,
+    quiet: true,
+    reason:
+      "The merge needed an agent, and the last of 4 agents started this cycle skipped it: Another maintenance job is running.",
+  });
+  NodeAssert.deepStrictEqual(agentStep(refused, undefined, "2026-12-02T06"), { launch: true });
+});
+
+NodeTest.test("catch-ups run in six-hour cycles from local midnight", () => {
+  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 0, 0)), "2026-12-02T00");
+  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 5, 59)), "2026-12-02T00");
+  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 6, 0)), "2026-12-02T06");
+  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 23, 59)), "2026-12-02T18");
+});
+
+NodeTest.test("translation catalogs merge by key without hand edits", () => {
+  const base = {
+    kept: "Hallo",
+    both: "Alt",
+    nukoDropped: "T3 Code öffnen",
+    upstreamDropped: "Weg",
+  };
+  const ours = {
+    kept: "Hallo",
+    both: "Nukos Text",
+    upstreamDropped: "Geändert",
+    nukoOnly: "Nur Nuko",
+    rebrand: "Nuko starten",
+    entry: [{ c: "Nuko" }],
+    brandedEntry: ["Nuko ", { c: "starten" }],
+  };
+  const theirs = {
+    kept: "Hallo",
+    both: "Upstreams Text",
+    nukoDropped: "T3 Code jetzt öffnen",
+    upstreamOnly: "Neu",
+    rebrand: "T3 Code starten",
+    entry: [{ c: "Upstream" }, { c: "Teil" }],
+    brandedEntry: ["T3 Code ", { c: "starten" }],
+  };
+  NodeAssert.deepStrictEqual(mergeCatalog(base, ours, theirs), {
+    kept: "Hallo",
+    both: "Upstreams Text",
+    // Changed on one side, deleted on the other: kept until verify's i18n:generate drops it.
+    nukoDropped: "T3 Code jetzt öffnen",
+    upstreamOnly: "Neu",
+    rebrand: "Nuko starten",
+    // JSX entries stay whole.
+    entry: [{ c: "Upstream" }, { c: "Teil" }],
+    brandedEntry: ["Nuko ", { c: "starten" }],
+    upstreamDropped: "Geändert",
+    nukoOnly: "Nur Nuko",
+  });
+});
+
+/** A disposable home with bare origin and upstream clones, and a checkout of origin. */
+function catchUpSandbox({ conflict }) {
+  const sandbox = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-catch-up-")),
+  );
+  const work = NodePath.join(sandbox, "work");
+  NodeFS.mkdirSync(work);
+  git(work, "init", "-b", "main");
+  git(work, "config", "user.name", "Nuko Test");
+  git(work, "config", "user.email", "nuko@example.test");
+  git(work, "config", "commit.gpgSign", "false");
+  const commit = (text) => {
+    NodeFS.writeFileSync(NodePath.join(work, "file.txt"), text);
+    git(work, "add", "file.txt");
+    git(work, "commit", "-m", text.trim());
+    return git(work, "rev-parse", "HEAD");
+  };
+  const base = commit("base\n");
+  const upstream = conflict ? commit("upstream\n") : base;
+  git(work, "reset", "--hard", base);
+  const main = commit("nuko\n");
+  for (const [name, tip] of [
+    ["origin", main],
+    ["upstream", upstream],
+  ]) {
+    git(sandbox, "init", "--bare", `${name}.git`);
+    git(work, "push", NodePath.join(sandbox, `${name}.git`), `${tip}:refs/heads/main`);
+  }
+  const repo = NodePath.join(sandbox, "checkout");
+  git(sandbox, "clone", NodePath.join(sandbox, "origin.git"), repo);
+  git(repo, "remote", "add", "upstream", NodePath.join(sandbox, "upstream.git"));
+  NodeFS.mkdirSync(NodePath.join(sandbox, "catch-up"));
+  NodeFS.writeFileSync(
+    NodePath.join(sandbox, "catch-up", "accepted.json"),
+    JSON.stringify({ commit: base, upstream: { main: base } }),
+  );
+  const env = { ...process.env };
+  delete env.T3CODE_THREAD_ID;
+  const phase = (name, extraEnv = {}) =>
+    NodeChildProcess.spawnSync(
+      process.execPath,
+      [catchUpScript, name, "--sandbox", sandbox, "--repo", repo],
+      { encoding: "utf8", env: { ...env, ...extraEnv } },
+    );
+  const fallback = () => phase("fallback");
+  return { sandbox, phase, fallback, cycle: () => catchUpCycle(new Date()) };
+}
+
+NodeTest.test(
+  "a merge with conflicts goes to the routine's agent, and fails after four refused starts",
+  (t) => {
+    const { sandbox, fallback, cycle } = catchUpSandbox({ conflict: true });
+    const started = cycle();
+    try {
+      const folder = NodePath.join(sandbox, "catch-up");
+      for (let tries = 1; tries <= 4; tries++) {
+        const run = fallback();
+        // This sandbox runs no server, so the server refuses each start.
+        NodeAssert.strict.equal(run.status, 1, run.stderr);
+        NodeAssert.match(run.stderr, /Could not start the catch-up agent/);
+        const { launches } = json(NodePath.join(folder, "agents.json"));
+        NodeAssert.strict.equal(launches.length, tries);
+        NodeAssert.ok(launches.at(-1).error);
+        NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(folder, "last.json")), false);
+      }
+      const run = fallback();
+      if (cycle() !== started) return t.skip("The run crossed into the next catch-up cycle.");
+      NodeAssert.strict.equal(run.status, 1);
+      const last = json(NodePath.join(folder, "last.json"));
+      NodeAssert.strict.equal(last.status, "failed");
+      NodeAssert.strict.equal(last.cycle, started);
+      NodeAssert.match(last.reason, /did not start an agent after 4 tries/);
+      NodeAssert.strict.equal(
+        NodeFS.readdirSync(NodePath.join(sandbox, "maintenance-failures")).length,
+        1,
+      );
+      // The failed cycle is finished; the next one tries again.
+      NodeAssert.match(fallback().stdout, /This cycle's catch-up already finished \(failed\)/);
+    } finally {
+      NodeFS.rmSync(sandbox, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test("a cycle with no new upstream commits finishes without a merge", (t) => {
+  const { sandbox, fallback, cycle } = catchUpSandbox({ conflict: false });
+  const started = cycle();
+  try {
+    const first = fallback();
+    NodeAssert.strict.equal(first.status, 0, first.stderr);
+    NodeAssert.match(first.stdout, /Nothing to merge/);
+    if (cycle() !== started) return t.skip("The run crossed into the next catch-up cycle.");
+    const last = json(NodePath.join(sandbox, "catch-up", "last.json"));
+    NodeAssert.strict.equal(last.status, "ok");
+    NodeAssert.strict.equal(last.cycle, started);
+    NodeAssert.match(fallback().stdout, /This cycle's catch-up already finished \(ok\)/);
+  } finally {
+    NodeFS.rmSync(sandbox, { recursive: true, force: true });
+  }
 });
 
 NodeTest.test("build pointers can be switched and restored", () => {
@@ -550,3 +744,24 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("a routine run refused the maintenance lock leaves a skip the timer retries", () => {
+  const { sandbox, phase, cycle } = catchUpSandbox({ conflict: true });
+  try {
+    using lock = new NodeSqlite.DatabaseSync(NodePath.join(sandbox, "maintenance.sqlite"));
+    lock.exec("BEGIN EXCLUSIVE");
+    const started = cycle();
+    const run = phase("prepare", { T3CODE_THREAD_ID: "routine-worker" });
+    NodeAssert.strict.equal(run.status, 0, run.stderr);
+    const attempt = json(NodePath.join(sandbox, "catch-up", "attempt.json"));
+    NodeAssert.strict.equal(attempt.status, "skipped");
+    NodeAssert.strict.equal(attempt.reason, "Another maintenance job is running.");
+    NodeAssert.strict.equal(attempt.threadId, "routine-worker");
+    // The worker's own copy is what the timer reads for the agent it started.
+    const [own] = NodeFS.readdirSync(NodePath.join(sandbox, "catch-up", "attempts"));
+    NodeAssert.deepStrictEqual(json(NodePath.join(sandbox, "catch-up", "attempts", own)), attempt);
+    NodeAssert.ok([started, cycle()].includes(attempt.cycle));
+  } finally {
+    NodeFS.rmSync(sandbox, { recursive: true, force: true });
+  }
+});

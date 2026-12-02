@@ -1,20 +1,29 @@
 # Catching Nuko up to upstream
 
-The nightly routine runs around 4 AM local time in the Nuko checkout project. Its worker uses a separate Git worktree. Check the routine's last run on its Bot's page.
+Nuko catches up once per six-hour cycle (starting at local midnight, 6 AM, noon and 6 PM), so each merge carries a few hours of upstream changes. A timer runs every 30 minutes and does nothing once the cycle's catch-up has finished. The catch-up routine in the Nuko checkout project also runs at 4 AM local time. Its workers run the installed scripts in `~/.nuko/maintenance`, the same copy as the timer, since the checkout's files can be older than the running build, and they work in a separate Git worktree. Check the routine's runs on its Bot's page.
 
 ## Resolve a merge
 
-1. Run `node scripts/nuko/catch-up.ts prepare` from the checkout with the Node version in `package.json`. It checks for active runs, fetches Nuko's main and upstream main, and prints the worktree path and any unresolved paths.
-2. Work in that directory. For overlapping shared code, read each side's changes from the merge base and keep both sides' behavior. Keep Nuko's hand-written identity and service defaults. Combine catalog entries by key and keep each side's translations. If upstream main adds a file at a Nuko-owned Bot path listed in [the spec](./SPEC.md), the script keeps Nuko's version and reports the path. It drops and reports upstream additions inside owned Bot folders. Tell Julio which paths collided, even if the merge passes.
-3. Keep dependencies from both sides of a manifest conflict. Use upstream main's lockfile as the starting point. Compare the migration manifest with both parents and preserve every migration ID and name. Stage each resolution.
-4. Run `node scripts/nuko/catch-up.ts verify` from the original checkout. It finishes the merge, reapplies branding, regenerates catalogs and the lockfile, and runs the checks and database upgrade test. If a check fails, fix the cause in the worktree and run verify again. The routine can retry verification up to three times.
-5. Run `node scripts/nuko/catch-up.ts publish` from the original checkout after verification passes. It checks that the worktree still matches, pushes with a lease on main, and publishes the accepted upstream main commit in the same push.
+1. Run `node scripts/nuko/catch-up.ts prepare` from the checkout with the Node version in `package.json`. It checks for active runs, fetches Nuko's main and upstream main, and prints the worktree path and any unresolved paths. If Nuko already accepted upstream main's tip, it prints that there is nothing to merge and finishes the cycle.
+2. Work in that directory. For overlapping shared code, read each side's changes from the merge base and keep both sides' behavior. Keep Nuko's hand-written identity and service defaults. If upstream main adds a file at a Nuko-owned Bot path listed in [the spec](./SPEC.md), the script keeps Nuko's version and reports the path. It drops and reports upstream additions inside owned Bot folders. Tell Julio which paths collided, even if the merge passes.
+3. The script merges translation catalogs (web, mobile and desktop) by key and keeps each entry whole. When both sides changed the same translation, upstream's wins unless Nuko's is the rebranded copy of it. Do not edit catalogs by hand; verify regenerates them, which drops keys the merged source no longer uses and adds new ones.
+4. Keep dependencies from both sides of a manifest conflict. Use upstream main's lockfile as the starting point. Compare the migration manifest with both parents and preserve every migration ID and name. Stage each resolution.
+5. Run `node scripts/nuko/catch-up.ts verify` from the original checkout. It finishes the merge, reapplies branding, regenerates catalogs and the lockfile, and runs the checks and database upgrade test. Each changed-file check step may take two hours (`CHECK_CHANGED_TIMEOUT` in `service.env` overrides it), because a merge's tests run long on a machine busy with other work. If a check fails, fix the cause in the worktree and run verify again. The routine can retry verification up to three times.
+6. Run `node scripts/nuko/catch-up.ts publish` from the original checkout after verification passes. It checks that the worktree still matches, pushes with a lease on main, and publishes the accepted upstream main commit in the same push.
 
-If the routine cannot finish, main stays where it was. The chief gets the failed step and can read the result and log path with `t3_bot_nuko_status`.
+If a catch-up cannot finish, main stays where it was. The chief gets the failed step and can read the result and log path with `t3_bot_nuko_status`. A failed cycle is retried in the next cycle.
 
-## Fallback and updates
+## The timer
 
-The 6:30 AM local timer checks whether tonight already has a result. If it does, the timer exits. Otherwise it tries the clean path through prepare, verify and publish. If it finds changes at Nuko-owned Bot paths, it records them and wakes the chief to report them. If conflicts need a worker, it records the failed night for the chief and says whether tonight's routine skipped the merge (for example because another thread was running), failed at a step, or left no record.
+Each timer run checks whether the cycle already has a result. If not, it tries the clean path through prepare, verify and publish. A run that finds a busy thread or another maintenance job skips quietly and tries again 30 minutes later; so does a routine run that skips.
+
+When conflicts need an agent, the timer asks the Nuko server to start a run of the catch-up routine, the same worker a scheduled run gets, and exits so the worker can take the maintenance lock. A paused routine is not started. Later timer runs leave the worker alone while it runs. Once it ends without finishing, the timer starts it again only if it skipped. It records a failure for the chief when the worker failed or stopped partway, or when four starts in a cycle produced no run. After four starts whose last one skipped, it waits for the next cycle without a failure. If the worker resolved every path but verification did not pass, the timer verifies once more itself and records the result.
+
+If it finds changes at Nuko-owned Bot paths, it records them and wakes the chief to report them.
+
+Installing with `--catch-up` sets up the timer; the service updater keeps an installed timer's schedule current.
+
+## Updates
 
 The service updater and desktop publisher check the upstream main history included in Nuko main against the last published acceptance. Without a record, they use upstream main from the first accepted catch-up. Existing two-line records are read using their `main` field. Published Git records still include a `bots` field pointing to the same main commit so installed timers can read them. If the candidate includes newer upstream main history, the build is rejected.
 

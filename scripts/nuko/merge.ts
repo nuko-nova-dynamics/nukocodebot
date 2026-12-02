@@ -21,7 +21,7 @@ function record(input: unknown): input is Record<string, unknown> {
   return input !== null && typeof input === "object" && !Array.isArray(input);
 }
 
-function mergeValue(base: unknown, ours: unknown, theirs: unknown, catalog: boolean): unknown {
+function mergeValue(base: unknown, ours: unknown, theirs: unknown): unknown {
   if (NodeUtil.isDeepStrictEqual(ours, theirs) || NodeUtil.isDeepStrictEqual(base, ours))
     return theirs;
   if (NodeUtil.isDeepStrictEqual(base, theirs)) return ours;
@@ -30,16 +30,42 @@ function mergeValue(base: unknown, ours: unknown, theirs: unknown, catalog: bool
       [...new Set([...Object.keys(theirs), ...Object.keys(ours)])]
         .map((key) => [
           key,
-          mergeValue(record(base) ? base[key] : undefined, ours[key], theirs[key], catalog),
+          mergeValue(record(base) ? base[key] : undefined, ours[key], theirs[key]),
         ])
         .filter(([, value]) => value !== undefined),
     );
   }
-  if (catalog && typeof ours === "string" && typeof theirs === "string") {
-    if (theirs.replaceAll("T3 Code", "Nuko").replaceAll("T3 Connect", "Nuko Connect") === ours)
-      return ours;
-  }
   throw new Overlap();
+}
+
+/**
+ * Merges a GT catalog by key, keeping each entry whole. Keys hash the English text, so the only
+ * overlap is one translation both sides changed: Nuko's rebranded copy of upstream's wins, and
+ * otherwise upstream's. A key one side deleted and the other changed is kept; verify's
+ * `i18n:generate` drops every key the merged source no longer has and adds the new ones.
+ */
+export function mergeCatalog(
+  base: Record<string, unknown> | undefined,
+  ours: Record<string, unknown>,
+  theirs: Record<string, unknown>,
+) {
+  // JSX entries hold their text in nested strings, so rebrand the whole entry.
+  const rebranded = (entry: unknown) =>
+    JSON.parse(
+      JSON.stringify(entry).replaceAll("T3 Code", "Nuko").replaceAll("T3 Connect", "Nuko Connect"),
+    );
+  return Object.fromEntries(
+    [...new Set([...Object.keys(theirs), ...Object.keys(ours)])].flatMap((key) => {
+      const [was, mine, upstream] = [base?.[key], ours[key], theirs[key]];
+      if (mine === undefined && upstream === undefined) return [];
+      if (upstream === undefined) return NodeUtil.isDeepStrictEqual(was, mine) ? [] : [[key, mine]];
+      if (mine === undefined)
+        return NodeUtil.isDeepStrictEqual(was, upstream) ? [] : [[key, upstream]];
+      if (NodeUtil.isDeepStrictEqual(was, upstream)) return [[key, mine]];
+      if (NodeUtil.isDeepStrictEqual(rebranded(upstream), mine)) return [[key, mine]];
+      return [[key, upstream]];
+    }),
+  );
 }
 
 function stages(cwd: string, file: string) {
@@ -128,13 +154,18 @@ export function preserveOwnedBots(cwd: string, main: string) {
 export async function resolveMerge(cwd: string, main: string, note: (text: string) => void) {
   const conflicts = unstaged(cwd);
   for (const file of conflicts) {
-    const catalog = /^apps\/(?:web|mobile)\/src\/i18n\/translations\/[^/]+\.json$/.test(file);
+    const catalog = /^apps\/(?:web|mobile|desktop)\/src\/i18n\/translations\/[^/]+\.json$/.test(
+      file,
+    );
     if (catalog || /(?:^|\/)package\.json$/.test(file)) {
       try {
         const [base, ours, theirs] = stages(cwd, file).map((blob) =>
           blob === undefined ? undefined : JSON.parse(blob),
         );
-        const merged = mergeValue(base, ours, theirs, catalog);
+        const merged =
+          catalog && record(ours) && record(theirs) && (record(base) || base === undefined)
+            ? mergeCatalog(base, ours, theirs)
+            : mergeValue(base, ours, theirs);
         if (merged === undefined) continue;
         if (!catalog && record(merged)) {
           for (const group of [

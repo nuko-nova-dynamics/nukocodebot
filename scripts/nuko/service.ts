@@ -87,6 +87,84 @@ function activate(restart: boolean) {
   }
 }
 
+const systemdFolder = () =>
+  NodePath.join(
+    process.env.XDG_CONFIG_HOME ?? NodePath.join(NodeOS.homedir(), ".config"),
+    "systemd/user",
+  );
+const launchAgents = () => NodePath.join(NodeOS.homedir(), "Library/LaunchAgents");
+
+/** Writes a launchd job from `jobs`, reloading it when its schedule changed. */
+function placeLaunchAgent(jobs: string, label: string) {
+  const folder = launchAgents();
+  NodeFS.mkdirSync(folder, { recursive: true });
+  const home = NodeOS.homedir()
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  const domain = `gui/${process.getuid!()}`;
+  const file = `${label}.plist`;
+  const target = NodePath.join(folder, file);
+  const content = NodeFS.readFileSync(NodePath.join(jobs, "launchd", file), "utf8").replaceAll(
+    "@HOME@",
+    home,
+  );
+  // Reloading the server would stop it; its plist does not change with schedules.
+  const refresh =
+    label !== service &&
+    NodeFS.existsSync(target) &&
+    NodeFS.readFileSync(target, "utf8") !== content;
+  const loaded = () => run(repo, "launchctl", ["print", `${domain}/${label}`]).status === 0;
+  const previous = refresh && loaded() ? NodeFS.readFileSync(target, "utf8") : undefined;
+  if (previous !== undefined) {
+    checked(repo, "launchctl", ["bootout", `${domain}/${label}`]);
+    // bootout returns before launchd forgets the job, and bootstrap fails until it does.
+    for (let i = 0; i < 10 && loaded(); i++) run(repo, "sleep", ["1"]);
+    // The old plist stays on disk, so running the installer again retries the reload.
+    if (loaded()) throw new Error(`launchd did not unload ${label}. Run the installer again.`);
+  }
+  NodeFS.writeFileSync(target, content);
+  if (loaded()) return;
+  try {
+    checked(repo, "launchctl", ["bootstrap", domain, target]);
+  } catch (error) {
+    // Load the job it replaced again, so the next update still sees it loaded and retries.
+    if (previous !== undefined) {
+      NodeFS.writeFileSync(target, previous);
+      run(repo, "launchctl", ["bootstrap", domain, target]);
+    }
+    throw error;
+  }
+}
+
+/** Brings an installed catch-up schedule up to `build`'s, so an update can change it. */
+function refreshCatchUpSchedule(build: string) {
+  const jobs = NodePath.join(build, "scripts", "nuko");
+  if (platform === "linux") {
+    const timer = NodePath.join(systemdFolder(), "nuko-catch-up.timer");
+    if (!NodeFS.existsSync(timer)) return;
+    const previous = NodeFS.readFileSync(timer, "utf8");
+    const next = NodeFS.readFileSync(NodePath.join(jobs, "systemd", "nuko-catch-up.timer"), "utf8");
+    if (previous === next) return;
+    NodeFS.writeFileSync(timer, next);
+    try {
+      checked(repo, "systemctl", ["--user", "daemon-reload"]);
+      // A timer someone stopped stays stopped.
+      checked(repo, "systemctl", ["--user", "try-restart", "nuko-catch-up.timer"]);
+    } catch (error) {
+      // The old file makes the next update try again.
+      NodeFS.writeFileSync(timer, previous);
+      throw error;
+    }
+  } else if (platform === "darwin") {
+    const label = "com.nukonova.nuko.catch-up";
+    const domain = `gui/${process.getuid!()}`;
+    // A job someone unloaded stays unloaded; the installer loads it.
+    if (run(repo, "launchctl", ["print", `${domain}/${label}`]).status === 0)
+      placeLaunchAgent(jobs, label);
+  }
+}
+
 function placeJobs(build: string) {
   refreshMaintenance(root, build, repo);
   const jobs = NodePath.join(build, "scripts", "nuko");
@@ -94,10 +172,7 @@ function placeJobs(build: string) {
   if (platform === "win32") {
     windowsTask("Install");
   } else if (platform === "linux") {
-    const folder = NodePath.join(
-      process.env.XDG_CONFIG_HOME ?? NodePath.join(NodeOS.homedir(), ".config"),
-      "systemd/user",
-    );
+    const folder = systemdFolder();
     NodeFS.mkdirSync(folder, { recursive: true });
     const units = ["nuko.service", "nuko-update.service", "nuko-update.timer"];
     if (nightly) units.push("nuko-catch-up.service", "nuko-catch-up.timer");
@@ -113,40 +188,24 @@ function placeJobs(build: string) {
       ...(nightly ? ["nuko-catch-up.timer"] : []),
     ]);
   } else {
-    const folder = NodePath.join(NodeOS.homedir(), "Library/LaunchAgents");
-    NodeFS.mkdirSync(folder, { recursive: true });
-    const home = NodeOS.homedir()
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;");
-    const domain = `gui/${process.getuid!()}`;
     for (const label of [
       service,
       "com.nukonova.nuko.update",
       ...(nightly ? ["com.nukonova.nuko.catch-up"] : []),
-    ]) {
-      const file = `${label}.plist`;
-      const target = NodePath.join(folder, file);
-      const content = NodeFS.readFileSync(NodePath.join(jobs, "launchd", file), "utf8").replaceAll(
-        "@HOME@",
-        home,
-      );
-      // Reloading the server would stop it; its plist does not change with schedules.
-      const refresh =
-        label !== service &&
-        NodeFS.existsSync(target) &&
-        NodeFS.readFileSync(target, "utf8") !== content;
-      const loaded = () => run(repo, "launchctl", ["print", `${domain}/${label}`]).status === 0;
-      if (refresh && loaded()) {
-        checked(repo, "launchctl", ["bootout", `${domain}/${label}`]);
-        // bootout returns before launchd forgets the job, and bootstrap fails until it does.
-        for (let i = 0; i < 10 && loaded(); i++) run(repo, "sleep", ["1"]);
-        // The old plist stays on disk, so running the installer again retries the reload.
-        if (loaded()) throw new Error(`launchd did not unload ${label}. Run the installer again.`);
-      }
-      NodeFS.writeFileSync(target, content);
-      if (!loaded()) checked(repo, "launchctl", ["bootstrap", domain, target]);
-    }
+    ])
+      placeLaunchAgent(jobs, label);
+  }
+}
+
+/** Refreshes the installed maintenance scripts and catch-up schedule from `build`. */
+function refreshJobs(build: string, note: (message: string) => void) {
+  refreshMaintenance(root, build, repo);
+  try {
+    refreshCatchUpSchedule(build);
+  } catch (error) {
+    note(
+      `Could not refresh the catch-up schedule: ${error instanceof Error ? error.message : error}`,
+    );
   }
 }
 
@@ -203,7 +262,8 @@ await job(
     if (action === "update" && active && git(active, "rev-parse", "HEAD") === commit) {
       if (!dryRun) {
         step("Refresh installed maintenance scripts");
-        refreshMaintenance(root, active, repo);
+        if (sandbox) refreshMaintenance(root, active, repo);
+        else refreshJobs(active, note);
       }
       note("Nuko main is already installed.");
       return;
@@ -290,7 +350,8 @@ await job(
         await installCatchUpRoutine(repo, root);
       if (action === "update" || sandbox) {
         step("Refresh installed maintenance scripts");
-        refreshMaintenance(root, candidate, repo);
+        if (sandbox) refreshMaintenance(root, candidate, repo);
+        else refreshJobs(candidate, note);
       }
       note(`Active build ${commit}`);
     } finally {

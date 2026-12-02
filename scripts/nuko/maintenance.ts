@@ -57,6 +57,7 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
     "service.ts",
     "maintenance.ts",
     "catch-up.ts",
+    "catch-up-prompt.md",
     "merge.ts",
     "acceptance.ts",
     "install-routine.ts",
@@ -125,13 +126,19 @@ export function pointLink(file: string, target: string, filePointer = windows) {
   NodeFS.renameSync(temp, file);
 }
 
-export function run(cwd: string, command: string, args: readonly string[], env = process.env) {
+export function run(
+  cwd: string,
+  command: string,
+  args: readonly string[],
+  env = process.env,
+  timeoutMs = 90 * 60_000,
+) {
   return NodeChildProcess.spawnSync(command, args, {
     cwd,
     env: { ...env, GIT_TERMINAL_PROMPT: "0" },
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    timeout: 90 * 60_000,
+    timeout: timeoutMs,
   });
 }
 
@@ -177,8 +184,14 @@ export function commandError(
   });
 }
 
-export function checked(cwd: string, command: string, args: readonly string[], env = process.env) {
-  const result = run(cwd, command, args, env);
+export function checked(
+  cwd: string,
+  command: string,
+  args: readonly string[],
+  env = process.env,
+  timeoutMs?: number,
+) {
+  const result = run(cwd, command, args, env, timeoutMs);
   if (result.status === 0) return result.stdout.trim();
   throw commandError(cwd, command, args, result);
 }
@@ -390,21 +403,72 @@ export type Result = {
   upstream: { main: string | null };
   botPaths?: string[] | undefined;
   threadId?: string | undefined;
+  /** The catch-up cycle the run belongs to, from `catchUpCycle`. */
+  cycle?: string | undefined;
 };
 
 export class Skip extends Error {}
 class AlreadyFinished extends Error {}
 
-/** Why the fallback had to stop at a merge only an agent can finish, from tonight's routine attempt. */
-export function routineMissReason(attempt: Result | undefined, night: string): string {
+/**
+ * The catch-up cycle `date` falls in, such as "2026-12-02T06": catch-ups run every six hours
+ * from local midnight, and each cycle finishes at most once. The server's maintenanceStatus.ts
+ * computes the same key.
+ */
+export function catchUpCycle(date: Date) {
+  const pad = (part: number) => String(part).padStart(2, "0");
+  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(pad).join("-");
+  return `${day}T${pad(Math.floor(date.getHours() / 6) * 6)}`;
+}
+
+/** A start of the catch-up routine's agent by the fallback: its worker thread, or the server's refusal. */
+export type AgentLaunch = { cycle: string; at: string; threadId?: string; error?: string };
+
+/**
+ * What the fallback does with a merge only an agent can finish: start the catch-up routine's
+ * agent again, or stop with the reason the agents it started this cycle did not finish. `attempt`
+ * is the last routine run's record. A run that skipped (lock held, thread busy) is retried.
+ */
+export function agentStep(
+  launches: readonly AgentLaunch[],
+  attempt: Result | undefined,
+  cycle: string,
+  maxLaunches = 4,
+): { launch: true } | { launch: false; reason: string; quiet?: true } {
+  const ours = launches.filter((launch) => launch.cycle === cycle);
+  const last = ours.at(-1);
+  if (!last) return { launch: true };
+  // Only the worker the latest start launched answers it; another run's record does not.
+  const answer =
+    attempt?.cycle === cycle &&
+    attempt.at > last.at &&
+    last.threadId !== undefined &&
+    attempt.threadId === last.threadId
+      ? attempt
+      : undefined;
   const prefix = "The merge needed an agent, and";
-  if (attempt?.night !== night)
-    return `${prefix} no catch-up routine attempt was recorded tonight.`;
-  const reason = attempt.reason ?? "no reason recorded";
-  if (attempt.status === "skipped") return `${prefix} the routine skipped it: ${reason}`;
-  if (attempt.status === "failed")
-    return `${prefix} the routine failed at "${attempt.step ?? "an unknown step"}": ${reason}`;
-  return `${prefix} the routine prepared it but did not finish.`;
+  // No agent failed, so the next cycle tries again without a failure.
+  if (answer?.status === "skipped")
+    return ours.length < maxLaunches
+      ? { launch: true }
+      : {
+          launch: false,
+          quiet: true,
+          reason: `${prefix} the last of ${ours.length} agents started this cycle skipped it: ${answer.reason ?? "no reason recorded"}`,
+        };
+  if (answer?.status === "failed")
+    return {
+      launch: false,
+      reason: `${prefix} the agent failed at "${answer.step ?? "an unknown step"}": ${answer.reason ?? "no reason recorded"}`,
+    };
+  if (answer)
+    return { launch: false, reason: `${prefix} the agent prepared it but did not finish.` };
+  if (ours.length >= maxLaunches)
+    return {
+      launch: false,
+      reason: `${prefix} the catch-up routine did not start an agent after ${ours.length} tries${last.error ? `: ${last.error}` : "."}`,
+    };
+  return { launch: true };
 }
 
 export async function job(
@@ -554,6 +618,7 @@ export async function job(
   } catch (error) {
     fail(error);
     note(result.reason!);
+    observe?.(result);
     if (requestId) atomicJson(NodePath.join(folder, `${requestId}.json`), result);
   }
   if (requestId)

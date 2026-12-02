@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -36,10 +37,11 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as RoutineService from "./routines/RoutineService.ts";
-import { ensureRoutine } from "./catchUpRoutine.ts";
-import { catchUpPromptPath } from "./catchUpRoutinePrompt.ts";
-import { checkFailures } from "./maintenanceStatus.ts";
+import { ensureRoutine, runRoutineNow } from "./catchUpRoutine.ts";
+import { catchUpPromptPath, catchUpRoutinePrompt, catchUpRunText } from "./catchUpRoutinePrompt.ts";
+import { checkFailures, recordCatchUpRoutineFailure } from "./maintenanceStatus.ts";
 import { deliverMaintenanceFailures, registerNukoMaintenance } from "./maintenanceStatus.ts";
 
 it.live("returns both maintenance results only to a bot caller or its heartbeat run", () =>
@@ -142,11 +144,21 @@ it.live("returns both maintenance results only to a bot caller or its heartbeat 
 
 const chief = { id: ThreadId.make("chief"), projectId: ProjectId.make("project") };
 const night = "2026-11-28";
+/** Dec 2 2026 at `hour` local time, as the ISO time a run records. */
+const localTime = (hour: number) =>
+  DateTime.formatIso(
+    DateTime.makeZonedUnsafe(
+      { year: 2026, month: 12, day: 2, hour },
+      { timeZone: DateTime.zoneMakeLocal(), adjustForTimeZone: true },
+    ),
+  );
+
 const writeFailure = Effect.fn("test.writeMaintenanceFailure")(function* (
   queue: string,
   index: number,
   overrides: {
     readonly night?: string;
+    readonly cycle?: string;
     readonly kind?: "update" | "catch-up";
     readonly status?: "ok";
     readonly reason?: string;
@@ -231,6 +243,68 @@ it.effect("delivers both failed jobs on one night and still honors old markers",
       `sent-${legacyNight}-bot-paths`,
     ]);
   }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
+);
+
+it.effect("tells the chief about each failed catch-up cycle on the same day", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const queue = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-wakes-" });
+    const sent: string[] = [];
+    const send = (input: ThreadManagementService.ThreadManagementSendInput) =>
+      Effect.sync(() => {
+        sent.push(input.messageId);
+      });
+    const morning = yield* writeFailure(queue, 1, { cycle: `${night}T00` });
+    const noon = yield* writeFailure(queue, 2, { cycle: `${night}T12` });
+    yield* deliverMaintenanceFailures(queue, [morning, noon], chief, send, new Map());
+    expect(sent).toEqual([
+      `nuko-maintenance:${night}T00-catch-up`,
+      `nuko-maintenance:${night}T12-catch-up`,
+    ]);
+  }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
+);
+
+it.effect(
+  "records a catch-up agent's failure in a later cycle of a day that already caught up",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-cycle-" });
+      const directory = path.join(home, "catch-up");
+      yield* fs.makeDirectory(directory);
+      const last = path.join(directory, "last.json");
+      yield* fs.writeFileString(
+        last,
+        JSON.stringify({
+          id: "67c019ba-59cb-4d62-9f61-d077cabcbac1",
+          night: "2026-12-02",
+          cycle: "2026-12-02T00",
+          at: localTime(4),
+          status: "ok",
+          step: null,
+          reason: null,
+          logPath: path.join(directory, "early.log"),
+          commit: "a".repeat(40),
+          upstream: { main: "b".repeat(40) },
+        }),
+      );
+      const fail = (hour: number, reason: string) =>
+        recordCatchUpRoutineFailure(ThreadId.make("catch-up-worker"), localTime(hour), reason).pipe(
+          Effect.provide(ServerConfig.layerTest(home, home)),
+        );
+      yield* fail(13, "Verify failed three times.");
+      const recorded = JSON.parse(yield* fs.readFileString(last));
+      expect(recorded).toMatchObject({
+        status: "failed",
+        cycle: "2026-12-02T12",
+        reason: "Verify failed three times.",
+      });
+      // The cycle has its result; a second report from it is not another failure.
+      yield* fail(14, "Again.");
+      expect(JSON.parse(yield* fs.readFileString(last)).reason).toBe("Verify failed three times.");
+      expect(yield* fs.readDirectory(path.join(home, "maintenance-failures"))).toHaveLength(1);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect(
@@ -518,3 +592,56 @@ it.effect(
       expect(saved).toEqual([chief.id]);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect("starts the catch-up routine on request, and never a paused one", () =>
+  Effect.gen(function* () {
+    const checkout = "/home/user/nuko";
+    const projectId = ProjectId.make("nuko-checkout");
+    const started: string[] = [];
+    const start = (enabled: boolean) =>
+      runRoutineNow(checkout).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(WorkspacePaths.WorkspacePaths)({
+              normalizeWorkspaceRoot: () => Effect.succeed(checkout),
+            }),
+            Layer.mock(ProjectService.ProjectService)({
+              snapshot: Effect.succeed({
+                projects: [{ id: projectId, workspaceRoot: checkout, deletedAt: null } as never],
+                updatedAt: "2026-12-02T00:00:00.000Z",
+              }),
+            }),
+            Layer.mock(RoutineService.RoutineService)({
+              list: () =>
+                Effect.succeed({
+                  routines: [
+                    {
+                      task: { id: "catch-up", projectId, prompt: catchUpRoutinePrompt, enabled },
+                      disabledReason: null,
+                      pausedWithBot: false,
+                    } as never,
+                  ],
+                  runThreadIds: [],
+                }),
+            }),
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+              runNow: ({ id }) =>
+                Effect.sync(() => {
+                  started.push(id);
+                  return { task: {} as never, threadId: ThreadId.make("catch-up-worker") };
+                }),
+            }),
+          ),
+        ),
+      );
+    expect(yield* start(true)).toEqual({ threadId: "catch-up-worker" });
+    const paused = yield* Effect.flip(start(false));
+    expect(paused.message).toBe("The Nuko catch-up routine is paused.");
+    expect(started).toEqual(["catch-up"]);
+  }),
+);
+
+it("sends catch-up runs the installed instructions, whatever the checkout holds", () => {
+  expect(catchUpRunText(catchUpRoutinePrompt)).toContain("~/.nuko/maintenance/catch-up-prompt.md");
+  expect(catchUpRunText("Check the open PRs.")).toBe("Check the open PRs.");
+});

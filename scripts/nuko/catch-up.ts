@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Standalone entry point runs before dependencies are installed.
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - Standalone entry point runs before dependencies are installed.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
@@ -10,11 +11,14 @@ import {
   type UpstreamTips,
 } from "./acceptance.ts";
 import {
+  type AgentLaunch,
+  agentStep,
   args,
   assertIdle,
   assertRemote,
   atomicJson,
   build,
+  catchUpCycle,
   checked,
   commandError,
   databasePath,
@@ -25,14 +29,15 @@ import {
   json,
   refspec,
   removeWorktree,
-  routineMissReason,
   run,
   type Result,
+  Skip,
   toolchain,
   upgradeProbe,
   withServer,
   worktree,
 } from "./maintenance.ts";
+import { startCatchUpAgent } from "./install-routine.ts";
 import { ancestor, preserveOwnedBots, resolveMerge, unstaged, verifyMigrations } from "./merge.ts";
 import { verifyBaseline } from "./test-baseline.ts";
 
@@ -50,12 +55,32 @@ if (dryRun && !sandbox && action !== "fallback")
 const folder = NodePath.join(root, "catch-up");
 const stateFile = NodePath.join(folder, dryRun ? "dry-run.json" : "prepared.json");
 const lastFile = NodePath.join(folder, "last.json");
+const launchFile = NodePath.join(folder, "agents.json");
+const workerAttempt = (worker: string) => {
+  const attempts = NodePath.join(folder, "attempts");
+  NodeFS.mkdirSync(attempts, { recursive: true, mode: 0o700 });
+  // Records older than any cycle the timer still reads. Another run can be renaming its
+  // temporary file into place here, so only finished records count and a vanished one is fine.
+  for (const name of NodeFS.readdirSync(attempts)) {
+    if (!name.endsWith(".json")) continue;
+    const file = NodePath.join(attempts, name);
+    const modified = NodeFS.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+    if (modified !== undefined && Date.now() - modified > 2 * 86_400_000)
+      NodeFS.rmSync(file, { force: true });
+  }
+  return NodePath.join(
+    attempts,
+    `${NodeCrypto.createHash("sha256").update(worker).digest("hex").slice(0, 32)}.json`,
+  );
+};
 const threadId = process.env.T3CODE_THREAD_ID;
 const rebrandTest = "scripts/lib/nuko/rebrand.test.ts";
 const testFile = /\.test\.[cm]?[jt]sx?$/;
 const splitFiles = (output: string) => output.split("\0").filter(Boolean);
 
 type Prepared = {
+  cycle: string;
+  /** Read by catch-up scripts from before cycles, which discard a merge from another night. */
   night: string;
   repo: string;
   base: string;
@@ -68,6 +93,7 @@ type Prepared = {
 };
 
 let terminal = false;
+let handoff = false;
 await job(
   root,
   "catch-up",
@@ -75,18 +101,17 @@ await job(
     const allowedMissing = dryRun || sandbox !== undefined;
     result.threadId = threadId;
     let state = NodeFS.existsSync(stateFile) ? json<Prepared>(stateFile) : undefined;
+    // Verifying and publishing finish the cycle the merge was prepared in, even after it ends.
+    const cycle =
+      (action === "verify" || action === "publish") && state
+        ? (state.cycle ?? `${state.night}T00`)
+        : catchUpCycle(new Date(result.at));
+    result.cycle = cycle;
     const last = NodeFS.existsSync(lastFile) ? json<Result>(lastFile) : undefined;
-    const done = !dryRun && last?.night === result.night && last.status !== "skipped";
+    const done = !dryRun && last?.cycle === cycle && last.status !== "skipped";
     if (state && state.repo !== repo)
       throw new Error("The prepared worktree belongs to another repository.");
     const idle = () => assertIdle(root, allowedMissing, result.threadId);
-    if (state && state.night !== result.night) {
-      idle();
-      removeWorktree(repo, state.cwd);
-      NodeFS.rmSync(state.scratch, { recursive: true, force: true });
-      NodeFS.unlinkSync(stateFile);
-      state = undefined;
-    }
     const save = (prepared: Prepared) => atomicJson(stateFile, prepared);
     const pendingMerge = (cwd: string) =>
       NodeFS.existsSync(
@@ -134,10 +159,18 @@ await job(
       return [];
     }
 
+    /** The prepared merge and its unresolved paths, or undefined when there is nothing to merge. */
     async function prepare() {
       terminal = true;
       step("Check for running threads");
       idle();
+      // An agent can still be verifying an earlier cycle's merge; only a new catch-up replaces it.
+      if (state && state.cycle !== cycle) {
+        removeWorktree(repo, state.cwd);
+        NodeFS.rmSync(state.scratch, { recursive: true, force: true });
+        NodeFS.unlinkSync(stateFile);
+        state = undefined;
+      }
       if (!state) {
         step("Fetch Nuko main and upstream main");
         assertRemote(repo, "origin", sandbox);
@@ -155,8 +188,15 @@ await job(
         const previous = record?.upstream.main ?? firstAccepted.main;
         if (!ancestor(repo, previous, base) || !ancestor(repo, previous, tips.main))
           throw new Error(`Upstream main no longer includes the last accepted commit ${previous}.`);
+        if (ancestor(repo, tips.main, previous)) {
+          const message = `Nuko main already includes upstream main ${tips.main}. Nothing to merge.`;
+          note(message);
+          console.log(message);
+          return undefined;
+        }
         const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "nightly-"));
         state = {
+          cycle,
           night: result.night,
           repo,
           base,
@@ -191,8 +231,22 @@ await job(
         const { vp } = toolchain(cwd);
         vp(["i", "--no-frozen-lockfile"]);
         vp(["run", "nuko:rebrand"]);
-        vp(["run", "--filter", "@t3tools/web", "--filter", "@t3tools/mobile", "i18n:generate"]);
-        vp(["fmt", "apps/web/src/i18n/translations"]);
+        vp([
+          "run",
+          "--filter",
+          "@t3tools/web",
+          "--filter",
+          "@t3tools/mobile",
+          "--filter",
+          "@t3tools/desktop",
+          "i18n:generate",
+        ]);
+        vp([
+          "fmt",
+          "apps/web/src/i18n/translations",
+          "apps/mobile/src/i18n/translations",
+          "apps/desktop/src/i18n/translations",
+        ]);
         git(cwd, "add", "-A");
       }
 
@@ -238,12 +292,19 @@ await job(
         ]);
         const allowance = verifyBaseline(repo, scratch, cwd, tips.main, selected, note);
         step("Run changed-file checks");
-        checked(cwd, "vp", ["run", "check:changed", base], {
-          ...env,
-          CHECK_CHANGED_TIMEOUT: env.CHECK_CHANGED_TIMEOUT ?? "2700",
-          CI: `nuko-nightly-${tips.main}`,
-          NUKO_VERIFIED_UPSTREAM_FAILURES: allowance.join("\n"),
-        });
+        checked(
+          cwd,
+          "vp",
+          ["run", "check:changed", base],
+          {
+            ...env,
+            // Each step may take two hours on a machine busy with other work; the run gets four.
+            CHECK_CHANGED_TIMEOUT: env.CHECK_CHANGED_TIMEOUT ?? "7200",
+            CI: `nuko-nightly-${tips.main}`,
+            NUKO_VERIFIED_UPSTREAM_FAILURES: allowance.join("\n"),
+          },
+          4 * 3_600_000,
+        );
         step("Run Bot and Nuko tests");
         const tests = botsAndNuko.filter((file) => !allowance.includes(file));
         if (tests.length > 0) vp(["test", "run", ...tests]);
@@ -332,7 +393,7 @@ await job(
     }
 
     if (done) {
-      console.log(`Tonight's catch-up already finished (${last.status}).`);
+      console.log(`This cycle's catch-up already finished (${last.status}).`);
       return;
     }
     if (action === "prepare") {
@@ -341,13 +402,31 @@ await job(
     }
     if (action === "fallback") {
       result.threadId = undefined;
-      const { prepared, conflicts } = await prepare();
+      const ready = await prepare();
+      if (!ready) return;
+      const { prepared, conflicts } = ready;
       terminal = true;
       if (conflicts.length > 0) {
-        step("Finish the nightly merge");
-        const attemptFile = NodePath.join(folder, "attempt.json");
-        const attempt = NodeFS.existsSync(attemptFile) ? json<Result>(attemptFile) : undefined;
-        throw new Error(routineMissReason(attempt, result.night));
+        step("Hand the merge to an agent");
+        if (dryRun) throw new Error("The merge needs an agent, and a dry run does not start one.");
+        const launches = (
+          NodeFS.existsSync(launchFile)
+            ? json<{ launches: AgentLaunch[] }>(launchFile).launches
+            : []
+        ).filter((launch) => launch.cycle === cycle);
+        const started = launches.at(-1)?.threadId;
+        const attemptFile = started && workerAttempt(started);
+        const attempt =
+          attemptFile && NodeFS.existsSync(attemptFile) ? json<Result>(attemptFile) : undefined;
+        const next = agentStep(launches, attempt, cycle);
+        if (!next.launch) throw next.quiet ? new Skip(next.reason) : new Error(next.reason);
+        launches.push({ cycle, at: new Date().toISOString() });
+        atomicJson(launchFile, { launches });
+        note(`Starting the catch-up routine's agent for ${conflicts.length} unresolved paths.`);
+        // The agent needs the maintenance lock this job holds, so it starts after the job ends.
+        handoff = true;
+        terminal = false;
+        return;
       }
       await verify(prepared);
     }
@@ -368,7 +447,10 @@ await job(
     record: (result) => terminal && !dryRun && result.status !== "skipped",
     observe: (result) => {
       // A routine run's skip is not recorded in last.json, so the fallback can still try; keep it
-      // here so the fallback can say why the routine left the merge unfinished.
+      // here so the fallback knows whether the agent it started skipped, failed, or never ran.
+      // A run refused the maintenance lock ends before its task sets these.
+      if (action !== "fallback") result.threadId ??= threadId;
+      result.cycle ??= catchUpCycle(new Date(result.at));
       if (
         !dryRun &&
         result.threadId &&
@@ -378,7 +460,30 @@ await job(
               (action === "prepare" && result.status === "ok" && result.commit))))
       ) {
         atomicJson(NodePath.join(folder, "attempt.json"), result);
+        // Its own copy, which another routine run cannot overwrite before the timer reads it.
+        atomicJson(workerAttempt(result.threadId), result);
       }
     },
   },
 );
+
+if (handoff) {
+  const settle = (outcome: { threadId: string } | { error: string }) => {
+    const { launches } = json<{ launches: AgentLaunch[] }>(launchFile);
+    atomicJson(launchFile, {
+      launches: launches.map((launch, index) =>
+        index === launches.length - 1 ? { ...launch, ...outcome } : launch,
+      ),
+    });
+  };
+  try {
+    const { threadId } = await startCatchUpAgent(repo, root, sandbox);
+    settle({ threadId });
+    console.log(`Started the catch-up agent in thread ${threadId}.`);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    settle({ error: reason });
+    console.error(`Could not start the catch-up agent: ${reason}`);
+    process.exitCode = 1;
+  }
+}
