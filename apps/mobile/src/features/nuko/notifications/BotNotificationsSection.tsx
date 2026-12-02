@@ -58,23 +58,23 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       Dialog.alert(
-        gt("Failed to update Bot"),
+        gt`Failed to update Bot`,
         errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
       );
     });
 
   const levelLabels: Record<NukoNotifyLevel, string> = {
-    notify: gt("Notify", { $context: "notification level: a notification and the Needs you list" }),
-    list: gt("List only", { $context: "notification level: only the Needs you list" }),
-    off: gt("Off", { $context: "notification level: neither a notification nor the list" }),
+    notify: gt({ context: "notification level: a notification and the Needs you list" })`Notify`,
+    list: gt({ context: "notification level: only the Needs you list" })`List only`,
+    off: gt({ context: "notification level: neither a notification nor the list" })`Off`,
   };
   const kinds: Array<{ kind: NukoNotifyKind; label: string }> = [
-    { kind: "message", label: gt("Messages") },
-    { kind: "question", label: gt("Questions") },
-    { kind: "approval", label: gt("Approvals") },
-    { kind: "routine", label: gt("Routine approvals") },
+    { kind: "message", label: gt`Messages` },
+    { kind: "question", label: gt`Questions` },
+    { kind: "approval", label: gt`Approvals` },
+    { kind: "routine", label: gt`Routine approvals` },
     ...(botConfig.chief === true
-      ? [{ kind: "failedNight" as const, label: gt("Failed nights") }]
+      ? [{ kind: "failedNight" as const, label: gt`Failed nights` }]
       : []),
   ];
   const quiet = settings?.quietHours;
@@ -93,8 +93,8 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
   return (
     <>
       <ListSection
-        title={gt("Notifications")}
-        footer={gt("Routine results reach you as the Bot's messages.")}
+        title={gt`Notifications`}
+        footer={gt`Routine results reach you as the Bot's messages.`}
       >
         {kinds.map(({ kind, label }) => {
           const level = nukoNotifyLevel(settings, kind);
@@ -120,12 +120,10 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
         })}
       </ListSection>
       <ListSection
-        footer={gt(
-          "Your decisions, replies you're waiting on, failures and messages the Bot marks urgent arrive as Time Sensitive. Failures and urgent messages also come through quiet hours.",
-        )}
+        footer={gt`Your decisions, replies you're waiting on, failures and messages the Bot marks urgent arrive as Time Sensitive. Failures and urgent messages also come through quiet hours.`}
       >
         <ListToggleRow
-          label={gt("Urgent alerts (Time Sensitive)")}
+          label={gt`Urgent alerts (Time Sensitive)`}
           value={nukoUrgentAlerts(settings)}
           disabled={!canWrite}
           onValueChange={(on) => save({ urgent: on ? null : false })}
@@ -137,17 +135,12 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
           : {
               footer:
                 quiet.timeZone === device
-                  ? gt("In {zone}. Inside them, Notify works as List only.", {
-                      zone: quiet.timeZone,
-                    })
-                  : gt(
-                      "In {zone}, not this device's {device}. Inside them, Notify works as List only.",
-                      { zone: quiet.timeZone, device },
-                    ),
+                  ? gt`In ${{ zone: quiet.timeZone }}. Inside them, Notify works as List only.`
+                  : gt`In ${{ zone: quiet.timeZone }}, not this device's ${{ device }}. Inside them, Notify works as List only.`,
             })}
       >
         <ListToggleRow
-          label={gt("Quiet hours")}
+          label={gt`Quiet hours`}
           value={quiet !== undefined}
           disabled={!canWrite}
           onValueChange={(on) =>
@@ -159,7 +152,7 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
           : (["start", "end"] as const).map((edge) => (
               <PickerRow
                 key={edge}
-                label={edge === "start" ? gt("Quiet hours start") : gt("Quiet hours end")}
+                label={edge === "start" ? gt`Quiet hours start` : gt`Quiet hours end`}
                 value={formatTimeOfDay(picker === edge && draft !== null ? draft : quiet[edge])}
                 disabled={!canWrite}
                 onPress={() => togglePicker(edge)}
@@ -181,7 +174,7 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
         )}
         {quiet === undefined || quiet.timeZone === device || !canWrite ? null : (
           <PickerRow
-            label={gt("Use {zone}", { zone: device })}
+            label={gt`Use ${{ zone: device }}`}
             value=""
             disabled={false}
             onPress={() => save({ quietHours: { ...quiet, timeZone: device } })}

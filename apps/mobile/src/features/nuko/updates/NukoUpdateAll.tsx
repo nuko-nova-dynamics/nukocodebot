@@ -74,10 +74,10 @@ export function NukoUpdateAll({
   }
 
   return (
-    <SettingsSection title={gt("Server updates")}>
+    <SettingsSection title={gt`Server updates`}>
       <ListActionRow
         icon="arrow.up.circle"
-        label={gt("Update all")}
+        label={gt`Update all`}
         loading={pending}
         disabled={pending || !rows.some((row) => row.eligible)}
         onPress={() => void updateAll()}
@@ -97,21 +97,21 @@ export function NukoUpdateAll({
             update.status === "failed"
               ? serverUpdateFailureText(update, messages)
               : update.status === "running"
-                ? (update.nukoStep ?? gt("Installing update…"))
+                ? (update.nukoStep ?? gt`Installing update…`)
                 : !connection
-                  ? gt("Not connected")
+                  ? gt`Not connected`
                   : (denied ??
                     (!allowed
-                      ? gt("This connection does not have permission to manage the environment.")
+                      ? gt`This connection does not have permission to manage the environment.`
                       : !source
-                        ? gt("Updates unavailable")
+                        ? gt`Updates unavailable`
                         : target === undefined
-                          ? gt("Check for updates")
+                          ? gt`Check for updates`
                           : target !== source?.installedCommit
-                            ? gt("A Nuko update is available.")
+                            ? gt`A Nuko update is available.`
                             : updated.has(environmentId)
-                              ? gt("Updated to {version}.", { version: target.slice(0, 8) })
-                              : gt("You are up to date.")));
+                              ? gt`Updated to ${{ version: target.slice(0, 8) }}.`
+                              : gt`You are up to date.`));
           return (
             <AppText key={environmentId} className="px-4 py-2 text-sm text-foreground">
               {environmentLabel} · {detail}

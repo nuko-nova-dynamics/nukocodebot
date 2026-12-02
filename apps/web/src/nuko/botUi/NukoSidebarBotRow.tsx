@@ -1,7 +1,7 @@
 import { botHasUnseenMessage, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { nukoWaitingOnCount, type ScopedThreadRef } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { part, plural, T, useGT, Var } from "gt-react";
 import { type ReactNode, useSyncExternalStore } from "react";
 
 import type { BotStatus } from "~/components/bot/botStatus";
@@ -69,7 +69,7 @@ function LastMessageTime(props: { at: string }) {
     dayKey === "today"
       ? at.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
       : dayKey === "yesterday"
-        ? gt("Yesterday", { $context: "when a Bot last sent a message" })
+        ? gt({ context: "when a Bot last sent a message" })`Yesterday`
         : at.toLocaleDateString(
             undefined,
             dayKey === "week" ? { weekday: "short" } : { month: "short", day: "numeric" },
@@ -90,9 +90,7 @@ function StatusMark(props: { status: BotStatus }) {
   if (props.status.needsYou > 0) {
     return (
       <Badge variant="warning" size="sm" className="shrink-0">
-        {gt("{count, plural, one {Needs you} other {{count} need you}}", {
-          count: props.status.needsYou,
-        })}
+        {gt`${plural({ count: props.status.needsYou }, { one: part`Needs you`, other: part`${{ count: props.status.needsYou }} need you` })}`}
       </Badge>
     );
   }
@@ -128,10 +126,9 @@ function BusyLine(props: { bot: EnvironmentThreadShell; status: BotStatus }) {
       )}
       {waitingOn === 0 ? null : (
         <span className="block text-muted-foreground">
-          {gt("waiting on {count}", {
-            count: waitingOn,
-            $context: "how many threads a Bot started that are still running",
-          })}
+          {gt({
+            context: "how many threads a Bot started that are still running",
+          })`waiting on ${{ count: waitingOn }}`}
         </span>
       )}
     </span>

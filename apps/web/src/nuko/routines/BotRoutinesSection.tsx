@@ -197,7 +197,7 @@ function RoutineRuns(props: {
           </button>
           {historyOpen ? (
             <ol
-              aria-label={gt("Earlier runs of {title}", { title: props.title })}
+              aria-label={gt`Earlier runs of ${{ title: props.title }}`}
               className="m-0 list-none border-l border-border/60 p-0 pl-1.5 ml-[0.6rem]"
             >
               {older.map(({ run, view }) => (
@@ -277,7 +277,7 @@ function RoutineRow(props: {
                 size="icon-xs"
                 variant="ghost"
                 part="icon"
-                aria-label={gt("Copy the webhook URL of {title}", { title: task.title })}
+                aria-label={gt`Copy the webhook URL of ${{ title: task.title }}`}
                 onClick={() => copyToClipboard(webhookUrl, undefined)}
               >
                 <CopyIcon className="size-3.5" />
@@ -294,7 +294,7 @@ function RoutineRow(props: {
                 size="icon-xs"
                 variant="ghost"
                 part="icon"
-                aria-label={gt("Run {title} now", { title: task.title })}
+                aria-label={gt`Run ${{ title: task.title }} now`}
                 disabled={
                   !props.canOperate ||
                   props.busy ||
@@ -316,7 +316,7 @@ function RoutineRow(props: {
               size="icon-xs"
               variant="ghost"
               part="icon"
-              aria-label={gt("Edit {title}", { title: task.title })}
+              aria-label={gt`Edit ${{ title: task.title }}`}
               disabled={!props.canOperate}
               onClick={props.onEdit}
             >
@@ -330,9 +330,7 @@ function RoutineRow(props: {
           checked={task.enabled}
           disabled={!props.canOperate || props.busy || retired}
           aria-label={
-            task.enabled
-              ? gt("Pause {title}", { title: task.title })
-              : gt("Resume {title}", { title: task.title })
+            task.enabled ? gt`Pause ${{ title: task.title }}` : gt`Resume ${{ title: task.title }}`
           }
           onCheckedChange={props.onToggle}
         />
@@ -403,7 +401,7 @@ function RoutineRow(props: {
           {activeRunThreadId !== null ? (
             <InlineButton
               tone="muted"
-              aria-label={gt("Open the run of {title} in progress", { title: task.title })}
+              aria-label={gt`Open the run of ${{ title: task.title }} in progress`}
               onClick={() => props.onOpenRun(activeRunThreadId)}
             >
               <T>Running now</T>
@@ -468,33 +466,31 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
 
   const kindLabel = (kind: TriggerKind) =>
     kind === "hours"
-      ? gt("Every few hours")
+      ? gt`Every few hours`
       : kind === "minutes"
-        ? gt("Every few minutes")
+        ? gt`Every few minutes`
         : kind === "daily"
-          ? gt("Every day at a time")
+          ? gt`Every day at a time`
           : kind === "once"
-            ? gt("Once")
-            : gt("On webhook");
+            ? gt`Once`
+            : gt`On webhook`;
   const projectLabel = (id: string) =>
-    id === ""
-      ? gt("No project")
-      : (namedProjects.find((project) => project.id === id)?.title ?? id);
+    id === "" ? gt`No project` : (namedProjects.find((project) => project.id === id)?.title ?? id);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (title.trim() === "" || prompt.trim() === "") {
-      setError(gt("A routine needs a name and a job."));
+      setError(gt`A routine needs a name and a job.`);
       return;
     }
     const scheduled = scheduleFromTrigger(trigger, new Date());
     if ("error" in scheduled) {
       setError(
         scheduled.error === "every"
-          ? gt("Enter a whole number of 1 or more.")
+          ? gt`Enter a whole number of 1 or more.`
           : scheduled.error === "timeOfDay"
-            ? gt("Enter a time as HH:MM.")
-            : gt("Pick a time in the future."),
+            ? gt`Enter a time as HH:MM.`
+            : gt`Pick a time in the future.`,
       );
       return;
     }
@@ -544,7 +540,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
               id="routine-title"
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              placeholder={gt("Check the PR queue")}
+              placeholder={gt`Check the PR queue`}
             />
           </div>
           <div className="flex flex-col gap-1.5">
@@ -556,7 +552,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
               rows={5}
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
-              placeholder={gt("What each run does, as a complete task for a fresh thread.")}
+              placeholder={gt`What each run does, as a complete task for a fresh thread.`}
             />
             <p className="text-2xs text-muted-foreground">
               <T>
@@ -578,7 +574,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
                 }}
               >
                 <div className="grid w-48 shrink-0 grid-cols-1">
-                  <SelectTrigger size="sm" aria-label={gt("When it runs")}>
+                  <SelectTrigger size="sm" aria-label={gt`When it runs`}>
                     <SelectValue>{kindLabel(trigger.kind)}</SelectValue>
                   </SelectTrigger>
                 </div>
@@ -598,7 +594,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
                     type="number"
                     min={1}
                     aria-label={
-                      trigger.kind === "hours" ? gt("Number of hours") : gt("Number of minutes")
+                      trigger.kind === "hours" ? gt`Number of hours` : gt`Number of minutes`
                     }
                     value={trigger.every}
                     onChange={(event) => setTrigger({ ...trigger, every: event.target.value })}
@@ -610,7 +606,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
                   className="w-32"
                   size="sm"
                   type="time"
-                  aria-label={gt("Time of day")}
+                  aria-label={gt`Time of day`}
                   value={trigger.timeOfDay}
                   onChange={(event) => setTrigger({ ...trigger, timeOfDay: event.target.value })}
                 />
@@ -619,7 +615,7 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
                   className="w-56"
                   size="sm"
                   type="datetime-local"
-                  aria-label={gt("Date and time")}
+                  aria-label={gt`Date and time`}
                   value={trigger.runAt}
                   onChange={(event) => setTrigger({ ...trigger, runAt: event.target.value })}
                 />
@@ -640,12 +636,12 @@ function RoutineForm(props: { threadRef: ScopedThreadRef; editing: Editing; onCl
             </Label>
             <Select value={projectId} onValueChange={(value) => setProjectId(value ?? "")}>
               <div className="grid w-64 grid-cols-1">
-                <SelectTrigger size="sm" aria-label={gt("Project")}>
+                <SelectTrigger size="sm" aria-label={gt`Project`}>
                   <SelectValue>{projectLabel(projectId)}</SelectValue>
                 </SelectTrigger>
               </div>
               <SelectPopup>
-                <SelectItem value="">{gt("No project")}</SelectItem>
+                <SelectItem value="">{gt`No project`}</SelectItem>
                 {namedProjects.map((project) => (
                   <SelectItem key={project.id} value={project.id}>
                     {project.title}
@@ -715,7 +711,7 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
   return (
     <ThreadDetailsSection
       headingId="bot-board-routines"
-      title={gt("Routines")}
+      title={gt`Routines`}
       actions={
         canOperate ? (
           <SharedTooltipTrigger
@@ -724,7 +720,7 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
                 size="icon-xs"
                 variant="ghost"
                 part="icon"
-                aria-label={gt("New routine")}
+                aria-label={gt`New routine`}
                 onClick={() => setEditing({ kind: "new" })}
               >
                 <PlusIcon className="size-3.5" />
@@ -761,7 +757,7 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
             )}
           </p>
         ) : (
-          <ul aria-label={gt("Routines")} className="m-0 list-none p-0">
+          <ul aria-label={gt`Routines`} className="m-0 list-none p-0">
             {routines.map((routine) => (
               <RoutineRow
                 key={routine.task.id}

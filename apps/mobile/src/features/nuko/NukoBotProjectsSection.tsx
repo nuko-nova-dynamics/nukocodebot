@@ -51,19 +51,19 @@ function ProjectRow(props: {
   const live = useAtomValue(environmentShell.statusAtom(props.listed.environmentId)) === "live";
   const current = props.connected && live;
   const label =
-    props.project?.title ?? (current ? gt("Project no longer exists") : gt("Project not loaded"));
-  const machine = props.machine ?? gt("A machine not connected here");
+    props.project?.title ?? (current ? gt`Project no longer exists` : gt`Project not loaded`);
+  const machine = props.machine ?? gt`A machine not connected here`;
   return (
     <ListRow
       icon="folder"
       label={label}
-      description={props.connected ? machine : gt("{machine} is not connected", { machine })}
+      description={props.connected ? machine : gt`${{ machine }} is not connected`}
       disabled={!props.canWrite}
       onPress={() =>
         Dialog.confirm({
-          title: gt("Remove {title} from this Bot?", { title: label }),
-          message: gt("The Bot can still work in it."),
-          confirmText: gt("Remove"),
+          title: gt`Remove ${{ title: label }} from this Bot?`,
+          message: gt`The Bot can still work in it.`,
+          confirmText: gt`Remove`,
           destructive: true,
           onConfirm: props.onRemove,
         })
@@ -135,7 +135,7 @@ export function NukoBotProjectsSection(props: {
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       Dialog.alert(
-        gt("Failed to update Bot"),
+        gt`Failed to update Bot`,
         errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
       );
     });
@@ -146,9 +146,9 @@ export function NukoBotProjectsSection(props: {
 
   return (
     <ListSection
-      title={gt("Projects")}
+      title={gt`Projects`}
       {...(listed.length === 0 && !adding
-        ? { footer: gt("Projects this Bot looks after. It can still work in any project.") }
+        ? { footer: gt`Projects this Bot looks after. It can still work in any project.` }
         : {})}
     >
       {listed.map((entry) => (
@@ -166,8 +166,8 @@ export function NukoBotProjectsSection(props: {
         <>
           <TextInput
             autoFocus
-            accessibilityLabel={gt("Search projects or machines")}
-            placeholder={gt("Search projects or machines")}
+            accessibilityLabel={gt`Search projects or machines`}
+            placeholder={gt`Search projects or machines`}
             value={query}
             onChangeText={setQuery}
             returnKeyType="search"
@@ -188,18 +188,18 @@ export function NukoBotProjectsSection(props: {
           ))}
           {picker.choices.length === 0 ? (
             <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
-              {gt("No projects match")}
+              {gt`No projects match`}
             </Text>
           ) : null}
           {picker.more > 0 ? (
             <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
-              {gt("{count} more: type to narrow", { count: picker.more })}
+              {gt`${{ count: picker.more }} more: type to narrow`}
             </Text>
           ) : null}
-          <ActionRow icon="checkmark" label={gt("Done")} onPress={close} />
+          <ActionRow icon="checkmark" label={gt`Done`} onPress={close} />
         </>
       ) : canAdd ? (
-        <ActionRow icon="plus" label={gt("Add a project")} onPress={() => setAdding(true)} />
+        <ActionRow icon="plus" label={gt`Add a project`} onPress={() => setAdding(true)} />
       ) : null}
     </ListSection>
   );

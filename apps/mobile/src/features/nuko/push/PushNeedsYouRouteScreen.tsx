@@ -34,12 +34,12 @@ function ReviewFallback(props: {
     <View className="items-center gap-3 px-4 py-4">
       <Text className="text-center text-foreground-muted">
         {props.status === "loading"
-          ? gt("Loading…")
+          ? gt`Loading…`
           : props.status === "resolved"
-            ? gt("This item is no longer waiting for you.")
-            : gt("Open the chat to review this item.")}
+            ? gt`This item is no longer waiting for you.`
+            : gt`Open the chat to review this item.`}
       </Text>
-      <Button label={gt("Open chat")} onPress={props.openChat} />
+      <Button label={gt`Open chat`} onPress={props.openChat} />
     </View>
   );
 }
@@ -148,7 +148,7 @@ export function PushNeedsYouRouteScreen({ route }: StaticScreenProps<{ target: P
     );
   return (
     <ScreenContent>
-      <SheetHeader title={gt("Needs you")} onClose={() => navigation.goBack()} />
+      <SheetHeader title={gt`Needs you`} onClose={() => navigation.goBack()} />
       <ScrollView
         className="flex-1 bg-sheet-solid"
         contentContainerClassName="gap-3 pb-6 pt-2"

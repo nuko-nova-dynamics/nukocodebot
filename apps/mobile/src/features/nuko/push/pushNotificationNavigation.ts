@@ -24,12 +24,12 @@ export function registerNukoPushApprovalCategory(): void {
   void Notifications.setNotificationCategoryAsync(PUSH_APPROVAL_CATEGORY, [
     {
       identifier: PUSH_APPROVAL_YES,
-      buttonTitle: m(msg("Yes", { $context: "answer to a yes or no question" })),
+      buttonTitle: m(msg({ context: "answer to a yes or no question" })`Yes`),
       options: FOREGROUND_ACTION,
     },
     {
       identifier: PUSH_APPROVAL_NO,
-      buttonTitle: m(msg("No", { $context: "answer to a yes or no question" })),
+      buttonTitle: m(msg({ context: "answer to a yes or no question" })`No`),
       options: FOREGROUND_ACTION,
     },
   ]).catch(() => console.warn("Could not register iOS approval actions."));

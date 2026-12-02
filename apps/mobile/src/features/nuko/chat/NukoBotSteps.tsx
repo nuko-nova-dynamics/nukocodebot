@@ -1,5 +1,5 @@
 import type { NukoBotStep } from "@t3tools/client-runtime/nuko/bot-transcript";
-import { useGT } from "gt-react-native";
+import { part, plural, useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
@@ -41,10 +41,9 @@ export function useNukoBotSteps(steps: ReadonlyArray<NukoBotStep> | undefined) {
     setShowsAll(false);
   }
   if (list.length === 0) return { toggle: null, list: null };
-  const count = gt("{count, plural, one {{count} step} other {{count} steps}}", {
-    count: list.length,
-    $context: "toggle that shows what a working Bot has done so far",
-  });
+  const count = gt({
+    context: "toggle that shows what a working Bot has done so far",
+  })`${plural({ count: list.length }, { one: part`${{ count: list.length }} step`, other: part`${{ count: list.length }} steps` })}`;
   const shown = showsAll ? list : list.slice(-SHOWN_STEPS);
   const earlier = list.length - shown.length;
   const toggle = (
@@ -72,7 +71,7 @@ export function useNukoBotSteps(steps: ReadonlyArray<NukoBotStep> | undefined) {
     list: open ? (
       <Animated.View
         entering={STEPS_ENTERING}
-        accessibilityLabel={gt("Steps so far")}
+        accessibilityLabel={gt`Steps so far`}
         className="ms-9 mb-2 gap-1.5 border-s border-border-subtle ps-3"
       >
         {earlier === 0 ? null : (
@@ -83,10 +82,9 @@ export function useNukoBotSteps(steps: ReadonlyArray<NukoBotStep> | undefined) {
             className="self-start active:opacity-60"
           >
             <Text className="text-xs text-foreground-muted underline">
-              {gt("{count, plural, one {{count} earlier step} other {{count} earlier steps}}", {
-                count: earlier,
-                $context: "steps a working Bot took before the ones listed; tapping shows them",
-              })}
+              {gt({
+                context: "steps a working Bot took before the ones listed; tapping shows them",
+              })`${plural({ count: earlier }, { one: part`${{ count: earlier }} earlier step`, other: part`${{ count: earlier }} earlier steps` })}`}
             </Text>
           </Pressable>
         )}

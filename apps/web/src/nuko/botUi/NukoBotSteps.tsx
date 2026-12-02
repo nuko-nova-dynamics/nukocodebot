@@ -1,4 +1,4 @@
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import { CheckIcon, ChevronRightIcon, CircleDotIcon, XIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -57,16 +57,15 @@ export function NukoBotWorkingLine(props: {
                 open && "rotate-90",
               )}
             />
-            {gt("{count, plural, one {{count} step} other {{count} steps}}", {
-              count: steps.length,
-              $context: "toggle that shows what a working Bot has done so far",
-            })}
+            {gt({
+              context: "toggle that shows what a working Bot has done so far",
+            })`${plural({ count: steps.length }, { one: part`${{ count: steps.length }} step`, other: part`${{ count: steps.length }} steps` })}`}
           </button>
         )}
       </div>
       {open && steps.length > 0 ? (
         <ol
-          aria-label={gt("Steps so far")}
+          aria-label={gt`Steps so far`}
           className="nuko-steps-enter ms-7 flex max-h-80 max-w-xl flex-col gap-1 overflow-y-auto border-s border-border/70 ps-3 text-xs"
         >
           {steps.map((step) => (

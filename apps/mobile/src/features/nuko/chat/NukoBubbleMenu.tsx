@@ -142,8 +142,8 @@ function ReplyMenu(props: {
       if (isAtomCommandInterrupted(result)) return;
       if (result._tag !== "Success") {
         Dialog.alert(
-          gt("Could not confirm fork"),
-          gt("Reconnect and check the thread list before trying again."),
+          gt`Could not confirm fork`,
+          gt`Reconnect and check the thread list before trying again.`,
         );
         return;
       }
@@ -190,32 +190,27 @@ function BubbleMenu(props: {
         {props.children}
         <View className="mt-1.5 flex-row flex-wrap items-center gap-x-3 px-1">
           <AppText className="shrink text-xs text-foreground-muted">
-            {gt("Touch and hold the text to select it.")}
+            {gt`Touch and hold the text to select it.`}
           </AppText>
-          <Button
-            label={gt("Done")}
-            tone="text"
-            size="compact"
-            onPress={() => setSelecting(false)}
-          />
+          <Button label={gt`Done`} tone="text" size="compact" onPress={() => setSelecting(false)} />
         </View>
       </View>
     );
   }
   const titles = {
     reply: {
-      title: gt("Reply", { $context: "verb, quote a message in the reply" }),
+      title: gt({ context: "verb, quote a message in the reply" })`Reply`,
       image: "arrowshape.turn.up.left",
     },
-    copy: { title: gt("Copy"), image: "doc.on.doc" },
-    select: { title: gt("Select text"), image: "selection.pin.in.out" },
-    share: { title: gt("Share"), image: "square.and.arrow.up" },
-    fork: { title: gt("Fork from here"), image: "arrow.triangle.branch" },
+    copy: { title: gt`Copy`, image: "doc.on.doc" },
+    select: { title: gt`Select text`, image: "selection.pin.in.out" },
+    share: { title: gt`Share`, image: "square.and.arrow.up" },
+    fork: { title: gt`Fork from here`, image: "arrow.triangle.branch" },
     "open-sender": {
       title:
         sender?.name === undefined
-          ? gt("Open the sender's chat")
-          : gt("Open {name}'s chat", { name: sender.name }),
+          ? gt`Open the sender's chat`
+          : gt`Open ${{ name: sender.name }}'s chat`,
       image: "bubble.left",
     },
   };
@@ -223,18 +218,16 @@ function BubbleMenu(props: {
     if (quoted === null) return;
     if (!nukoInsertQuote(quoted.target, quoted.insert)) {
       Dialog.alert(
-        gt("Could not add quote"),
-        gt("This quote would make the message too long to send. Shorten the draft first."),
+        gt`Could not add quote`,
+        gt`This quote would make the message too long to send. Shorten the draft first.`,
       );
       return;
     }
     void Haptics.selectionAsync();
     if (quoted.insert.truncated) {
       Dialog.alert(
-        gt("Quoted the start of the message"),
-        gt("This message is longer than {max} characters, so the reply quotes its first {max}.", {
-          max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString(),
-        }),
+        gt`Quoted the start of the message`,
+        gt`This message is longer than ${{ max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString() }} characters, so the reply quotes its first ${{ max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString() }}.`,
       );
     }
   };
@@ -261,8 +254,8 @@ function BubbleMenu(props: {
             void Haptics.selectionAsync();
             onCopy().catch((cause: unknown) => {
               Dialog.alert(
-                gt("Could not copy the message"),
-                cause instanceof Error ? cause.message : gt("Try again in a moment."),
+                gt`Could not copy the message`,
+                cause instanceof Error ? cause.message : gt`Try again in a moment.`,
               );
             });
           }

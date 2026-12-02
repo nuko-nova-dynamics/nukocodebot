@@ -63,24 +63,24 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       toastManager.add({
         type: "error",
-        title: gt("Failed to update Bot"),
+        title: gt`Failed to update Bot`,
         description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
       });
     });
 
   const levelLabels: Record<NukoNotifyLevel, string> = {
-    notify: gt("Notify", { $context: "notification level: a notification and the Needs you list" }),
-    list: gt("List only", { $context: "notification level: only the Needs you list" }),
-    off: gt("Off", { $context: "notification level: neither a notification nor the list" }),
+    notify: gt({ context: "notification level: a notification and the Needs you list" })`Notify`,
+    list: gt({ context: "notification level: only the Needs you list" })`List only`,
+    off: gt({ context: "notification level: neither a notification nor the list" })`Off`,
   };
   const kinds: Array<{ kind: NukoNotifyKind; label: string }> = [
-    { kind: "message", label: gt("Messages") },
-    { kind: "question", label: gt("Questions") },
-    { kind: "approval", label: gt("Approvals") },
-    { kind: "routine", label: gt("Routine approvals") },
+    { kind: "message", label: gt`Messages` },
+    { kind: "question", label: gt`Questions` },
+    { kind: "approval", label: gt`Approvals` },
+    { kind: "routine", label: gt`Routine approvals` },
     ...(botConfig.chief === true
-      ? [{ kind: "failedNight" as const, label: gt("Failed nights") }]
+      ? [{ kind: "failedNight" as const, label: gt`Failed nights` }]
       : []),
   ];
   const quiet = settings?.quietHours;
@@ -92,7 +92,7 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
   };
 
   return (
-    <ThreadDetailsSection headingId="bot-board-notifications" title={gt("Notifications")}>
+    <ThreadDetailsSection headingId="bot-board-notifications" title={gt`Notifications`}>
       <div className="flex flex-col gap-3 px-2.5">
         {kinds.map(({ kind, label }) => {
           const level = nukoNotifyLevel(settings, kind);
@@ -173,7 +173,7 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
               <Input
                 type="time"
                 size="sm"
-                aria-label={gt("Quiet hours start")}
+                aria-label={gt`Quiet hours start`}
                 defaultValue={quiet.start}
                 key={`start:${quiet.start}`}
                 disabled={!canWrite}
@@ -185,7 +185,7 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
               <Input
                 type="time"
                 size="sm"
-                aria-label={gt("Quiet hours end")}
+                aria-label={gt`Quiet hours end`}
                 defaultValue={quiet.end}
                 key={`end:${quiet.end}`}
                 disabled={!canWrite}
@@ -193,7 +193,7 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
               />
             </div>
             <p className="text-muted-foreground text-xs">
-              {gt("In {zone}. Inside them, Notify works as List only.", { zone: quiet.timeZone })}
+              {gt`In ${{ zone: quiet.timeZone }}. Inside them, Notify works as List only.`}
               {quiet.timeZone === device || !canWrite ? null : (
                 <>
                   {" "}
@@ -201,7 +201,7 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
                     tone="muted"
                     onClick={() => save({ quietHours: { ...quiet, timeZone: device } })}
                   >
-                    {gt("Use {zone}", { zone: device })}
+                    {gt`Use ${{ zone: device }}`}
                   </InlineButton>
                 </>
               )}

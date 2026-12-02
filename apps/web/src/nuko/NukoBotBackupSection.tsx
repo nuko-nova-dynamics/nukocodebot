@@ -55,14 +55,14 @@ export function NukoBotBackupSection(props: { threadRef: ScopedThreadRef }) {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       toastManager.add({
         type: "error",
-        title: gt("Failed to update Bot"),
+        title: gt`Failed to update Bot`,
         description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
       });
     });
 
   return (
-    <ThreadDetailsSection headingId="bot-board-backup" title={gt("Backup model")}>
+    <ThreadDetailsSection headingId="bot-board-backup" title={gt`Backup model`}>
       <div className="flex flex-col gap-1.5 px-2.5">
         <div className="flex items-center gap-1.5">
           {shownInstanceId === undefined || shownModel === undefined ? (
@@ -87,7 +87,7 @@ export function NukoBotBackupSection(props: { threadRef: ScopedThreadRef }) {
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
               {...(backup === undefined
                 ? {
-                    triggerLabel: gt("Off", { $context: "no backup model is set" }),
+                    triggerLabel: gt({ context: "no backup model is set" })`Off`,
                     // Nothing is chosen while it is off, so no model shows a check.
                     selectedModels: [],
                   }
@@ -104,7 +104,7 @@ export function NukoBotBackupSection(props: { threadRef: ScopedThreadRef }) {
                   size="icon-xs"
                   variant="ghost"
                   part="icon"
-                  aria-label={gt("Turn off the backup model")}
+                  aria-label={gt`Turn off the backup model`}
                   onClick={() => save(null)}
                 >
                   <XIcon className="size-3.5" />

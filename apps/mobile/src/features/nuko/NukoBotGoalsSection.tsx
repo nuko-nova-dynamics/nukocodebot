@@ -50,21 +50,21 @@ function GoalRow(props: {
   const details = [
     open
       ? goal.priority === "high"
-        ? gt("High", { $context: "goal priority" })
+        ? gt({ context: "goal priority" })`High`
         : goal.priority === "low"
-          ? gt("Low", { $context: "goal priority" })
+          ? gt({ context: "goal priority" })`Low`
           : null
       : goal.state === "done"
-        ? gt("Done", { $context: "goal state" })
-        : gt("Dropped", { $context: "goal state" }),
+        ? gt({ context: "goal state" })`Done`
+        : gt({ context: "goal state" })`Dropped`,
     open && goal.due !== undefined
       ? goal.due < props.today
-        ? gt("Overdue since {date}", { date: dueLabel(goal.due, props.today) })
-        : gt("Due {date}", { date: dueLabel(goal.due, props.today) })
+        ? gt`Overdue since ${{ date: dueLabel(goal.due, props.today) }}`
+        : gt`Due ${{ date: dueLabel(goal.due, props.today) }}`
       : null,
     goal.setBy === "julio"
-      ? gt("Set by you", { $context: "who set a Bot's goal" })
-      : gt("Set by the Bot", { $context: "who set a Bot's goal" }),
+      ? gt({ context: "who set a Bot's goal" })`Set by you`
+      : gt({ context: "who set a Bot's goal" })`Set by the Bot`,
   ].filter((part) => part !== null);
   const change = (state: NukoBotGoal["state"]) =>
     void props.save({ changeGoal: { id: goal.id, state, changedAt: new Date().toISOString() } });
@@ -77,10 +77,10 @@ function GoalRow(props: {
       onPress={() =>
         Dialog.alert(goal.text, undefined, [
           open
-            ? { text: gt("Mark done"), onPress: () => change("done") }
-            : { text: gt("Reopen"), onPress: () => change("open") },
+            ? { text: gt`Mark done`, onPress: () => change("done") }
+            : { text: gt`Reopen`, onPress: () => change("open") },
           {
-            text: gt("Remove goal"),
+            text: gt`Remove goal`,
             style: "destructive",
             onPress: () => void props.save({ removeGoal: goal.id }),
           },
@@ -158,7 +158,7 @@ export function NukoBotGoalsSection(props: {
       if (result._tag !== "Failure") return true;
       if (!isAtomCommandInterrupted(result))
         Dialog.alert(
-          gt("Failed to update Bot"),
+          gt`Failed to update Bot`,
           errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
         );
       return false;
@@ -194,9 +194,9 @@ export function NukoBotGoalsSection(props: {
   return (
     <>
       <ListSection
-        title={gt("Goals")}
+        title={gt`Goals`}
         {...(open.length === 0 && !adding
-          ? { footer: gt("Lasting aims this Bot works toward until each is met.") }
+          ? { footer: gt`Lasting aims this Bot works toward until each is met.` }
           : {})}
       >
         {open.map((goal) => (
@@ -206,8 +206,8 @@ export function NukoBotGoalsSection(props: {
           <>
             <TextInput
               autoFocus
-              accessibilityLabel={gt("Goal")}
-              placeholder={gt("Such as Keep the release notes current")}
+              accessibilityLabel={gt`Goal`}
+              placeholder={gt`Such as Keep the release notes current`}
               value={text}
               maxLength={NUKO_BOT_GOAL_TEXT_MAX_CHARS}
               onChangeText={changeText}
@@ -217,14 +217,14 @@ export function NukoBotGoalsSection(props: {
               submitBehavior="submit"
               className="rounded-none border-0 bg-transparent px-4 py-3"
             />
-            <ActionRow icon="checkmark" label={gt("Done")} onPress={() => add(true)} />
+            <ActionRow icon="checkmark" label={gt`Done`} onPress={() => add(true)} />
           </>
         ) : props.canWrite ? (
-          <ActionRow icon="plus" label={gt("Add a goal")} onPress={() => setAdding(true)} />
+          <ActionRow icon="plus" label={gt`Add a goal`} onPress={() => setAdding(true)} />
         ) : null}
       </ListSection>
       {settled.length === 0 ? null : (
-        <ListSection title={gt("Done or dropped")}>
+        <ListSection title={gt`Done or dropped`}>
           {settled.map((goal) => (
             <GoalRow
               key={goal.id}

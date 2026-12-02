@@ -65,7 +65,7 @@ function NukoBotRoster(props: {
       />
       {props.belowPinned}
       {sections.length === 0 && rest.length > 0 ? (
-        <ThreadListV2SectionDivider label={gt("Bots")} pane={props.pane} />
+        <ThreadListV2SectionDivider label={gt`Bots`} pane={props.pane} />
       ) : null}
       {sections.map((section, index) => (
         <View key={section.id}>
@@ -93,7 +93,7 @@ function NukoBotRoster(props: {
       ))}
       {sections.length > 0 && rest.length > 0 ? (
         <ThreadListV2SectionDivider
-          label={gt("Unassigned", { $context: "Bots outside any section" })}
+          label={gt({ context: "Bots outside any section" })`Unassigned`}
           pane={props.pane}
         />
       ) : null}
@@ -101,7 +101,7 @@ function NukoBotRoster(props: {
       {roster.hidden.length === 0 ? null : (
         <View>
           <NukoRosterSectionHeader
-            name={gt("Hidden Bots")}
+            name={gt`Hidden Bots`}
             count={roster.hidden.length}
             collapsed={!hiddenOpen}
             pane={props.pane}

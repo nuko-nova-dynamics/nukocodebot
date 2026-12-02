@@ -26,7 +26,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   const gt = useGT();
   return (
     <section
-      aria-label={gt("Approval from {title}", { title: entry.title })}
+      aria-label={gt`Approval from ${{ title: entry.title }}`}
       className="rounded-lg border border-border bg-background p-3 text-xs"
     >
       <p className="mb-2 font-medium">
@@ -55,7 +55,7 @@ export function OtherThreadApproval({
   const messages = useMessages();
   const [responding, setResponding] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const notice = !connected ? gt("Not connected") : error;
+  const notice = !connected ? gt`Not connected` : error;
   return (
     <>
       {approval.pushHooks ? (
@@ -99,7 +99,7 @@ export function OtherThreadApproval({
               setError(
                 failure instanceof Error
                   ? failure.message
-                  : gt("Failed to submit approval decision."),
+                  : gt`Failed to submit approval decision.`,
               );
             }
             setResponding(false);

@@ -97,12 +97,12 @@ function RoutineLine(props: {
   const { action, title } = props.event;
   const label =
     action === "created"
-      ? gt("Created routine {title}", { title })
+      ? gt`Created routine ${{ title }}`
       : action === "paused"
-        ? gt("Paused routine {title}", { title })
+        ? gt`Paused routine ${{ title }}`
         : action === "resumed"
-          ? gt("Resumed routine {title}", { title })
-          : gt("Changed routine {title}", { title });
+          ? gt`Resumed routine ${{ title }}`
+          : gt`Changed routine ${{ title }}`;
   return (
     <ActionLine icon="calendar.badge.clock" label={label} onOpen={props.onOpen}>
       {label}
@@ -146,20 +146,17 @@ function RoutineApprovalCard(props: {
       },
     });
     setBusy(null);
-    alertOnFailure(
-      approve ? gt("Could not approve routine") : gt("Could not decline routine"),
-      result,
-    );
+    alertOnFailure(approve ? gt`Could not approve routine` : gt`Could not decline routine`, result);
   };
   const status =
     state.kind === "allowed"
-      ? gt("Allowed. It runs at the new rate now.")
+      ? gt`Allowed. It runs at the new rate now.`
       : state.kind === "replaced"
-        ? gt("A newer request replaced this one.")
+        ? gt`A newer request replaced this one.`
         : state.kind === "gone"
-          ? gt("This routine no longer exists.")
+          ? gt`This routine no longer exists.`
           : state.kind === "notNow"
-            ? gt("Not now. It keeps its current settings.")
+            ? gt`Not now. It keeps its current settings.`
             : null;
   return (
     <Card>
@@ -173,7 +170,7 @@ function RoutineApprovalCard(props: {
       {state.kind === "open" ? (
         <>
           <Text className="font-sans text-sm text-foreground">
-            {gt("{rate}. Until you allow it, the routine keeps its current settings.", {
+            {gt`${{
               rate:
                 state.change.webhookEveryMs === undefined
                   ? describeTrigger(
@@ -182,13 +179,13 @@ function RoutineApprovalCard(props: {
                       m,
                     )
                   : webhookRateLabel(state.change.webhookEveryMs, m),
-            })}
+            }}. Until you allow it, the routine keeps its current settings.`}
           </Text>
           <View className="flex-row flex-wrap items-center gap-2 pt-1">
             <Button
               size="compact"
               tone="primary"
-              label={gt("Allow", { $context: "let a Bot's routine run faster" })}
+              label={gt({ context: "let a Bot's routine run faster" })`Allow`}
               disabled={!canOperate || busy !== null}
               loading={busy === "allow"}
               onPress={() => void answer(true)}
@@ -196,7 +193,7 @@ function RoutineApprovalCard(props: {
             <Button
               size="compact"
               tone="secondary"
-              label={gt("Not now")}
+              label={gt`Not now`}
               disabled={!canOperate || busy !== null}
               loading={busy === "notNow"}
               onPress={() => void answer(false)}
@@ -218,13 +215,13 @@ function useWorkerStateText(state: NukoWorkerLineState | null): string | null {
     case "working":
       return null;
     case "needs-you":
-      return gt("needs you");
+      return gt`needs you`;
     case "finished":
-      return gt("finished", { $context: "a worker thread's run ended" });
+      return gt({ context: "a worker thread's run ended" })`finished`;
     case "failed":
-      return gt("failed", { $context: "a worker thread's run ended with an error" });
+      return gt({ context: "a worker thread's run ended with an error" })`failed`;
     case "stopped":
-      return gt("stopped", { $context: "a worker thread was stopped before it finished" });
+      return gt({ context: "a worker thread was stopped before it finished" })`stopped`;
   }
 }
 
@@ -239,7 +236,7 @@ function WorkerLine(props: {
   const title = worker?.title ?? props.title;
   const state = nukoWorkerLineState(worker);
   const stateText = useWorkerStateText(state);
-  const line = title === null ? gt("Started a worker") : gt("Started a worker: {title}", { title });
+  const line = title === null ? gt`Started a worker` : gt`Started a worker: ${{ title }}`;
   return (
     <ActionLine
       icon="bubble.left"
@@ -308,14 +305,11 @@ function UnknownOutcome() {
 function memoryOutcome(outcome: NukoMemoryOutcome, gt: ReturnType<typeof useGT>): string {
   switch (outcome.kind) {
     case "removed":
-      return gt("Removed from memory.");
+      return gt`Removed from memory.`;
     case "partly_removed":
-      return gt("Removed from {removed}. Still saved: {kept}", {
-        removed: outcome.removed,
-        kept: outcome.kept,
-      });
+      return gt`Removed from ${{ removed: outcome.removed }}. Still saved: ${{ kept: outcome.kept }}`;
     case "not_removed":
-      return gt("Not removed. {kept}", { kept: outcome.kept });
+      return gt`Not removed. ${{ kept: outcome.kept }}`;
   }
 }
 
@@ -385,8 +379,7 @@ function MemoryCard(props: {
   const view = nukoMemorySaveView(save);
   const outcome = view.outcome === null ? null : memoryOutcome(view.outcome, gt);
   const removed = save?.status === "removed";
-  const title =
-    props.event.memory === "shared" ? gt("Saved to shared memory") : gt("Saved to memory");
+  const title = props.event.memory === "shared" ? gt`Saved to shared memory` : gt`Saved to memory`;
   return (
     <Card>
       <CardTitle icon="brain">{title}</CardTitle>
@@ -410,8 +403,8 @@ function MemoryCard(props: {
           tone="secondary"
           label={
             view.button === "undo"
-              ? gt("Undo")
-              : gt("Try again", { $context: "undo a memory save again" })
+              ? gt`Undo`
+              : gt({ context: "undo a memory save again" })`Try again`
           }
           disabled={!canOperate}
           loading={busy}
@@ -438,11 +431,11 @@ function proposalStatus(
 ): string | null {
   switch (proposal.status) {
     case "applied":
-      return gt("Updated. These are its instructions now.");
+      return gt`Updated. These are its instructions now.`;
     case "dismissed":
-      return gt("Not now. Its instructions stay as they are.");
+      return gt`Not now. Its instructions stay as they are.`;
     case "outdated":
-      return gt("No longer applies: its instructions changed after this was suggested.");
+      return gt`No longer applies: its instructions changed after this was suggested.`;
     case "open":
       return null;
   }
@@ -499,7 +492,7 @@ function ProposalCard(props: {
         // A ScrollView takes no height from its content, so it gets the content's, up to the cap.
         <ScrollView
           nestedScrollEnabled
-          accessibilityLabel={gt("Changes to its instructions")}
+          accessibilityLabel={gt`Changes to its instructions`}
           style={{ height: Math.min(diffHeight ?? DIFF_MAX_HEIGHT, DIFF_MAX_HEIGHT) }}
           className="rounded-xl bg-screen"
           contentContainerClassName="px-3 py-2"
@@ -509,7 +502,7 @@ function ProposalCard(props: {
             <Text
               key={key}
               selectable
-              accessibilityLabel={gt("Removed: {line}", { line })}
+              accessibilityLabel={gt`Removed: ${{ line }}`}
               className="font-mono text-xs text-danger-foreground line-through"
             >
               {line}
@@ -519,7 +512,7 @@ function ProposalCard(props: {
             <Text
               key={key}
               selectable
-              accessibilityLabel={gt("Added: {line}", { line })}
+              accessibilityLabel={gt`Added: ${{ line }}`}
               className="font-mono text-xs text-adaptive-emerald-600-400"
             >
               {line}
@@ -539,7 +532,7 @@ function ProposalCard(props: {
           <Button
             size="compact"
             tone="primary"
-            label={gt("Update", { $context: "apply a suggested change to a Bot's instructions" })}
+            label={gt({ context: "apply a suggested change to a Bot's instructions" })`Update`}
             disabled={!canOperate || busy !== null}
             loading={busy === "update"}
             onPress={() => answer("update")}
@@ -547,7 +540,7 @@ function ProposalCard(props: {
           <Button
             size="compact"
             tone="secondary"
-            label={gt("Not now")}
+            label={gt`Not now`}
             disabled={!canOperate || busy !== null}
             loading={busy === "dismiss"}
             onPress={() => answer("dismiss")}
@@ -589,7 +582,7 @@ export function NukoBotActionRow(props: {
         />
       );
     case "handoff": {
-      const label = gt("Asked {name}: {text}", { name: action.name, text: action.text });
+      const label = gt`Asked ${{ name: action.name }}: ${{ text: action.text }}`;
       return (
         <ActionLine icon="arrow.right" label={label} onOpen={() => open(action.threadId)}>
           {label}
@@ -613,8 +606,8 @@ export function NukoBotActionRow(props: {
       }
       const label =
         action.memory === "shared"
-          ? gt("Saved to shared memory: {text}", { text: action.text })
-          : gt("Saved to memory: {text}", { text: action.text });
+          ? gt`Saved to shared memory: ${{ text: action.text }}`
+          : gt`Saved to memory: ${{ text: action.text }}`;
       return <MemoryLine label={label} />;
     }
     case "instructions":
@@ -641,19 +634,17 @@ export function NukoRoutineRunRow(props: {
     serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} }),
   );
   const title = tasks.data?.tasks.find((task) => task.id === props.run.taskId)?.title;
-  const name = title ?? gt("a routine", { $context: "a routine whose name is not loaded" });
+  const name = title ?? gt({ context: "a routine whose name is not loaded" })`a routine`;
   const time = new Date(props.run.lastRunAt).toLocaleTimeString(locale, {
     hour: "numeric",
     minute: "2-digit",
   });
   const label =
     props.run.runs === 1
-      ? gt("Ran {name}", { name, $context: "a Bot's routine ran" })
-      : gt("Ran {name} {count} times", {
-          name,
-          count: props.run.runs,
-          $context: "a Bot's routine ran several times in a row",
-        });
+      ? gt({ context: "a Bot's routine ran" })`Ran ${{ name }}`
+      : gt({
+          context: "a Bot's routine ran several times in a row",
+        })`Ran ${{ name }} ${{ count: props.run.runs }} times`;
   return (
     <ActionLine
       icon="calendar.badge.clock"

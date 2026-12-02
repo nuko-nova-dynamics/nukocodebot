@@ -8,8 +8,8 @@ import {
   nukoBotToolsAfter,
   nukoBotToolsEmpty,
 } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import { mFallback, msg, part, plural } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 import { type NukoBotToolFixButton, nukoBotToolFixButton } from "./botChain.ts";
 
@@ -234,7 +234,7 @@ export function nukoBotToolSecretCandidate(query: string, tools: NukoBotTools): 
 export function nukoBotToolsSwitchLine(
   checks: ReadonlyArray<NukoBotToolCheck>,
   provider: string,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): { readonly allReady: boolean; readonly text: string } | null {
   if (checks.length === 0) return null;
   const blocked = checks.filter((check) => check.status !== "ready");
@@ -243,60 +243,30 @@ export function nukoBotToolsSwitchLine(
     return {
       allReady: true,
       text: resolve(
-        msg(
-          "{count, plural, =1 {Its one tool works on {provider}} other {All {count} tools work on {provider}}}",
-          { count: checks.length, provider },
-        ),
+        msg`${plural({ count: checks.length }, { "=1": part`Its one tool works on ${{ provider }}`, other: part`All ${{ count: checks.length }} tools work on ${{ provider }}` })}`,
       ),
     };
-  const values = {
-    ready: checks.length - blocked.length,
-    name: first.name,
-    provider,
-    more: blocked.length - 1,
-  };
+  const ready = checks.length - blocked.length;
+  const name = first.name;
+  const more = blocked.length - 1;
   const text = (() => {
     switch (nukoBotToolCheckState(first)) {
       case "needsSignIn":
-        return msg(
-          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} needs a sign-in on {provider}{more, plural, =0 {} other {, and {more} more}}",
-          values,
-        );
+        return msg`${plural({ ready }, { one: part`${{ ready }} works`, other: part`${{ ready }} work` })}, ${{ name }} needs a sign-in on ${{ provider }}${plural({ more }, { "=0": part``, other: part`, and ${{ more }} more` })}`;
       case "needsSecret":
-        return msg(
-          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} needs a secret on {provider}{more, plural, =0 {} other {, and {more} more}}",
-          values,
-        );
+        return msg`${plural({ ready }, { one: part`${{ ready }} works`, other: part`${{ ready }} work` })}, ${{ name }} needs a secret on ${{ provider }}${plural({ more }, { "=0": part``, other: part`, and ${{ more }} more` })}`;
       case "notSetUp":
-        return msg(
-          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} is not set up for {provider}{more, plural, =0 {} other {, and {more} more}}",
-          values,
-        );
+        return msg`${plural({ ready }, { one: part`${{ ready }} works`, other: part`${{ ready }} work` })}, ${{ name }} is not set up for ${{ provider }}${plural({ more }, { "=0": part``, other: part`, and ${{ more }} more` })}`;
       case "programMissing":
-        return msg(
-          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} needs a program installed for {provider}{more, plural, =0 {} other {, and {more} more}}",
-          values,
-        );
+        return msg`${plural({ ready }, { one: part`${{ ready }} works`, other: part`${{ ready }} work` })}, ${{ name }} needs a program installed for ${{ provider }}${plural({ more }, { "=0": part``, other: part`, and ${{ more }} more` })}`;
       case "failing":
-        return msg(
-          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} is failing on {provider}{more, plural, =0 {} other {, and {more} more}}",
-          values,
-        );
+        return msg`${plural({ ready }, { one: part`${{ ready }} works`, other: part`${{ ready }} work` })}, ${{ name }} is failing on ${{ provider }}${plural({ more }, { "=0": part``, other: part`, and ${{ more }} more` })}`;
       case "notFound":
-        return msg(
-          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} is not found for {provider}{more, plural, =0 {} other {, and {more} more}}",
-          values,
-        );
+        return msg`${plural({ ready }, { one: part`${{ ready }} works`, other: part`${{ ready }} work` })}, ${{ name }} is not found for ${{ provider }}${plural({ more }, { "=0": part``, other: part`, and ${{ more }} more` })}`;
       case "cantRun":
-        return msg(
-          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} can't run on {provider}{more, plural, =0 {} other {, and {more} more}}",
-          values,
-        );
+        return msg`${plural({ ready }, { one: part`${{ ready }} works`, other: part`${{ ready }} work` })}, ${{ name }} can't run on ${{ provider }}${plural({ more }, { "=0": part``, other: part`, and ${{ more }} more` })}`;
       default:
-        return msg(
-          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} is missing on {provider}{more, plural, =0 {} other {, and {more} more}}",
-          values,
-        );
+        return msg`${plural({ ready }, { one: part`${{ ready }} works`, other: part`${{ ready }} work` })}, ${{ name }} is missing on ${{ provider }}${plural({ more }, { "=0": part``, other: part`, and ${{ more }} more` })}`;
     }
   })();
   return { allReady: false, text: resolve(text) };

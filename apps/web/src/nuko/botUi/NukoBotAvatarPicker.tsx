@@ -64,13 +64,13 @@ export function NukoBotAvatarPicker(props: {
       input: { threadId, botAvatar: avatar },
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
-      toastManager.add({ type: "error", title: gt("Failed to update Bot") });
+      toastManager.add({ type: "error", title: gt`Failed to update Bot` });
     });
   return (
     <Popover>
       <PopoverTrigger
         disabled={!canWrite}
-        aria-label={gt("Change avatar")}
+        aria-label={gt`Change avatar`}
         onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
         render={

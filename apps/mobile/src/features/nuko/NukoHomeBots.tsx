@@ -10,7 +10,7 @@ import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope, type ProviderApprovalDecision } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { useGT } from "gt-react-native";
+import { part, plural, useGT } from "gt-react-native";
 import { type ReactNode, useEffect, useState } from "react";
 import { View } from "react-native";
 
@@ -92,7 +92,7 @@ function AnswerApproval(props: {
         <Button
           size="compact"
           tone="primary"
-          label={gt("Yes", { $context: "answer to a yes or no question" })}
+          label={gt({ context: "answer to a yes or no question" })`Yes`}
           disabled={!canRespond}
           loading={responding}
           onPress={() => void answer("accept")}
@@ -102,7 +102,7 @@ function AnswerApproval(props: {
         <Button
           size="compact"
           tone="secondary"
-          label={gt("No", { $context: "answer to a yes or no question" })}
+          label={gt({ context: "answer to a yes or no question" })`No`}
           disabled={!canRespond || responding}
           onPress={() => void answer("decline")}
         />
@@ -122,25 +122,22 @@ export function NeedsYouRow(props: {
   const detail =
     props.item.question ??
     (kind === "routine"
-      ? gt('Routine "{title}" waits for your OK', { title: props.item.routine?.title ?? "" })
+      ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
       : kind === "tools"
-        ? gt(
-            "{count, plural, one {A skill or tool needs you} other {{count} skills or tools need you}}",
-            { count: props.item.toolsCount ?? 1 },
-          )
+        ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
         : worker !== null
           ? kind === "approval"
-            ? gt("{title} needs an approval", { title: worker.title })
+            ? gt`${{ title: worker.title }} needs an approval`
             : kind === "guest"
-              ? gt("{title} has a guest message", { title: worker.title })
-              : gt("{title} asks you something", { title: worker.title })
+              ? gt`${{ title: worker.title }} has a guest message`
+              : gt`${{ title: worker.title }} asks you something`
           : kind === "approval"
-            ? gt("Needs an approval")
+            ? gt`Needs an approval`
             : kind === "guest"
-              ? gt("Has a guest message")
+              ? gt`Has a guest message`
               : kind === "message"
-                ? gt("Sent you a message")
-                : gt("Asks you something"));
+                ? gt`Sent you a message`
+                : gt`Asks you something`);
   // A worker's approval opens the worker, where every choice the request offers is shown.
   const opens = kind === "approval" && worker !== null ? worker : bot;
   return (
@@ -236,7 +233,7 @@ export function NukoNeedsYou(props: {
   if (items.length === 0) return null;
   return (
     <View>
-      <ThreadListV2SectionDivider label={gt("Needs you")} pane={props.pane} />
+      <ThreadListV2SectionDivider label={gt`Needs you`} pane={props.pane} />
       {items.map((item) => (
         <NeedsYouRow key={item.key} item={item} pane={props.pane} onSelect={props.onSelect} />
       ))}

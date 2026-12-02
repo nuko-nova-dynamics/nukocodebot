@@ -13,7 +13,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, StandbyEnrollment } from "@t3tools/contracts";
-import { useGT, useMessages } from "gt-react";
+import { part, plural, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -73,10 +73,7 @@ function PendingRequestsLink(props: { readonly environmentId: EnvironmentId }) {
         section?.focus({ preventScroll: true });
       }}
     >
-      {gt(
-        "{count, plural, one {{count} standby request needs approval} other {{count} standby requests need approval}}",
-        { count: pending },
-      )}
+      {gt`${plural({ count: pending }, { one: part`${{ count: pending }} standby request needs approval`, other: part`${{ count: pending }} standby requests need approval` })}`}
     </Button>
   );
 }
@@ -113,13 +110,13 @@ function NukoStandbyEnrollments(props: {
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     toastManager.add({
       type: "error",
-      title: gt("Failed to update standby request"),
+      title: gt`Failed to update standby request`,
       description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
     });
   };
 
-  const title = gt("Bots using this machine as standby");
+  const title = gt`Bots using this machine as standby`;
   return (
     <SettingsSection
       id={sectionId(environmentId)}
@@ -129,10 +126,7 @@ function NukoStandbyEnrollments(props: {
         <SettingsRow
           key={enrollment.enrollmentId}
           title={enrollment.name}
-          description={gt("Home: {home} · {status}", {
-            home: enrollment.homeLabel,
-            status: enrollmentStatusLabel(enrollment.status, messages),
-          })}
+          description={gt`Home: ${{ home: enrollment.homeLabel }} · ${{ status: enrollmentStatusLabel(enrollment.status, messages) }}`}
           control={
             <div className="flex items-center gap-2">
               {enrollmentActions(enrollment.status).map((action) => (

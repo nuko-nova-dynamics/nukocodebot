@@ -129,7 +129,7 @@ export function NukoStandbyChat(props: {
         <View className="self-start">
           <Button
             size="compact"
-            label={gt("Back to home view")}
+            label={gt`Back to home view`}
             onPress={() => setComposer((current) => ({ ...current, chosen: false }))}
           />
         </View>
@@ -142,7 +142,7 @@ export function NukoStandbyChat(props: {
         {view.data?.summary == null || view.data.summary === "" ? null : (
           <View className="gap-1 rounded-2xl border border-border px-3 py-2">
             <Text textRole="footnote" className="text-foreground-muted">
-              {gt("Where the chat stood when home was last copied")}
+              {gt`Where the chat stood when home was last copied`}
             </Text>
             <Text selectable className="text-base text-foreground">
               {view.data.summary}
@@ -161,17 +161,17 @@ export function NukoStandbyChat(props: {
             </View>
             {entry.status !== "uncertain" ? (
               <Text textRole="footnote" className="text-foreground-muted">
-                {gt("Sending")}
+                {gt`Sending`}
               </Text>
             ) : (
               <View className="gap-2">
                 <Text textRole="footnote" className="text-warning-foreground">
-                  {gt("Not confirmed. The standby may or may not have it.")}
+                  {gt`Not confirmed. The standby may or may not have it.`}
                 </Text>
                 <View className="flex-row gap-2">
                   <Button
                     size="compact"
-                    label={gt("Send again")}
+                    label={gt`Send again`}
                     disabled={!accepts}
                     onPress={() => {
                       setComposer((current) => resumeStandbySend(current, entry.messageId));
@@ -181,7 +181,7 @@ export function NukoStandbyChat(props: {
                   <Button
                     size="compact"
                     tone="text"
-                    label={gt("Move back to draft")}
+                    label={gt`Move back to draft`}
                     onPress={() =>
                       setComposer((current) => discardStandbySend(current, entry.messageId))
                     }
@@ -199,14 +199,14 @@ export function NukoStandbyChat(props: {
       )}
       <View className="flex-row items-end gap-2 px-4" style={{ paddingBottom: bottomInset + 16 }}>
         <TextInput
-          accessibilityLabel={gt("Message")}
+          accessibilityLabel={gt`Message`}
           multiline
           value={composer.draft}
           onChangeText={(draft) => setComposer((current) => ({ ...current, draft }))}
           className="max-h-40 min-h-[44px] flex-1 rounded-2xl bg-secondary px-3 py-2 text-base text-foreground"
         />
         <Button
-          label={gt("Send")}
+          label={gt`Send`}
           disabled={!accepts || composer.draft.trim() === ""}
           onPress={submit}
         />
@@ -223,15 +223,12 @@ export function NukoStandbyOffer(props: { readonly threadRef: ScopedThreadRef })
   return (
     <View className="gap-2 px-4 pb-3">
       <Notice
-        message={gt(
-          "Home is not reachable. {name} can answer from its standby; your draft stays here.",
-          { name: copy.name },
-        )}
+        message={gt`Home is not reachable. ${{ name: copy.name }} can answer from its standby; your draft stays here.`}
         icon="exclamationmark.triangle"
         floating
       />
       <View className="self-start">
-        <Button size="compact" label={gt("Use standby")} onPress={() => setChosen(true)} />
+        <Button size="compact" label={gt`Use standby`} onPress={() => setChosen(true)} />
       </View>
     </View>
   );
@@ -249,7 +246,7 @@ export function NukoStandbyRecovery(props: { readonly threadRef: ScopedThreadRef
   if (!hasHeldStandbyText(composer)) return null;
   return (
     <ScrollView
-      accessibilityLabel={gt("Standby chat")}
+      accessibilityLabel={gt`Standby chat`}
       className="max-h-40"
       contentContainerClassName="gap-3 px-4 pb-3"
       keyboardShouldPersistTaps="handled"
@@ -257,18 +254,18 @@ export function NukoStandbyRecovery(props: { readonly threadRef: ScopedThreadRef
     >
       {composer.draft === "" ? null : (
         <View className="gap-1">
-          <Text className="font-t3-medium">{gt("Standby draft")}</Text>
+          <Text className="font-t3-medium">{gt`Standby draft`}</Text>
           <Text selectable>{composer.draft}</Text>
           <View className="flex-row gap-2">
             <Button
               size="compact"
-              label={gt("Copy")}
+              label={gt`Copy`}
               onPress={() => copyTextWithHaptic(composer.draft)}
             />
             <Button
               size="compact"
               tone="text"
-              label={gt("Clear")}
+              label={gt`Clear`}
               onPress={() => setComposer((current) => ({ ...current, draft: "" }))}
             />
           </View>
@@ -283,15 +280,15 @@ export function NukoStandbyRecovery(props: { readonly threadRef: ScopedThreadRef
             accessibilityLiveRegion="polite"
           >
             {entry.status === "uncertain"
-              ? gt("Not confirmed. The standby may or may not have it.")
-              : gt("Sending")}
+              ? gt`Not confirmed. The standby may or may not have it.`
+              : gt`Sending`}
           </Text>
           {entry.status === "uncertain" ? (
             <View className="self-start">
               <Button
                 size="compact"
                 tone="text"
-                label={gt("Move back to draft")}
+                label={gt`Move back to draft`}
                 onPress={() =>
                   setComposer((current) => discardStandbySend(current, entry.messageId))
                 }

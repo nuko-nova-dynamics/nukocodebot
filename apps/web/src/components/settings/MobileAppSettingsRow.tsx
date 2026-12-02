@@ -34,7 +34,7 @@ export function MobileAppSettingsRow() {
   return (
     <SettingsRow
       {...searchableSetting("mobile-app")}
-      description={gt("Connect to your server from your phone or tablet.")}
+      description={gt`Connect to your server from your phone or tablet.`}
       control={
         <div className="flex items-center gap-2">
           {publishedStores.map(({ label, store, url, Icon }) => (
@@ -55,7 +55,7 @@ export function MobileAppSettingsRow() {
                       size={128}
                       level="M"
                       marginSize={1}
-                      title={gt("{store} link", { store })}
+                      title={gt`${{ store }} link`}
                     />
                   </div>
                   <Button
