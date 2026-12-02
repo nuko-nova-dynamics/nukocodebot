@@ -1,6 +1,6 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { nukoWorkerToolsBatches, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
@@ -19,6 +19,7 @@ import {
 import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
 import { BotNotes } from "./BotNotes";
 import { NukoBotPanel } from "~/nuko/botUi/NukoBotPanel"; // nuko: header, Activity, Library and Settings tabs
+import { useNukoWorkerTools } from "~/nuko/botUi/workerTools"; // nuko: the tools a Bot handed each worker
 import { useBotBoard } from "./useBotBoard";
 
 const STATUS_DOT = {
@@ -31,20 +32,31 @@ function WorkerRow(props: {
   thread: EnvironmentThreadShell;
   status: keyof typeof STATUS_DOT;
   onOpen: (threadRef: ScopedThreadRef) => void;
+  handed?: ReadonlyArray<string> | undefined; // nuko:
 }) {
   const gt = useGT();
   const project = useProject(scopeProjectRef(props.thread.environmentId, props.thread.projectId));
   const projectName = project?.isScratch ? gt("No project") : (project?.title ?? null);
+  const handed = props.handed ?? []; // nuko:
   return (
     <li>
       <ThreadDetailsControl
+        multiline={handed.length > 0} // nuko:
         onClick={() => props.onOpen(scopeThreadRef(props.thread.environmentId, props.thread.id))}
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
           <span aria-hidden className={cn("size-1.5 rounded-full", STATUS_DOT[props.status])} />
         </span>
-        <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
-          {props.thread.title}
+        {/* nuko: the Bot's own tools this worker was handed, under its title. */}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 truncate")}>
+            {props.thread.title}
+          </span>
+          {handed.length === 0 ? null : (
+            <span className="block min-w-0 truncate text-xs font-normal text-muted-foreground">
+              {gt("Tools: {names}", { names: handed.join(", ") })}
+            </span>
+          )}
         </span>
         {projectName === null ? null : (
           <span className="max-w-1/3 shrink-0 truncate text-xs font-normal text-muted-foreground">
@@ -56,18 +68,53 @@ function WorkerRow(props: {
   );
 }
 
-function WorkerRows(props: {
-  status: keyof typeof STATUS_DOT;
-  workers: ReadonlyArray<EnvironmentThreadShell>;
+type WorkerEntry = {
+  readonly thread: EnvironmentThreadShell;
+  readonly status: keyof typeof STATUS_DOT;
+};
+
+const entries = (status: keyof typeof STATUS_DOT, workers: ReadonlyArray<EnvironmentThreadShell>) =>
+  workers.map((thread): WorkerEntry => ({ thread, status }));
+
+// nuko: each batch of rows on screen asks for what its workers were handed.
+function WorkerRowsBatch(props: {
+  botRef: ScopedThreadRef;
+  rows: ReadonlyArray<WorkerEntry>;
   onOpen: (threadRef: ScopedThreadRef) => void;
 }) {
-  return props.workers.map((thread) => (
-    <WorkerRow key={thread.id} thread={thread} status={props.status} onOpen={props.onOpen} />
+  const handed = useNukoWorkerTools(
+    props.botRef,
+    props.rows.map((row) => row.thread),
+  );
+  return props.rows.map(({ thread, status }) => (
+    <WorkerRow
+      key={thread.id}
+      thread={thread}
+      status={status}
+      onOpen={props.onOpen}
+      handed={handed.get(thread.id)}
+    />
+  ));
+}
+
+function WorkerRows(props: {
+  botRef: ScopedThreadRef; // nuko:
+  rows: ReadonlyArray<WorkerEntry>;
+  onOpen: (threadRef: ScopedThreadRef) => void;
+}) {
+  return nukoWorkerToolsBatches(props.rows).map((rows) => (
+    <WorkerRowsBatch
+      key={rows[0]?.thread.id}
+      botRef={props.botRef}
+      rows={rows}
+      onOpen={props.onOpen}
+    />
   ));
 }
 
 /** Workers that need you or are working stay in view; finished ones fold away, like lineage. */
 function BotWorkers(props: {
+  botRef: ScopedThreadRef; // nuko:
   board: ReturnType<typeof useBotBoard>;
   onOpen: (threadRef: ScopedThreadRef) => void;
 }) {
@@ -78,8 +125,11 @@ function BotWorkers(props: {
     <div>
       {needsYou.length + working.length === 0 ? null : (
         <ul aria-label={gt("Active workers")} className="m-0 list-none p-0">
-          <WorkerRows status="needsYou" workers={needsYou} onOpen={props.onOpen} />
-          <WorkerRows status="working" workers={working} onOpen={props.onOpen} />
+          <WorkerRows
+            botRef={props.botRef}
+            rows={[...entries("needsYou", needsYou), ...entries("working", working)]}
+            onOpen={props.onOpen}
+          />
         </ul>
       )}
       {done.length === 0 ? null : (
@@ -108,7 +158,11 @@ function BotWorkers(props: {
               aria-label={gt("Finished workers")}
               className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0"
             >
-              <WorkerRows status="done" workers={done} onOpen={props.onOpen} />
+              <WorkerRows
+                botRef={props.botRef}
+                rows={entries("done", done)}
+                onOpen={props.onOpen}
+              />
             </ul>
           ) : null}
         </>
@@ -144,7 +198,7 @@ export function BotBoardPanel(
           workers={
             workerCount === 0 ? null : (
               <ThreadDetailsSection headingId="bot-board-workers" title={gt("Workers")}>
-                <BotWorkers board={board} onOpen={open} />
+                <BotWorkers botRef={props.threadRef} board={board} onOpen={open} />
               </ThreadDetailsSection>
             )
           }

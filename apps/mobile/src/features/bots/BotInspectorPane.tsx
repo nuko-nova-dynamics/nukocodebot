@@ -14,6 +14,7 @@ import {
   type BotFilesReadResult,
   type BotNote,
   type BotNoteSummary,
+  nukoWorkerToolsBatches,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, T, useGT } from "gt-react-native";
@@ -55,6 +56,7 @@ import { NukoBotProfile, useNukoBotDetailsFacts } from "../nuko/details/NukoBotP
 import { NukoBackGuardContext, useNukoBackGuardHolder } from "../nuko/details/backGuard"; // nuko:
 import { NukoBotStandbySection } from "../nuko/standby/NukoBotStandbySection"; // nuko:
 import { nukoBotPageScrollRef, useNukoRoutineFocus } from "../nuko/routines/routineFocus"; // nuko:
+import { useNukoWorkerTools } from "../nuko/workers/workerTools"; // nuko: the tools a Bot handed each worker
 
 type OpenNote = { readonly kind: "new" } | { readonly kind: "note"; readonly slug: string };
 
@@ -497,14 +499,19 @@ function WorkersSection(props: {
   const [doneOpen, setDoneOpen] = useState(false);
   const { needsYou, working, done } = useBotBoard(props.botRef);
   if (needsYou.length + working.length + done.length === 0) return null;
-  const rows = (status: keyof typeof STATUS_DOT_CLASS, workers: typeof done) =>
-    workers.map((thread) => (
-      <WorkerRow key={thread.id} thread={thread} status={status} onOpen={props.onOpen} />
+  // nuko: rows on screen ask for what their workers were handed, a batch at a time.
+  const rows = (entries: ReadonlyArray<WorkerEntry>) =>
+    nukoWorkerToolsBatches(entries).map((batch) => (
+      <WorkerRowsBatch
+        key={batch[0]?.thread.id}
+        botRef={props.botRef}
+        rows={batch}
+        onOpen={props.onOpen}
+      />
     ));
   return (
     <ListSection title={gt("Workers")}>
-      {rows("needsYou", needsYou)}
-      {rows("working", working)}
+      {rows([...workerEntries("needsYou", needsYou), ...workerEntries("working", working)])}
       {done.length === 0 ? null : (
         <ListActionRow
           icon={doneOpen ? "chevron.down" : "chevron.right"}
@@ -512,15 +519,46 @@ function WorkersSection(props: {
           onPress={() => setDoneOpen(!doneOpen)}
         />
       )}
-      {doneOpen ? rows("done", done) : null}
+      {doneOpen ? rows(workerEntries("done", done)) : null}
     </ListSection>
   );
+}
+
+type WorkerEntry = {
+  readonly thread: EnvironmentThreadShell;
+  readonly status: keyof typeof STATUS_DOT_CLASS;
+};
+
+const workerEntries = (
+  status: keyof typeof STATUS_DOT_CLASS,
+  workers: ReadonlyArray<EnvironmentThreadShell>,
+) => workers.map((thread): WorkerEntry => ({ thread, status }));
+
+function WorkerRowsBatch(props: {
+  readonly botRef: ScopedThreadRef;
+  readonly rows: ReadonlyArray<WorkerEntry>;
+  readonly onOpen: (threadRef: ScopedThreadRef) => void;
+}) {
+  const handed = useNukoWorkerTools(
+    props.botRef,
+    props.rows.map((row) => row.thread),
+  );
+  return props.rows.map(({ thread, status }) => (
+    <WorkerRow
+      key={thread.id}
+      thread={thread}
+      status={status}
+      onOpen={props.onOpen}
+      handed={handed.get(thread.id)}
+    />
+  ));
 }
 
 function WorkerRow(props: {
   readonly thread: EnvironmentThreadShell;
   readonly status: keyof typeof STATUS_DOT_CLASS;
   readonly onOpen: (threadRef: ScopedThreadRef) => void;
+  readonly handed?: ReadonlyArray<string> | undefined; // nuko:
 }) {
   const gt = useGT();
   const project = useProject(scopeProjectRef(props.thread.environmentId, props.thread.projectId));
@@ -529,6 +567,12 @@ function WorkerRow(props: {
     <ListRow
       leading={<View className={cn("size-2 rounded-full", STATUS_DOT_CLASS[props.status])} />}
       label={props.thread.title}
+      // nuko: the Bot's own tools this worker was handed.
+      description={
+        props.handed === undefined || props.handed.length === 0
+          ? undefined
+          : gt("Tools: {names}", { names: props.handed.join(", ") })
+      }
       detail={projectName}
       onPress={() =>
         props.onOpen({ environmentId: props.thread.environmentId, threadId: props.thread.id })

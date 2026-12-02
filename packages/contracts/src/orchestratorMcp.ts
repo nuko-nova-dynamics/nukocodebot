@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import { NukoChatOutputFields, NukoMessageSeenFields } from "./nuko/botChat.ts"; // nuko:
 import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
+import { NukoBotWorkerToolNames } from "./nuko/botTools.ts"; // nuko:
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
@@ -203,6 +204,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  botTools: Schema.optional(NukoBotWorkerToolNames), // nuko: a Bot's child gets only what it hands
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 

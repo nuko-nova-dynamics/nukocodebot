@@ -61,6 +61,15 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   tool cannot wait for an idle moment, so it queues the change in memory and
   [`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts) applies it once the Bot has no
   turn running, unless Julio saved its tools since; the stored names always match the live session.
+- A worker gets only the entries its Bot hands it in `botTools` on `t3_thread_launch` or
+  `delegate_task`, stored by worker thread in `nuko_worker_grants` as kind, name and source, so a
+  same-named entry added later is not picked up. The grant is written before the thread exists
+  because the worker's first turn starts asynchronously right after the commit; a launch that fails
+  before its thread exists deletes it, and a fresh attempt with the same `clientRequestId` replaces
+  it, so a retry never inherits a failed attempt's grant. It is re-checked against the Bot's list at
+  each session start (`subjectOf` in
+  [`nuko/botTools/service.ts`](../../apps/server/src/nuko/botTools/service.ts)). Grouping is not used
+  for this: the user can regroup threads, and a worker must not gain the Bot's accounts that way.
 - Workers are `groupedUnderThreadId`, one level deep. Threads a thread launches join its group, so a
   Bot's launches become its workers, in whatever project each one names.
 - Memory is `<base>/bots/thread-<id>/`: `preferences.md` (the user's instructions) and one file per

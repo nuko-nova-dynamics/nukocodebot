@@ -104,6 +104,12 @@ secret, Failing, Not found or Can't run on Pi, with the reason under it, and **C
 once more. The iPhone shows the list read-only. You can also ask the Bot in its chat, or give
 a new Bot its tools when you ask another Bot to create it.
 
+A Bot's workers get none of these unless the Bot hands them over. When it starts a worker, it names
+the tools that task needs, and the worker gets exactly those; a worker the Bot launched shows
+which on its row in the Bot's **Workers** list. Workers read code, issues and web pages, and text there can try to
+steer them, so a task that needs no account of yours never gets one. Workers still get everything
+their machine and project give every session.
+
 If a name is missing on the machine, the Bot still answers, without it. Its chat says once which
 one and why, its page shows the reason, and the Bot appears in **Needs you** (in the list only, with
 no notification). When a task needs a missing one the Bot says so and stops instead of working

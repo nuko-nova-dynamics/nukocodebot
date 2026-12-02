@@ -12,6 +12,7 @@ import {
   nukoReportsTo,
   nukoRestoreRepair,
   NukoOpenWorkItem,
+  type NukoBotTools,
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
   type OrchestrationV2ServerCommand,
@@ -455,6 +456,14 @@ export const NukoMemoryReadFields = {
   ...NukoMemoryReadGoalFields,
   /** Threads you started or handed work to that you still owe Julio a result for. */
   openWork: Schema.optional(Schema.Array(NukoOpenWorkItem)),
+  /** Your own skills, MCP servers and secrets by name. A worker gets only those you hand it. */
+  tools: Schema.optional(
+    Schema.Struct({
+      skills: Schema.optional(Schema.Array(Schema.String)),
+      mcpServers: Schema.optional(Schema.Array(Schema.String)),
+      secrets: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
 };
 
 const chainBot = (bot: NukoNamedChainBot) => ({
@@ -500,5 +509,22 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
     ...nukoMemoryReadGoals(me, roster),
     ...nukoMemoryReadOpenWork(me.botConfig?.openWork),
     ...(me.botConfig?.actsForMe === true ? { actsForMe: true as const } : {}),
+    ...nukoMemoryReadTools(self.botConfig.tools),
   };
 });
+
+/** The Bot's own names, which it hands to a worker by name in `t3_thread_launch`'s `botTools`. */
+const nukoMemoryReadTools = (tools: NukoBotTools | undefined) => {
+  const skills = (tools?.skills ?? []).map((ref) => ref.name);
+  const mcpServers = (tools?.mcpServers ?? []).map((ref) => ref.name);
+  const secrets = tools?.secrets ?? [];
+  return skills.length + mcpServers.length + secrets.length === 0
+    ? {}
+    : {
+        tools: {
+          ...(skills.length === 0 ? {} : { skills }),
+          ...(mcpServers.length === 0 ? {} : { mcpServers }),
+          ...(secrets.length === 0 ? {} : { secrets }),
+        },
+      };
+};

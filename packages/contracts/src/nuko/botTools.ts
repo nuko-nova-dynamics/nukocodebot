@@ -54,7 +54,7 @@ const nukoSameToolSource = (left: NukoBotToolSource, right: NukoBotToolSource): 
   (left.kind !== "project" ||
     (right.kind === "project" && nukoSameProject(left.project, right.project)));
 
-const nukoSameToolRef = (left: NukoBotToolRef, right: NukoBotToolRef): boolean =>
+export const nukoSameToolRef = (left: NukoBotToolRef, right: NukoBotToolRef): boolean =>
   left.name === right.name && nukoSameToolSource(left.from, right.from);
 
 /** Whether a Bot names nothing, so its sessions start exactly as before this setting. */
@@ -184,6 +184,44 @@ export type NukoBotToolChoice = typeof NukoBotToolChoice.Type;
 
 export const NukoBotToolsInspectInput = Schema.Struct({ threadId: ThreadId });
 export type NukoBotToolsInspectInput = typeof NukoBotToolsInspectInput.Type;
+
+/**
+ * `botTools` on `t3_thread_launch` and `delegate_task`: which of the Bot's own names a worker may
+ * get. `skill:`, `mcp:` or `secret:` before a name picks one kind when it is more than one.
+ */
+export const NukoBotWorkerToolNames = Schema.Array(ToolName)
+  .check(
+    Schema.isMaxLength(
+      NUKO_BOT_TOOL_SKILLS_MAX + NUKO_BOT_TOOL_SERVERS_MAX + NUKO_BOT_TOOL_SECRETS_MAX,
+    ),
+  )
+  .annotate({
+    description:
+      "Bots only: names from your own skills, MCP servers and secrets this task needs. The worker gets exactly these, none otherwise.",
+  });
+
+const NUKO_BOT_WORKER_TOOLS_ASK_MAX = 500;
+
+/** `workerThreadIds`: the Bot's workers a client shows, so it asks again when the set changes. */
+export const NukoBotWorkerToolsInput = Schema.Struct({
+  threadId: ThreadId,
+  workerThreadIds: Schema.Array(ThreadId).check(Schema.isMaxLength(NUKO_BOT_WORKER_TOOLS_ASK_MAX)),
+});
+
+/** Rows split into runs short enough for one `workerTools` ask each. */
+export const nukoWorkerToolsBatches = <T>(
+  rows: ReadonlyArray<T>,
+): ReadonlyArray<ReadonlyArray<T>> =>
+  Array.from({ length: Math.ceil(rows.length / NUKO_BOT_WORKER_TOOLS_ASK_MAX) }, (_, index) =>
+    rows.slice(index * NUKO_BOT_WORKER_TOOLS_ASK_MAX, (index + 1) * NUKO_BOT_WORKER_TOOLS_ASK_MAX),
+  );
+export type NukoBotWorkerToolsInput = typeof NukoBotWorkerToolsInput.Type;
+
+/** What each worker was handed. Workers handed nothing are left out. */
+export const NukoBotWorkerTools = Schema.Struct({
+  workers: Schema.Array(Schema.Struct({ threadId: ThreadId, names: Schema.Array(Schema.String) })),
+});
+export type NukoBotWorkerTools = typeof NukoBotWorkerTools.Type;
 
 export const NukoBotToolsInspection = Schema.Struct({
   environmentId: EnvironmentId,

@@ -46,6 +46,16 @@ import {
 import { nukoLoginPath } from "../loginPath.ts";
 import { routineRunOwner } from "../routines/routineStore.ts";
 import {
+  ensureWorkerToolsTable,
+  forgetWorkerTools,
+  listWorkerTools,
+  nukoGrantedTools,
+  nukoHandedTools,
+  nukoHandRefusal,
+  readWorkerTools,
+  saveWorkerTools,
+} from "./workerTools.ts";
+import {
   NUKO_CONFIG_PROVIDERS,
   nukoProjectInventory,
   nukoProviderConfigServers,
@@ -506,9 +516,17 @@ export const layer = Layer.effect(
     const linkSkills = (threadId: ThreadId, links: NukoResolvedBotTools["skillLinks"]) =>
       linking.withPermits(1)(linkSkillsUnlocked(threadId, links));
 
+    if (Option.isSome(sql))
+      yield* ensureWorkerToolsTable(sql.value).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not create the table of workers' handed tools.", { cause }),
+        ),
+      );
+
     /**
-     * Whose names a thread's session gets: a Bot's own, or for a routine run its Bot's. A webhook
-     * run carries text from outside, so it keeps only skills unless its routine allows servers.
+     * Whose names a thread's session gets: a Bot's own, for a routine run its Bot's, and for a
+     * worker only those its Bot handed it. A webhook run carries text from outside, so it keeps
+     * only skills unless its routine allows servers.
      */
     const subjectOf = Effect.fn("Nuko.botToolsSubject")(function* (
       thread: OrchestrationV2AppThread,
@@ -519,7 +537,18 @@ export const layer = Layer.effect(
       const owner = yield* routineRunOwner(sql.value, thread.id).pipe(
         Effect.orElseSucceed(() => null),
       );
-      if (owner === null) return undefined;
+      if (owner === null) {
+        const handed = yield* readWorkerTools(sql.value, thread.id).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (handed === null) return undefined;
+        const bot = yield* projections
+          .findThread(handed.botThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!nukoIsBot(bot, true)) return undefined;
+        // Checked against the Bot's list now, so an entry it has dropped since is gone here too.
+        return { bot, tools: nukoGrantedTools(bot.botConfig.tools, handed.tools), run: true };
+      }
       const bot = yield* projections
         .findThread(owner.botThreadId)
         .pipe(Effect.orElseSucceed(() => null));
@@ -891,6 +920,79 @@ export const layer = Layer.effect(
         return Effect.void;
       });
 
+    const handToWorker: NukoBotToolsService["Service"]["handToWorker"] = Effect.fn(
+      "Nuko.handBotToolsToWorker",
+    )(function* (input) {
+      const names = [...new Set(input.names.map((name) => name.trim()))].filter(
+        (name) => name !== "",
+      );
+      if (Option.isNone(sql)) {
+        if (names.length === 0) return;
+        return yield* new NukoBotChatError({
+          message: "This server can't record a worker's tools. No thread was created.",
+        });
+      }
+      const record = (tools: NukoBotTools | undefined) =>
+        (tools === undefined
+          ? forgetWorkerTools(sql.value, input.workerThreadId)
+          : Effect.flatMap(DateTime.now, (now) =>
+              saveWorkerTools(sql.value, {
+                threadId: input.workerThreadId,
+                botThreadId: input.botThreadId,
+                tools,
+                at: DateTime.formatIso(now),
+              }),
+            )
+        ).pipe(
+          Effect.mapError(
+            () =>
+              new NukoBotChatError({
+                message: "Could not record the worker's tools. No thread was created.",
+              }),
+          ),
+        );
+      // A fresh attempt handing nothing clears what a failed attempt of it may have left.
+      if (names.length === 0) return yield* record(undefined);
+      const bot = yield* projections
+        .findThread(input.botThreadId)
+        .pipe(Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })));
+      if (!nukoIsBot(bot, true))
+        return yield* new NukoBotChatError({
+          message: "Only a Bot hands its own tools to a worker. No thread was created.",
+        });
+      const refusal = nukoHandRefusal(bot.botConfig.tools, names);
+      if (refusal !== null) return yield* new NukoBotChatError({ message: refusal });
+      yield* record(nukoHandedTools(bot.botConfig.tools, names).tools);
+    });
+
+    const forgetUnlaunchedWorker: NukoBotToolsService["Service"]["forgetUnlaunchedWorker"] =
+      Effect.fn("Nuko.forgetUnlaunchedWorker")(function* (workerThreadId) {
+        if (Option.isNone(sql)) return;
+        const thread = yield* projections
+          .findThread(workerThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (thread !== null) return;
+        yield* forgetWorkerTools(sql.value, workerThreadId).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not drop the tools of a worker that never started.", {
+              cause,
+            }),
+          ),
+        );
+      });
+
+    const workerTools: NukoBotToolsService["Service"]["workerTools"] = Effect.fn(
+      "Nuko.botWorkerTools",
+    )(function* (input) {
+      if (Option.isNone(sql)) return { workers: [] };
+      const workers = yield* listWorkerTools(sql.value, input.threadId, input.workerThreadIds).pipe(
+        Effect.mapError(
+          () => new NukoBotChatError({ message: "Could not read the workers' tools." }),
+        ),
+      );
+      return { workers };
+    });
+
     return NukoBotToolsService.of({
       prepare,
       sessionTools,
@@ -902,6 +1004,9 @@ export const layer = Layer.effect(
       toolsNeedYouUpdate,
       loadSkill,
       inspect,
+      handToWorker,
+      forgetUnlaunchedWorker,
+      workerTools,
     });
   }),
 );

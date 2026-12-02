@@ -1770,3 +1770,49 @@ it.effect("a project update or create that is refused tells the agent why", () =
     expect(dropped.at(-1)?.result).toMatchObject({ code: "invalid_request" });
   }),
 );
+
+// nuko: only a Bot may hand a worker tools; anyone else is refused before a thread starts.
+it.effect("refuses botTools from a caller that is not a Bot, and starts nothing", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const callerThread = {
+      id: ThreadId.make("thread:plain"),
+      projectId: ProjectId.make("project:client-target"),
+      modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+      activeRunId: "run:plain",
+      archivedAt: null,
+      deletedAt: null,
+      lineage: { parentThreadId: null },
+      botConfig: null,
+    } as unknown as OrchestrationV2ThreadShell;
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+      callerThread,
+    });
+    const result = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+      Effect.flatMap((toolkit) =>
+        toolkit
+          .handle("t3_thread_launch", {
+            projectId,
+            title: "Worker",
+            modelSelection,
+            botTools: ["linear"],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies)),
+      ),
+      Effect.map((collected) => collected.at(-1)?.result),
+    );
+    expect(result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("botTools is for a Bot"),
+    });
+    expect(launched).toHaveLength(0);
+  }),
+);

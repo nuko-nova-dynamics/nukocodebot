@@ -6,6 +6,8 @@ import type {
   NukoBotToolsInspectInput,
   NukoBotToolsInspection,
   NukoBotToolsNeedYou,
+  NukoBotWorkerTools,
+  NukoBotWorkerToolsInput,
   OrchestrationV2AppThread,
   ProviderInstanceId,
   ThreadId,
@@ -21,7 +23,7 @@ import type { NukoResolvedBotTools } from "./resolve.ts";
 export interface NukoPreparedBotTools extends NukoResolvedBotTools {
   /** The folder to add to the session so Claude loads the linked skills; absent when none. */
   readonly skillsRoot: string | undefined;
-  /** A routine run working for its Bot, which reads carried skills from their folders. */
+  /** A routine run or worker acting for its Bot, which reads carried skills from their folders. */
   readonly run?: boolean | undefined;
 }
 
@@ -104,6 +106,22 @@ export class NukoBotToolsService extends Context.Service<
     readonly toolsNeedYouUpdate: (
       threadId: ThreadId,
     ) => Effect.Effect<Option.Option<NukoBotToolsNeedYou | null>, NukoBotChatError>;
+    /**
+     * Records which entries of its own list a Bot hands a worker it is about to start, replacing
+     * what a failed attempt of the same launch left. Refuses names not on the Bot's list and bare
+     * names that are more than one kind on it. Not called for a replay of an accepted launch.
+     */
+    readonly handToWorker: (input: {
+      readonly botThreadId: ThreadId;
+      readonly workerThreadId: ThreadId;
+      readonly names: ReadonlyArray<string>;
+    }) => Effect.Effect<void, NukoBotChatError>;
+    /** Drops what was recorded for a worker whose launch failed before its thread existed. */
+    readonly forgetUnlaunchedWorker: (workerThreadId: ThreadId) => Effect.Effect<void>;
+    /** What each of these workers of the Bot was handed. */
+    readonly workerTools: (
+      input: NukoBotWorkerToolsInput,
+    ) => Effect.Effect<NukoBotWorkerTools, NukoBotChatError>;
     /** `tools`: names to check instead of the saved ones; server callers only. */
     readonly inspect: (
       input: NukoBotToolsInspectInput,

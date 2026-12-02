@@ -2747,6 +2747,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     }),
   );
 
+  // nuko: a Bot's delegate_task hands its child the named tools, recorded under the child's id.
   it.effect("gives a worktree child in a project whose folder holds several repositories", () =>
     Effect.gen(function* () {
       // A plain project folder: Git finds no repository at its root, only in a/ and b/.

@@ -2,6 +2,8 @@ import { nukoWorkerReplyFields } from "../nuko/workerReplies.ts"; // nuko:
 import { nukoAgentText } from "@t3tools/contracts"; // nuko:
 import { nukoBotTurn, nukoIncomingBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoMessageSeenOnItems } from "../nuko/botChat/seen.ts"; // nuko:
+import { nukoHandToolsAroundLaunch } from "../nuko/botTools/handTools.ts"; // nuko:
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator"; // nuko:
 import {
   CommandId,
   type RunId,
@@ -2986,9 +2988,16 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        // nuko: a worker on another machine can't be handed the Bot's tools yet.
+        const { botTools, ...forwarded } = input;
+        if (botTools !== undefined && botTools.length > 0)
+          return yield* failure(
+            "invalid_request",
+            "botTools is for a Bot handing its own tools to a worker on the Bot's machine. Omit botTools. No thread was created.",
+          );
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
-          ...input,
+          ...forwarded,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
@@ -3115,6 +3124,7 @@ const make = Effect.gen(function* () {
         };
       }
       const parentNodeId = parentRun.rootNodeId;
+      const nukoChildThreadId = IdAllocator.derive.delegatedTaskThread({ commandId }); // nuko:
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -3152,6 +3162,13 @@ const make = Effect.gen(function* () {
                       `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                     ),
               ),
+              nukoHandToolsAroundLaunch(
+                parent.thread,
+                nukoChildThreadId,
+                input.botTools,
+                isRetryOfAcceptedDelegation,
+                threadManagement.hasReceipt(commandId),
+              ), // nuko:
             );
           const taskEvent = result.storedEvents.find(
             (stored) =>

@@ -1,6 +1,6 @@
 # A Bot's skills and tools on any provider, model and machine
 
-Design for Julio's review, written 2026-12-01. Packages 1 to 4 are built (routines follow their Bot's model, a machine name means the machine, skills carried by Nuko, an MCP decision for every provider), package 5 (a missing tool no longer stops the turn, and each tool has a real status), and package 8's first half (routine runs and heartbeats get the Bot's tools); the rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
+Design for Julio's review, written 2026-12-01. Packages 1 to 4 are built (routines follow their Bot's model, a machine name means the machine, skills carried by Nuko, an MCP decision for every provider), package 5 (a missing tool no longer stops the turn, and each tool has a real status), and package 8 (routine runs and heartbeats get the Bot's tools, and workers get the ones the Bot hands them by name); the rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
 
 Two words used throughout. A **provider** is the agent program that runs a Bot's turns: Claude, Codex, OpenCode, Cursor, or an agent that speaks ACP (Agent Client Protocol, the common protocol Kiro, fx and the registry agents use). An **MCP server** is a program or web address that gives an agent extra tools, such as Linear or Sentry.
 
@@ -346,6 +346,8 @@ Smallest first. Each is one pull request and updates the docs it makes wrong: `d
 - Routine runs and heartbeats resolve the Bot's names for their own machine and provider. Outside-event routines get servers and secrets only with **Use the Bot's servers and secrets** on.
 - The Bot's launch and delegate calls take an optional list of its own tool names. The Bot rules gain one line: hand a worker a tool only when its task needs it.
 - Accept when: a clock routine calls a tool on the Bot's server; a webhook routine cannot until the switch is on; a worker launched without names has none of the Bot's tools, and with names has exactly those; evals cover both rules.
+- Found while building it: the Bot rules line is left out. Every wording tried dropped `nuko-bot-launches-change` from about 5/10 to 0/30 on Sonnet 5.5, and the two worker-tools eval cases pass 10/10 with the `botTools` parameter description alone.
+- Found while building it: a worker started with `delegate_task` gets its handed tools, but delegated children are not on the Workers board yet, so their handed names show only once they are (follow-up).
 
 **9. Other machines.**
 

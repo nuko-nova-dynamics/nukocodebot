@@ -347,3 +347,35 @@ it.effect("counts a routine run's failed starts on the run, not on its Bot", () 
     }),
   ),
 );
+
+it.effect("gives a worker exactly what its Bot handed it, and nothing without a grant", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const worker = (id: string) =>
+        ({
+          id: ThreadId.make(id),
+          lineage: { parentThreadId: null },
+          modelSelection: on(claudeA),
+        }) as unknown as OrchestrationV2AppThread;
+      const handed = worker("worker:handed");
+      const plain = worker("worker:plain");
+      others.set(handed.id, handed);
+      others.set(plain.id, plain);
+      yield* service.handToWorker({
+        botThreadId: githubOnly.id,
+        workerThreadId: handed.id,
+        names: ["github"],
+      });
+      const refused = yield* service
+        .handToWorker({ botThreadId: githubOnly.id, workerThreadId: plain.id, names: ["linear"] })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "linear");
+      const names = (thread: OrchestrationV2AppThread) =>
+        service
+          .prepare(thread, on(claudeA))
+          .pipe(Effect.map((prepared) => prepared.servers.map((server) => server.name)));
+      assert.deepEqual(yield* names(handed), ["github"]);
+      assert.deepEqual(yield* names(plain), []);
+    }),
+  ),
+);
