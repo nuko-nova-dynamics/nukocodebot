@@ -2,9 +2,9 @@
 Description=Schedule Nuko catch-up
 
 [Timer]
-# Each six-hour cycle catches up once; a run that skipped or waits on its agent retries here.
-OnCalendar=*:15/30
-Persistent=true
+# One catch-up a night; a run that skipped or waits on its agent retries every 30 minutes.
+OnCalendar=*-*-* 01..06:00,30:00
+OnCalendar=*-*-* 07:00:00
 
 [Install]
 WantedBy=timers.target

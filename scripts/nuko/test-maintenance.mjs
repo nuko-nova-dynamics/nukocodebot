@@ -100,12 +100,154 @@ NodeTest.test("the fallback starts the routine's agent until one it started fail
   NodeAssert.deepStrictEqual(agentStep(refused, undefined, "2026-12-02T06"), { launch: true });
 });
 
-NodeTest.test("catch-ups run in six-hour cycles from local midnight", () => {
-  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 0, 0)), "2026-12-02T00");
-  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 5, 59)), "2026-12-02T00");
-  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 6, 0)), "2026-12-02T06");
-  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 23, 59)), "2026-12-02T18");
+NodeTest.test("catch-ups run once per local night", () => {
+  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 1, 0)), "2026-12-02T01");
+  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 6, 59)), "2026-12-02T01");
+  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 2, 23, 59)), "2026-12-02T01");
+  // A night that already failed or finished leaves the next one free to run.
+  NodeAssert.strict.equal(catchUpCycle(new Date(2026, 11, 3, 1, 0)), "2026-12-03T01");
 });
+
+/** A bare origin, a checkout whose worktree holds a verified catch-up merge, and a pusher. */
+function publishSandbox() {
+  const sandbox = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-publish-")),
+  );
+  const origin = NodePath.join(sandbox, "origin.git");
+  const repo = NodePath.join(sandbox, "checkout");
+  const pusher = NodePath.join(sandbox, "pusher");
+  git(sandbox, "init", "--bare", "-b", "main", origin);
+  for (const dir of [repo, pusher]) {
+    git(sandbox, "init", "-b", "main", dir);
+    git(dir, "config", "user.name", "Nuko Test");
+    git(dir, "config", "user.email", "nuko@example.test");
+    git(dir, "config", "commit.gpgSign", "false");
+    git(dir, "remote", "add", "origin", origin);
+  }
+  const commit = (cwd, file, text) => {
+    NodeFS.writeFileSync(NodePath.join(cwd, file), text);
+    git(cwd, "add", file);
+    git(cwd, "commit", "-m", `${file}: ${text.trim()}`);
+    return git(cwd, "rev-parse", "HEAD");
+  };
+  const base = commit(repo, "shared.txt", "nuko\n");
+  git(repo, "push", "origin", "main");
+  const upstreamMain = commit(repo, "upstream.txt", "upstream\n");
+  git(repo, "reset", "--hard", base);
+  git(repo, "merge", "--no-ff", "--no-edit", upstreamMain);
+  const merged = git(repo, "rev-parse", "HEAD");
+  git(pusher, "fetch", "origin");
+  git(pusher, "reset", "--hard", "origin/main");
+  /** A worker merges into Nuko main while the catch-up verifies. */
+  const land = (file, text) => {
+    const tip = commit(pusher, file, text);
+    git(pusher, "push", "origin", "main");
+    return tip;
+  };
+  const tip = () => git(origin, "rev-parse", "refs/heads/main");
+  return { sandbox, repo, base, upstreamMain, merged, land, tip };
+}
+
+const publishOptions = (box, absorb) => ({
+  cwd: box.repo,
+  commit: box.merged,
+  base: box.base,
+  upstreamMain: box.upstreamMain,
+  acceptance: undefined,
+  moves: 0,
+  maxMoves: 3,
+  beforePush: () => {},
+  absorb,
+});
+
+NodeTest.test("a catch-up publishes with a lease when Nuko main did not move", async () => {
+  const { publishCatchUp } = await import("./acceptance.ts");
+  const box = publishSandbox();
+  try {
+    const published = await publishCatchUp(
+      publishOptions(box, () => NodeAssert.fail("Main did not move.")),
+    );
+    NodeAssert.deepStrictEqual(published.base, box.base);
+    NodeAssert.strict.equal(box.tip(), box.merged);
+  } finally {
+    NodeFS.rmSync(box.sandbox, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test(
+  "a catch-up merges a Nuko main that moved during verification and verifies again",
+  async () => {
+    const { publishCatchUp } = await import("./acceptance.ts");
+    const { unstaged } = await import("./merge.ts");
+    const box = publishSandbox();
+    try {
+      const landed = box.land("worker.txt", "merged by a worker\n");
+      let raced;
+      const absorbed = [];
+      const published = await publishCatchUp({
+        ...publishOptions(box, async (main, moves) => {
+          absorbed.push({ main, moves });
+          git(box.repo, "merge", "--no-ff", "--no-commit", main);
+          NodeAssert.deepStrictEqual(unstaged(box.repo), []);
+          git(box.repo, "commit", "--no-edit");
+          return { commit: git(box.repo, "rev-parse", "HEAD") };
+        }),
+        // Another worker lands between the fetch and the push, so the first lease goes stale.
+        beforePush: () => {
+          raced ??= box.land("second.txt", "merged by another worker\n");
+        },
+      });
+      NodeAssert.deepStrictEqual(absorbed, [
+        { main: landed, moves: 1 },
+        { main: raced, moves: 2 },
+      ]);
+      NodeAssert.strict.equal(published.base, raced);
+      // Neither the workers' commits nor the catch-up's merge was dropped.
+      NodeAssert.strict.equal(box.tip(), published.commit);
+      for (const parent of [landed, raced, box.merged])
+        git(box.repo, "merge-base", "--is-ancestor", parent, published.commit);
+    } finally {
+      NodeFS.rmSync(box.sandbox, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "a catch-up hands back the conflicts of a moved Nuko main and gives up on a busy one",
+  async () => {
+    const { publishCatchUp } = await import("./acceptance.ts");
+    const { unstaged } = await import("./merge.ts");
+    const box = publishSandbox();
+    try {
+      const landed = box.land("upstream.txt", "a worker's version\n");
+      const published = await publishCatchUp(
+        publishOptions(box, async (main) => {
+          NodeChildProcess.spawnSync(
+            "git",
+            ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", main],
+            { cwd: box.repo },
+          );
+          return { conflicts: unstaged(box.repo) };
+        }),
+      );
+      // A merge with conflicts is not forced; a worker with the merge can resolve it.
+      NodeAssert.deepStrictEqual(published, { conflicts: ["upstream.txt"], base: landed });
+      NodeAssert.strict.equal(box.tip(), landed);
+
+      git(box.repo, "merge", "--abort");
+      await NodeAssert.rejects(
+        publishCatchUp({
+          ...publishOptions(box, () => NodeAssert.fail("Past the limit.")),
+          moves: 3,
+        }),
+        /Nuko main moved 4 times while this catch-up verified/,
+      );
+      NodeAssert.strict.equal(box.tip(), landed);
+    } finally {
+      NodeFS.rmSync(box.sandbox, { recursive: true, force: true });
+    }
+  },
+);
 
 NodeTest.test("translation catalogs merge by key without hand edits", () => {
   const base = {

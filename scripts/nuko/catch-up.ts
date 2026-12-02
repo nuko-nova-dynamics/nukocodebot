@@ -3,10 +3,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
-  acceptanceRef,
   acceptanceRefspec,
   fetchUpstream,
   firstAccepted,
+  publishCatchUp,
   readAcceptance,
   type UpstreamTips,
 } from "./acceptance.ts";
@@ -90,7 +90,12 @@ type Prepared = {
   botPaths?: string[];
   acceptance?: string | undefined;
   verdict?: { tree: string; commit: string; passed: boolean } | null;
+  /** How many times Nuko main moved after `base` and was merged in. */
+  mainMoves?: number;
 };
+
+/** Moves of Nuko main one catch-up merges before it gives up. */
+const maxMainMoves = 3;
 
 let terminal = false;
 let handoff = false;
@@ -118,45 +123,56 @@ await job(
         git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"),
       );
 
+    /**
+     * Merges upstream main, then any newer Nuko main, into the worktree. Returns the paths a merge
+     * left unresolved; it resumes that merge on the next call.
+     */
     async function merge(prepared: Prepared) {
-      const { cwd, base, tips } = prepared;
-      const tip = tips.main;
-      if (ancestor(cwd, tip, "HEAD")) return [];
-      step("Merge upstream main");
-      const prior = git(cwd, "rev-parse", "HEAD");
-      if (!pendingMerge(cwd)) {
-        const mergeArgs = ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", tip];
-        const merging = run(cwd, "git", mergeArgs);
-        if (!pendingMerge(cwd)) {
-          if (merging.status !== 0) throw commandError(cwd, "git", mergeArgs, merging);
-          throw new Error("Git did not leave a pending merge.");
+      const { cwd, tips } = prepared;
+      for (;;) {
+        const pending = pendingMerge(cwd);
+        const tip = pending
+          ? git(cwd, "rev-parse", "MERGE_HEAD")
+          : [tips.main, prepared.base].find((commit) => !ancestor(cwd, commit, "HEAD"));
+        if (!tip) return [];
+        const upstream = tip === tips.main;
+        step(upstream ? "Merge upstream main" : "Merge the newer Nuko main");
+        if (!pending) {
+          const mergeArgs = ["-c", "rerere.enabled=false", "merge", "--no-ff", "--no-commit", tip];
+          const merging = run(cwd, "git", mergeArgs);
+          if (!pendingMerge(cwd)) {
+            if (merging.status !== 0) throw commandError(cwd, "git", mergeArgs, merging);
+            throw new Error("Git did not leave a pending merge.");
+          }
+          // Nuko main owns these paths, so only upstream's changes to them are ignored.
+          if (upstream) {
+            const collisions = preserveOwnedBots(cwd, tip);
+            prepared.botPaths = collisions;
+            save(prepared);
+            result.botPaths = collisions;
+            if (collisions.length > 0) {
+              const message = `Ignored upstream changes at Nuko-owned Bot paths. Report to Julio: ${JSON.stringify(collisions)}`;
+              note(message);
+              console.log(message);
+            }
+          }
+          await resolveMerge(cwd, tip, note);
         }
-        const collisions = preserveOwnedBots(cwd, tip);
-        prepared.botPaths = collisions;
-        save(prepared);
-        result.botPaths = collisions;
-        if (collisions.length > 0) {
-          const message = `Ignored upstream changes at Nuko-owned Bot paths. Report to Julio: ${JSON.stringify(collisions)}`;
-          note(message);
-          console.log(message);
+        const conflicts = unstaged(cwd);
+        if (conflicts.length > 0) {
+          note(`Unresolved paths: ${JSON.stringify(conflicts)}`);
+          return conflicts;
         }
-        await resolveMerge(cwd, tip, note);
+        git(cwd, "add", "-A");
+        try {
+          verifyMigrations(cwd, [prepared.base, "HEAD", tip]);
+        } catch (error) {
+          if (!(error instanceof Error) || error.constructor !== Error) throw error;
+          note(error.message);
+          return [migrationFile];
+        }
+        git(cwd, "commit", "--no-edit");
       }
-      const conflicts = unstaged(cwd);
-      if (conflicts.length > 0) {
-        note(`Unresolved paths: ${JSON.stringify(conflicts)}`);
-        return conflicts;
-      }
-      git(cwd, "add", "-A");
-      try {
-        verifyMigrations(cwd, [base, prior, tip]);
-      } catch (error) {
-        if (!(error instanceof Error) || error.constructor !== Error) throw error;
-        note(error.message);
-        return [migrationFile];
-      }
-      git(cwd, "commit", "--no-edit");
-      return [];
     }
 
     /** The prepared merge and its unresolved paths, or undefined when there is nothing to merge. */
@@ -341,7 +357,24 @@ await job(
       console.log(`Verified tree ${tree}.`);
     }
 
-    function publish(prepared: Prepared) {
+    /** Merges a Nuko main that moved during verification into the merge, and verifies again. */
+    async function absorb(prepared: Prepared, main: string, moves: number) {
+      // An agent can resolve the merge or fix a check and publish again, so only the fallback
+      // records a failure here.
+      terminal = action === "fallback";
+      note(`Nuko main moved from ${prepared.base} to ${main}. Merging it and verifying again.`);
+      prepared.base = main;
+      prepared.mainMoves = moves;
+      prepared.verdict = null;
+      save(prepared);
+      const conflicts = await merge(prepared);
+      if (conflicts.length > 0) return { conflicts };
+      await verify(prepared);
+      return { commit: prepared.verdict!.commit };
+    }
+
+    /** Publishes the verified merge; returns paths a newer Nuko main left unresolved. */
+    async function publish(prepared: Prepared) {
       const { cwd, base, tips, verdict } = prepared;
       step("Check the verified tree");
       if (!verdict?.passed) throw new Error("Verify must pass before publishing.");
@@ -357,39 +390,58 @@ await job(
       result.commit = commit;
       if (dryRun) {
         note(`Dry run verified ${tree} without publishing it.`);
-        return;
+        return [];
       }
 
       terminal = true;
       step("Publish accepted merge to Nuko main");
-      idle();
       assertRemote(cwd, "origin", sandbox);
-      const record = { commit, upstream: { main: tips.main } };
-      // Installed update timers still require this field. Both keys identify the same main tip.
-      const compatibleRecord = { commit, upstream: { ...record.upstream, bots: tips.main } };
-      const acceptance = git(
+      const published = await publishCatchUp({
         cwd,
-        "commit-tree",
-        tree,
-        "-p",
         commit,
-        ...(prepared.acceptance ? ["-p", prepared.acceptance] : []),
-        "-m",
-        JSON.stringify(compatibleRecord),
-      );
-      git(
-        cwd,
-        "push",
-        "--atomic",
-        `--force-with-lease=refs/heads/main:${base}`,
-        `--force-with-lease=${acceptanceRef}:${prepared.acceptance ?? ""}`,
-        "origin",
-        `${commit}:refs/heads/main`,
-        `${acceptance}:${acceptanceRef}`,
-      );
-      atomicJson(NodePath.join(folder, "accepted.json"), record);
-      note(`Published ${commit} (tree ${tree}).`);
-      console.log(`Published ${commit}.`);
+        base,
+        upstreamMain: tips.main,
+        acceptance: prepared.acceptance,
+        moves: prepared.mainMoves ?? 0,
+        maxMoves: maxMainMoves,
+        beforePush: () => {
+          terminal = true;
+          step("Publish accepted merge to Nuko main");
+          idle();
+        },
+        absorb: (main, moves) => absorb(prepared, main, moves),
+      });
+      if ("conflicts" in published) return published.conflicts;
+      result.commit = published.commit;
+      atomicJson(NodePath.join(folder, "accepted.json"), {
+        commit: published.commit,
+        upstream: { main: tips.main },
+      });
+      note(`Published ${published.commit} (tree ${published.tree}).`);
+      console.log(`Published ${published.commit}.`);
+      return [];
+    }
+
+    /** Starts the catch-up routine's agent for a merge only it can finish. */
+    function handOff(conflicts: readonly string[]) {
+      terminal = true;
+      step("Hand the merge to an agent");
+      if (dryRun) throw new Error("The merge needs an agent, and a dry run does not start one.");
+      const launches = (
+        NodeFS.existsSync(launchFile) ? json<{ launches: AgentLaunch[] }>(launchFile).launches : []
+      ).filter((launch) => launch.cycle === cycle);
+      const started = launches.at(-1)?.threadId;
+      const attemptFile = started && workerAttempt(started);
+      const attempt =
+        attemptFile && NodeFS.existsSync(attemptFile) ? json<Result>(attemptFile) : undefined;
+      const next = agentStep(launches, attempt, cycle);
+      if (!next.launch) throw next.quiet ? new Skip(next.reason) : new Error(next.reason);
+      launches.push({ cycle, at: new Date().toISOString() });
+      atomicJson(launchFile, { launches });
+      note(`Starting the catch-up routine's agent for ${conflicts.length} unresolved paths.`);
+      // The agent needs the maintenance lock this job holds, so it starts after the job ends.
+      handoff = true;
+      terminal = false;
     }
 
     if (done) {
@@ -407,25 +459,7 @@ await job(
       const { prepared, conflicts } = ready;
       terminal = true;
       if (conflicts.length > 0) {
-        step("Hand the merge to an agent");
-        if (dryRun) throw new Error("The merge needs an agent, and a dry run does not start one.");
-        const launches = (
-          NodeFS.existsSync(launchFile)
-            ? json<{ launches: AgentLaunch[] }>(launchFile).launches
-            : []
-        ).filter((launch) => launch.cycle === cycle);
-        const started = launches.at(-1)?.threadId;
-        const attemptFile = started && workerAttempt(started);
-        const attempt =
-          attemptFile && NodeFS.existsSync(attemptFile) ? json<Result>(attemptFile) : undefined;
-        const next = agentStep(launches, attempt, cycle);
-        if (!next.launch) throw next.quiet ? new Skip(next.reason) : new Error(next.reason);
-        launches.push({ cycle, at: new Date().toISOString() });
-        atomicJson(launchFile, { launches });
-        note(`Starting the catch-up routine's agent for ${conflicts.length} unresolved paths.`);
-        // The agent needs the maintenance lock this job holds, so it starts after the job ends.
-        handoff = true;
-        terminal = false;
+        handOff(conflicts);
         return;
       }
       await verify(prepared);
@@ -438,7 +472,16 @@ await job(
       await verify(state);
       return;
     }
-    publish(state);
+    const conflicts = await publish(state);
+    if (conflicts.length > 0) {
+      if (action === "fallback") {
+        handOff(conflicts);
+        return;
+      }
+      throw new Error(
+        `Nuko main moved, and merging it left unresolved paths in ${state.cwd}: ${JSON.stringify(conflicts)}. Resolve them, then run verify and publish.`,
+      );
+    }
     removeWorktree(repo, state.cwd);
     NodeFS.rmSync(state.scratch, { recursive: true, force: true });
     NodeFS.unlinkSync(stateFile);

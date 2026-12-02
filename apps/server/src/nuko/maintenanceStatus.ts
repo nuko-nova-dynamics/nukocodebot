@@ -36,7 +36,7 @@ const Result = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   botPaths: Schema.optional(Schema.Array(Schema.String)),
   night: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
-  /** The catch-up cycle, such as 2026-12-02T06. Absent from updates and older catch-ups. */
+  /** The catch-up cycle, such as 2026-12-02T01. Absent from updates and older catch-ups. */
   cycle: Schema.optional(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}$/))),
   at: Schema.String,
   status: Schema.Literals(["ok", "failed", "skipped"]),
@@ -68,13 +68,10 @@ const readStatus = Effect.fn("NukoMaintenance.readStatus")(function* <A>(
 export type NukoMaintenanceResult = typeof Result.Type;
 
 /**
- * The six-hour catch-up cycle a local time falls in, as scripts/nuko/maintenance.ts names it. A
- * record from before cycles ran once a night, early in the day's first cycle.
+ * The nightly catch-up cycle a local time falls in, as scripts/nuko/maintenance.ts names it. A
+ * record from before cycles ran once a night; one from six-hour cycles names its hour.
  */
-const catchUpCycle = (date: DateTime.Zoned) => {
-  const hour = Math.floor(DateTime.getPart(date, "hour") / 6) * 6;
-  return `${DateTime.formatIsoDate(date)}T${String(hour).padStart(2, "0")}`;
-};
+const catchUpCycle = (date: DateTime.Zoned) => `${DateTime.formatIsoDate(date)}T01`;
 const cycleOf = (result: NukoMaintenanceResult) => result.cycle ?? `${result.night}T00`;
 
 /** Names one failure notice: a catch-up per cycle, anything else per night. */
