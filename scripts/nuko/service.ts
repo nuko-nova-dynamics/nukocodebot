@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off - Standalone entry point runs before dependencies are installed.
+// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - Standalone entry point runs before dependencies are installed.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -14,7 +14,6 @@ import { installCatchUpRoutine } from "./install-routine.ts";
 import {
   args,
   Skip,
-  assertIdle,
   assertRemote,
   build,
   checked,
@@ -31,9 +30,13 @@ import {
   refspec,
   refreshMaintenance,
   removeWorktree,
+  restartAfterMs,
+  returnRequest,
   run,
+  takeRequest,
   worktree,
   upgradeProbe,
+  waitForIdle,
 } from "./maintenance.ts";
 
 const [action] = process.argv.splice(2, 1);
@@ -181,7 +184,7 @@ if (platform === "win32" && !sandbox && !dryRun) loadWindowsServiceEnv(root);
 await job(
   root,
   "update",
-  async ({ result, step, note, once }) => {
+  async ({ result, step, note, once, adopt }) => {
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
@@ -221,8 +224,6 @@ await job(
     result.upstream = tips;
     verifyUpdate(repo, commit, tips, readAcceptance(repo, root).record?.upstream ?? firstAccepted);
     if (action === "update" && !request) once(commit);
-    step("Check for running threads");
-    if (action === "update") assertIdle(root, dryRun);
     const candidate = worktree(repo, NodePath.join(root, "builds"), commit);
     let keep = false;
     try {
@@ -238,8 +239,24 @@ await job(
         note("Dry run finished before switching builds, removing builds, or restarting Nuko.");
         return;
       }
-      step("Switch Nuko build");
-      if (action === "update") assertIdle(root, false);
+      if (action === "update") {
+        // The tested build waits here for a quiet moment. A tap on Update, or a wait past the
+        // restart time, restarts anyway and the server continues the runs it cut short.
+        let restartAt = request === undefined ? Date.now() + restartAfterMs() : Date.now();
+        let adopted = request !== undefined;
+        const moment = await waitForIdle(root, step, {
+          restartAt: () => restartAt,
+          poll: () => {
+            const next = adopted ? undefined : takeRequest(root, commit, process.ppid);
+            if (next === undefined) return;
+            adopted = true;
+            restartAt = Math.min(restartAt, Date.now());
+            adopt(next);
+          },
+        });
+        if (moment === "restart") note("Restarting while threads run; the server continues them.");
+      }
+      step("Restarting Nuko on the new build");
       const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
       const startedAt = NodeFS.existsSync(stateFile)
         ? json<{ startedAt: string }>(stateFile).startedAt
@@ -280,5 +297,26 @@ await job(
       if (!keep) removeWorktree(repo, candidate);
     }
   },
-  { request, alertOnFailure: action === "update", record: () => !dryRun },
+  {
+    request,
+    alertOnFailure: action === "update",
+    record: () => !dryRun,
+    ...(request && !sandbox
+      ? {
+          requeue: () => {
+            if (returnRequest(root, process.ppid) !== "replaced") return;
+            NodeFS.writeFileSync(
+              NodePath.join(root, "update", `${request}.json`),
+              JSON.stringify({
+                status: "skipped",
+                commit: null,
+                step: null,
+                reason: "A newer update request replaced this one.",
+              }),
+              { mode: 0o600 },
+            );
+          },
+        }
+      : {}),
+  },
 );

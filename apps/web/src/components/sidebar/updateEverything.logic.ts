@@ -503,6 +503,7 @@ export type UpdateRunMachineStatus =
   | "providers"
   | "waiting"
   | "downloading"
+  | "installing"
   | "restarting"
   | "done"
   | "failed";
@@ -534,6 +535,8 @@ export function resolveUpdateRunMachineStatus(
   serverState: ServerUpdateState,
 ): UpdateRunMachineStatus {
   if (machine.result !== null) return machine.result;
+  // nuko: a Nuko server builds and waits for its threads before it restarts.
+  if (serverState.status === "running" && serverState.stage === "installing") return "installing";
   if (machine.handedOffVersion !== null) return "restarting";
   if (phase === "providers" && machine.updatesProviders) return "providers";
   if (machine.server !== null && serverState.status === "running") {
@@ -694,6 +697,7 @@ export const RUN_STATUS_LABELS: Record<UpdateRunMachineStatus, string> = {
   providers: msg("updating providers"),
   waiting: msg("waiting"),
   downloading: msg("downloading"),
+  installing: msg("installing"),
   restarting: msg("restarting"),
   done: msg("done"),
   failed: msg("failed"),

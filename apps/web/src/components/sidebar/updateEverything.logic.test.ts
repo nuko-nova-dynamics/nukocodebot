@@ -9,6 +9,7 @@ import {
   describeUpdateCapsule,
   describeUpdateEverything,
   resolveRestoredRetry,
+  resolveUpdateRunMachineStatus,
   runUpdateEverything,
   type UpdateEverythingMachine,
   type UpdateRunMachine,
@@ -378,6 +379,31 @@ describe("collectRestartingMachines", () => {
     expect(
       collectRestartingMachines(machines, servers, false).map((entry) => entry.environmentId),
     ).toEqual(["alvin", "opted-out", "old"]);
+  });
+});
+
+describe("resolveUpdateRunMachineStatus", () => {
+  it("shows a handed-off Nuko server as installing until it really restarts", () => {
+    const handedOff: UpdateRunMachine = {
+      environmentId: EnvironmentId.make("hermes"),
+      label: "hermes",
+      updatesProviders: false,
+      server: null,
+      handedOffVersion: "a".repeat(40),
+      startedAt: 0,
+      result: null,
+      failure: null,
+      providerFailure: null,
+    };
+    const running = (stage: "installing" | "resuming") =>
+      ({ status: "running", stage, fromVersion: "b", targetVersion: "a" }) as const;
+
+    expect(resolveUpdateRunMachineStatus(handedOff, "servers", running("installing"))).toBe(
+      "installing",
+    );
+    expect(resolveUpdateRunMachineStatus(handedOff, "servers", running("resuming"))).toBe(
+      "restarting",
+    );
   });
 });
 

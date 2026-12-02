@@ -16,6 +16,25 @@ describe("Nuko maintenance results", () => {
     });
   });
 
+  it("still confirms an update after a later update replaced its build", () => {
+    const result = {
+      status: "ok",
+      commit: target,
+      reason: null,
+      step: null,
+      at: "2026-12-02T05:00:00.000Z",
+    } as const;
+    const later = "c".repeat(40);
+    expect(
+      nukoUpdateOutcome(id, target, later, result, Date.parse("2026-12-02T05:30:00Z")),
+    ).toMatchObject({
+      status: "committed",
+    });
+    expect(
+      nukoUpdateOutcome(id, target, installed, result, Date.parse("2026-12-02T04:00:00Z")),
+    ).toBeUndefined();
+  });
+
   it("reports a refused switch and a failed launch without waiting for a restart", () => {
     expect(
       nukoUpdateOutcome(id, target, installed, {

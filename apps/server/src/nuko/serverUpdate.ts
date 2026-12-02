@@ -1,4 +1,6 @@
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import {
   ServerSelfUpdateError,
   type ExecutionEnvironmentDescriptor,
@@ -14,6 +16,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as ProcessRunner from "../processRunner.ts";
+import { isProcessAlive } from "../serverRuntimeState.ts";
 
 const commitPattern = /^[0-9a-f]{40}$/;
 // An app's own package version, such as 0.1.21 or 0.1.22-nightly.3, means "this server's newest".
@@ -24,6 +27,7 @@ const resultSchema = Schema.Struct({
   commit: Schema.NullOr(Schema.String),
   reason: Schema.NullOr(Schema.String),
   step: Schema.NullOr(Schema.String),
+  at: Schema.optionalKey(Schema.String),
 });
 function activeRecord(id: string, targetVersion: string, startedAt: number) {
   return JSON.stringify({ id, targetVersion, startedAt });
@@ -35,8 +39,20 @@ export function nukoUpdateOutcome(
   targetVersion: string,
   commit: string,
   result: typeof resultSchema.Type,
+  startedAt?: number,
 ): ServerSelfUpdateOutcome | undefined {
-  const committed = result.status === "ok" && result.commit === commit && commit === targetVersion;
+  // A server that started after the job began replaced the build that job installed.
+  const replacedLater =
+    startedAt !== undefined &&
+    result.at !== undefined &&
+    Option.match(DateTime.make(result.at), {
+      onNone: () => false,
+      onSome: (at) => startedAt > DateTime.toEpochMillis(at),
+    });
+  const committed =
+    result.status === "ok" &&
+    result.commit === targetVersion &&
+    (commit === targetVersion || replacedLater);
   if (result.status === "ok" && result.commit === targetVersion && !committed) return undefined;
   return {
     id,
@@ -88,6 +104,7 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
   const env = yield* HostProcess.Environment;
   const executable = yield* HostProcess.ExecutablePath;
   const sandbox = env.NUKO_UPDATE_SANDBOX === baseDir;
+  const startedAt = yield* Clock.currentTimeMillis;
   const pointer = path.join(baseDir, "current");
   const installed = yield* (
     platform === "win32"
@@ -198,7 +215,7 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
       ? Effect.undefined
       : fs.readFileString(path.join(baseDir, "update", `${id}.json`)).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(resultSchema))),
-          Effect.map((result) => nukoUpdateOutcome(id, targetVersion, commit, result)),
+          Effect.map((result) => nukoUpdateOutcome(id, targetVersion, commit, result, startedAt)),
           Effect.orElseSucceed(() => undefined),
         );
 
@@ -251,6 +268,34 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
     ),
     Effect.orElseSucceed(() => undefined),
   );
+
+  // A launcher that died with its job (a reboot, a killed task) leaves its claim behind.
+  const recoverAbandonedClaims = fs.readDirectory(folder).pipe(
+    Effect.flatMap((names) =>
+      Effect.forEach(
+        names.flatMap((name) => {
+          const pid = /^claim-(\d+)$/.exec(name)?.[1];
+          return pid !== undefined && !isProcessAlive(Number(pid)) ? [path.join(folder, name)] : [];
+        }),
+        (claim) =>
+          Effect.gen(function* () {
+            const id = (yield* fs.readFileString(claim)).split("\n")[0] ?? "";
+            const result = path.join(folder, `${id}.json`);
+            if (requestPattern.test(id) && !(yield* fs.exists(result))) {
+              yield* fs.writeFileString(
+                result,
+                '{"status":"failed","commit":null,"step":null,"reason":"The Nuko maintenance job stopped before recording a result. Check the service log."}',
+                { mode: 0o600 },
+              );
+            }
+            yield* fs.remove(claim, { force: true });
+          }).pipe(Effect.ignore),
+        { discard: true },
+      ),
+    ),
+    Effect.ignore,
+  );
+  yield* recoverAbandonedClaims;
 
   let pending = false;
   const start = Effect.fn("NukoServerUpdate.start")(function* (
@@ -325,6 +370,13 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
               ],
             }
           : { command: "launchctl", args: ["kickstart", `gui/${uid}/com.nukonova.nuko.update`] };
+    // Taking the request back atomically means no job took it, so this process owns its result.
+    const withdraw = fs.rename(mailbox, `${mailbox}.withdrawn`).pipe(
+      Effect.andThen(fs.remove(`${mailbox}.withdrawn`, { force: true })),
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    let posted = false;
     const task = Effect.gen(function* () {
       yield* fs.makeDirectory(folder, { recursive: true, mode: 0o700 });
       if (yield* readActive) return yield* fail("Another Nuko update is running.", "skipped");
@@ -338,26 +390,53 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
         const temp = path.join(folder, `${updateId}.request`);
         yield* fs.writeFileString(temp, `${updateId}\n${targetVersion}\n`, { mode: 0o600 });
         yield* fs.rename(temp, mailbox);
+        posted = true;
       }
-      const launched = yield* runner.run({
-        ...launch,
-        cwd,
-        timeout: sandbox ? "3 hours" : "15 seconds",
-      });
-      if (launched.code !== 0 && (!sandbox || !(yield* fs.exists(resultPath)))) {
-        if (!sandbox) yield* fs.remove(mailbox, { force: true });
-        return yield* fail(
-          "Could not start or complete the Nuko maintenance job. Check the service log.",
-        );
-      }
-      if (!sandbox) {
-        yield* Effect.sleep("20 seconds");
-        if (yield* fs.exists(mailbox)) {
-          yield* fs.remove(mailbox, { force: true });
-          yield* fail(
-            "The scheduled update job did not accept the request. Check whether it is already running and whether the maintenance scripts are current.",
-            "skipped",
+      if (sandbox) {
+        const launched = yield* runner.run({ ...launch, cwd, timeout: "3 hours" });
+        if (launched.code !== 0 && !(yield* fs.exists(resultPath))) {
+          return yield* fail(
+            "Could not start or complete the Nuko maintenance job. Check the service log.",
           );
+        }
+      } else {
+        // A launch that times out may still have started the job, so only a refusal fails.
+        const launched = yield* runner
+          .run({ ...launch, cwd, timeout: "15 seconds" })
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (launched !== undefined && launched.code !== 0 && (yield* withdraw)) {
+          return yield* fail(
+            "Could not start or complete the Nuko maintenance job. Check the service log.",
+          );
+        }
+        // A scheduled run that is already going takes the request over before it switches builds;
+        // otherwise the next run, started once it ends, reads it. A job blocked by another
+        // maintenance job puts the request back.
+        const deadline = (yield* Clock.currentTimeMillis) + 4 * 3_600_000;
+        const progress = path.join(folder, `${updateId}.progress.json`);
+        yield* Effect.sleep("20 seconds");
+        while (!(yield* fs.exists(resultPath))) {
+          if (!(yield* fs.exists(mailbox))) {
+            yield* recoverAbandonedClaims;
+            yield* Effect.sleep("1 second");
+            continue;
+          }
+          if ((yield* Clock.currentTimeMillis) >= deadline && (yield* withdraw)) {
+            yield* fs.remove(progress, { force: true });
+            return yield* fail(
+              "The scheduled update job did not accept the request. Check whether it is still running and whether the maintenance scripts are current.",
+              "skipped",
+            );
+          }
+          if (!(yield* fs.exists(progress))) {
+            yield* fs.writeFileString(
+              progress,
+              '{"step":"Waiting for another maintenance job to finish"}',
+              { mode: 0o600 },
+            );
+          }
+          yield* runner.run({ ...launch, cwd, timeout: "15 seconds" }).pipe(Effect.ignore);
+          yield* Effect.sleep("30 seconds");
         }
       }
       yield* Effect.repeat(fs.exists(resultPath), {
@@ -366,9 +445,11 @@ export const makeNukoServerUpdate = Effect.fn("NukoServerUpdate.make")(function*
       });
     }).pipe(
       Effect.catchCause(() =>
-        fail("Could not start the Nuko maintenance job. Check the service log.").pipe(
-          Effect.ignore,
-        ),
+        Effect.gen(function* () {
+          // A job that took the request reports its own result.
+          if (posted && !(yield* withdraw)) return;
+          yield* fail("Could not start the Nuko maintenance job. Check the service log.");
+        }).pipe(Effect.ignore),
       ),
       Effect.ensuring(
         Effect.sync(() => {

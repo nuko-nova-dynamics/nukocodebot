@@ -290,3 +290,225 @@ NodeTest.test("the update job deletes its logs older than a week", async () => {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
+
+function busyDatabase(root) {
+  return import("node:sqlite").then(({ DatabaseSync }) => {
+    NodeFS.mkdirSync(NodePath.join(root, "userdata"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(root, "update"), { recursive: true });
+    const db = new DatabaseSync(NodePath.join(root, "userdata", "statev2.sqlite"));
+    db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT);
+      CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, status TEXT);
+      CREATE TABLE orchestration_v2_projection_runtime_requests
+        (thread_id TEXT, kind TEXT, status TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_turn_items
+        (thread_id TEXT, type TEXT, status TEXT, payload_json TEXT);
+      INSERT INTO orchestration_v2_projection_threads VALUES
+        ('one', 'p1'), ('two', 'p2'), ('three', 'p1');
+      INSERT INTO orchestration_v2_projection_runs VALUES
+        ('one', 'running'), ('one', 'queued'), ('two', 'waiting'), ('three', 'completed');`);
+    return db;
+  });
+}
+
+NodeTest.test(
+  "the switch waits for threads to finish and counts down to a restart that continues them",
+  async () => {
+    const { job, takeRequest, waitForIdle } = await import("./maintenance.ts");
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-wait-"));
+    const commit = "a".repeat(40);
+    const id = "nuko-00000000-0000-4000-8000-000000000002";
+    try {
+      const db = await busyDatabase(root);
+      NodeFS.writeFileSync(NodePath.join(root, "update", "request"), `${id}\n${"b".repeat(40)}\n`);
+      NodeAssert.strict.equal(takeRequest(root, commit, 4242), undefined);
+      // Another commit's request stays in the mailbox for the run that installs it.
+      NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "request")), true);
+      NodeAssert.strict.equal(
+        NodeFS.existsSync(NodePath.join(root, "update", "claim-4242")),
+        false,
+      );
+
+      const shown = [];
+      let checks = 0;
+      const moment = await waitForIdle(root, (name) => shown.push(name), {
+        restartAt: () => Date.now() + 10 * 60_000,
+        every: 1,
+        poll: () => {
+          checks += 1;
+          if (checks === 2) {
+            db.exec(
+              "UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE thread_id = 'two'",
+            );
+          }
+          if (checks === 3)
+            db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed'");
+        },
+      });
+      NodeAssert.strict.equal(moment, "idle");
+      NodeAssert.strict.deepEqual(shown, [
+        "Waiting for 2 running threads (switching in ~10 min)",
+        "Waiting for 1 running thread (switching in ~10 min)",
+      ]);
+
+      db.exec(
+        "UPDATE orchestration_v2_projection_runs SET status = 'running' WHERE thread_id = 'one'",
+      );
+      NodeFS.writeFileSync(NodePath.join(root, "update", "request"), `${id}\n${commit}\n`);
+      let restartAt = Date.now() + 10 * 60_000;
+      await job(root, "update", async ({ step, adopt }) => {
+        step("Test migration on a copy of the database");
+        NodeAssert.strict.equal(
+          await waitForIdle(root, step, {
+            restartAt: () => restartAt,
+            every: 1,
+            poll: () => {
+              const next = takeRequest(root, commit, 4242);
+              if (next === undefined) return;
+              restartAt = Date.now();
+              adopt(next);
+            },
+          }),
+          "restart",
+        );
+        step("Restarting Nuko on the new build");
+      });
+      db.close();
+      NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "request")), false);
+      NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "claim-4242")), true);
+      NodeAssert.strict.equal(json(NodePath.join(root, "update", `${id}.json`)).status, "ok");
+      NodeAssert.strict.equal(
+        NodeFS.existsSync(NodePath.join(root, "update", `${id}.progress.json`)),
+        false,
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test("a thread the server would not continue keeps the switch waiting", async () => {
+  const { continuesAfterRestart, waitForIdle } = await import("./maintenance.ts");
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-optout-"));
+  try {
+    (await busyDatabase(root)).close();
+    const settings = NodePath.join(root, "userdata", "settings.json");
+    NodeAssert.strict.equal(continuesAfterRestart(root, ["p1", "p2"]), true);
+    NodeFS.writeFileSync(
+      settings,
+      JSON.stringify({
+        continueThreadsAfterServerUpdate: false,
+        projectSettingsOverrides: { p1: { continueThreadsAfterServerUpdate: true } },
+      }),
+    );
+    NodeAssert.strict.equal(continuesAfterRestart(root, ["p1"]), true);
+    NodeAssert.strict.equal(continuesAfterRestart(root, ["p1", "p2"]), false);
+
+    const shown = [];
+    await NodeAssert.rejects(
+      waitForIdle(root, (name) => shown.push(name), { restartAt: () => 0, every: 1, limit: 5 }),
+      /after 2 hours/,
+    );
+    NodeAssert.strict.deepEqual([...new Set(shown)], ["Waiting for 2 running threads to finish"]);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test("a thread waiting on an approval or a secret keeps the switch waiting", async () => {
+  const { busyThreads, waitForIdle } = await import("./maintenance.ts");
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-approval-"));
+  try {
+    const db = await busyDatabase(root);
+    db.exec(`INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+      ('one', 'command_approval', 'pending', '{"responseCapability":{"type":"live"}}'),
+      ('two', 'command_approval', 'pending', '{"responseCapability":{"type":"message"}}'),
+      ('two', 'dynamic_tool_call', 'pending', '{"responseCapability":{"type":"live"}}');`);
+    NodeAssert.strict.deepEqual(busyThreads(root), [
+      { project: "p1", waiting: true },
+      { project: "p2", waiting: false },
+    ]);
+    db.exec(`DELETE FROM orchestration_v2_projection_runtime_requests;
+      INSERT INTO orchestration_v2_projection_turn_items VALUES
+        ('two', 'secret_request', 'running', '{"secretStatus":"pending"}');`);
+    NodeAssert.strict.deepEqual(
+      busyThreads(root).map((thread) => thread.waiting),
+      [false, true],
+    );
+    db.close();
+    await NodeAssert.rejects(
+      waitForIdle(root, () => {}, { restartAt: () => 0, every: 1, limit: 5 }),
+      /after 2 hours/,
+    );
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test(
+  "a button request blocked by another maintenance job goes back to its mailbox",
+  async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { job } = await import("./maintenance.ts");
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-requeue-"));
+    const id = "nuko-00000000-0000-4000-8000-000000000003";
+    try {
+      const holder = new DatabaseSync(NodePath.join(root, "maintenance.sqlite"));
+      holder.exec("BEGIN EXCLUSIVE");
+      let requeued = 0;
+      await job(root, "update", async () => NodeAssert.fail("ran while locked"), {
+        request: id,
+        requeue: () => (requeued += 1),
+      });
+      holder.close();
+      NodeAssert.strict.equal(requeued, 1);
+      NodeAssert.strict.equal(
+        NodeFS.existsSync(NodePath.join(root, "update", `${id}.json`)),
+        false,
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "the Unix wrapper records a failure for a request its job claimed and then died",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    const { spawnSync } = await import("node:child_process");
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-claimed-"));
+    const id = "nuko-00000000-0000-4000-8000-000000000004";
+    try {
+      const maintenance = NodePath.join(root, "maintenance");
+      const update = NodePath.join(root, "update");
+      NodeFS.mkdirSync(maintenance);
+      NodeFS.mkdirSync(update);
+      NodeFS.copyFileSync(
+        NodePath.join(import.meta.dirname, "update.sh"),
+        NodePath.join(maintenance, "update.sh"),
+      );
+      // Stands in for a scheduled job that claims a tap arriving while it builds, then is killed
+      // before it records a result.
+      const fake = NodePath.join(maintenance, "fake-node.sh");
+      NodeFS.writeFileSync(
+        fake,
+        `#!/bin/bash\nprintf '%s\\n%s\\n' ${id} ${"a".repeat(40)} > "${update}/request"\n` +
+          `mv "${update}/request" "${update}/claim-$PPID"\nkill -9 $$\n`,
+        { mode: 0o700 },
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(maintenance, "runtime.sh"),
+        `nuko_load_service_env() { return 0; }\nnuko_maintenance_node() { echo "${fake}"; }\n`,
+      );
+      const launched = spawnSync("bash", [NodePath.join(maintenance, "update.sh")]);
+      NodeAssert.notStrictEqual(launched.status, 0);
+      NodeAssert.strict.equal(json(NodePath.join(update, `${id}.json`)).status, "failed");
+      NodeAssert.deepStrictEqual(
+        NodeFS.readdirSync(update).filter((name) => name.startsWith("claim-")),
+        [],
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

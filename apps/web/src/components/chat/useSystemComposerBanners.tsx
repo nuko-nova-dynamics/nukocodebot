@@ -264,7 +264,8 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         description:
           serverUpdateState.status === "failed"
             ? serverUpdateState.message
-            : serverUpdateStageLabel(serverUpdateState.stage, messages),
+            : (serverUpdateState.nukoStep ??
+              serverUpdateStageLabel(serverUpdateState.stage, messages)),
         actions: !updateFailed ? (
           disconnectAction
         ) : !versionMismatch ||

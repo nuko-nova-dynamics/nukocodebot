@@ -89,11 +89,12 @@ export function OutdatedServerUpdateSection({
         </Text>
         <Text className="text-sm text-foreground-muted">
           {state.status === "running"
-            ? state.stage === "resuming"
-              ? gt("Restarting and reconnecting…")
-              : state.stage === "installing"
-                ? gt("Installing update…")
-                : gt("Downloading update…")
+            ? (state.nukoStep ??
+              (state.stage === "resuming"
+                ? gt("Restarting and reconnecting…")
+                : state.stage === "installing"
+                  ? gt("Installing update…")
+                  : gt("Downloading update…")))
             : release
               ? release.targetVersion
                 ? gt("Version {version} is available.", { version: release.targetVersion })

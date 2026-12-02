@@ -403,17 +403,21 @@ export async function job(
     step: (name: string) => void;
     note: (message: string) => void;
     once: (key: string) => void;
+    adopt: (request: string) => void;
   }) => Promise<void>,
   {
     alertOnFailure = true,
     record = () => true,
     observe,
     request,
+    requeue,
   }: {
     alertOnFailure?: boolean;
     record?: (result: Result) => boolean;
     request?: string | undefined;
     observe?: (result: Result) => void;
+    /** Returns a button request to its mailbox while another job holds the lock. */
+    requeue?: () => void;
   } = {},
 ) {
   const folder = NodePath.join(root, kind);
@@ -424,6 +428,8 @@ export async function job(
     .map((part) => String(part).padStart(2, "0"))
     .join("-");
   const id = request ?? NodeCrypto.randomUUID();
+  // A scheduled run can take over a button request for the commit it is installing.
+  let requestId = request;
   const logPath = NodePath.join(folder, `${at.replaceAll(":", "-")}-${id}.log`);
   const result: Result = {
     at,
@@ -462,6 +468,12 @@ export async function job(
       lock.exec("BEGIN EXCLUSIVE");
     } catch (error) {
       if ((error as { errcode?: number }).errcode !== 5) throw error;
+      if (requeue) {
+        // The server starts the job again once the other one ends.
+        requeue();
+        NodeFS.rmSync(logPath, { force: true });
+        return;
+      }
       throw new Skip("Another maintenance job is running.");
     }
     // The updater runs every 10 minutes, so its logs are kept for a week.
@@ -482,7 +494,14 @@ export async function job(
         step: (name) => {
           result.step = name;
           note(name);
-          if (request) atomicJson(NodePath.join(folder, `${id}.progress.json`), { step: name });
+          if (requestId)
+            atomicJson(NodePath.join(folder, `${requestId}.progress.json`), { step: name });
+        },
+        adopt: (next) => {
+          requestId = next;
+          note(`Took over update request ${next}.`);
+          if (result.step)
+            atomicJson(NodePath.join(folder, `${next}.progress.json`), { step: result.step });
         },
         once: (target) => {
           if (NodeFS.existsSync(completedFile)) {
@@ -505,7 +524,7 @@ export async function job(
     observe?.(result);
     const persist = record(result);
     if (persist) atomicJson(NodePath.join(folder, "last.json"), result);
-    if (request) atomicJson(NodePath.join(folder, `${id}.json`), result);
+    if (requestId) atomicJson(NodePath.join(folder, `${requestId}.json`), result);
     if (
       persist &&
       alertOnFailure &&
@@ -523,9 +542,10 @@ export async function job(
   } catch (error) {
     fail(error);
     note(result.reason!);
-    if (request) atomicJson(NodePath.join(folder, `${id}.json`), result);
+    if (requestId) atomicJson(NodePath.join(folder, `${requestId}.json`), result);
   }
-  if (request) NodeFS.rmSync(NodePath.join(folder, `${id}.progress.json`), { force: true });
+  if (requestId)
+    NodeFS.rmSync(NodePath.join(folder, `${requestId}.progress.json`), { force: true });
   if (result.reason) console.error([result.step, result.reason].filter(Boolean).join(": "));
   console.log(logPath);
 }
@@ -550,19 +570,150 @@ export function databasePath(root: string) {
   return NodePath.join(root, "userdata", "statev2.sqlite");
 }
 
+const busyRuns = `FROM orchestration_v2_projection_runs r
+    JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+    WHERE r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+      AND r.thread_id IS NOT ?`;
+
+// A restart cancels these instead of continuing them (RestartContinuation.restartContinuationBlocked).
+const awaitsPerson = `EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+      WHERE q.thread_id = r.thread_id AND q.status = 'pending'
+        AND q.kind NOT IN ('dynamic_tool_call', 'auth_refresh')
+        AND json_extract(q.payload_json, '$.responseCapability.type') IS NOT 'message')
+    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+      WHERE i.thread_id = r.thread_id AND i.type = 'secret_request'
+        AND json_extract(i.payload_json, '$.secretStatus') = 'pending')`;
+
+/** Threads that have an active or queued run, apart from `routineThread`, with their project
+ * and whether one waits on an approval or secret that a restart would cancel. */
+export function busyThreads(root: string, routineThread?: string) {
+  using db = new NodeSqlite.DatabaseSync(databasePath(root), { readOnly: true, timeout: 2_000 });
+  return db
+    .prepare(
+      `SELECT r.thread_id AS thread, t.project_id AS project, MAX(${awaitsPerson}) AS waiting
+      ${busyRuns} GROUP BY r.thread_id`,
+    )
+    .all(routineThread ?? null)
+    .map((row) => ({ project: String(row.project), waiting: Number(row.waiting) === 1 }));
+}
+
 export function assertIdle(root: string, allowMissing: boolean, routineThread?: string) {
-  const file = databasePath(root);
-  if (allowMissing && !NodeFS.existsSync(file)) return;
-  using db = new NodeSqlite.DatabaseSync(file, { readOnly: true, timeout: 2_000 });
-  if (
-    db
-      .prepare(`SELECT 1 FROM orchestration_v2_projection_runs
-    WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
-      AND thread_id IS NOT ? LIMIT 1`)
-      .get(routineThread ?? null)
-  ) {
+  if (allowMissing && !NodeFS.existsSync(databasePath(root))) return;
+  if (busyThreads(root, routineThread).length > 0)
     throw new Skip("A thread has an active or queued run.");
+}
+
+/** Whether the server continues these projects' runs after a restart (on unless turned off). */
+export function continuesAfterRestart(root: string, projects: readonly string[]) {
+  type Settings = {
+    continueThreadsAfterServerUpdate?: boolean;
+    projectSettingsOverrides?: Record<string, { continueThreadsAfterServerUpdate?: boolean }>;
+  };
+  let settings: Settings = {};
+  try {
+    settings = json<Settings>(NodePath.join(root, "userdata", "settings.json"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
   }
+  const global = settings.continueThreadsAfterServerUpdate !== false;
+  return projects.every(
+    (project) =>
+      settings.projectSettingsOverrides?.[project]?.continueThreadsAfterServerUpdate ?? global,
+  );
+}
+
+export function waitingForThreads(threads: number, minutes?: number) {
+  const count = threads === 1 ? "1 running thread" : `${threads} running threads`;
+  if (minutes === undefined) return `Waiting for ${count} to finish`;
+  return minutes <= 1
+    ? `Waiting for ${count} (switching in under a minute)`
+    : `Waiting for ${count} (switching in ~${minutes} min)`;
+}
+
+/** Restart minutes from NUKO_UPDATE_RESTART_AFTER_MINUTES, 20 by default. */
+export function restartAfterMs(env = process.env) {
+  const minutes = Number(env.NUKO_UPDATE_RESTART_AFTER_MINUTES ?? 20);
+  return Number.isFinite(minutes) && minutes >= 0 ? minutes * 60_000 : 20 * 60_000;
+}
+
+/**
+ * Waits for a quiet moment to switch builds, showing why it waits. Once `restartAt()` passes,
+ * it returns while threads still run if the server continues them after the restart. Threads
+ * it would not continue keep the switch waiting; after `limit` the update is skipped.
+ * `poll` runs before each check.
+ */
+export async function waitForIdle(
+  root: string,
+  step: (name: string) => void,
+  {
+    restartAt = () => Date.now() + restartAfterMs(),
+    poll = () => {},
+    every = 5_000,
+    limit = 2 * 3_600_000,
+  }: {
+    restartAt?: () => number;
+    poll?: () => void;
+    every?: number;
+    limit?: number;
+  } = {},
+) {
+  const deadline = Date.now() + limit;
+  let shown: string | undefined;
+  for (;;) {
+    poll();
+    const threads = busyThreads(root);
+    if (threads.length === 0) return "idle" as const;
+    const resumable =
+      threads.every((thread) => !thread.waiting) &&
+      continuesAfterRestart(
+        root,
+        threads.map((thread) => thread.project),
+      );
+    const left = restartAt() - Date.now();
+    if (resumable && left <= 0) return "restart" as const;
+    if (!resumable && Date.now() >= deadline)
+      throw new Skip("A thread still had an active or queued run after 2 hours.");
+    const label = waitingForThreads(
+      threads.length,
+      resumable ? Math.ceil(left / 60_000) : undefined,
+    );
+    if (label !== shown) step(label);
+    shown = label;
+    await NodeTimersPromises.setTimeout(every);
+  }
+}
+
+/** The button request a launcher claimed: its mailbox, renamed so exactly one process owns it.
+ * The launcher records a failure for it if its job dies without a result. */
+export function claimFile(root: string, launcher: number) {
+  return NodePath.join(root, "update", `claim-${launcher}`);
+}
+
+/** Claims the pending button request for `commit`, if there is one. */
+export function takeRequest(root: string, commit: string, launcher: number) {
+  const mailbox = NodePath.join(root, "update", "request");
+  const claim = claimFile(root, launcher);
+  if (NodeFS.existsSync(claim)) return undefined;
+  try {
+    NodeFS.renameSync(mailbox, claim);
+  } catch {
+    return undefined;
+  }
+  const [request, target] = NodeFS.readFileSync(claim, "utf8").split(/\r?\n/);
+  if (request && /^nuko-[a-f0-9-]{36}$/.test(request) && target === commit) return request;
+  // Another commit's request waits for the run that installs it.
+  returnRequest(root, launcher);
+  return undefined;
+}
+
+/** Puts a claimed request back in the mailbox, unless a newer one is already there. */
+export function returnRequest(root: string, launcher: number) {
+  const mailbox = NodePath.join(root, "update", "request");
+  const claim = claimFile(root, launcher);
+  if (!NodeFS.existsSync(claim)) return "gone" as const;
+  if (NodeFS.existsSync(mailbox)) return "replaced" as const;
+  NodeFS.renameSync(claim, mailbox);
+  return "returned" as const;
 }
 
 export function build(cwd: string) {

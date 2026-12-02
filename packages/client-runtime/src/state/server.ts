@@ -1111,11 +1111,11 @@ export function createServerEnvironmentAtoms<R, E>(
         fromVersion: source.installedCommit,
         targetVersion: active.targetVersion,
         updateId: active.id,
-        ...(active.stillRunning
-          ? { nukoStep: mFallback(msg("Update is still running.")) }
-          : active.step === undefined
-            ? {}
-            : { nukoStep: active.step }),
+        ...(active.step !== undefined
+          ? { nukoStep: active.step }
+          : active.stillRunning
+            ? { nukoStep: mFallback(msg("Update is still running.")) }
+            : {}),
       };
     }).pipe(Atom.withLabel(`environment-data:server:update-state-value:${environmentId}`)),
   );
