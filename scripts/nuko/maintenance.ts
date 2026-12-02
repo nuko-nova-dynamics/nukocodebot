@@ -399,7 +399,7 @@ class AlreadyFinished extends Error {}
 export function routineMissReason(attempt: Result | undefined, night: string): string {
   const prefix = "The merge needed an agent, and";
   if (attempt?.night !== night)
-    return `${prefix} no catch-up routine run reached the script tonight.`;
+    return `${prefix} no catch-up routine attempt was recorded tonight.`;
   const reason = attempt.reason ?? "no reason recorded";
   if (attempt.status === "skipped") return `${prefix} the routine skipped it: ${reason}`;
   if (attempt.status === "failed")

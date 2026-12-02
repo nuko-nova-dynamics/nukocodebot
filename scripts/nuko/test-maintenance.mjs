@@ -32,10 +32,10 @@ NodeTest.test("the fallback says what tonight's routine did with an unfinished m
     ...fields,
   });
   const night = "2026-12-02";
-  NodeAssert.match(routineMissReason(undefined, night), /no catch-up routine run reached/);
+  NodeAssert.match(routineMissReason(undefined, night), /no catch-up routine attempt was recorded/);
   NodeAssert.match(
     routineMissReason(attempt({ night: "2026-12-01", status: "skipped" }), night),
-    /no catch-up routine run reached/,
+    /no catch-up routine attempt was recorded/,
   );
   NodeAssert.match(
     routineMissReason(
