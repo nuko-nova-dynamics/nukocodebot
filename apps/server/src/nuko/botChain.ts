@@ -422,6 +422,8 @@ export const NukoMemoryReadFields = {
   name: Schema.optional(Schema.String),
   /** Julio gave you `name` when he created you: keep it. */
   named: Schema.optional(Schema.Literal(true)),
+  /** Julio picked your look when he created you: keep it. */
+  avatarPicked: Schema.optional(Schema.Literal(true)),
   title: Schema.optional(Schema.String),
   chief: Schema.optional(Schema.Boolean),
   reportsTo: Schema.optional(ChainBot),
@@ -466,6 +468,7 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   return {
     name: me.name,
     ...(me.botConfig?.named === true ? { named: true as const } : {}),
+    ...(me.botConfig?.avatarPicked === true ? { avatarPicked: true as const } : {}),
     ...(me.botConfig?.title === undefined ? {} : { title: me.botConfig.title }),
     ...(nukoChief(roster)?.id === me.id ? { chief: true } : {}),
     ...(manager === undefined ? {} : { reportsTo: chainBot(manager) }),

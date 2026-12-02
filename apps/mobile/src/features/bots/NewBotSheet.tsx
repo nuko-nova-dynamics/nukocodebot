@@ -112,6 +112,8 @@ export function NewBotRouteScreen() {
   const create = useAtomCommand(botFilesEnvironment.create, { reportFailure: false });
   const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
   const [avatar, setAvatarChoice] = useState(randomBotAvatarChoice);
+  // The random first look is not Julio's pick; any tap in the chooser is, even on the shown look.
+  const [avatarPicked, setAvatarPicked] = useState(false);
   const [name, setName] = useState("");
   const { themeAppearance } = useAppearancePreferences();
   const look = botAvatarFor("new-bot", avatar);
@@ -126,6 +128,7 @@ export function NewBotRouteScreen() {
     const given = name.trim();
     const nukoChain = {
       ...(given === "" ? {} : { named: true as const }),
+      ...(avatarPicked ? { avatarPicked: true as const } : {}),
       ...(home === undefined ? {} : { homeProject: { environmentId, projectId: home.id } }),
     };
     const result = await create({
@@ -224,7 +227,10 @@ export function NewBotRouteScreen() {
             threadId="new-bot"
             value={avatar}
             disabled={pending}
-            onChange={setAvatarChoice}
+            onChange={(choice) => {
+              setAvatarChoice(choice);
+              setAvatarPicked(true);
+            }}
             centered
           />
         </ListSection>
