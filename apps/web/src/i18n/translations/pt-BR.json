@@ -22773,6 +22773,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Desfazer",
   "3c943ec748266aaa": "Tentar novamente",
+  "c4dbde01688b1be8": [
+    "Atualizado. Memória compartilhada para todos os Bots: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "Atualizado e salvo na memória compartilhada para todos os Bots.",
+  "17f1d06c620af2e7": [
+    "Atualizado. Não foi salvo na memória compartilhada: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -22796,6 +22811,8 @@
     },
     " linhas das suas instruções."
   ],
+  "73a3aeb080c64c9f": "O que você disse cada vez:",
+  "41b680486d9a3d52": "Uma regra para todos os Bots: Atualizar também a salva na memória compartilhada.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Atualizar",
   "870af6b844cabc9f": [

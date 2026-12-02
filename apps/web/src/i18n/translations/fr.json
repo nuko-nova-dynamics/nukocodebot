@@ -22872,6 +22872,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Annuler",
   "3c943ec748266aaa": "Réessayer",
+  "c4dbde01688b1be8": [
+    "Mis à jour. Mémoire partagée pour chaque Bot : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "Mis à jour et enregistré dans la mémoire partagée pour chaque Bot.",
+  "17f1d06c620af2e7": [
+    "Mis à jour. Non enregistré dans la mémoire partagée : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -22895,6 +22910,8 @@
     },
     " lignes de ses instructions."
   ],
+  "73a3aeb080c64c9f": "Ce que vous avez dit chaque fois :",
+  "41b680486d9a3d52": "Une règle pour chaque Bot : Mettre à jour l’enregistre aussi dans la mémoire partagée.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Mettre à jour",
   "870af6b844cabc9f": [

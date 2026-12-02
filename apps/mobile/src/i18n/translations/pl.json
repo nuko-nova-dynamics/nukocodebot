@@ -14081,6 +14081,9 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "fd6c23be81dcfe37": ["Zaktualizowano. Pamięć wspólna dla każdego Bota: ", ["note"]],
+  "6b5592e390c9d66e": "Zaktualizowano i zapisano w pamięci wspólnej dla każdego Bota.",
+  "06dd7a9f979a2bcf": ["Zaktualizowano. Nie zapisano w pamięci wspólnej: ", ["note"]],
   "a0b69ac009286985": "Updated. These are its instructions now.",
   "6f73731a4c82cd6e": "Not now. Its instructions stay as they are.",
   "e404956656ae3441": "No longer applies: its instructions changed after this was suggested.",
@@ -14113,6 +14116,8 @@
     },
     " wierszy swoich instrukcji."
   ],
+  "73a3aeb080c64c9f": "Co mówiłeś za każdym razem:",
+  "41b680486d9a3d52": "Reguła dla każdego Bota: Aktualizuj zapisze ją też w pamięci wspólnej.",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Nie udało się zmienić modelu Bota",
   "f3053df2ecad8b42": "Zastanawia się",

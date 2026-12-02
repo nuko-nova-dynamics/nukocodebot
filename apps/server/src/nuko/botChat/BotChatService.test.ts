@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Serve Hindsight responses on a loopback socket.
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { NukoBotChatEvent, ThreadId, type ThreadBotConfig } from "@t3tools/contracts";
@@ -442,3 +442,101 @@ it.effect(
       assert.deepStrictEqual([...first], [newer]);
     }).pipe(withChat()),
 );
+
+const shareSpy = () => {
+  const shared: Array<{ caller: ThreadId; text: string }> = [];
+  const layer = Layer.mock(BotMemory.BotMemory)({
+    share: (caller, text) =>
+      Effect.sync(() => {
+        shared.push({ caller, text });
+        return { hindsightBank: "shared", destinations: ["hindsight"] as const };
+      }),
+  });
+  return { shared, layer };
+};
+
+const withChatAndMemory = (memory: Layer.Layer<BotMemory.BotMemory>) =>
+  Effect.provide(
+    Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+      Layer.provide(memory),
+      Layer.provideMerge(SqlitePersistence.layerMemory),
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-chat-test-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
+  );
+
+const rule = `${before}Keep replies to three lines.\n`;
+
+describe("a rule for every Bot", () => {
+  const spy = shareSpy();
+  it.effect("shares the added lines once Julio picks Update, and not on Not now", () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const file = yield* preferences;
+      yield* file.write(before);
+      const dismissed = yield* chat.propose({
+        botThreadId: botId,
+        base: before,
+        proposed: rule,
+        reason: "",
+        forAllBots: true,
+      });
+      yield* chat.decide({ threadId: botId, proposalId: dismissed, decision: "dismiss" });
+      assert.deepStrictEqual(spy.shared, []);
+
+      const accepted = yield* chat.propose({
+        botThreadId: botId,
+        base: before,
+        proposed: rule,
+        reason: "",
+        forAllBots: true,
+      });
+      const refused = yield* Effect.flip(
+        chat.decide({ threadId: botId, proposalId: accepted, decision: "update" }),
+      );
+      assert.include(refused.message, "Update the app");
+      assert.strictEqual(yield* file.read, before);
+      yield* chat.decide({
+        threadId: botId,
+        proposalId: accepted,
+        decision: "update",
+        sharedMemory: true,
+      });
+      assert.strictEqual(yield* file.read, rule);
+      assert.deepStrictEqual(spy.shared, [{ caller: botId, text: "Keep replies to three lines." }]);
+      const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+      const card =
+        state._tag === "Some"
+          ? state.value.proposals.find((proposal) => proposal.proposalId === accepted)
+          : undefined;
+      assert.deepStrictEqual(
+        { status: card?.status, forAllBots: card?.forAllBots, shared: card?.shared },
+        { status: "applied", forAllBots: true, shared: { saved: true } },
+      );
+    }).pipe(withChatAndMemory(spy.layer)),
+  );
+
+  it.effect("says on the card when this server has no shared memory to save it to", () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const file = yield* preferences;
+      yield* file.write(before);
+      const proposalId = yield* chat.propose({
+        botThreadId: botId,
+        base: before,
+        proposed: rule,
+        reason: "",
+        forAllBots: true,
+      });
+      const decided = yield* chat.decide({
+        threadId: botId,
+        proposalId,
+        decision: "update",
+        sharedMemory: true,
+      });
+      assert.strictEqual(decided.status, "applied");
+      assert.strictEqual(decided.shared?.saved, false);
+      assert.include(decided.shared?.note ?? "", "not configured");
+    }).pipe(withChat()),
+  );
+});

@@ -36,6 +36,9 @@ workers stay out of the thread list.
 - A Bot can suggest a change to its own instructions. The suggestion shows the lines it would
   remove and add, with **Update** and **Not now**. Nothing changes until you pick **Update**. If you
   changed the instructions after it suggested, the card says it no longer applies.
+- When you correct a Bot on the same point a second time, it suggests a lasting rule on that card
+  and quotes what you said each time. A rule every Bot should follow says so on the card, and
+  **Update** also saves it to the shared memory every Bot reads.
 - Hover a working Bot in the sidebar to see what it is doing now, and how many of its threads it
   is waiting on.
 - Every thread a Bot starts or hands work to, on this machine or a linked one, is open work until

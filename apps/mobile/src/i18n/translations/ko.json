@@ -12232,6 +12232,9 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "fd6c23be81dcfe37": ["업데이트했습니다. 모든 Bot의 공유 메모리: ", ["note"]],
+  "6b5592e390c9d66e": "업데이트했고 모든 Bot의 공유 메모리에 저장했습니다.",
+  "06dd7a9f979a2bcf": ["업데이트했습니다. 공유 메모리에 저장하지 못했습니다: ", ["note"]],
   "a0b69ac009286985": "Updated. These are its instructions now.",
   "6f73731a4c82cd6e": "Not now. Its instructions stay as they are.",
   "e404956656ae3441": "No longer applies: its instructions changed after this was suggested.",
@@ -12264,6 +12267,8 @@
     },
     "줄을 삭제합니다."
   ],
+  "73a3aeb080c64c9f": "매번 하신 말씀:",
+  "41b680486d9a3d52": "모든 Bot을 위한 규칙입니다. 업데이트하면 공유 메모리에도 저장됩니다.",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Bot의 모델을 전환하지 못했습니다",
   "f3053df2ecad8b42": "생각하는 중",

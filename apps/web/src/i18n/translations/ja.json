@@ -21794,6 +21794,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "元に戻す",
   "3c943ec748266aaa": "再試行",
+  "c4dbde01688b1be8": [
+    "更新しました。すべての Bot の共有メモリ: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "更新し、すべての Bot の共有メモリに保存しました。",
+  "17f1d06c620af2e7": [
+    "更新しました。共有メモリには保存されていません: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -21817,6 +21832,8 @@
     },
     "行を削除します。"
   ],
+  "73a3aeb080c64c9f": "毎回のあなたの言葉:",
+  "41b680486d9a3d52": "すべての Bot 向けのルールです。更新すると共有メモリにも保存されます。",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "更新",
   "870af6b844cabc9f": [

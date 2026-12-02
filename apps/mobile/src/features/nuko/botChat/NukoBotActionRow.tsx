@@ -431,6 +431,15 @@ function proposalStatus(
 ): string | null {
   switch (proposal.status) {
     case "applied":
+      if (proposal.shared?.saved === true && proposal.shared.note !== undefined) {
+        return gt`Updated. Shared memory for every Bot: ${{ note: proposal.shared.note }}`;
+      }
+      if (proposal.shared?.saved === true) {
+        return gt`Updated, and saved to shared memory for every Bot.`;
+      }
+      if (proposal.shared?.saved === false) {
+        return gt`Updated. Not saved to shared memory: ${{ note: proposal.shared.note ?? "" }}`;
+      }
       return gt`Updated. These are its instructions now.`;
     case "dismissed":
       return gt`Not now. Its instructions stay as they are.`;
@@ -471,7 +480,13 @@ function ProposalCard(props: {
       .send(
         decide({
           environmentId: props.environmentId,
-          input: { threadId: props.botThreadId, proposalId: props.event.proposalId, decision },
+          input: {
+            threadId: props.botThreadId,
+            proposalId: props.event.proposalId,
+            decision,
+            // The card shows that Update also saves the rule to shared memory.
+            ...(props.event.forAllBots === true ? { sharedMemory: true } : {}),
+          },
         }),
       )
       .finally(() => setBusy(null));
@@ -495,6 +510,23 @@ function ProposalCard(props: {
       {props.event.reason === "" ? null : (
         <Text className="font-sans text-sm text-foreground">{props.event.reason}</Text>
       )}
+      {props.event.corrections === undefined ? null : (
+        <View className="gap-0.5">
+          <Text className="font-sans text-xs text-foreground-muted">
+            <T>What you said each time:</T>
+          </Text>
+          {nukoKeyedLines("said", props.event.corrections).map(({ key, line }) => (
+            <Text key={key} selectable className="font-sans text-sm text-foreground italic">
+              “{line}”
+            </Text>
+          ))}
+        </View>
+      )}
+      {props.event.forAllBots === true ? (
+        <Text className="font-sans text-xs text-foreground-muted">
+          <T>A rule for every Bot: Update also saves it to shared memory.</T>
+        </Text>
+      ) : null}
       {proposal === undefined ? null : (
         // Every line Update would write, scrolled when long, so nothing applies unread.
         // A ScrollView takes no height from its content, so it gets the content's, up to the cap.

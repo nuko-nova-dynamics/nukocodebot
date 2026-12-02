@@ -26,6 +26,15 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     )
   `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_instruction_proposals_bot ON nuko_instruction_proposals (bot_thread_id, created_at)`;
+  const proposalColumns = new Set(
+    (yield* sql<{ name: string }>`PRAGMA table_info(nuko_instruction_proposals)`).map(
+      ({ name }) => name,
+    ),
+  );
+  if (!proposalColumns.has("for_all_bots"))
+    yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN for_all_bots INTEGER NOT NULL DEFAULT 0`;
+  if (!proposalColumns.has("shared_json"))
+    yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN shared_json TEXT`;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_memory_saves (
       save_id TEXT PRIMARY KEY,
@@ -58,6 +67,9 @@ export interface ProposalRow {
   readonly added_json: string | null;
   readonly status: NukoInstructionsProposal["status"];
   readonly decided_at: string | null;
+  readonly for_all_bots: number;
+  /** After Update on a card for every Bot: `{ saved, note? }`. */
+  readonly shared_json: string | null;
 }
 
 export interface SaveRow {
@@ -76,7 +88,11 @@ export interface SaveRow {
 /** The diff is worked out once here; every card update reads it back. */
 export const insertProposal = (
   sql: SqlClient.SqlClient,
-  row: Omit<ProposalRow, "status" | "decided_at" | "removed_json" | "added_json"> & {
+  row: Omit<
+    ProposalRow,
+    "status" | "decided_at" | "removed_json" | "added_json" | "for_all_bots" | "shared_json"
+  > & {
+    readonly forAllBots: boolean;
     readonly removed: ReadonlyArray<string>;
     readonly added: ReadonlyArray<string>;
   },
@@ -84,10 +100,10 @@ export const insertProposal = (
   sql`
     INSERT INTO nuko_instruction_proposals
       (proposal_id, bot_thread_id, created_at, reason, base_text, proposed_text, removed_json,
-        added_json)
+        added_json, for_all_bots)
     VALUES (${row.proposal_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.reason},
       ${row.base_text}, ${row.proposed_text}, ${JSON.stringify(row.removed)},
-      ${JSON.stringify(row.added)})
+      ${JSON.stringify(row.added)}, ${row.forAllBots ? 1 : 0})
   `.pipe(Effect.asVoid);
 
 export const findProposal = (sql: SqlClient.SqlClient, proposalId: string) =>
@@ -107,6 +123,16 @@ export const decideProposalRow = (
     WHERE proposal_id = ${proposalId} AND status = 'open'
     RETURNING proposal_id
   `.pipe(Effect.map((rows) => rows.length > 0));
+
+export const recordProposalShared = (
+  sql: SqlClient.SqlClient,
+  proposalId: string,
+  shared: { readonly saved: boolean; readonly note?: string },
+) =>
+  sql`
+    UPDATE nuko_instruction_proposals SET shared_json = ${JSON.stringify(shared)}
+    WHERE proposal_id = ${proposalId}
+  `.pipe(Effect.asVoid);
 
 /** A newer proposal replaces the Bot's open ones: only one change waits at a time. */
 export const supersedeOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId, at: string) =>

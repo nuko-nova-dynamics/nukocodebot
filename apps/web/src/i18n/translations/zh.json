@@ -21259,6 +21259,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "撤销",
   "3c943ec748266aaa": "重试",
+  "c4dbde01688b1be8": [
+    "已更新。所有 Bot 的共享记忆：",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "已更新，并保存到所有 Bot 的共享记忆中。",
+  "17f1d06c620af2e7": [
+    "已更新。未保存到共享记忆：",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -21282,6 +21297,8 @@
     },
     " 行。"
   ],
+  "73a3aeb080c64c9f": "你每次说的话：",
+  "41b680486d9a3d52": "适用于所有 Bot 的规则：更新时也会保存到共享记忆中。",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "更新",
   "870af6b844cabc9f": [

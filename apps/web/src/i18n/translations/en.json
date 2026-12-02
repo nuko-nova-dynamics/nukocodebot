@@ -22470,6 +22470,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Undo",
   "3c943ec748266aaa": "Try again",
+  "c4dbde01688b1be8": [
+    "Updated. Shared memory for every Bot: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "Updated, and saved to shared memory for every Bot.",
+  "17f1d06c620af2e7": [
+    "Updated. Not saved to shared memory: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -22493,6 +22508,8 @@
     },
     " lines of its instructions."
   ],
+  "73a3aeb080c64c9f": "What you said each time:",
+  "41b680486d9a3d52": "A rule for every Bot: Update also saves it to shared memory.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Update",
   "870af6b844cabc9f": [

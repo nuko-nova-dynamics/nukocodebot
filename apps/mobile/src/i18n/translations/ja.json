@@ -12314,6 +12314,9 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "fd6c23be81dcfe37": ["更新しました。すべての Bot の共有メモリ: ", ["note"]],
+  "6b5592e390c9d66e": "更新し、すべての Bot の共有メモリに保存しました。",
+  "06dd7a9f979a2bcf": ["更新しました。共有メモリには保存されていません: ", ["note"]],
   "a0b69ac009286985": "Updated. These are its instructions now.",
   "6f73731a4c82cd6e": "Not now. Its instructions stay as they are.",
   "e404956656ae3441": "No longer applies: its instructions changed after this was suggested.",
@@ -12346,6 +12349,8 @@
     },
     "行を削除します。"
   ],
+  "73a3aeb080c64c9f": "毎回のあなたの言葉:",
+  "41b680486d9a3d52": "すべての Bot 向けのルールです。更新すると共有メモリにも保存されます。",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Bot のモデルを切り替えられませんでした",
   "f3053df2ecad8b42": "考えています",
