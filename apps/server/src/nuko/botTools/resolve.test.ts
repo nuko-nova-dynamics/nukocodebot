@@ -283,28 +283,35 @@ describe("nukoResolveBotTools", () => {
     ]);
   });
 
-  it("refuses MCP servers on a provider that doesn't load them", () => {
+  it("names the provider that can't take a server, and refuses it there", () => {
     const resolved = nukoResolveBotTools(
       { mcpServers: [{ name: "github", from: { kind: "nuko" } }] },
       inventory({ driver: "pi" }),
     );
     expect(resolved.servers).toEqual([]);
-    expect(resolved.refusal).toContain("doesn't load MCP servers");
+    expect(resolved.refusal).toContain("Can't run on Pi");
+    const external = nukoResolveBotTools(
+      { mcpServers: [{ name: "github", from: { kind: "nuko" } }] },
+      inventory({ driver: "opencode", externalServer: true }),
+    );
+    expect(external.refusal).toContain("attaches to a server Nuko didn't start");
   });
 
-  it("takes only stdio servers on an ACP agent, which may not accept HTTP ones", () => {
-    const resolved = nukoResolveBotTools(
-      {
-        mcpServers: [
-          { name: "github", from: { kind: "nuko" } },
-          { name: "linear", from: fromApp },
-        ],
-        secrets: ["LINEAR_TOKEN"],
-      },
-      inventory({ driver: "kiro" }),
-    );
-    expect(resolved.servers.map((server) => server.name)).toEqual(["github"]);
-    expect(resolved.refusal).toContain("ACP agent may not accept HTTP MCP servers");
+  it("gives every ACP agent, Antigravity and Muse both stdio and HTTP servers", () => {
+    for (const driver of ["kiro", "fx", "acpRegistry", "antigravity", "muse"]) {
+      const resolved = nukoResolveBotTools(
+        {
+          mcpServers: [
+            { name: "github", from: { kind: "nuko" } },
+            { name: "linear", from: fromApp },
+          ],
+          secrets: ["LINEAR_TOKEN"],
+        },
+        inventory({ driver }),
+      );
+      expect(resolved.refusal).toBeNull();
+      expect(resolved.servers.map((server) => server.name)).toEqual(["github", "linear"]);
+    }
   });
 
   it("refuses a server name Nuko can't pass to a session", () => {

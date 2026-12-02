@@ -118,8 +118,8 @@ A few limits:
   in to in Codex needs a sign-in on Claude too.
 - Nuko reads servers from Claude's, Codex's and Cursor's own config. A Codex server that sets a
   working folder or gets its headers from a helper command stays Codex-only.
-- A Bot's own MCP servers load on Claude, Codex, OpenCode and Cursor, and stdio servers also on ACP
-  agents. Otherwise its turn stops and says so.
+- A Bot's own MCP servers load on every provider except Pi, which takes none, and OpenCode 1.x
+  attached to a server Nuko didn't start; there its turn stops and says so.
 - Giving a Bot a new secret name needs a device that can manage providers and secrets.
 
 ## Needs you

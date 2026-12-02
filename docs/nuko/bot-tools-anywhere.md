@@ -1,6 +1,6 @@
 # A Bot's skills and tools on any provider, model and machine
 
-Design for Julio's review, written 2026-12-01. Packages 1 to 3 are built (routines follow their Bot's model, a machine name means the machine, skills carried by Nuko); the rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
+Design for Julio's review, written 2026-12-01. Packages 1 to 4 are built (routines follow their Bot's model, a machine name means the machine, skills carried by Nuko, an MCP decision for every provider); the rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
 
 Two words used throughout. A **provider** is the agent program that runs a Bot's turns: Claude, Codex, OpenCode, Cursor, or an agent that speaks ACP (Agent Client Protocol, the common protocol Kiro, fx and the registry agents use). An **MCP server** is a program or web address that gives an agent extra tools, such as Linear or Sentry.
 
@@ -310,8 +310,9 @@ Smallest first. Each is one pull request and updates the docs it makes wrong: `d
 **4. Every provider gets a decision for MCP servers.**
 
 - ACP agents get HTTP servers through the stdio relay, with headers passed in the relay's environment, never in its arguments.
-- Antigravity, Pi and Muse each either take added servers or report "Can't run on" by name. OpenCode attached to an external server stays unsupported and says so.
-- Accept when: an HTTP server with a secret header works on an ACP agent that does not advertise HTTP; the secret is absent from the process list and the protocol log; a table in `docs/internals/03_providers.md` lists each provider's answer; each adapter has a test.
+- Antigravity, Pi and Muse each either take added servers or report "Can't run on" by name. OpenCode 1.x attached to an external server stays unsupported and says so; OpenCode 2 registers added servers there.
+- Accept when: an HTTP server with a secret header works on an ACP agent that does not advertise HTTP; the secret is absent from every command line Nuko builds and from the protocol log; a table in `docs/internals/03_providers.md` lists each provider's answer; each adapter has a test.
+- Found while building it: an ACP agent can copy MCP env into its own child's arguments. Claude's ACP adapter passes its whole MCP config, T3's own token included, on the `claude` command line, so on that agent a secret header shows in the process list. Nuko can't prevent that from its side; a server-side proxy like the Behest one would cover HTTP headers but not a stdio server's env.
 
 ### See it and fix it
 

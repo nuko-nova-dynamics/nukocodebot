@@ -74,6 +74,17 @@ and permission claims match what the protocol can enforce.
   bypass a provider's sandbox or approval rules.
 - **T3 MCP tools.** Inject the thread's authenticated MCP server so agents can reach T3 tools, and
   keep turns working if that server is unreachable.
+- **The session's other MCP servers** (Settings, a project, or a Bot's own) need a decision in every
+  adapter. A secret rides only in a header or env value, never a URL, command or argument, because
+  process lists and protocol logs show those.
+
+  | Provider                            | Added servers                                                                                                                                                                                                                                                                                                  |
+  | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Claude, Codex, Cursor               | Stdio and HTTP, passed in the session config.                                                                                                                                                                                                                                                                  |
+  | OpenCode                            | Stdio and HTTP through `mcp.add`. An OpenCode 1.x instance attached by `serverUrl` gets none: 1.x would share them with every client there.                                                                                                                                                                    |
+  | Kiro, fx, ACP registry, Antigravity | Stdio as given. HTTP runs through T3's stdio relay (`acp-mcp-bridge`, URL and headers in its environment), since ACP makes HTTP optional. An agent may still copy MCP env into its own child's arguments: Claude's ACP adapter passes its whole MCP config, T3's token included, on the `claude` command line. |
+  | Muse                                | Stdio and HTTP, as optional servers in its session config.                                                                                                                                                                                                                                                     |
+  | Pi                                  | None: Pi has no MCP client, and T3's own tools reach it through a T3 extension.                                                                                                                                                                                                                                |
 
 ## Model manifest
 

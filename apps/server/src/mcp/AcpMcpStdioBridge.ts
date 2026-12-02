@@ -54,7 +54,9 @@ const MCP_PROTOCOL_VERSION = "2025-06-18";
 
 export interface AcpMcpStdioBridgeOptions {
   readonly endpoint: string;
-  readonly authorization: string;
+  /** T3's own endpoint's credential; a relayed server passes its own `headers` instead. */
+  readonly authorization?: string | undefined;
+  readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly input: NodeJS.ReadableStream;
   readonly output: { write(chunk: string): unknown };
@@ -212,6 +214,7 @@ function callAcpMcpTool(options: {
 
 export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.Effect<void> {
   const fetchImplementation = options.fetchImplementation ?? fetch;
+  const relaying = options.headers !== undefined;
   return Effect.gen(function* () {
     let sessionId: string | null = null;
     let protocolVersion: string | null = null;
@@ -246,22 +249,25 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       "AcpMcpStdioBridge.forward",
     )(
       function* (line: string, envelope: JsonRpcEnvelope) {
+        // A relayed server's own headers first; the framing below replaces any spelling of them.
+        const headers = new Headers(options.headers);
+        headers.set("content-type", "application/json");
+        headers.set("accept", "application/json, text/event-stream");
+        if (options.authorization !== undefined)
+          headers.set("authorization", options.authorization);
+        if (options.toolExposure !== undefined)
+          headers.set(MCP_TOOL_EXPOSURE_HEADER, options.toolExposure);
+        if (sessionId !== null) headers.set("mcp-session-id", sessionId);
+        if (protocolVersion !== null) headers.set("mcp-protocol-version", protocolVersion);
         const response = yield* Effect.tryPromise({
           try: (signal) =>
             fetchImplementation(options.endpoint, {
               method: "POST",
-              headers: {
-                "content-type": "application/json",
-                accept: "application/json, text/event-stream",
-                authorization: options.authorization,
-                ...(options.toolExposure === undefined
-                  ? {}
-                  : { [MCP_TOOL_EXPOSURE_HEADER]: options.toolExposure }),
-                ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
-                ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
-              },
+              headers,
               body: line,
               signal,
+              // A relayed server's headers can carry a secret, so a redirect is never followed.
+              ...(relaying ? { redirect: "manual" as const } : {}),
             }),
           catch: bridgeError,
         });
@@ -270,7 +276,7 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
           if (envelope.id !== undefined) {
             yield* respondWithError(
               envelope.id,
-              `T3 Code MCP endpoint responded with HTTP ${response.status}.`,
+              `${relaying ? "The MCP server" : "T3 Code MCP endpoint"} responded with HTTP ${response.status}.`,
             );
           }
           return yield* discardResponseBody(response);
@@ -284,7 +290,10 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
             const error = Cause.squash(cause);
             return respondWithError(
               envelope.id,
-              `T3 Code MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
+              // A failed request's text can quote a relayed header, so the relay names no detail.
+              relaying
+                ? "The MCP server could not be reached."
+                : `T3 Code MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
             );
           }),
         ),
@@ -371,11 +380,41 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** The relayed server's headers, a JSON object of strings; anything else sends none. */
+function relayHeaders(json: string | undefined): Readonly<Record<string, string>> {
+  if (json === undefined) return {};
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  } catch {
+    return {};
+  }
+}
+
 /** Avoid heavy imports on the ACP first-message path. */
 export async function runAcpMcpCliFastPath(
   command: "acp-mcp-bridge" | "acp-mcp-call",
   args: ReadonlyArray<string>,
 ): Promise<void> {
+  // nuko: a Bot's own HTTP MCP server, relayed for an ACP agent. Its URL and headers ride in this
+  // process's environment, never its arguments, so a secret header stays out of the process list.
+  const relayUrl = process.env.T3_ACP_MCP_RELAY_URL;
+  if (command === "acp-mcp-bridge" && relayUrl !== undefined) {
+    await Effect.runPromise(
+      runAcpMcpStdioBridge({
+        endpoint: relayUrl,
+        headers: relayHeaders(process.env.T3_ACP_MCP_RELAY_HEADERS),
+        input: process.stdin,
+        output: process.stdout,
+      }),
+    );
+    return;
+  }
   const endpoint = process.env.T3_ACP_MCP_ENDPOINT;
   const authorization = process.env.T3_ACP_MCP_AUTHORIZATION;
   if (endpoint === undefined || authorization === undefined) {

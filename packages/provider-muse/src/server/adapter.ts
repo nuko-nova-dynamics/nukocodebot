@@ -1,6 +1,7 @@
 import { MspError, type ProcessExit, type SendUserTurnOptions } from "@muse-code/sdk";
 import {
   MUSE_DEFAULT_MODEL,
+  mcpServerVariableRecord,
   ProviderDriverKind,
   type ModelSelection,
   type OrchestrationV2AppThread,
@@ -1964,6 +1965,26 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                     url: mcpSession.endpoint,
                     headers: { Authorization: mcpSession.authorizationHeader },
                   },
+                  // nuko: the session's other servers, such as a Bot's own; optional like T3's.
+                  ...Object.fromEntries(
+                    (mcpSession.tools?.servers ?? []).map((server) => [
+                      server.name,
+                      server.transport.type === "stdio"
+                        ? {
+                            transport: "stdio" as const,
+                            mode: "optional" as const,
+                            command: server.transport.command,
+                            args: [...server.transport.args],
+                            env: mcpServerVariableRecord(server.transport.env),
+                          }
+                        : {
+                            transport: "streamableHttp" as const,
+                            mode: "optional" as const,
+                            url: server.transport.url,
+                            headers: mcpServerVariableRecord(server.transport.headers),
+                          },
+                    ]),
+                  ),
                 },
               }
             : undefined;

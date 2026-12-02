@@ -328,9 +328,23 @@ export const layer = Layer.effect(
             );
       const home = botConfig?.homeProject;
       const homeInventory = home === undefined ? undefined : inventories.get(nukoProjectKey(home));
+      // OpenCode 1.x adds no servers to a server it didn't start; 2.x does.
+      const instanceConfig = settings?.providerInstances?.[modelSelection.instanceId]?.config;
+      const serverUrl =
+        instanceConfig !== null &&
+        typeof instanceConfig === "object" &&
+        "serverUrl" in instanceConfig
+          ? (instanceConfig as { serverUrl?: unknown }).serverUrl
+          : undefined;
       return {
         environmentId: here,
         driver,
+        ...(driver === "opencode" &&
+        typeof serverUrl === "string" &&
+        serverUrl.trim() !== "" &&
+        provider?.version?.startsWith("1.") === true
+          ? { externalServer: true }
+          : {}),
         homeProjectId:
           home !== undefined && home.environmentId === here && homeInventory != null
             ? home.projectId

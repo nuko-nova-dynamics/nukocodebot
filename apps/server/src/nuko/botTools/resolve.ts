@@ -53,6 +53,8 @@ export interface NukoToolInventory {
   readonly environmentId: string;
   /** The provider the session runs on (`claudeAgent`, `codex`, ...), or null when unknown. */
   readonly driver: string | null;
+  /** OpenCode 1.x attached to a server Nuko didn't start, which takes no added servers. */
+  readonly externalServer?: boolean | undefined;
   /** The project the session runs in, when it is a home project; its own skills load natively. */
   readonly homeProjectId: string | undefined;
   /** Skills the provider already loads on this machine (its own skill folders and plugins). */
@@ -109,23 +111,21 @@ const isServerName = Schema.is(McpServerName);
 
 /**
  * Providers whose adapters pass a session's added MCP servers to the agent: Claude, Codex,
- * OpenCode and Cursor directly, Kiro, fx and the ACP registry through the shared ACP adapter.
+ * OpenCode, Cursor and Muse directly; Kiro, fx, Antigravity and the ACP registry through the shared
+ * ACP adapter, which runs an HTTP server through T3's stdio relay since ACP makes HTTP optional.
+ * Pi has no MCP client: T3's own tools reach it through an extension of T3's.
  */
 const LOADS_SESSION_MCP_SERVERS = new Set([
   "claudeAgent",
   "codex",
   "opencode",
   "cursor",
+  "muse",
   "kiro",
   "fx",
+  "antigravity",
   "acpRegistry",
 ]);
-
-/**
- * ACP agents take HTTP servers only when they advertise `mcpCapabilities.http`, which is known only
- * once a session starts (provider-acp `AcpSessionRuntime`), so only stdio servers are sure to load.
- */
-const ACP_DRIVERS = new Set(["kiro", "fx", "acpRegistry"]);
 
 /**
  * Providers that load a skill folder T3 adds to the session (`--add-dir`). OpenCode reads extra
@@ -145,6 +145,7 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   codex: "Codex",
   opencode: "OpenCode",
   cursor: "Cursor",
+  pi: "Pi",
 };
 
 const sourceLabel = (from: NukoBotToolSource, project: NukoProjectInventory | null | undefined) =>
@@ -289,18 +290,19 @@ export function nukoResolveBotTools(
 
   const pick = (ref: NukoBotToolRef, transport: McpServerTransport) => {
     if (inventory.driver === null || !LOADS_SESSION_MCP_SERVERS.has(inventory.driver)) {
+      const name = PROVIDER_NAMES[inventory.driver ?? ""] ?? "this Bot's provider";
       missing(
         "mcpServer",
         ref,
-        "This Bot's provider doesn't load MCP servers Nuko adds to a session. Run the Bot on Claude or Codex.",
+        `Can't run on ${name}: it takes no MCP servers Nuko adds to a session. Run the Bot on another provider.`,
       );
       return;
     }
-    if (ACP_DRIVERS.has(inventory.driver) && transport.type === "http") {
+    if (inventory.externalServer === true) {
       missing(
         "mcpServer",
         ref,
-        "This Bot's ACP agent may not accept HTTP MCP servers, so Nuko can't promise it loads. Use a stdio server, or run the Bot on Claude or Codex.",
+        "This OpenCode instance attaches to a server Nuko didn't start, and OpenCode 1.x would share added servers with every client there, so Nuko adds none. Use an OpenCode instance Nuko starts, or OpenCode 2.",
       );
       return;
     }

@@ -1194,12 +1194,14 @@ const writeAcpMcpCallLauncher = Effect.fn("AcpAdapterV2.writeAcpMcpCallLauncher"
 });
 /**
  * The user's MCP servers as ACP entries. ACP wants an absolute command, so a bare name
- * like `npx` is looked up on the agent's PATH (sent as typed if not found). Http entries
- * are dropped later for agents that don't advertise http.
+ * like `npx` is looked up on the agent's PATH (sent as typed if not found).
+ * nuko: ACP makes HTTP optional and every agent take stdio, so an HTTP server runs through
+ * T3's stdio relay; its URL and headers ride in the relay's environment, never its arguments.
  */
-function acpUserMcpServers(
+export function acpUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,
   resolveCommand: (server: string, command: string) => string,
+  self: SelfInvocation,
 ): ReadonlyArray<EffectAcpSchema.McpServer> {
   return servers.map((server) =>
     server.transport.type === "stdio"
@@ -1213,12 +1215,17 @@ function acpUserMcpServers(
           ),
         }
       : {
-          type: "http" as const,
           name: server.name,
-          url: server.transport.url,
-          headers: Object.entries(mcpServerVariableRecord(server.transport.headers)).map(
-            ([name, value]) => ({ name, value }),
-          ),
+          command: self.command,
+          args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
+          env: [
+            { name: "ELECTRON_RUN_AS_NODE", value: "1" },
+            { name: "T3_ACP_MCP_RELAY_URL", value: server.transport.url },
+            {
+              name: "T3_ACP_MCP_RELAY_HEADERS",
+              value: JSON.stringify(mcpServerVariableRecord(server.transport.headers)),
+            },
+          ],
         },
   );
 }
@@ -1238,7 +1245,7 @@ function acpMcpContext(
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
+  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand, self);
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
