@@ -58,10 +58,10 @@ function usePriorityLabel() {
   const gt = useGT();
   return (priority: NukoBotGoalPriority) =>
     priority === "high"
-      ? gt("High", { $context: "goal priority" })
+      ? gt({ context: "goal priority" })`High`
       : priority === "low"
-        ? gt("Low", { $context: "goal priority" })
-        : gt("Normal", { $context: "goal priority" });
+        ? gt({ context: "goal priority" })`Low`
+        : gt({ context: "goal priority" })`Normal`;
 }
 
 function IconAction(props: { label: string; onClick: () => void; children: React.ReactNode }) {
@@ -102,16 +102,16 @@ function GoalRow(props: {
         ? null
         : priorityLabel(goal.priority)
       : goal.state === "done"
-        ? gt("Done", { $context: "goal state" })
-        : gt("Dropped", { $context: "goal state" }),
+        ? gt({ context: "goal state" })`Done`
+        : gt({ context: "goal state" })`Dropped`,
     open && goal.due !== undefined
       ? overdue
-        ? gt("Overdue since {date}", { date: dueLabel(goal.due, props.today) })
-        : gt("Due {date}", { date: dueLabel(goal.due, props.today) })
+        ? gt`Overdue since ${{ date: dueLabel(goal.due, props.today) }}`
+        : gt`Due ${{ date: dueLabel(goal.due, props.today) }}`
       : null,
     goal.setBy === "julio"
-      ? gt("Set by you", { $context: "who set a Bot's goal" })
-      : gt("Set by the Bot", { $context: "who set a Bot's goal" }),
+      ? gt({ context: "who set a Bot's goal" })`Set by you`
+      : gt({ context: "who set a Bot's goal" })`Set by the Bot`,
   ].filter((part) => part !== null);
   return (
     <li
@@ -153,16 +153,16 @@ function GoalRow(props: {
       {props.canWrite ? (
         <div className="flex shrink-0 items-center">
           {open ? (
-            <IconAction label={gt("Mark done")} onClick={() => change("done")}>
+            <IconAction label={gt`Mark done`} onClick={() => change("done")}>
               <CheckIcon className="size-3.5" />
             </IconAction>
           ) : (
-            <IconAction label={gt("Reopen")} onClick={() => change("open")}>
+            <IconAction label={gt`Reopen`} onClick={() => change("open")}>
               <RotateCcwIcon className="size-3.5" />
             </IconAction>
           )}
           <IconAction
-            label={gt("Remove goal")}
+            label={gt`Remove goal`}
             onClick={() => void props.save({ removeGoal: goal.id })}
           >
             <XIcon className="size-3.5" />
@@ -219,8 +219,8 @@ function AddGoalForm(props: {
         size="sm"
         value={text}
         maxLength={NUKO_BOT_GOAL_TEXT_MAX_CHARS}
-        placeholder={gt("Such as Keep the release notes current")}
-        aria-label={gt("Goal")}
+        placeholder={gt`Such as Keep the release notes current`}
+        aria-label={gt`Goal`}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Escape") props.onCancel();
@@ -231,7 +231,7 @@ function AddGoalForm(props: {
           value={priority}
           onValueChange={(value) => setPriority((value as NukoBotGoalPriority | null) ?? "normal")}
         >
-          <SelectTrigger aria-label={gt("Priority")} size="compact" className="w-auto min-w-0">
+          <SelectTrigger aria-label={gt`Priority`} size="compact" className="w-auto min-w-0">
             <SelectValue>{priorityLabel(priority)}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="start" alignItemWithTrigger={false}>
@@ -247,7 +247,7 @@ function AddGoalForm(props: {
           type="date"
           nativeInput
           value={due}
-          aria-label={gt("Due date")}
+          aria-label={gt`Due date`}
           className="w-auto min-w-0 flex-1"
           onChange={(event) => setDue(event.target.value)}
         />
@@ -295,9 +295,9 @@ export function NukoBotGoals(props: { threadRef: ScopedThreadRef }) {
       if (isAtomCommandInterrupted(result)) return false;
       toastManager.add({
         type: "error",
-        title: gt("Failed to update Bot"),
+        title: gt`Failed to update Bot`,
         description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
       });
       return false;
     });
@@ -305,10 +305,10 @@ export function NukoBotGoals(props: { threadRef: ScopedThreadRef }) {
   return (
     <ThreadDetailsSection
       headingId="bot-board-goals"
-      title={gt("Goals")}
+      title={gt`Goals`}
       actions={
         canWrite && !adding ? (
-          <IconAction label={gt("Add a goal")} onClick={() => setAdding(true)}>
+          <IconAction label={gt`Add a goal`} onClick={() => setAdding(true)}>
             <PlusIcon className="size-3.5" />
           </IconAction>
         ) : null
@@ -327,7 +327,7 @@ export function NukoBotGoals(props: { threadRef: ScopedThreadRef }) {
         </p>
       ) : null}
       {open.length === 0 ? null : (
-        <ul aria-label={gt("Goals")} className="m-0 list-none p-0">
+        <ul aria-label={gt`Goals`} className="m-0 list-none p-0">
           {open.map((goal) => (
             <GoalRow key={goal.id} goal={goal} today={today} canWrite={canWrite} save={save} />
           ))}
@@ -336,9 +336,9 @@ export function NukoBotGoals(props: { threadRef: ScopedThreadRef }) {
       {settled.length === 0 ? null : (
         <>
           <h4 className="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
-            {gt("Done or dropped")}
+            {gt`Done or dropped`}
           </h4>
-          <ul aria-label={gt("Done or dropped")} className="m-0 list-none p-0">
+          <ul aria-label={gt`Done or dropped`} className="m-0 list-none p-0">
             {settled.map((goal) => (
               <GoalRow key={goal.id} goal={goal} today={today} canWrite={canWrite} save={save} />
             ))}

@@ -55,9 +55,9 @@ export function NukoBotPanel(props: {
   if (!nukoIsBot(bot)) return null;
   const title = bot.botConfig.title;
   const tabs: ReadonlyArray<{ value: Tab; label: string }> = [
-    { value: "activity", label: gt("Activity", { $context: "tab: what a Bot does" }) },
-    { value: "library", label: gt("Library", { $context: "tab: pages and media a Bot made" }) },
-    { value: "settings", label: gt("Settings", { $context: "tab: how a Bot is set up" }) },
+    { value: "activity", label: gt({ context: "tab: what a Bot does" })`Activity` },
+    { value: "library", label: gt({ context: "tab: pages and media a Bot made" })`Library` },
+    { value: "settings", label: gt({ context: "tab: how a Bot is set up" })`Settings` },
   ];
   return (
     <>
@@ -79,7 +79,7 @@ export function NukoBotPanel(props: {
       </div>
       {/* Every tab stays mounted, so a draft in one survives a visit to another. */}
       <Tabs.Root value={tab} onValueChange={(value: Tab) => setTab(value)}>
-        <Tabs.List aria-label={gt("Bot panel")} className="mb-1 flex justify-center gap-1 px-4">
+        <Tabs.List aria-label={gt`Bot panel`} className="mb-1 flex justify-center gap-1 px-4">
           {tabs.map(({ value, label }) => (
             <Tabs.Tab
               key={value}
@@ -93,7 +93,7 @@ export function NukoBotPanel(props: {
         <Tabs.Panel value="activity" keepMounted>
           <NukoBotGoals threadRef={props.threadRef} />
           <BotRoutinesSection threadRef={props.threadRef} />
-          <ThreadDetailsSection headingId="bot-board-computer" title={gt("Computer")}>
+          <ThreadDetailsSection headingId="bot-board-computer" title={gt`Computer`}>
             <div className="px-2.5">
               <NukoBotStandby threadRef={props.threadRef} />
             </div>
@@ -107,7 +107,7 @@ export function NukoBotPanel(props: {
         <Tabs.Panel value="settings" keepMounted>
           <ThreadDetailsSection
             headingId="bot-board-notes"
-            title={gt("Instructions & notes")}
+            title={gt`Instructions & notes`}
             separated={false}
           >
             {props.notes}

@@ -36,7 +36,7 @@ export function RoutinePendingChangeBlock(props: {
   return (
     <div
       role="group"
-      aria-label={gt("Change to {title} waiting for your OK", { title: change.title })}
+      aria-label={gt`Change to ${{ title: change.title }} waiting for your OK`}
       className="ml-4 flex min-w-0 flex-col gap-1 rounded-md border border-warning/32 bg-warning-surface px-2 py-1.5 text-xs"
     >
       <p className="text-2xs font-medium text-warning-foreground">
@@ -56,7 +56,7 @@ export function RoutinePendingChangeBlock(props: {
         <Button
           size="xs"
           disabled={props.disabled}
-          aria-label={gt("Approve the change to {title}", { title: change.title })}
+          aria-label={gt`Approve the change to ${{ title: change.title }}`}
           onClick={() => props.onDecide(true)}
         >
           <T>Approve</T>
@@ -65,7 +65,7 @@ export function RoutinePendingChangeBlock(props: {
           size="xs"
           variant="outline"
           disabled={props.disabled}
-          aria-label={gt("Decline the change to {title}", { title: change.title })}
+          aria-label={gt`Decline the change to ${{ title: change.title }}`}
           onClick={() => props.onDecide(false)}
         >
           <T context="verb, refuse a routine change">Decline</T>

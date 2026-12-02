@@ -1,6 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+import { part as gtPart, plural, useGT } from "gt-react-native";
 import { memo, type ReactElement, useEffect } from "react";
 import {
   Animated as NativeAnimated,
@@ -168,8 +168,8 @@ function useMarkText(mark: NukoBotRowMark | null): string | null {
   const gt = useGT();
   if (mark === null) return null;
   return mark.kind === "needs-you"
-    ? gt("{count, plural, one {Needs you} other {{count} need you}}", { count: mark.count })
-    : gt("Stopped", { $context: "a Bot's status: it failed and stopped" });
+    ? gt`${plural({ count: mark.count }, { one: gtPart`Needs you`, other: gtPart`${{ count: mark.count }} need you` })}`
+    : gt({ context: "a Bot's status: it failed and stopped" })`Stopped`;
 }
 
 /**
@@ -180,9 +180,9 @@ function useDoingText(row: HomeBotRow): string | null {
   const gt = useGT();
   const { bot, status } = row;
   if (status.needsYou > 0) return null;
-  if (status.state === "blocked") return gt("Stopped. Open its chat to see what failed.");
+  if (status.state === "blocked") return gt`Stopped. Open its chat to see what failed.`;
   if (status.state !== "thinking" && status.state !== "working") return null;
-  return botProgressLine(bot) ?? gt("{name} is working…", { name: bot.title });
+  return botProgressLine(bot) ?? gt`${{ name: bot.title }} is working…`;
 }
 
 const MENU_MARK_UNREAD = "mark-unread";
@@ -211,17 +211,17 @@ function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
           pinned
             ? {
                 id: MENU_UNPIN,
-                title: gt("Unpin", { $context: "verb, Bot action" }),
+                title: gt({ context: "verb, Bot action" })`Unpin`,
                 image: "pin.slash",
               }
-            : { id: MENU_PIN, title: gt("Pin", { $context: "verb, Bot action" }), image: "pin" },
+            : { id: MENU_PIN, title: gt({ context: "verb, Bot action" })`Pin`, image: "pin" },
         ]
       : []),
     ...(menu.isHidden(row) && menu.canEdit
       ? [
           {
             id: MENU_UNHIDE,
-            title: gt("Unhide", { $context: "verb, show a hidden Bot again" }),
+            title: gt({ context: "verb, show a hidden Bot again" })`Unhide`,
             image: "eye",
           },
         ]
@@ -232,7 +232,7 @@ function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
       : [
           {
             id: MENU_MOVE,
-            title: gt("Move to", { $context: "opens a list of sections to move a Bot into" }),
+            title: gt({ context: "opens a list of sections to move a Bot into" })`Move to`,
             image: "folder",
             subactions: [
               ...menu.sections.map((section): MenuAction => ({
@@ -245,13 +245,13 @@ function useRosterActions(row: HomeBotRow, menu: NukoRosterMenu): MenuAction[] {
                 : [
                     {
                       id: MENU_MOVE_NONE,
-                      title: gt("Unassigned", { $context: "Bots outside any section" }),
+                      title: gt({ context: "Bots outside any section" })`Unassigned`,
                       state: current === null ? ("on" as const) : ("off" as const),
                     },
                   ]),
               {
                 id: MENU_MOVE_NEW,
-                title: gt("New section…", { $context: "makes a section and moves the Bot in" }),
+                title: gt({ context: "makes a section and moves the Bot in" })`New section…`,
                 image: "folder.badge.plus",
               },
             ],
@@ -301,18 +301,18 @@ function BotRowMenu(props: {
   const preview = bot.botConfig?.messagePreview?.trim() ?? "";
   const newSection = () =>
     Dialog.prompt({
-      title: gt("New section"),
-      message: gt("{name} moves into it.", { name: bot.title }),
+      title: gt`New section`,
+      message: gt`${{ name: bot.title }} moves into it.`,
       initialValue: "",
-      placeholder: gt("Section name"),
-      confirmText: gt("Create", { $context: "verb, makes a section" }),
+      placeholder: gt`Section name`,
+      confirmText: gt({ context: "verb, makes a section" })`Create`,
       onConfirm: (name) => props.menu.moveToNewSection(props.row, name),
     });
   const rename = () =>
     Dialog.prompt({
-      title: gt("Rename {name}", { name: bot.title }),
+      title: gt`Rename ${{ name: bot.title }}`,
       initialValue: bot.title,
-      confirmText: gt("Rename", { $context: "verb, confirms renaming a Bot" }),
+      confirmText: gt({ context: "verb, confirms renaming a Bot" })`Rename`,
       onConfirm: (value) => {
         const title = value.trim();
         if (title === "" || title === bot.title) return;
@@ -321,7 +321,7 @@ function BotRowMenu(props: {
           input: { threadId: bot.id, title },
         }).then((result) => {
           if (result._tag === "Success") return;
-          Dialog.alert(gt("Could not rename the Bot"), gt("Try again in a moment."));
+          Dialog.alert(gt`Could not rename the Bot`, gt`Try again in a moment.`);
         });
       },
     });
@@ -331,15 +331,15 @@ function BotRowMenu(props: {
       actions={[
         // A Bot that never wrote has nothing to mark.
         ...(!props.unread && bot.botConfig?.messagedAt !== undefined
-          ? [{ id: MENU_MARK_UNREAD, title: gt("Mark unread"), image: "envelope.badge" }]
+          ? [{ id: MENU_MARK_UNREAD, title: gt`Mark unread`, image: "envelope.badge" }]
           : []),
         ...rosterActions,
-        { id: MENU_RENAME, title: gt("Rename"), image: "square.and.pencil" },
+        { id: MENU_RENAME, title: gt`Rename`, image: "square.and.pencil" },
         ...(props.menu.canEdit && !props.menu.isHidden(props.row)
           ? [
               {
                 id: MENU_HIDE,
-                title: gt("Hide", { $context: "verb, folds a Bot into Hidden Bots" }),
+                title: gt({ context: "verb, folds a Bot into Hidden Bots" })`Hide`,
                 image: "eye.slash",
                 attributes: { destructive: true },
               },
@@ -347,9 +347,9 @@ function BotRowMenu(props: {
           : []),
         {
           id: MENU_MORE,
-          title: gt("More", { $context: "opens more Bot actions" }),
+          title: gt({ context: "opens more Bot actions" })`More`,
           image: "ellipsis",
-          subactions: [{ id: MENU_COPY_ID, title: gt("Copy ID"), image: "doc.on.doc" }],
+          subactions: [{ id: MENU_COPY_ID, title: gt`Copy ID`, image: "doc.on.doc" }],
         },
       ]}
       onPressAction={({ nativeEvent }) => {
@@ -357,7 +357,7 @@ function BotRowMenu(props: {
           void markUnread({ environmentId: bot.environmentId, input: { threadId: bot.id } }).then(
             (result) => {
               if (result._tag === "Success") return;
-              Dialog.alert(gt("Could not mark the Bot unread"), gt("Try again in a moment."));
+              Dialog.alert(gt`Could not mark the Bot unread`, gt`Try again in a moment.`);
             },
           );
         }
@@ -393,14 +393,14 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
   const view = nukoBotRowView(props.row, botProgressLine(bot));
   const markText = useMarkText(view.mark);
   const previewText = view.working
-    ? (view.preview ?? gt("Working…", { $context: "a Bot's status" }))
+    ? (view.preview ?? gt({ context: "a Bot's status" })`Working…`)
     : view.preview;
   const doing = useDoingText(props.row);
   const title = bot.botConfig?.title;
   // At the largest text sizes the name needs the whole line; the title stays in the label.
   const showsTitle = useWindowDimensions().fontScale < LARGE_TEXT_SCALE;
   const hasDetailLine = markText !== null || (previewText ?? "") !== "" || view.unread;
-  const label = [bot.title, title, view.unread ? gt("Unread") : null, markText, previewText]
+  const label = [bot.title, title, view.unread ? gt`Unread` : null, markText, previewText]
     .filter((part): part is string => part != null && part !== "")
     .join(", ");
   return (
@@ -411,7 +411,7 @@ export const NukoBotMessageRow = memo(function NukoBotMessageRow(props: {
         className={appearance.className}
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityHint={gt("Opens the chat. Touch and hold for more.")}
+        accessibilityHint={gt`Opens the chat. Touch and hold for more.`}
         accessibilityState={{ selected: props.selected }}
         onPress={() => props.onSelect(bot)}
       >
@@ -533,8 +533,8 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
   const label = [
     bot.title,
     bot.botConfig?.title,
-    gt("Pinned", { $context: "a Bot pinned to the top of the list" }),
-    view.unread ? gt("Unread") : null,
+    gt({ context: "a Bot pinned to the top of the list" })`Pinned`,
+    view.unread ? gt`Unread` : null,
     markText,
     view.working ? doing : view.preview,
   ]
@@ -548,7 +548,7 @@ export const NukoBotTile = memo(function NukoBotTile(props: {
         className={cn("rounded-2xl", appearance.className)}
         accessibilityRole="button"
         accessibilityLabel={label}
-        accessibilityHint={gt("Opens the chat. Touch and hold for more.")}
+        accessibilityHint={gt`Opens the chat. Touch and hold for more.`}
         accessibilityState={{ selected: props.selected }}
         onPress={() => props.onSelect(bot)}
       >
@@ -590,7 +590,7 @@ function NewBotTile(props: { readonly pane: Pane; readonly onPress: () => void }
       interactionOpacity={appearance.interactionOpacity}
       className={cn("rounded-2xl", appearance.className)}
       accessibilityRole="button"
-      accessibilityLabel={gt("New Bot")}
+      accessibilityLabel={gt`New Bot`}
       onPress={props.onPress}
     >
       <View className="items-center gap-1.5 px-1 pb-2 pt-2.5" style={{ width: TILE_WIDTH }}>
@@ -612,7 +612,7 @@ function NewBotTile(props: { readonly pane: Pane; readonly onPress: () => void }
           className={cn("max-w-full text-center text-xs", appearance.mutedForegroundClassName)}
           numberOfLines={2}
         >
-          {gt("New Bot")}
+          {gt`New Bot`}
         </Text>
       </View>
     </RowPressable>
@@ -691,12 +691,12 @@ function SectionHeaderMenu(props: {
   const gt = useGT();
   const { id, above, below, menu } = props.edit;
   const actions: MenuAction[] = [
-    { id: SECTION_RENAME, title: gt("Rename"), image: "pencil" },
+    { id: SECTION_RENAME, title: gt`Rename`, image: "pencil" },
     ...(above !== null
       ? [
           {
             id: SECTION_UP,
-            title: gt("Move up", { $context: "moves a section" }),
+            title: gt({ context: "moves a section" })`Move up`,
             image: "arrow.up",
           },
         ]
@@ -705,14 +705,14 @@ function SectionHeaderMenu(props: {
       ? [
           {
             id: SECTION_DOWN,
-            title: gt("Move down", { $context: "moves a section" }),
+            title: gt({ context: "moves a section" })`Move down`,
             image: "arrow.down",
           },
         ]
       : []),
     {
       id: SECTION_DELETE,
-      title: gt("Delete", { $context: "verb, deletes a section" }),
+      title: gt({ context: "verb, deletes a section" })`Delete`,
       image: "trash",
       attributes: { destructive: true },
     },
@@ -726,9 +726,9 @@ function SectionHeaderMenu(props: {
         if (nativeEvent.event === SECTION_DOWN && below !== null) menu.move(id, below);
         if (nativeEvent.event === SECTION_RENAME) {
           Dialog.prompt({
-            title: gt("Rename {name}", { name: props.name }),
+            title: gt`Rename ${{ name: props.name }}`,
             initialValue: props.name,
-            confirmText: gt("Rename", { $context: "verb, confirms renaming a section" }),
+            confirmText: gt({ context: "verb, confirms renaming a section" })`Rename`,
             onConfirm: (value) => {
               if (value.trim() !== props.name) menu.rename(id, value);
             },
@@ -736,9 +736,9 @@ function SectionHeaderMenu(props: {
         }
         if (nativeEvent.event === SECTION_DELETE) {
           Dialog.confirm({
-            title: gt("Delete {name}?", { name: props.name }),
-            message: gt("Its Bots move back to the list. No Bot is deleted."),
-            confirmText: gt("Delete", { $context: "verb, deletes a section" }),
+            title: gt`Delete ${{ name: props.name }}?`,
+            message: gt`Its Bots move back to the list. No Bot is deleted.`,
+            confirmText: gt({ context: "verb, deletes a section" })`Delete`,
             destructive: true,
             onConfirm: () => menu.remove(id),
           });
@@ -768,7 +768,7 @@ export function NukoRosterSectionHeader(props: {
   const sidebar = props.pane === "sidebar";
   const className = cn("mb-1.5 mt-4 flex-row items-center gap-2.5", sidebar ? "px-3" : "px-5");
   const label = props.collapsed
-    ? gt("{name} ({count})", { name: props.name, count: props.count })
+    ? gt`${{ name: props.name }} (${{ count: props.count }})`
     : props.name;
   const content = (
     <>
@@ -805,18 +805,15 @@ export function NukoRosterSectionHeader(props: {
   const header = (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("{name}, {count, plural, one {{count} Bot} other {{count} Bots}}", {
-        name: props.name,
-        count: props.count,
-      })}
+      accessibilityLabel={gt`${{ name: props.name }}, ${plural({ count: props.count }, { one: gtPart`${{ count: props.count }} Bot`, other: gtPart`${{ count: props.count }} Bots` })}`}
       accessibilityHint={
         props.edit == null
           ? props.collapsed
-            ? gt("Shows the section's Bots.")
-            : gt("Hides the section's Bots.")
+            ? gt`Shows the section's Bots.`
+            : gt`Hides the section's Bots.`
           : props.collapsed
-            ? gt("Shows the section's Bots. Touch and hold for more.")
-            : gt("Hides the section's Bots. Touch and hold for more.")
+            ? gt`Shows the section's Bots. Touch and hold for more.`
+            : gt`Hides the section's Bots. Touch and hold for more.`
       }
       accessibilityState={{ expanded: !props.collapsed }}
       className={className}

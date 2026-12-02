@@ -17,7 +17,7 @@ import {
 } from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M, Msg } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";
@@ -303,26 +303,23 @@ export function routineRunStatus(
   return view("finished");
 }
 
-const RUN_STATUS_LABELS: Record<RoutineRunStatus, string> = {
-  running: msg("Running", { $context: "routine run state" }),
-  nothing: msg("Nothing new", { $context: "routine run result" }),
-  reported: msg("Reported", { $context: "routine run result" }),
-  needsYou: msg("Needs you", { $context: "routine run result" }),
-  failed: msg("Failed", { $context: "routine run result" }),
-  skipped: msg("Skipped", { $context: "routine run state" }),
-  abandoned: msg("Did not finish", { $context: "routine run state" }),
-  finished: msg("Finished", { $context: "routine run result" }),
+const RUN_STATUS_LABELS: Record<RoutineRunStatus, string | Msg> = {
+  running: msg({ context: "routine run state" })`Running`,
+  nothing: msg({ context: "routine run result" })`Nothing new`,
+  reported: msg({ context: "routine run result" })`Reported`,
+  needsYou: msg({ context: "routine run result" })`Needs you`,
+  failed: msg({ context: "routine run result" })`Failed`,
+  skipped: msg({ context: "routine run state" })`Skipped`,
+  abandoned: msg({ context: "routine run state" })`Did not finish`,
+  finished: msg({ context: "routine run result" })`Finished`,
 };
 
-export function routineRunLabel(
-  status: RoutineRunStatus,
-  resolve: MFunctionType = mFallback,
-): string {
+export function routineRunLabel(status: RoutineRunStatus, resolve: M = mFallback): string {
   return resolve(RUN_STATUS_LABELS[status]);
 }
 
 /** One plain sentence on what a run's status means and whether Julio has anything to do. */
-export function routineRunHelp(view: RoutineRunView, resolve: MFunctionType = mFallback): string {
+export function routineRunHelp(view: RoutineRunView, resolve: M = mFallback): string {
   switch (view.status) {
     case "running":
       return resolve(msg("This run is still going."));

@@ -18,7 +18,7 @@ function NukoThreadsHeading(props: { readonly pane: Pane }) {
   const gt = useGT();
   return (
     <ThreadListV2SectionDivider
-      label={gt("Threads", { $context: "home section of coding threads" })}
+      label={gt({ context: "home section of coding threads" })`Threads`}
       pane={props.pane}
     />
   );
@@ -30,7 +30,7 @@ function NukoNoThreads() {
   return (
     <View className="px-5 py-3">
       <Text className="text-sm text-foreground-muted">
-        {gt("Coding threads you start with the compose button show up here.")}
+        {gt`Coding threads you start with the compose button show up here.`}
       </Text>
     </View>
   );

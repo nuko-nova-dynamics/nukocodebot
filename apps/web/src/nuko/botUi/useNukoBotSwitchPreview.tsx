@@ -118,7 +118,7 @@ export function useNukoBotSwitchPreview(
   };
   const cancel = (
     <Button size="xs" variant="ghost" onClick={() => consume(pending)}>
-      {gt("Cancel")}
+      {gt`Cancel`}
     </Button>
   );
   if (line === null)
@@ -129,16 +129,13 @@ export function useNukoBotSwitchPreview(
         icon: <ArrowLeftRightIcon />,
         title:
           error === null
-            ? gt("Checking this Bot's tools on {provider}…", { provider: pending.provider })
-            : gt("Couldn't check this Bot's tools on {provider}: {error}", {
-                provider: pending.provider,
-                error,
-              }),
+            ? gt`Checking this Bot's tools on ${{ provider: pending.provider }}…`
+            : gt`Couldn't check this Bot's tools on ${{ provider: pending.provider }}: ${{ error }}`,
         actions: (
           <>
             {error === null ? null : (
               <Button size="xs" variant="ghost" onClick={switchNow}>
-                {gt("Switch", { $context: "verb, change a Bot's provider" })}
+                {gt({ context: "verb, change a Bot's provider" })`Switch`}
               </Button>
             )}
             {cancel}
@@ -155,7 +152,7 @@ export function useNukoBotSwitchPreview(
       actions: (
         <>
           <Button size="xs" variant="ghost" onClick={switchNow}>
-            {gt("Switch", { $context: "verb, change a Bot's provider" })}
+            {gt({ context: "verb, change a Bot's provider" })`Switch`}
           </Button>
           {cancel}
         </>

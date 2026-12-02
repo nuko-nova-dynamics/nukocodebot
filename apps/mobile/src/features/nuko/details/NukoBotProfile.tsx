@@ -31,10 +31,10 @@ export function useNukoBotDetailsFacts(
       routines === null ? null : routines.filter((routine) => routine.task.enabled).length,
     computer:
       status.state === "thinking" || status.state === "working"
-        ? gt("Working", { $context: "a Bot's computer is in use" })
+        ? gt({ context: "a Bot's computer is in use" })`Working`
         : status.state === "blocked"
-          ? gt("Stopped", { $context: "a Bot's status: it failed and stopped" })
-          : gt("Idle", { $context: "a Bot's computer is not in use" }),
+          ? gt({ context: "a Bot's status: it failed and stopped" })`Stopped`
+          : gt({ context: "a Bot's computer is not in use" })`Idle`,
     projects: bot.botConfig?.projects?.length ?? 0,
   };
 }
@@ -74,13 +74,13 @@ export function NukoBotProfile(props: {
       {props.canWrite ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt("Edit {name}", { name: props.bot.title })}
+          accessibilityLabel={gt`Edit ${{ name: props.bot.title }}`}
           onPress={props.onEdit}
           hitSlop={8}
           className="mt-1 rounded-full bg-user-bubble px-4 py-1.5 active:opacity-70"
         >
           <Text className="text-sm font-t3-medium text-foreground">
-            {gt("Edit", { $context: "button that edits a Bot's look and place" })}
+            {gt({ context: "button that edits a Bot's look and place" })`Edit`}
           </Text>
         </Pressable>
       ) : null}

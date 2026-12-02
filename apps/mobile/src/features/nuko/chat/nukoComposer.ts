@@ -9,5 +9,5 @@ export function nukoComposerPlaceholder(
   thread: Pick<EnvironmentThreadShell, "title" | "botConfig" | "lineage"> | null | undefined,
 ): string | null {
   if (!nukoIsBot(thread, true)) return null;
-  return m(msg("Message {name}", { name: thread.title }));
+  return m(msg`Message ${{ name: thread.title }}`);
 }

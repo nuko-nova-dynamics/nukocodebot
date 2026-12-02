@@ -95,10 +95,7 @@ export function NukoStandbyChat(props: { botRef: StandbyBotRef; copy: StandbyCha
 
   const exchanges = view.data?.exchanges ?? [];
   return (
-    <section
-      aria-label={gt("Standby chat")}
-      className="flex min-h-0 flex-1 flex-col gap-3 p-4 pt-12"
-    >
+    <section aria-label={gt`Standby chat`} className="flex min-h-0 flex-1 flex-col gap-3 p-4 pt-12">
       <header className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col">
           <h1 className="truncate text-base font-medium">{copy.name}</h1>
@@ -180,7 +177,7 @@ export function NukoStandbyChat(props: { botRef: StandbyBotRef; copy: StandbyCha
         }}
       >
         <Textarea
-          aria-label={gt("Message")}
+          aria-label={gt`Message`}
           value={composer.draft}
           onChange={(event) => {
             const draft = event.target.value;
@@ -218,7 +215,7 @@ export function NukoStandbyOffer(props: { threadRef: ScopedThreadRef }) {
         </T>
       </span>
       <Button size="sm" onClick={() => setChosen(true)}>
-        {gt("Use standby")}
+        {gt`Use standby`}
       </Button>
     </div>
   );
@@ -237,7 +234,7 @@ export function NukoStandbyRecovery(props: { threadRef: ScopedThreadRef }) {
   if (!hasHeldStandbyText(composer)) return null;
   return (
     <section
-      aria-label={gt("Standby chat")}
+      aria-label={gt`Standby chat`}
       className="max-h-40 shrink-0 space-y-3 overflow-y-auto border-t border-border px-4 py-2 text-sm"
     >
       {composer.draft === "" ? null : (
@@ -252,7 +249,7 @@ export function NukoStandbyRecovery(props: { threadRef: ScopedThreadRef }) {
               variant="outline"
               onClick={() => copyToClipboard(composer.draft, undefined)}
             >
-              {isCopied ? gt("Copied") : gt("Copy")}
+              {isCopied ? gt`Copied` : gt`Copy`}
             </Button>
             <Button
               size="xs"
@@ -269,8 +266,8 @@ export function NukoStandbyRecovery(props: { threadRef: ScopedThreadRef }) {
           <p className="whitespace-pre-wrap break-words">{entry.text}</p>
           <p className="text-muted-foreground" role="status">
             {entry.status === "uncertain"
-              ? gt("Not confirmed. The standby may or may not have it.")
-              : gt("Sending")}
+              ? gt`Not confirmed. The standby may or may not have it.`
+              : gt`Sending`}
           </p>
           {entry.status === "uncertain" ? (
             <Button
@@ -301,7 +298,7 @@ export function NukoImportedExchanges(props: { threadRef: ScopedThreadRef }) {
   const exchanges = view.data?.state === "home" ? view.data.exchanges : [];
   if (exchanges.length === 0) return null;
   return (
-    <section aria-label={gt("Answered on standby")} className="border-t border-border p-4">
+    <section aria-label={gt`Answered on standby`} className="border-t border-border p-4">
       <ul className="flex flex-col gap-4">
         {exchanges.map((exchange) => (
           <Exchange key={exchange.messageId} exchange={exchange} answeredOnStandby />

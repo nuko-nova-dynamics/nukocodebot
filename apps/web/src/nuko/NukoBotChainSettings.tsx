@@ -85,9 +85,9 @@ export function NukoBotChainSettings(props: { threadRef: ScopedThreadRef; canWri
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       toastManager.add({
         type: "error",
-        title: gt("Failed to update Bot"),
+        title: gt`Failed to update Bot`,
         description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
       });
     });
   const commitTitle = () => {
@@ -96,20 +96,20 @@ export function NukoBotChainSettings(props: { threadRef: ScopedThreadRef; canWri
     save({ title: next === "" ? null : next });
   };
   const defaultLabel =
-    chief === undefined || isChief ? gt("No one") : gt("{name}, the chief", { name: chief.title });
+    chief === undefined || isChief ? gt`No one` : gt`${{ name: chief.title }}, the chief`;
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="nuko-bot-title">
-          {gt("Title", { $context: "a Bot's job title, such as Head of security" })}
+          {gt({ context: "a Bot's job title, such as Head of security" })`Title`}
         </Label>
         <Input
           id="nuko-bot-title"
           size="sm"
           value={title}
           maxLength={NUKO_BOT_TITLE_MAX_CHARS}
-          placeholder={gt("Such as Head of security")}
+          placeholder={gt`Such as Head of security`}
           disabled={!props.canWrite}
           onChange={(event) => setTitle(event.target.value)}
           onBlur={commitTitle}
@@ -129,20 +129,16 @@ export function NukoBotChainSettings(props: { threadRef: ScopedThreadRef; canWri
           checked={isChief}
           disabled={!props.canWrite || (chief !== undefined && !isChief)}
           title={
-            chief !== undefined && !isChief
-              ? gt("{name} is the chief", { name: chief.title })
-              : undefined
+            chief !== undefined && !isChief ? gt`${{ name: chief.title }} is the chief` : undefined
           }
           onCheckedChange={(checked) => save({ chief: checked })}
         />
       </div>
       <div className="flex items-center justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <Label htmlFor="nuko-bot-acts-for-me">{gt("Acts for me")}</Label>
+          <Label htmlFor="nuko-bot-acts-for-me">{gt`Acts for me`}</Label>
           <p id="nuko-bot-acts-for-me-description" className="text-muted-foreground text-xs">
-            {gt(
-              "Lets this Bot answer its workers' questions and approve eligible commands and file changes in their workspace, their own scratch or temporary folders, and its assigned projects. Protected paths and broader permissions still need you. The server checks the command and named paths. Workspace scripts keep their usual access.",
-            )}
+            {gt`Lets this Bot answer its workers' questions and approve eligible commands and file changes in their workspace, their own scratch or temporary folders, and its assigned projects. Protected paths and broader permissions still need you. The server checks the command and named paths. Workspace scripts keep their usual access.`}
           </p>
         </div>
         <Switch
@@ -167,7 +163,7 @@ export function NukoBotChainSettings(props: { threadRef: ScopedThreadRef; canWri
             }
           >
             <SelectTrigger
-              aria-label={gt("Reports to")}
+              aria-label={gt`Reports to`}
               size="compact"
               variant="ghost"
               className="w-auto max-w-40 min-w-0"

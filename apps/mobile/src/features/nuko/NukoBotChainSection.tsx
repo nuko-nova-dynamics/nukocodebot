@@ -76,7 +76,7 @@ export function NukoBotChainSection(props: {
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       Dialog.alert(
-        gt("Failed to update Bot"),
+        gt`Failed to update Bot`,
         errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
       );
     });
@@ -88,13 +88,11 @@ export function NukoBotChainSection(props: {
 
   return (
     <>
-      <ListSection title={gt("Title", { $context: "a Bot's job title, such as Head of security" })}>
+      <ListSection title={gt({ context: "a Bot's job title, such as Head of security" })`Title`}>
         <TextInput
           editable={props.canWrite}
-          accessibilityLabel={gt("Title", {
-            $context: "a Bot's job title, such as Head of security",
-          })}
-          placeholder={gt("Such as Head of security")}
+          accessibilityLabel={gt({ context: "a Bot's job title, such as Head of security" })`Title`}
+          placeholder={gt`Such as Head of security`}
           maxLength={NUKO_BOT_TITLE_MAX_CHARS}
           value={title}
           onChangeText={setTitle}
@@ -106,9 +104,9 @@ export function NukoBotChainSection(props: {
       </ListSection>
       <ListSection>
         <ListToggleRow
-          label={gt("Chief")}
+          label={gt`Chief`}
           {...(chief !== undefined && !isChief
-            ? { description: gt("{name} is the chief", { name: chief.title }) }
+            ? { description: gt`${{ name: chief.title }} is the chief` }
             : {})}
           value={isChief}
           disabled={!props.canWrite || (chief !== undefined && !isChief)}
@@ -117,21 +115,17 @@ export function NukoBotChainSection(props: {
       </ListSection>
       <ListSection>
         <ListToggleRow
-          label={gt("Acts for me")}
-          description={gt(
-            "Lets this Bot answer its workers' questions and approve eligible commands and file changes in their workspace, their own scratch or temporary folders, and its assigned projects. Protected paths and broader permissions still need you. The server checks the command and named paths. Workspace scripts keep their usual access.",
-          )}
+          label={gt`Acts for me`}
+          description={gt`Lets this Bot answer its workers' questions and approve eligible commands and file changes in their workspace, their own scratch or temporary folders, and its assigned projects. Protected paths and broader permissions still need you. The server checks the command and named paths. Workspace scripts keep their usual access.`}
           value={self.botConfig?.actsForMe === true}
           disabled={!props.canWrite || !canChangeAuthority}
           onValueChange={(actsForMe) => save({ actsForMe })}
         />
       </ListSection>
       {isChief ? null : (
-        <ListSection title={gt("Reports to")}>
+        <ListSection title={gt`Reports to`}>
           <ListRow
-            label={
-              chief === undefined ? gt("No one") : gt("{name}, the chief", { name: chief.title })
-            }
+            label={chief === undefined ? gt`No one` : gt`${{ name: chief.title }}, the chief`}
             selected={reportsTo === undefined}
             disabled={!props.canWrite}
             onPress={() => save({ reportsTo: null })}

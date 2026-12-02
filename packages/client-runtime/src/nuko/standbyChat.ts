@@ -19,7 +19,7 @@ import * as Stream from "effect/Stream";
 import { Atom } from "effect/reactivity";
 import { SocketErrorReason } from "effect/socket/Socket";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 import type { SupervisorConnectionState } from "../connection/model.ts";
 import { EnvironmentRegistry } from "../connection/registry.ts";
@@ -331,18 +331,18 @@ export function discardStandbySend(
   };
 }
 
-export function runningOnStandbyLabel(resolve: MFunctionType = mFallback): string {
+export function runningOnStandbyLabel(resolve: M = mFallback): string {
   return resolve(msg("Running on standby"));
 }
 
-export function answeredOnStandbyLabel(resolve: MFunctionType = mFallback): string {
+export function answeredOnStandbyLabel(resolve: M = mFallback): string {
   return resolve(msg("Answered on standby"));
 }
 
 /** The note under an exchange; none for one that was answered normally. */
 export function exchangeNote(
   exchange: Pick<StandbyExchange, "status" | "memoryUnavailable" | "failureReason">,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string | null {
   switch (exchange.status) {
     case "pending":
@@ -359,7 +359,7 @@ export function exchangeNote(
 /** Why the standby is not taking a message yet, or null when it is. */
 export function standbyStateNote(
   view: Pick<StandbyChatView, "state" | "reason">,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string | null {
   switch (view.state) {
     case "ready":

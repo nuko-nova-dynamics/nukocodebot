@@ -100,7 +100,7 @@ export function McpSignInSheet(props: {
     }
     setBusy(false);
     if (!(await tryOpenExternalUrl(page, "provider-auth"))) {
-      setError(gt("Could not open the sign-in page."));
+      setError(gt`Could not open the sign-in page.`);
     }
   };
   const finish = async () => {
@@ -119,7 +119,7 @@ export function McpSignInSheet(props: {
   };
 
   return (
-    <Sheet title={gt("Sign in to {server}", { server })} onClose={close}>
+    <Sheet title={gt`Sign in to ${{ server }}`} onClose={close}>
       <ScrollView
         className="flex-1 bg-sheet-solid"
         contentInsetAdjustmentBehavior="automatic"
@@ -134,7 +134,7 @@ export function McpSignInSheet(props: {
           </T>
         </Text>
         <Button
-          label={gt("Open sign-in page")}
+          label={gt`Open sign-in page`}
           icon="globe"
           tone="secondary"
           disabled={busy}
@@ -143,7 +143,7 @@ export function McpSignInSheet(props: {
         />
         {url !== null ? (
           <TextInput
-            accessibilityLabel={gt("Address of the page your browser opened")}
+            accessibilityLabel={gt`Address of the page your browser opened`}
             placeholder="http://127.0.0.1:…/callback?code=…"
             value={callbackUrl}
             onChangeText={setCallbackUrl}
@@ -167,7 +167,7 @@ export function McpSignInSheet(props: {
         ) : null}
         {url !== null ? (
           <Button
-            label={gt("Finish sign-in")}
+            label={gt`Finish sign-in`}
             tone="primary"
             loading={busy}
             disabled={busy || callbackUrl.trim().length === 0}
@@ -175,7 +175,7 @@ export function McpSignInSheet(props: {
             fullWidth
           />
         ) : null}
-        <Button label={gt("Cancel")} tone="secondary" onPress={close} fullWidth />
+        <Button label={gt`Cancel`} tone="secondary" onPress={close} fullWidth />
       </ScrollView>
     </Sheet>
   );

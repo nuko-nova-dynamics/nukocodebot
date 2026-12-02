@@ -50,13 +50,13 @@ export function NukoStandbyEnrollmentsSection(props: { readonly environmentId: E
     setBusyId(null);
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     Dialog.alert(
-      gt("Failed to update standby request"),
+      gt`Failed to update standby request`,
       errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
     );
   };
 
   return (
-    <ListSection title={gt("Bots using this machine as standby")}>
+    <ListSection title={gt`Bots using this machine as standby`}>
       {entries.map((enrollment) => (
         <View key={enrollment.enrollmentId}>
           <View className="gap-0.5 px-4 pt-3 pb-1">
@@ -64,10 +64,7 @@ export function NukoStandbyEnrollmentsSection(props: { readonly environmentId: E
               {enrollment.name}
             </Text>
             <Text textRole="footnote" className="text-foreground-muted">
-              {gt("Home: {home} · {status}", {
-                home: enrollment.homeLabel,
-                status: enrollmentStatusLabel(enrollment.status, messages),
-              })}
+              {gt`Home: ${{ home: enrollment.homeLabel }} · ${{ status: enrollmentStatusLabel(enrollment.status, messages) }}`}
             </Text>
           </View>
           {enrollmentActions(enrollment.status).map((action) => (

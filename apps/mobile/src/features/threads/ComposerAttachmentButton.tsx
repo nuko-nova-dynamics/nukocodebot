@@ -13,9 +13,9 @@ const ATTACHMENT_MENU_ACTIONS: MenuAction[] = [
 // nuko: a Bot's chat opens its model settings from "+", not from a control beside Send.
 const NUKO_MODEL_MENU_ACTION = {
   id: "nuko-model",
-  title: msg("Model", { $context: "menu item that opens a Bot's model settings" }),
+  title: msg({ context: "menu item that opens a Bot's model settings" })`Model`,
   image: "slider.horizontal.3",
-} as const satisfies MenuAction;
+} as const;
 
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
@@ -31,7 +31,7 @@ export function ComposerAttachmentButton(props: {
   const { scale } = useAndroidControlSizing();
   const button = (
     <Pressable
-      accessibilityLabel={gt("Add attachment")}
+      accessibilityLabel={gt`Add attachment`}
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
       className="size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-50"
@@ -56,7 +56,7 @@ export function ComposerAttachmentButton(props: {
   return (
     <Menu
       accessible
-      accessibilityLabel={gt("Add attachment")}
+      accessibilityLabel={gt`Add attachment`}
       accessibilityRole="button"
       actions={[
         ...(props.supportsFiles ? ATTACHMENT_MENU_ACTIONS : []),

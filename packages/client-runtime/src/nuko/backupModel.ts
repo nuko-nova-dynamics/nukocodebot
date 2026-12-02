@@ -20,7 +20,7 @@ import {
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 /** What a Bot's chat says about its model: it is on its backup, or its last turn needs a switch. */
 export type NukoBackupNotice =
@@ -140,19 +140,16 @@ export const nukoModelName = (
 export function nukoTroubleText(
   trouble: NukoProviderTrouble,
   names: { readonly provider: string; readonly model: string },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   switch (trouble) {
     case "signed_out":
-      return resolve(msg("{provider} is signed out.", { provider: names.provider }));
+      return resolve(msg`${{ provider: names.provider }} is signed out.`);
     case "provider_down":
-      return resolve(msg("{provider} is not answering.", { provider: names.provider }));
+      return resolve(msg`${{ provider: names.provider }} is not answering.`);
     case "model_removed":
       return resolve(
-        msg("{provider} no longer offers {model}.", {
-          provider: names.provider,
-          model: names.model,
-        }),
+        msg`${{ provider: names.provider }} no longer offers ${{ model: names.model }}.`,
       );
   }
 }
@@ -161,7 +158,7 @@ export function nukoTroubleText(
 export function nukoOnBackupText(
   notice: Extract<NukoBackupNotice, { kind: "onBackup" }>,
   providers: ReadonlyArray<NamedProvider>,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   const backup = nukoModelName(providers, notice.backup);
   const main = nukoModelName(providers, notice.main);
@@ -169,40 +166,28 @@ export function nukoOnBackupText(
   switch (notice.reason) {
     case "signed_out":
       return resolve(
-        msg("Answering on {backup}: {provider} is signed out. Back to {main} once it answers.", {
-          backup,
-          provider,
-          main,
-        }),
+        msg`Answering on ${{ backup }}: ${{ provider }} is signed out. Back to ${{ main }} once it answers.`,
       );
     case "provider_down":
       return resolve(
-        msg("Answering on {backup}: {provider} is not answering. Back to {main} once it answers.", {
-          backup,
-          provider,
-          main,
-        }),
+        msg`Answering on ${{ backup }}: ${{ provider }} is not answering. Back to ${{ main }} once it answers.`,
       );
     case "model_removed":
       return resolve(
-        msg("Answering on {backup}: {provider} no longer offers {main}.", {
-          backup,
-          provider,
-          main,
-        }),
+        msg`Answering on ${{ backup }}: ${{ provider }} no longer offers ${{ main }}.`,
       );
   }
 }
 
 /** The short line a Bot on its backup shows, which fits beside the composer at any width. */
-export const nukoOnBackupTitle = (backup: string, resolve: MFunctionType = mFallback): string =>
-  resolve(msg("Answering on {backup}", { backup, $context: "a Bot replies using this model" }));
+export const nukoOnBackupTitle = (backup: string, resolve: M = mFallback): string =>
+  resolve(msg({ context: "a Bot replies using this model" })`Answering on ${{ backup }}`);
 
 /** Why a Bot is on its backup, and that it goes back when its main model can answer. */
 export function nukoOnBackupReason(
   notice: Extract<NukoBackupNotice, { kind: "onBackup" }>,
   providers: ReadonlyArray<NamedProvider>,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   const main = nukoModelName(providers, notice.main);
   const why = nukoTroubleText(
@@ -210,8 +195,8 @@ export function nukoOnBackupReason(
     { provider: nukoProviderName(providers, notice.main), model: main },
     resolve,
   );
-  return `${why} ${resolve(msg("Back to {main} once it answers.", { main }))}`;
+  return `${why} ${resolve(msg`Back to ${{ main }} once it answers.`)}`;
 }
 
-export const nukoSwitchLabel = (model: string, resolve: MFunctionType = mFallback): string =>
-  resolve(msg("Switch to {model}", { model, $context: "button: move a Bot to another model" }));
+export const nukoSwitchLabel = (model: string, resolve: M = mFallback): string =>
+  resolve(msg({ context: "button: move a Bot to another model" })`Switch to ${{ model }}`);

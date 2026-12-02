@@ -100,18 +100,15 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
     setBusy(false);
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     Dialog.alert(
-      gt("Failed to update standby"),
+      gt`Failed to update standby`,
       errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
     );
   };
   const choose = (target: { readonly environmentId: EnvironmentId; readonly label: string }) =>
     Dialog.confirm({
-      title: gt("Use {name} as standby?", { name: target.label }),
-      message: gt(
-        "Nuko on {name} must be installed as a service, so it comes back after a restart. It receives a copy of this Bot's name, notes and routine definitions. It does not run any of it, and home keeps answering.",
-        { name: target.label },
-      ),
-      confirmText: gt("Nuko is installed as a service there"),
+      title: gt`Use ${{ name: target.label }} as standby?`,
+      message: gt`Nuko on ${{ name: target.label }} must be installed as a service, so it comes back after a restart. It receives a copy of this Bot's name, notes and routine definitions. It does not run any of it, and home keeps answering.`,
+      confirmText: gt`Nuko is installed as a service there`,
       onConfirm: () => void save(target.environmentId),
     });
 
@@ -125,7 +122,7 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
     setApproving(false);
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     Dialog.alert(
-      gt("Failed to update standby request"),
+      gt`Failed to update standby request`,
       errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
     );
   };
@@ -153,14 +150,14 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
         );
 
   return (
-    <ListSection title={gt("Standby")}>
+    <ListSection title={gt`Standby`}>
       <Text textRole="footnote" className="px-4 py-2 text-foreground-muted">
         <T>
           Home: <Var>{homeLabel}</Var>
         </T>
       </Text>
       <ListChoiceRow
-        label={gt("None", { $context: "no standby chosen" })}
+        label={gt({ context: "no standby chosen" })`None`}
         selected={standbyId === null}
         separated
         disabled={!canOperate || busy}
@@ -219,7 +216,7 @@ export function NukoBotStandbySection(props: { readonly threadRef: ScopedThreadR
       </Text>
       {line?.prompt === "approve" && standbyId !== null ? (
         <ListActionRow
-          label={gt("Approve on {name}", { name: nameOf(standbyId) })}
+          label={gt`Approve on ${{ name: nameOf(standbyId) }}`}
           disabled={approving}
           loading={approving}
           onPress={() => void approve()}

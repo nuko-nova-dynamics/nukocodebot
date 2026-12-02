@@ -73,14 +73,14 @@ function RoutineTaskRow(props: {
     { timeZone, nextRunAt: task.nextRunAt, locale },
     m,
   );
-  const botName = bot?.title ?? gt("its Bot");
+  const botName = bot?.title ?? gt`its Bot`;
   return (
     <View className={cn("gap-1 px-4 py-3", "border-t border-border-subtle")}>
       <Text textRole="body" className="text-foreground" numberOfLines={1}>
         {task.title}
       </Text>
       <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-        {task.enabled ? trigger : gt("{trigger} · Paused", { trigger })}
+        {task.enabled ? trigger : gt`${{ trigger }} · Paused`}
       </Text>
       <Text className="text-sm text-foreground-muted">
         <T>
@@ -91,7 +91,7 @@ function RoutineTaskRow(props: {
         <Button
           size="compact"
           tone="text"
-          label={gt("Open {name}", { name: botName })}
+          label={gt`Open ${{ name: botName }}`}
           onPress={() =>
             selectDetail({
               name: "Thread",

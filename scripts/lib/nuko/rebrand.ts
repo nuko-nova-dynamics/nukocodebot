@@ -12,6 +12,14 @@ function replaceNames(text: string): string {
   return text;
 }
 
+// GT's tagged templates hold UI copy; other tags (sql, css, dedent) keep their text.
+const translationTags = new Set(["gt", "msg", "part", "select"]);
+
+function isTranslationTag(tag: ts.Expression): boolean {
+  const name = ts.isCallExpression(tag) ? tag.expression : tag;
+  return ts.isIdentifier(name) && translationTags.has(name.text);
+}
+
 function isRebrandSource(path: string): boolean {
   return (
     (rules.sourceFiles.some((file) => file === path) ||
@@ -48,6 +56,13 @@ export function rebrandSource(path: string, source: string): string {
   const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const edits: Array<{ start: number; end: number; text: string }> = [];
 
+  function taggedTemplate(node: ts.Node): ts.TaggedTemplateExpression | undefined {
+    let parent = node.parent;
+    if (ts.isTemplateSpan(parent)) parent = parent.parent;
+    if (ts.isTemplateExpression(parent)) parent = parent.parent;
+    return ts.isTaggedTemplateExpression(parent) ? parent : undefined;
+  }
+
   function visit(node: ts.Node): void {
     if (
       ts.isTypeNode(node) ||
@@ -65,9 +80,9 @@ export function rebrandSource(path: string, source: string): string {
       ts.isJsxText(node)
     ) {
       const parent = node.parent;
+      const tagged = taggedTemplate(node);
       if (
-        ts.isTaggedTemplateExpression(parent) ||
-        (ts.isTemplateExpression(parent) && ts.isTaggedTemplateExpression(parent.parent)) ||
+        (tagged && !isTranslationTag(tagged.tag)) ||
         (ts.isPropertyAssignment(parent) && parent.name === node) ||
         (ts.isElementAccessExpression(parent) && parent.argumentExpression === node)
       ) {

@@ -40,7 +40,7 @@ export function OtherThreadApproval({
         canOperateThread={canRespond}
         approval={approval}
         respondingApprovalId={responding ? approval.requestId : null}
-        {...(connected ? {} : { unavailableNotice: gt("Not connected") })}
+        {...(connected ? {} : { unavailableNotice: gt`Not connected` })}
         onRespond={async (requestId, decision) => {
           if (!canRespond || responding) return;
           setResponding(true);
@@ -52,9 +52,7 @@ export function OtherThreadApproval({
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             const failure = squashAtomCommandFailure(result);
             setError(
-              failure instanceof Error
-                ? failure.message
-                : gt("Failed to submit approval decision."),
+              failure instanceof Error ? failure.message : gt`Failed to submit approval decision.`,
             );
           }
           setResponding(false);

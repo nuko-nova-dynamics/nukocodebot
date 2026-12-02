@@ -84,11 +84,11 @@ function PreferencesForm(props: {
       input: { threadId: props.threadRef.threadId, contents },
     }).then((result) => {
       setSaving(false);
-      const message = failureMessage(result, gt("An error occurred."));
+      const message = failureMessage(result, gt`An error occurred.`);
       if (message !== null) {
         toastManager.add({
           type: "error",
-          title: gt("Failed to save Bot instructions"),
+          title: gt`Failed to save Bot instructions`,
           description: message,
         });
       }
@@ -121,7 +121,7 @@ function PreferencesForm(props: {
             }
           }}
           readOnly={!props.canWrite || speech.freezesEditor}
-          placeholder={gt("How you like the Bot to work.")}
+          placeholder={gt`How you like the Bot to work.`}
           className="field-sizing-content block max-h-64 min-h-16 w-full resize-none bg-transparent px-2.5 pt-2 pb-1 text-sm text-foreground outline-none placeholder:text-muted-foreground"
         />
         {props.canWrite ? (
@@ -178,7 +178,7 @@ function NoteEditor(props: {
   const save = async (contents: string) => {
     const trimmedTitle = title.trim();
     if (trimmedTitle === "") {
-      setError(gt("Give the note a title."));
+      setError(gt`Give the note a title.`);
       return;
     }
     setBusy(true);
@@ -193,7 +193,7 @@ function NoteEditor(props: {
           body: contents,
         },
       }),
-      gt("An error occurred."),
+      gt`An error occurred.`,
     );
     setBusy(false);
     setError(message);
@@ -203,7 +203,7 @@ function NoteEditor(props: {
     const note = props.note;
     if (note === null) return;
     const confirmed = await readLocalApi()
-      ?.dialogs.confirm(gt('Delete note "{title}"?', { title: note.title }), {
+      ?.dialogs.confirm(gt`Delete note "${{ title: note.title }}"?`, {
         variant: "destructive",
       })
       .catch(() => false);
@@ -214,7 +214,7 @@ function NoteEditor(props: {
         environmentId: props.threadRef.environmentId,
         input: { threadId: props.threadRef.threadId, slug: note.slug },
       }),
-      gt("An error occurred."),
+      gt`An error occurred.`,
     );
     setBusy(false);
     setError(message);
@@ -255,7 +255,7 @@ function NoteEditor(props: {
               value={summary}
               onChange={(event) => setSummary(event.currentTarget.value)}
               readOnly={readOnly}
-              placeholder={gt("One line, so the Bot knows when to read it.")}
+              placeholder={gt`One line, so the Bot knows when to read it.`}
             />
           </div>
           <div className="flex flex-col gap-1.5">

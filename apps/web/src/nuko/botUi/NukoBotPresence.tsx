@@ -84,9 +84,9 @@ export function NukoBotPresenceRow(props: {
   } as CSSProperties;
   const status =
     presence.kind === "thinking"
-      ? gt("Thinking it through", { $context: "a Bot is working out its answer" })
+      ? gt({ context: "a Bot is working out its answer" })`Thinking it through`
       : presence.kind === "typing"
-        ? gt("Typing…", { $context: "a Bot is writing its reply" })
+        ? gt({ context: "a Bot is writing its reply" })`Typing…`
         : presence.kind === "working"
           ? presence.action
           : null;

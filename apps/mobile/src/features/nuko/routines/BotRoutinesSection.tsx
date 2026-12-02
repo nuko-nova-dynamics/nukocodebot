@@ -81,7 +81,7 @@ export function BotRoutinesSection(props: {
     setTurningOn(true);
     const result = await save({ environmentId, input: heartbeat });
     setTurningOn(false);
-    alertOnFailure(gt("Could not turn on the heartbeat"), result);
+    alertOnFailure(gt`Could not turn on the heartbeat`, result);
   };
   const focus = useNukoRoutineFocus(props.botRef);
   const focusedId = focus?.routineId ?? null;
@@ -131,14 +131,14 @@ export function BotRoutinesSection(props: {
   return (
     <View ref={sectionRef}>
       <ListSection
-        title={gt("Routines")}
+        title={gt`Routines`}
         trailing={
           canSave ? (
             <Button
               size="compact"
               tone="text"
               icon="plus"
-              label={gt("New routine")}
+              label={gt`New routine`}
               onPress={() => setEditing({ kind: "new" })}
             />
           ) : undefined
@@ -190,7 +190,7 @@ export function BotRoutinesSection(props: {
             <Button
               size="compact"
               tone="secondary"
-              label={gt("Turn on heartbeat")}
+              label={gt`Turn on heartbeat`}
               disabled={turningOn}
               onPress={() => void turnOnHeartbeat()}
             />
@@ -234,7 +234,7 @@ function RoutineRunEntry(props: {
   return (
     <Pressable
       accessibilityRole={threadId === null ? undefined : "button"}
-      accessibilityHint={threadId === null ? undefined : gt("Opens the run")}
+      accessibilityHint={threadId === null ? undefined : gt`Opens the run`}
       disabled={threadId === null}
       onPress={() => {
         if (threadId !== null) props.onOpenThread({ environmentId: props.environmentId, threadId });
@@ -295,7 +295,7 @@ function RunHistory(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel={gt("Earlier runs of {title}", { title: props.title })}
+        accessibilityLabel={gt`Earlier runs of ${{ title: props.title }}`}
         onPress={() => setOpen(!open)}
         className="min-h-9 flex-row items-center gap-1.5 self-start active:opacity-70"
       >
@@ -374,7 +374,7 @@ function RoutineRow(props: {
       input: { id: task.id, botThreadId: props.routine.botThreadId, modelSelection: null },
     });
     setResetting(false);
-    alertOnFailure(gt("Could not update routine"), result);
+    alertOnFailure(gt`Could not update routine`, result);
   };
   const setBotServers = async (botServers: boolean) => {
     if (resetting || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
@@ -384,7 +384,7 @@ function RoutineRow(props: {
       input: { id: task.id, botThreadId: props.routine.botThreadId, botServers },
     });
     setResetting(false);
-    alertOnFailure(gt("Could not update routine"), result);
+    alertOnFailure(gt`Could not update routine`, result);
   };
 
   const toggle = async (enabled: boolean) => {
@@ -392,25 +392,25 @@ function RoutineRow(props: {
     setPendingEnabled(enabled);
     const result = await setEnabled({ environmentId, input: { id: task.id, enabled } });
     setPendingEnabled(null);
-    alertOnFailure(gt("Could not update routine"), result);
+    alertOnFailure(gt`Could not update routine`, result);
   };
   const run = async () => {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
     alertOnFailure(
-      gt("Could not run routine"),
+      gt`Could not run routine`,
       await runNow({ environmentId, input: { id: task.id } }),
     );
   };
   const confirmDelete = () =>
     Dialog.confirm({
-      title: gt('Delete routine "{title}"?', { title: task.title }),
-      message: gt("It stops running."),
-      confirmText: gt("Delete"),
+      title: gt`Delete routine "${{ title: task.title }}"?`,
+      message: gt`It stops running.`,
+      confirmText: gt`Delete`,
       destructive: true,
       onConfirm: () => {
         if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
         void remove({ environmentId, input: { id: task.id } }).then((result) =>
-          alertOnFailure(gt("Could not delete routine"), result),
+          alertOnFailure(gt`Could not delete routine`, result),
         );
       },
     });
@@ -448,7 +448,7 @@ function RoutineRow(props: {
       <View className="flex-row items-center gap-2">
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt("Edit {title}", { title: task.title })}
+          accessibilityLabel={gt`Edit ${{ title: task.title }}`}
           accessibilityHint={trigger}
           onPress={props.onEdit}
           className="min-w-0 flex-1 gap-0.5 active:opacity-70"
@@ -457,31 +457,31 @@ function RoutineRow(props: {
             {task.title}
           </Text>
           <Text textRole="footnote" className="text-foreground-muted">
-            {enabled ? trigger : gt("{trigger} · Paused", { trigger })}
+            {enabled ? trigger : gt`${{ trigger }} · Paused`}
           </Text>
         </Pressable>
         <ThemedSwitch
-          accessibilityLabel={gt("{title} runs", { title: task.title })}
+          accessibilityLabel={gt`${{ title: task.title }} runs`}
           disabled={!props.canOperate || pendingEnabled !== null || disabledReason !== null}
           value={enabled}
           onValueChange={(next) => void toggle(next)}
         />
         <Menu
           actions={[
-            { id: "edit", title: gt("Edit") },
+            { id: "edit", title: gt`Edit` },
             ...(task.schedule.type === "webhook"
               ? []
               : [
                   {
                     id: "run",
-                    title: gt("Run now"),
+                    title: gt`Run now`,
                     attributes: { disabled: !props.canOperate },
                   },
                 ]),
-            ...(lastResult === null ? [] : [{ id: "open", title: gt("Open last run") }]),
+            ...(lastResult === null ? [] : [{ id: "open", title: gt`Open last run` }]),
             {
               id: "delete",
-              title: gt("Delete"),
+              title: gt`Delete`,
               attributes: { destructive: true, disabled: !props.canOperate },
             },
           ]}
@@ -496,7 +496,7 @@ function RoutineRow(props: {
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Actions for {title}", { title: task.title })}
+            accessibilityLabel={gt`Actions for ${{ title: task.title }}`}
             className="h-11 w-9 items-center justify-center"
           >
             <SymbolView
@@ -527,7 +527,7 @@ function RoutineRow(props: {
             </T>
           </Text>
           <ThemedSwitch
-            accessibilityLabel={gt("Use the Bot's servers and secrets")}
+            accessibilityLabel={gt`Use the Bot's servers and secrets`}
             disabled={!props.canOperate || resetting || disabledReason !== null}
             value={props.routine.botServers}
             onValueChange={(next) => void setBotServers(next)}
@@ -544,7 +544,7 @@ function RoutineRow(props: {
           <Button
             size="compact"
             tone="secondary"
-            label={gt("Use the Bot's model")}
+            label={gt`Use the Bot's model`}
             disabled={!props.canOperate || resetting}
             onPress={() => void followBotModel()}
           />
@@ -632,10 +632,10 @@ function RoutineRateLine(props: { readonly routine: Routine }) {
     approval === null
       ? null
       : approval.by === "message"
-        ? gt("You allowed it in a message to the Bot.")
+        ? gt`You allowed it in a message to the Bot.`
         : approval.by === "card"
-          ? gt("You allowed it in the Bot's chat.")
-          : gt("You allowed it on this page.");
+          ? gt`You allowed it in the Bot's chat.`
+          : gt`You allowed it on this page.`;
   if (rate === null && approvedBy === null) return null;
   return (
     <Text textRole="footnote" className="text-foreground-muted">
@@ -670,8 +670,8 @@ export function PendingRoutineChange(props: {
         );
   const projectLabel =
     change.projectId === null || project?.isScratch === true
-      ? gt("No project")
-      : (project?.title ?? gt("Unknown project"));
+      ? gt`No project`
+      : (project?.title ?? gt`Unknown project`);
   const trigger =
     change.webhookEveryMs === undefined
       ? describeTrigger(change.schedule, { timeZone: props.timeZone, locale }, m)
@@ -689,10 +689,7 @@ export function PendingRoutineChange(props: {
       },
     });
     setDeciding(false);
-    alertOnFailure(
-      approve ? gt("Could not approve routine") : gt("Could not decline routine"),
-      result,
-    );
+    alertOnFailure(approve ? gt`Could not approve routine` : gt`Could not decline routine`, result);
   };
 
   return (
@@ -709,21 +706,21 @@ export function PendingRoutineChange(props: {
         </Text>
         <Text textRole="footnote" className="text-foreground-muted">
           {change.enabled
-            ? gt("{trigger} · {project}", { trigger, project: projectLabel })
-            : gt("{trigger} · {project} · Paused", { trigger, project: projectLabel })}
+            ? gt`${{ trigger }} · ${{ project: projectLabel }}`
+            : gt`${{ trigger }} · ${{ project: projectLabel }} · Paused`}
         </Text>
       </View>
       <View className="flex-row gap-2">
         <Button
           size="compact"
-          label={gt("Approve")}
+          label={gt`Approve`}
           disabled={!props.canDecide || deciding}
           onPress={() => void answer(true)}
         />
         <Button
           size="compact"
           tone="secondary"
-          label={gt("Decline")}
+          label={gt`Decline`}
           disabled={!props.canDecide || deciding}
           onPress={() => void answer(false)}
         />

@@ -36,7 +36,7 @@ function WorkerRow(props: {
 }) {
   const gt = useGT();
   const project = useProject(scopeProjectRef(props.thread.environmentId, props.thread.projectId));
-  const projectName = project?.isScratch ? gt("No project") : (project?.title ?? null);
+  const projectName = project?.isScratch ? gt`No project` : (project?.title ?? null);
   const handed = props.handed ?? []; // nuko:
   return (
     <li>
@@ -54,7 +54,7 @@ function WorkerRow(props: {
           </span>
           {handed.length === 0 ? null : (
             <span className="block min-w-0 truncate text-xs font-normal text-muted-foreground">
-              {gt("Tools: {names}", { names: handed.join(", ") })}
+              {gt`Tools: ${{ names: handed.join(", ") }}`}
             </span>
           )}
         </span>
@@ -124,7 +124,7 @@ function BotWorkers(props: {
   return (
     <div>
       {needsYou.length + working.length === 0 ? null : (
-        <ul aria-label={gt("Active workers")} className="m-0 list-none p-0">
+        <ul aria-label={gt`Active workers`} className="m-0 list-none p-0">
           <WorkerRows
             botRef={props.botRef}
             rows={[...entries("needsYou", needsYou), ...entries("working", working)]}
@@ -137,7 +137,7 @@ function BotWorkers(props: {
           <ThreadDetailsControl aria-expanded={doneOpen} onClick={() => setDoneOpen(!doneOpen)}>
             <CheckIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
             <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
-              {gt("Done")}
+              {gt`Done`}
             </span>
             {doneOpen ? null : (
               <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
@@ -155,7 +155,7 @@ function BotWorkers(props: {
           </ThreadDetailsControl>
           {doneOpen ? (
             <ul
-              aria-label={gt("Finished workers")}
+              aria-label={gt`Finished workers`}
               className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0"
             >
               <WorkerRows
@@ -197,7 +197,7 @@ export function BotBoardPanel(
           notes={<BotNotes threadRef={props.threadRef} />}
           workers={
             workerCount === 0 ? null : (
-              <ThreadDetailsSection headingId="bot-board-workers" title={gt("Workers")}>
+              <ThreadDetailsSection headingId="bot-board-workers" title={gt`Workers`}>
                 <BotWorkers botRef={props.threadRef} board={board} onOpen={open} />
               </ThreadDetailsSection>
             )

@@ -368,7 +368,7 @@ function followHandedOffServers(
       releaseState();
       settleUpdateRunMachine(server.environmentId, failure);
       if (failure === null) updatedServers += 1;
-      else failures.push(m(msg("{machine}: {failure}", { machine: server.label, failure })));
+      else failures.push(m(msg`${{ machine: server.label }}: ${{ failure }}`));
       remaining -= 1;
       if (remaining === 0) {
         showUpdateEverythingResult({
@@ -386,12 +386,8 @@ function followHandedOffServers(
       () =>
         settle(
           nuko
-            ? m(
-                msg("No result from the host after {hours} hours", {
-                  hours: timeoutMs / 3_600_000,
-                }),
-              )
-            : m(msg("Not back after {minutes} minutes", { minutes: timeoutMs / 60_000 })),
+            ? m(msg`No result from the host after ${{ hours: timeoutMs / 3_600_000 }} hours`)
+            : m(msg`Not back after ${{ minutes: timeoutMs / 60_000 }} minutes`),
         ),
       server.startedAt + timeoutMs - Date.now(),
     );
@@ -469,10 +465,7 @@ export function startDesktopUpdateLaunchNotice(): () => void {
           type: "error",
           title: m(msg("Update did not apply")),
           description: m(
-            msg("Nuko is still on {current}. Install {version} again from the update button.", {
-              current: APP_VERSION,
-              version: notAppliedVersion,
-            }),
+            msg`Nuko is still on ${{ current: APP_VERSION }}. Install ${{ version: notAppliedVersion }} again from the update button.`,
           ),
         }),
       );

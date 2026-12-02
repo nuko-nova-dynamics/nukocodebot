@@ -135,7 +135,7 @@ export function NewBotRouteScreen() {
       environmentId,
       // Unnamed, the Bot asks Julio what to call it once it knows its job.
       input: {
-        title: given === "" ? gt("New Bot") : given,
+        title: given === "" ? gt`New Bot` : given,
         instructions: "",
         modelSelection: withImplicitFastModeSelection(selection, config?.providers ?? []),
         ...(Object.keys(nukoChain).length === 0 ? {} : { nukoChain }),
@@ -150,8 +150,8 @@ export function NewBotRouteScreen() {
       }).then((saved) => {
         if (saved._tag === "Success" || isAtomCommandInterrupted(saved)) return;
         Dialog.alert(
-          gt("Could not set the Bot's look"),
-          gt("The Bot was created. Pick its look again on its page under Edit."),
+          gt`Could not set the Bot's look`,
+          gt`The Bot was created. Pick its look again on its page under Edit.`,
         );
       });
       selectDetail({
@@ -161,9 +161,7 @@ export function NewBotRouteScreen() {
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
-      setError(
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
-      );
+      setError(errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`);
     }
   };
 
@@ -173,11 +171,11 @@ export function NewBotRouteScreen() {
       keyboardShouldPersistTaps="handled"
       header={
         <SheetHeader
-          title={gt("New Bot")}
+          title={gt`New Bot`}
           onCancel={() => navigation.goBack()}
           dismissDisabled={pending}
           confirm={{
-            label: gt("Create", { $context: "verb, creates a Bot" }),
+            label: gt({ context: "verb, creates a Bot" })`Create`,
             onPress: () => void submit(),
             disabled: !ready,
             loading: pending,
@@ -207,12 +205,12 @@ export function NewBotRouteScreen() {
           </Animated.View>
         </View>
         <ListSection
-          title={gt("Name", { $context: "a Bot's name" })}
-          footer={gt("Optional. Without a name, the Bot asks you what to call it.")}
+          title={gt({ context: "a Bot's name" })`Name`}
+          footer={gt`Optional. Without a name, the Bot asks you what to call it.`}
         >
           <TextInput
-            accessibilityLabel={gt("Name", { $context: "a Bot's name" })}
-            placeholder={gt("Name your Bot")}
+            accessibilityLabel={gt({ context: "a Bot's name" })`Name`}
+            placeholder={gt`Name your Bot`}
             value={name}
             onChangeText={setName}
             maxLength={NUKO_BOT_TITLE_MAX_CHARS}
@@ -222,7 +220,7 @@ export function NewBotRouteScreen() {
             className="rounded-none border-0 bg-transparent px-4 py-3"
           />
         </ListSection>
-        <ListSection title={gt("Look", { $context: "a Bot's avatar shape and color" })}>
+        <ListSection title={gt({ context: "a Bot's avatar shape and color" })`Look`}>
           <BotAvatarChooser
             threadId="new-bot"
             value={avatar}
@@ -235,12 +233,10 @@ export function NewBotRouteScreen() {
           />
         </ListSection>
         <Text textRole="footnote" className="px-2 text-foreground-muted">
-          {gt(
-            "A Bot coordinates other threads for you. Pick where it runs and its model, then tell it in the chat what to look after.",
-          )}
+          {gt`A Bot coordinates other threads for you. Pick where it runs and its model, then tell it in the chat what to look after.`}
         </Text>
         {machines.length > 1 ? (
-          <ListSection title={gt("Machine")}>
+          <ListSection title={gt`Machine`}>
             {machines.map((machine, index) => (
               <ListChoiceRow
                 key={machine.environmentId}
@@ -271,12 +267,12 @@ export function NewBotRouteScreen() {
             ))}
           </ListSection>
         ) : null}
-        <ListSection title={gt("Model")}>
+        <ListSection title={gt`Model`}>
           <ListRow
             label={
               option?.label ??
               selection?.model ??
-              (options.length > 0 ? gt("Choose model") : gt("No models available"))
+              (options.length > 0 ? gt`Choose model` : gt`No models available`)
             }
             {...(option ? { description: option.providerLabel } : {})}
             disabled={pending || options.length === 0}
@@ -285,15 +281,13 @@ export function NewBotRouteScreen() {
         </ListSection>
         {homeOptions.length === 0 ? null : (
           <ListSection
-            title={gt("Home project")}
-            footer={gt(
-              "Optional. The Bot runs in this project's folder and reads its files. Changes still go to workers.",
-            )}
+            title={gt`Home project`}
+            footer={gt`Optional. The Bot runs in this project's folder and reads its files. Changes still go to workers.`}
           >
             {[null, ...homeOptions].map((project, index) => (
               <ListChoiceRow
                 key={project?.id ?? "none"}
-                label={project?.title ?? gt("None")}
+                label={project?.title ?? gt`None`}
                 selected={(home?.id ?? null) === (project?.id ?? null)}
                 separated={index > 0}
                 disabled={pending}

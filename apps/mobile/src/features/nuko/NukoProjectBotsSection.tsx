@@ -27,12 +27,12 @@ export function NukoProjectBotsSection(props: {
   const labelClass =
     Platform.OS === "android" ? "text-base text-foreground" : "text-lg text-foreground";
   return (
-    <SettingsSection title={gt("Bots")}>
+    <SettingsSection title={gt`Bots`}>
       {bots.length === 0 ? (
         <View className="gap-1 p-4">
-          <Text className={labelClass}>{gt("No Bot looks after this project")}</Text>
+          <Text className={labelClass}>{gt`No Bot looks after this project`}</Text>
           <Text className="text-sm leading-normal text-foreground-muted">
-            {gt("Add it from a Bot's page, under Projects. Any Bot can still work in it.")}
+            {gt`Add it from a Bot's page, under Projects. Any Bot can still work in it.`}
           </Text>
         </View>
       ) : (

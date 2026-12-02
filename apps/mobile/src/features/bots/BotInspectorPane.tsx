@@ -192,14 +192,14 @@ function BotOverview(props: {
 
   if (page !== null) {
     const titles: Record<DetailsPage, string> = {
-      edit: gt("Edit", { $context: "title of the page that edits a Bot's look and place" }),
-      goals: gt("Goals"),
-      routines: gt("Routines"),
-      computer: gt("Computer", { $context: "the machine a Bot runs on" }),
-      instructions: gt("Instructions"),
-      projects: gt("Projects"),
-      notifications: gt("Notifications"),
-      workers: gt("Workers"),
+      edit: gt({ context: "title of the page that edits a Bot's look and place" })`Edit`,
+      goals: gt`Goals`,
+      routines: gt`Routines`,
+      computer: gt({ context: "the machine a Bot runs on" })`Computer`,
+      instructions: gt`Instructions`,
+      projects: gt`Projects`,
+      notifications: gt`Notifications`,
+      workers: gt`Workers`,
     };
     return (
       <SheetPane surface="screen">
@@ -275,14 +275,14 @@ function BotOverview(props: {
                 <BotNotificationsSection threadRef={props.threadRef} />
                 <ListSection>
                   <ListToggleRow
-                    label={gt("Mute worker updates")}
+                    label={gt`Mute worker updates`}
                     value={botConfig?.muteChildren ?? false}
                     disabled={!props.canWrite}
                     onValueChange={(muted) =>
                       void setMuteChildren({
                         environmentId: props.threadRef.environmentId,
                         input: { threadId: props.threadRef.threadId, botMuteChildren: muted },
-                      }).then((result) => alertOnFailure(gt("Failed to update Bot"), result))
+                      }).then((result) => alertOnFailure(gt`Failed to update Bot`, result))
                     }
                   />
                 </ListSection>
@@ -314,53 +314,51 @@ function BotOverview(props: {
         <ListSection>
           <ListRow
             icon="target"
-            label={gt("Goals")}
+            label={gt`Goals`}
             detail={openGoals === 0 ? undefined : String(openGoals)}
             onPress={() => setPage("goals")}
           />
           <ListRow
             icon="calendar.badge.clock"
-            label={gt("Routines")}
+            label={gt`Routines`}
             detail={
               facts.routinesOn === null
                 ? undefined
-                : gt("{count} on", { $context: "routines switched on", count: facts.routinesOn })
+                : gt({ context: "routines switched on" })`${{ count: facts.routinesOn }} on`
             }
             onPress={() => setPage("routines")}
           />
           <ListRow
             icon="desktopcomputer"
-            label={gt("Computer", { $context: "the machine a Bot runs on" })}
+            label={gt({ context: "the machine a Bot runs on" })`Computer`}
             detail={facts.computer}
             onPress={() => setPage("computer")}
           />
           {workers === 0 ? null : (
             <ListRow
               icon="person.2"
-              label={gt("Workers")}
+              label={gt`Workers`}
               detail={String(workers)}
               onPress={() => setPage("workers")}
             />
           )}
         </ListSection>
-        <ListSection title={gt("How it works", { $context: "Bot details section" })}>
+        <ListSection title={gt({ context: "Bot details section" })`How it works`}>
           <ListRow
             icon="text.alignleft"
-            label={gt("Instructions and notes")}
-            detail={
-              notes === null || notes === 0 ? undefined : gt("{count} notes", { count: notes })
-            }
+            label={gt`Instructions and notes`}
+            detail={notes === null || notes === 0 ? undefined : gt`${{ count: notes }} notes`}
             onPress={() => setPage("instructions")}
           />
           <ListRow
             icon="folder"
-            label={gt("Projects")}
+            label={gt`Projects`}
             detail={facts.projects === 0 ? undefined : String(facts.projects)}
             onPress={() => setPage("projects")}
           />
           <ListRow
             icon="bell.badge"
-            label={gt("Notifications")}
+            label={gt`Notifications`}
             onPress={() => setPage("notifications")}
           />
         </ListSection>
@@ -377,7 +375,7 @@ function AvatarPicker(props: {
   const gt = useGT();
   const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
   return (
-    <ListSection title={gt("Avatar")}>
+    <ListSection title={gt`Avatar`}>
       <BotAvatarChooser
         threadId={props.threadRef.threadId}
         value={props.choice}
@@ -386,7 +384,7 @@ function AvatarPicker(props: {
           void setAvatar({
             environmentId: props.threadRef.environmentId,
             input: { threadId: props.threadRef.threadId, botAvatar: avatar },
-          }).then((result) => alertOnFailure(gt("Failed to update Bot"), result))
+          }).then((result) => alertOnFailure(gt`Failed to update Bot`, result))
         }
       />
     </ListSection>
@@ -409,17 +407,17 @@ function InstructionsSection(props: {
       input: { threadId: props.threadRef.threadId, contents: text },
     });
     setSaving(false);
-    alertOnFailure(gt("Failed to save Bot instructions"), result);
+    alertOnFailure(gt`Failed to save Bot instructions`, result);
   };
   return (
     <ListSection
-      title={gt("Instructions")}
+      title={gt`Instructions`}
       trailing={
         props.canWrite && text !== props.preferences ? (
           <Button
             size="compact"
             tone="text"
-            label={gt("Save")}
+            label={gt`Save`}
             loading={saving}
             onPress={() => void save()}
           />
@@ -429,8 +427,8 @@ function InstructionsSection(props: {
       <TextInput
         multiline
         editable={props.canWrite && !saving}
-        accessibilityLabel={gt("Instructions")}
-        placeholder={gt("How you like the Bot to work.")}
+        accessibilityLabel={gt`Instructions`}
+        placeholder={gt`How you like the Bot to work.`}
         maxLength={BOT_FILE_MAX_CHARS}
         value={text}
         onChangeText={setText}
@@ -449,14 +447,14 @@ function NotesSection(props: {
   const gt = useGT();
   return (
     <ListSection
-      title={gt("Notes")}
+      title={gt`Notes`}
       trailing={
         props.canWrite ? (
           <Button
             size="compact"
             tone="text"
             icon="plus"
-            label={gt("New note")}
+            label={gt`New note`}
             onPress={() => props.onOpen({ kind: "new" })}
           />
         ) : undefined
@@ -510,12 +508,12 @@ function WorkersSection(props: {
       />
     ));
   return (
-    <ListSection title={gt("Workers")}>
+    <ListSection title={gt`Workers`}>
       {rows([...workerEntries("needsYou", needsYou), ...workerEntries("working", working)])}
       {done.length === 0 ? null : (
         <ListActionRow
           icon={doneOpen ? "chevron.down" : "chevron.right"}
-          label={doneOpen ? gt("Done") : gt("Done · {count}", { count: done.length })}
+          label={doneOpen ? gt`Done` : gt`Done · ${{ count: done.length }}`}
           onPress={() => setDoneOpen(!doneOpen)}
         />
       )}
@@ -562,7 +560,7 @@ function WorkerRow(props: {
 }) {
   const gt = useGT();
   const project = useProject(scopeProjectRef(props.thread.environmentId, props.thread.projectId));
-  const projectName = project?.isScratch ? gt("No project") : project?.title;
+  const projectName = project?.isScratch ? gt`No project` : project?.title;
   return (
     <ListRow
       leading={<View className={cn("size-2 rounded-full", STATUS_DOT_CLASS[props.status])} />}
@@ -571,7 +569,7 @@ function WorkerRow(props: {
       description={
         props.handed === undefined || props.handed.length === 0
           ? undefined
-          : gt("Tools: {names}", { names: props.handed.join(", ") })
+          : gt`Tools: ${{ names: props.handed.join(", ") }}`
       }
       detail={projectName}
       onPress={() =>
@@ -598,7 +596,7 @@ function NoteEditorPane(props: {
         })
       : null,
   );
-  const title = open.kind === "new" ? gt("New note") : gt("Edit note");
+  const title = open.kind === "new" ? gt`New note` : gt`Edit note`;
   if (open.kind === "note" && note.data === null) {
     return (
       <SheetPane surface="screen">
@@ -650,7 +648,7 @@ function NoteEditor(props: {
   const save = async () => {
     const trimmedTitle = title.trim();
     if (trimmedTitle === "") {
-      setError(gt("Give the note a title."));
+      setError(gt`Give the note a title.`);
       return;
     }
     setBusy(true);
@@ -669,8 +667,8 @@ function NoteEditor(props: {
   };
   const remove = (note: BotNote) =>
     Dialog.confirm({
-      title: gt('Delete note "{title}"?', { title: note.title }),
-      confirmText: gt("Delete"),
+      title: gt`Delete note "${{ title: note.title }}"?`,
+      confirmText: gt`Delete`,
       destructive: true,
       onConfirm: () => {
         setBusy(true);
@@ -690,13 +688,13 @@ function NoteEditor(props: {
         confirm={
           readOnly
             ? undefined
-            : { label: gt("Save"), loading: busy, disabled: busy, onPress: () => void save() }
+            : { label: gt`Save`, loading: busy, disabled: busy, onPress: () => void save() }
         }
       />
       <PaneScroll>
-        <ListSection title={gt("Title")}>
+        <ListSection title={gt`Title`}>
           <TextInput
-            accessibilityLabel={gt("Title")}
+            accessibilityLabel={gt`Title`}
             editable={!readOnly && !busy}
             autoFocus={props.note === null}
             maxLength={120}
@@ -705,21 +703,21 @@ function NoteEditor(props: {
             className={fieldClassName}
           />
         </ListSection>
-        <ListSection title={gt("Summary")}>
+        <ListSection title={gt`Summary`}>
           <TextInput
-            accessibilityLabel={gt("Summary")}
+            accessibilityLabel={gt`Summary`}
             editable={!readOnly && !busy}
             maxLength={300}
             value={summary}
             onChangeText={setSummary}
-            placeholder={gt("One line, so the Bot knows when to read it.")}
+            placeholder={gt`One line, so the Bot knows when to read it.`}
             className={fieldClassName}
           />
         </ListSection>
-        <ListSection title={gt("Note")}>
+        <ListSection title={gt`Note`}>
           <TextInput
             multiline
-            accessibilityLabel={gt("Note")}
+            accessibilityLabel={gt`Note`}
             editable={!readOnly && !busy}
             maxLength={BOT_FILE_MAX_CHARS}
             value={body}
@@ -738,7 +736,7 @@ function NoteEditor(props: {
             <ListActionRow
               icon="trash"
               tone="danger"
-              label={gt("Delete note")}
+              label={gt`Delete note`}
               disabled={busy}
               onPress={() => {
                 if (props.note !== null) remove(props.note);
