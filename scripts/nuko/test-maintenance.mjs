@@ -757,6 +757,9 @@ NodeTest.test("a routine run refused the maintenance lock leaves a skip the time
     NodeAssert.strict.equal(attempt.status, "skipped");
     NodeAssert.strict.equal(attempt.reason, "Another maintenance job is running.");
     NodeAssert.strict.equal(attempt.threadId, "routine-worker");
+    // The worker's own copy is what the timer reads for the agent it started.
+    const [own] = NodeFS.readdirSync(NodePath.join(sandbox, "catch-up", "attempts"));
+    NodeAssert.deepStrictEqual(json(NodePath.join(sandbox, "catch-up", "attempts", own)), attempt);
     NodeAssert.ok([started, cycle()].includes(attempt.cycle));
   } finally {
     NodeFS.rmSync(sandbox, { recursive: true, force: true });

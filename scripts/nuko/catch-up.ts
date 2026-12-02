@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - Standalone entry point runs before dependencies are installed.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
@@ -55,6 +56,20 @@ const folder = NodePath.join(root, "catch-up");
 const stateFile = NodePath.join(folder, dryRun ? "dry-run.json" : "prepared.json");
 const lastFile = NodePath.join(folder, "last.json");
 const launchFile = NodePath.join(folder, "agents.json");
+const workerAttempt = (worker: string) => {
+  const attempts = NodePath.join(folder, "attempts");
+  NodeFS.mkdirSync(attempts, { recursive: true, mode: 0o700 });
+  // Records older than any cycle the timer still reads.
+  for (const name of NodeFS.readdirSync(attempts)) {
+    const file = NodePath.join(attempts, name);
+    if (Date.now() - NodeFS.statSync(file).mtimeMs > 2 * 86_400_000)
+      NodeFS.rmSync(file, { force: true });
+  }
+  return NodePath.join(
+    attempts,
+    `${NodeCrypto.createHash("sha256").update(worker).digest("hex").slice(0, 32)}.json`,
+  );
+};
 const threadId = process.env.T3CODE_THREAD_ID;
 const rebrandTest = "scripts/lib/nuko/rebrand.test.ts";
 const testFile = /\.test\.[cm]?[jt]sx?$/;
@@ -391,13 +406,15 @@ await job(
       if (conflicts.length > 0) {
         step("Hand the merge to an agent");
         if (dryRun) throw new Error("The merge needs an agent, and a dry run does not start one.");
-        const attemptFile = NodePath.join(folder, "attempt.json");
-        const attempt = NodeFS.existsSync(attemptFile) ? json<Result>(attemptFile) : undefined;
         const launches = (
           NodeFS.existsSync(launchFile)
             ? json<{ launches: AgentLaunch[] }>(launchFile).launches
             : []
         ).filter((launch) => launch.cycle === cycle);
+        const started = launches.at(-1)?.threadId;
+        const attemptFile = started && workerAttempt(started);
+        const attempt =
+          attemptFile && NodeFS.existsSync(attemptFile) ? json<Result>(attemptFile) : undefined;
         const next = agentStep(launches, attempt, cycle);
         if (!next.launch) throw next.quiet ? new Skip(next.reason) : new Error(next.reason);
         launches.push({ cycle, at: new Date().toISOString() });
@@ -440,6 +457,8 @@ await job(
               (action === "prepare" && result.status === "ok" && result.commit))))
       ) {
         atomicJson(NodePath.join(folder, "attempt.json"), result);
+        // Its own copy, which another routine run cannot overwrite before the timer reads it.
+        atomicJson(workerAttempt(result.threadId), result);
       }
     },
   },
