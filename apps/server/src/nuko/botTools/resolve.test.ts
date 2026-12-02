@@ -15,8 +15,11 @@ import {
   nukoSkillHeader,
 } from "./inventory.ts";
 import {
+  NUKO_SERVER_FAILED_STARTS_MAX,
   nukoBotToolChoices,
   nukoCarriedSkillsNote,
+  nukoErrorExcerpt,
+  nukoNewToolNotices,
   nukoUnavailableToolsNote,
   nukoMergeBotSessionTools,
   nukoProjectKey,
@@ -377,6 +380,133 @@ describe("nukoResolveBotTools", () => {
   });
 });
 
+describe("finer statuses", () => {
+  it("says how each ready name arrives and what fixes each missing one", () => {
+    const resolved = nukoResolveBotTools(
+      {
+        ...everything,
+        skills: [...(everything.skills ?? []), { name: "gone", from: { kind: "machine" } }],
+        secrets: ["LINEAR_TOKEN", "SENTRY_TOKEN"],
+      },
+      inventory({
+        secrets: new Map([
+          ["LINEAR_TOKEN", { value: "lin-secret-value" }],
+          ["SENTRY_TOKEN", { error: "Not found in the 1Password vault Agent Secrets." }],
+        ]),
+      }),
+    );
+    expect(
+      resolved.checks.map((check) => [
+        check.name,
+        check.status,
+        check.state,
+        check.arrives,
+        check.fix,
+      ]),
+    ).toEqual([
+      ["land", "ready", "ready", "provider", undefined],
+      ["deploy", "ready", "ready", "session", undefined],
+      ["gone", "missing", "notFound", undefined, "remove"],
+      ["firecrawl", "ready", "ready", "provider", undefined],
+      ["github", "ready", "ready", "session", undefined],
+      ["linear", "ready", "ready", "session", undefined],
+      ["LINEAR_TOKEN", "ready", "ready", "session", undefined],
+      ["SENTRY_TOKEN", "missing", "needsSecret", undefined, "addSecret"],
+    ]);
+    expect(resolved.announce.map((check) => check.name)).toEqual(["gone", "SENTRY_TOKEN"]);
+  });
+
+  it("marks a skill Nuko carries and a server the provider can't take", () => {
+    const resolved = nukoResolveBotTools(
+      {
+        skills: [{ name: "deploy", from: fromApp }],
+        mcpServers: [{ name: "github", from: { kind: "nuko" } }],
+      },
+      inventory({ driver: "pi" }),
+    );
+    expect(
+      resolved.checks.map((check) => [check.name, check.state, check.arrives, check.fix]),
+    ).toEqual([
+      ["deploy", "ready", "carried", undefined],
+      ["github", "cantRun", undefined, "remove"],
+    ]);
+  });
+
+  it("applies the provider's reports, and leaves out a server that keeps failing to start", () => {
+    const tools: NukoBotTools = {
+      mcpServers: [
+        { name: "github", from: { kind: "nuko" } },
+        { name: "linear", from: fromApp },
+      ],
+      secrets: ["LINEAR_TOKEN"],
+    };
+    const failing = nukoResolveBotTools(
+      tools,
+      inventory({
+        serverReports: new Map([
+          ["github", { status: "failed", error: "ECONNREFUSED\nat connect", failedStarts: 2 }],
+          ["linear", { status: "needsSignIn", failedStarts: 0 }],
+        ]),
+      }),
+    );
+    expect(
+      failing.checks.map((check) => [check.name, check.status, check.state, check.fix]),
+    ).toEqual([
+      ["github", "missing", "failing", "tryAgain"],
+      ["linear", "missing", "needsSignIn", "signIn"],
+      ["LINEAR_TOKEN", "ready", "ready", undefined],
+    ]);
+    expect(failing.checks[0]?.detail).toBe("Claude reported it failing: ECONNREFUSED");
+    expect(nukoErrorExcerpt(`${"x".repeat(400)}\nsecond`)).toHaveLength(300);
+    // Still started, so a recovery shows. The Bot's chat hides the provider's own notices, so
+    // its turn line announces both.
+    expect(failing.servers.map((server) => server.name)).toEqual(["github", "linear"]);
+    expect(failing.announce.map((check) => [check.name, check.state])).toEqual([
+      ["github", "failing"],
+      ["linear", "needsSignIn"],
+    ]);
+
+    const leftOut = nukoResolveBotTools(
+      tools,
+      inventory({
+        serverReports: new Map([
+          [
+            "github",
+            {
+              status: "failed",
+              error: "ECONNREFUSED",
+              failedStarts: NUKO_SERVER_FAILED_STARTS_MAX,
+            },
+          ],
+        ]),
+      }),
+    );
+    expect(leftOut.servers.map((server) => server.name)).toEqual(["linear"]);
+    expect(leftOut.announce.map((check) => [check.name, check.state])).toEqual([
+      ["github", "failing"],
+    ]);
+    expect(leftOut.unreported.every((check) => check.status === "ready")).toBe(true);
+  });
+
+  it("shows each problem's chat line once per cause", () => {
+    const shown = new Map<string, string>();
+    const problem = {
+      kind: "mcpServer" as const,
+      name: "sentry",
+      status: "missing" as const,
+      state: "needsSecret" as const,
+      detail: "It needs SENTRY_TOKEN.",
+    };
+    expect(nukoNewToolNotices(shown, [problem])).toEqual([problem]);
+    expect(nukoNewToolNotices(shown, [problem])).toEqual([]);
+    const changed = { ...problem, state: "cantRun" as const, detail: "Can't run on Pi." };
+    expect(nukoNewToolNotices(shown, [changed])).toEqual([changed]);
+    // Fixed, then broken again: the line comes back.
+    expect(nukoNewToolNotices(shown, [])).toEqual([]);
+    expect(nukoNewToolNotices(shown, [changed])).toEqual([changed]);
+  });
+});
+
 describe("reading a project's files", () => {
   it("names a skill from its frontmatter, else its folder", () => {
     expect(
@@ -448,6 +578,7 @@ describe("a Bot's session tools", () => {
         { name: "github", transport: { type: "stdio", command: "elsewhere", args: [], env: [] } },
         { name: "notes", transport: { type: "http", url: "https://notes/mcp", headers: [] } },
       ],
+      leftOut: [],
     });
     expect(merged.disabledSkills).toEqual(["other"]);
     expect(
@@ -459,6 +590,30 @@ describe("a Bot's session tools", () => {
       ["github", "elsewhere"],
       ["notes", "https://notes/mcp"],
     ]);
+  });
+
+  it("keeps a server left out after failed starts out, though Nuko's settings enable it", () => {
+    const github = {
+      enabled: true,
+      transport: { type: "stdio" as const, command: "gh-mcp", args: [], env: [] },
+    };
+    const resolved = nukoResolveBotTools(
+      { mcpServers: [{ name: "github", from: { kind: "nuko" } }] },
+      inventory({
+        nukoServers: { github },
+        serverReports: new Map([
+          [
+            "github",
+            { status: "failed", error: "boom", failedStarts: NUKO_SERVER_FAILED_STARTS_MAX },
+          ],
+        ]),
+      }),
+    );
+    const merged = nukoMergeBotSessionTools(
+      { servers: [{ name: "github", transport: github.transport }], disabledSkills: [] },
+      resolved,
+    );
+    expect(merged.servers).toEqual([]);
   });
 
   it("makes a project server's relative paths absolute, so it runs from another folder", () => {

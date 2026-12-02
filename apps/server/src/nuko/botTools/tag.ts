@@ -1,9 +1,11 @@
 import type {
   ModelSelection,
   NukoBotChatError,
+  NukoBotToolCheck,
   NukoBotTools,
   NukoBotToolsInspectInput,
   NukoBotToolsInspection,
+  NukoBotToolsNeedYou,
   OrchestrationV2AppThread,
   ProviderInstanceId,
   ThreadId,
@@ -13,12 +15,9 @@ import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpS
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type * as Stream from "effect/Stream";
 
-import {
-  nukoCarriedSkillsNote,
-  type NukoResolvedBotTools,
-  nukoUnavailableToolsNote,
-} from "./resolve.ts";
+import type { NukoResolvedBotTools } from "./resolve.ts";
 
 export interface NukoPreparedBotTools extends NukoResolvedBotTools {
   /** The folder to add to the session so Claude loads the linked skills; absent when none. */
@@ -36,9 +35,13 @@ export interface NukoLoadedSkill {
 }
 
 export const NUKO_NO_BOT_TOOLS: NukoPreparedBotTools = {
+  driver: null,
+  unreported: [],
   checks: [],
+  announce: [],
   refusal: null,
   servers: [],
+  leftOut: [],
   skillLinks: [],
   carriedSkills: [],
   skillsRoot: undefined,
@@ -66,6 +69,40 @@ export class NukoBotToolsService extends Context.Service<
       name: string,
       providerInstanceId?: ProviderInstanceId,
     ) => Effect.Effect<NukoLoadedSkill, NukoBotChatError>;
+    /**
+     * What a Bot's turn gets: the note for its prompt, and the problems its chat has not shown
+     * yet, one line each. `live`: the turn reuses a session, which keeps the tools it opened with.
+     */
+    readonly turn: (
+      thread: OrchestrationV2AppThread,
+      modelSelection: ModelSelection,
+      live: Effect.Effect<boolean>,
+    ) => Effect.Effect<NukoBotToolsTurn>;
+    /**
+     * The provider's report on one of a thread's MCP servers, from the session on `instanceId`;
+     * other threads' are ignored. Only a `failedStart` counts toward leaving the server out.
+     */
+    readonly observeServerStatus: (
+      threadId: ThreadId,
+      instanceId: ProviderInstanceId,
+      report: {
+        readonly server: string;
+        readonly status: "connected" | "failed" | "needsSignIn";
+        readonly error?: string | undefined;
+        readonly failedStart?: boolean | undefined;
+      },
+    ) => Effect.Effect<void>;
+    /** Forgets a server's failed starts, so the Bot's next session tries it again. */
+    readonly tryAgain: (threadId: ThreadId, server: string) => Effect.Effect<void>;
+    /** A Bot whose tool statuses may have changed; `toolsNeedYouUpdate` says what to write. */
+    readonly toolsNeedYouChanges: Stream.Stream<ThreadId>;
+    /**
+     * What the Bot's `toolsNeedYou` should become, from its saved provider and names and the
+     * provider's reports since, read at write time; none when its config already says so.
+     */
+    readonly toolsNeedYouUpdate: (
+      threadId: ThreadId,
+    ) => Effect.Effect<Option.Option<NukoBotToolsNeedYou | null>, NukoBotChatError>;
     /** `tools`: names to check instead of the saved ones; server callers only. */
     readonly inspect: (
       input: NukoBotToolsInspectInput,
@@ -85,38 +122,24 @@ export const nukoBotSessionTools = (
     ? Effect.succeed(tools)
     : service.value.sessionTools(threadId, tools, providerInstanceId);
 
+export interface NukoBotToolsTurn {
+  readonly note: string | undefined;
+  readonly notices: ReadonlyArray<NukoBotToolCheck>;
+  /** Run once the chat lines for `notices` are written, so a failed start shows them again. */
+  readonly noticesShown: Effect.Effect<void>;
+}
+
 /**
- * The note for a Bot's turn on this machine: its own names missing here and why, and the skills
- * Nuko carries because the provider can't load them itself. The turn starts either way.
+ * The note and new chat lines for a Bot's turn on this machine: its own names missing here and
+ * why, and the skills Nuko carries because the provider can't load them itself. The turn starts
+ * either way.
  */
 export const nukoBotToolsTurn = (
   service: Option.Option<NukoBotToolsService["Service"]>,
   thread: OrchestrationV2AppThread,
   modelSelection: ModelSelection,
-  /** Whether the turn reuses a live session, which keeps the tools it opened with. */
   sessionLive: Effect.Effect<boolean>,
-) =>
+): Effect.Effect<NukoBotToolsTurn> =>
   Option.isNone(service) || !nukoIsBot(thread, true)
-    ? Effect.succeed({ note: undefined })
-    : sessionLive.pipe(
-        Effect.flatMap((live) =>
-          live
-            ? service.value.openedWith(thread.id).pipe(
-                Effect.filterOrElse(
-                  (opened): opened is NukoPreparedBotTools => opened !== undefined,
-                  () => service.value.prepare(thread, modelSelection),
-                ),
-              )
-            : service.value.prepare(thread, modelSelection),
-        ),
-        Effect.map((prepared) => {
-          const notes = [
-            nukoUnavailableToolsNote(
-              prepared.checks,
-              prepared.checks.some((check) => check.status === "missing") ? null : prepared.refusal,
-            ),
-            nukoCarriedSkillsNote(prepared.carriedSkills),
-          ].filter((note): note is string => note !== undefined);
-          return { note: notes.length === 0 ? undefined : notes.join("\n\n") };
-        }),
-      );
+    ? Effect.succeed({ note: undefined, notices: [], noticesShown: Effect.void })
+    : service.value.turn(thread, modelSelection, sessionLive);

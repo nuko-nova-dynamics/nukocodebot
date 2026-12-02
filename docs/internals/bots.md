@@ -40,7 +40,22 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   every session there, so Nuko never does.
   A missing name never stops the turn: one marked call in `ProviderTurnStartService` adds a note to
   the Bot's turn listing what is unavailable and why, with the rule to name it and stop rather than
-  substitute another tool (`nukoUnavailableToolsNote`).
+  substitute another tool (`nukoUnavailableToolsNote`). Each check keeps the two-valued `status`
+  for older clients and peers and adds `state`, `arrives` and `fix`. After a session opens, Claude
+  and Codex report each of the session's MCP servers in an unpersisted `mcp_server.status` provider
+  event (one `failed` per failed start), which `ProviderSessionManager` hands to
+  `NukoBotToolsService.observeServerStatus`; the reports live in memory per Bot thread and overlay
+  the checks, even for a live session that keeps the tools it opened with. Three failed starts in a
+  row leave a server Nuko adds out of the Bot's sessions. The chat line is a `system_notice` the
+  turn start writes with its running transition, for every problem, including a failure or
+  sign-in the provider reported (`nukoNewToolNotices`, once per cause, in memory, so a restart can
+  repeat a line once). Only it carries `nukoBotTool`, the only notices a Bot's chat shows, so the
+  adapters' own notices, which repeat per session and differ by provider, stay out of it. The
+  count of names that need Julio goes to
+  `botConfig.toolsNeedYou` through `BotWakeReactor`, which feeds one **Needs you** item per Bot
+  and never a push. Any change only queues the Bot; its write reads the count from the Bot's saved
+  provider and names, as the page does, so a write that lands late cannot leave a stale count, and
+  `revision` lets an open page refresh when a status changes at the same count.
   Sessions fix their MCP servers and skills when they open, so a change to the names ends the
   Bot's sessions in the same dispatch and is refused mid-turn, as a home change is. The Bot's own
   tool cannot wait for an idle moment, so it queues the change in memory and

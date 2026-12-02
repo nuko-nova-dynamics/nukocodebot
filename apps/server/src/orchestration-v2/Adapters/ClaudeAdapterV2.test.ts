@@ -4896,6 +4896,159 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  it.effect("reports a Bot's MCP servers once per status, and counts one failed start each", () =>
+    Effect.gen(function* () {
+      let statuses: Array<ClaudeSdk.McpServerStatus> = [
+        { name: "t3-code", status: "connected" },
+        { name: "sentry", status: "failed", error: "ECONNREFUSED\nat connect" },
+        { name: "linear", status: "connected" },
+        { name: "plain", status: "failed", error: "not a Bot's server" },
+      ];
+      const harness = yield* makeWakeHarnessWithOptions({
+        mcp: {
+          mcpServerStatus: Effect.sync(() => statuses),
+          readMcpResource: () => Effect.die("unexpected MCP resource read"),
+          callMcpTool: () => Effect.die("unexpected MCP tool call"),
+        },
+      });
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-claude-bot-servers"),
+        threadId: harness.threadId,
+        providerSessionId: "mcp-session-claude-bot-servers",
+        providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-claude-token",
+        browserToolsAvailable: true,
+        tools: {
+          servers: [],
+          disabledSkills: [],
+          fingerprint: "a",
+          nukoBotServers: ["sentry", "linear"],
+        },
+      });
+      const turn = (ordinal: number) =>
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: DateTime.makeUnsafe(0),
+          attemptId: RunAttemptId.make(`mcp-status-${ordinal}`),
+          text: "hi",
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+        });
+      yield* harness.runtime.startTurn(turn(1));
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "init",
+          session_id: WAKE_NATIVE_SESSION,
+          uuid: "00000000-0000-4000-8000-000000000601",
+          mcp_servers: statuses.map((status) => ({ name: status.name, status: status.status })),
+        }),
+      );
+      yield* harness.offerAndWait(
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000602", result: "Hi." }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      // Same process: a new error is reported but is no new failed start, and neither is a
+      // server that was connected and then failed.
+      statuses = [
+        { name: "sentry", status: "failed", error: "ETIMEDOUT" },
+        { name: "linear", status: "failed", error: "crashed" },
+      ];
+      yield* harness.runtime.startTurn(turn(2));
+      yield* harness.offerAndWait(
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000603", result: "Hi again." }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      const reports = harness.events.flatMap((event) =>
+        event.type === "mcp_server.status"
+          ? [[event.server, event.status, event.error ?? null, event.failedStart ?? false]]
+          : [],
+      );
+      assert.deepEqual(reports, [
+        ["sentry", "failed", "ECONNREFUSED\nat connect", true],
+        ["linear", "connected", null, false],
+        ["sentry", "failed", "ETIMEDOUT", false],
+        ["linear", "failed", "crashed", false],
+      ]);
+      const notices = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+          ? [[event.turnItem.message, event.turnItem.nukoBotTool ?? false]]
+          : [],
+      );
+      // Unmarked: a Bot's chat hears of these from Nuko's own turn line instead.
+      assert.deepEqual(notices, [
+        ["MCP server sentry failed: ECONNREFUSED", false],
+        ["MCP server sentry failed: ETIMEDOUT", false],
+        ["MCP server linear failed: crashed", false],
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("reads no MCP status after a turn of a chat without a Bot's servers", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarnessWithOptions({
+        mcp: {
+          mcpServerStatus: Effect.die("unexpected MCP status read"),
+          readMcpResource: () => Effect.die("unexpected MCP resource read"),
+          callMcpTool: () => Effect.die("unexpected MCP tool call"),
+        },
+      });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: DateTime.makeUnsafe(0),
+          attemptId: RunAttemptId.make("mcp-status-plain"),
+          text: "hi",
+          attachments: [],
+          providerTurnOrdinal: 1,
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "init",
+          session_id: WAKE_NATIVE_SESSION,
+          uuid: "00000000-0000-4000-8000-000000000611",
+          mcp_servers: [
+            { name: "t3-code", status: "connected" },
+            { name: "sentry", status: "failed" },
+          ],
+        }),
+      );
+      yield* harness.offerAndWait(
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000000612", result: "Hi." }),
+      );
+      yield* Queue.take(harness.terminalReceipts);
+      assert.deepEqual(
+        harness.events.filter((event) => event.type === "mcp_server.status"),
+        [],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("resumes the session a /clear selected after the Claude process is replaced", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarnessWithOptions({

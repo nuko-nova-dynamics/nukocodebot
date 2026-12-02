@@ -15,6 +15,8 @@ import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
+import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
+import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts"; // nuko:
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import * as BotService from "./BotService.ts";
 
@@ -73,6 +75,8 @@ const make = Effect.gen(function* () {
   const nukoProgress = makeNukoBotProgress(engine, projections); // nuko:
   // nuko: what each Bot owes Julio. Optional, so tests built without it still wake Bots.
   const nukoOpenWork = yield* Effect.serviceOption(NukoOpenWork.OpenWork);
+  // nuko: optional too, for the same tests.
+  const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService);
   const nukoOpenWorkOn = (
     run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
@@ -118,6 +122,17 @@ const make = Effect.gen(function* () {
     );
     yield* forkParked(nukoHomeMoves.follow); // nuko:
     yield* forkParked(nukoBackup.follow); // nuko:
+    // nuko: a Bot whose own tools need Julio gets one Needs you item, list only.
+    if (Option.isSome(nukoBotTools)) {
+      yield* forkParked(
+        nukoFollowBotToolsNeedYou({
+          service: nukoBotTools.value,
+          events: engine.streamDomainEvents,
+          bots: projections.listBots().pipe(Effect.map((rows) => rows.map((row) => row.threadId))),
+          dispatch: engine.dispatch,
+        }),
+      );
+    }
     yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
     yield* forkParked(
       Effect.forever(

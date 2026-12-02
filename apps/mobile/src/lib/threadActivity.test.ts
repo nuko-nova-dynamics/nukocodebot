@@ -51,6 +51,22 @@ it.each(["info", "warning", "error", undefined] as const)(
   },
 );
 
+it("shows a notice's message, which names the Bot tool, not its title", () => {
+  const item = {
+    ...base("tool-notice", "2026-08-29T00:00:00.000Z", 1),
+    type: "system_notice" as const,
+    level: "warning" as const,
+    title: "Started without broken-probe",
+    message:
+      "Started without broken-probe: Claude reported it failing: ENOENT: no such file or directory, posix_spawn 'stdio'",
+    nukoBotTool: true as const,
+  };
+  const activity = buildThreadFeed([projected(item, 0)]).flatMap((entry) =>
+    entry.type === "activity-group" ? entry.activities : [],
+  )[0];
+  expect(activity?.summary).toBe(item.message);
+});
+
 it("shows a captured MCP app for a failed deferred write", () => {
   const mcpApp = {
     attachmentId: "deferred-app-html",

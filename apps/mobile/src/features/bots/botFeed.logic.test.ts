@@ -107,6 +107,29 @@ describe("createBotFeedDeriver", () => {
     expect(greeted.rows.map((row) => row.id)).toEqual(["bot-greeting", "ask"]);
   });
 
+  it("shows a notice about the Bot's own tools once, and hides other notices", () => {
+    const toolMissing = activity("tool-missing", 1, {
+      type: "system_notice",
+      level: "warning",
+      message: "Started without linear.",
+      nukoBotTool: true,
+    });
+    const { rows } = createBotFeedDeriver()(
+      [
+        message("setup", "user", 0),
+        message("ask", "user", 0),
+        group("notices", 1, [
+          toolMissing,
+          activity("steer-unconfirmed", 2, { type: "system_notice", message: "Not confirmed." }),
+        ]),
+        message("reply", "assistant", 3),
+      ],
+      settled,
+    );
+    expect(rows.map((row) => row.id)).toEqual(["ask", "notices", "reply"]);
+    expect(rows[1]).toMatchObject({ activities: [toolMissing] });
+  });
+
   it("keeps a turn the user did not start private, except what the Bot sends them", () => {
     const wakeRun = RunId.make("turn-2");
     const { rows } = createBotFeedDeriver()(

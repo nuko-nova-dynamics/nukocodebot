@@ -4715,6 +4715,21 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ["MCP server example_mcp failed to start", null],
           ["MCP server login_mcp failed to start", "login_mcp"],
         ]);
+        // One raw report per start, on the app thread, whether or not the turn existed yet.
+        const reports = harness.events.flatMap((event) =>
+          event.type === "mcp_server.status"
+            ? [[event.threadId, event.server, event.status, event.error ?? null]]
+            : [],
+        );
+        assert.deepEqual(reports, [
+          [harness.threadId, "example_mcp", "failed", startupError],
+          [
+            harness.threadId,
+            "login_mcp",
+            "needsSignIn",
+            "The login_mcp MCP server is not logged in. Run `codex mcp login login_mcp`.",
+          ],
+        ]);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

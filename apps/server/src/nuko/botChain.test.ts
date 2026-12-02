@@ -360,6 +360,32 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("only the server sets whether a Bot's tools need you", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const id = named("nico");
+    yield* t.create(id, bot);
+    const needYou = { count: 2, since: "2026-12-01T00:00:00.000Z" };
+    assert.isTrue(
+      yield* t
+        .chain(id, { toolsNeedYou: needYou })
+        .pipe(nukoClientAuthorityEditor(["settings:write"]), Effect.isFailure),
+    );
+    yield* t.chain(id, { toolsNeedYou: needYou });
+    assert.deepEqual((yield* t.configOf(id))?.toolsNeedYou, needYou);
+    assert.isTrue(
+      yield* t
+        .chain(id, { toolsNeedYou: null })
+        .pipe(nukoClientAuthorityEditor(["settings:write"]), Effect.isFailure),
+    );
+    assert.isFalse(
+      yield* t
+        .created(named("forged"), { ...bot, toolsNeedYou: needYou })
+        .pipe(nukoClientAuthorityEditor(["settings:write"])),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a client needs the providers grant to give a Bot new secret names", () =>
   Effect.gen(function* () {
     const t = yield* harness;

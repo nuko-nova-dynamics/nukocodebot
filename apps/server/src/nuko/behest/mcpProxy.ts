@@ -93,10 +93,13 @@ export const nukoProxyBehest = (
     },
   };
   return {
-    tools: agentTools(
-      tools.servers.map((server) => (server.name === found.name ? proxied : server)),
-      tools.disabledSkills,
-    ),
+    tools: {
+      ...agentTools(
+        tools.servers.map((server) => (server.name === found.name ? proxied : server)),
+        tools.disabledSkills,
+      ),
+      nukoBotServers: tools.nukoBotServers,
+    },
     nukoBehestUpstream: upstream,
   };
 };

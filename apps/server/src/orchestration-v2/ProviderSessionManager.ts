@@ -3223,6 +3223,16 @@ export const layerWithOptions = (
                 ),
               );
             }
+            // nuko: a Bot keeps its servers' reports, to show and to leave out a crashing one.
+            if (nativeEvent.type === "mcp_server.status") {
+              return Option.isNone(nukoBotTools)
+                ? Effect.void
+                : nukoBotTools.value.observeServerStatus(
+                    nativeEvent.threadId,
+                    entry.runtime.instanceId,
+                    nativeEvent,
+                  );
+            }
             if (nativeEvent.type === "prompt_suggestion.updated") {
               return SubscriptionRef.update(promptSuggestionStore, (current) => {
                 const next = new Map(current);

@@ -2,8 +2,10 @@ import {
   McpServerName,
   type McpServerConfig,
   type McpServerTransport,
+  type NukoBotToolArrival,
   type NukoBotToolCheck,
   type NukoBotToolChoice,
+  type NukoBotToolFix,
   type NukoBotToolRef,
   type NukoBotTools,
   type NukoBotToolSource,
@@ -76,7 +78,19 @@ export interface NukoToolInventory {
   readonly secrets: ReadonlyMap<string, { readonly value: string } | { readonly error: string }>;
   /** The server process's own environment, which T3 also reads for `${NAME}`. */
   readonly environment: (name: string) => string | undefined;
+  /** What the provider reported for the Bot's servers in its recent sessions, by server name. */
+  readonly serverReports?: ReadonlyMap<string, NukoServerReport> | undefined;
 }
+
+/** A provider's report on one of a Bot's servers, kept until it connects or the user tries again. */
+export interface NukoServerReport {
+  readonly status: "failed" | "needsSignIn";
+  readonly error?: string | undefined;
+  /** Failed starts in a row; at `NUKO_SERVER_FAILED_STARTS_MAX` the server is left out. */
+  readonly failedStarts: number;
+}
+
+export const NUKO_SERVER_FAILED_STARTS_MAX = 3;
 
 /** A server only another provider's config defines, and that provider's name. */
 export interface NukoOtherServer {
@@ -95,10 +109,21 @@ export interface NukoSkillLink {
 }
 
 export interface NukoResolvedBotTools {
+  /** The provider the checks were made for, as the inventory named it. */
+  readonly driver: string | null;
+  /** The checks before the provider's reports, which change while a session stays open. */
+  readonly unreported: ReadonlyArray<NukoBotToolCheck>;
   readonly checks: ReadonlyArray<NukoBotToolCheck>;
+  /**
+   * The problems Nuko found itself, for the Bot's chat line. A failure or sign-in the provider
+   * reported is not here: the provider's own notice already showed it in the chat.
+   */
+  readonly announce: ReadonlyArray<NukoBotToolCheck>;
   readonly refusal: string | null;
   /** Servers to add next to the session's other servers, secrets filled in. */
   readonly servers: ReadonlyArray<ResolvedMcpServer>;
+  /** Servers left out after failed starts; the session drops its own copies of them too. */
+  readonly leftOut: ReadonlyArray<string>;
   /** Skill folders to link into the Bot's generated skills folder (Claude's `--add-dir`). */
   readonly skillLinks: ReadonlyArray<NukoSkillLink>;
   /** Skills the provider can't load from another folder, which Nuko hands the Bot itself. */
@@ -185,12 +210,44 @@ export function nukoResolveBotTools(
   const carriedSkills: NukoCarriedSkill[] = [];
   const picked: ResolvedMcpServer[] = [];
   const pickedRefs: NukoBotToolRef[] = [];
-  const ready = (kind: NukoBotToolCheck["kind"], ref: NukoBotToolRef, detail: string) =>
-    checks.push({ kind, name: ref.name, from: ref.from, status: "ready", detail });
-  const missing = (kind: NukoBotToolCheck["kind"], ref: NukoBotToolRef, detail: string) =>
-    checks.push({ kind, name: ref.name, from: ref.from, status: "missing", detail });
+  const ready = (
+    kind: NukoBotToolCheck["kind"],
+    ref: NukoBotToolRef,
+    arrives: NukoBotToolArrival,
+    detail: string,
+  ) =>
+    checks.push({
+      kind,
+      name: ref.name,
+      from: ref.from,
+      status: "ready",
+      detail,
+      state: "ready",
+      arrives,
+    });
+  const missing = (
+    kind: NukoBotToolCheck["kind"],
+    ref: NukoBotToolRef,
+    state: Exclude<NukoBotToolCheck["state"], "ready" | undefined>,
+    detail: string,
+    fix?: NukoBotToolFix,
+  ) =>
+    checks.push({
+      kind,
+      name: ref.name,
+      from: ref.from,
+      status: "missing",
+      detail,
+      state,
+      fix: fix ?? FIX_FOR[state],
+    });
   const elsewhere = (kind: NukoBotToolCheck["kind"], ref: NukoBotToolRef) =>
-    missing(kind, ref, "Its project is on another machine. Pick one on this Bot's machine.");
+    missing(
+      kind,
+      ref,
+      "notFound",
+      "Its project is on another machine. Pick one on this Bot's machine.",
+    );
 
   const deliverSkill = (ref: NukoBotToolRef, skill: NukoFoundSkill, where: string) => {
     if (inventory.driver === null || !LOADS_ADDED_SKILL_FOLDERS.has(inventory.driver)) {
@@ -198,6 +255,7 @@ export function nukoResolveBotTools(
         missing(
           "skill",
           ref,
+          "cantRun",
           "Its SKILL.md links outside its folder, so Nuko can't hand it to this provider. Run the Bot on Claude, or keep the file inside the skill's folder.",
         );
         return;
@@ -205,7 +263,7 @@ export function nukoResolveBotTools(
       if (
         carriedSkills.some((carried) => carried.name.toLowerCase() === skill.name.toLowerCase())
       ) {
-        missing("skill", ref, "Another picked skill has the same name.");
+        missing("skill", ref, "cantRun", "Another picked skill has the same name.");
         return;
       }
       carriedSkills.push({
@@ -230,6 +288,7 @@ export function nukoResolveBotTools(
       ready(
         "skill",
         ref,
+        "carried",
         [
           `From ${where}. Nuko hands it to the Bot: its turn lists the skill and t3_bot_skill loads it.`,
           ...notes,
@@ -238,11 +297,16 @@ export function nukoResolveBotTools(
       return;
     }
     if (skillLinks.some((link) => link.folder === skill.folder)) {
-      missing("skill", ref, `Another picked skill already uses the folder name ${skill.folder}.`);
+      missing(
+        "skill",
+        ref,
+        "cantRun",
+        `Another picked skill already uses the folder name ${skill.folder}.`,
+      );
       return;
     }
     skillLinks.push({ folder: skill.folder, target: skill.path, name: ref.name, from: ref.from });
-    ready("skill", ref, `Loaded from ${where}.`);
+    ready("skill", ref, "session", `Loaded from ${where}.`);
   };
 
   for (const ref of tools.skills ?? []) {
@@ -250,17 +314,17 @@ export function nukoResolveBotTools(
       const same = (skill: { readonly name: string }) =>
         skill.name.toLowerCase() === ref.name.toLowerCase();
       if (inventory.machineSkills.some(same)) {
-        ready("skill", ref, "Loaded from this machine's skills.");
+        ready("skill", ref, "provider", "Loaded from this machine's skills.");
         continue;
       }
       const other = inventory.otherMachineSkills.find(same);
       if (other === undefined)
-        missing("skill", ref, "No skill by this name is installed on this machine.");
+        missing("skill", ref, "notFound", "No skill by this name is installed on this machine.");
       else deliverSkill(ref, other, `${other.provider}'s skills on this machine`);
       continue;
     }
     if (ref.from.kind !== "project") {
-      missing("skill", ref, "Skills come from this machine or a project.");
+      missing("skill", ref, "notFound", "Skills come from this machine or a project.");
       continue;
     }
     const lookup = lookupProject(inventory, ref.from);
@@ -269,7 +333,7 @@ export function nukoResolveBotTools(
       continue;
     }
     if (lookup.kind === "gone") {
-      missing("skill", ref, "Its project is gone or its folder can't be read here.");
+      missing("skill", ref, "notFound", "Its project is gone or its folder can't be read here.");
       continue;
     }
     const candidates = lookup.project.skills.filter((candidate) => candidate.name === ref.name);
@@ -281,11 +345,16 @@ export function nukoResolveBotTools(
     );
     const skill = native ?? candidates[0];
     if (skill === undefined) {
-      missing("skill", ref, `Project ${lookup.project.title} has no skill by this name.`);
+      missing(
+        "skill",
+        ref,
+        "notFound",
+        `Project ${lookup.project.title} has no skill by this name.`,
+      );
       continue;
     }
     if (ref.from.project.projectId === inventory.homeProjectId && native !== undefined) {
-      ready("skill", ref, "Loaded from its home project.");
+      ready("skill", ref, "provider", "Loaded from its home project.");
       continue;
     }
     deliverSkill(ref, skill, `project ${lookup.project.title}`);
@@ -297,6 +366,7 @@ export function nukoResolveBotTools(
       missing(
         "mcpServer",
         ref,
+        "cantRun",
         `Can't run on ${name}: it takes no MCP servers Nuko adds to a session. Run the Bot on another provider.`,
       );
       return;
@@ -305,6 +375,7 @@ export function nukoResolveBotTools(
       missing(
         "mcpServer",
         ref,
+        "cantRun",
         "This OpenCode instance attaches to a server Nuko didn't start, and OpenCode 1.x would share added servers with every client there, so Nuko adds none. Use an OpenCode instance Nuko starts, or OpenCode 2.",
       );
       return;
@@ -317,7 +388,12 @@ export function nukoResolveBotTools(
   for (const ref of tools.mcpServers ?? []) {
     if (ref.from.kind === "machine") {
       if (inventory.machineServers.includes(ref.name)) {
-        ready("mcpServer", ref, "Set up in this machine's provider config, with its own sign-in.");
+        ready(
+          "mcpServer",
+          ref,
+          "provider",
+          "Set up in this machine's provider config, with its own sign-in.",
+        );
         continue;
       }
       const other = inventory.otherMachineServers.get(ref.name);
@@ -325,20 +401,21 @@ export function nukoResolveBotTools(
         missing(
           "mcpServer",
           ref,
+          "notFound",
           "No provider's config on this machine has a server by this name.",
         );
         continue;
       }
       if ("unsupported" in other.transport) {
-        missing("mcpServer", ref, other.transport.unsupported);
+        missing("mcpServer", ref, "cantRun", other.transport.unsupported);
         continue;
       }
       if (pickedRefs.some((picked) => picked.name === ref.name)) {
-        missing("mcpServer", ref, "Another picked server has the same name.");
+        missing("mcpServer", ref, "cantRun", "Another picked server has the same name.");
         continue;
       }
       if (!isServerName(ref.name)) {
-        missing("mcpServer", ref, serverNameProblem(ref.name));
+        missing("mcpServer", ref, "cantRun", serverNameProblem(ref.name));
         continue;
       }
       carriedFrom.set(ref, other.provider);
@@ -346,17 +423,17 @@ export function nukoResolveBotTools(
       continue;
     }
     if (pickedRefs.some((other) => other.name === ref.name)) {
-      missing("mcpServer", ref, "Another picked server has the same name.");
+      missing("mcpServer", ref, "cantRun", "Another picked server has the same name.");
       continue;
     }
     if (!isServerName(ref.name)) {
-      missing("mcpServer", ref, serverNameProblem(ref.name));
+      missing("mcpServer", ref, "cantRun", serverNameProblem(ref.name));
       continue;
     }
     if (ref.from.kind === "nuko") {
       const server = inventory.nukoServers[ref.name];
       if (server === undefined)
-        missing("mcpServer", ref, "Nuko's MCP settings have no server by this name.");
+        missing("mcpServer", ref, "notFound", "Nuko's MCP settings have no server by this name.");
       else pick(ref, server.transport);
       continue;
     }
@@ -366,18 +443,29 @@ export function nukoResolveBotTools(
       continue;
     }
     if (lookup.kind === "gone") {
-      missing("mcpServer", ref, "Its project is gone or its folder can't be read here.");
+      missing(
+        "mcpServer",
+        ref,
+        "notFound",
+        "Its project is gone or its folder can't be read here.",
+      );
       continue;
     }
     const server = lookup.project.servers.get(ref.name);
     if (server === undefined)
-      missing("mcpServer", ref, `Project ${lookup.project.title} defines no server by this name.`);
-    else if ("unsupported" in server) missing("mcpServer", ref, server.unsupported);
+      missing(
+        "mcpServer",
+        ref,
+        "notFound",
+        `Project ${lookup.project.title} defines no server by this name.`,
+      );
+    else if ("unsupported" in server) missing("mcpServer", ref, "cantRun", server.unsupported);
     else if (inventory.nukoServers[ref.name]?.enabled === true)
       // Every session already gets that one under this name, so the project's would not run.
       missing(
         "mcpServer",
         ref,
+        "cantRun",
         "Nuko's MCP settings already give every session a server by this name. Rename one of them.",
       );
     else pick(ref, server);
@@ -387,12 +475,22 @@ export function nukoResolveBotTools(
     const answer = inventory.secrets.get(name);
     checks.push(
       answer !== undefined && "value" in answer
-        ? { kind: "secret", name, status: "ready", detail: "Found in this machine's secret store." }
+        ? {
+            kind: "secret",
+            name,
+            status: "ready",
+            detail: "Found in this machine's secret store.",
+            state: "ready",
+            arrives: "session",
+          }
         : {
             kind: "secret",
             name,
             status: "missing",
             detail: answer?.error ?? "Not found in this machine's secret store.",
+            state: "needsSecret",
+            // A machine without 1Password access can't take a secret from the page.
+            ...(answer?.error.startsWith("This machine") === true ? {} : { fix: "addSecret" }),
           },
     );
   }
@@ -426,6 +524,7 @@ export function nukoResolveBotTools(
       missing(
         "mcpServer",
         ref,
+        "needsSecret",
         `Its saved value for ${emptySecret.name} is not on this machine. Enter it again in Nuko's MCP settings.`,
       );
       return;
@@ -440,6 +539,7 @@ export function nukoResolveBotTools(
       missing(
         "mcpServer",
         ref,
+        "cantRun",
         `It puts ${exposed.join(", ")} in its URL, command or arguments. Nuko passes secrets only in headers or env values; move ${exposed.length === 1 ? "it" : "them"} there.`,
       );
       return;
@@ -455,6 +555,7 @@ export function nukoResolveBotTools(
       missing(
         "mcpServer",
         ref,
+        "needsSecret",
         [
           `It needs ${unset.join(", ")}.`,
           ...(unnamed.length === 0
@@ -476,6 +577,7 @@ export function nukoResolveBotTools(
     ready(
       "mcpServer",
       ref,
+      "session",
       carried === undefined
         ? `Added from ${sourceLabel(ref.from, project)}.`
         : server.transport.type === "http" && server.transport.headers.length === 0
@@ -494,22 +596,132 @@ export function nukoResolveBotTools(
   checks.sort(
     (left, right) => kindRank[left.kind] - kindRank[right.kind] || position(left) - position(right),
   );
-  const lines = checks
+  const reported = nukoApplyServerReports(checks, inventory.serverReports, inventory.driver);
+  const lines = reported.checks
     .filter((check) => check.status === "missing")
     .map(
       (check) =>
         `${check.kind === "skill" ? "skill" : check.kind === "mcpServer" ? "MCP server" : "secret"} ${check.name}. ${check.detail}`,
     );
   return {
-    checks,
+    driver: inventory.driver,
+    unreported: checks,
+    checks: reported.checks,
+    announce: reported.announce,
     refusal:
       lines.length === 0
         ? null
         : `Some of this Bot's skills and tools aren't on this machine, so its sessions start without them.\n${lines.map((line) => `• ${line}`).join("\n")}\nFix them under Skills & tools on the Bot's page, or remove the names.`,
-    servers,
+    servers: servers.filter((server) => !reported.leftOut.has(server.name)),
+    leftOut: [...reported.leftOut],
     skillLinks,
     carriedSkills,
   };
+}
+
+const FIX_FOR: Readonly<Record<string, NukoBotToolFix>> = {
+  needsSignIn: "signIn",
+  needsSecret: "addSecret",
+  notSetUp: "setUp",
+  programMissing: "askBot",
+  failing: "tryAgain",
+  notFound: "remove",
+  cantRun: "remove",
+};
+
+const ERROR_EXCERPT_MAX_CHARS = 300;
+
+/** A provider error's first line, short enough for the inspection and the turn's note. */
+export const nukoErrorExcerpt = (text: string | undefined): string | undefined => {
+  const line = text
+    ?.split("\n")
+    .map((part) => part.trim())
+    .find((part) => part !== "");
+  if (line === undefined) return undefined;
+  return line.length <= ERROR_EXCERPT_MAX_CHARS
+    ? line
+    : `${line.slice(0, ERROR_EXCERPT_MAX_CHARS - 1)}…`;
+};
+
+const firstLine = (text: string | undefined) => nukoErrorExcerpt(text) ?? "no error given";
+
+/**
+ * A Bot's checks with what the provider reported since its servers last started. A server Nuko
+ * added that failed to start too many times in a row is left out until the user tries again.
+ * Every problem is announced: the Bot's chat hides the providers' own notices, so its turn line
+ * is the one place it hears about them.
+ */
+export function nukoApplyServerReports(
+  checks: ReadonlyArray<NukoBotToolCheck>,
+  reports: ReadonlyMap<string, NukoServerReport> | undefined,
+  driver: string | null,
+): {
+  readonly checks: ReadonlyArray<NukoBotToolCheck>;
+  readonly leftOut: ReadonlySet<string>;
+  readonly announce: ReadonlyArray<NukoBotToolCheck>;
+} {
+  const leftOut = new Set<string>();
+  const announce: NukoBotToolCheck[] = [];
+  const provider = PROVIDER_NAMES[driver ?? ""] ?? "this provider";
+  const out = checks.map((check) => {
+    const report =
+      check.kind === "mcpServer" && check.status === "ready" ? reports?.get(check.name) : undefined;
+    if (report === undefined) {
+      if (check.status === "missing") announce.push(check);
+      return check;
+    }
+    const base = { ...check, status: "missing" as const };
+    const left =
+      report.status === "failed" &&
+      report.failedStarts >= NUKO_SERVER_FAILED_STARTS_MAX &&
+      check.arrives === "session";
+    if (left) leftOut.add(check.name);
+    const reported: NukoBotToolCheck =
+      report.status === "needsSignIn"
+        ? {
+            ...base,
+            state: "needsSignIn",
+            fix: "signIn",
+            detail: `It needs a sign-in on ${provider}.`,
+          }
+        : left
+          ? {
+              ...base,
+              state: "failing",
+              fix: "tryAgain",
+              detail: `It failed to start ${report.failedStarts} times in a row, so Nuko leaves it out. Remove it and add it back to try again. Last error: ${firstLine(report.error)}`,
+            }
+          : {
+              ...base,
+              state: "failing",
+              fix: "tryAgain",
+              detail: `${provider} reported it failing: ${firstLine(report.error)}`,
+            };
+    announce.push(reported);
+    return reported;
+  });
+  return { checks: out, leftOut, announce };
+}
+
+const noticeKey = (check: NukoBotToolCheck) =>
+  JSON.stringify([check.kind, check.name, check.from ?? null]);
+const noticeCause = (check: NukoBotToolCheck) => `${check.state ?? check.status}\n${check.detail}`;
+
+/**
+ * The problems a Bot's chat has not shown yet. `shown` holds the cause each problem last showed
+ * and is updated: a problem that went away is forgotten, so it shows again if it comes back.
+ */
+export function nukoNewToolNotices(
+  shown: Map<string, string>,
+  announce: ReadonlyArray<NukoBotToolCheck>,
+): ReadonlyArray<NukoBotToolCheck> {
+  const problems = new Map(announce.map((check) => [noticeKey(check), check]));
+  for (const key of shown.keys()) if (!problems.has(key)) shown.delete(key);
+  return [...problems].flatMap(([key, check]) => {
+    if (shown.get(key) === noticeCause(check)) return [];
+    shown.set(key, noticeCause(check));
+    return [check];
+  });
 }
 
 /**
@@ -570,15 +782,16 @@ export function nukoPlainFieldReferences(transport: McpServerTransport): Readonl
 /**
  * A session's servers and skill switches with a Bot's own added. A server the Bot picked replaces
  * the settings copy of the same name, since it carries the Bot's own secrets (the resolver refuses
- * a project server that would clash), and a skill the Bot picked is switched back on.
+ * a project server that would clash), and a skill the Bot picked is switched back on. A server
+ * left out after failed starts stays out, even when Nuko's settings give every session a copy.
  */
 export function nukoMergeBotSessionTools<
   T extends {
     readonly servers: ReadonlyArray<ResolvedMcpServer>;
     readonly disabledSkills: ReadonlyArray<string>;
   },
->(base: T, resolved: Pick<NukoResolvedBotTools, "servers" | "checks">) {
-  const own = new Set(resolved.servers.map((server) => server.name));
+>(base: T, resolved: Pick<NukoResolvedBotTools, "servers" | "checks" | "leftOut">) {
+  const own = new Set([...resolved.servers.map((server) => server.name), ...resolved.leftOut]);
   const picked = new Set(
     resolved.checks
       .filter((check) => check.kind === "skill" && check.status === "ready")

@@ -204,6 +204,20 @@ export const ProviderAdapterV2Event = Schema.Union([
     runId: RunId,
     text: Schema.String,
   }),
+  /**
+   * Unpersisted: an MCP server of the thread's session connected, failed or wants a sign-in, as
+   * the provider reported it. `failedStart` marks the one `failed` per provider process whose
+   * server never connected there, so a consumer can count failed starts apart from later failures.
+   */
+  Schema.Struct({
+    type: Schema.Literal("mcp_server.status"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    server: Schema.String,
+    status: Schema.Literals(["connected", "failed", "needsSignIn"]),
+    error: Schema.optional(Schema.String),
+    failedStart: Schema.optional(Schema.Boolean),
+  }),
   Schema.Struct({
     type: Schema.Literal("runtime_request.updated"),
     driver: ProviderDriverKind,

@@ -99,13 +99,16 @@ machines.
 
 Pick them in the **Skills & tools** section of the Bot's page on desktop or web: **+** lists the
 skills and servers on the Bot's machine and in its projects, and typing an uppercase name such as
-`LINEAR_TOKEN` adds a secret name. Each row shows whether its machine has it, and **Check again**
-looks once more. The iPhone shows the list read-only. You can also ask the Bot in its chat, or give
+`LINEAR_TOKEN` adds a secret name. Each row shows one status, such as Ready, Needs sign-in, Needs
+secret, Failing, Not found or Can't run on Pi, with the reason under it, and **Check again** looks
+once more. The iPhone shows the list read-only. You can also ask the Bot in its chat, or give
 a new Bot its tools when you ask another Bot to create it.
 
-If a name is missing on the machine, the Bot still answers, without it. Its page shows which names
-are missing and why, and when a task needs a missing one the Bot says so and stops instead of working
-around it. Fix them on that machine, or remove the names. Change them while the Bot is idle: a
+If a name is missing on the machine, the Bot still answers, without it. Its chat says once which
+one and why, its page shows the reason, and the Bot appears in **Needs you** (in the list only, with
+no notification). When a task needs a missing one the Bot says so and stops instead of working
+around it. Fix them on that machine, or remove the names. A server that fails to start three times
+in a row is left out of the Bot's sessions; remove it and add it back to try it again. Change them while the Bot is idle: a
 Bot in the middle of a turn refuses an edit from its page, and a change the Bot makes itself applies
 once it has no turn running. A stand-in on a standby machine answers without the Bot's own tools, as it answers
 without its other tools.

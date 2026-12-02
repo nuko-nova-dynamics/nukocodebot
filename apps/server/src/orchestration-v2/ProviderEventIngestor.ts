@@ -690,6 +690,7 @@ export const layer: Layer.Layer<
             case "background_work.lost":
             case "command_output.delta":
             case "prompt_suggestion.updated":
+            case "mcp_server.status":
               // The session manager handles these before ingestion.
               return [];
             case "turn.terminal":

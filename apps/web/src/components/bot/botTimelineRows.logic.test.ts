@@ -347,6 +347,36 @@ describe("deriveBotTimelineRows", () => {
     expect(presence?.turnStartUnloaded).toBe(true);
   });
 
+  it("shows a notice about the Bot's own tools once, and hides other notices", () => {
+    const notice = (id: string, second: number, nukoBotTool?: true) =>
+      work(id, second, {
+        itemType: "system_notice",
+        tone: "info",
+        sourceActivityKind: "runtime.warning",
+        projectedItem: {
+          item: {
+            type: "system_notice",
+            runId,
+            message: id,
+            level: "warning",
+            ...(nukoBotTool ? { nukoBotTool } : {}),
+          },
+        } as never,
+      });
+    const rows = chatRows({
+      timelineEntries: [
+        message("setup", "user", 0),
+        message("ask", "user", 0),
+        notice("tool-missing", 1, true),
+        notice("steer-unconfirmed", 2),
+        message("reply", "assistant", 3),
+      ],
+      isWorking: false,
+    });
+    expect(rows.map((row) => row.id)).toEqual(["ask", "tool-missing", "reply"]);
+    expect(rows[1]).toMatchObject({ kind: "work", groupedEntries: [{ id: "tool-missing" }] });
+  });
+
   it("shows one line for what a Bot tool marked for the chat, and hides other tools", () => {
     const tool = (id: string, second: number, toolName: string, output: unknown) =>
       work(id, second, {

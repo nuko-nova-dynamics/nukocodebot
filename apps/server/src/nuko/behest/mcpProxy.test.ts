@@ -369,4 +369,13 @@ describe("Behest MCP proxy", () => {
       nukoBehestUpstream: undefined,
     });
   });
+
+  it("keeps which servers Nuko added, so the provider still reports on them", () => {
+    const proxied = nukoProxyBehest(
+      true,
+      { ...behestTools, nukoBotServers: ["behest"] },
+      { endpoint: "http://127.0.0.1:4773/mcp", authorizationHeader: `Bearer ${SESSION_TOKEN}` },
+    );
+    expect(proxied.tools?.nukoBotServers).toEqual(["behest"]);
+  });
 });

@@ -44,6 +44,28 @@ const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 
 /**
+ * Changes whenever a Bot's tool inspection may read differently: the server bumps the revision
+ * when a tool status changes, even at the same count, and a save of the names, provider or home
+ * project changes what it reports too. Null for a thread that is not a Bot.
+ */
+export function nukoBotToolsInspectionKey(
+  thread:
+    | Pick<EnvironmentThreadShell, "botConfig" | "lineage" | "modelSelection">
+    | null
+    | undefined,
+): string | null {
+  if (!nukoIsBot(thread)) return null;
+  const { botConfig, modelSelection } = thread;
+  return JSON.stringify([
+    botConfig.toolsNeedYou?.revision ?? botConfig.toolsNeedYou?.count ?? 0,
+    botConfig.tools ?? null,
+    modelSelection.instanceId,
+    modelSelection.model,
+    botConfig.homeProject ?? null,
+  ]);
+}
+
+/**
  * Bots in tree order by reporting chain: each Bot, then those who report to it, top-level Bots in
  * the order given. A chain never leaves its server, so a Bot's manager is found on its own
  * machine. With no chief and no reporting links the order is exactly the one given.
@@ -93,7 +115,9 @@ export interface NukoNeedsYouItem<T> {
    * `routine`: a routine change of the Bot's that runs faster than hourly, waiting for approval.
    * `unreported`: work of the Bot that finished long ago and that it never reported.
    */
-  readonly kind: "approval" | "question" | "guest" | "message" | "routine" | "unreported";
+  readonly kind: "approval" | "question" | "guest" | "message" | "routine" | "unreported" | "tools";
+  /** For `tools`, one item per Bot: how many of its own skills and tools need the user. */
+  readonly toolsCount?: number;
   /** The routine that waits, for `routine`. */
   readonly routine?: { readonly title: string };
   /** The finished work, for `unreported`. */
@@ -206,6 +230,16 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
     if (own !== null) items.push({ key, bot, worker: null, ...own });
     else if (unread !== null)
       items.push({ key, bot, worker: null, kind: "message", since: unread });
+    const toolsNeedYou = bot.botConfig?.toolsNeedYou;
+    if (toolsNeedYou !== undefined)
+      items.push({
+        key: `tools:${key}`,
+        bot,
+        worker: null,
+        kind: "tools",
+        toolsCount: toolsNeedYou.count,
+        since: toolsNeedYou.since,
+      });
     const board = botWorkersBoard(groups, key);
     // The board keeps a worker with a question working, since its Bot answers it first.
     for (const worker of [...board.needsYou, ...board.working]) {

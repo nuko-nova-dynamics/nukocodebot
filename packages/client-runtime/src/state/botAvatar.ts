@@ -298,11 +298,13 @@ export function resolveBotAvatarStatus(input: {
   readonly workersNeedingYou: number;
   readonly workersWorking: number;
   readonly hasUnseenReply: boolean;
+  /** Its own skills or tools need the user: counted on the row, but the avatar does not wait. */
+  readonly toolsNeedYou?: boolean;
 }): BotAvatarStatus {
-  const needsYou = input.workersNeedingYou + (input.botNeedsInput ? 1 : 0);
+  const waiting = input.workersNeedingYou + (input.botNeedsInput ? 1 : 0);
   const state: BotAvatarState = input.failed
     ? "blocked"
-    : needsYou > 0
+    : waiting > 0
       ? "waiting"
       : input.botRunning
         ? "thinking"
@@ -310,7 +312,7 @@ export function resolveBotAvatarStatus(input: {
           ? "working"
           : "idle";
   const mood: AvatarMood = state === "idle" && input.hasUnseenReply ? "happy" : "neutral";
-  return { state, mood, needsYou };
+  return { state, mood, needsYou: waiting + (input.toolsNeedYou === true ? 1 : 0) };
 }
 
 /**

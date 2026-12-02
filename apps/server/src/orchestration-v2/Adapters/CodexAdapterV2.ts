@@ -2468,6 +2468,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const activeTurns = yield* Ref.make(new Map<string, ActiveCodexTurnContext>());
         // Codex reports MCP startup on thread start, usually before the turn context exists.
         const mcpStartupFailures = new Map<string, Map<string, CodexMcpStartupFailure>>();
+        // Each start's raw result, held by native thread until its app thread is known.
+        const pendingMcpStatuses = new Map<
+          string,
+          Array<
+            Omit<
+              Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "mcp_server.status" }>,
+              "type" | "driver" | "threadId"
+            >
+          >
+        >();
         // By server name: the shared app-server signs a server in for every thread at once.
         const mcpSignIns = new Map<string, CodexMcpSignIn>();
         const turnTokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
@@ -2868,6 +2878,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           function* (context: ActiveCodexTurnContext) {
             const nativeThreadId = context.providerThread.nativeThreadRef?.nativeId;
             if (nativeThreadId == null) return;
+            const pending = pendingMcpStatuses.get(nativeThreadId) ?? [];
+            pendingMcpStatuses.delete(nativeThreadId);
+            for (const status of pending)
+              yield* emitProviderEvent({
+                type: "mcp_server.status",
+                driver: CODEX_PROVIDER,
+                threadId: context.projectionThreadId,
+                ...status,
+              });
             const failures = mcpStartupFailures.get(nativeThreadId);
             if (failures === undefined) return;
             mcpStartupFailures.delete(nativeThreadId);
@@ -5664,6 +5683,34 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (starting.size === 0 || turnOpen) startingMcpServers.delete(payload.threadId);
             else startingMcpServers.set(payload.threadId, starting);
             yield* reportStartupPhase();
+            if (payload.status === "ready" || payload.status === "failed") {
+              const signIn = codexMcpStartupNeedsSignIn(payload);
+              const status = {
+                server: payload.name,
+                status:
+                  payload.status === "ready"
+                    ? ("connected" as const)
+                    : signIn
+                      ? ("needsSignIn" as const)
+                      : ("failed" as const),
+                ...(payload.error?.trim() ? { error: payload.error.trim() } : {}),
+                // Codex reports a server's status once, as the thread starts its servers.
+                ...(payload.status === "failed" && !signIn ? { failedStart: true } : {}),
+              };
+              const appThreadId = rootProviderThreads.get(payload.threadId)?.appThreadId;
+              if (appThreadId == null)
+                pendingMcpStatuses.set(payload.threadId, [
+                  ...(pendingMcpStatuses.get(payload.threadId) ?? []),
+                  status,
+                ]);
+              else
+                yield* emitProviderEvent({
+                  type: "mcp_server.status",
+                  driver: CODEX_PROVIDER,
+                  threadId: appThreadId,
+                  ...status,
+                });
+            }
             const failures =
               mcpStartupFailures.get(payload.threadId) ?? new Map<string, CodexMcpStartupFailure>();
             if (payload.status === "failed") {

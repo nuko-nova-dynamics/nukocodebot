@@ -17,11 +17,14 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Hash from "effect/Hash";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
@@ -50,7 +53,9 @@ import {
 } from "./inventory.ts";
 import { NUKO_NO_BOT_TOOLS, NukoBotToolsService, type NukoPreparedBotTools } from "./tag.ts";
 import {
+  nukoApplyServerReports,
   nukoBotToolChoices,
+  nukoCarriedSkillsNote,
   nukoMergeBotSessionTools,
   nukoProjectKey,
   type NukoOtherServer,
@@ -58,7 +63,11 @@ import {
   type NukoProjectInventory,
   type NukoResolvedBotTools,
   nukoResolveBotTools,
+  type NukoServerReport,
   type NukoToolInventory,
+  nukoErrorExcerpt,
+  nukoNewToolNotices,
+  nukoUnavailableToolsNote,
 } from "./resolve.ts";
 
 /** secrets-env keeps one item per secret, titled with its name, in this vault. */
@@ -111,26 +120,28 @@ const PROVIDER_LABELS: Record<string, string> = {
 
 const LOOKUP_FAILED = "Nuko could not look it up on this machine for this session.";
 
+const FAILING = { status: "missing", state: "failing", fix: "tryAgain" } as const;
+
 /** Each of a Bot's names as missing, for a turn whose lookup failed. */
 const lookupFailedChecks = (tools: NukoBotTools | undefined): ReadonlyArray<NukoBotToolCheck> => [
   ...(tools?.skills ?? []).map((ref) => ({
     kind: "skill" as const,
     name: ref.name,
     from: ref.from,
-    status: "missing" as const,
+    ...FAILING,
     detail: LOOKUP_FAILED,
   })),
   ...(tools?.mcpServers ?? []).map((ref) => ({
     kind: "mcpServer" as const,
     name: ref.name,
     from: ref.from,
-    status: "missing" as const,
+    ...FAILING,
     detail: LOOKUP_FAILED,
   })),
   ...(tools?.secrets ?? []).map((name) => ({
     kind: "secret" as const,
     name,
-    status: "missing" as const,
+    ...FAILING,
     detail: LOOKUP_FAILED,
   })),
 ];
@@ -187,6 +198,59 @@ export const layer = Layer.effect(
     const cache = new Map<string, { key: string; at: number; value: NukoPreparedBotTools }>();
     // What each Bot's session opened with: a live session keeps its tools, so its turns say so.
     const opened = new Map<string, NukoPreparedBotTools>();
+    // The provider's reports on each Bot's servers, by thread, provider instance and server name:
+    // a server failing on one provider can still start on another.
+    const reports = new Map<string, Map<string, Map<string, NukoServerReport>>>();
+    const reportsOf = (threadId: string, instanceId: string) =>
+      reports.get(threadId)?.get(instanceId);
+    // The cause each problem's chat line last showed, by thread, provider instance and check: each
+    // provider's problems are its own, so switching back to a still-broken one stays quiet.
+    const announced = new Map<string, Map<string, string>>();
+    // The Bot's saved names on its saved provider as last resolved, so a recount needs no lookup.
+    const latest = new Map<
+      string,
+      {
+        readonly key: string;
+        readonly driver: string | null;
+        readonly unreported: ReadonlyArray<NukoBotToolCheck>;
+      }
+    >();
+    const needYou = yield* PubSub.unbounded<ThreadId>();
+    const statusesChanged = (threadId: ThreadId) =>
+      PubSub.publish(needYou, threadId).pipe(Effect.asVoid);
+    // The page reads the same saved provider, names and home project.
+    const savedKey = (thread: OrchestrationV2AppThread) =>
+      nukoIsBot(thread, true)
+        ? encodeKey({
+            tools: thread.botConfig.tools ?? null,
+            instanceId: thread.modelSelection.instanceId,
+            home: thread.botConfig.homeProject ?? null,
+          })
+        : "";
+    // A name taken off the Bot forgets its reports, so adding it back tries it again.
+    const forgetRemovedServers = (threadId: string, tools: NukoBotTools) => {
+      const byInstance = reports.get(threadId);
+      if (byInstance === undefined) return;
+      for (const [instanceId, reported] of byInstance) {
+        for (const server of reported.keys())
+          if (!(tools.mcpServers ?? []).some((ref) => ref.name === server)) reported.delete(server);
+        if (reported.size === 0) byInstance.delete(instanceId);
+      }
+      if (byInstance.size === 0) reports.delete(threadId);
+    };
+    const remember = (
+      thread: OrchestrationV2AppThread,
+      instanceId: string,
+      resolved: Pick<NukoResolvedBotTools, "driver" | "unreported">,
+    ) => {
+      // A session a run moved to another provider says nothing about what the page shows.
+      if (!nukoIsBot(thread, true) || instanceId !== thread.modelSelection.instanceId) return;
+      latest.set(thread.id, {
+        key: savedKey(thread),
+        driver: resolved.driver,
+        unreported: resolved.unreported,
+      });
+    };
     // Session start, its MCP prepare and the turn check can resolve the same Bot at once.
     const linking = yield* Semaphore.make(1);
 
@@ -393,6 +457,7 @@ export const layer = Layer.effect(
         projects: inventories,
         secrets,
         environment: (name: string) => environment[name] ?? shell[name],
+        serverReports: reportsOf(thread.id, modelSelection.instanceId),
       } satisfies NukoToolInventory;
     });
 
@@ -436,6 +501,8 @@ export const layer = Layer.effect(
         if (!nukoIsBot(thread, true)) return NUKO_NO_BOT_TOOLS;
         const tools = thread.botConfig.tools;
         if (tools === undefined || nukoBotToolsEmpty(tools)) {
+          reports.delete(thread.id);
+          latest.delete(thread.id);
           // A Bot whose names were all removed drops its old links.
           if (cache.delete(thread.id)) yield* linkSkills(thread.id, []).pipe(Effect.ignore);
           return NUKO_NO_BOT_TOOLS;
@@ -445,6 +512,7 @@ export const layer = Layer.effect(
           instanceId: modelSelection.instanceId,
           home: thread.botConfig.homeProject ?? null,
         });
+        forgetRemovedServers(thread.id, tools);
         const now = yield* Clock.currentTimeMillis;
         const cached = cache.get(thread.id);
         if (cached !== undefined && cached.key === key && now - cached.at < CACHE_MS)
@@ -462,16 +530,25 @@ export const layer = Layer.effect(
           const unlinked = resolved.skillLinks;
           const failedLink =
             "Nuko could not link it on this machine, so this session starts without it. If it repeats, check the server log.";
-          const checks = resolved.checks.map((check) =>
+          const unreported = resolved.unreported.map((check) =>
             check.kind === "skill" &&
             check.status === "ready" &&
             unlinked.some((link) => link.name === check.name && link.from === check.from)
-              ? { ...check, status: "missing" as const, detail: failedLink }
+              ? { ...check, ...FAILING, detail: failedLink }
               : check,
           );
+          const reported = nukoApplyServerReports(
+            unreported,
+            reportsOf(thread.id, modelSelection.instanceId),
+            resolved.driver,
+          );
+          remember(thread, modelSelection.instanceId, { driver: resolved.driver, unreported });
           const refused = {
             ...resolved,
-            checks,
+            unreported,
+            checks: reported.checks,
+            announce: reported.announce,
+            leftOut: [...reported.leftOut],
             skillsRoot: undefined,
             refusal:
               resolved.refusal ??
@@ -482,6 +559,7 @@ export const layer = Layer.effect(
           return refused;
         }
         const value = { ...resolved, skillsRoot: linked.success };
+        remember(thread, modelSelection.instanceId, resolved);
         cache.set(thread.id, { key, at: done, value });
         return value;
       },
@@ -495,7 +573,11 @@ export const layer = Layer.effect(
               Effect.as({
                 ...NUKO_NO_BOT_TOOLS,
                 // Every name the Bot has, so its turn can say which are missing.
+                unreported: nukoIsBot(thread, true)
+                  ? lookupFailedChecks(thread.botConfig.tools)
+                  : [],
                 checks: nukoIsBot(thread, true) ? lookupFailedChecks(thread.botConfig.tools) : [],
+                announce: nukoIsBot(thread, true) ? lookupFailedChecks(thread.botConfig.tools) : [],
                 refusal:
                   "Nuko could not look up this Bot's own skills and tools on this machine, so this session starts without them. If it repeats, check the server log.",
               }),
@@ -519,7 +601,18 @@ export const layer = Layer.effect(
         opened.set(threadId, prepared);
         if (prepared.checks.length === 0) return base;
         const merged = nukoMergeBotSessionTools(base, prepared);
-        return agentTools(merged.servers, merged.disabledSkills);
+        return {
+          ...agentTools(merged.servers, merged.disabledSkills),
+          // Servers Nuko adds and picked ones the provider loads itself: both report status.
+          nukoBotServers: [
+            ...new Set([
+              ...prepared.servers.map((server) => server.name),
+              ...prepared.checks
+                .filter((check) => check.kind === "mcpServer" && check.arrives === "provider")
+                .map((check) => check.name),
+            ]),
+          ],
+        };
       },
       (effect, _threadId, base) => effect.pipe(Effect.orElseSucceed(() => base)),
     );
@@ -564,8 +657,13 @@ export const layer = Layer.effect(
         if (thread === null || !nukoIsBot(thread, true))
           return yield* new NukoBotChatError({ message: `Thread ${input.threadId} is not a Bot.` });
         const tools = draft ?? thread.botConfig.tools ?? {};
+        if (draft === undefined) forgetRemovedServers(thread.id, tools);
         const inventory = yield* inventoryFor(thread, thread.modelSelection, tools, true);
         const resolved = nukoResolveBotTools(tools, inventory);
+        if (draft === undefined) {
+          remember(thread, thread.modelSelection.instanceId, resolved);
+          yield* statusesChanged(thread.id);
+        }
         return {
           environmentId: inventory.environmentId as NukoBotToolsInspection["environmentId"],
           checkedAt: DateTime.formatIso(yield* DateTime.now),
@@ -580,6 +678,179 @@ export const layer = Layer.effect(
     const openedWith: NukoBotToolsService["Service"]["openedWith"] = (threadId) =>
       Effect.sync(() => opened.get(threadId));
 
-    return NukoBotToolsService.of({ prepare, sessionTools, openedWith, loadSkill, inspect });
+    const turn: NukoBotToolsService["Service"]["turn"] = Effect.fn("Nuko.botToolsTurn")(
+      function* (thread, modelSelection, live) {
+        const kept = (yield* live) ? opened.get(thread.id) : undefined;
+        const prepared = kept ?? (yield* prepare(thread, modelSelection));
+        // An open session keeps what it opened with; the provider's reports since still apply.
+        const current = nukoApplyServerReports(
+          prepared.unreported,
+          reportsOf(thread.id, modelSelection.instanceId),
+          prepared.driver,
+        );
+        yield* statusesChanged(thread.id);
+        const announcedKey = `${thread.id}\n${modelSelection.instanceId}`;
+        const shown = new Map(announced.get(announcedKey));
+        const notices = nukoNewToolNotices(shown, current.announce);
+        const noticesShown = Effect.sync(() => {
+          if (shown.size === 0) announced.delete(announcedKey);
+          else announced.set(announcedKey, shown);
+        });
+        const notes = [
+          nukoUnavailableToolsNote(
+            current.checks,
+            current.checks.some((check) => check.status === "missing") ? null : prepared.refusal,
+          ),
+          nukoCarriedSkillsNote(prepared.carriedSkills),
+        ].filter((note): note is string => note !== undefined);
+        return {
+          note: notes.length === 0 ? undefined : notes.join("\n\n"),
+          notices,
+          noticesShown,
+        };
+      },
+    );
+
+    const toolsNeedYouUpdate: NukoBotToolsService["Service"]["toolsNeedYouUpdate"] = Effect.fn(
+      "Nuko.botToolsNeedYouUpdate",
+    )(
+      function* (threadId) {
+        const thread = yield* projections.findThread(threadId);
+        if (thread === null || !nukoIsBot(thread, true)) return Option.none();
+        const tools = thread.botConfig.tools;
+        const saved = thread.botConfig.toolsNeedYou;
+        let missing: ReadonlyArray<NukoBotToolCheck> = [];
+        if (tools === undefined || nukoBotToolsEmpty(tools)) {
+          reports.delete(thread.id);
+          latest.delete(thread.id);
+        } else {
+          forgetRemovedServers(thread.id, tools);
+          let known = latest.get(thread.id);
+          if (known?.key !== savedKey(thread)) {
+            const inventory = yield* inventoryFor(thread, thread.modelSelection, tools, false);
+            const resolved = nukoResolveBotTools(tools, inventory);
+            known = {
+              key: savedKey(thread),
+              driver: resolved.driver,
+              unreported: resolved.unreported,
+            };
+            latest.set(thread.id, known);
+          }
+          missing = nukoApplyServerReports(
+            known.unreported,
+            reportsOf(thread.id, thread.modelSelection.instanceId),
+            known.driver,
+          ).checks.filter((check) => check.status === "missing");
+        }
+        if (missing.length === 0) return saved === undefined ? Option.none() : Option.some(null);
+        const revision = Hash.string(
+          encodeKey(
+            missing.map((check) => [
+              check.kind,
+              check.name,
+              check.from ?? null,
+              check.state ?? null,
+              check.detail,
+            ]),
+          ),
+        ).toString(36);
+        if (saved?.count === missing.length && saved.revision === revision) return Option.none();
+        return Option.some({
+          count: missing.length,
+          // Since the count last changed: a new detail alone is not a new problem.
+          since:
+            saved?.count === missing.length ? saved.since : DateTime.formatIso(yield* DateTime.now),
+          revision,
+        });
+      },
+      (effect, threadId) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not recount what a Bot's tools need.", {
+              threadId,
+              cause,
+            }).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new NukoBotChatError({ message: "Could not recount what a Bot's tools need." }),
+                ),
+              ),
+            ),
+          ),
+        ),
+    );
+
+    const setReport = (
+      threadId: ThreadId,
+      instanceId: string,
+      server: string,
+      report: NukoServerReport | undefined,
+    ) => {
+      const byInstance = reports.get(threadId) ?? new Map<string, Map<string, NukoServerReport>>();
+      const servers = byInstance.get(instanceId) ?? new Map<string, NukoServerReport>();
+      if (report === undefined) servers.delete(server);
+      else servers.set(server, report);
+      if (servers.size === 0) byInstance.delete(instanceId);
+      else byInstance.set(instanceId, servers);
+      if (byInstance.size === 0) reports.delete(threadId);
+      else reports.set(threadId, byInstance);
+      cache.delete(threadId);
+    };
+
+    const observeServerStatus: NukoBotToolsService["Service"]["observeServerStatus"] = (
+      threadId,
+      instanceId,
+      report,
+    ) =>
+      Effect.suspend(() => {
+        // Only a Bot's session opens through `sessionTools`, so other threads keep nothing here.
+        if (!opened.has(threadId)) return Effect.void;
+        const previous = reportsOf(threadId, instanceId)?.get(report.server);
+        if (report.status === "connected") {
+          if (previous === undefined) return Effect.void;
+          setReport(threadId, instanceId, report.server, undefined);
+        } else {
+          const next: NukoServerReport =
+            report.status === "failed"
+              ? {
+                  status: "failed",
+                  error: nukoErrorExcerpt(report.error),
+                  // A server that started and then failed is failing, not another failed start.
+                  failedStarts: (previous?.failedStarts ?? 0) + (report.failedStart ? 1 : 0),
+                }
+              : { status: "needsSignIn", failedStarts: previous?.failedStarts ?? 0 };
+          if (
+            previous?.status === next.status &&
+            previous.error === next.error &&
+            previous.failedStarts === next.failedStarts
+          )
+            return Effect.void;
+          setReport(threadId, instanceId, report.server, next);
+        }
+        return statusesChanged(threadId);
+      });
+
+    const tryAgain: NukoBotToolsService["Service"]["tryAgain"] = (threadId, server) =>
+      Effect.suspend(() => {
+        const byInstance = reports.get(threadId);
+        if (byInstance === undefined) return Effect.void;
+        for (const instanceId of byInstance.keys())
+          if (byInstance.get(instanceId)?.has(server) === true)
+            setReport(threadId, instanceId, server, undefined);
+        return Effect.void;
+      });
+
+    return NukoBotToolsService.of({
+      prepare,
+      sessionTools,
+      openedWith,
+      turn,
+      observeServerStatus,
+      tryAgain,
+      toolsNeedYouChanges: Stream.fromPubSub(needYou),
+      toolsNeedYouUpdate,
+      loadSkill,
+      inspect,
+    });
   }),
 );

@@ -115,15 +115,64 @@ export function nukoBotToolsRefusal(tools: NukoBotTools): string | null {
 export const NukoBotToolKind = Schema.Literals(["skill", "mcpServer", "secret"]);
 export type NukoBotToolKind = typeof NukoBotToolKind.Type;
 
-/** One named item as a machine sees it. A `missing` one is left out of the session. */
+/**
+ * The finer status behind `ready` and `missing`. `failing` and `needsSignIn` can also come from
+ * the provider's own report after a session starts.
+ */
+export const NukoBotToolState = Schema.Literals([
+  "ready",
+  "needsSignIn",
+  "needsSecret",
+  "notSetUp",
+  "programMissing",
+  "failing",
+  "notFound",
+  "cantRun",
+]);
+export type NukoBotToolState = typeof NukoBotToolState.Type;
+
+/** `provider`: the provider loads it itself. `session`: Nuko adds it. `carried`: through Nuko. */
+export const NukoBotToolArrival = Schema.Literals(["provider", "session", "carried"]);
+export type NukoBotToolArrival = typeof NukoBotToolArrival.Type;
+
+export const NukoBotToolFix = Schema.Literals([
+  "signIn",
+  "addSecret",
+  "setUp",
+  "askBot",
+  "tryAgain",
+  "remove",
+]);
+export type NukoBotToolFix = typeof NukoBotToolFix.Type;
+
+/**
+ * One named item as a machine sees it. `status` stays two-valued for older clients and peers;
+ * `state`, `arrives` and `fix` are absent from older servers.
+ */
 export const NukoBotToolCheck = Schema.Struct({
   kind: NukoBotToolKind,
   name: Schema.String,
   from: Schema.optional(NukoBotToolSource),
   status: Schema.Literals(["ready", "missing"]),
   detail: Schema.String,
+  state: Schema.optional(NukoBotToolState),
+  arrives: Schema.optional(NukoBotToolArrival),
+  fix: Schema.optional(NukoBotToolFix),
 });
 export type NukoBotToolCheck = typeof NukoBotToolCheck.Type;
+
+/** What a client shows for a check: the finer status, or the two-valued one from an older server. */
+export const nukoBotToolCheckState = (check: NukoBotToolCheck): NukoBotToolState | "missing" =>
+  check.state ?? check.status;
+
+/** Set on a Bot's config by the server only: how many of its names need the user, and since when. */
+export const NukoBotToolsNeedYou = Schema.Struct({
+  count: Schema.Int.check(Schema.isGreaterThan(0)),
+  since: IsoDateTime,
+  /** Changes whenever a status that needs the user changes, even at the same count. */
+  revision: Schema.optional(Schema.String),
+});
+export type NukoBotToolsNeedYou = typeof NukoBotToolsNeedYou.Type;
 
 /** A skill or MCP server a Bot can pick on this machine. */
 export const NukoBotToolChoice = Schema.Struct({

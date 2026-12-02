@@ -5905,6 +5905,16 @@ interface ClaudeLiveQueryContext {
   receivedInit: boolean;
   // Init listed a server still connecting or needing a sign-in; a result checks which it was.
   checkMcpSignIns: boolean;
+  // nuko: servers Nuko added for a Bot; only these get a status read after each turn.
+  readonly nukoBotServers: ReadonlySet<string>;
+  // Init listed one of `nukoBotServers`, so each result reads how they are doing.
+  watchMcpServers: boolean;
+  // What this process last reported for each server, so a status is reported once.
+  readonly reportedMcpStatuses: Map<string, string>;
+  // Servers that connected in this process: a later failure is not a failed start.
+  readonly connectedMcpServers: Set<string>;
+  // Servers whose failed start this process already reported.
+  readonly failedMcpStarts: Set<string>;
   // From system/init; feature-detects control requests such as MCP Apps.
   capabilities: ReadonlySet<string>;
   claudeCodeVersion: string | undefined;
@@ -9581,7 +9591,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           liveQuery: ClaudeLiveQueryContext,
           context: ActiveClaudeTurnContext,
         ) {
-          if (!liveQuery.checkMcpSignIns) return;
+          const checkSignIns = liveQuery.checkMcpSignIns;
+          if (!checkSignIns && !liveQuery.watchMcpServers) return;
           const statuses = yield* liveQuery.query.mcpServerStatus.pipe(
             Effect.timeoutOrElse({
               duration: "2 seconds",
@@ -9589,7 +9600,75 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }),
             Effect.orElseSucceed((): ReadonlyArray<ClaudeMcpServerStatus> => []),
           );
-          liveQuery.checkMcpSignIns = statuses.some((status) => status.status === "pending");
+          if (checkSignIns)
+            liveQuery.checkMcpSignIns = statuses.some((status) => status.status === "pending");
+          for (const status of statuses) {
+            if (!liveQuery.nukoBotServers.has(status.name)) continue;
+            const reported =
+              status.status === "connected"
+                ? ("connected" as const)
+                : status.status === "failed"
+                  ? ("failed" as const)
+                  : status.status === "needs-auth"
+                    ? ("needsSignIn" as const)
+                    : undefined;
+            const error = status.error?.trim() || undefined;
+            const key = `${reported}\n${error ?? ""}`;
+            if (reported === "connected") liveQuery.connectedMcpServers.add(status.name);
+            if (reported === undefined || liveQuery.reportedMcpStatuses.get(status.name) === key)
+              continue;
+            liveQuery.reportedMcpStatuses.set(status.name, key);
+            const failedStart =
+              reported === "failed" &&
+              !liveQuery.connectedMcpServers.has(status.name) &&
+              !liveQuery.failedMcpStarts.has(status.name);
+            if (failedStart) liveQuery.failedMcpStarts.add(status.name);
+            yield* emitProviderEvent({
+              type: "mcp_server.status",
+              driver: CLAUDE_PROVIDER,
+              threadId: context.input.threadId,
+              server: status.name,
+              status: reported,
+              ...(error === undefined ? {} : { error }),
+              ...(failedStart ? { failedStart } : {}),
+            });
+            if (reported !== "failed") continue;
+            const nativeItemId = `mcp-startup-failed:${context.providerTurnId}:${status.name}`;
+            const now = yield* DateTime.now;
+            yield* emitProviderEvent({
+              type: "turn_item.updated",
+              driver: CLAUDE_PROVIDER,
+              turnItem: {
+                id: idAllocator.derive.turnItemFromProviderItem({
+                  driver: CLAUDE_PROVIDER,
+                  nativeItemId,
+                }),
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                nodeId: context.input.rootNodeId,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef: {
+                  driver: CLAUDE_PROVIDER,
+                  nativeId: nativeItemId,
+                  strength: "weak",
+                },
+                parentItemId: null,
+                ordinal: yield* resolveItemOrdinal(context, nativeItemId),
+                type: "system_notice",
+                status: "completed",
+                title: `MCP server ${status.name} failed`,
+                message:
+                  error === undefined
+                    ? `The ${status.name} MCP server failed to start or stopped.`
+                    : `MCP server ${status.name} failed: ${error.split("\n")[0]}`,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            });
+          }
+          if (!checkSignIns) return;
           for (const status of statuses) {
             const key = mcpSignInKey(liveQuery.nativeThreadId, status.name);
             if (status.status === "connected") announcedMcpSignIns.delete(key);
@@ -14643,6 +14722,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             openedPermissionMode: queryOptions.permissionMode,
             receivedInit: false,
             checkMcpSignIns: false,
+            nukoBotServers: new Set(mcpSession?.tools?.nukoBotServers ?? []),
+            watchMcpServers: false,
+            reportedMcpStatuses: new Map(),
+            connectedMcpServers: new Set(),
+            failedMcpStarts: new Set(),
             capabilities: new Set(),
             claudeCodeVersion: undefined,
             permissionMode: queryOptions.permissionMode,
@@ -14712,6 +14796,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           mcpSignInKey(context.nativeThreadId, server.name),
                         );
                       }
+                    }
+                    for (const server of message.mcp_servers ?? []) {
+                      if (!context.nukoBotServers.has(server.name)) continue;
+                      context.watchMcpServers = true;
+                      if (server.status === "connected")
+                        context.connectedMcpServers.add(server.name);
                     }
                     // Recorded frames from older CLIs can omit the list.
                     context.checkMcpSignIns = (message.mcp_servers ?? []).some(

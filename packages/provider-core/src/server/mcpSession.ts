@@ -38,6 +38,11 @@ export interface McpProviderSessionTools {
    * secret. Adapters compare it to decide when a live process is stale.
    */
   readonly fingerprint: string;
+  /**
+   * nuko: the servers among `servers` that Nuko added for a Bot. Only these get status reads
+   * after each turn, so other chats keep the provider's plain behavior.
+   */
+  readonly nukoBotServers?: ReadonlyArray<string> | undefined;
 }
 
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {

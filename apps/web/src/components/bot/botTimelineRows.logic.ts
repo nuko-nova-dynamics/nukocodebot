@@ -243,6 +243,7 @@ function botRow(
         work.tone === "error" ||
         work.sourceActivityKind === "runtime.error" ||
         (work.itemType === "error" && work.toolLifecycleStatus === "failed") ||
+        (item?.type === "system_notice" && item.nukoBotTool === true) ||
         (item?.type === "approval_request" && pendingApprovalRequestIds?.has(item.requestId));
       return shown
         ? {

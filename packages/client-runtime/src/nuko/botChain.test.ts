@@ -13,6 +13,7 @@ import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import {
   NUKO_BOT_APPROVAL_GRACE_MS,
   type NukoBotWorkerRequest,
+  nukoBotToolsInspectionKey,
   nukoBotTreeOf,
   nukoNeedsYou,
   nukoUnreportedWork,
@@ -203,6 +204,25 @@ describe("nukoNeedsYou", () => {
   });
 });
 
+describe("a Bot whose own tools need the user", () => {
+  it("is one item next to what else it waits on, with how many need the user", () => {
+    const broken = shell("broken", { bot: {}, question: true });
+    const withTools = {
+      ...broken,
+      botConfig: {
+        ...broken.botConfig!,
+        toolsNeedYou: { count: 2, since: "2026-11-03T00:00:00.000Z" },
+      },
+    } as EnvironmentThreadShell;
+    expect(
+      nukoNeedsYou(groupBots([withTools])).map((item) => [item.kind, item.toolsCount ?? null]),
+    ).toEqual([
+      ["tools", 2],
+      ["question", null],
+    ]);
+  });
+});
+
 describe("nukoUnreportedWork", () => {
   it("lists only ended work the server moved to Julio's list, opening its own thread", () => {
     const item = {
@@ -356,4 +376,25 @@ it("lists only the chief Bot and its unread message when a child inherited both"
   expect(
     nukoNeedsYou(groupBots([child, waitingChief])).map(({ bot, kind }) => [bot.id, kind]),
   ).toEqual([[chief.id, "question"]]);
+});
+
+it("re-reads a Bot's tools after a status change or a save of its names, provider or home", () => {
+  const nico = shell("nico", { bot: {} });
+  const withConfig = (botConfig: object, modelSelection = { instanceId: "claude", model: "a" }) =>
+    ({ ...nico, botConfig: { ...nico.botConfig, ...botConfig }, modelSelection }) as never;
+  const base = withConfig({ tools: { secrets: ["A"] } });
+  const key = nukoBotToolsInspectionKey(base);
+  expect(nukoBotToolsInspectionKey(withConfig({ tools: { secrets: ["A"] } }))).toBe(key);
+  for (const changed of [
+    withConfig({ tools: { secrets: ["A"] }, toolsNeedYou: { count: 1, since: "", revision: "r" } }),
+    withConfig({ tools: { secrets: ["B"] } }),
+    withConfig({ tools: { secrets: ["A"] } }, { instanceId: "codex", model: "a" }),
+    withConfig({ tools: { secrets: ["A"] } }, { instanceId: "claude", model: "b" }),
+    withConfig({
+      tools: { secrets: ["A"] },
+      homeProject: { environmentId: "home", projectId: "p" },
+    }),
+  ])
+    expect(nukoBotToolsInspectionKey(changed)).not.toBe(key);
+  expect(nukoBotToolsInspectionKey(shell("plain"))).toBeNull();
 });

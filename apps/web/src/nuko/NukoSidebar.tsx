@@ -210,19 +210,24 @@ function NeedsYouRow(props: {
       ? gt('Routine "{title}" waits for your OK', { title: props.item.routine?.title ?? "" })
       : kind === "unreported"
         ? gt("{title} finished, not reported", { title: props.item.openWork?.title ?? "" })
-        : worker !== null
-          ? kind === "approval"
-            ? gt("{title} needs an approval", { title: worker.title })
-            : kind === "guest"
-              ? gt("{title} has a guest message", { title: worker.title })
-              : gt("{title} asks you something", { title: worker.title })
-          : kind === "approval"
-            ? gt("Needs an approval")
-            : kind === "guest"
-              ? gt("Has a guest message")
-              : kind === "message"
-                ? gt("Sent you a message")
-                : gt("Asks you something"));
+        : kind === "tools"
+          ? gt(
+              "{count, plural, one {A skill or tool needs you} other {{count} skills or tools need you}}",
+              { count: props.item.toolsCount ?? 1 },
+            )
+          : worker !== null
+            ? kind === "approval"
+              ? gt("{title} needs an approval", { title: worker.title })
+              : kind === "guest"
+                ? gt("{title} has a guest message", { title: worker.title })
+                : gt("{title} asks you something", { title: worker.title })
+            : kind === "approval"
+              ? gt("Needs an approval")
+              : kind === "guest"
+                ? gt("Has a guest message")
+                : kind === "message"
+                  ? gt("Sent you a message")
+                  : gt("Asks you something"));
   // A worker's approval opens the worker, where every choice the request offers is shown;
   // unreported work opens the thread that did it.
   const opens =

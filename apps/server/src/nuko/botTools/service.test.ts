@@ -1,0 +1,311 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ModelSelection,
+  type NukoBotToolsNeedYou,
+  type OrchestrationV2AppThread,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { EMPTY_MCP_PROVIDER_SESSION_TOOLS } from "@t3tools/provider-core/server/mcpSession";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import * as ServerConfig from "../../config.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import * as NukoBotTools from "./service.ts";
+import { NukoBotToolsService } from "./tag.ts";
+import { NUKO_SERVER_FAILED_STARTS_MAX } from "./resolve.ts";
+
+const claudeA = ProviderInstanceId.make("claude-a");
+const claudeB = ProviderInstanceId.make("claude-b");
+const on = (instanceId: ProviderInstanceId) =>
+  ({ instanceId, model: "claude-test" }) as unknown as ModelSelection;
+
+const bot = (tools: object) =>
+  ({
+    id: ThreadId.make("bot:nico"),
+    lineage: { parentThreadId: null },
+    modelSelection: on(claudeA),
+    botConfig: { enabled: true, muteChildren: false, tools },
+  }) as unknown as OrchestrationV2AppThread;
+const githubOnly = bot({ mcpServers: [{ name: "github", from: { kind: "nuko" } }] });
+let current = githubOnly;
+
+const layer = (home: string) =>
+  NukoBotTools.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(ProjectStore.ProjectStoreV2, {
+          get: () => Effect.succeedNone,
+        } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+        Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+          findThread: () => Effect.succeed(current),
+        } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+        Layer.succeed(ServerSettings.ServerSettingsService, {
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            mcpServers: {
+              github: {
+                enabled: false,
+                transport: { type: "stdio", command: "gh-mcp", args: [], env: [] },
+              },
+            },
+          }),
+        } as unknown as ServerSettings.ServerSettingsService["Service"]),
+        Layer.succeed(ProviderRegistry.ProviderRegistry, {
+          getProviders: Effect.succeed(
+            [claudeA, claudeB].map((instanceId) => ({
+              instanceId,
+              driver: "claudeAgent",
+              skills: [],
+            })),
+          ),
+        } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+        ServerConfig.layerTest(home, home),
+      ),
+    ),
+  );
+
+/** Runs `body` against the service, with HOME in an empty folder so no real config is read. */
+const withService = <A, E>(
+  body: (service: NukoBotToolsService["Service"]) => Effect.Effect<A, E, FileSystem.FileSystem>,
+) =>
+  Effect.gen(function* () {
+    current = githubOnly;
+    const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+      prefix: "t3-nuko-bot-tools-",
+    });
+    return yield* Effect.flatMap(NukoBotToolsService, body).pipe(
+      Effect.provide(layer(home)),
+      Effect.provideService(HostProcess.Environment, { HOME: home }),
+      Effect.provideService(HostProcess.HomeDirectory, home),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+// Fails instead of hanging when nothing is published.
+const published = <A, E>(fiber: Fiber.Fiber<A, E>) =>
+  Fiber.join(fiber).pipe(Effect.timeout("5 seconds"));
+
+const failedStart = {
+  server: "github",
+  status: "failed",
+  error: "boom",
+  failedStart: true,
+} as const;
+
+/** The Bot as its config reads once `toolsNeedYou` is written. */
+const written = (thread: OrchestrationV2AppThread, toolsNeedYou: NukoBotToolsNeedYou | null) =>
+  ({
+    ...thread,
+    botConfig: {
+      ...(thread.botConfig as object),
+      ...(toolsNeedYou === null ? {} : { toolsNeedYou }),
+    },
+  }) as unknown as OrchestrationV2AppThread;
+
+const countOf = (update: Option.Option<NukoBotToolsNeedYou | null>) =>
+  Option.isNone(update) ? "unchanged" : (update.value?.count ?? 0);
+
+it.effect("queues a Bot when the provider reports a server failing, and counts it then", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const changes = yield* service.toolsNeedYouChanges.pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
+      assert.deepEqual([...(yield* published(changes))], [githubOnly.id]);
+      assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(githubOnly.id)), 1);
+    }),
+  ),
+);
+
+it.effect("clears the count when the server reconnects before the failure's count is written", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
+      const failing = yield* service.toolsNeedYouUpdate(githubOnly.id);
+      assert.strictEqual(countOf(failing), 1);
+      yield* service.observeServerStatus(githubOnly.id, claudeA, {
+        server: "github",
+        status: "connected",
+      });
+      // The failure's write commits only now; the recount after it reads the reconnect.
+      current = written(githubOnly, Option.getOrThrow(failing));
+      assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(githubOnly.id)), 0);
+    }),
+  ),
+);
+
+it.effect("counts on the Bot's saved provider and names, as its page does", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const land = { name: "land", from: { kind: "machine" } };
+      const both = bot({
+        skills: [land],
+        mcpServers: [{ name: "github", from: { kind: "nuko" } }],
+      });
+      current = both;
+      yield* service.sessionTools(both.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      yield* service.observeServerStatus(both.id, claudeA, failedStart);
+      // github fails and `land` is not installed in the empty HOME: two names need the user.
+      const two = yield* service.toolsNeedYouUpdate(both.id);
+      assert.strictEqual(countOf(two), 2);
+      current = written(both, Option.getOrThrow(two));
+      // A turn on another provider leaves the count alone.
+      yield* service.turn(both, on(claudeB), Effect.succeed(false));
+      assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(both.id)), "unchanged");
+      // Moving the Bot to a provider where github has not failed recounts it.
+      current = written({ ...both, modelSelection: on(claudeB) }, Option.getOrThrow(two));
+      assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(both.id)), 1);
+      // So does dropping github from its saved names.
+      current = written(
+        {
+          ...both,
+          botConfig: { ...(both.botConfig as object), tools: { skills: [land] } },
+        } as unknown as OrchestrationV2AppThread,
+        Option.getOrThrow(two),
+      );
+      assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(both.id)), 1);
+    }),
+  ),
+);
+
+it.effect("changes the revision when a status changes at the same count", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
+      const first = Option.getOrThrow(yield* service.toolsNeedYouUpdate(githubOnly.id))!;
+      current = written(githubOnly, first);
+      assert.isTrue(Option.isNone(yield* service.toolsNeedYouUpdate(githubOnly.id)));
+      yield* service.observeServerStatus(githubOnly.id, claudeA, {
+        ...failedStart,
+        error: "a different error",
+        failedStart: false,
+      });
+      const next = Option.getOrThrow(yield* service.toolsNeedYouUpdate(githubOnly.id))!;
+      assert.strictEqual(next.count, 1);
+      assert.strictEqual(next.since, first.since);
+      assert.notStrictEqual(next.revision, first.revision);
+    }),
+  ),
+);
+
+it.effect("leaves a server out only on the provider instance where it kept failing", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      for (let start = 0; start < NUKO_SERVER_FAILED_STARTS_MAX; start++)
+        yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
+      // A server that started, then failed, is failing, not another failed start.
+      yield* service.observeServerStatus(githubOnly.id, claudeB, {
+        ...failedStart,
+        failedStart: false,
+      });
+      const names = (instanceId: ProviderInstanceId) =>
+        service
+          .prepare(githubOnly, on(instanceId))
+          .pipe(Effect.map((prepared) => prepared.servers.map((server) => server.name)));
+      assert.deepEqual(yield* names(claudeA), []);
+      assert.deepEqual(yield* names(claudeB), ["github"]);
+    }),
+  ),
+);
+
+it.effect("shows a turn's chat lines again until they are written", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const missingSkill = bot({ skills: [{ name: "land", from: { kind: "machine" } }] });
+      current = missingSkill;
+      const turn = service.turn(missingSkill, on(claudeA), Effect.succeed(false));
+      const first = yield* turn;
+      assert.deepEqual(
+        first.notices.map((check) => check.name),
+        ["land"],
+      );
+      // The turn failed before its running transition wrote the line.
+      assert.deepEqual(
+        (yield* turn).notices.map((check) => check.name),
+        ["land"],
+      );
+      yield* (yield* turn).noticesShown;
+      assert.deepEqual((yield* turn).notices, []);
+    }),
+  ),
+);
+
+it.effect("announces a provider-reported problem in the turn line once per cause", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      const lines = Effect.gen(function* () {
+        const turn = yield* service.turn(githubOnly, on(claudeA), Effect.succeed(true));
+        yield* turn.noticesShown;
+        return turn.notices.map((check) => [check.name, check.state]);
+      });
+      const report = (status: "connected" | "failed" | "needsSignIn", error?: string) =>
+        service.observeServerStatus(githubOnly.id, claudeA, { server: "github", status, error });
+      yield* report("failed", "boom");
+      assert.deepEqual(yield* lines, [["github", "failing"]]);
+      yield* report("failed", "boom");
+      assert.deepEqual(yield* lines, []);
+      yield* report("needsSignIn");
+      assert.deepEqual(yield* lines, [["github", "needsSignIn"]]);
+      // Fixed, then failing again: the line comes back.
+      yield* report("connected");
+      assert.deepEqual(yield* lines, []);
+      yield* report("failed", "boom");
+      assert.deepEqual(yield* lines, [["github", "failing"]]);
+      // Another instance with the same problem says so once; back on the first, it stays quiet.
+      yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeB);
+      yield* service.observeServerStatus(githubOnly.id, claudeB, {
+        server: "github",
+        status: "failed",
+        error: "boom",
+      });
+      const linesOn = (instance: ProviderInstanceId) =>
+        Effect.gen(function* () {
+          const turn = yield* service.turn(githubOnly, on(instance), Effect.succeed(true));
+          yield* turn.noticesShown;
+          return turn.notices.map((check) => check.name);
+        });
+      assert.deepEqual(yield* linesOn(claudeB), ["github"]);
+      assert.deepEqual(yield* linesOn(claudeA), []);
+    }),
+  ),
+);
+
+it.effect(
+  "watches a picked server the provider loads itself, so its failure reaches the status",
+  () =>
+    withService((service) =>
+      Effect.gen(function* () {
+        const home = yield* HostProcess.HomeDirectory;
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          `${home}/.claude.json`,
+          JSON.stringify({ mcpServers: { linear: { type: "stdio", command: "linear-mcp" } } }),
+        );
+        current = bot({ mcpServers: [{ name: "linear", from: { kind: "machine" } }] });
+        const tools = yield* service.sessionTools(
+          current.id,
+          EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+          claudeA,
+        );
+        assert.deepEqual(tools.nukoBotServers, ["linear"]);
+      }),
+    ),
+);

@@ -25,7 +25,12 @@ import {
   NukoBotNotifications,
   nukoNotificationsRefusal,
 } from "./nuko/notifications.ts";
-import { NukoBotTools, nukoBotToolsEmpty, nukoBotToolsRefusal } from "./nuko/botTools.ts";
+import {
+  NukoBotTools,
+  nukoBotToolsEmpty,
+  NukoBotToolsNeedYou,
+  nukoBotToolsRefusal,
+} from "./nuko/botTools.ts";
 import { type NukoOpenWorkItem, NukoOpenWorkList } from "./nuko/openWork.ts";
 import { NukoBotOnBackup } from "./nuko/backupModel.ts";
 import { ModelSelection } from "./modelSelection.ts";
@@ -125,6 +130,8 @@ export const NukoBotChainFields = {
   backupModel: Schema.optional(ModelSelection),
   /** Only the server sets it: the Bot is on its backup model until its main one answers again. */
   onBackup: Schema.optional(NukoBotOnBackup),
+  /** Only the server sets it: some of its own skills or tools need the user. */
+  toolsNeedYou: Schema.optional(NukoBotToolsNeedYou),
 };
 
 /**
@@ -170,6 +177,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   backupModel: Schema.optional(Schema.NullOr(ModelSelection)),
   /** Only the server sets it, on its own. */
   onBackup: Schema.optional(Schema.NullOr(NukoBotOnBackup)),
+  /** Only the server sets it, on its own; null clears it. */
+  toolsNeedYou: Schema.optional(Schema.NullOr(NukoBotToolsNeedYou)),
 });
 export type NukoBotChainUpdate = typeof NukoBotChainUpdate.Type;
 
@@ -194,6 +203,7 @@ export interface NukoChainConfig {
   readonly openWorkHidden?: number | undefined;
   readonly backupModel?: ModelSelection | undefined;
   readonly onBackup?: NukoBotOnBackup | undefined;
+  readonly toolsNeedYou?: NukoBotToolsNeedYou | undefined;
 }
 
 export interface NukoBotCandidate<C extends object = object> {
@@ -313,6 +323,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     openWorkHidden: oldOpenWorkHidden,
     backupModel: oldBackupModel,
     onBackup: oldOnBackup,
+    toolsNeedYou: oldToolsNeedYou,
     ...rest
   } = config;
   const chief = update.chief === undefined ? oldChief : update.chief ? true : undefined;
@@ -332,6 +343,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const openWork = update.openWork === undefined ? oldOpenWork : update.openWork;
   const openWorkHidden =
     update.openWorkHidden === undefined ? oldOpenWorkHidden : update.openWorkHidden;
+  const toolsNeedYou = update.toolsNeedYou === undefined ? oldToolsNeedYou : update.toolsNeedYou;
   const homeProject = update.homeProject === undefined ? oldHomeProject : update.homeProject;
   const tools = update.tools === undefined ? oldTools : update.tools;
   const backupModel = update.backupModel === undefined ? oldBackupModel : update.backupModel;
@@ -365,6 +377,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(openWorkHidden == null || openWorkHidden <= 0 ? {} : { openWorkHidden }),
     ...(backupModel == null ? {} : { backupModel }),
     ...(onBackup == null ? {} : { onBackup }),
+    ...(toolsNeedYou == null ? {} : { toolsNeedYou }),
   } as unknown as C;
 }
 

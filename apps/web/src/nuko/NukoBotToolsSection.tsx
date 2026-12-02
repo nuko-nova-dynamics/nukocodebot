@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { nukoBotToolsInspectionKey } from "@t3tools/client-runtime/nuko/bot-chain";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -8,12 +9,15 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   type NukoBotToolCheck,
+  nukoBotToolCheckState,
   type NukoBotToolChoice,
   type NukoBotTools,
   type NukoBotToolSource,
   nukoBotToolsAfter,
   nukoBotToolsEmpty,
   nukoIsBot,
+  PROVIDER_DISPLAY_NAMES,
+  type ProviderDriverKind,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
@@ -27,7 +31,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ThreadDetailsControl } from "~/components/chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
@@ -138,6 +142,15 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
       : null,
     messages,
   );
+  const toolStatuses = nukoBotToolsInspectionKey(bot);
+  const seenStatuses = useRef(toolStatuses);
+  const refreshInspection = inspection.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the Bot's saved tools or statuses changed, so the open section reads them again
+  useEffect(() => {
+    if (seenStatuses.current === toolStatuses) return;
+    seenStatuses.current = toolStatuses;
+    refreshInspection();
+  }, [toolStatuses, refreshInspection]);
   const [query, setQuery] = useState("");
   if (!isBot) return null;
   const tools = bot.botConfig.tools ?? {};
@@ -207,6 +220,30 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
   const hidden =
     skillChoices.length - shownSkills.length + serverChoices.length - shownServers.length;
 
+  const provider =
+    PROVIDER_DISPLAY_NAMES[(inspection.data?.driver ?? "") as ProviderDriverKind] ?? null;
+  const stateLabel = (check: NukoBotToolCheck) => {
+    const state = nukoBotToolCheckState(check);
+    if (state === "ready") return gt("Ready");
+    if (state === "missing") return gt("Missing");
+    if (state === "needsSignIn") return gt("Needs sign-in");
+    if (state === "needsSecret") return gt("Needs secret");
+    if (state === "notSetUp") return gt("Not set up here");
+    if (state === "programMissing") return gt("Program missing");
+    if (state === "failing") return gt("Failing", { $context: "a Bot's tool status" });
+    if (state === "notFound") return gt("Not found");
+    return provider === null ? gt("Can't run here") : gt("Can't run on {provider}", { provider });
+  };
+  const arrivalLabel = (check: NukoBotToolCheck) =>
+    check.arrives === "provider"
+      ? provider === null
+        ? gt("Loaded by its provider")
+        : gt("Loaded by {provider}", { provider })
+      : check.arrives === "session"
+        ? gt("Added by Nuko")
+        : check.arrives === "carried"
+          ? gt("Through Nuko")
+          : null;
   const rows = rowsOf(tools, inspection.data?.checks ?? null);
   const missing = rows.filter((row) => row.check?.status === "missing").length;
 
@@ -396,22 +433,27 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                       </span>
                       {status === "ready" ? (
                         <CircleCheckIcon
-                          aria-label={gt("Ready")}
+                          aria-label={stateLabel(row.check!)}
                           className="size-3 shrink-0 text-success"
                         />
                       ) : status === "missing" ? (
-                        <TriangleAlertIcon
-                          aria-label={gt("Missing")}
-                          className="size-3 shrink-0 text-destructive"
-                        />
+                        <span className="flex shrink-0 items-center gap-1 text-2xs text-destructive-foreground">
+                          <TriangleAlertIcon aria-hidden className="size-3 text-destructive" />
+                          {stateLabel(row.check!)}
+                        </span>
                       ) : null}
                     </span>
                     <span className="text-2xs text-muted-foreground">
-                      {status === "missing"
-                        ? row.kind === "secret"
+                      {[
+                        row.kind === "secret" && status === "missing"
+                          ? null
+                          : sourceLabel(row.from),
+                        status === "missing"
                           ? row.check!.detail
-                          : `${sourceLabel(row.from)} · ${row.check!.detail}`
-                        : sourceLabel(row.from)}
+                          : row.check && arrivalLabel(row.check),
+                      ]
+                        .filter((part) => part)
+                        .join(" · ")}
                     </span>
                   </div>
                   {canWrite ? (

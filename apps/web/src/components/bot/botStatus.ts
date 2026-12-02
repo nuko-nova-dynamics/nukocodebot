@@ -21,6 +21,7 @@ export function resolveBotStatus(
   return resolveBotAvatarStatus({
     failed: botStatus === "failed" || botStatus === "limited",
     botNeedsInput: workerStatus(bot) === "needs-input",
+    toolsNeedYou: bot.botConfig?.toolsNeedYou !== undefined,
     botRunning: threadRuntimeIsActive(bot.runtime),
     workersNeedingYou: board.needsYou.length,
     workersWorking: board.working.length,

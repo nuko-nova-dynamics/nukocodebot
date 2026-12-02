@@ -107,6 +107,7 @@ function botShowsActivity(activity: ThreadFeedActivity): boolean {
   if (activity.workEntry.questionAnswer !== undefined) return true;
   const { item } = activity.projectedItem;
   if (BOT_EVENT_ITEM_TYPES.has(item.type)) return true;
+  if (item.type === "system_notice") return item.nukoBotTool === true;
   if (item.type !== "error") return false;
   if (item.status === "failed") return true;
   // A usage limit still being waited out shows on its recovery card instead.

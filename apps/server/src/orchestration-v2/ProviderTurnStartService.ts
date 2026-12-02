@@ -1380,7 +1380,11 @@ export const layer: Layer.Layer<
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
       // nuko: a Bot starts without names missing here; its turn says which, from the set its open
       // session holds, and lists the skills Nuko carries.
-      const { note: nukoToolsNote } = yield* nukoBotToolsTurn(
+      const {
+        note: nukoToolsNote,
+        notices: nukoToolNotices,
+        noticesShown: nukoToolNoticesShown,
+      } = yield* nukoBotToolsTurn(
         nukoBotTools,
         projection.thread,
         run.modelSelection,
@@ -2375,6 +2379,50 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: now,
       };
+      // nuko: one chat line per new problem with the Bot's own tools, shown once the turn runs.
+      const nukoToolNoticeEvents = yield* Effect.forEach(nukoToolNotices, (check) =>
+        Effect.gen(function* () {
+          const label = check.kind === "secret" ? `secret ${check.name}` : check.name;
+          const turnItemId = idAllocator.derive.runSignalTurnItem({
+            runId,
+            signal: `nuko-tool:${check.kind}:${check.name}`,
+          });
+          return {
+            id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+            type: "turn-item.updated" as const,
+            threadId: projection.thread.id,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: turnItemId,
+              threadId: projection.thread.id,
+              runId,
+              nodeId: rootNode.id,
+              providerThreadId: runningProviderThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: yield* turnItemPositions.allocate({
+                threadId: projection.thread.id,
+                turnItemId,
+                runId,
+                runOrdinal: run.ordinal,
+              }),
+              status: "completed" as const,
+              title: `Started without ${label}`,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice" as const,
+              level: "warning" as const,
+              // Clients show the message alone, so it names the tool.
+              message: `Started without ${label}: ${check.detail} Fix it under Skills & tools on the Bot's page.`,
+              nukoBotTool: true as const,
+            },
+          };
+        }),
+      );
       const events: Array<OrchestrationV2DomainEvent> = [
         {
           id: yield* idAllocator.allocate.event({
@@ -2425,6 +2473,7 @@ export const layer: Layer.Layer<
                 },
               },
             ]),
+        ...nukoToolNoticeEvents,
         // Shown only once the replacement session commits with the running transition.
         ...(recoveryTurnItem === undefined
           ? []
@@ -2480,6 +2529,7 @@ export const layer: Layer.Layer<
       if (!runningWrite.committed) {
         return;
       }
+      yield* nukoToolNoticesShown; // nuko: the chat lines are written now
       // Delegated (app_owned) children run their own runs; routing them here ingests their items twice.
       const routableSubagents = projection.subagents.filter(
         (subagent) =>
