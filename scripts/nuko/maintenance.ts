@@ -57,6 +57,7 @@ export function refreshMaintenance(root: string, build: string, repo: string) {
     "service.ts",
     "maintenance.ts",
     "catch-up.ts",
+    "catch-up-prompt.md",
     "merge.ts",
     "acceptance.ts",
     "install-routine.ts",
@@ -432,14 +433,20 @@ export function agentStep(
   launches: readonly AgentLaunch[],
   attempt: Result | undefined,
   cycle: string,
-  maxLaunches = 3,
+  maxLaunches = 4,
 ): { launch: true } | { launch: false; reason: string } {
   const ours = launches.filter((launch) => launch.cycle === cycle);
   const last = ours.at(-1);
   if (!last) return { launch: true };
   const answer = attempt?.cycle === cycle && attempt.at > last.at ? attempt : undefined;
   const prefix = "The merge needed an agent, and";
-  if (answer?.status === "skipped") return { launch: true };
+  if (answer?.status === "skipped")
+    return ours.length < maxLaunches
+      ? { launch: true }
+      : {
+          launch: false,
+          reason: `${prefix} the agent skipped it ${ours.length} times: ${answer.reason ?? "no reason recorded"}`,
+        };
   if (answer?.status === "failed")
     return {
       launch: false,

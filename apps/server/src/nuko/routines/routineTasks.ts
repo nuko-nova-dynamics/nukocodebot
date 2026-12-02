@@ -48,6 +48,7 @@ import {
   updateRoutineOwner,
 } from "./routineStore.ts";
 import { routineLaunchInput, webhookEveryMs } from "./routineTriggers.ts";
+import { catchUpRunText } from "../catchUpRoutinePrompt.ts";
 
 // A launch claimed this long ago that never reached a worker died with its server.
 const STALE_LAUNCH_MS = 10 * 60_000;
@@ -186,7 +187,7 @@ export const routineLaunches = Layer.effect(
               ),
             ),
           )
-        : message.text;
+        : catchUpRunText(message.text);
       // A heartbeat runs on the model Settings name now, and sees the Bot's area as it is now.
       const routine = Effect.fn("RoutineLaunch.routine")(function* (threadId: ThreadId) {
         const parts =

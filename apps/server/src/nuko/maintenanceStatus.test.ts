@@ -40,7 +40,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as RoutineService from "./routines/RoutineService.ts";
 import { ensureRoutine, runRoutineNow } from "./catchUpRoutine.ts";
-import { catchUpPromptPath, catchUpRoutinePrompt } from "./catchUpRoutinePrompt.ts";
+import { catchUpPromptPath, catchUpRoutinePrompt, catchUpRunText } from "./catchUpRoutinePrompt.ts";
 import { checkFailures, recordCatchUpRoutineFailure } from "./maintenanceStatus.ts";
 import { deliverMaintenanceFailures, registerNukoMaintenance } from "./maintenanceStatus.ts";
 
@@ -640,3 +640,8 @@ it.effect("starts the catch-up routine on request, and never a paused one", () =
     expect(started).toEqual(["catch-up"]);
   }),
 );
+
+it("sends catch-up runs the installed instructions, whatever the checkout holds", () => {
+  expect(catchUpRunText(catchUpRoutinePrompt)).toContain("~/.nuko/maintenance/catch-up-prompt.md");
+  expect(catchUpRunText("Check the open PRs.")).toBe("Check the open PRs.");
+});

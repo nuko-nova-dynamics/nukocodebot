@@ -71,13 +71,24 @@ NodeTest.test("the fallback starts the routine's agent until one it started fail
     agentStep(started, attempt({ status: "failed", cycle: "2026-12-01T18" }), cycle),
     { launch: true },
   );
-  const refused = ["04:00", "04:30", "05:00"].map((time) =>
+  const refused = ["04:00", "04:30", "05:00", "05:30"].map((time) =>
     launch(`2026-12-02T${time}:00.000Z`, "The Nuko catch-up routine is paused."),
   );
-  NodeAssert.deepStrictEqual(agentStep(refused.slice(0, 2), undefined, cycle), { launch: true });
+  NodeAssert.deepStrictEqual(agentStep(refused.slice(0, 3), undefined, cycle), { launch: true });
   NodeAssert.match(
     agentStep(refused, undefined, cycle).reason,
-    /did not start an agent after 3 tries: The Nuko catch-up routine is paused\./,
+    /did not start an agent after 4 tries: The Nuko catch-up routine is paused\./,
+  );
+  // Skips count toward the same cap.
+  const skippedAgain = attempt({
+    status: "skipped",
+    at: "2026-12-02T05:40:00.000Z",
+    reason: "Another maintenance job is running.",
+  });
+  NodeAssert.deepStrictEqual(agentStep(refused.slice(0, 3), skippedAgain, cycle), { launch: true });
+  NodeAssert.match(
+    agentStep(refused, skippedAgain, cycle).reason,
+    /agent skipped it 4 times: Another maintenance job is running\./,
   );
   NodeAssert.deepStrictEqual(agentStep(refused, undefined, "2026-12-02T06"), { launch: true });
 });
@@ -178,13 +189,13 @@ function catchUpSandbox({ conflict }) {
 }
 
 NodeTest.test(
-  "a merge with conflicts goes to the routine's agent, and fails after three refused starts",
+  "a merge with conflicts goes to the routine's agent, and fails after four refused starts",
   (t) => {
     const { sandbox, fallback, cycle } = catchUpSandbox({ conflict: true });
     const started = cycle();
     try {
       const folder = NodePath.join(sandbox, "catch-up");
-      for (let tries = 1; tries <= 3; tries++) {
+      for (let tries = 1; tries <= 4; tries++) {
         const run = fallback();
         // This sandbox runs no server, so the server refuses each start.
         NodeAssert.strict.equal(run.status, 1, run.stderr);
@@ -200,7 +211,7 @@ NodeTest.test(
       const last = json(NodePath.join(folder, "last.json"));
       NodeAssert.strict.equal(last.status, "failed");
       NodeAssert.strict.equal(last.cycle, started);
-      NodeAssert.match(last.reason, /did not start an agent after 3 tries/);
+      NodeAssert.match(last.reason, /did not start an agent after 4 tries/);
       NodeAssert.strict.equal(
         NodeFS.readdirSync(NodePath.join(sandbox, "maintenance-failures")).length,
         1,

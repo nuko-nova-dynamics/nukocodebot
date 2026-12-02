@@ -85,7 +85,7 @@ await job(
     // Verifying and publishing finish the cycle the merge was prepared in, even after it ends.
     const cycle =
       (action === "verify" || action === "publish") && state
-        ? state.cycle
+        ? (state.cycle ?? `${state.night}T00`)
         : catchUpCycle(new Date(result.at));
     result.cycle = cycle;
     const last = NodeFS.existsSync(lastFile) ? json<Result>(lastFile) : undefined;
