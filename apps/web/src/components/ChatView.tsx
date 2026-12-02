@@ -2850,7 +2850,7 @@ export default function ChatView(props: ChatViewProps) {
   const composerBannerItems = (() => {
     const handoffItems = [
       ...(threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem]),
-      ...nukoBackupBanner, // nuko: a Bot's backup model or its one-tap switch
+      ...nukoBackupBanner.items, // nuko: a Bot's backup model or its one-tap switch
     ];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3730,7 +3730,12 @@ export default function ChatView(props: ChatViewProps) {
               providerStatusDismissalKey={providerStatusDismissalKey}
               onOpenProviderSetup={openProviderSetupStable}
               threadId={activeThread.id}
-              threadError={timelineThreadError}
+              threadError={
+                threadErrorIsServerRuntimeError &&
+                timelineThreadError === nukoBackupBanner.quietedError
+                  ? null
+                  : timelineThreadError
+              } // nuko: the switch line already says why that run failed
               threadErrorClass={
                 threadErrorIsServerRuntimeError ? (serverRuntime?.lastErrorClass ?? null) : null
               }

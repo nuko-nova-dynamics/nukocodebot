@@ -616,6 +616,8 @@
   "6c938182f2cbf157": "{backup} で応答中: {provider} はサインアウトしています。応答が戻り次第 {main} に戻ります。",
   "a2f12656a97275e5": "{backup} で応答中: {provider} が応答しません。応答が戻り次第 {main} に戻ります。",
   "3beac3626cc21b81": "{backup} で応答中: {provider} は {main} を提供しなくなりました。",
+  "ffe9265818ddd7ff": "{backup} で応答中",
+  "dc97ddf2a4afba15": "応答が戻り次第 {main} に戻ります。",
   "95916ef082428f5f": "{model} に切り替える",
   "3754618b5be07aa2": "Running",
   "871611f3e5f55b2c": "Nothing new",

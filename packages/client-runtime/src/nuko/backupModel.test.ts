@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SERVER_SETTINGS,
   MessageId,
   NodeId,
   ProjectId,
@@ -105,18 +106,61 @@ describe("deriveNukoBackupNotice", () => {
       failed: claude,
       trouble: "signed_out",
       target: codex,
+      failureMessage: "It failed",
     });
+  });
+
+  it("offers the user's own default model before another provider's", () => {
+    const userDefault = { instanceId: codex.instanceId, model: "gpt-6-luna" };
+    const codexWithLuna = provider(codex);
+    const notice = deriveNukoBackupNotice({
+      thread: bot(),
+      runs: [run("failed")],
+      turnItems: [failureItem("provider_error")],
+      providers: [
+        signedOut[0]!,
+        {
+          ...codexWithLuna,
+          models: [
+            ...codexWithLuna.models,
+            { slug: "gpt-6-luna", name: "gpt-6-luna", isCustom: false, capabilities: null },
+          ],
+        },
+      ],
+      settings: { ...DEFAULT_SERVER_SETTINGS, defaultModelSelection: userDefault },
+    });
+    expect(notice?.kind === "switch" ? notice.target : null).toEqual(userDefault);
+  });
+
+  it("skips a project default on a provider the project turned off", () => {
+    const projectDefault = { instanceId: codex.instanceId, model: "gpt-6-luna" };
+    const notice = deriveNukoBackupNotice({
+      thread: bot(),
+      runs: [run("failed")],
+      turnItems: [failureItem("provider_error")],
+      providers: signedOut,
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        projectSettingsOverrides: {
+          [ProjectId.make("project:acme")]: {
+            defaultModelSelection: projectDefault,
+            providerInstances: { [codex.instanceId]: { enabled: false } },
+          },
+        },
+      } as typeof DEFAULT_SERVER_SETTINGS,
+    });
+    expect(notice).toBeNull();
   });
 
   it("offers no provider the Bot's project turned off", () => {
     const projectOff = {
-      providerInstances: {},
+      ...DEFAULT_SERVER_SETTINGS,
       projectSettingsOverrides: {
         [ProjectId.make("project:acme")]: {
           providerInstances: { [codex.instanceId]: { enabled: false } },
         },
       },
-    } as unknown as Parameters<typeof deriveNukoBackupNotice>[0]["settings"];
+    } as typeof DEFAULT_SERVER_SETTINGS;
     expect(
       deriveNukoBackupNotice({
         thread: bot(),

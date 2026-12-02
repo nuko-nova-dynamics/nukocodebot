@@ -616,6 +616,8 @@
   "6c938182f2cbf157": "{backup}(으)로 응답 중: {provider}에서 로그아웃되어 있습니다. 응답하면 {main}(으)로 돌아갑니다.",
   "a2f12656a97275e5": "{backup}(으)로 응답 중: {provider}이(가) 응답하지 않습니다. 응답하면 {main}(으)로 돌아갑니다.",
   "3beac3626cc21b81": "{backup}(으)로 응답 중: {provider}에서 더 이상 {main}을(를) 제공하지 않습니다.",
+  "ffe9265818ddd7ff": "{backup}(으)로 응답 중",
+  "dc97ddf2a4afba15": "응답하면 {main}(으)로 돌아갑니다.",
   "95916ef082428f5f": "{model}(으)로 전환",
   "3754618b5be07aa2": "Running",
   "871611f3e5f55b2c": "Nothing new",

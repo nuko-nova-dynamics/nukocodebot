@@ -18,6 +18,7 @@ import {
   latestExecutedRun,
   latestRootProviderFailure,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
@@ -35,6 +36,8 @@ export type NukoBackupNotice =
       readonly failed: ModelSelection;
       readonly trouble: NukoProviderTrouble;
       readonly target: ModelSelection;
+      /** The failed run's own error, which the line explains. */
+      readonly failureMessage: string;
     };
 
 type FailureItems = Parameters<typeof latestRootProviderFailure>[1];
@@ -53,10 +56,9 @@ export function deriveNukoBackupNotice(input: {
   readonly turnItems: FailureItems;
   readonly providers: ReadonlyArray<NukoProviderHealth>;
   /** The server's settings: a provider its project turned off is not offered. */
-  readonly settings?:
-    | Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">
-    | null
-    | undefined;
+  readonly settings?: ServerSettings | null | undefined;
+  /** The model the user last picked on a provider, preferred over its standard one. */
+  readonly lastUsed?: (instanceId: string) => ModelSelection | null | undefined;
 }): NukoBackupNotice | null {
   const { thread, settings } = input;
   const providers =
@@ -81,7 +83,15 @@ export function deriveNukoBackupNotice(input: {
     const target =
       trouble === null
         ? null
-        : nukoSwitchTarget(providers, run.modelSelection, trouble, thread.botConfig.backupModel);
+        : nukoSwitchTarget(providers, run.modelSelection, trouble, {
+            backup: thread.botConfig.backupModel,
+            // The project's default when it is usable there, else the environment's.
+            userDefault:
+              settings == null
+                ? undefined
+                : resolveProjectSettings(settings, thread.projectId).settings.defaultModelSelection,
+            lastUsed: input.lastUsed,
+          });
     if (trouble !== null && target !== null)
       return {
         kind: "switch",
@@ -89,6 +99,7 @@ export function deriveNukoBackupNotice(input: {
         failed: run.modelSelection,
         trouble,
         target,
+        failureMessage: failure.message,
       };
   }
   const { onBackup } = thread.botConfig;
@@ -181,6 +192,25 @@ export function nukoOnBackupText(
         }),
       );
   }
+}
+
+/** The short line a Bot on its backup shows, which fits beside the composer at any width. */
+export const nukoOnBackupTitle = (backup: string, resolve: MFunctionType = mFallback): string =>
+  resolve(msg("Answering on {backup}", { backup, $context: "a Bot replies using this model" }));
+
+/** Why a Bot is on its backup, and that it goes back when its main model can answer. */
+export function nukoOnBackupReason(
+  notice: Extract<NukoBackupNotice, { kind: "onBackup" }>,
+  providers: ReadonlyArray<NamedProvider>,
+  resolve: MFunctionType = mFallback,
+): string {
+  const main = nukoModelName(providers, notice.main);
+  const why = nukoTroubleText(
+    notice.reason,
+    { provider: nukoProviderName(providers, notice.main), model: main },
+    resolve,
+  );
+  return `${why} ${resolve(msg("Back to {main} once it answers.", { main }))}`;
 }
 
 export const nukoSwitchLabel = (model: string, resolve: MFunctionType = mFallback): string =>

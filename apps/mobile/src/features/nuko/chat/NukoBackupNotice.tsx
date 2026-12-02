@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   deriveNukoBackupNotice,
@@ -23,6 +24,7 @@ import { m } from "../../../i18n/messages";
 import { uuidv4 } from "../../../lib/uuid";
 import { useEnvironmentServerConfig } from "../../../state/entities";
 import { useEnvironmentScope } from "../../../state/session";
+import { stickyComposerModelSelectionAtom } from "../../../state/use-composer-drafts";
 import { threadEnvironment } from "../../../state/threads";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useQuietThreadStructure } from "../../../state/use-thread-detail";
@@ -36,6 +38,7 @@ export function NukoBackupNotice(props: { readonly threadRef: ScopedThreadRef })
   const structure = useQuietThreadStructure(props.threadRef);
   const serverConfig = useEnvironmentServerConfig(props.threadRef.environmentId);
   const providers = serverConfig?.providers ?? [];
+  const lastUsed = useAtomValue(stickyComposerModelSelectionAtom);
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
   const canSwitch = useEnvironmentScope(
     props.threadRef.environmentId,
@@ -50,6 +53,8 @@ export function NukoBackupNotice(props: { readonly threadRef: ScopedThreadRef })
     turnItems: projection.turnItems,
     providers,
     settings: serverConfig?.settings,
+    // Mobile keeps the last model picked, on whichever provider.
+    lastUsed: (instanceId) => (lastUsed?.instanceId === instanceId ? lastUsed : undefined),
   });
   if (notice === null) return null;
   if (notice.kind === "onBackup")

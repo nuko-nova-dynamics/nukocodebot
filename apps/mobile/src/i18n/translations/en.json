@@ -616,6 +616,8 @@
   "6c938182f2cbf157": "Answering on {backup}: {provider} is signed out. Back to {main} once it answers.",
   "a2f12656a97275e5": "Answering on {backup}: {provider} is not answering. Back to {main} once it answers.",
   "3beac3626cc21b81": "Answering on {backup}: {provider} no longer offers {main}.",
+  "ffe9265818ddd7ff": "Answering on {backup}",
+  "dc97ddf2a4afba15": "Back to {main} once it answers.",
   "95916ef082428f5f": "Switch to {model}",
   "3754618b5be07aa2": "Running",
   "871611f3e5f55b2c": "Nothing new",

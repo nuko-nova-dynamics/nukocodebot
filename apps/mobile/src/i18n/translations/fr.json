@@ -616,6 +616,8 @@
   "6c938182f2cbf157": "Répond avec {backup} : {provider} est déconnecté. Retour à {main} dès qu''il répond.",
   "a2f12656a97275e5": "Répond avec {backup} : {provider} ne répond pas. Retour à {main} dès qu''il répond.",
   "3beac3626cc21b81": "Répond avec {backup} : {provider} ne propose plus {main}.",
+  "ffe9265818ddd7ff": "Répond avec {backup}",
+  "dc97ddf2a4afba15": "Retour à {main} dès qu''il répond.",
   "95916ef082428f5f": "Passer à {model}",
   "3754618b5be07aa2": "Running",
   "871611f3e5f55b2c": "Nothing new",

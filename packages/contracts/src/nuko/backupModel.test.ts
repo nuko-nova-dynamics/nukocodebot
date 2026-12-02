@@ -109,7 +109,7 @@ describe("nukoSwitchTarget", () => {
 
   it("prefers the backup, then another provider's default model", () => {
     const backup = { instanceId: codex, model: "gpt-6-luna" };
-    expect(nukoSwitchTarget(providers, failed, "signed_out", backup)).toEqual(backup);
+    expect(nukoSwitchTarget(providers, failed, "signed_out", { backup })).toEqual(backup);
     expect(nukoSwitchTarget(providers, failed, "signed_out")).toEqual({
       instanceId: codex,
       model: "gpt-6.2-sol",
@@ -147,6 +147,63 @@ describe("nukoSwitchTarget", () => {
     expect(nukoSwitchTarget([providers[0]!, fxWarning], failed, "signed_out")).toEqual({
       instanceId: fx,
       model: "codex:gpt-5.5",
+    });
+    // Nothing says the default backend is the signed-out one, so its own model is not refused.
+    expect(nukoProviderTrouble(fxWarning, "default")).toBeNull();
+    // A remembered or default pick of it still gives way to a backend known to answer.
+    const fxDefault = { instanceId: fx, model: "default" };
+    expect(
+      nukoSwitchTarget([providers[0]!, fxWarning], failed, "signed_out", {
+        userDefault: fxDefault,
+        lastUsed: () => fxDefault,
+      }),
+    ).toEqual({ instanceId: fx, model: "codex:gpt-5.5" });
+  });
+
+  it("avoids the top-tier default, preferring the last model used there or the user's own", () => {
+    const codexWithAstraDefault = provider(codex, ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]);
+    const signedOutClaude = provider(claude, ["opus"], { auth: { status: "unauthenticated" } });
+    const pool = [signedOutClaude, codexWithAstraDefault];
+    expect(nukoSwitchTarget(pool, failed, "signed_out")).toEqual({
+      instanceId: codex,
+      model: "gpt-6.2-sol",
+    });
+    const luna = { instanceId: codex, model: "gpt-6-luna" };
+    expect(nukoSwitchTarget(pool, failed, "signed_out", { lastUsed: () => luna })).toEqual(luna);
+    const userDefault = { instanceId: codex, model: "gpt-6.2-astra" };
+    expect(
+      nukoSwitchTarget(pool, failed, "signed_out", { userDefault, lastUsed: () => luna }),
+    ).toEqual(userDefault);
+  });
+
+  it("skips the refused model and a top-tier-only provider when another offers less", () => {
+    const sol = { instanceId: codex, model: "gpt-6.2-sol" };
+    const codexWithLuna = provider(codex, ["gpt-6.2-sol", "gpt-6-luna"]);
+    expect(nukoSwitchTarget([codexWithLuna], sol, "model_removed")).toEqual({
+      instanceId: codex,
+      model: "gpt-6-luna",
+    });
+    const fx = ProviderInstanceId.make("fx");
+    const signedOutCodex = provider(codex, ["gpt-6.2-sol"], {
+      auth: { status: "unauthenticated" },
+    });
+    const opusOnly = provider(claude, ["claude-opus-5-5"]);
+    const withSonnet = provider(fx, ["claude-sonnet-5-5"]);
+    expect(nukoSwitchTarget([signedOutCodex, opusOnly, withSonnet], sol, "signed_out")).toEqual({
+      instanceId: fx,
+      model: "claude-sonnet-5-5",
+    });
+    expect(nukoSwitchTarget([signedOutCodex, opusOnly], sol, "signed_out")).toEqual({
+      instanceId: claude,
+      model: "claude-opus-5-5",
+    });
+  });
+
+  it("still offers a provider whose warning names no signed-out backend", () => {
+    const slowCatalog = provider(codex, ["gpt-6.2-sol"], { status: "warning" });
+    expect(nukoSwitchTarget([providers[0]!, slowCatalog], failed, "signed_out")).toEqual({
+      instanceId: codex,
+      model: "gpt-6.2-sol",
     });
   });
 

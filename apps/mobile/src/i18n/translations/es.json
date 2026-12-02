@@ -616,6 +616,8 @@
   "6c938182f2cbf157": "Responde con {backup}: {provider} tiene la sesión cerrada. Vuelve a {main} cuando responda.",
   "a2f12656a97275e5": "Responde con {backup}: {provider} no responde. Vuelve a {main} cuando responda.",
   "3beac3626cc21b81": "Responde con {backup}: {provider} ya no ofrece {main}.",
+  "ffe9265818ddd7ff": "Responde con {backup}",
+  "dc97ddf2a4afba15": "Vuelve a {main} cuando responda.",
   "95916ef082428f5f": "Cambiar a {model}",
   "3754618b5be07aa2": "Running",
   "871611f3e5f55b2c": "Nothing new",

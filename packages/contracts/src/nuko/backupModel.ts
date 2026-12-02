@@ -124,55 +124,115 @@ export function nukoProviderTrouble(
   return null;
 }
 
-const defaultModel = (provider: NukoProviderHealth) =>
-  (provider.models.find((model) => model.isDefault === true) ?? provider.models[0])?.slug;
+// No model metadata names a tier, so the families each provider sells as its top tier are named
+// here; a switch Nuko picks on its own avoids them.
+const TOP_TIER = /\b(opus|astra|mythos|max|ultra)\b/iu;
+const STANDARD_TIER = /\b(sonnet|sol)\b/iu;
+const isTopTier = (model: NukoProviderHealth["models"][number]) =>
+  TOP_TIER.test(model.slug.replace(/[-_.]/gu, " ")) || TOP_TIER.test(model.name);
+const isStandardTier = (model: NukoProviderHealth["models"][number]) =>
+  STANDARD_TIER.test(model.slug.replace(/[-_.]/gu, " ")) || STANDARD_TIER.test(model.name);
 
 /**
- * The model a switch to `provider` lands on: its default when it is fully ready, else a model
- * on a backend that answers, since a warning can mean its default backend is signed out.
+ * A provider's standard model for a switch, never `exclude`: its default unless top tier, else a
+ * standard-tier one, else any below the top tier, else (with `allowTopTier`) a top-tier one. With
+ * a backend reported signed out, it lands on a model from one that answers.
  */
-const switchModel = (provider: NukoProviderHealth) => {
-  if (provider.status === "ready") return defaultModel(provider);
-  return (
-    provider.models.find(
-      (model) =>
-        model.subProvider !== undefined && nukoProviderTrouble(provider, model.slug) === null,
-    )?.slug ?? defaultModel(provider)
+const standardModel = (
+  provider: NukoProviderHealth,
+  exclude: string | undefined,
+  allowTopTier: boolean,
+): string | undefined => {
+  // A warning alone, such as a slow catalog check, leaves every model usable.
+  const backendDown =
+    provider.status !== "ready" &&
+    provider.subProviders?.some((sub) => sub.unavailableReason !== undefined) === true;
+  const usable = provider.models.filter(
+    (model) =>
+      model.slug !== exclude &&
+      nukoProviderTrouble(provider, model.slug) === null &&
+      (!backendDown || model.subProvider !== undefined),
   );
+  const preferred = usable.find((model) => model.isDefault === true);
+  if (preferred !== undefined && !isTopTier(preferred)) return preferred.slug;
+  const belowTop =
+    usable.find(isStandardTier)?.slug ?? usable.find((model) => !isTopTier(model))?.slug;
+  if (belowTop !== undefined || !allowTopTier) return belowTop;
+  return (preferred ?? usable[0])?.slug;
 };
 
+export interface NukoSwitchPreferences {
+  /** The backup the Bot has set; it wins when it can answer. */
+  readonly backup?: ModelSelection | undefined;
+  /** The model the user picks for new threads. */
+  readonly userDefault?: ModelSelection | null | undefined;
+  /** The model the user last picked on a provider. */
+  readonly lastUsed?: ((instanceId: string) => ModelSelection | null | undefined) | undefined;
+}
+
 /**
- * Where a one-tap switch takes a Bot whose `failed` model has `trouble`: its backup when that can
- * answer, else the same provider's default model for a removed model, else the first other
- * provider that can answer, on its default model. Null when nothing can.
+ * Where a one-tap switch takes a Bot whose `failed` model has `trouble`: its backup, then for a
+ * removed model the same provider, then the user's own default model, then another provider.
+ * On a provider it prefers the model the user last used there, then its standard model, never
+ * its most expensive one by default. Null when nothing can answer.
  */
 export function nukoSwitchTarget(
   providers: ReadonlyArray<NukoProviderHealth>,
   failed: ModelSelection,
   trouble: NukoProviderTrouble,
-  backup?: ModelSelection,
+  preferences: NukoSwitchPreferences = {},
 ): ModelSelection | null {
   const find = (instanceId: string) => providers.find((p) => p.instanceId === instanceId);
-  const answers = (selection: ModelSelection) =>
+  const isFailed = (selection: ModelSelection) =>
+    selection.instanceId === failed.instanceId && selection.model === failed.model;
+  const answers = (selection: ModelSelection | null | undefined): selection is ModelSelection =>
+    selection != null &&
+    !isFailed(selection) &&
     nukoProviderTrouble(find(selection.instanceId), selection.model) === null;
-  if (
-    backup !== undefined &&
-    (backup.instanceId !== failed.instanceId || backup.model !== failed.model) &&
-    answers(backup)
-  )
-    return backup;
+  // While some backend is signed out, nothing says which one an untagged default runs on, so a
+  // remembered pick of it gives way to a model on a backend known to answer.
+  const answersForSure = (
+    selection: ModelSelection | null | undefined,
+  ): selection is ModelSelection => {
+    if (!answers(selection)) return false;
+    const provider = find(selection.instanceId);
+    const offered = provider?.models.find((model) => model.slug === selection.model);
+    return !(
+      provider !== undefined &&
+      offered?.subProvider === undefined &&
+      provider.status !== "ready" &&
+      provider.subProviders?.some((sub) => sub.unavailableReason !== undefined) === true
+    );
+  };
+  const onProvider = (
+    provider: NukoProviderHealth,
+    allowTopTier: boolean,
+  ): ModelSelection | null => {
+    const last = preferences.lastUsed?.(provider.instanceId);
+    if (last?.instanceId === provider.instanceId && answersForSure(last)) return last;
+    const exclude = provider.instanceId === failed.instanceId ? failed.model : undefined;
+    const model = standardModel(provider, exclude, allowTopTier);
+    const standard = model === undefined ? null : { instanceId: provider.instanceId, model };
+    return answers(standard) ? standard : null;
+  };
+  if (answers(preferences.backup)) return preferences.backup;
   if (trouble === "model_removed") {
     const same = find(failed.instanceId);
-    const model = same === undefined ? undefined : defaultModel(same);
-    if (model !== undefined && model !== failed.model && answers({ ...failed, model }))
-      return { instanceId: failed.instanceId, model };
+    const target = same === undefined ? null : onProvider(same, true);
+    if (target !== null) return target;
   }
-  for (const provider of providers) {
-    if (provider.instanceId === failed.instanceId) continue;
-    const model = switchModel(provider);
-    if (model === undefined) continue;
-    if (nukoProviderTrouble(provider, model) === null)
-      return { instanceId: provider.instanceId, model };
+  if (
+    answersForSure(preferences.userDefault) &&
+    preferences.userDefault.instanceId !== failed.instanceId
+  )
+    return preferences.userDefault;
+  // Every provider's models below the top tier first; a top-tier one only when nothing else can.
+  for (const allowTopTier of [false, true]) {
+    for (const provider of providers) {
+      if (provider.instanceId === failed.instanceId) continue;
+      const target = onProvider(provider, allowTopTier);
+      if (target !== null) return target;
+    }
   }
   return null;
 }

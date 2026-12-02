@@ -86,7 +86,11 @@ export function NukoBotBackupSection(props: { threadRef: ScopedThreadRef }) {
               isComposerOwned={false}
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
               {...(backup === undefined
-                ? { triggerLabel: gt("Off", { $context: "no backup model is set" }) }
+                ? {
+                    triggerLabel: gt("Off", { $context: "no backup model is set" }),
+                    // Nothing is chosen while it is off, so no model shows a check.
+                    selectedModels: [],
+                  }
                 : {})}
               onInstanceModelChange={(instanceId, model) =>
                 save(createModelSelection(instanceId, model))
