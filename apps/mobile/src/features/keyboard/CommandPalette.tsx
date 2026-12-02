@@ -435,6 +435,7 @@ export function CommandPalette(props: {
         canMoveWorkspace &&
         activeThread != null &&
         activeThread.lineage.relationshipToParent !== "subagent" &&
+        !nukoIsBot(activeThread, true) && // nuko: a Bot keeps its project
         threadCanStartHandoff(activeThread.handoff) &&
         threadRuntimeCanArchive(activeThread.runtime)
       ) {

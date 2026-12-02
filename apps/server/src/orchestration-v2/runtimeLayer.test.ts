@@ -13775,6 +13775,45 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     }).pipe(Effect.scoped),
   );
 
+  it.effect("keeps a Bot's thread in its project", () =>
+    Effect.gen(function* () {
+      const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const destination = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-bot-move-" });
+      const newProjectId = ProjectId.make("move-bot-destination");
+      yield* projects.create({
+        commandId: CommandId.make("move-bot-project"),
+        projectId: newProjectId,
+        title: "Destination",
+        workspaceRoot: destination,
+      });
+      const { folder } = yield* setup("bot-move");
+      const threadId = ThreadId.make("promotion-bot-move-bot");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("promotion-bot-move-bot-create"),
+        threadId,
+        projectId: SCRATCH_PROJECT_ID,
+        title: "Nico",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: folder,
+        botConfig: { enabled: true, muteChildren: false },
+      });
+      const error = yield* workspace
+        .moveWorkspace({ threadId, target: { type: "project", projectId: newProjectId } })
+        .pipe(Effect.flip);
+      assert.match(error.message, /A Bot keeps its project/);
+      assert.equal((yield* shellOf(threadId))?.projectId, SCRATCH_PROJECT_ID);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("repairing a missing project folder detaches the project's idle sessions", () =>
     Effect.gen(function* () {
       const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;

@@ -165,6 +165,7 @@ export function useThreadActionMenu(input: {
       canMoveWorkspace:
         thread.lineage.relationshipToParent !== "subagent" &&
         threadCanStartHandoff(thread.handoff) &&
+        !nukoIsBot(thread, true) && // nuko: a Bot keeps its project
         readCanMoveThreadWorkspace(threadRef.environmentId),
       canContinueElsewhere:
         threadCanStartHandoff(thread.handoff) &&

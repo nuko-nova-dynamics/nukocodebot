@@ -5,6 +5,7 @@ import {
   type ThreadId,
   type ThreadWorkspaceDestination,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -232,6 +233,12 @@ const make = Effect.gen(function* () {
       if (project === undefined || project.archivedAt != null) {
         return yield* new ThreadWorkspaceError({
           reason: "The destination project is unavailable.",
+        });
+      }
+      // nuko: a Bot's thread stays in its project; its turns follow its home project instead.
+      if (nukoIsBot(thread, true) && projectId !== thread.projectId) {
+        return yield* new ThreadWorkspaceError({
+          reason: "A Bot keeps its project. Set its home project on its page instead.",
         });
       }
       const isScratch = yield* managedFolders.isScratchProject(projectId);
