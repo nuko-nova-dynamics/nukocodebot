@@ -37,6 +37,7 @@ import {
   type NotificationPermissionResult,
 } from "../../agent-awareness/notificationPermissions";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
+import { apnsEnvironment } from "./apnsEnvironment";
 import { DirectPushStore, isPairedDirectRoute } from "./registrationStore";
 
 export type DirectPushServer = {
@@ -46,6 +47,7 @@ export type DirectPushServer = {
     | "checking"
     | "offline"
     | "unavailable"
+    | "unsupported-build"
     | "off"
     | "unregister-pending"
     | "registering"
@@ -239,11 +241,6 @@ function projectServer(environmentId: EnvironmentId, patch: Partial<DirectPushSe
 let tokenRead: Promise<string | null> | null = null;
 let latestToken: string | null = null;
 
-function apnsEnvironment(environment: Application.PushNotificationServiceEnvironment) {
-  if (environment === "development") return "sandbox";
-  return environment;
-}
-
 function readNativeToken() {
   if (latestToken !== null) return Promise.resolve(latestToken);
   tokenRead ??= Effect.runPromise(
@@ -345,12 +342,16 @@ async function syncServer(environmentId: EnvironmentId) {
       return;
     }
     status = await run(commands.status, { environmentId, input: undefined });
+    const entitlement = await Application.getIosPushNotificationServiceEnvironmentAsync();
     const environment = apnsEnvironment(
-      await Application.getIosPushNotificationServiceEnvironmentAsync(),
+      entitlement,
+      entitlement === null &&
+        (await Application.getIosApplicationReleaseTypeAsync()) ===
+          Application.ApplicationReleaseType.APP_STORE,
     );
     const bundleId = Application.applicationId;
     if (bundleId === null || environment === null) {
-      projectServer(environmentId, { state: "unavailable", status });
+      projectServer(environmentId, { state: "unsupported-build", status });
       return;
     }
     projectServer(environmentId, { state: "registering", status });

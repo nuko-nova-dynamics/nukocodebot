@@ -5956,6 +5956,7 @@
   "ea8f3f3e5ae5568d": "Use {zone}",
   "ee9a78688b44a501": "O servidor está offline",
   "7f220f0399447484": "As notificações push diretas não estão disponíveis neste servidor",
+  "deec7b2f5e06e3c3": "Esta versão do Nuko não pode receber notificações push. Instale o Nuko pelo TestFlight ou pela App Store.",
   "19e0c114eee752b0": "Notificações desativadas",
   "9739ab9a11ebce6a": "Aguardando a desativação das notificações no servidor",
   "410cd6eb2e65e72c": "Registrando no servidor…",

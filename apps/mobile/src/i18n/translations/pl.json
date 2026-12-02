@@ -5964,6 +5964,7 @@
   "ea8f3f3e5ae5568d": "Use {zone}",
   "ee9a78688b44a501": "Serwer jest offline",
   "7f220f0399447484": "Bezpośrednie powiadomienia push są niedostępne na tym serwerze",
+  "deec7b2f5e06e3c3": "Ta wersja Nuko nie może odbierać powiadomień push. Zainstaluj Nuko z TestFlight lub App Store.",
   "19e0c114eee752b0": "Powiadomienia wyłączone",
   "9739ab9a11ebce6a": "Oczekiwanie na wyłączenie powiadomień na serwerze",
   "410cd6eb2e65e72c": "Rejestrowanie na serwerze…",

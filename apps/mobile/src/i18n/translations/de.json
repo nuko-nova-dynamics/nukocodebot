@@ -5962,6 +5962,7 @@
   "ea8f3f3e5ae5568d": "Use {zone}",
   "ee9a78688b44a501": "Server ist offline",
   "7f220f0399447484": "Direkte Push-Mitteilungen sind auf diesem Server nicht verfügbar",
+  "deec7b2f5e06e3c3": "Diese Nuko-Version kann keine Push-Mitteilungen empfangen. Installiere Nuko über TestFlight oder den App Store.",
   "19e0c114eee752b0": "Mitteilungen aus",
   "9739ab9a11ebce6a": "Mitteilungen werden auf dem Server deaktiviert, sobald er erreichbar ist",
   "410cd6eb2e65e72c": "Registrierung beim Server läuft…",

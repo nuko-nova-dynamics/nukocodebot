@@ -5962,6 +5962,7 @@
   "ea8f3f3e5ae5568d": "Use {zone}",
   "ee9a78688b44a501": "Servern är frånkopplad",
   "7f220f0399447484": "Direkta pushnotiser är inte tillgängliga på den här servern",
+  "deec7b2f5e06e3c3": "Den här versionen av Nuko kan inte ta emot pushnotiser. Installera Nuko från TestFlight eller App Store.",
   "19e0c114eee752b0": "Notiser avstängda",
   "9739ab9a11ebce6a": "Väntar på att notiserna ska stängas av på servern",
   "410cd6eb2e65e72c": "Registrerar på servern…",

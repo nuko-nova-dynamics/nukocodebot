@@ -5964,6 +5964,7 @@
   "ea8f3f3e5ae5568d": "Use {zone}",
   "ee9a78688b44a501": "Server is offline",
   "7f220f0399447484": "Direct push is unavailable on this server",
+  "deec7b2f5e06e3c3": "This build of Nuko can't receive push. Install Nuko from TestFlight or the App Store.",
   "19e0c114eee752b0": "Notifications off",
   "9739ab9a11ebce6a": "Waiting to turn off notifications on the server",
   "410cd6eb2e65e72c": "Registering with server…",

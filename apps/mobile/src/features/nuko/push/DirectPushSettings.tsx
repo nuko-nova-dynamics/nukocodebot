@@ -34,6 +34,9 @@ const stateLabels = {
   checking: msg("Checking…"),
   offline: msg("Server is offline"),
   unavailable: msg("Direct push is unavailable on this server"),
+  "unsupported-build": msg(
+    "This build of Nuko can't receive push. Install Nuko from TestFlight or the App Store.",
+  ),
   off: msg("Notifications off"),
   "unregister-pending": msg("Waiting to turn off notifications on the server"),
   registering: msg("Registering with server…"),
