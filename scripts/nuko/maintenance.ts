@@ -395,6 +395,18 @@ export type Result = {
 export class Skip extends Error {}
 class AlreadyFinished extends Error {}
 
+/** Why the fallback had to stop at a merge only an agent can finish, from tonight's routine attempt. */
+export function routineMissReason(attempt: Result | undefined, night: string): string {
+  const prefix = "The merge needed an agent, and";
+  if (attempt?.night !== night)
+    return `${prefix} no catch-up routine run reached the script tonight.`;
+  const reason = attempt.reason ?? "no reason recorded";
+  if (attempt.status === "skipped") return `${prefix} the routine skipped it: ${reason}`;
+  if (attempt.status === "failed")
+    return `${prefix} the routine failed at "${attempt.step ?? "an unknown step"}": ${reason}`;
+  return `${prefix} the routine prepared it but did not finish.`;
+}
+
 export async function job(
   root: string,
   kind: "catch-up" | "update",

@@ -14,7 +14,45 @@ import {
   lineStamper,
   pointLink,
   refreshMaintenance,
+  routineMissReason,
 } from "./maintenance.ts";
+
+NodeTest.test("the fallback says what tonight's routine did with an unfinished merge", () => {
+  const attempt = (fields) => ({
+    id: "a",
+    night: "2026-12-02",
+    at: "2026-12-02T09:00:00.000Z",
+    status: "ok",
+    step: null,
+    reason: null,
+    logPath: "/tmp/a.log",
+    commit: "c92c9064b3",
+    upstream: { main: null },
+    threadId: "thread-1",
+    ...fields,
+  });
+  const night = "2026-12-02";
+  NodeAssert.match(routineMissReason(undefined, night), /no catch-up routine run reached/);
+  NodeAssert.match(
+    routineMissReason(attempt({ night: "2026-12-01", status: "skipped" }), night),
+    /no catch-up routine run reached/,
+  );
+  NodeAssert.match(
+    routineMissReason(
+      attempt({ status: "skipped", reason: "A thread has an active or queued run." }),
+      night,
+    ),
+    /routine skipped it: A thread has an active or queued run\./,
+  );
+  NodeAssert.match(
+    routineMissReason(
+      attempt({ status: "failed", step: "Run changed-file checks", reason: "exit 1" }),
+      night,
+    ),
+    /failed at "Run changed-file checks": exit 1/,
+  );
+  NodeAssert.match(routineMissReason(attempt({}), night), /prepared it but did not finish/);
+});
 
 NodeTest.test("build pointers can be switched and restored", () => {
   const root = NodeFS.realpathSync(

@@ -14,7 +14,7 @@ If the routine cannot finish, main stays where it was. The chief gets the failed
 
 ## Fallback and updates
 
-The 6:30 AM local timer checks whether tonight already has a result. If it does, the timer exits. Otherwise it tries the clean path through prepare, verify and publish. If it finds changes at Nuko-owned Bot paths, it records them and wakes the chief to report them. If conflicts need a worker, it records the failed night for the chief.
+The 6:30 AM local timer checks whether tonight already has a result. If it does, the timer exits. Otherwise it tries the clean path through prepare, verify and publish. If it finds changes at Nuko-owned Bot paths, it records them and wakes the chief to report them. If conflicts need a worker, it records the failed night for the chief and says whether tonight's routine skipped the merge (for example because another thread was running), failed at a step, or never reached the script.
 
 The service updater and desktop publisher check the upstream main history included in Nuko main against the last published acceptance. Without a record, they use upstream main from the first accepted catch-up. Existing two-line records are read using their `main` field. Published Git records still include a `bots` field pointing to the same main commit so installed timers can read them. If the candidate includes newer upstream main history, the build is rejected.
 
