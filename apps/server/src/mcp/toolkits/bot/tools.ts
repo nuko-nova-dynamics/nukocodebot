@@ -64,7 +64,7 @@ const MemoryRead = Tool.make("t3_bot_memory_read", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBotsExceptHeartbeats); // nuko:
 
 const NoteRead = Tool.make("t3_bot_note_read", {
   ...shared,

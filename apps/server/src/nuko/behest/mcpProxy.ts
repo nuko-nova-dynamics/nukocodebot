@@ -99,6 +99,9 @@ export const nukoProxyBehest = (
         tools.disabledSkills,
       ),
       nukoBotServers: tools.nukoBotServers,
+      nukoBlockedProjectServers: tools.nukoBlockedProjectServers,
+      nukoStrictMcpConfig: tools.nukoStrictMcpConfig,
+      nukoBlockWorkspaceMcpJson: tools.nukoBlockWorkspaceMcpJson,
     },
     nukoBehestUpstream: upstream,
   };

@@ -1,6 +1,7 @@
 import type {
   ModelSelection,
   NukoBotChatError,
+  NukoBotProjectTools,
   NukoBotToolCheck,
   NukoBotTools,
   NukoBotToolsInspectInput,
@@ -10,6 +11,7 @@ import type {
   NukoBotWorkerTools,
   NukoBotWorkerToolsInput,
   OrchestrationV2AppThread,
+  ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -49,6 +51,7 @@ export const NUKO_NO_BOT_TOOLS: NukoPreparedBotTools = {
   leftOut: [],
   skillLinks: [],
   carriedSkills: [],
+  blockedProjectServers: [],
   skillsRoot: undefined,
 };
 
@@ -66,8 +69,6 @@ export class NukoBotToolsService extends Context.Service<
       tools: McpProviderSessionTools,
       providerInstanceId?: ProviderInstanceId,
     ) => Effect.Effect<McpProviderSessionTools>;
-    /** What the Bot's live session opened with, which it keeps until it restarts. */
-    readonly openedWith: (threadId: ThreadId) => Effect.Effect<NukoPreparedBotTools | undefined>;
     /** One skill Nuko carries for the Bot, its text read fresh from its folder. */
     readonly loadSkill: (
       threadId: ThreadId,
@@ -76,12 +77,13 @@ export class NukoBotToolsService extends Context.Service<
     ) => Effect.Effect<NukoLoadedSkill, NukoBotChatError>;
     /**
      * What a Bot's turn gets: the note for its prompt, and the problems its chat has not shown
-     * yet, one line each. `live`: the turn reuses a session, which keeps the tools it opened with.
+     * yet, one line each, from the latest lookup.
      */
     readonly turn: (
       thread: OrchestrationV2AppThread,
       modelSelection: ModelSelection,
-      live: Effect.Effect<boolean>,
+      /** Whether the session this turn runs in is already open; unset counts as not. */
+      live?: Effect.Effect<boolean>,
     ) => Effect.Effect<NukoBotToolsTurn>;
     /**
      * The provider's report on one of a thread's MCP servers, from the session on `instanceId`;
@@ -157,6 +159,10 @@ export class NukoBotToolsService extends Context.Service<
       input: NukoBotToolsInspectInput,
       tools?: NukoBotTools,
     ) => Effect.Effect<NukoBotToolsInspection, NukoBotChatError>;
+    /** A project's skills and the MCP servers a Bot with it as home is offered. */
+    readonly projectTools: (
+      projectId: ProjectId,
+    ) => Effect.Effect<NukoBotProjectTools, NukoBotChatError>;
   }
 >()("t3/nuko/botTools/tag/NukoBotToolsService") {}
 

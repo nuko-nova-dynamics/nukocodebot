@@ -65,6 +65,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { NukoBotToolsService, nukoBotSessionTools } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
+import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -505,6 +506,7 @@ export const layerWithOptions = (
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
       const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService); // nuko:
+      const heartbeatOwner = yield* heartbeatOwnerCheck; // nuko:
       const withSettingsEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
@@ -750,6 +752,8 @@ export const layerWithOptions = (
                   })),
                   Effect.orElseSucceed(() => ({ subagent: false, bot: false })),
                 );
+                // nuko: a heartbeat run reads its Bot's area with the Bot's read-only tools.
+                const heartbeatOf = bot || subagent ? undefined : yield* heartbeatOwner(threadId);
                 const existing = yield* mcpSessions.read(threadId);
                 if (existing !== undefined) {
                   // Reserve before async validation so release cannot revoke between validation and reservation.
@@ -776,7 +780,8 @@ export const layerWithOptions = (
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // A credential issued while the lineage read failed is replaced once it works.
                     (resolved.thread.subagent === true) === subagent &&
-                    (resolved.thread.bot === true) === bot
+                    (resolved.thread.bot === true) === bot &&
+                    resolved.thread.heartbeatOf === heartbeatOf // nuko:
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit.
@@ -796,6 +801,7 @@ export const layerWithOptions = (
                   capabilities,
                   subagent,
                   bot,
+                  heartbeatOf, // nuko:
                 });
                 yield* mcpSessions.set({
                   ...credential.config,

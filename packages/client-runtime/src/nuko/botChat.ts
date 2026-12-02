@@ -96,6 +96,12 @@ export function createBotChatEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:bot-chat:try-tool-again",
       tag: NUKO_BOT_CHAT_WS_METHODS.tryToolAgain,
     }),
+    /** A project's skills and MCP servers, for the New Bot sheet before the Bot exists. */
+    projectTools: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:project-tools",
+      tag: NUKO_BOT_CHAT_WS_METHODS.projectTools,
+      staleTimeMs: 30_000,
+    }),
     recordSeen: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:record-seen",
       tag: NUKO_BOT_CHAT_WS_METHODS.recordSeen,

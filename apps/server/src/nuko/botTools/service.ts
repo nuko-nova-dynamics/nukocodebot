@@ -34,7 +34,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { environmentReferenceNames } from "../../mcp/mcpEnvironmentReferences.ts";
-import { agentTools } from "../../mcp/resolveAgentTools.ts";
+import { agentTools, resolveAgentTools } from "../../mcp/resolveAgentTools.ts";
 import { readLoginShellVariables } from "../../os-jank.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
@@ -64,6 +64,7 @@ import {
 } from "./workerTools.ts";
 import {
   NUKO_CONFIG_PROVIDERS,
+  nukoMcpJsonServerNames,
   nukoProjectInventory,
   nukoProviderConfigServers,
   nukoProviderSkillRoots,
@@ -85,7 +86,10 @@ import {
   type NukoServerReport,
   type NukoToolInventory,
   nukoErrorExcerpt,
+  nukoHomeServerOffers,
+  nukoNeedsYou,
   nukoNewToolNotices,
+  nukoProjectServerChoices,
   nukoUnavailableToolsNote,
 } from "./resolve.ts";
 
@@ -333,10 +337,9 @@ export const layer = Layer.effect(
         wanted.set(nukoProjectKey(project), project);
       for (const ref of [...(tools.skills ?? []), ...(tools.mcpServers ?? [])])
         if (ref.from.kind === "project") want(ref.from.project);
-      if (withChoices) {
-        for (const project of botConfig?.projects ?? []) want(project);
-        if (botConfig?.homeProject !== undefined) want(botConfig.homeProject);
-      }
+      // Its home project's skills come along and its servers are offered, picked or not.
+      if (botConfig?.homeProject !== undefined) want(botConfig.homeProject);
+      if (withChoices) for (const project of botConfig?.projects ?? []) want(project);
       const inventories = new Map<string, NukoProjectInventory | null>();
       for (const [key, project] of wanted) {
         if (project.environmentId !== here) continue;
@@ -469,6 +472,10 @@ export const layer = Layer.effect(
             );
       const home = botConfig?.homeProject;
       const homeInventory = home === undefined ? undefined : inventories.get(nukoProjectKey(home));
+      const homeProjectId =
+        home !== undefined && home.environmentId === here && homeInventory != null
+          ? home.projectId
+          : undefined;
       // OpenCode 1.x adds no servers to a server it didn't start; 2.x does.
       const instanceConfig = settings?.providerInstances?.[modelSelection.instanceId]?.config;
       const serverUrl =
@@ -486,10 +493,7 @@ export const layer = Layer.effect(
         provider?.version?.startsWith("1.") === true
           ? { externalServer: true }
           : {}),
-        homeProjectId:
-          home !== undefined && home.environmentId === here && homeInventory != null
-            ? home.projectId
-            : undefined,
+        homeProjectId,
         machineSkills: [
           ...(provider?.skills ?? []).filter((skill) => skill.enabled),
           ...native.skills,
@@ -506,6 +510,15 @@ export const layer = Layer.effect(
         secrets,
         environment: (name: string) => environment[name] ?? shell[name],
         serverReports: thread && reportsOf(thread.id, modelSelection.instanceId),
+        // The folder the session works in decides the switches: the home project's, when it has one.
+        disabledSkills:
+          settings === undefined || thread === undefined
+            ? []
+            : resolveAgentTools(
+                settings,
+                (homeProjectId as ProjectId | undefined) ?? thread.projectId,
+                thread.toolOverrides,
+              ).disabledSkills,
       } satisfies NukoToolInventory;
     });
 
@@ -593,8 +606,11 @@ export const layer = Layer.effect(
       function* (thread, modelSelection) {
         const subject = yield* subjectOf(thread);
         if (subject === undefined) return NUKO_NO_BOT_TOOLS;
-        const { bot, tools } = subject;
-        if (tools === undefined || nukoBotToolsEmpty(tools)) {
+        const { bot } = subject;
+        // A Bot with a home project has its skills even with no names of its own.
+        const homeSkills = !subject.run && bot.botConfig.homeProject !== undefined;
+        const tools = subject.tools ?? (homeSkills ? {} : undefined);
+        if (tools === undefined || (nukoBotToolsEmpty(tools) && !homeSkills)) {
           reports.delete(thread.id);
           latest.delete(thread.id);
           // A Bot whose names were all removed drops its old links.
@@ -707,10 +723,29 @@ export const layer = Layer.effect(
         const prepared = yield* prepare(thread, modelSelection);
         if (prepared === NUKO_NO_BOT_TOOLS) opened.delete(threadId);
         else keepBounded(opened, threadId, prepared);
-        if (prepared.checks.length === 0) return base;
+        // The lookup can be up to CACHE_MS old, and a server added to `.mcp.json` since then
+        // would start unless it is named here.
+        const blocked =
+          prepared.homeRoot === undefined
+            ? prepared.blockedProjectServers
+            : yield* nukoMcpJsonServerNames(prepared.homeRoot).pipe(Effect.provideContext(context));
+        if (
+          prepared.checks.length === 0 &&
+          blocked?.length === 0 &&
+          prepared.disabledSkills === undefined &&
+          prepared.homeRoot === undefined
+        )
+          return base;
         const merged = nukoMergeBotSessionTools(base, prepared);
         return {
           ...agentTools(merged.servers, merged.disabledSkills),
+          ...(blocked === null
+            ? { nukoStrictMcpConfig: true as const }
+            : blocked.length === 0
+              ? {}
+              : { nukoBlockedProjectServers: blocked }),
+          // A provider process can start long after this, so it reads the names again then.
+          ...(prepared.homeRoot === undefined ? {} : { nukoBlockWorkspaceMcpJson: true as const }),
           // Servers Nuko adds and picked ones the provider loads itself: both report status.
           nukoBotServers: [
             ...new Set([
@@ -790,6 +825,7 @@ export const layer = Layer.effect(
           checks: resolved.checks,
           refusal: resolved.refusal,
           choices: nukoBotToolChoices(inventory),
+          offered: nukoHomeServerOffers(tools, inventory),
         } satisfies NukoBotToolsInspection;
       },
     );
@@ -827,16 +863,22 @@ export const layer = Layer.effect(
       };
     });
 
-    const openedWith: NukoBotToolsService["Service"]["openedWith"] = (threadId) =>
-      Effect.sync(() => opened.get(threadId));
-
     const turn: NukoBotToolsService["Service"]["turn"] = Effect.fn("Nuko.botToolsTurn")(
       function* (thread, modelSelection, live) {
-        const kept = (yield* live) ? opened.get(thread.id) : undefined;
-        const prepared = kept ?? (yield* prepare(thread, modelSelection));
-        // An open session keeps what it opened with; the provider's reports since still apply.
+        // The latest lookup (cached briefly), which is what t3_bot_skill and the page read too.
+        const prepared = yield* prepare(thread, modelSelection);
+        // An open session keeps the servers it opened with; the provider's reports since apply.
+        const kept = live !== undefined && (yield* live) ? opened.get(thread.id) : undefined;
+        const keptServers = new Map(
+          (kept?.unreported ?? [])
+            .filter((check) => check.kind === "mcpServer")
+            .map((check) => [check.name, check]),
+        );
+        const unreported = prepared.unreported.map((check) =>
+          check.kind === "mcpServer" ? (keptServers.get(check.name) ?? check) : check,
+        );
         const current = nukoApplyServerReports(
-          prepared.unreported,
+          unreported,
           reportsOf(thread.id, modelSelection.instanceId),
           prepared.driver,
         );
@@ -851,7 +893,7 @@ export const layer = Layer.effect(
         const notes = [
           nukoUnavailableToolsNote(
             current.checks,
-            current.checks.some((check) => check.status === "missing") ? null : prepared.refusal,
+            current.checks.some(nukoNeedsYou) ? null : prepared.refusal,
           ),
           nukoCarriedSkillsNote(prepared.carriedSkills, prepared.run === true),
         ].filter((note): note is string => note !== undefined);
@@ -892,7 +934,7 @@ export const layer = Layer.effect(
             known.unreported,
             reportsOf(thread.id, thread.modelSelection.instanceId),
             known.driver,
-          ).checks.filter((check) => check.status === "missing");
+          ).checks.filter(nukoNeedsYou);
         }
         if (missing.length === 0) return saved === undefined ? Option.none() : Option.some(null);
         const revision = Hash.string(
@@ -1145,10 +1187,33 @@ export const layer = Layer.effect(
       },
     );
 
+    const projectTools: NukoBotToolsService["Service"]["projectTools"] = Effect.fn(
+      "Nuko.botProjectTools",
+    )(function* (projectId) {
+      const unreadable = () => new NukoBotChatError({ message: "Could not read the project." });
+      const row = yield* projects.get(projectId).pipe(Effect.mapError(unreadable));
+      if (Option.isNone(row)) return yield* unreadable();
+      const settings = Option.isSome(settingsService)
+        ? yield* settingsService.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+      const found = yield* nukoProjectInventory(row.value, settings).pipe(
+        Effect.provideContext(context),
+        Effect.mapError(unreadable),
+      );
+      if (found === null) return { skills: [], mcpServers: [] };
+      return {
+        skills: [...new Set(found.skills.map((skill) => skill.name))].toSorted(),
+        mcpServers: nukoProjectServerChoices(found, {
+          environmentId: yield* environmentId,
+          projectId,
+        }),
+      };
+    });
+
     return NukoBotToolsService.of({
+      projectTools,
       prepare,
       sessionTools,
-      openedWith,
       turn,
       observeServerStatus,
       tryAgain,

@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as BotService from "../../../bots/BotService.ts";
 import { nukoMemoryReadChain } from "../../../nuko/botChain.ts"; // nuko:
 import { nukoBotHandlers } from "../../../nuko/botTools.ts"; // nuko:
+import { readingBotOf } from "../../../nuko/routines/heartbeatCaller.ts"; // nuko:
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts"; // nuko:
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -34,6 +35,16 @@ const callerBot = Effect.gen(function* () {
   const bots = yield* BotService.BotService;
   if (!(yield* bots.isBot(thread.threadId))) return yield* notABot;
   return { bots, threadId: thread.threadId, environmentId: scope.environmentId };
+});
+
+// nuko: the live Bot a read answers for: the calling Bot, or the Bot whose heartbeat calls.
+const readerBot = Effect.gen(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const threadId = readingBotOf(scope.thread);
+  if (threadId === undefined) return yield* notABot;
+  const bots = yield* BotService.BotService;
+  if (!(yield* bots.isBot(threadId))) return yield* notABot;
+  return { bots, threadId };
 });
 
 const targetOf = (
@@ -74,7 +85,7 @@ const targetOf = (
 export const layer = McpToolAccess.toLayer(BotToolkit, {
   t3_bot_memory_read: McpToolAccess.readsAsCaller(() =>
     Effect.gen(function* () {
-      const { bots, threadId } = yield* callerBot;
+      const { bots, threadId } = yield* readerBot; // nuko: a heartbeat run reads its Bot's memory
       const files = yield* bots.readFiles({ threadId }).pipe(Effect.mapError(botFailure));
       return {
         instructions: files.preferences,

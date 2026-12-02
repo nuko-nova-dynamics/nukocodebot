@@ -1,11 +1,13 @@
 import {
   NukoBotTitle,
+  NukoBotToolCheck,
   OrchestratorMcpFailure,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
 
@@ -14,7 +16,12 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoCheckProjectExists } from "./botProjectsTool.ts";
-import { NukoBotToolNamesParameters, nukoToolNamesFromParameters } from "./botTools/tool.ts";
+import {
+  NukoBotToolNamesParameters,
+  nukoRefuseHomeSkillClash,
+  nukoToolNamesFromParameters,
+} from "./botTools/tool.ts";
+import { NukoBotToolsService } from "./botTools/tag.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 
 const Section = (max: number) => TrimmedNonEmptyString.check(Schema.isMaxLength(max));
@@ -46,9 +53,15 @@ export const NukoBotCreate = Tool.make("t3_bot_create", {
     BotService.BotService,
   ],
   description:
-    "Create a new Bot that reports to you, in a turn Julio's own message started, after he said yes to its job. It starts with your model and these instructions.",
+    "Create a new Bot that reports to you, in a turn Julio's own message started, after he said yes to its job. It starts with your model and these instructions, and with its home project's skills. The result lists its skills and tools with the status its page shows; tell Julio which ones need him. Checks marked homeProject follow the project and need nothing from him, so leave them out of your reply.",
   parameters: BotCreateParameters,
-  success: Schema.Struct({ threadId: ThreadId }),
+  success: Schema.Struct({
+    threadId: ThreadId,
+    /** As the new Bot's page shows them on this machine; absent when the check failed. */
+    checks: Schema.optional(Schema.Array(NukoBotToolCheck)),
+    /** Its home project's MCP servers: it gets one only when Julio adds it on its page. */
+    offered: Schema.optional(Schema.Array(Schema.String)),
+  }),
 })
   .annotate(Tool.Title, "Create a Bot")
   .annotate(Tool.Readonly, false)
@@ -98,12 +111,13 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
       : { environmentId: scope.environmentId, projectId: input.homeProjectId };
   if (homeProject !== undefined) yield* nukoCheckProjectExists(scope, homeProject);
   const toolNames = yield* nukoToolNamesFromParameters(scope, input, true);
+  yield* nukoRefuseHomeSkillClash(scope, homeProject, undefined, toolNames);
   const instructions = [
     input.job.trim(),
     `Must not:\n${input.mustNot.trim()}`,
     `Tools it needs:\n${input.tools.trim()}`,
   ].join("\n\n");
-  return yield* bots
+  const created = yield* bots
     .create({
       title: input.name,
       instructions,
@@ -117,6 +131,19 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
       },
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
+  // The page's own check, so what Julio hears is what the new Bot gets.
+  const service = yield* Effect.serviceOption(NukoBotToolsService);
+  const inspection = Option.isNone(service)
+    ? Option.none()
+    : yield* service.value.inspect({ threadId: created.threadId }).pipe(Effect.option);
+  const offered = Option.isNone(inspection)
+    ? []
+    : (inspection.value.offered ?? []).map((choice) => choice.name);
+  return {
+    threadId: created.threadId,
+    ...(Option.isNone(inspection) ? {} : { checks: inspection.value.checks }),
+    ...(offered.length === 0 ? {} : { offered }),
+  };
 });
 
 export const nukoBotCreateHandler = McpToolAccess.actsAsCaller(nukoBotCreateAction);

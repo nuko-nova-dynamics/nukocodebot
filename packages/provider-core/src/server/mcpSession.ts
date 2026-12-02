@@ -43,6 +43,21 @@ export interface McpProviderSessionTools {
    * after each turn, so other chats keep the provider's plain behavior.
    */
   readonly nukoBotServers?: ReadonlyArray<string> | undefined;
+  /**
+   * nuko: a Bot's home project servers it has not added. A provider that starts a working
+   * folder's servers by itself (Claude's `.mcp.json`) must leave these off.
+   */
+  readonly nukoBlockedProjectServers?: ReadonlyArray<string> | undefined;
+  /**
+   * nuko: the Bot's home `.mcp.json` couldn't be read, so its servers are unknown. A provider that
+   * starts a working folder's servers by itself takes only the servers T3 passes.
+   */
+  readonly nukoStrictMcpConfig?: true | undefined;
+  /**
+   * nuko: a Bot session in its home project. A provider that starts a working folder's servers by
+   * itself reads that folder's `.mcp.json` names at each process start and leaves them all off.
+   */
+  readonly nukoBlockWorkspaceMcpJson?: true | undefined;
 }
 
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {

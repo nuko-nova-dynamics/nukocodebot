@@ -80,7 +80,9 @@ workers stay out of the thread list.
   projects it looks after. Its job text is the checklist it works from; edit it like any routine.
   The chief's heartbeat is on from the start. Turn one on for another Bot from its Routines
   section, or ask the Bot. What a heartbeat finds goes on your **Needs you** list without a
-  notification, unless it is a failure, a decision that is yours, or a result you asked for.
+  notification, unless it is a failure, a decision that is yours, or a result you asked for. A
+  check it could not run, such as a worker it could not read, shows as a gap, not as something
+  that needs you.
 - On Claude with **Compact idle threads** set to **Before the cache expires**, a Bot's chat
   compacts from 100,000 tokens instead of 200,000, because its lasting knowledge is in notes and
   memory. The summary keeps your unanswered questions, its open work, pending approvals and what

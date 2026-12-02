@@ -38,6 +38,21 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   elsewhere Nuko carries the skill itself: the turn prompt lists it (`nukoCarriedSkillsNote`) and
   `t3_bot_skill` returns its text. Writing into `~/.agents/skills` or a repo would give the skill to
   every session there, so Nuko never does.
+  A home project's skills join the resolution with no name stored (`homeProject` on their checks),
+  so they follow the project's folders instead of a saved list. They are kept out of `nukoNeedsYou`:
+  only the project can change one, so a fix button or a **Needs you** item would point nowhere.
+  The session runs in the home folder, so the provider loads that folder's skills and servers by
+  itself, and the home project's skill switches apply (a Bot's thread sits in the scratch project,
+  so the resolver hands the session the home project's switches). Skill switches are by name, so a
+  home skill and a pick of the same name can't both be on: saves refuse such a pick
+  (`nukoHomeSkillClash`, checked by `t3_bot_create`, `t3_bot_tools_update` and the page's
+  metadata update), and one the project gains later resolves to the home copy while the pick shows
+  Can't run. The 32-skill cap counts only home skills Nuko links or carries; the provider's own
+  folder is never capped or switched off. Claude starts `.mcp.json` servers without asking in SDK
+  sessions, so every name in the home `.mcp.json`, read at session start, goes to Claude as
+  `disabledMcpjsonServers`, and a home server the Bot picked arrives only as one of Nuko's resolved
+  servers. When that file can't be read, the session runs with `strictMcpConfig`, which also drops
+  the machine's and user's servers, so that cost is paid only then.
   A missing name never stops the turn: one marked call in `ProviderTurnStartService` adds a note to
   the Bot's turn listing what is unavailable and why, with the rule to name it and stop rather than
   substitute another tool (`nukoUnavailableToolsNote`). Each check keeps the two-valued `status`

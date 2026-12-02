@@ -19,6 +19,8 @@ import {
   nukoBotToolChoices,
   nukoCarriedSkillsNote,
   nukoErrorExcerpt,
+  nukoHomeServerOffers,
+  nukoHomeSkillClash,
   nukoNewToolNotices,
   nukoUnavailableToolsNote,
   nukoMergeBotSessionTools,
@@ -51,6 +53,7 @@ const appInventory: NukoProjectInventory = {
     ],
     ["old", { unsupported: "It uses the old SSE transport." }],
   ]),
+  mcpJsonServers: ["linear", "old"],
 };
 
 const inventory = (overrides: Partial<NukoToolInventory> = {}): NukoToolInventory => ({
@@ -313,16 +316,207 @@ describe("nukoResolveBotTools", () => {
     expect(resolved.refusal).toContain("only in headers or env values");
   });
 
-  it("loads a home project skill natively only from the provider's own folder", () => {
-    const seed: NukoBotTools = { skills: [{ name: "seed-db", from: fromApp }] };
-    // seed-db lives in .agents/skills: native for Codex, linked for Claude.
-    expect(
-      nukoResolveBotTools(seed, inventory({ driver: "codex", homeProjectId: "app" })).refusal,
-    ).toBeNull();
-    const claude = nukoResolveBotTools(seed, inventory({ homeProjectId: "app" }));
-    expect(claude.skillLinks).toEqual([
-      { folder: "seed", target: "/work/app/.agents/skills/seed", name: "seed-db", from: fromApp },
+  it("gives a Bot its home project's skills with nothing picked, natively or carried", () => {
+    const home = (driver: string) =>
+      nukoResolveBotTools({}, inventory({ driver, homeProjectId: "app" }));
+    const shape = (resolved: ReturnType<typeof home>) =>
+      resolved.checks.map((check) => [check.name, check.status, check.arrives, check.homeProject]);
+    // Claude loads its own .claude/skills there and takes .agents/skills as a linked folder.
+    const claude = home("claudeAgent");
+    expect(shape(claude)).toEqual([
+      ["deploy", "ready", "provider", true],
+      ["seed-db", "ready", "session", true],
     ]);
+    expect(claude.skillLinks.map((link) => link.target)).toEqual(["/work/app/.agents/skills/seed"]);
+    // Codex reads only .agents/skills, so Nuko carries the other one.
+    const codex = home("codex");
+    expect(shape(codex)).toEqual([
+      ["deploy", "ready", "carried", true],
+      ["seed-db", "ready", "provider", true],
+    ]);
+    expect(codex.carriedSkills.map((skill) => skill.name)).toEqual(["deploy"]);
+    for (const resolved of [claude, codex]) {
+      expect(resolved.refusal).toBeNull();
+      expect(resolved.checks.every((check) => check.fix === undefined)).toBe(true);
+      // Its servers are only offered: none reaches the session, nor starts from .mcp.json.
+      expect(resolved.servers).toEqual([]);
+      expect(resolved.blockedProjectServers).toEqual(["linear", "old"]);
+    }
+    // A picked one stays blocked there too: it arrives only as one of Nuko's resolved servers.
+    const picked = nukoResolveBotTools(
+      { mcpServers: [{ name: "linear", from: fromApp }], secrets: ["LINEAR_TOKEN"] },
+      inventory({ homeProjectId: "app" }),
+    );
+    expect(picked.blockedProjectServers).toEqual(["linear", "old"]);
+    expect(picked.servers.map((server) => server.name)).toEqual(["linear"]);
+    expect(
+      nukoHomeServerOffers({}, inventory({ homeProjectId: "app" })).map((offer) => offer.name),
+    ).toEqual(["linear"]);
+    expect(
+      nukoHomeServerOffers(
+        { mcpServers: [{ name: "linear", from: fromApp }] },
+        inventory({ homeProjectId: "app" }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("never asks the user about a home skill only the project can change", () => {
+    const linked = {
+      ...appInventory,
+      skills: [
+        ...appInventory.skills,
+        {
+          name: "notes",
+          folder: "notes",
+          path: "/work/app/.claude/skills/notes",
+          linkedOutside: true,
+        },
+      ],
+    };
+    const resolved = nukoResolveBotTools(
+      { skills: [{ name: "land", from: { kind: "machine" } }] },
+      inventory({
+        driver: "codex",
+        homeProjectId: "app",
+        projects: new Map([[nukoProjectKey(app), linked]]),
+      }),
+    );
+    expect(resolved.checks.map((check) => [check.name, check.homeProject ?? false])).toEqual([
+      ["land", false],
+      ["deploy", true],
+      ["seed-db", true],
+      ["notes", true],
+    ]);
+    expect(resolved.checks.at(-1)?.state).toBe("cantRun");
+    expect(resolved.refusal).toBeNull();
+    expect(resolved.announce).toEqual([]);
+    expect(nukoUnavailableToolsNote(resolved.checks, null)).toBeUndefined();
+  });
+
+  it("gives a home skill's name to the home copy, and shows a pick of that name as Can't run", () => {
+    const resolved = nukoResolveBotTools(
+      { skills: [{ name: "Deploy", from: fromApp }] },
+      inventory({ homeProjectId: "app" }),
+    );
+    expect(resolved.checks[0]).toMatchObject({
+      name: "Deploy",
+      state: "cantRun",
+      fix: "remove",
+      detail:
+        "The home project already has a skill named Deploy, and the Bot gets it automatically.",
+    });
+    expect(resolved.checks[1]).toMatchObject({
+      name: "deploy",
+      status: "ready",
+      homeProject: true,
+    });
+    expect(
+      nukoMergeBotSessionTools({ servers: [], disabledSkills: [] }, resolved).disabledSkills,
+    ).toEqual([]);
+    // A save refuses only a new pick; one saved before the project gained the skill stays.
+    const before: NukoBotTools = { skills: [{ name: "seed-db", from: { kind: "machine" } }] };
+    const after: NukoBotTools = {
+      skills: [...before.skills!, { name: "deploy", from: { kind: "machine" } }],
+    };
+    expect(nukoHomeSkillClash(["deploy", "seed-db"], before, after)).toBe(
+      "The home project already has a skill named deploy, and the Bot gets it automatically.",
+    );
+    expect(nukoHomeSkillClash(["seed-db"], before, before)).toBeNull();
+  });
+
+  it("keeps a personal pick Ready over a home skill of its name, since Claude runs the personal one", () => {
+    const resolved = nukoResolveBotTools(
+      { skills: [{ name: "Deploy", from: { kind: "machine" } }] },
+      inventory({ homeProjectId: "app", machineSkills: [{ name: "Deploy" }] }),
+    );
+    expect(resolved.checks[0]).toMatchObject({
+      name: "Deploy",
+      status: "ready",
+      detail: "Loaded from this machine's skills.",
+    });
+    const home = resolved.checks.find((check) => check.homeProject === true);
+    expect(home).toMatchObject({
+      name: "deploy",
+      state: "cantRun",
+      detail: "Your deploy skill from this machine takes its place.",
+    });
+    expect(home?.fix).toBeUndefined();
+    expect(resolved.skillLinks.map((link) => link.name)).toEqual(["seed-db"]);
+    expect(nukoUnavailableToolsNote(resolved.checks, null)).toBeUndefined();
+  });
+
+  it("shows a home skill as Can't run on Claude with no picks when a personal one shares its name", () => {
+    const resolved = nukoResolveBotTools(
+      {},
+      inventory({ homeProjectId: "app", machineSkills: [{ name: "Deploy" }] }),
+    );
+    expect(resolved.checks.find((check) => check.name === "deploy")).toMatchObject({
+      homeProject: true,
+      state: "cantRun",
+      detail: "Your deploy skill from this machine takes its place.",
+    });
+    expect(nukoUnavailableToolsNote(resolved.checks, null)).toBeUndefined();
+  });
+
+  it("lets only the exact grandfathered pick keep a home skill's name", () => {
+    const before: NukoBotTools = { skills: [{ name: "deploy", from: { kind: "machine" } }] };
+    expect(nukoHomeSkillClash(["deploy"], before, before)).toBeNull();
+    const after: NukoBotTools = { skills: [...before.skills!, { name: "deploy", from: fromApp }] };
+    expect(nukoHomeSkillClash(["deploy"], before, after)).toBe(
+      "The home project already has a skill named deploy, and the Bot gets it automatically.",
+    );
+  });
+
+  it("leaves a pick named like a home skill out of the turn note, so the home copy gets used", () => {
+    const resolved = nukoResolveBotTools(
+      {
+        skills: [{ name: "Deploy", from: { kind: "machine" } }],
+        secrets: ["SENTRY_TOKEN"],
+      },
+      inventory({ homeProjectId: "app" }),
+    );
+    expect(resolved.checks.find((check) => check.name === "Deploy")?.state).toBe("cantRun");
+    const note = nukoUnavailableToolsNote(resolved.checks, null)!;
+    expect(note).toContain("- secret SENTRY_TOKEN:");
+    expect(note).not.toContain("Deploy");
+    expect(
+      nukoUnavailableToolsNote(
+        resolved.checks.filter((check) => check.kind === "skill"),
+        null,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("caps only the home skills Nuko carries, never those the provider loads itself", () => {
+    const many = (folder: string) =>
+      Array.from({ length: 33 }, (_, index) => ({
+        name: `skill-${String(index).padStart(2, "0")}`,
+        folder: `skill-${index}`,
+        path: `/work/app/${folder}/skills/skill-${index}`,
+      }));
+    const on = (folder: string) =>
+      nukoResolveBotTools(
+        {},
+        inventory({
+          driver: "codex",
+          homeProjectId: "app",
+          projects: new Map([[nukoProjectKey(app), { ...appInventory, skills: many(folder) }]]),
+        }),
+      );
+    expect(on(".agents").checks.every((check) => check.status === "ready")).toBe(true);
+    const carried = on(".claude");
+    expect(carried.carriedSkills).toHaveLength(32);
+    expect(carried.checks.at(-1)).toMatchObject({ name: "skill-32", state: "cantRun" });
+  });
+
+  it("leaves a home skill switched off in its project's settings off", () => {
+    const off = nukoResolveBotTools(
+      {},
+      inventory({ driver: "codex", homeProjectId: "app", disabledSkills: ["Deploy"] }),
+    );
+    expect(off.carriedSkills).toEqual([]);
+    expect(off.checks[0]).toMatchObject({ name: "deploy", status: "missing", homeProject: true });
+    expect(off.refusal).toBeNull();
   });
 
   it("names the provider that can't take a server, and refuses it there", () => {
@@ -380,14 +574,12 @@ describe("nukoResolveBotTools", () => {
     };
     const resolved = nukoResolveBotTools(
       { skills: [{ name: "deploy", from: fromApp }] },
-      inventory({
-        driver: "codex",
-        homeProjectId: "app",
-        projects: new Map([[nukoProjectKey(app), both]]),
-      }),
+      inventory({ driver: "codex", projects: new Map([[nukoProjectKey(app), both]]) }),
     );
     expect(resolved.refusal).toBeNull();
-    expect(resolved.skillLinks).toEqual([]);
+    expect(resolved.carriedSkills.map((skill) => skill.path)).toEqual([
+      "C:\\work\\app\\.agents\\skills\\deploy",
+    ]);
   });
 
   it("lists what the Bot can pick on this machine", () => {

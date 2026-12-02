@@ -11,6 +11,8 @@ import { IsoDateTime, ScheduledTaskId, ThreadId, TurnItemId } from "../baseSchem
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
 import {
   NukoBotSecretAddInput,
+  NukoBotProjectTools,
+  NukoBotProjectToolsInput,
   NukoBotToolsInspectInput,
   NukoBotToolsInspection,
   NukoBotToolsMachineInput,
@@ -235,6 +237,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   tryToolAgain: "nuko.botChat.tryToolAgain",
   toolMachines: "nuko.botChat.toolMachines",
   inspectToolsOn: "nuko.botChat.inspectToolsOn",
+  projectTools: "nuko.botChat.projectTools",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -311,6 +314,11 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: NukoBotToolsMachineInspection,
     error,
   }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.projectTools, {
+    payload: NukoBotProjectToolsInput,
+    success: NukoBotProjectTools,
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
@@ -332,6 +340,7 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.projectTools]: AuthOrchestrationReadScope,
   ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
@@ -349,4 +358,5 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.tryToolAgain]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.projectTools]: "nukoBotChat",
 } as const;

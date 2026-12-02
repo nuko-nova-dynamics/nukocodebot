@@ -14,13 +14,17 @@ import {
 } from "@t3tools/client-runtime/nuko/standby";
 import {
   nukoBotToolAddition,
+  nukoBotToolHomeRows,
+  nukoBotToolsShowsIntro,
   nukoBotToolPickable,
+  type NukoBotToolRow,
   nukoBotToolRowActions,
   nukoBotToolRowRemoval,
   nukoBotToolRows,
   nukoBotToolRowsOf,
   nukoBotToolSecretCandidate,
   nukoBotToolsEdit,
+  nukoBotToolsShownStandby,
 } from "@t3tools/client-runtime/nuko/bot-tools";
 import {
   type AtomCommandResult,
@@ -35,7 +39,6 @@ import {
   nukoBotToolCheckState,
   type NukoBotToolChoice,
   type NukoBotToolsChange,
-  nukoBotToolsEmpty,
   type NukoBotToolSource,
   type NukoBotToolsInspection,
   nukoIsBot,
@@ -309,11 +312,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
     messages,
   );
   const machines = standbyToolMachines(otherMachines.data?.machines ?? [], standbyStatus.data);
-  // With no names left, as when another device removes the last one, there are no machine chips
-  // to pick from, so the section is back on the home, where names are added.
-  const elsewhere = nukoBotToolsEmpty(bot?.botConfig?.tools ?? undefined)
-    ? null
-    : (machines.find((entry) => entry.environmentId === chosen) ?? null);
+  const elsewhere = nukoBotToolsShownStandby(bot?.botConfig, machines, chosen);
   const remote = useEnvironmentQuery(
     isBot && elsewhere !== null
       ? botChatEnvironment.inspectToolsOn({
@@ -471,8 +470,6 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
       : remote.data?.checkedAt == null
         ? nukoBotToolRows(tools, undefined)
         : nukoBotToolRowsOf(remote.data.checks);
-  // Only a Bot with no names shows the intro; a standby that checked none keeps its chips.
-  const intro = elsewhere === null && rows.length === 0;
   const allowed = {
     signIn: canSignIn,
     messageFirst: canSignIn,
@@ -483,6 +480,103 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
   // Adding, removing and fixing act on the Bot's home: its saved names, vault and provider sessions.
   const editable = canWrite && elsewhere === null;
   const missing = rows.filter((row) => row.check?.status === "missing").length;
+  // Home project skills and offered servers are the home's; a standby answers for picked names.
+  const homeRows = elsewhere === null ? nukoBotToolHomeRows(inspection.data?.checks) : [];
+  const offered = elsewhere === null ? (inspection.data?.offered ?? []) : [];
+  const intro = nukoBotToolsShowsIntro({
+    onStandby: elsewhere !== null,
+    rows,
+    homeRows,
+    offered,
+    canWrite,
+  });
+  /** One row; `own` rows are the Bot's picks, which keep a remove control on its home. */
+  const renderRow = (row: NukoBotToolRow, own: boolean) => {
+    const Icon = KIND_ICON[row.kind];
+    const status = row.check?.status;
+    const { fix, remove: removable } =
+      elsewhere === null
+        ? nukoBotToolRowActions(row, {
+            activeProviderThreadId: bot.activeProviderThreadId,
+            allowed,
+            canEdit: canWrite && own,
+          })
+        : NO_ROW_ACTIONS;
+    const remove = () => save(nukoBotToolRowRemoval(row));
+    return (
+      <li
+        key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`}
+        className={cn(
+          "flex items-start gap-1.5 rounded-lg py-1.5",
+          THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+        )}
+      >
+        <Icon className={cn(THREAD_DETAILS_PANEL_ICON_CLASS, "mt-0.5")} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate font-mono text-xs font-medium text-foreground/80">
+              {row.name}
+            </span>
+            {status === "ready" ? (
+              <CircleCheckIcon
+                aria-label={stateLabel(row.check!)}
+                className="size-3 shrink-0 text-success"
+              />
+            ) : status === "missing" ? (
+              <span className="flex shrink-0 items-center gap-1 text-2xs text-destructive-foreground">
+                <TriangleAlertIcon aria-hidden className="size-3 text-destructive" />
+                {stateLabel(row.check!)}
+              </span>
+            ) : null}
+          </span>
+          <span className="text-2xs text-muted-foreground">
+            {[
+              row.kind === "secret" && status === "missing" ? null : sourceLabel(row.from),
+              status === "missing" ? row.check!.detail : row.check && arrivalLabel(row.check),
+            ]
+              .filter((part) => part)
+              .join(" · ")}
+          </span>
+          {row.check === undefined || fix === null ? null : (
+            <NukoBotToolFix
+              // A typed value never carries over to another machine, Bot or secret.
+              key={[
+                props.threadRef.environmentId,
+                props.threadRef.threadId,
+                row.kind,
+                row.name,
+                nukoBotToolSecretName(row.check) ?? "",
+              ].join("\n")}
+              threadRef={props.threadRef}
+              check={row.check}
+              button={fix}
+              inspection={inspection.data}
+              activeProviderThreadId={bot.activeProviderThreadId}
+              checkedInstanceId={bot.modelSelection.instanceId}
+              onRemove={remove}
+              onChanged={() => inspection.refresh()}
+            />
+          )}
+        </div>
+        {removable ? (
+          <SharedTooltipTrigger
+            render={
+              <ThreadDetailsControl
+                size="icon-xs"
+                variant="ghost"
+                part="icon"
+                aria-label={gt`Remove ${{ name: row.name }}`}
+                onClick={remove}
+              >
+                <XIcon className="size-3.5" />
+              </ThreadDetailsControl>
+            }
+            label={<T>Remove from this Bot</T>}
+          />
+        ) : null}
+      </li>
+    );
+  };
 
   return (
     <ThreadDetailsSection
@@ -653,103 +747,39 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
               {gt`${plural({ count: missing }, { one: part`${{ count: missing }} name is`, other: part`${{ count: missing }} names are` })} missing on ${{ machine }}. The Bot works without them and says so when a task needs one.`}
             </p>
           ) : null}
-          {rows.length === 0 ? (
+          {rows.length === 0 && homeRows.length === 0 ? (
             <p className="px-2.5 text-xs text-muted-foreground">
               {gt`No tools on ${{ machine }} yet.`}
             </p>
           ) : null}
-          <ul aria-label={gt`Skills & tools`} className="m-0 list-none p-0">
-            {rows.map((row) => {
-              const Icon = KIND_ICON[row.kind];
-              const status = row.check?.status;
-              const { fix, remove: removable } =
-                elsewhere === null
-                  ? nukoBotToolRowActions(row, {
-                      activeProviderThreadId: bot.activeProviderThreadId,
-                      allowed,
-                      canEdit: canWrite,
-                    })
-                  : NO_ROW_ACTIONS;
-              const remove = () => save(nukoBotToolRowRemoval(row));
-              return (
-                <li
-                  key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`}
-                  className={cn(
-                    "flex items-start gap-1.5 rounded-lg py-1.5",
-                    THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-                  )}
+          {rows.length === 0 ? null : (
+            <ul aria-label={gt`Skills & tools`} className="m-0 list-none p-0">
+              {rows.map((row) => renderRow(row, true))}
+            </ul>
+          )}
+          {homeRows.length === 0 ? null : (
+            <>
+              <p className="mt-1 px-2.5 text-2xs font-medium text-muted-foreground">
+                <T>From the home project</T>
+              </p>
+              <ul aria-label={gt`From the home project`} className="m-0 list-none p-0">
+                {homeRows.map((row) => renderRow(row, false))}
+              </ul>
+            </>
+          )}
+          {canWrite && offered.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 px-2.5 text-2xs text-muted-foreground">
+              <span>{gt`Its servers, from ${{ project: sourceLabel(offered[0]!.from) }}:`}</span>
+              {offered.map((choice) => (
+                <InlineButton
+                  key={`offer:${choice.name}`}
+                  onClick={() => save(nukoBotToolAddition({ kind: "mcpServer", choice }))}
                 >
-                  <Icon className={cn(THREAD_DETAILS_PANEL_ICON_CLASS, "mt-0.5")} />
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-mono text-xs font-medium text-foreground/80">
-                        {row.name}
-                      </span>
-                      {status === "ready" ? (
-                        <CircleCheckIcon
-                          aria-label={stateLabel(row.check!)}
-                          className="size-3 shrink-0 text-success"
-                        />
-                      ) : status === "missing" ? (
-                        <span className="flex shrink-0 items-center gap-1 text-2xs text-destructive-foreground">
-                          <TriangleAlertIcon aria-hidden className="size-3 text-destructive" />
-                          {stateLabel(row.check!)}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="text-2xs text-muted-foreground">
-                      {[
-                        row.kind === "secret" && status === "missing"
-                          ? null
-                          : sourceLabel(row.from),
-                        status === "missing"
-                          ? row.check!.detail
-                          : row.check && arrivalLabel(row.check),
-                      ]
-                        .filter((part) => part)
-                        .join(" · ")}
-                    </span>
-                    {row.check === undefined || fix === null ? null : (
-                      <NukoBotToolFix
-                        // A typed value never carries over to another machine, Bot or secret.
-                        key={[
-                          props.threadRef.environmentId,
-                          props.threadRef.threadId,
-                          row.kind,
-                          row.name,
-                          nukoBotToolSecretName(row.check) ?? "",
-                        ].join("\n")}
-                        threadRef={props.threadRef}
-                        check={row.check}
-                        button={fix}
-                        inspection={inspection.data}
-                        activeProviderThreadId={bot.activeProviderThreadId}
-                        checkedInstanceId={bot.modelSelection.instanceId}
-                        onRemove={remove}
-                        onChanged={() => inspection.refresh()}
-                      />
-                    )}
-                  </div>
-                  {removable ? (
-                    <SharedTooltipTrigger
-                      render={
-                        <ThreadDetailsControl
-                          size="icon-xs"
-                          variant="ghost"
-                          part="icon"
-                          aria-label={gt`Remove ${{ name: row.name }}`}
-                          onClick={remove}
-                        >
-                          <XIcon className="size-3.5" />
-                        </ThreadDetailsControl>
-                      }
-                      label={<T>Remove from this Bot</T>}
-                    />
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+                  {gt`Add ${{ name: choice.name }}`}
+                </InlineButton>
+              ))}
+            </div>
+          ) : null}
           <p className="px-2.5 text-2xs text-muted-foreground">
             {remoteState === null
               ? inspection.error !== null

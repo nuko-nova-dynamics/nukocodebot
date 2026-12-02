@@ -776,6 +776,33 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapterV2.CLAUDE_T3_MCP_TOOL_WILDCARD));
   });
 
+  it("keeps a Bot's unadded home project servers from starting out of .mcp.json", () => {
+    const mcpSession = {
+      ...mcpSessionFor(ThreadId.make("thread-claude-bot-home-servers")),
+      tools: {
+        servers: [],
+        disabledSkills: [],
+        fingerprint: "",
+        nukoBlockedProjectServers: ["sentry"],
+      },
+    };
+    const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession,
+      readOnlySandbox: false,
+    });
+    assert.deepEqual(overrides.sdkSettings, { disabledMcpjsonServers: ["sentry"] });
+    assert.deepEqual(overrides.mcpServers, T3_MCP_SERVERS);
+    assert.isUndefined(overrides.strictMcpConfig);
+    const unread = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession: {
+        ...mcpSession,
+        tools: { ...mcpSession.tools, nukoBlockedProjectServers: [], nukoStrictMcpConfig: true },
+      },
+      readOnlySandbox: false,
+    });
+    assert.isTrue(unread.strictMcpConfig);
+  });
+
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
     const threadId = ThreadId.make("thread-claude-mcp-credential-rotation");
     const mcpSession = mcpSessionFor(threadId);
@@ -1999,6 +2026,125 @@ describe("ClaudeAdapterV2 provider installation gate", () => {
 });
 
 describe("ClaudeAdapterV2 user tools", () => {
+  it.effect("blocks a home .mcp.json server added after the Bot session started", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-user-tools-",
+        });
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-bot-home-" });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          ...CLAUDE_TEST_RUNTIME_POLICY,
+          cwd: home,
+        });
+        let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
+        const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+          instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          settings: DEFAULT_CLAUDE_SETTINGS,
+          environment: {},
+          attachmentsDir,
+          fileSystem,
+          path: yield* Path.Path,
+          random: yield* SecureRandom.SecureRandom,
+          idAllocator,
+          queryRunner: {
+            allocateSessionId: Effect.succeed("native-thread-claude-bot-home-mcp-json"),
+            open: (input) =>
+              Effect.sync(() => {
+                openedOptions = input.options;
+                return {
+                  messages: Stream.never,
+                  offer: () => Effect.void,
+                  setModel: () => Effect.void,
+                  applyFlagSettings: () => Effect.void,
+                  setPermissionMode: () => Effect.void,
+                  renameSession: () => Effect.void,
+                  backgroundTasks: () => Effect.succeed(false),
+                  mcpServerStatus: Effect.succeed([]),
+                  readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                  callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                  mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                  mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                  reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                  listPermissionRules: Effect.die("unexpected permission rules read"),
+                  stopTask: () => Effect.void,
+                  interrupt: Effect.void,
+                  close: Effect.void,
+                };
+              }),
+            forkSession: () => Effect.die("unused"),
+            subagentLaunchToolUseId: () => Effect.succeed(null),
+            subagentModel: () => Effect.succeed(null),
+            assertComplete: Effect.void,
+          },
+        });
+        const threadId = ThreadId.make("thread-claude-bot-home-mcp-json");
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("environment-claude-user-tools"),
+          threadId,
+          providerSessionId: "mcp-session-claude-bot-home-mcp-json",
+          providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-claude-token",
+          browserToolsAvailable: true,
+          tools: {
+            servers: [],
+            disabledSkills: [],
+            fingerprint: "",
+            nukoBlockedProjectServers: ["linear"],
+            nukoBlockWorkspaceMcpJson: true,
+          },
+        });
+        yield* fileSystem.writeFileString(
+          `${home}/.mcp.json`,
+          JSON.stringify({
+            mcpServers: { linear: { command: "linear" }, added: { command: "x" } },
+          }),
+        );
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-claude-bot-home-mcp-json"),
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          runtimePolicy,
+        });
+        yield* runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId,
+            providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-bot-home-mcp-json"),
+            text: "Hello.",
+            attachments: [],
+            runtimePolicy,
+          }),
+        );
+
+        const settings = openedOptions?.settings;
+        assert.deepEqual(
+          typeof settings === "object" ? settings.disabledMcpjsonServers : undefined,
+          ["linear", "added"],
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
   it.effect("opens the turn's query with the user's servers and skill switches", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -9619,6 +9765,75 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ),
       ),
+  );
+
+  it.effect("keeps a Bot's live process when its home .mcp.json gains a server", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-bot-home-" });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          ...CLAUDE_TEST_RUNTIME_POLICY,
+          cwd: home,
+        });
+        const harness = yield* makeWakeHarnessWithOptions({
+          close: (messages) => Queue.shutdown(messages),
+          freshQueueOnReopen: true,
+        });
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("environment-claude-bot-home-reuse"),
+          threadId: harness.threadId,
+          providerSessionId: "mcp-session-claude-bot-home-reuse",
+          providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-claude-token",
+          browserToolsAvailable: true,
+          tools: {
+            servers: [],
+            disabledSkills: [],
+            fingerprint: "",
+            nukoBlockWorkspaceMcpJson: true,
+          },
+        });
+        const mcpJson = (names: ReadonlyArray<string>) =>
+          fileSystem.writeFileString(
+            `${home}/.mcp.json`,
+            JSON.stringify({
+              mcpServers: Object.fromEntries(names.map((name) => [name, { command: name }])),
+            }),
+          );
+        const now = yield* DateTime.now;
+        const turn = (ordinal: number) =>
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make(`attempt-bot-home-reuse:${ordinal}`),
+            text: `Request ${ordinal}`,
+            attachments: [],
+            providerTurnOrdinal: ordinal,
+            runtimePolicy,
+          });
+        yield* mcpJson(["linear"]);
+        yield* harness.runtime.startTurn(turn(1));
+        yield* harness.offerAndWait(turnOneResult);
+        yield* Queue.take(harness.terminalReceipts);
+
+        yield* mcpJson(["linear", "added"]);
+        yield* harness.runtime.startTurn(turn(2));
+        assert.lengthOf(harness.processQueues, 1);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
   );
 
   describe("a model change after a Claude Code update", () => {

@@ -14,13 +14,17 @@ import {
 } from "@t3tools/client-runtime/nuko/standby";
 import {
   nukoBotToolAddition,
+  nukoBotToolHomeRows,
+  nukoBotToolsShowsIntro,
   nukoBotToolPickable,
+  type NukoBotToolRow,
   nukoBotToolRowActions,
   nukoBotToolRowRemoval,
   nukoBotToolRows,
   nukoBotToolRowsOf,
   nukoBotToolSecretCandidate,
   nukoBotToolsEdit,
+  nukoBotToolsShownStandby,
 } from "@t3tools/client-runtime/nuko/bot-tools";
 import {
   type AtomCommandResult,
@@ -35,7 +39,6 @@ import {
   nukoBotToolCheckState,
   type NukoBotToolChoice,
   type NukoBotToolsChange,
-  nukoBotToolsEmpty,
   type NukoBotToolSource,
   nukoIsBot,
   PROVIDER_DISPLAY_NAMES,
@@ -298,11 +301,7 @@ export function NukoBotToolsSection(props: {
       : null,
   );
   const machines = standbyToolMachines(otherMachines.data?.machines ?? [], standbyStatus.data);
-  // With no names left, as when another device removes the last one, there are no machine chips
-  // to pick from, so the section is back on the home, where names are added.
-  const elsewhere = nukoBotToolsEmpty(bot?.botConfig?.tools ?? undefined)
-    ? null
-    : (machines.find((entry) => entry.environmentId === chosen) ?? null);
+  const elsewhere = nukoBotToolsShownStandby(bot?.botConfig, machines, chosen);
   const remote = useEnvironmentQuery(
     isBot && elsewhere !== null
       ? botChatEnvironment.inspectToolsOn({
@@ -443,8 +442,16 @@ export function NukoBotToolsSection(props: {
       : remote.data?.checkedAt == null
         ? nukoBotToolRows(tools, undefined)
         : nukoBotToolRowsOf(remote.data.checks);
-  // Only a Bot with no names shows the intro; a standby that checked none keeps its chips.
-  const intro = elsewhere === null && rows.length === 0;
+  // Home project skills and offered servers are the home's; a standby answers for picked names.
+  const homeRows = elsewhere === null ? nukoBotToolHomeRows(inspection.data?.checks) : [];
+  const offered = elsewhere === null && canWrite ? (inspection.data?.offered ?? []) : [];
+  const intro = nukoBotToolsShowsIntro({
+    onStandby: elsewhere !== null,
+    rows,
+    homeRows,
+    offered,
+    canWrite,
+  });
   const search = query.trim().toLowerCase();
   const filter = (kind: "skill" | "mcpServer", list: ReadonlyArray<NukoBotToolChoice>) =>
     nukoBotToolPickable(tools, kind, list).filter(
@@ -473,7 +480,7 @@ export function NukoBotToolsSection(props: {
   } satisfies Record<NukoBotToolFixButton, boolean>;
   // Adding, removing and fixing act on the Bot's home: its saved names, vault and provider sessions.
   const editable = canWrite && elsewhere === null;
-  const confirmRemove = (row: (typeof rows)[number]) =>
+  const confirmRemove = (row: NukoBotToolRow) =>
     Dialog.confirm({
       title: gt`Remove ${{ name: row.name }} from this Bot?`,
       message: gt`Its sessions start without it.`,
@@ -481,6 +488,77 @@ export function NukoBotToolsSection(props: {
       destructive: true,
       onConfirm: () => save(nukoBotToolRowRemoval(row)),
     });
+
+  /** One row; `own` rows are the Bot's picks, which keep Remove on its home. */
+  const renderRow = (row: NukoBotToolRow, own: boolean) => {
+    const { fix, remove } =
+      elsewhere === null
+        ? nukoBotToolRowActions(row, {
+            activeProviderThreadId: bot.activeProviderThreadId,
+            allowed,
+            canEdit: canWrite && own,
+          })
+        : NO_ROW_ACTIONS;
+    return (
+      <View key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`} className="bg-grouped-card">
+        <ListRowLayout
+          icon={
+            row.check?.status === "missing"
+              ? "exclamationmark.triangle"
+              : row.check?.status === "ready"
+                ? "checkmark.circle.fill"
+                : "wrench.and.screwdriver"
+          }
+          label={row.name}
+          description={[
+            kindLabel(row.kind),
+            row.check === undefined ? null : stateLabel(row.check),
+            row.kind === "secret" && row.check?.status === "missing" ? null : sourceLabel(row.from),
+            row.check === undefined
+              ? null
+              : row.check.status === "missing"
+                ? row.check.detail
+                : arrivalLabel(row.check),
+          ]
+            .filter((part) => part)
+            .join(" · ")}
+        />
+        {row.check === undefined || fix === null ? null : (
+          <View className="items-start gap-2 px-4 pb-2">
+            <NukoBotToolFix
+              // A typed value never carries over to another machine, Bot or secret.
+              key={[
+                props.threadRef.environmentId,
+                props.threadRef.threadId,
+                row.kind,
+                row.name,
+                nukoBotToolSecretName(row.check) ?? "",
+              ].join("\n")}
+              threadRef={props.threadRef}
+              check={row.check}
+              button={fix}
+              activeProviderThreadId={bot.activeProviderThreadId}
+              checkedInstanceId={bot.modelSelection.instanceId}
+              onRemove={() => save(nukoBotToolRowRemoval(row))}
+              onChanged={() => inspection.refresh()}
+            />
+          </View>
+        )}
+        {remove ? (
+          <View className="items-start px-4 pb-2">
+            <Button
+              label={gt`Remove`}
+              accessibilityLabel={gt`Remove ${{ name: row.name }}`}
+              // Beside a fix button, Remove stays the quieter action.
+              tone={fix === null ? "danger" : "text"}
+              size="compact"
+              onPress={() => confirmRemove(row)}
+            />
+          </View>
+        ) : null}
+      </View>
+    );
+  };
 
   return (
     <ListSection
@@ -539,80 +617,22 @@ export function NukoBotToolsSection(props: {
           {gt`No tools on ${{ machine: elsewhere.label }} yet.`}
         </Text>
       ) : null}
-      {rows.map((row) => {
-        const { fix, remove } =
-          elsewhere === null
-            ? nukoBotToolRowActions(row, {
-                activeProviderThreadId: bot.activeProviderThreadId,
-                allowed,
-                canEdit: canWrite,
-              })
-            : NO_ROW_ACTIONS;
-        return (
-          <View
-            key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`}
-            className="bg-grouped-card"
-          >
-            <ListRowLayout
-              icon={
-                row.check?.status === "missing"
-                  ? "exclamationmark.triangle"
-                  : row.check?.status === "ready"
-                    ? "checkmark.circle.fill"
-                    : "wrench.and.screwdriver"
-              }
-              label={row.name}
-              description={[
-                kindLabel(row.kind),
-                row.check === undefined ? null : stateLabel(row.check),
-                row.kind === "secret" && row.check?.status === "missing"
-                  ? null
-                  : sourceLabel(row.from),
-                row.check === undefined
-                  ? null
-                  : row.check.status === "missing"
-                    ? row.check.detail
-                    : arrivalLabel(row.check),
-              ]
-                .filter((part) => part)
-                .join(" · ")}
-            />
-            {row.check === undefined || fix === null ? null : (
-              <View className="items-start gap-2 px-4 pb-2">
-                <NukoBotToolFix
-                  // A typed value never carries over to another machine, Bot or secret.
-                  key={[
-                    props.threadRef.environmentId,
-                    props.threadRef.threadId,
-                    row.kind,
-                    row.name,
-                    nukoBotToolSecretName(row.check) ?? "",
-                  ].join("\n")}
-                  threadRef={props.threadRef}
-                  check={row.check}
-                  button={fix}
-                  activeProviderThreadId={bot.activeProviderThreadId}
-                  checkedInstanceId={bot.modelSelection.instanceId}
-                  onRemove={() => save(nukoBotToolRowRemoval(row))}
-                  onChanged={() => inspection.refresh()}
-                />
-              </View>
-            )}
-            {remove ? (
-              <View className="items-start px-4 pb-2">
-                <Button
-                  label={gt`Remove`}
-                  accessibilityLabel={gt`Remove ${{ name: row.name }}`}
-                  // Beside a fix button, Remove stays the quieter action.
-                  tone={fix === null ? "danger" : "text"}
-                  size="compact"
-                  onPress={() => confirmRemove(row)}
-                />
-              </View>
-            ) : null}
-          </View>
-        );
-      })}
+      {rows.map((row) => renderRow(row, true))}
+      {homeRows.length === 0 ? null : (
+        <Text textRole="footnote" className="px-4 pt-3 pb-1 text-foreground-muted">
+          {gt`From the home project`}
+        </Text>
+      )}
+      {homeRows.map((row) => renderRow(row, false))}
+      {offered.map((choice) => (
+        <ListRow
+          key={`offer:${choice.name}`}
+          icon="plus"
+          label={gt`Add ${{ name: choice.name }}`}
+          description={gt`MCP server from ${{ project: sourceLabel(choice.from) }}`}
+          onPress={() => save(nukoBotToolAddition({ kind: "mcpServer", choice }))}
+        />
+      ))}
       {adding && editable ? (
         <>
           <TextInput

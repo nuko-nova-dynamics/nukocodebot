@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "../baseSchemas.ts";
 import { ProviderInstanceId } from "../providerInstance.ts";
 import { NukoBotProject, nukoSameProject } from "./botProjects.ts";
 
@@ -161,6 +167,11 @@ export const NukoBotToolCheck = Schema.Struct({
   fix: Schema.optional(NukoBotToolFix),
   /** An MCP server's: the Bot secret it needs that Add can save here. */
   secret: Schema.optional(NukoBotSecretName),
+  /**
+   * A skill the Bot has because it is in its home project, not a name it picked. It follows the
+   * project, so it has no fix and is not removed from the Bot. Absent from older servers.
+   */
+  homeProject: Schema.optional(Schema.Literal(true)),
 });
 export type NukoBotToolCheck = typeof NukoBotToolCheck.Type;
 
@@ -322,5 +333,24 @@ export const NukoBotToolsInspection = Schema.Struct({
     skills: Schema.Array(NukoBotToolChoice),
     mcpServers: Schema.Array(NukoBotToolChoice),
   }),
+  /**
+   * The home project's MCP servers the Bot has not picked: offered, never added by themselves.
+   * Absent from older servers.
+   */
+  offered: Schema.optional(Schema.Array(NukoBotToolChoice)),
 });
 export type NukoBotToolsInspection = typeof NukoBotToolsInspection.Type;
+
+/** A project on the asked machine, before a Bot with it as home exists (the New Bot sheet). */
+export const NukoBotProjectToolsInput = Schema.Struct({ projectId: ProjectId });
+export type NukoBotProjectToolsInput = typeof NukoBotProjectToolsInput.Type;
+
+/**
+ * What a Bot with this home project gets and is offered: its skills come along by themselves,
+ * its MCP servers only when the user adds them.
+ */
+export const NukoBotProjectTools = Schema.Struct({
+  skills: Schema.Array(Schema.String),
+  mcpServers: Schema.Array(NukoBotToolChoice),
+});
+export type NukoBotProjectTools = typeof NukoBotProjectTools.Type;
