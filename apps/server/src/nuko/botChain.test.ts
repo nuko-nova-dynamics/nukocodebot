@@ -380,3 +380,24 @@ it.effect("a client needs the providers grant to give a Bot new secret names", (
     assert.deepEqual((yield* t.configOf(id))?.tools, both);
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("marks a Bot named once its title changes, and only then", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* t.create(named("penny"), bot);
+    yield* t.chain(named("penny"), { title: "Bookkeeper" });
+    assert.isUndefined((yield* t.configOf(named("penny")))?.named);
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("nuko:rename-penny"),
+      threadId: named("penny"),
+      title: "Penny",
+    });
+    assert.deepEqual(yield* t.configOf(named("penny")), {
+      ...bot,
+      title: "Bookkeeper",
+      named: true,
+    });
+  }).pipe(Effect.provide(layerTest)),
+);

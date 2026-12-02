@@ -378,6 +378,17 @@ export const nukoBotConfigPatch = (
   command: MetadataUpdate,
 ): { readonly botConfig?: ThreadBotConfig } => {
   if (!nukoIsBot(thread, true)) return {};
+  const patch = nukoChainOrApprovalPatch(thread, command);
+  // A Bot's title changes only to a name Julio gave: his rename, or the Bot setting the name he
+  // told it. Renames carry only the title, so no avatar or mute change is dropped here.
+  if (command.title === undefined || thread.botConfig.named === true) return patch;
+  return { botConfig: { ...(patch.botConfig ?? thread.botConfig), named: true } };
+};
+
+const nukoChainOrApprovalPatch = (
+  thread: Pick<OrchestrationV2AppThread, "lineage"> & { readonly botConfig: ThreadBotConfig },
+  command: MetadataUpdate,
+): { readonly botConfig?: ThreadBotConfig } => {
   if (command.nukoBotChain !== undefined)
     return {
       // The check lets only `messagedAt` arrive with a Nuko change, so it is kept here.
@@ -404,9 +415,13 @@ const ChainBot = Schema.Struct({
   title: Schema.optional(Schema.String),
 });
 
-/** What t3_bot_memory_read adds: the Bot's own title, its place in the chain, projects and goals. */
+/** What t3_bot_memory_read adds: the Bot's own name and title, its place in the chain, projects and goals. */
 export const NukoMemoryReadFields = {
   actsForMe: Schema.optional(Schema.Literal(true)),
+  /** Your own name. */
+  name: Schema.optional(Schema.String),
+  /** Julio gave you `name` when he created you: keep it. */
+  named: Schema.optional(Schema.Literal(true)),
   title: Schema.optional(Schema.String),
   chief: Schema.optional(Schema.Boolean),
   reportsTo: Schema.optional(ChainBot),
@@ -449,6 +464,8 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   const reports = nukoDirectReports(me, roster);
   const scope = yield* McpInvocationContext.McpInvocationContext;
   return {
+    name: me.name,
+    ...(me.botConfig?.named === true ? { named: true as const } : {}),
     ...(me.botConfig?.title === undefined ? {} : { title: me.botConfig.title }),
     ...(nukoChief(roster)?.id === me.id ? { chief: true } : {}),
     ...(manager === undefined ? {} : { reportsTo: chainBot(manager) }),

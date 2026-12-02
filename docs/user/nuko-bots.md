@@ -32,7 +32,8 @@ Bot's area to that Bot and reports up to the Bot it answers to, with ordinary me
 chats.
 
 You name your Bots and give their titles; a Bot never renames itself. A new Bot asks you what it
-looks after and what to call it.
+looks after. If you named it when you created it, it keeps that name; otherwise it also asks what to
+call it.
 
 You can ask a Bot for a new Bot. It asks you a few questions and what to call it, restates the job,
 and creates the new Bot only after you say yes, in reply to your own message. The new Bot reports to

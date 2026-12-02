@@ -123,16 +123,19 @@ export function NewBotRouteScreen() {
     if (!ready || environmentId === null || selection === null) return;
     setPending(true);
     setError(null);
+    const given = name.trim();
+    const nukoChain = {
+      ...(given === "" ? {} : { named: true as const }),
+      ...(home === undefined ? {} : { homeProject: { environmentId, projectId: home.id } }),
+    };
     const result = await create({
       environmentId,
-      // Unnamed, the Bot names itself once it knows its job.
+      // Unnamed, the Bot asks Julio what to call it once it knows its job.
       input: {
-        title: name.trim() === "" ? gt("New Bot") : name.trim(),
+        title: given === "" ? gt("New Bot") : given,
         instructions: "",
         modelSelection: withImplicitFastModeSelection(selection, config?.providers ?? []),
-        ...(home === undefined
-          ? {}
-          : { nukoChain: { homeProject: { environmentId, projectId: home.id } } }),
+        ...(Object.keys(nukoChain).length === 0 ? {} : { nukoChain }),
       },
     });
     setPending(false);
@@ -202,7 +205,7 @@ export function NewBotRouteScreen() {
         </View>
         <ListSection
           title={gt("Name", { $context: "a Bot's name" })}
-          footer={gt("Optional. Without a name, the Bot names itself once it knows its job.")}
+          footer={gt("Optional. Without a name, the Bot asks you what to call it.")}
         >
           <TextInput
             accessibilityLabel={gt("Name", { $context: "a Bot's name" })}

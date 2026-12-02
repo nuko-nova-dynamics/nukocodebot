@@ -82,6 +82,8 @@ export const NukoBotTitle = TrimmedNonEmptyString.check(
  */
 export const NukoBotChainFields = {
   actsForMe: Schema.optional(Schema.Literal(true)),
+  /** Julio gave the Bot its name when he created it, so it keeps that name. */
+  named: Schema.optional(Schema.Literal(true)),
   /** The Bot this one reports to. Absent: it reports to the chief, if there is one. */
   reportsTo: Schema.optional(ThreadId),
   title: Schema.optional(NukoBotTitle),
@@ -160,6 +162,7 @@ export type NukoBotChainUpdate = typeof NukoBotChainUpdate.Type;
 
 export interface NukoChainConfig {
   readonly actsForMe?: true | undefined;
+  readonly named?: true | undefined;
   readonly reportsTo?: string | undefined;
   readonly title?: string | undefined;
   readonly chief?: true | undefined;
@@ -388,6 +391,7 @@ export function nukoBotChainRefusal(input: {
 
 /** A new Bot's place in the chain, given when it is created so its first turn already sees it. */
 export const NukoBotCreateChain = Schema.Struct({
+  named: Schema.optional(Schema.Literal(true)),
   reportsTo: Schema.optional(ThreadId),
   title: Schema.optional(NukoBotTitle),
   /** Must be a project on the machine the Bot is created on. */

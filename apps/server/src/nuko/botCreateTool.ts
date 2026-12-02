@@ -109,6 +109,7 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
       instructions,
       modelSelection: caller.modelSelection,
       nukoChain: {
+        named: true,
         reportsTo: callerId,
         ...(input.title === undefined ? {} : { title: input.title }),
         ...(homeProject === undefined ? {} : { homeProject }),
