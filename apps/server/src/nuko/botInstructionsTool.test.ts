@@ -9,7 +9,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
@@ -188,7 +190,7 @@ describe("t3_bot_instructions", () => {
       const refused = yield* Effect.flip(
         asBot(nukoBotInstructionsAction({ action: "rewrite", text: " \n\n  " })),
       );
-      assert.include(refused.message, "whole new instructions");
+      assert.include(refused.message, "blank");
       assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, "Keep me.\n");
     }).pipe(provide);
   });
@@ -270,6 +272,154 @@ describe("t3_bot_instructions", () => {
       ),
       provide,
     );
+  });
+
+  const nico = [
+    "Look after acme/web.",
+    "Send Julio a summary every evening.",
+    "Ask before any deploy.",
+    "Reply in Spanish.",
+    "Behest design: brushed metal.",
+  ].join("\n");
+  const withChat = Effect.provide(
+    Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+      Layer.provide(SqlitePersistence.layerMemory),
+    ),
+  );
+  const cards = Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+    return state._tag === "Some" ? state.value.proposals : [];
+  });
+
+  it.effect("changes one line with edits and keeps every other line", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
+      const edit = { oldText: "brushed metal", newText: "glass, premium" };
+
+      yield* asBot(nukoBotInstructionsAction({ action: "propose", edits: [edit] }));
+      const [card] = yield* cards;
+      assert.deepStrictEqual(
+        { removed: card?.removed, added: card?.added, removes: card?.removes },
+        {
+          removed: ["Behest design: brushed metal."],
+          added: ["Behest design: glass, premium."],
+          removes: undefined,
+        },
+      );
+      assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, `${nico}\n`);
+
+      const rewritten = yield* asBot(
+        nukoBotInstructionsAction({ action: "rewrite", edits: [edit] }),
+      );
+      assert.strictEqual(
+        rewritten.instructions,
+        `${nico.replace("brushed metal", "glass, premium")}\n`,
+      );
+    }).pipe(withChat, provide);
+  });
+
+  it.effect("refuses edits that do not match one place, or that come with text", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
+      const refusal = (input: Parameters<typeof nukoBotInstructionsAction>[0]) =>
+        Effect.flip(asBot(nukoBotInstructionsAction(input))).pipe(Effect.map((e) => e.message));
+      assert.include(
+        yield* refusal({ action: "rewrite", edits: [{ oldText: "chrome", newText: "glass" }] }),
+        "not in your instructions",
+      );
+      assert.include(
+        yield* refusal({ action: "rewrite", edits: [{ oldText: ".\n", newText: "!\n" }] }),
+        "more than once",
+      );
+      assert.include(
+        yield* refusal({
+          action: "propose",
+          text: "Look after acme/web.",
+          edits: [{ oldText: "Reply in Spanish.", newText: "" }],
+        }),
+        "not both",
+      );
+      assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, `${nico}\n`);
+    }).pipe(withChat, provide);
+  });
+
+  it.effect("refuses a whole text that drops most lines unless replaceAll says so", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
+      // The 2026-12-02 mistake: one changed paragraph sent as the whole instructions.
+      const oneParagraph = "Behest design: glass, premium, not brushed metal.";
+      for (const action of ["propose", "rewrite"] as const) {
+        const refused = yield* Effect.flip(
+          asBot(nukoBotInstructionsAction({ action, text: oneParagraph })),
+        );
+        assert.include(refused.message, "remove 5 of the 5 lines");
+        assert.include(refused.message, "edits");
+      }
+      assert.deepStrictEqual(yield* cards, []);
+      assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, `${nico}\n`);
+
+      // Nor does saving the same lines with other line endings.
+      yield* asBot(
+        nukoBotInstructionsAction({ action: "propose", text: nico.replaceAll("\n", "\r\n") }),
+      );
+      assert.isUndefined((yield* cards)[0]?.removes);
+
+      // Moving lines removes none of them.
+      const reordered = nico.split("\n").reverse().join("\n");
+      yield* asBot(nukoBotInstructionsAction({ action: "propose", text: reordered }));
+      assert.isUndefined((yield* cards)[0]?.removes);
+
+      // A rewrite that keeps most lines needs no flag.
+      const kept = `${nico.replace("every evening", "on Fridays")}\nKeep it short.`;
+      yield* asBot(nukoBotInstructionsAction({ action: "rewrite", text: kept }));
+      assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, `${kept}\n`);
+
+      yield* asBot(
+        nukoBotInstructionsAction({ action: "propose", text: oneParagraph, replaceAll: true }),
+      );
+      const [card] = yield* cards;
+      assert.deepStrictEqual(card?.removes, { lines: 6, of: 6 });
+    }).pipe(withChat, provide);
+  });
+
+  it.effect("outdates an open card when the instructions are saved under it", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
+      yield* asBot(
+        nukoBotInstructionsAction({
+          action: "propose",
+          edits: [{ oldText: "Reply in Spanish.", newText: "Reply in English." }],
+        }),
+      );
+      // One subscription across the save, so the rewrite's own hook must send the change.
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const subscribed = yield* Deferred.make<void>();
+      const updates = yield* chat.subscribe(botId).pipe(
+        Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(subscribed);
+      yield* asBot(
+        nukoBotInstructionsAction({
+          action: "rewrite",
+          edits: [{ oldText: "brushed metal", newText: "glass" }],
+        }),
+      );
+      const [first, second] = yield* Fiber.join(updates);
+      assert.strictEqual(first?.proposals[0]?.status, "open");
+      assert.strictEqual(second?.proposals[0]?.status, "outdated");
+    }).pipe(withChat, provide);
   });
 
   it.effect("lists only the newest 20 versions", () => {

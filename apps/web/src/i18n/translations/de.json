@@ -22847,6 +22847,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Entfernt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Zeilen seiner Anweisungen."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Aktualisieren",
   "870af6b844cabc9f": [

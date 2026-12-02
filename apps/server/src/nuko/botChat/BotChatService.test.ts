@@ -117,6 +117,44 @@ it.effect("does not apply a proposal after the instructions changed under it", (
   }).pipe(withChat()),
 );
 
+it.effect("shows a card outdated once its instructions changed where no hook saw it", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const file = yield* preferences;
+    yield* file.write(before);
+    yield* chat.propose({ botThreadId: botId, base: before, proposed: after, reason: "" });
+    // Saved by Julio's own editor, or before this server had the hook: the card is left open.
+    yield* file.write(`${before}Reply in Spanish.\n`);
+    const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+    assert.strictEqual(state._tag === "Some" ? state.value.proposals[0]?.status : null, "outdated");
+  }).pipe(withChat()),
+);
+
+it.effect("refuses a proposal whose base is no longer the instructions", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const file = yield* preferences;
+    yield* file.write(before);
+    const valid = yield* chat.propose({
+      botThreadId: botId,
+      base: before,
+      proposed: after,
+      reason: "",
+    });
+    // Read before a save the Bot's other call made: it must not open, or close the valid card.
+    const late = yield* Effect.flip(
+      chat.propose({ botThreadId: botId, base: "Old text.\n", proposed: after, reason: "" }),
+    );
+    assert.include(late.message, "changed");
+    const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+    const cards = state._tag === "Some" ? state.value.proposals : [];
+    assert.deepStrictEqual(
+      cards.map((card) => [card.proposalId, card.status]),
+      [[valid, "open"]],
+    );
+  }).pipe(withChat()),
+);
+
 it.effect("never writes instructions a card ends up not allowing, however clicks interleave", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
@@ -134,7 +172,10 @@ it.effect("never writes instructions a card ends up not allowing, however clicks
         [
           chat.decide({ threadId: botId, proposalId, decision: "update" }),
           chat.decide({ threadId: botId, proposalId, decision: "dismiss" }),
-          chat.propose({ botThreadId: botId, base: before, proposed: before, reason: "" }),
+          // Refused once the Update lands first: its base is gone.
+          chat
+            .propose({ botThreadId: botId, base: before, proposed: before, reason: "" })
+            .pipe(Effect.exit),
         ],
         { concurrency: "unbounded" },
       );

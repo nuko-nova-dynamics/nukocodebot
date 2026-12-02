@@ -22882,6 +22882,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Supprime ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " des ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " lignes de ses instructions."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Mettre à jour",
   "870af6b844cabc9f": [

@@ -14100,6 +14100,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Usuwa ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " wierszy swoich instrukcji."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Nie udało się zmienić modelu Bota",
   "f3053df2ecad8b42": "Zastanawia się",

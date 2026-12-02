@@ -5,7 +5,7 @@ export const lines = (text: string) => text.split("\n").filter((line) => line.tr
 const MAX_TABLE_CELLS = 1_000_000;
 
 /** Each side's lines the other lacks, counting repeats, in order. No common-order matching. */
-const countDiff = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) => {
+export const countDiff = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) => {
   const without = (from: ReadonlyArray<string>, other: ReadonlyArray<string>) => {
     const left = new Map<string, number>();
     for (const line of other) left.set(line, (left.get(line) ?? 0) + 1);

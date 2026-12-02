@@ -12861,6 +12861,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Removes ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " lines of its instructions."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Could not switch the Bot's model",
   "f3053df2ecad8b42": "Thinking it through",

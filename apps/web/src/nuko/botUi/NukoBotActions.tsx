@@ -315,6 +315,14 @@ function ProposalCard(props: {
           </T>
         </span>
       </div>
+      {proposal?.removes === undefined ? null : (
+        <p className="font-medium text-destructive-foreground">
+          <T>
+            Removes <Var>{proposal.removes.lines}</Var> of <Var>{proposal.removes.of}</Var> lines of
+            its instructions.
+          </T>
+        </p>
+      )}
       {props.event.reason === "" ? null : (
         <p className="text-foreground/90">{props.event.reason}</p>
       )}

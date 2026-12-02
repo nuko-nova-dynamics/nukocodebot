@@ -13103,6 +13103,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Entfernt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " Zeilen seiner Anweisungen."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Das Modell des Bots konnte nicht gewechselt werden",
   "f3053df2ecad8b42": "Denkt nach",

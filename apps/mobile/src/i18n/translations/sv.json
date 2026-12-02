@@ -12934,6 +12934,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Tar bort ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " rader i sina instruktioner."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Det gick inte att byta Botens modell",
   "f3053df2ecad8b42": "Tänker efter",

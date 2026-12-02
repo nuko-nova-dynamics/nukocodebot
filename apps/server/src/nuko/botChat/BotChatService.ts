@@ -16,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
@@ -25,6 +26,7 @@ import * as Stream from "effect/Stream";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
+import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { nukoClip } from "./clip.ts";
 import { recordMessageSeen } from "./seen.ts";
@@ -44,6 +46,7 @@ import {
   findSave,
   insertProposal,
   insertSave,
+  listOpenProposals,
   listProposals,
   listSaves,
   type ProposalRow,
@@ -71,6 +74,8 @@ export class NukoBotChat extends Context.Service<
     readonly decide: (
       input: NukoProposalDecideInput,
     ) => Effect.Effect<NukoInstructionsProposal, NukoBotChatError>;
+    /** The Bot's instructions were saved: cards proposed against other text become outdated. */
+    readonly instructionsChanged: (botThreadId: ThreadId) => Effect.Effect<void, NukoBotChatError>;
     /** A new id for a save, to pass to the engines and, when Julio can undo it, to record. */
     readonly newSaveId: Effect.Effect<string, NukoBotChatError>;
     readonly recordSave: (input: {
@@ -95,6 +100,17 @@ export class NukoBotChat extends Context.Service<
   }
 >()("t3/nuko/botChat/BotChatService/NukoBotChat") {}
 
+/** After a save to a Bot's instructions: marks its cards built on other text outdated. */
+export const nukoSettleInstructionCards = (botThreadId: ThreadId) =>
+  Effect.serviceOption(NukoBotChat).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.void,
+        onSome: (chat) => chat.instructionsChanged(botThreadId).pipe(Effect.ignore),
+      }),
+    ),
+  );
+
 // What a decided card lists; the proposal itself keeps every line.
 const MAX_CARD_LINES = 10;
 const MAX_CARD_LINE_CHARS = 300;
@@ -110,6 +126,7 @@ const proposalOf = (row: ProposalRow): NukoInstructionsProposal => {
   const removed = parseList<string>(row.removed_json);
   const added = parseList<string>(row.added_json);
   const open = row.status === "open";
+  const removal = nukoInstructionsRemoval(row.base_text, row.proposed_text);
   const clipped =
     !open &&
     (removed.length > MAX_CARD_LINES ||
@@ -122,6 +139,7 @@ const proposalOf = (row: ProposalRow): NukoInstructionsProposal => {
     removed: open ? removed : clipLines(removed),
     added: open ? added : clipLines(added),
     ...(clipped ? { clipped: true } : {}),
+    ...(nukoRemovesMost(removal) ? { removes: removal } : {}),
     status: row.status,
     decidedAt: row.decided_at,
   };
@@ -186,6 +204,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       Effect.gen(function* () {
         // Subscribe before the first read so a change in between is not lost.
         const subscription = yield* PubSub.subscribe(changed);
+        // Catches saves made where no hook runs, such as Julio's own editor or an older server.
+        yield* instructionsChanged(threadId).pipe(Effect.ignore);
         return Stream.concat(
           Stream.make(threadId),
           Stream.fromSubscription(subscription).pipe(Stream.filter((id) => id === threadId)),
@@ -213,6 +233,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const proposeUnlocked = Effect.fn("NukoBotChat.propose")(function* (
     input: Parameters<NukoBotChat["Service"]["propose"]>[0],
   ) {
+    // Under the Bot's lock, so a save and its sweep cannot land between this check and the insert.
+    if ((yield* readPreferences(input.botThreadId)) !== input.base) {
+      return yield* failure(
+        "Your instructions changed while you were proposing. Read them again with t3_bot_memory_read and retry.",
+      );
+    }
     const proposalId = yield* newId;
     const at = yield* now;
     const diff = lineDiff(lines(input.base), lines(input.proposed));
@@ -242,6 +268,40 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       path.resolve(baseDir, "bots"),
       BotService.memoryFolderName(threadId),
       "preferences.md",
+    );
+
+  const readPreferences = (botThreadId: ThreadId) =>
+    fileSystem.readFileString(preferencesPath(botThreadId)).pipe(
+      Effect.catchTags({
+        PlatformError: (error) =>
+          error.reason._tag === "NotFound" ? Effect.succeed("") : Effect.fail(error),
+      }),
+      Effect.mapError(unreadable),
+    );
+
+  const settleStaleUnlocked = Effect.fn("NukoBotChat.settleStale")(function* (
+    botThreadId: ThreadId,
+  ) {
+    const open = yield* listOpenProposals(sql, botThreadId).pipe(Effect.mapError(unreadable));
+    if (open.length === 0) return false;
+    const current = yield* readPreferences(botThreadId);
+    const at = yield* now;
+    let settled = false;
+    for (const row of open) {
+      if (row.base_text === current) continue;
+      settled =
+        (yield* decideProposalRow(sql, row.proposal_id, "outdated", at).pipe(
+          Effect.mapError(unreadable),
+        )) || settled;
+    }
+    return settled;
+  });
+  const settleStale = (botThreadId: ThreadId) =>
+    settleStaleUnlocked(botThreadId).pipe(oneAtATime(botThreadId));
+
+  const instructionsChanged: NukoBotChat["Service"]["instructionsChanged"] = (botThreadId) =>
+    settleStale(botThreadId).pipe(
+      Effect.flatMap((settled) => (settled ? notify(botThreadId) : Effect.void)),
     );
 
   const decide: NukoBotChat["Service"]["decide"] = (input) =>
@@ -384,6 +444,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     sidebarLayout,
     setSidebarLayout,
     propose,
+    instructionsChanged,
     decide,
     newSaveId: newId,
     recordSave,

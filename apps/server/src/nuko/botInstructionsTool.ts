@@ -16,7 +16,7 @@ import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { NukoBotChat } from "./botChat/BotChatService.ts";
+import { NukoBotChat, nukoSettleInstructionCards } from "./botChat/BotChatService.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoCallerTurn as callerTurn } from "./callerTurn.ts";
 import { lineDiff, lines } from "./lineDiff.ts";
@@ -24,13 +24,44 @@ import {
   nukoListInstructionsVersions,
   nukoReadInstructionsVersion,
   nukoStorePreferences,
+  nukoStorePreferencesIf,
 } from "./botInstructionsVersions.ts";
+import {
+  nukoApplyInstructionsEdits,
+  nukoInstructionsRemoval,
+  nukoRemovesMost,
+} from "./instructionsChange.ts";
+
+const Edit = Schema.Struct({
+  oldText: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(BOT_FILE_MAX_CHARS),
+  ).annotate({
+    description: "Copied exactly from your current instructions; it must appear in them once.",
+  }),
+  newText: Schema.String.check(Schema.isMaxLength(BOT_FILE_MAX_CHARS)).annotate({
+    description: "What replaces it. Empty deletes it.",
+  }),
+});
 
 const Parameters = Schema.Struct({
   action: Schema.Literals(["rewrite", "propose", "versions", "restore"]),
+  edits: Schema.optional(
+    Schema.Array(Edit).check(Schema.isMinLength(1), Schema.isMaxLength(20)).annotate({
+      description:
+        "rewrite, propose: changes to some lines of your current instructions, applied in order. Everything else stays as it is.",
+    }),
+  ),
   text: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(BOT_FILE_MAX_CHARS)).annotate({
-      description: "rewrite, propose: the whole new instructions, in Julio's terms.",
+      description:
+        "rewrite, propose: the whole new instructions in Julio's terms, every line you keep included. To change some lines, send edits instead.",
+    }),
+  ),
+  replaceAll: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "rewrite, propose: true only when you mean to drop more than half of your instructions' lines.",
     }),
   ),
   reason: Schema.optional(
@@ -50,6 +81,15 @@ const Version = Schema.Struct({
   firstLine: Schema.String,
 });
 
+const Success = Schema.Struct({
+  instructions: Schema.optional(Schema.String),
+  versions: Schema.optional(Schema.Array(Version)),
+  /** Shown to Julio in the chat as the Bot's message, like send_to_user. */
+  sentMessage: Schema.optional(Schema.String),
+  next: Schema.optional(Schema.String),
+  ...NukoChatOutputFields,
+});
+
 /** Listed to Bots only, like upstream's t3_bot_ tools. */
 export const NukoBotInstructions = Tool.make("t3_bot_instructions", {
   failure: OrchestratorMcpFailure,
@@ -63,16 +103,9 @@ export const NukoBotInstructions = Tool.make("t3_bot_instructions", {
     Path.Path,
   ],
   description:
-    "Your instructions (preferences.md). rewrite replaces them whole, so you can merge, reword and drop lines; the replaced text is kept as a version. propose shows Julio the change as a card with Update and Not now and changes nothing until he picks Update. versions lists the saved versions, newest first; restore puts one back.",
+    "Your instructions (preferences.md). rewrite saves a change now and keeps the replaced text as a version. propose shows Julio the change as a card with Update and Not now and changes nothing until he picks Update. Both take edits or text. To change some lines, send edits: each oldText copied exactly from your instructions, with its newText. text replaces them whole, so send it only to merge or reword most of them, with every line you keep; a change that drops more than half the lines also needs replaceAll. versions lists the saved versions, newest first; restore puts one back.",
   parameters: Parameters,
-  success: Schema.Struct({
-    instructions: Schema.optional(Schema.String),
-    versions: Schema.optional(Schema.Array(Version)),
-    /** Shown to Julio in the chat as the Bot's message, like send_to_user. */
-    sentMessage: Schema.optional(Schema.String),
-    next: Schema.optional(Schema.String),
-    ...NukoChatOutputFields,
-  }),
+  success: Success,
 })
   .annotate(Tool.Title, "Change your instructions")
   .annotate(Tool.Readonly, false)
@@ -142,6 +175,19 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
   );
   const unreadable = () => failure("Your instructions could not be read.");
   const turn = yield* callerTurn(threads, callerId);
+  /** What Julio is told about a saved change: by the Bot in his own turn, else by a notice. */
+  const saved = (before: string, next: string) =>
+    callerTurn(threads, callerId).pipe(
+      Effect.map((now): typeof Success.Type =>
+        turn.byJulio && now.runId === turn.runId
+          ? { instructions: next, next: "Tell Julio in one line what you changed." }
+          : {
+              instructions: next,
+              sentMessage: nukoInstructionsChangeNotice(before, next),
+              next: "Julio was shown this change in your chat. Do not send it again.",
+            },
+      ),
+    );
 
   if (input.action === "versions") {
     const versions = yield* nukoListInstructionsVersions(files, preferencesPath).pipe(
@@ -150,13 +196,12 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
     return { versions };
   }
 
-  if (input.action === "propose") {
-    if (input.text === undefined || input.text.trim() === "") {
-      return yield* failure("propose needs the whole new instructions as text.");
+  const chat = yield* Effect.serviceOption(NukoBotChat);
+
+  if (input.action === "rewrite" || input.action === "propose") {
+    if (input.action === "propose" && Option.isNone(chat)) {
+      return yield* failure("This server cannot show proposals.");
     }
-    const chat = yield* Effect.serviceOption(NukoBotChat);
-    if (Option.isNone(chat)) return yield* failure("This server cannot show proposals.");
-    const proposed = input.text.endsWith("\n") ? input.text : `${input.text}\n`;
     const current = yield* files.fileSystem.readFileString(preferencesPath).pipe(
       Effect.catchTags({
         PlatformError: (error) =>
@@ -164,49 +209,89 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
       }),
       Effect.mapError(unreadable),
     );
-    if (current === proposed) return { instructions: current, next: "Nothing to propose." };
-    const reason = nukoClip(input.reason ?? "", 300);
-    const proposalId = yield* chat.value
-      .propose({ botThreadId: callerId, base: current, proposed, reason })
-      .pipe(Effect.mapError((error) => failure(error.message)));
-    return {
-      nukoChat: { kind: "instructions" as const, proposalId, reason },
-      next: "Julio sees the change with Update and Not now in your chat. Do not apply it yourself; your instructions stay as they are until he picks Update.",
-    };
-  }
-
-  let next: string;
-  if (input.action === "rewrite") {
-    if (input.text === undefined || input.text.trim() === "") {
-      return yield* failure("rewrite needs the whole new instructions as text.");
+    const change = changedText(input, current);
+    if ("error" in change) return yield* failure(change.error);
+    const next = change.text;
+    if (next === current) {
+      return {
+        instructions: current,
+        next: input.action === "propose" ? "Nothing to propose." : "Nothing changed.",
+      };
     }
-    next = input.text.endsWith("\n") ? input.text : `${input.text}\n`;
-  } else {
-    if (input.version === undefined) {
-      return yield* failure("restore needs a version from action versions.");
+    const removal = nukoInstructionsRemoval(current, next);
+    if (nukoRemovesMost(removal) && input.replaceAll !== true) {
+      return yield* failure(
+        `This would remove ${removal.lines} of the ${removal.of} lines in your instructions. To change some lines, send edits with oldText and newText instead of text. Only if you mean to drop that much, call again with replaceAll: true.`,
+      );
     }
-    const saved = yield* nukoReadInstructionsVersion(files, preferencesPath, input.version).pipe(
+    if (input.action === "propose" && Option.isSome(chat)) {
+      const reason = nukoClip(input.reason ?? "", 300);
+      const proposalId = yield* chat.value
+        .propose({ botThreadId: callerId, base: current, proposed: next, reason })
+        .pipe(Effect.mapError((error) => failure(error.message)));
+      return {
+        nukoChat: { kind: "instructions" as const, proposalId, reason },
+        next: "Julio sees the change with Update and Not now in your chat. Do not apply it yourself; your instructions stay as they are until he picks Update.",
+      };
+    }
+    const written = yield* nukoStorePreferencesIf(files, preferencesPath, current, next).pipe(
       Effect.mapError(unreadable),
     );
-    if (saved === null) {
-      return yield* failure(`No version ${input.version}. List them with action versions.`);
+    if (!written) {
+      return yield* failure(
+        "Your instructions changed while you were changing them. Read them again with t3_bot_memory_read and retry.",
+      );
     }
-    next = saved;
+    yield* nukoSettleInstructionCards(callerId);
+    return yield* saved(current, next);
   }
 
-  const before =
-    (yield* nukoStorePreferences(files, preferencesPath, next).pipe(Effect.mapError(unreadable))) ??
-    "";
-  if (before === next) return { instructions: next, next: "Nothing changed." };
-  const stillSameRun = (yield* callerTurn(threads, callerId)).runId === turn.runId;
-  if (turn.byJulio && stillSameRun) {
-    return { instructions: next, next: "Tell Julio in one line what you changed." };
+  if (input.version === undefined) {
+    return yield* failure("restore needs a version from action versions.");
   }
-  return {
-    instructions: next,
-    sentMessage: nukoInstructionsChangeNotice(before, next),
-    next: "Julio was shown this change in your chat. Do not send it again.",
-  };
+  const restored = yield* nukoReadInstructionsVersion(files, preferencesPath, input.version).pipe(
+    Effect.mapError(unreadable),
+  );
+  if (restored === null) {
+    return yield* failure(`No version ${input.version}. List them with action versions.`);
+  }
+  const before =
+    (yield* nukoStorePreferences(files, preferencesPath, restored).pipe(
+      Effect.mapError(unreadable),
+    )) ?? "";
+  if (before === restored) return { instructions: restored, next: "Nothing changed." };
+  yield* nukoSettleInstructionCards(callerId);
+  return yield* saved(before, restored);
 });
+
+/** The instructions a rewrite or proposal asks for: `edits` applied to `current`, or `text`. */
+const changedText = (
+  input: typeof Parameters.Type,
+  current: string,
+): { readonly text: string } | { readonly error: string } => {
+  if (input.edits !== undefined && input.text !== undefined) {
+    return { error: "Send edits or text, not both." };
+  }
+  let next: string;
+  if (input.edits !== undefined) {
+    const edited = nukoApplyInstructionsEdits(current, input.edits);
+    if ("error" in edited) return edited;
+    next = edited.text;
+  } else if (input.text !== undefined) {
+    next = input.text;
+  } else {
+    return {
+      error: `${input.action} needs edits (to change some lines) or text (the whole new instructions).`,
+    };
+  }
+  if (next.trim() === "") return { error: "That would leave your instructions blank." };
+  const text = next.endsWith("\n") ? next : `${next}\n`;
+  if (text.length > BOT_FILE_MAX_CHARS) {
+    return {
+      error: `That would make your instructions longer than ${BOT_FILE_MAX_CHARS} characters.`,
+    };
+  }
+  return { text };
+};
 
 export const nukoBotInstructionsHandler = McpToolAccess.actsAsCaller(nukoBotInstructionsAction);

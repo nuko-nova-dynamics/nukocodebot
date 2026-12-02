@@ -88,6 +88,8 @@ export const NukoInstructionsProposal = Schema.Struct({
   decidedAt: Schema.NullOr(IsoDateTime),
   /** A decided card lists only the start of the change. An open one lists every line. */
   clipped: Schema.optional(Schema.Boolean),
+  /** Set when the change drops most of the instructions: `lines` of the `of` non-blank lines. */
+  removes: Schema.optional(Schema.Struct({ lines: Schema.Number, of: Schema.Number })),
 });
 export type NukoInstructionsProposal = typeof NukoInstructionsProposal.Type;
 

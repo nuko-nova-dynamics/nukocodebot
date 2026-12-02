@@ -13106,6 +13106,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Supprime ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " des ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " lignes de ses instructions."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Impossible de changer le modèle du Bot",
   "f3053df2ecad8b42": "Réflexion en cours",

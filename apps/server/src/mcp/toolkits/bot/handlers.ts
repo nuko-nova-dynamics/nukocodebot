@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 
 import * as BotService from "../../../bots/BotService.ts";
 import { nukoMemoryReadChain } from "../../../nuko/botChain.ts"; // nuko:
+import { nukoSettleInstructionCards } from "../../../nuko/botChat/BotChatService.ts"; // nuko:
 import { nukoBotHandlers } from "../../../nuko/botTools.ts"; // nuko:
 import { readingBotOf } from "../../../nuko/routines/heartbeatCaller.ts"; // nuko:
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts"; // nuko:
@@ -133,6 +134,7 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
     Effect.gen(function* () {
       const { bots, threadId } = yield* callerBot;
       yield* bots.appendPreference({ threadId, text }).pipe(Effect.mapError(botFailure));
+      yield* nukoSettleInstructionCards(threadId); // nuko: an open card's base text is gone
       return { saved: true };
     }),
   ),

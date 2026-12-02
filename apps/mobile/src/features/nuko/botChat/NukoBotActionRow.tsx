@@ -484,6 +484,14 @@ function ProposalCard(props: {
           Suggestion from <Var>{props.botName}</Var>
         </T>
       </CardTitle>
+      {proposal?.removes === undefined ? null : (
+        <Text className="font-sans text-sm font-medium text-danger-foreground">
+          <T>
+            Removes <Var>{proposal.removes.lines}</Var> of <Var>{proposal.removes.of}</Var> lines of
+            its instructions.
+          </T>
+        </Text>
+      )}
       {props.event.reason === "" ? null : (
         <Text className="font-sans text-sm text-foreground">{props.event.reason}</Text>
       )}

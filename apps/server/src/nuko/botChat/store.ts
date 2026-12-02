@@ -115,6 +115,12 @@ export const supersedeOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId, 
     WHERE bot_thread_id = ${bot} AND status = 'open'
   `.pipe(Effect.asVoid);
 
+export const listOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<Pick<ProposalRow, "proposal_id" | "base_text">>`
+    SELECT proposal_id, base_text FROM nuko_instruction_proposals
+    WHERE bot_thread_id = ${bot} AND status = 'open'
+  `;
+
 export const listProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<ProposalRow>`
     SELECT * FROM nuko_instruction_proposals WHERE bot_thread_id = ${bot}

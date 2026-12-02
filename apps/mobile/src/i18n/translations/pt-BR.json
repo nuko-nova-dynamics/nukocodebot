@@ -13061,6 +13061,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Remove ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " linhas das suas instruções."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Não foi possível mudar o modelo do Bot",
   "f3053df2ecad8b42": "Pensando no assunto",

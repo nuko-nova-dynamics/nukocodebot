@@ -22783,6 +22783,19 @@
       "v": "v"
     }
   ],
+  "59573b3c35d93663": [
+    "Remove ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " linhas das suas instruções."
+  ],
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Atualizar",
   "870af6b844cabc9f": [
