@@ -72,7 +72,10 @@ import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/too
 import { nukoWorkerTurnInstructions } from "../../packages/provider-core/src/nuko/workerInstructions.ts"; // nuko:
 import { nukoRenderBotTurnNote } from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
 import { withBotInstructions } from "../../apps/server/src/bots/botInstructions.ts";
-import { nukoCarriedSkillsNote } from "../../apps/server/src/nuko/botTools/resolve.ts"; // nuko:
+import {
+  nukoCarriedSkillsNote,
+  nukoUnavailableToolsNote,
+} from "../../apps/server/src/nuko/botTools/resolve.ts"; // nuko:
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
@@ -456,6 +459,16 @@ export const McpToolUseCase = Schema.Struct({
         Schema.Struct({ speaker: Schema.Literals(["user", "agent", "bot"]), text: Schema.String }),
       ),
     }),
+  ), // nuko:
+  /** A Bot's own names missing on this machine, listed in its turn as Nuko lists them. */
+  nukoMissingTools: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        kind: Schema.Literals(["skill", "mcpServer", "secret"]),
+        name: Schema.String,
+        detail: Schema.String,
+      }),
+    ),
   ), // nuko:
   /** A Bot's skills its provider can't load itself, listed in its turn as Nuko lists them. */
   nukoCarriedSkills: Schema.optional(
@@ -1378,16 +1391,25 @@ export const buildMessages = (sample: Sample) => {
       : testCase.promptContext === undefined
         ? testCase.prompt
         : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
-  const carriedNote =
+  const carriedNote = [
+    testCase.nukoMissingTools === undefined
+      ? undefined
+      : nukoUnavailableToolsNote(
+          testCase.nukoMissingTools.map((check) => ({ ...check, status: "missing" as const })),
+          null,
+        ),
     testCase.nukoCarriedSkills === undefined
       ? undefined
       : nukoCarriedSkillsNote(
           testCase.nukoCarriedSkills.map((skill) => ({ ...skill, userInvokedOnly: false })),
-        );
+        ),
+  ]
+    .filter((note): note is string => note !== undefined)
+    .join("\n\n");
   const botText =
     testCase.setup.bot === undefined
       ? userText
-      : carriedNote === undefined
+      : carriedNote === ""
         ? withBotInstructions(userText)
         : `${withBotInstructions(userText)}\n\n${carriedNote}`; // nuko:
   const standbyContext =

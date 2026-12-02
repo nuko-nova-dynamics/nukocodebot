@@ -3278,7 +3278,7 @@
   "dc05ec30985f41b7": "Suchen oder Namen eines Geheimnisses eingeben",
   "60924f07981c4c7c": "Skills und MCP-Server suchen",
   "088b2bffca69b014": "Geheimnis {name} hinzufügen",
-  "9a05d5e748fbbbc9": "{count, plural, one {{count} Name fehlt} other {{count} Namen fehlen}} auf {machine}, daher starten die Sitzungen dort nicht.",
+  "0af769fc3f396e96": "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
   "a553be36e93303cd": "Bereit",
   "ccbcbf167f63e7fe": "Fehlt",
   "2ffc366d6a7f88db": "{name} entfernen",

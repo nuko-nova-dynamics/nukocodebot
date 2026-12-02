@@ -3277,7 +3277,7 @@
   "dc05ec30985f41b7": "Sök eller skriv namnet på en hemlighet",
   "60924f07981c4c7c": "Sök färdigheter och MCP-servrar",
   "088b2bffca69b014": "Lägg till hemligheten {name}",
-  "9a05d5e748fbbbc9": "{count, plural, one {{count} namn saknas} other {{count} namn saknas}} på {machine}, så dess sessioner startar inte där.",
+  "0af769fc3f396e96": "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
   "a553be36e93303cd": "Redo",
   "ccbcbf167f63e7fe": "Saknas",
   "2ffc366d6a7f88db": "Ta bort {name}",

@@ -8,12 +8,17 @@ import type {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import { nukoIsBot } from "@t3tools/contracts";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { nukoCarriedSkillsNote, type NukoResolvedBotTools } from "./resolve.ts";
+import {
+  nukoCarriedSkillsNote,
+  type NukoResolvedBotTools,
+  nukoUnavailableToolsNote,
+} from "./resolve.ts";
 
 export interface NukoPreparedBotTools extends NukoResolvedBotTools {
   /** The folder to add to the session so Claude loads the linked skills; absent when none. */
@@ -53,6 +58,8 @@ export class NukoBotToolsService extends Context.Service<
       tools: McpProviderSessionTools,
       providerInstanceId?: ProviderInstanceId,
     ) => Effect.Effect<McpProviderSessionTools>;
+    /** What the Bot's live session opened with, which it keeps until it restarts. */
+    readonly openedWith: (threadId: ThreadId) => Effect.Effect<NukoPreparedBotTools | undefined>;
     /** One skill Nuko carries for the Bot, its text read fresh from its folder. */
     readonly loadSkill: (
       threadId: ThreadId,
@@ -79,19 +86,37 @@ export const nukoBotSessionTools = (
     : service.value.sessionTools(threadId, tools, providerInstanceId);
 
 /**
- * For a Bot's turn on this machine: why it must not start, or null, and the note listing the skills
- * Nuko carries because the provider can't load them itself.
+ * The note for a Bot's turn on this machine: its own names missing here and why, and the skills
+ * Nuko carries because the provider can't load them itself. The turn starts either way.
  */
 export const nukoBotToolsTurn = (
   service: Option.Option<NukoBotToolsService["Service"]>,
   thread: OrchestrationV2AppThread,
   modelSelection: ModelSelection,
+  /** Whether the turn reuses a live session, which keeps the tools it opened with. */
+  sessionLive: Effect.Effect<boolean>,
 ) =>
-  Option.isNone(service)
-    ? Effect.succeed({ refusal: null, skillsNote: undefined })
-    : service.value.prepare(thread, modelSelection).pipe(
-        Effect.map((prepared) => ({
-          refusal: prepared.refusal,
-          skillsNote: nukoCarriedSkillsNote(prepared.carriedSkills),
-        })),
+  Option.isNone(service) || !nukoIsBot(thread, true)
+    ? Effect.succeed({ note: undefined })
+    : sessionLive.pipe(
+        Effect.flatMap((live) =>
+          live
+            ? service.value.openedWith(thread.id).pipe(
+                Effect.filterOrElse(
+                  (opened): opened is NukoPreparedBotTools => opened !== undefined,
+                  () => service.value.prepare(thread, modelSelection),
+                ),
+              )
+            : service.value.prepare(thread, modelSelection),
+        ),
+        Effect.map((prepared) => {
+          const notes = [
+            nukoUnavailableToolsNote(
+              prepared.checks,
+              prepared.checks.some((check) => check.status === "missing") ? null : prepared.refusal,
+            ),
+            nukoCarriedSkillsNote(prepared.carriedSkills),
+          ].filter((note): note is string => note !== undefined);
+          return { note: notes.length === 0 ? undefined : notes.join("\n\n") };
+        }),
       );

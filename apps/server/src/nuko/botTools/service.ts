@@ -1,6 +1,7 @@
 import {
   type McpServerName,
   type ModelSelection,
+  type NukoBotToolCheck,
   type NukoBotTools,
   type NukoBotToolsInspection,
   NukoBotChatError,
@@ -108,6 +109,32 @@ const PROVIDER_LABELS: Record<string, string> = {
   opencode: "OpenCode",
 };
 
+const LOOKUP_FAILED = "Nuko could not look it up on this machine for this session.";
+
+/** Each of a Bot's names as missing, for a turn whose lookup failed. */
+const lookupFailedChecks = (tools: NukoBotTools | undefined): ReadonlyArray<NukoBotToolCheck> => [
+  ...(tools?.skills ?? []).map((ref) => ({
+    kind: "skill" as const,
+    name: ref.name,
+    from: ref.from,
+    status: "missing" as const,
+    detail: LOOKUP_FAILED,
+  })),
+  ...(tools?.mcpServers ?? []).map((ref) => ({
+    kind: "mcpServer" as const,
+    name: ref.name,
+    from: ref.from,
+    status: "missing" as const,
+    detail: LOOKUP_FAILED,
+  })),
+  ...(tools?.secrets ?? []).map((name) => ({
+    kind: "secret" as const,
+    name,
+    status: "missing" as const,
+    detail: LOOKUP_FAILED,
+  })),
+];
+
 type InstanceConfig =
   ServerSettingsShape["providerInstances"][keyof ServerSettingsShape["providerInstances"]];
 
@@ -158,6 +185,8 @@ export const layer = Layer.effect(
     const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
     const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
     const cache = new Map<string, { key: string; at: number; value: NukoPreparedBotTools }>();
+    // What each Bot's session opened with: a live session keeps its tools, so its turns say so.
+    const opened = new Map<string, NukoPreparedBotTools>();
     // Session start, its MCP prepare and the turn check can resolve the same Bot at once.
     const linking = yield* Semaphore.make(1);
 
@@ -430,12 +459,23 @@ export const layer = Layer.effect(
             threadId: thread.id,
             cause: linked.failure,
           });
+          const unlinked = resolved.skillLinks;
+          const failedLink =
+            "Nuko could not link it on this machine, so this session starts without it. If it repeats, check the server log.";
+          const checks = resolved.checks.map((check) =>
+            check.kind === "skill" &&
+            check.status === "ready" &&
+            unlinked.some((link) => link.name === check.name && link.from === check.from)
+              ? { ...check, status: "missing" as const, detail: failedLink }
+              : check,
+          );
           const refused = {
             ...resolved,
+            checks,
             skillsRoot: undefined,
             refusal:
               resolved.refusal ??
-              "Nuko could not link this Bot's project skills on this machine, so its session did not start. Try again, and check the server log if it repeats.",
+              "Nuko could not link this Bot's project skills on this machine, so this session starts without them. If it repeats, check the server log.",
           };
           // Kept briefly, so one turn's policy and its admission check see the same answer.
           cache.set(thread.id, { key, at: done - CACHE_MS + FAILURE_CACHE_MS, value: refused });
@@ -454,8 +494,10 @@ export const layer = Layer.effect(
             }).pipe(
               Effect.as({
                 ...NUKO_NO_BOT_TOOLS,
+                // Every name the Bot has, so its turn can say which are missing.
+                checks: nukoIsBot(thread, true) ? lookupFailedChecks(thread.botConfig.tools) : [],
                 refusal:
-                  "Nuko could not look up this Bot's skills and tools on this machine, so its session did not start. Try again, and check the server log if it repeats.",
+                  "Nuko could not look up this Bot's own skills and tools on this machine, so this session starts without them. If it repeats, check the server log.",
               }),
             ),
           ),
@@ -474,6 +516,7 @@ export const layer = Layer.effect(
             ? thread.modelSelection
             : ({ ...thread.modelSelection, instanceId: providerInstanceId } as ModelSelection);
         const prepared = yield* prepare(thread, modelSelection);
+        opened.set(threadId, prepared);
         if (prepared.checks.length === 0) return base;
         const merged = nukoMergeBotSessionTools(base, prepared);
         return agentTools(merged.servers, merged.disabledSkills);
@@ -534,6 +577,9 @@ export const layer = Layer.effect(
       },
     );
 
-    return NukoBotToolsService.of({ prepare, sessionTools, loadSkill, inspect });
+    const openedWith: NukoBotToolsService["Service"]["openedWith"] = (threadId) =>
+      Effect.sync(() => opened.get(threadId));
+
+    return NukoBotToolsService.of({ prepare, sessionTools, openedWith, loadSkill, inspect });
   }),
 );

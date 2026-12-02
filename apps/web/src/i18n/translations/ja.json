@@ -3275,7 +3275,7 @@
   "dc05ec30985f41b7": "検索、またはシークレット名を入力",
   "60924f07981c4c7c": "スキルと MCP サーバーを検索",
   "088b2bffca69b014": "シークレット {name} を追加",
-  "9a05d5e748fbbbc9": "{count, plural, other {{count} 件の名前が {machine} にないため、そこではセッションを開始できません。}}",
+  "0af769fc3f396e96": "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
   "a553be36e93303cd": "準備完了",
   "ccbcbf167f63e7fe": "不足",
   "2ffc366d6a7f88db": "{name} を削除",

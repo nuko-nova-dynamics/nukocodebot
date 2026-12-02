@@ -17,6 +17,7 @@ import {
 import {
   nukoBotToolChoices,
   nukoCarriedSkillsNote,
+  nukoUnavailableToolsNote,
   nukoMergeBotSessionTools,
   nukoProjectKey,
   type NukoProjectInventory,
@@ -93,7 +94,12 @@ describe("nukoResolveBotTools", () => {
     ]);
     // Machine skills and servers already load natively; only project skills are linked.
     expect(resolved.skillLinks).toEqual([
-      { folder: "deploy", target: "/work/app/.claude/skills/deploy" },
+      {
+        folder: "deploy",
+        target: "/work/app/.claude/skills/deploy",
+        name: "deploy",
+        from: fromApp,
+      },
     ]);
     // A disabled Nuko server is still given to the Bot that names it, and the secret is filled in.
     expect(resolved.servers).toEqual([
@@ -135,7 +141,15 @@ describe("nukoResolveBotTools", () => {
       "LINEAR_TOKEN",
     ]);
     expect(resolved.servers).toEqual([]);
-    expect(resolved.refusal).toContain("did not start");
+    expect(resolved.refusal).toContain("start without them");
+    // The turn is told what is missing and to stop rather than work around it.
+    const note = nukoUnavailableToolsNote(resolved.checks, null)!;
+    expect(note).toContain("- secret LINEAR_TOKEN: Not found in 1Password.");
+    expect(note).toContain("Do not use another tool or a workaround in its place.");
+    expect(nukoUnavailableToolsNote([], null)).toBeUndefined();
+    expect(nukoUnavailableToolsNote([], "Nuko could not look them up.")).toContain(
+      "Nuko could not look them up.",
+    );
     expect(resolved.refusal).toContain("secret LINEAR_TOKEN. Not found in 1Password.");
     expect(resolved.refusal).toContain("MCP server linear. It needs LINEAR_TOKEN.");
     // The Bot already names it; only this machine's vault lacks it.
@@ -144,7 +158,7 @@ describe("nukoResolveBotTools", () => {
     );
     expect(resolved.refusal).not.toContain("Add LINEAR_TOKEN to the Bot's secrets");
     expect(resolved.refusal).toContain("• secret LINEAR_TOKEN.");
-    expect(resolved.refusal).toContain("on the Bot's page on desktop or web");
+    expect(resolved.refusal).toContain("under Skills & tools on the Bot's page");
   });
 
   it("never fills a project's ${NAME} from the server's own environment", () => {
@@ -279,7 +293,7 @@ describe("nukoResolveBotTools", () => {
     ).toBeNull();
     const claude = nukoResolveBotTools(seed, inventory({ homeProjectId: "app" }));
     expect(claude.skillLinks).toEqual([
-      { folder: "seed", target: "/work/app/.agents/skills/seed" },
+      { folder: "seed", target: "/work/app/.agents/skills/seed", name: "seed-db", from: fromApp },
     ]);
   });
 
@@ -642,7 +656,12 @@ describe("a name picked from this machine, after a switch of provider", () => {
       inventory({ otherMachineSkills: [other] }),
     );
     expect(resolved.skillLinks).toEqual([
-      { folder: "triage", target: "/home/user/.agents/skills/triage" },
+      {
+        folder: "triage",
+        target: "/home/user/.agents/skills/triage",
+        name: "triage",
+        from: { kind: "machine" },
+      },
     ]);
     expect(resolved.checks[0]?.detail).toBe("Loaded from Codex's skills on this machine.");
     const choices = nukoBotToolChoices(

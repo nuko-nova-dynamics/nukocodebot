@@ -38,8 +38,9 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   elsewhere Nuko carries the skill itself: the turn prompt lists it (`nukoCarriedSkillsNote`) and
   `t3_bot_skill` returns its text. Writing into `~/.agents/skills` or a repo would give the skill to
   every session there, so Nuko never does.
-  The turn start refuses a Bot with a missing name through one marked call in
-  `ProviderTurnStartService`, so the reason lands in the Bot's chat instead of failing the send.
+  A missing name never stops the turn: one marked call in `ProviderTurnStartService` adds a note to
+  the Bot's turn listing what is unavailable and why, with the rule to name it and stop rather than
+  substitute another tool (`nukoUnavailableToolsNote`).
   Sessions fix their MCP servers and skills when they open, so a change to the names ends the
   Bot's sessions in the same dispatch and is refused mid-turn, as a home change is. The Bot's own
   tool cannot wait for an idle moment, so it queues the change in memory and

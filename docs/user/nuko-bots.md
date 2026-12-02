@@ -103,8 +103,9 @@ skills and servers on the Bot's machine and in its projects, and typing an upper
 looks once more. The iPhone shows the list read-only. You can also ask the Bot in its chat, or give
 a new Bot its tools when you ask another Bot to create it.
 
-If a name is missing on the machine, the Bot's next turn does not start. Its chat shows which names
-are missing and why. Fix them on that machine, or remove the names. Change them while the Bot is idle: a
+If a name is missing on the machine, the Bot still answers, without it. Its page shows which names
+are missing and why, and when a task needs a missing one the Bot says so and stops instead of working
+around it. Fix them on that machine, or remove the names. Change them while the Bot is idle: a
 Bot in the middle of a turn refuses an edit from its page, and a change the Bot makes itself applies
 once it has no turn running. A stand-in on a standby machine answers without the Bot's own tools, as it answers
 without its other tools.

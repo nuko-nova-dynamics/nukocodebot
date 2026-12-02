@@ -3276,7 +3276,7 @@
   "dc05ec30985f41b7": "검색하거나 시크릿 이름 입력",
   "60924f07981c4c7c": "스킬 및 MCP 서버 검색",
   "088b2bffca69b014": "시크릿 {name} 추가",
-  "9a05d5e748fbbbc9": "{count, plural, other {이름 {count}개가 {machine}에 없어서 세션이 시작되지 않습니다.}}",
+  "0af769fc3f396e96": "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
   "a553be36e93303cd": "준비됨",
   "ccbcbf167f63e7fe": "없음",
   "2ffc366d6a7f88db": "{name} 제거",

@@ -3277,7 +3277,7 @@
   "dc05ec30985f41b7": "Search, or type a secret's name",
   "60924f07981c4c7c": "Search skills and MCP servers",
   "088b2bffca69b014": "Add secret {name}",
-  "9a05d5e748fbbbc9": "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}, so its sessions won't start there.",
+  "0af769fc3f396e96": "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
   "a553be36e93303cd": "Ready",
   "ccbcbf167f63e7fe": "Missing",
   "2ffc366d6a7f88db": "Remove {name}",

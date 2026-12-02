@@ -103,7 +103,7 @@ const KIND_ICON = { skill: WrenchIcon, mcpServer: PlugIcon, secret: KeyRoundIcon
 
 /**
  * A Bot's own skills, MCP servers and secret names, on its page: pick them from what its machine
- * has, and see whether each is there. A missing one keeps the Bot's sessions from starting.
+ * has, and see whether each is there. A missing one is left out of the Bot's sessions.
  */
 export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
@@ -357,7 +357,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
           {missing > 0 ? (
             <p className="mx-2.5 rounded-md bg-destructive/8 px-2 py-1.5 text-xs text-destructive-foreground">
               {gt(
-                "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}, so its sessions won't start there.",
+                "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
                 {
                   count: missing,
                   machine,

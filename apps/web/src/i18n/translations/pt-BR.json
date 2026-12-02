@@ -3277,7 +3277,7 @@
   "dc05ec30985f41b7": "Pesquise ou digite o nome de um segredo",
   "60924f07981c4c7c": "Pesquisar skills e servidores MCP",
   "088b2bffca69b014": "Adicionar o segredo {name}",
-  "9a05d5e748fbbbc9": "{count, plural, one {{count} nome está ausente} other {{count} nomes estão ausentes}} em {machine}, então as sessões dele não vão iniciar lá.",
+  "0af769fc3f396e96": "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
   "a553be36e93303cd": "Pronto",
   "ccbcbf167f63e7fe": "Ausente",
   "2ffc366d6a7f88db": "Remover {name}",

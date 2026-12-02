@@ -115,7 +115,7 @@ export function nukoBotToolsRefusal(tools: NukoBotTools): string | null {
 export const NukoBotToolKind = Schema.Literals(["skill", "mcpServer", "secret"]);
 export type NukoBotToolKind = typeof NukoBotToolKind.Type;
 
-/** One named item as a machine sees it. `missing` keeps the session from starting. */
+/** One named item as a machine sees it. A `missing` one is left out of the session. */
 export const NukoBotToolCheck = Schema.Struct({
   kind: NukoBotToolKind,
   name: Schema.String,
@@ -142,7 +142,7 @@ export const NukoBotToolsInspection = Schema.Struct({
   /** The provider the Bot's sessions run on, such as `claudeAgent` or `codex`. */
   driver: Schema.NullOr(Schema.String),
   checks: Schema.Array(NukoBotToolCheck),
-  /** Null when every named item is ready: the line a refused session shows. */
+  /** Null when every named item is ready: what is missing and why, in one message. */
   refusal: Schema.NullOr(Schema.String),
   choices: Schema.Struct({
     skills: Schema.Array(NukoBotToolChoice),

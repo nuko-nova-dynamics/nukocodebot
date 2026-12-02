@@ -3277,7 +3277,7 @@
   "dc05ec30985f41b7": "Szukaj lub wpisz nazwę sekretu",
   "60924f07981c4c7c": "Szukaj umiejętności i serwerów MCP",
   "088b2bffca69b014": "Dodaj sekret {name}",
-  "9a05d5e748fbbbc9": "{count, plural, one {Brakuje {count} nazwy} few {Brakuje {count} nazw} many {Brakuje {count} nazw} other {Brakuje {count} nazwy}} na: {machine}, więc sesje tego Bota tam nie wystartują.",
+  "0af769fc3f396e96": "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
   "a553be36e93303cd": "Gotowe",
   "ccbcbf167f63e7fe": "Brak",
   "2ffc366d6a7f88db": "Usuń {name}",

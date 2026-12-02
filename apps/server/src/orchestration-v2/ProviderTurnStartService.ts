@@ -1084,21 +1084,6 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
-      // nuko: a Bot whose named skills, servers or secrets are missing here says so instead of starting.
-      const { refusal: nukoRefusal, skillsNote: nukoSkillsNote } = yield* nukoBotToolsTurn(
-        nukoBotTools,
-        projection.thread,
-        run.modelSelection,
-      );
-      if (nukoRefusal !== null) {
-        yield* settleStartFailure({
-          signal: "nuko-bot-tools-missing",
-          title: "Skills and tools missing on this machine",
-          error: new Error(nukoRefusal),
-          message: nukoRefusal,
-        });
-        return;
-      } // nuko:
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -1393,13 +1378,21 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || plainCommand
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+      // nuko: a Bot starts without names missing here; its turn says which, from the set its open
+      // session holds, and lists the skills Nuko carries.
+      const { note: nukoToolsNote } = yield* nukoBotToolsTurn(
+        nukoBotTools,
+        projection.thread,
+        run.modelSelection,
+        providerSessions.isLive(providerSessionId),
+      );
       const userText = yield* nukoTurnPrompt(
         projection.thread,
         plainCommand,
         providerMessage,
         recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
         promptText,
-        nukoSkillsNote,
+        nukoToolsNote,
       ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(

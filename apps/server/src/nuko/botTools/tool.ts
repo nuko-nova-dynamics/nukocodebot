@@ -144,7 +144,7 @@ export const NukoBotToolsUpdate = Tool.make("t3_bot_tools_update", {
     BotService.BotService,
   ],
   description:
-    "Check, add or remove your own skills, MCP servers and secret names. Your sessions get them on top of this machine's, and refuse to start while one is missing here. A change applies once you have no turn running.",
+    "Check, add or remove your own skills, MCP servers and secret names. Your sessions get them on top of this machine's; one missing here is left out, and your turn says so. A change applies once you have no turn running.",
   parameters: ToolsUpdateParameters,
   success: ToolsUpdateSuccess,
 })

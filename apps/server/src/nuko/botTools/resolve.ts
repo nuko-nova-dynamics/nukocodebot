@@ -89,6 +89,9 @@ export interface NukoOtherServer {
 export interface NukoSkillLink {
   readonly folder: string;
   readonly target: string;
+  /** The picked skill's name and source, so a failed link marks exactly that pick. */
+  readonly name: string;
+  readonly from: NukoBotToolSource;
 }
 
 export interface NukoResolvedBotTools {
@@ -238,7 +241,7 @@ export function nukoResolveBotTools(
       missing("skill", ref, `Another picked skill already uses the folder name ${skill.folder}.`);
       return;
     }
-    skillLinks.push({ folder: skill.folder, target: skill.path });
+    skillLinks.push({ folder: skill.folder, target: skill.path, name: ref.name, from: ref.from });
     ready("skill", ref, `Loaded from ${where}.`);
   };
 
@@ -502,11 +505,35 @@ export function nukoResolveBotTools(
     refusal:
       lines.length === 0
         ? null
-        : `This Bot's skills and tools aren't all on this machine, so its session did not start.\n${lines.map((line) => `• ${line}`).join("\n")}\nFix them under Skills & tools on the Bot's page on desktop or web, or remove the names.`,
+        : `Some of this Bot's skills and tools aren't on this machine, so its sessions start without them.\n${lines.map((line) => `• ${line}`).join("\n")}\nFix them under Skills & tools on the Bot's page, or remove the names.`,
     servers,
     skillLinks,
     carriedSkills,
   };
+}
+
+/**
+ * The note a Bot's turn gets for its own names missing here: what is unavailable and why, and the
+ * rule that keeps a half-equipped Bot honest. Undefined when nothing is missing.
+ */
+export function nukoUnavailableToolsNote(
+  checks: ReadonlyArray<NukoBotToolCheck>,
+  lookupFailed: string | null,
+): string | undefined {
+  const missing = checks.filter((check) => check.status === "missing");
+  if (missing.length === 0 && lookupFailed === null) return undefined;
+  const kind = (check: NukoBotToolCheck) =>
+    check.kind === "skill" ? "skill" : check.kind === "mcpServer" ? "MCP server" : "secret";
+  return [
+    "[Your skills and tools missing here]",
+    ...(missing.length === 0
+      ? [lookupFailed!]
+      : [
+          "These of your own skills, MCP servers or secrets are not available in this session:",
+          ...missing.map((check) => `- ${kind(check)} ${check.name}: ${check.detail}`),
+        ]),
+    "If the task in front of you needs one of these, tell the user which one and why, then stop. Do not use another tool or a workaround in its place. Tasks that need none of them go ahead as usual.",
+  ].join("\n");
 }
 
 /**
