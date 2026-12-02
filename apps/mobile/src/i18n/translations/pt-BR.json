@@ -13042,6 +13042,9 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "fd6c23be81dcfe37": ["Atualizado. Memória compartilhada para todos os Bots: ", ["note"]],
+  "6b5592e390c9d66e": "Atualizado e salvo na memória compartilhada para todos os Bots.",
+  "06dd7a9f979a2bcf": ["Atualizado. Não foi salvo na memória compartilhada: ", ["note"]],
   "a0b69ac009286985": "Updated. These are its instructions now.",
   "6f73731a4c82cd6e": "Not now. Its instructions stay as they are.",
   "e404956656ae3441": "No longer applies: its instructions changed after this was suggested.",
@@ -13074,6 +13077,8 @@
     },
     " linhas das suas instruções."
   ],
+  "73a3aeb080c64c9f": "O que você disse cada vez:",
+  "41b680486d9a3d52": "Uma regra para todos os Bots: Atualizar também a salva na memória compartilhada.",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Não foi possível mudar o modelo do Bot",
   "f3053df2ecad8b42": "Pensando no assunto",

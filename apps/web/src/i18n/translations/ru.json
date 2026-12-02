@@ -24272,6 +24272,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Отменить",
   "3c943ec748266aaa": "Повторить",
+  "c4dbde01688b1be8": [
+    "Обновлено. Общая память для всех ботов: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "Обновлено и сохранено в общей памяти для всех ботов.",
+  "17f1d06c620af2e7": [
+    "Обновлено. Не сохранено в общей памяти: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -24295,6 +24310,8 @@
     },
     " строк своих инструкций."
   ],
+  "73a3aeb080c64c9f": "Что вы говорили каждый раз:",
+  "41b680486d9a3d52": "Правило для всех ботов: «Обновить» также сохранит его в общей памяти.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Обновить",
   "870af6b844cabc9f": [

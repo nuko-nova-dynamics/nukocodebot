@@ -434,4 +434,91 @@ describe("t3_bot_instructions", () => {
       assert.strictEqual(versions[0]?.firstLine, "Version 23.");
     }).pipe(provide);
   });
+
+  it.effect("puts Julio's repeated corrections on the card for a lasting rule", () => {
+    const { asBot, provide } = world(julio);
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
+      const corrections = ["Too long. Three lines.", "Again, way too long, keep it to three lines"];
+      const proposed = yield* asBot(
+        nukoBotInstructionsAction({
+          action: "propose",
+          edits: [
+            {
+              oldText: "Reply in Spanish.",
+              newText: "Reply in Spanish.\nKeep replies to three lines.",
+            },
+          ],
+          reason: "You asked twice for shorter replies.",
+          corrections,
+          forAllBots: true,
+        }),
+      );
+      assert.deepStrictEqual(proposed.nukoChat, {
+        kind: "instructions",
+        proposalId: proposed.nukoChat?.kind === "instructions" ? proposed.nukoChat.proposalId : "",
+        reason: "You asked twice for shorter replies.",
+        corrections,
+        forAllBots: true,
+      });
+      const [card] = yield* cards;
+      assert.strictEqual(card?.forAllBots, true);
+      assert.deepStrictEqual(card?.added, ["Keep replies to three lines."]);
+      const { preferences } = yield* bots.readFiles({ threadId: botId });
+      assert.strictEqual(preferences, `${nico}\n`);
+    }).pipe(withChat, provide);
+  });
+
+  it.effect(
+    "refuses corrections outside a proposal, and a rule for every Bot that adds no line",
+    () => {
+      const { asBot, provide } = world(julio);
+      return Effect.gen(function* () {
+        const bots = yield* BotService.BotService;
+        yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
+        const rewrite = yield* Effect.flip(
+          asBot(
+            nukoBotInstructionsAction({
+              action: "rewrite",
+              edits: [{ oldText: "Reply in Spanish.", newText: "" }],
+              corrections: ["No Spanish.", "Stop replying in Spanish."],
+            }),
+          ),
+        );
+        assert.include(rewrite.message, "only with action propose");
+        const wholeText = yield* Effect.flip(
+          asBot(
+            nukoBotInstructionsAction({
+              action: "propose",
+              text: "Keep replies to three lines.",
+              corrections: ["Too long.", "Still too long."],
+            }),
+          ),
+        );
+        assert.include(wholeText.message, "goes in as edits");
+        const removesOnly = yield* Effect.flip(
+          asBot(
+            nukoBotInstructionsAction({
+              action: "propose",
+              edits: [{ oldText: "Reply in Spanish.\n", newText: "" }],
+              forAllBots: true,
+            }),
+          ),
+        );
+        assert.include(removesOnly.message, "adds none");
+        assert.deepStrictEqual(yield* cards, []);
+        // Empty instructions have no line to edit, so the rule goes in as text.
+        yield* bots.writePreferences({ threadId: botId, contents: "" });
+        const fromEmpty = yield* asBot(
+          nukoBotInstructionsAction({
+            action: "propose",
+            text: "Keep replies to three lines.",
+            corrections: ["Too long.", "Still too long."],
+          }),
+        );
+        assert.strictEqual(fromEmpty.nukoChat?.kind, "instructions");
+      }).pipe(withChat, provide);
+    },
+  );
 });

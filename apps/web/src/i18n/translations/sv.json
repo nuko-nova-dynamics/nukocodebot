@@ -22624,6 +22624,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Ångra",
   "3c943ec748266aaa": "Försök igen",
+  "c4dbde01688b1be8": [
+    "Uppdaterad. Delat minne för alla Bots: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "Uppdaterad och sparad i det delade minnet för alla Bots.",
+  "17f1d06c620af2e7": [
+    "Uppdaterad. Inte sparad i det delade minnet: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -22647,6 +22662,8 @@
     },
     " rader i sina instruktioner."
   ],
+  "73a3aeb080c64c9f": "Vad du sa varje gång:",
+  "41b680486d9a3d52": "En regel för alla Bots: Uppdatera sparar den också i det delade minnet.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Uppdatera",
   "870af6b844cabc9f": [

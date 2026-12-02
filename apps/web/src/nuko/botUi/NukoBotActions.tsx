@@ -269,6 +269,23 @@ function MemoryCard(props: {
 function ProposalStatus(props: { proposal: NukoInstructionsProposal }) {
   switch (props.proposal.status) {
     case "applied":
+      if (props.proposal.shared?.saved === true && props.proposal.shared.note !== undefined) {
+        return (
+          <T>
+            Updated. Shared memory for every Bot: <Var>{props.proposal.shared.note}</Var>
+          </T>
+        );
+      }
+      if (props.proposal.shared?.saved === true) {
+        return <T>Updated, and saved to shared memory for every Bot.</T>;
+      }
+      if (props.proposal.shared?.saved === false) {
+        return (
+          <T>
+            Updated. Not saved to shared memory: <Var>{props.proposal.shared.note ?? ""}</Var>
+          </T>
+        );
+      }
       return <T>Updated. These are its instructions now.</T>;
     case "dismissed":
       return <T>Not now. Its instructions stay as they are.</T>;
@@ -298,7 +315,13 @@ function ProposalCard(props: {
     setBusy(true);
     void decide({
       environmentId: props.environmentId,
-      input: { threadId: props.botThreadId, proposalId: props.event.proposalId, decision },
+      input: {
+        threadId: props.botThreadId,
+        proposalId: props.event.proposalId,
+        decision,
+        // The card shows that Update also saves the rule to shared memory.
+        ...(props.event.forAllBots === true ? { sharedMemory: true } : {}),
+      },
     }).finally(() => setBusy(false));
   };
   return (
@@ -326,6 +349,25 @@ function ProposalCard(props: {
       {props.event.reason === "" ? null : (
         <p className="text-foreground/90">{props.event.reason}</p>
       )}
+      {props.event.corrections === undefined ? null : (
+        <div className="flex flex-col gap-0.5">
+          <p className="text-muted-foreground">
+            <T>What you said each time:</T>
+          </p>
+          <ul className="m-0 list-none border-l-2 border-border/70 p-0 pl-2">
+            {nukoKeyedLines("said", props.event.corrections).map(({ key, line }) => (
+              <li key={key} className="whitespace-pre-wrap break-words text-foreground/90 italic">
+                “{line}”
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {props.event.forAllBots === true ? (
+        <p className="text-muted-foreground">
+          <T>A rule for every Bot: Update also saves it to shared memory.</T>
+        </p>
+      ) : null}
       {proposal === undefined ? null : (
         // Every line Update would write, scrolled when long, so nothing applies unread.
         <ul

@@ -36,7 +36,7 @@ import {
   sidebarLayoutIsNewer,
   writeSidebarLayout,
 } from "./sidebarLayout.ts";
-import { memoryEngines } from "../memory/BotMemory.ts";
+import * as BotMemory from "../memory/BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "../memory/config.ts";
 import type { EngineName, ForgetResult } from "../memory/engines.ts";
 import {
@@ -50,6 +50,7 @@ import {
   listProposals,
   listSaves,
   type ProposalRow,
+  recordProposalShared,
   type SaveRow,
   supersedeOpenProposals,
   updateSave,
@@ -64,12 +65,16 @@ export class NukoBotChat extends Context.Service<
   NukoBotChat,
   {
     readonly subscribe: (threadId: ThreadId) => Stream.Stream<NukoBotChatState, NukoBotChatError>;
-    /** Stores a proposal and closes the Bot's earlier open one. Returns its id. */
+    /**
+     * Stores a proposal and closes the Bot's earlier open one. Returns its id. `forAllBots`: Update
+     * also saves the added lines to shared memory.
+     */
     readonly propose: (input: {
       readonly botThreadId: ThreadId;
       readonly base: string;
       readonly proposed: string;
       readonly reason: string;
+      readonly forAllBots?: boolean;
     }) => Effect.Effect<string, NukoBotChatError>;
     readonly decide: (
       input: NukoProposalDecideInput,
@@ -140,10 +145,34 @@ const proposalOf = (row: ProposalRow): NukoInstructionsProposal => {
     added: open ? added : clipLines(added),
     ...(clipped ? { clipped: true } : {}),
     ...(nukoRemovesMost(removal) ? { removes: removal } : {}),
+    ...(row.for_all_bots === 1 ? { forAllBots: true } : {}),
+    ...(parseShared(row.shared_json) === undefined ? {} : { shared: parseShared(row.shared_json) }),
     status: row.status,
     decidedAt: row.decided_at,
   };
 };
+
+const parseShared = (json: string | null): NukoInstructionsProposal["shared"] => {
+  if (json === null) return undefined;
+  try {
+    const value = JSON.parse(json) as { saved?: unknown; note?: unknown };
+    return typeof value.saved === "boolean"
+      ? {
+          saved: value.saved,
+          ...(typeof value.note === "string" ? { note: nukoClip(value.note, 300) } : {}),
+        }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** What a card for every Bot saves to shared memory: the lines its change adds. */
+export const nukoSharedRuleText = (added: ReadonlyArray<string>) =>
+  added
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .join(" ");
 
 const parseList = <T>(json: string | null): T[] => {
   if (json === null) return [];
@@ -177,6 +206,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const changed = yield* PubSub.unbounded<ThreadId>();
   const layoutChanged = yield* PubSub.unbounded<NukoSidebarLayout>();
   const layoutLock = yield* Semaphore.make(1);
+  // Present when memory is configured on this server; a card for every Bot shares through it.
+  const memory = yield* Effect.serviceOption(BotMemory.BotMemory);
   yield* ensureBotChatTables(sql);
   yield* ensureSidebarLayoutTable(sql);
 
@@ -254,6 +285,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
               reason: input.reason,
               base_text: input.base,
               proposed_text: input.proposed,
+              forAllBots: input.forAllBots === true,
             }),
           ),
         ),
@@ -304,8 +336,9 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       Effect.flatMap((settled) => (settled ? notify(botThreadId) : Effect.void)),
     );
 
+  // A closed connection must not cut Update short between the instructions and shared memory.
   const decide: NukoBotChat["Service"]["decide"] = (input) =>
-    decideUnlocked(input).pipe(oneAtATime(input.threadId));
+    decideUnlocked(input).pipe(oneAtATime(input.threadId), Effect.uninterruptible);
 
   const decideUnlocked = Effect.fn("NukoBotChat.decide")(function* (
     input: NukoProposalDecideInput,
@@ -315,6 +348,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       return yield* failure("That proposal is not this Bot's.");
     }
     if (row.status !== "open") return proposalOf(row);
+    // An older app shows no line saying Update also shares the rule, so it cannot approve one.
+    if (input.decision === "update" && row.for_all_bots === 1 && input.sharedMemory !== true) {
+      return yield* failure(
+        "This card also saves a rule to shared memory for every Bot. Update the app to answer it.",
+      );
+    }
     const at = yield* now;
     let status: Exclude<NukoInstructionsProposal["status"], "open"> = "dismissed";
     if (input.decision === "update") {
@@ -327,10 +366,34 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       status = written ? "applied" : "outdated";
     }
     yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(Effect.mapError(unreadable));
+    if (status === "applied" && row.for_all_bots === 1) {
+      const shared = yield* shareRule(row);
+      yield* recordProposalShared(sql, row.proposal_id, shared).pipe(Effect.ignore);
+    }
     yield* notify(input.threadId);
     const decided = yield* findProposal(sql, row.proposal_id).pipe(Effect.mapError(unreadable));
     return proposalOf(decided ?? row);
   });
+
+  const shareRule = (row: ProposalRow) => {
+    const text = nukoSharedRuleText(lineDiff(lines(row.base_text), lines(row.proposed_text)).added);
+    if (text === "") {
+      return Effect.succeed({ saved: false, note: "The change adds no line to share." });
+    }
+    return Option.match(memory, {
+      onNone: () =>
+        Effect.succeed({ saved: false, note: "Shared memory is not configured on this server." }),
+      onSome: (bots) =>
+        bots.share(ThreadId.make(row.bot_thread_id), text).pipe(
+          Effect.map((receipt) =>
+            receipt.hindsightBank === undefined
+              ? { saved: true, note: "queued; Graphiti saves it in the background." }
+              : { saved: true },
+          ),
+          Effect.catch((error) => Effect.succeed({ saved: false, note: error.message })),
+        ),
+    });
+  };
 
   const recordSave: NukoBotChat["Service"]["recordSave"] = Effect.fn("NukoBotChat.recordSave")(
     function* (input) {
@@ -347,7 +410,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     },
   );
 
-  const engines = memoryEngines(settings);
+  const engines = BotMemory.memoryEngines(settings);
 
   const undo: NukoBotChat["Service"]["undo"] = (input) =>
     undoUnlocked(input).pipe(oneAtATime(input.threadId));
@@ -453,4 +516,11 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   });
 });
 
-export const layer = Layer.effect(NukoBotChat, make());
+const configured =
+  configuredSettings.hindsight !== undefined ||
+  configuredSettings.honcho !== undefined ||
+  configuredSettings.graphiti !== undefined;
+
+export const layer = Layer.effect(NukoBotChat, make()).pipe(
+  Layer.provide(configured ? BotMemory.layer(configuredSettings) : Layer.empty),
+);

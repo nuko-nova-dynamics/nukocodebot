@@ -22753,6 +22753,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Deshacer",
   "3c943ec748266aaa": "Volver a intentar",
+  "c4dbde01688b1be8": [
+    "Actualizado. Memoria compartida para todos los Bots: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "Actualizado y guardado en la memoria compartida para todos los Bots.",
+  "17f1d06c620af2e7": [
+    "Actualizado. No se guardó en la memoria compartida: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -22776,6 +22791,8 @@
     },
     " líneas de sus instrucciones."
   ],
+  "73a3aeb080c64c9f": "Lo que dijiste cada vez:",
+  "41b680486d9a3d52": "Una regla para todos los Bots: Actualizar también la guarda en la memoria compartida.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Actualizar",
   "870af6b844cabc9f": [

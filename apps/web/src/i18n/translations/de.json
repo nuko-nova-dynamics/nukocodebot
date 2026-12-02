@@ -22837,6 +22837,21 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Rückgängig",
   "3c943ec748266aaa": "Erneut versuchen",
+  "c4dbde01688b1be8": [
+    "Aktualisiert. Gemeinsames Gedächtnis für jeden Bot: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "23ec180c4f54351f": "Aktualisiert und für jeden Bot im gemeinsamen Gedächtnis gespeichert.",
+  "17f1d06c620af2e7": [
+    "Aktualisiert. Nicht im gemeinsamen Gedächtnis gespeichert: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "7f6eea622a85033c": "Updated. These are its instructions now.",
   "d02d9bb4d49728ed": "Not now. Its instructions stay as they are.",
   "8d1bcabdee96ba65": "No longer applies: its instructions changed after this was suggested.",
@@ -22860,6 +22875,8 @@
     },
     " Zeilen seiner Anweisungen."
   ],
+  "73a3aeb080c64c9f": "Was du jedes Mal gesagt hast:",
+  "41b680486d9a3d52": "Eine Regel für jeden Bot: Aktualisieren speichert sie auch im gemeinsamen Gedächtnis.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Aktualisieren",
   "870af6b844cabc9f": [

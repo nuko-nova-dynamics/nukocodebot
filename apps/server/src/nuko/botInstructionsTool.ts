@@ -16,7 +16,11 @@ import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { NukoBotChat, nukoSettleInstructionCards } from "./botChat/BotChatService.ts";
+import {
+  NukoBotChat,
+  nukoSettleInstructionCards,
+  nukoSharedRuleText,
+} from "./botChat/BotChatService.ts";
 import { nukoClip } from "./botChat/clip.ts";
 import { nukoCallerTurn as callerTurn } from "./callerTurn.ts";
 import { lineDiff, lines } from "./lineDiff.ts";
@@ -69,6 +73,20 @@ const Parameters = Schema.Struct({
       description: "propose: one line on why, for Julio.",
     }),
   ),
+  corrections: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300)))
+      .check(Schema.isMinLength(2), Schema.isMaxLength(3))
+      .annotate({
+        description:
+          "propose: when Julio corrected you on the same point more than once, his words each time, quoted exactly, oldest first. The card shows them.",
+      }),
+  ),
+  forAllBots: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "propose: true when every Bot should follow the rule. Update then also saves the lines it adds to shared memory.",
+    }),
+  ),
   version: Schema.optional(
     Schema.String.annotate({ description: "restore: a version from action versions." }),
   ),
@@ -103,7 +121,7 @@ export const NukoBotInstructions = Tool.make("t3_bot_instructions", {
     Path.Path,
   ],
   description:
-    "Your instructions (preferences.md). rewrite saves a change now and keeps the replaced text as a version. propose shows Julio the change as a card with Update and Not now and changes nothing until he picks Update. Both take edits or text. To change some lines, send edits: each oldText copied exactly from your instructions, with its newText. text replaces them whole, so send it only to merge or reword most of them, with every line you keep; a change that drops more than half the lines also needs replaceAll. versions lists the saved versions, newest first; restore puts one back.",
+    "Your instructions (preferences.md). rewrite saves a change now and keeps the replaced text as a version. propose shows Julio the change as a card with Update and Not now and changes nothing until he picks Update. Both take edits or text. To change some lines, send edits: each oldText copied exactly from your instructions, with its newText. text replaces them whole, so send it only to merge or reword most of them, with every line you keep; a change that drops more than half the lines also needs replaceAll. When Julio corrected you on the same point more than once, propose the lasting rule with his words in corrections. versions lists the saved versions, newest first; restore puts one back.",
   parameters: Parameters,
   success: Success,
 })
@@ -198,6 +216,13 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
 
   const chat = yield* Effect.serviceOption(NukoBotChat);
 
+  if (
+    input.action !== "propose" &&
+    (input.corrections !== undefined || input.forAllBots === true)
+  ) {
+    return yield* failure("corrections and forAllBots go only with action propose.");
+  }
+
   if (input.action === "rewrite" || input.action === "propose") {
     if (input.action === "propose" && Option.isNone(chat)) {
       return yield* failure("This server cannot show proposals.");
@@ -209,6 +234,12 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
       }),
       Effect.mapError(unreadable),
     );
+    // A rule from repeated corrections changes only the lines it needs; empty instructions take text.
+    if (input.corrections !== undefined && input.edits === undefined && current.trim() !== "") {
+      return yield* failure(
+        "A rule from repeated corrections goes in as edits: add or change only the lines it needs.",
+      );
+    }
     const change = changedText(input, current);
     if ("error" in change) return yield* failure(change.error);
     const next = change.text;
@@ -225,12 +256,26 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
       );
     }
     if (input.action === "propose" && Option.isSome(chat)) {
+      const forAllBots = input.forAllBots === true;
+      if (forAllBots && nukoSharedRuleText(lineDiff(lines(current), lines(next)).added) === "") {
+        return yield* failure(
+          "forAllBots shares the lines your change adds, and this change adds none. Add the rule as a line.",
+        );
+      }
       const reason = nukoClip(input.reason ?? "", 300);
       const proposalId = yield* chat.value
-        .propose({ botThreadId: callerId, base: current, proposed: next, reason })
+        .propose({ botThreadId: callerId, base: current, proposed: next, reason, forAllBots })
         .pipe(Effect.mapError((error) => failure(error.message)));
       return {
-        nukoChat: { kind: "instructions" as const, proposalId, reason },
+        nukoChat: {
+          kind: "instructions" as const,
+          proposalId,
+          reason,
+          ...(input.corrections === undefined
+            ? {}
+            : { corrections: input.corrections.map((quote) => nukoClip(quote, 300)) }),
+          ...(forAllBots ? { forAllBots: true } : {}),
+        },
         next: "Julio sees the change with Update and Not now in your chat. Do not apply it yourself; your instructions stay as they are until he picks Update.",
       };
     }

@@ -66,6 +66,10 @@ export const NukoBotChatEvent = Schema.Union([
     kind: Schema.Literal("instructions"),
     proposalId: NukoInstructionsProposalId,
     reason: Line,
+    /** Julio's own words each time he corrected the Bot on this point, oldest first. */
+    corrections: Schema.optional(Schema.Array(Line).check(Schema.isMaxLength(3))),
+    /** Update also saves the added lines to shared memory, for every Bot. */
+    forAllBots: Schema.optional(Schema.Boolean),
   }),
 ]);
 export type NukoBotChatEvent = typeof NukoBotChatEvent.Type;
@@ -90,6 +94,9 @@ export const NukoInstructionsProposal = Schema.Struct({
   clipped: Schema.optional(Schema.Boolean),
   /** Set when the change drops most of the instructions: `lines` of the `of` non-blank lines. */
   removes: Schema.optional(Schema.Struct({ lines: Schema.Number, of: Schema.Number })),
+  forAllBots: Schema.optional(Schema.Boolean),
+  /** After Update on a card for every Bot: whether shared memory took the rule, and why not. */
+  shared: Schema.optional(Schema.Struct({ saved: Schema.Boolean, note: Schema.optional(Line) })),
 });
 export type NukoInstructionsProposal = typeof NukoInstructionsProposal.Type;
 
@@ -120,6 +127,8 @@ export const NukoProposalDecideInput = Schema.Struct({
   threadId: ThreadId,
   proposalId: NukoInstructionsProposalId,
   decision: Schema.Literals(["update", "dismiss"]),
+  /** The card told Julio that Update also saves the rule to shared memory, for every Bot. */
+  sharedMemory: Schema.optional(Schema.Boolean),
 });
 export type NukoProposalDecideInput = typeof NukoProposalDecideInput.Type;
 
