@@ -35,9 +35,9 @@ export function nukoServerUpdate(
     return {
       status: "unknown",
       reason: resolve(
-        msg("has not checked for updates yet", {
-          $context: "why a server update was skipped: it does not know main's newest commit yet",
-        }),
+        msg({
+          context: "why a server update was skipped: it does not know main's newest commit yet",
+        })`has not checked for updates yet`,
       ),
     };
   }

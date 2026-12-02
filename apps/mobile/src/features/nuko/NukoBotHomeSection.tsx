@@ -101,22 +101,19 @@ export function NukoBotHomeSection(props: {
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       Dialog.alert(
-        gt("Failed to update Bot"),
+        gt`Failed to update Bot`,
         errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
       );
     });
   };
-  const title =
-    project?.title ?? (live ? gt("Project no longer exists") : gt("Project not loaded"));
+  const title = project?.title ?? (live ? gt`Project no longer exists` : gt`Project not loaded`);
 
   return (
     <ListSection
-      title={gt("Home project")}
+      title={gt`Home project`}
       {...(home === undefined && !picking
         ? {
-            footer: gt(
-              "None: it runs in a scratch folder. With a home project it reads that project's files, and changes still go to workers.",
-            ),
+            footer: gt`None: it runs in a scratch folder. With a home project it reads that project's files, and changes still go to workers.`,
           }
         : {})}
     >
@@ -126,15 +123,15 @@ export function NukoBotHomeSection(props: {
           label={title}
           description={
             project === undefined
-              ? gt("Runs in a scratch folder until the project is back")
-              : gt("Reads its files here. Changes go to workers.")
+              ? gt`Runs in a scratch folder until the project is back`
+              : gt`Reads its files here. Changes go to workers.`
           }
           disabled={!props.canWrite}
           onPress={() =>
             Dialog.confirm({
-              title: gt("Remove the home project?"),
-              message: gt("The Bot goes back to a scratch folder."),
-              confirmText: gt("Remove"),
+              title: gt`Remove the home project?`,
+              message: gt`The Bot goes back to a scratch folder.`,
+              confirmText: gt`Remove`,
               destructive: true,
               onConfirm: () => save(null),
             })
@@ -145,8 +142,8 @@ export function NukoBotHomeSection(props: {
         <>
           <TextInput
             autoFocus
-            accessibilityLabel={gt("Search projects")}
-            placeholder={gt("Search projects")}
+            accessibilityLabel={gt`Search projects`}
+            placeholder={gt`Search projects`}
             value={query}
             onChangeText={setQuery}
             returnKeyType="search"
@@ -162,20 +159,20 @@ export function NukoBotHomeSection(props: {
           ))}
           {picker.choices.length === 0 ? (
             <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
-              {gt("No projects match")}
+              {gt`No projects match`}
             </Text>
           ) : null}
           {picker.more > 0 ? (
             <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
-              {gt("{count} more: type to narrow", { count: picker.more })}
+              {gt`${{ count: picker.more }} more: type to narrow`}
             </Text>
           ) : null}
-          <ActionRow icon="checkmark" label={gt("Done")} onPress={close} />
+          <ActionRow icon="checkmark" label={gt`Done`} onPress={close} />
         </>
       ) : canPick ? (
         <ActionRow
           icon="pencil"
-          label={gt("Choose a home project")}
+          label={gt`Choose a home project`}
           onPress={() => setPicking(true)}
         />
       ) : null}

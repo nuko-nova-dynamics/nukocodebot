@@ -79,19 +79,18 @@ export function NukoBotHomeSection(props: { threadRef: ScopedThreadRef }) {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       toastManager.add({
         type: "error",
-        title: gt("Failed to update Bot"),
+        title: gt`Failed to update Bot`,
         description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
       });
     });
 
-  const title =
-    project?.title ?? (live ? gt("Project no longer exists") : gt("Project not loaded"));
+  const title = project?.title ?? (live ? gt`Project no longer exists` : gt`Project not loaded`);
 
   return (
     <ThreadDetailsSection
       headingId="bot-board-home"
-      title={gt("Home project")}
+      title={gt`Home project`}
       actions={
         canPick ? (
           <Menu onOpenChange={(open) => (open ? undefined : setQuery(""))}>
@@ -103,7 +102,7 @@ export function NukoBotHomeSection(props: { threadRef: ScopedThreadRef }) {
                       size="icon-xs"
                       variant="ghost"
                       part="icon"
-                      aria-label={gt("Choose a home project")}
+                      aria-label={gt`Choose a home project`}
                     />
                   }
                 />
@@ -117,8 +116,8 @@ export function NukoBotHomeSection(props: { threadRef: ScopedThreadRef }) {
                 autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.currentTarget.value)}
-                placeholder={gt("Search projects")}
-                aria-label={gt("Search projects")}
+                placeholder={gt`Search projects`}
+                aria-label={gt`Search projects`}
               />
               <MenuGroup>
                 {picker.choices.length === 0 ? (
@@ -137,9 +136,7 @@ export function NukoBotHomeSection(props: { threadRef: ScopedThreadRef }) {
                   </MenuItem>
                 ))}
                 {picker.more > 0 ? (
-                  <MenuItem disabled>
-                    {gt("{count} more: type to narrow", { count: picker.more })}
-                  </MenuItem>
+                  <MenuItem disabled>{gt`${{ count: picker.more }} more: type to narrow`}</MenuItem>
                 ) : null}
               </MenuGroup>
             </MenuPopup>
@@ -186,7 +183,7 @@ export function NukoBotHomeSection(props: { threadRef: ScopedThreadRef }) {
                   size="icon-xs"
                   variant="ghost"
                   part="icon"
-                  aria-label={gt("Remove the home project")}
+                  aria-label={gt`Remove the home project`}
                   onClick={() => save(null)}
                 >
                   <XIcon className="size-3.5" />

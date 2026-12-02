@@ -45,10 +45,11 @@ export function nukoRowViewAmount(feed: string, rowId: string, amount: ViewAmoun
 // A feed lays its rows out hidden before it shows them; rows report sightings only once shown.
 const shownFeeds = new Set<string>();
 let feedCount = 0;
+const nextFeedId = () => `feed-${++feedCount}`;
 
 /** One mounted feed's id, which its rows' relay and sighting watcher share. */
 export function useNukoFeed(shown: boolean): string {
-  const [feed] = useState(() => `feed-${++feedCount}`);
+  const [feed] = useState(nextFeedId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the feed's rows, which LegendList renders outside this tree's updates, whether the feed shows
   useEffect(() => {
     if (!shown) return;

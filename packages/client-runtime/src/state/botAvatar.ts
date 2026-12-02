@@ -1,6 +1,6 @@
 import type { BotAvatarChoice } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M, Msg } from "gt-i18n";
 import {
   createAnimator,
   DONE_CYCLE_S,
@@ -199,22 +199,22 @@ const AVATARS: ReadonlyArray<BotAvatar> = [...examples, ...GALLERY].map((definit
 /** The gallery's colors, for a picker. */
 export const BOT_AVATAR_COLORS: ReadonlyArray<string> = [...new Set(Object.values(COLORS))];
 
-const COLOR_NAMES: Readonly<Record<string, string>> = {
-  "#ff6a1a": msg("Orange", { $context: "a Bot avatar color" }),
-  "#f2384b": msg("Red", { $context: "a Bot avatar color" }),
-  "#f4f4f4": msg("White", { $context: "a Bot avatar color" }),
-  "#f8a01c": msg("Yellow", { $context: "a Bot avatar color" }),
-  "#8b5cf6": msg("Purple", { $context: "a Bot avatar color" }),
-  "#1fbf68": msg("Green", { $context: "a Bot avatar color" }),
-  "#14b3a5": msg("Teal", { $context: "a Bot avatar color" }),
-  "#a8693f": msg("Brown", { $context: "a Bot avatar color" }),
-  "#ec4899": msg("Pink", { $context: "a Bot avatar color" }),
-  "#7a7a7a": msg("Gray", { $context: "a Bot avatar color" }),
-  "#1f7cf2": msg("Blue", { $context: "a Bot avatar color" }),
+const COLOR_NAMES: Readonly<Record<string, string | Msg>> = {
+  "#ff6a1a": msg({ context: "a Bot avatar color" })`Orange`,
+  "#f2384b": msg({ context: "a Bot avatar color" })`Red`,
+  "#f4f4f4": msg({ context: "a Bot avatar color" })`White`,
+  "#f8a01c": msg({ context: "a Bot avatar color" })`Yellow`,
+  "#8b5cf6": msg({ context: "a Bot avatar color" })`Purple`,
+  "#1fbf68": msg({ context: "a Bot avatar color" })`Green`,
+  "#14b3a5": msg({ context: "a Bot avatar color" })`Teal`,
+  "#a8693f": msg({ context: "a Bot avatar color" })`Brown`,
+  "#ec4899": msg({ context: "a Bot avatar color" })`Pink`,
+  "#7a7a7a": msg({ context: "a Bot avatar color" })`Gray`,
+  "#1f7cf2": msg({ context: "a Bot avatar color" })`Blue`,
 };
 
 /** A picker color's name for screen readers; the hex code for a color outside the gallery. */
-export function botAvatarColorName(color: string, resolve: MFunctionType = mFallback): string {
+export function botAvatarColorName(color: string, resolve: M = mFallback): string {
   const name = COLOR_NAMES[color.toLowerCase()];
   return name === undefined ? color : resolve(name);
 }

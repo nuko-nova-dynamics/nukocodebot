@@ -78,7 +78,7 @@ export function NukoBotRowTime(props: { readonly at: string; readonly className:
     dayKey === "today"
       ? at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
       : dayKey === "yesterday"
-        ? gt("Yesterday", { $context: "when a Bot last sent a message" })
+        ? gt({ context: "when a Bot last sent a message" })`Yesterday`
         : at.toLocaleDateString(
             locale,
             dayKey === "week" ? { weekday: "short" } : { month: "short", day: "numeric" },
@@ -100,9 +100,9 @@ export function NukoChatTime(props: { readonly createdAt: string }) {
   const dayKey = nukoChatDayKey(at, today);
   const label =
     dayKey === "today"
-      ? gt("Today {time}", { time })
+      ? gt`Today ${{ time }}`
       : dayKey === "yesterday"
-        ? gt("Yesterday {time}", { time })
+        ? gt`Yesterday ${{ time }}`
         : `${at.toLocaleDateString(
             locale,
             dayKey === "week" ? { weekday: "long" } : { month: "short", day: "numeric" },

@@ -54,32 +54,32 @@ export function DirectPushSettings() {
   }
 
   return (
-    <SettingsScreen title={gt("Notifications")}>
+    <SettingsScreen title={gt`Notifications`}>
       <ScreenScrollView
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-6 px-5 pt-4"
       >
         {permission?.type === "denied" && !permission.canAskAgain ? (
-          <SettingsSection footer={gt("Allow notifications for Nuko in iPhone Settings.")}>
+          <SettingsSection footer={gt`Allow notifications for Nuko in iPhone Settings.`}>
             <SettingsRow
               icon="gearshape"
-              label={gt("Open iPhone Settings")}
+              label={gt`Open iPhone Settings`}
               onPress={() => void Linking.openSettings().catch(() => undefined)}
             />
           </SettingsSection>
         ) : null}
         <SettingsSection
-          title={gt("Paired servers")}
+          title={gt`Paired servers`}
           footer={
             servers.size === 0
-              ? gt("Pair with a Nuko server to receive its notifications.")
+              ? gt`Pair with a Nuko server to receive its notifications.`
               : undefined
           }
         >
           {[...servers].map(([environmentId, server]) => {
             const detail =
               server.state !== "unregister-pending" && server.status?.lastAppleError
-                ? gt("Apple push error: {code}", { code: server.status.lastAppleError })
+                ? gt`Apple push error: ${{ code: server.status.lastAppleError }}`
                 : m(stateLabels[server.state]);
             return server.state === "unavailable" && !server.enabled ? (
               <ListRowLayout key={environmentId} label={server.label} description={detail} />
@@ -101,20 +101,20 @@ export function DirectPushSettings() {
             <SettingsSection key={environmentId}>
               <SettingsRow
                 icon="arrow.clockwise"
-                label={gt("Retry notifications for {server}", { server: server.label })}
+                label={gt`Retry notifications for ${{ server: server.label }}`}
                 onPress={() => void retryDirectPushRegistration(environmentId)}
               />
             </SettingsSection>
           ))}
         {pendingRemovals.length > 0 ? (
-          <SettingsSection title={gt("Waiting to unregister")}>
+          <SettingsSection title={gt`Waiting to unregister`}>
             {pendingRemovals.map(({ environmentId, label }) => (
               <SettingsRow
                 key={environmentId}
                 icon={undefined}
                 label={label}
                 valuePosition="below"
-                value={gt("Notifications may still arrive until this iPhone is unregistered.")}
+                value={gt`Notifications may still arrive until this iPhone is unregistered.`}
               />
             ))}
           </SettingsSection>

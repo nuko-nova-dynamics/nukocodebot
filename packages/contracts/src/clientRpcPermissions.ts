@@ -67,6 +67,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.botNoteDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.botStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.botCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.threadsMoveWorkspace]: AuthOrchestrationOperateScope,
   [WS_METHODS.sourceControlCloneRepository]: AuthSourceControlWriteScope,
   [WS_METHODS.sourceControlPublishRepository]: AuthSourceControlWriteScope,
   [WS_METHODS.sourceControlStar]: AuthSourceControlWriteScope,

@@ -38,12 +38,12 @@ function RailNewBot() {
       render={
         <button
           type="button"
-          aria-label={gt("New Bot")}
+          aria-label={gt`New Bot`}
           className={railButtonClass}
           onClick={() => openNewBotDialog(environmentId)}
         />
       }
-      label={gt("New Bot")}
+      label={gt`New Bot`}
       side="right"
     >
       <PlusIcon aria-hidden className="size-4" />
@@ -124,7 +124,7 @@ export function NukoBotRail() {
   };
   return (
     <nav
-      aria-label={gt("Bots")}
+      aria-label={gt`Bots`}
       className="relative flex h-dvh w-14 shrink-0 flex-col items-center border-e border-sidebar-border bg-sidebar pt-(--workspace-topbar-height) pb-3"
     >
       <ul className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto scrollbar-gutter-both pt-1">
@@ -140,12 +140,12 @@ export function NukoBotRail() {
           render={
             <button
               type="button"
-              aria-label={gt("Settings")}
+              aria-label={gt`Settings`}
               className={railButtonClass}
               onClick={() => void navigate({ to: "/settings" })}
             />
           }
-          label={gt("Settings")}
+          label={gt`Settings`}
           side="right"
         >
           <SettingsIcon aria-hidden className="size-4" />
@@ -153,7 +153,7 @@ export function NukoBotRail() {
       </div>
       <button
         type="button"
-        aria-label={gt("Open sidebar")}
+        aria-label={gt`Open sidebar`}
         onClick={() => setOpen(true)}
         className="absolute top-1/2 -right-2 z-20 flex h-8 w-4 -translate-y-1/2 items-center justify-center rounded-full border border-sidebar-border bg-sidebar text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
@@ -169,7 +169,7 @@ function CollapseHandle(props: { onCollapse: () => void }) {
   return (
     <button
       type="button"
-      aria-label={gt("Collapse sidebar")}
+      aria-label={gt`Collapse sidebar`}
       onClick={props.onCollapse}
       // Sits on the sidebar's edge, which moves as Julio resizes it.
       style={{ left: "calc(var(--sidebar-width) - 0.5rem)" }}

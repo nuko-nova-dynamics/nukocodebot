@@ -6,7 +6,7 @@ import {
 import * as Effect from "effect/Effect";
 import type { Atom } from "effect/reactivity";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -93,7 +93,7 @@ export function sortEnrollments(
 
 export function enrollmentStatusLabel(
   status: StandbyEnrollment["status"],
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   switch (status) {
     case "pending":
@@ -105,10 +105,7 @@ export function enrollmentStatusLabel(
   }
 }
 
-export function enrollmentActionLabel(
-  action: EnrollmentAction,
-  resolve: MFunctionType = mFallback,
-): string {
+export function enrollmentActionLabel(action: EnrollmentAction, resolve: M = mFallback): string {
   switch (action) {
     case "approve":
       return resolve(msg("Approve"));

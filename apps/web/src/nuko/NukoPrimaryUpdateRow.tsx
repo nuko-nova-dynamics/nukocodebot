@@ -36,9 +36,9 @@ export function NukoPrimaryUpdateRow({
           [
             source.installedCommit.slice(0, 8),
             source.latestCommit === source.installedCommit
-              ? gt("You are up to date.")
+              ? gt`You are up to date.`
               : source.latestCommit
-                ? gt("A Nuko update is available.")
+                ? gt`A Nuko update is available.`
                 : null,
           ]
             .filter(Boolean)
@@ -58,7 +58,7 @@ export function NukoPrimaryUpdateRow({
                 })
               }
             >
-              {gt("Check for updates")}
+              {gt`Check for updates`}
             </Button>
             {target ? <ServerUpdateAction {...target} /> : null}
           </div>

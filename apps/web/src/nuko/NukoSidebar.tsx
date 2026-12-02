@@ -19,7 +19,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT } from "gt-react";
+import { part, plural, T, useGT } from "gt-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { BotAvatar } from "~/components/bot/BotAvatar";
@@ -139,7 +139,7 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
           disabled={!canRespond || responding}
           onClick={() => void answer("accept")}
         >
-          {gt("Yes", { $context: "answer to a yes or no question" })}
+          {gt({ context: "answer to a yes or no question" })`Yes`}
         </Button>
       ) : null}
       {props.approval.no ? (
@@ -149,7 +149,7 @@ function AnswerApproval(props: { approval: NonNullable<NukoNeedsYouItem<unknown>
           disabled={!canRespond || responding}
           onClick={() => void answer("decline")}
         >
-          {gt("No", { $context: "answer to a yes or no question" })}
+          {gt({ context: "answer to a yes or no question" })`No`}
         </Button>
       ) : null}
     </div>
@@ -178,7 +178,7 @@ function UnreportedActions(props: {
         variant="outline"
         onClick={() => props.onNavigate(scopeThreadRef(bot.environmentId, bot.id))}
       >
-        {gt("Open Bot", { $context: "button: open the Bot's chat" })}
+        {gt({ context: "button: open the Bot's chat" })`Open Bot`}
       </Button>
       <Button
         size="compact"
@@ -192,7 +192,7 @@ function UnreportedActions(props: {
           }).finally(() => setBusy(false));
         }}
       >
-        {gt("Dismiss", { $context: "button: remove an item from the Needs you list" })}
+        {gt({ context: "button: remove an item from the Needs you list" })`Dismiss`}
       </Button>
     </div>
   );
@@ -207,27 +207,24 @@ function NeedsYouRow(props: {
   const detail =
     props.item.question ??
     (kind === "routine"
-      ? gt('Routine "{title}" waits for your OK', { title: props.item.routine?.title ?? "" })
+      ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
       : kind === "unreported"
-        ? gt("{title} finished, not reported", { title: props.item.openWork?.title ?? "" })
+        ? gt`${{ title: props.item.openWork?.title ?? "" }} finished, not reported`
         : kind === "tools"
-          ? gt(
-              "{count, plural, one {A skill or tool needs you} other {{count} skills or tools need you}}",
-              { count: props.item.toolsCount ?? 1 },
-            )
+          ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
           : worker !== null
             ? kind === "approval"
-              ? gt("{title} needs an approval", { title: worker.title })
+              ? gt`${{ title: worker.title }} needs an approval`
               : kind === "guest"
-                ? gt("{title} has a guest message", { title: worker.title })
-                : gt("{title} asks you something", { title: worker.title })
+                ? gt`${{ title: worker.title }} has a guest message`
+                : gt`${{ title: worker.title }} asks you something`
             : kind === "approval"
-              ? gt("Needs an approval")
+              ? gt`Needs an approval`
               : kind === "guest"
-                ? gt("Has a guest message")
+                ? gt`Has a guest message`
                 : kind === "message"
-                  ? gt("Sent you a message")
-                  : gt("Asks you something"));
+                  ? gt`Sent you a message`
+                  : gt`Asks you something`);
   // A worker's approval opens the worker, where every choice the request offers is shown;
   // unreported work opens the thread that did it.
   const opens =
@@ -334,7 +331,7 @@ export function NukoNeedsYou(props: {
   ].toSorted((left, right) => right.since.localeCompare(left.since));
   if (items.length === 0) return null;
   return (
-    <section aria-label={gt("Needs you")} className="mb-2">
+    <section aria-label={gt`Needs you`} className="mb-2">
       <h2 className="px-2 pb-1 text-2xs font-medium text-sidebar-muted-foreground">
         <T>Needs you</T>
       </h2>

@@ -118,9 +118,9 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     toastManager.add({
       type: "error",
-      title: gt("Failed to update standby"),
+      title: gt`Failed to update standby`,
       description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
     });
   };
 
@@ -135,9 +135,9 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     toastManager.add({
       type: "error",
-      title: gt("Failed to update standby request"),
+      title: gt`Failed to update standby request`,
       description:
-        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
     });
   };
 
@@ -186,19 +186,17 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
           }}
         >
           <SelectTrigger
-            aria-label={gt("Standby")}
+            aria-label={gt`Standby`}
             size="compact"
             variant="ghost"
             className="w-auto max-w-40 min-w-0"
           >
             <SelectValue>
-              {standbyId === null
-                ? gt("None", { $context: "no standby chosen" })
-                : nameOf(standbyId)}
+              {standbyId === null ? gt({ context: "no standby chosen" })`None` : nameOf(standbyId)}
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            <SelectItem value={NONE}>{gt("None", { $context: "no standby chosen" })}</SelectItem>
+            <SelectItem value={NONE}>{gt({ context: "no standby chosen" })`None`}</SelectItem>
             {standbyId !== null &&
             !candidates.some((entry) => entry.environmentId === standbyId) ? (
               <SelectItem value={standbyId}>{nameOf(standbyId)}</SelectItem>
@@ -222,7 +220,7 @@ export function NukoBotStandby(props: { threadRef: ScopedThreadRef }) {
           reason={reason}
           approveLabel={
             line.prompt === "approve" && standbyId !== null
-              ? gt("Approve on {name}", { name: nameOf(standbyId) })
+              ? gt`Approve on ${{ name: nameOf(standbyId) }}`
               : null
           }
           approving={approving}

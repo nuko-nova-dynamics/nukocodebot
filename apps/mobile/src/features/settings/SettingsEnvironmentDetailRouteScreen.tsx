@@ -133,7 +133,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
       setError(
         cause instanceof Error
           ? (errorDisplayMessage(cause, m) ?? cause.message)
-          : gt("The action could not be completed. Try again."),
+          : gt`The action could not be completed. Try again.`,
       );
     }
   }
@@ -144,26 +144,17 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
       return;
     Dialog.alert(
       environment
-        ? gt("Update {environment}?", { environment: environment.environmentLabel })
-        : gt("Update environment?"),
+        ? gt`Update ${{ environment: environment.environmentLabel }}?`
+        : gt`Update environment?`,
       source
-        ? gt(
-            "Install Nuko commit {version}. The server will restart and reconnect when its threads are idle.",
-            { version: targetVersion.slice(0, 8) },
-          )
+        ? gt`Install Nuko commit ${{ version: targetVersion.slice(0, 8) }}. The server will restart and reconnect when its threads are idle.`
         : capabilities.serverSelfUpdate === "desktop-managed"
-          ? gt(
-              "Install {product} {version}. The desktop app will close and relaunch. Running threads may be interrupted.",
-              { product: "Nuko", version: targetVersion },
-            )
-          : gt(
-              "Install {product} {version}. The server will restart and reconnect. Running threads may be interrupted.",
-              { product: "Nuko", version: targetVersion },
-            ),
+          ? gt`Install ${{ product: "Nuko" }} ${{ version: targetVersion }}. The desktop app will close and relaunch. Running threads may be interrupted.`
+          : gt`Install ${{ product: "Nuko" }} ${{ version: targetVersion }}. The server will restart and reconnect. Running threads may be interrupted.`,
       [
-        { text: gt("Cancel"), style: "cancel" },
+        { text: gt`Cancel`, style: "cancel" },
         {
-          text: gt("Update", { $context: "verb, install an update" }),
+          text: gt({ context: "verb, install an update" })`Update`,
           onPress: () =>
             void run("server", async () => {
               if (
@@ -186,11 +177,11 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 throw failure;
               }
               setNotice(
-                gt("Updated to {version}.", {
+                gt`Updated to ${{
                   version: source
                     ? result.value.targetVersion.slice(0, 8)
                     : result.value.targetVersion,
-                }),
+                }}.`,
               );
             }),
         },
@@ -218,7 +209,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   }
 
   return (
-    <SettingsScreen title={environment?.environmentLabel ?? gt("Environment")}>
+    <SettingsScreen title={environment?.environmentLabel ?? gt`Environment`}>
       <ScreenScrollView
         contentInsetAdjustmentBehavior="automatic"
         className="flex-1"
@@ -231,7 +222,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
           </Text>
         ) : (
           <>
-            <SettingsSection title={gt("Connection")}>
+            <SettingsSection title={gt`Connection`}>
               <ConnectionEnvironmentRow
                 environment={environment}
                 expanded={connectionExpanded}
@@ -270,7 +261,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       },
                       messages,
                     )
-                  : gt("This connection does not have permission to manage the environment.")}
+                  : gt`This connection does not have permission to manage the environment.`}
               </Text>
             ) : null}
             {error ? (
@@ -304,8 +295,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       <Text className="text-sm text-foreground-muted">
                         {updateState.nukoStep ??
                           (updateState.stage === "resuming"
-                            ? gt("Restarting and reconnecting…")
-                            : gt("Installing update…"))}
+                            ? gt`Restarting and reconnecting…`
+                            : gt`Installing update…`)}
                       </Text>
                     ) : updateState.status === "failed" ? (
                       <Text
@@ -322,12 +313,12 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     {checkedRelease && !updatesDenial ? (
                       <Text className="text-sm text-foreground-muted">
                         {checkedRelease.targetVersion
-                          ? gt("Version {version} is available.", {
+                          ? gt`Version ${{
                               version: source
                                 ? checkedRelease.targetVersion.slice(0, 8)
                                 : checkedRelease.targetVersion,
-                            })
-                          : gt("You are up to date.")}
+                            }} is available.`
+                          : gt`You are up to date.`}
                       </Text>
                     ) : null}
                     {checkedRelease?.targetVersion &&
@@ -335,26 +326,22 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     !supportsEnvironmentUpdate(config.environment.capabilities) ? (
                       <Text className="text-sm text-foreground-muted">
                         {capabilities?.serverSelfUpdate === "desktop-managed"
-                          ? gt("Update the desktop app on this machine.")
-                          : gt("Update and restart {product} on this machine.", {
-                              product: "Nuko",
-                            })}
+                          ? gt`Update the desktop app on this machine.`
+                          : gt`Update and restart ${{ product: "Nuko" }} on this machine.`}
                       </Text>
                     ) : null}
                   </View>
                   {supportUrl ? (
                     <SettingsActionRow
                       icon="questionmark.bubble"
-                      label={gt("Get help from {organization}", {
-                        organization: managedPolicy.organization,
-                      })}
+                      label={gt`Get help from ${{ organization: managedPolicy.organization }}`}
                       onPress={() => void tryOpenExternalUrl(supportUrl)}
                     />
                   ) : null}
                   {updatesDenial ? null : (
                     <SettingsActionRow
                       icon="arrow.clockwise"
-                      label={gt("Check for updates")}
+                      label={gt`Check for updates`}
                       disabled={disabled}
                       loading={pending === "check"}
                       onPress={() => {
@@ -383,21 +370,21 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   supportsEnvironmentUpdate(config.environment.capabilities) ? (
                     <SettingsActionRow
                       icon="arrow.up.circle"
-                      label={gt("Update to {version}", {
+                      label={gt`Update to ${{
                         version: source
                           ? checkedRelease.targetVersion.slice(0, 8)
                           : checkedRelease.targetVersion,
-                      })}
+                      }}`}
                       disabled={disabled}
                       loading={pending === "server" || running}
                       onPress={requestServerUpdate}
                     />
                   ) : null}
                 </SettingsSection>
-                <SettingsSection title={gt("Providers")}>
+                <SettingsSection title={gt`Providers`}>
                   <SettingsActionRow
                     icon="arrow.clockwise"
-                    label={gt("Refresh providers")}
+                    label={gt`Refresh providers`}
                     disabled={busy || !canRead}
                     loading={pending === "refresh"}
                     onPress={() => {
@@ -410,7 +397,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                           input: { refreshModels: true, reloadSecrets: true },
                         });
                         if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
-                        setNotice(gt("Provider status refreshed."));
+                        setNotice(gt`Provider status refreshed.`);
                       });
                     }}
                   />
@@ -431,15 +418,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                           </View>
                           <Text className="text-sm text-foreground-muted">
                             {provider.versionAdvisory?.latestVersion
-                              ? gt("{version} · Latest {latest}", {
+                              ? gt`${{
                                   version: provider.installed
-                                    ? (provider.version ?? gt("Version unknown"))
-                                    : gt("Not installed"),
-                                  latest: provider.versionAdvisory.latestVersion,
-                                })
+                                    ? (provider.version ?? gt`Version unknown`)
+                                    : gt`Not installed`,
+                                }} · Latest ${{ latest: provider.versionAdvisory.latestVersion }}`
                               : provider.installed
-                                ? (provider.version ?? gt("Version unknown"))
-                                : gt("Not installed")}
+                                ? (provider.version ?? gt`Version unknown`)
+                                : gt`Not installed`}
                           </Text>
                           {provider.updateState && provider.updateState.status !== "idle" ? (
                             <Text
@@ -452,11 +438,11 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                             >
                               {provider.updateState.message ??
                                 {
-                                  queued: gt("Update queued"),
-                                  running: gt("Update running"),
-                                  succeeded: gt("Update succeeded"),
-                                  failed: gt("Update failed"),
-                                  unchanged: gt("Update unchanged"),
+                                  queued: gt`Update queued`,
+                                  running: gt`Update running`,
+                                  succeeded: gt`Update succeeded`,
+                                  failed: gt`Update failed`,
+                                  unchanged: gt`Update unchanged`,
                                 }[provider.updateState.status]}
                             </Text>
                           ) : null}
@@ -480,9 +466,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                         {canUpdateEnvironmentProvider(provider) ? (
                           <SettingsActionRow
                             icon="arrow.up.circle"
-                            label={gt("Update {provider}", {
-                              provider: provider.displayName ?? provider.driver,
-                            })}
+                            label={gt`Update ${{ provider: provider.displayName ?? provider.driver }}`}
                             disabled={busy || !canManageProviders}
                             loading={pending === provider.instanceId}
                             onPress={() => requestProviderUpdate(provider)}

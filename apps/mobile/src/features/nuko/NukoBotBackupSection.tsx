@@ -54,7 +54,7 @@ export function NukoBotBackupSection(props: {
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       Dialog.alert(
-        gt("Failed to update Bot"),
+        gt`Failed to update Bot`,
         errorDisplayMessage(squashAtomCommandFailure(result), m) ?? m(msg("An error occurred.")),
       );
     });
@@ -62,15 +62,13 @@ export function NukoBotBackupSection(props: {
 
   return (
     <ListSection
-      title={gt("Backup model")}
-      footer={gt(
-        "If this Bot's provider is signed out or down, or its model is removed, its turn retries once on this model. It goes back when the main model answers again.",
-      )}
+      title={gt`Backup model`}
+      footer={gt`If this Bot's provider is signed out or down, or its model is removed, its turn retries once on this model. It goes back when the main model answers again.`}
     >
       {picking ? (
         <>
           <ListChoiceRow
-            label={gt("Off", { $context: "no backup model is set" })}
+            label={gt({ context: "no backup model is set" })`Off`}
             selected={backup === undefined}
             onPress={() => save(null)}
           />
@@ -89,7 +87,7 @@ export function NukoBotBackupSection(props: {
           icon="arrow.left.arrow.right"
           label={
             backup === undefined
-              ? gt("Off", { $context: "no backup model is set" })
+              ? gt({ context: "no backup model is set" })`Off`
               : (current?.shortName ?? current?.label ?? backup.model)
           }
           {...(current === undefined ? {} : { description: current.providerLabel })}

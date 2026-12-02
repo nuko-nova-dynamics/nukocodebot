@@ -51,14 +51,14 @@ export function NukoBotLibrary(props: { threadRef: ScopedThreadRef }) {
   const [now] = useState(() => new Date());
   const groups = nukoLibraryGroups(items, filter, now);
   const groupTitle: Record<NukoLibraryGroupKey, string> = {
-    today: gt("Today"),
-    week: gt("This week"),
-    older: gt("Older"),
+    today: gt`Today`,
+    week: gt`This week`,
+    older: gt`Older`,
   };
   return (
     <div className="flex flex-col gap-3 px-2 pt-1 pb-3">
       <ToggleGroup
-        aria-label={gt("Show")}
+        aria-label={gt`Show`}
         variant="default"
         className="mx-1.5"
         value={[filter]}
@@ -68,7 +68,7 @@ export function NukoBotLibrary(props: { threadRef: ScopedThreadRef }) {
         }}
       >
         <Toggle variant="pill" size="compact" value="all">
-          {gt("All", { $context: "show every kind of item" })}
+          {gt({ context: "show every kind of item" })`All`}
         </Toggle>
         <Toggle variant="pill" size="compact" value="page">
           <T>Pages</T>

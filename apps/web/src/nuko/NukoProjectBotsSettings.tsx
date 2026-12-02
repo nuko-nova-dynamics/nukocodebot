@@ -28,10 +28,10 @@ export function NukoProjectBotsSettings(props: {
     environments.find((environment) => environment.environmentId === environmentId)?.label;
   const multipleMachines = new Set(bots.map((bot) => bot.environmentId)).size > 1;
   return (
-    <SettingsSection title={gt("Bots")}>
+    <SettingsSection title={gt`Bots`}>
       {bots.length === 0 ? (
         <SettingsRow
-          title={gt("No Bot looks after this project")}
+          title={gt`No Bot looks after this project`}
           description={
             <T>Add it from a Bot's page, under Projects. Any Bot can still work in it.</T>
           }

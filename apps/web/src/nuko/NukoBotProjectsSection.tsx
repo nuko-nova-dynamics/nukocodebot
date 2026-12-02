@@ -60,9 +60,9 @@ function ProjectRow(props: {
   const live = useEnvironmentShellStatus(props.listed.environmentId) === "live";
   const current = props.connected && live;
   const title =
-    props.project?.title ?? (current ? gt("Project no longer exists") : gt("Project not loaded"));
-  const machine = props.machine ?? gt("A machine not connected here");
-  const detail = props.connected ? machine : gt("{machine} is not connected", { machine });
+    props.project?.title ?? (current ? gt`Project no longer exists` : gt`Project not loaded`);
+  const machine = props.machine ?? gt`A machine not connected here`;
+  const detail = props.connected ? machine : gt`${{ machine }} is not connected`;
   return (
     <li
       className={cn(
@@ -91,7 +91,7 @@ function ProjectRow(props: {
               size="icon-xs"
               variant="ghost"
               part="icon"
-              aria-label={gt("Remove {title}", { title })}
+              aria-label={gt`Remove ${{ title }}`}
               onClick={props.onRemove}
             >
               <XIcon className="size-3.5" />
@@ -139,16 +139,16 @@ export function NukoBotProjectsSection(props: { threadRef: ScopedThreadRef }) {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       toastManager.add({
         type: "error",
-        title: gt("Failed to update Bot"),
+        title: gt`Failed to update Bot`,
         description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
       });
     });
 
   return (
     <ThreadDetailsSection
       headingId="bot-board-projects"
-      title={gt("Projects")}
+      title={gt`Projects`}
       actions={
         canAdd ? (
           <Menu onOpenChange={(open) => (open ? undefined : setQuery(""))}>
@@ -160,7 +160,7 @@ export function NukoBotProjectsSection(props: { threadRef: ScopedThreadRef }) {
                       size="icon-xs"
                       variant="ghost"
                       part="icon"
-                      aria-label={gt("Add a project")}
+                      aria-label={gt`Add a project`}
                     />
                   }
                 />
@@ -174,8 +174,8 @@ export function NukoBotProjectsSection(props: { threadRef: ScopedThreadRef }) {
                 autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.currentTarget.value)}
-                placeholder={gt("Search projects or machines")}
-                aria-label={gt("Search projects or machines")}
+                placeholder={gt`Search projects or machines`}
+                aria-label={gt`Search projects or machines`}
               />
               <MenuGroup>
                 {picker.choices.length === 0 ? (
@@ -199,9 +199,7 @@ export function NukoBotProjectsSection(props: { threadRef: ScopedThreadRef }) {
                   </MenuItem>
                 ))}
                 {picker.more > 0 ? (
-                  <MenuItem disabled>
-                    {gt("{count} more: type to narrow", { count: picker.more })}
-                  </MenuItem>
+                  <MenuItem disabled>{gt`${{ count: picker.more }} more: type to narrow`}</MenuItem>
                 ) : null}
               </MenuGroup>
             </MenuPopup>
@@ -215,7 +213,7 @@ export function NukoBotProjectsSection(props: { threadRef: ScopedThreadRef }) {
             <T>Projects this Bot looks after. It can still work in any project.</T>
           </p>
         ) : (
-          <ul aria-label={gt("Projects")} className="m-0 list-none p-0">
+          <ul aria-label={gt`Projects`} className="m-0 list-none p-0">
             {listed.map((entry) => (
               <ProjectRow
                 key={`${entry.environmentId}:${entry.projectId}`}

@@ -50,10 +50,7 @@ export function RoutineApprovalCard(props: {
   return (
     <div
       role="group"
-      aria-label={gt("{name} asks to run {title} more often", {
-        name: props.botName,
-        title,
-      })}
+      aria-label={gt`${{ name: props.botName }} asks to run ${{ title }} more often`}
       className="flex max-w-xl min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs"
     >
       <button

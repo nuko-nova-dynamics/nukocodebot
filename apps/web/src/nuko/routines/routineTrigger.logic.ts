@@ -1,6 +1,6 @@
 import type { ScheduledTaskSchedule, ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { msg } from "gt-react";
+import { msg, part, plural } from "gt-react";
 
 import {
   scheduleLabel,
@@ -93,17 +93,19 @@ export function scheduleFromTrigger(
 export function intervalLabel(everyMs: number, resolve: MessageResolver = m): string {
   if (everyMs % HOUR_MS === 0) {
     const count = everyMs / HOUR_MS;
-    return resolve(msg("{count, plural, =1 {Every hour} other {Every {count} hours}}", { count }));
+    return resolve(
+      msg`${plural({ count }, { "=1": part`Every hour`, other: part`Every ${{ count }} hours` })}`,
+    );
   }
   if (everyMs % MINUTE_MS === 0) {
     const count = everyMs / MINUTE_MS;
     return resolve(
-      msg("{count, plural, =1 {Every minute} other {Every {count} minutes}}", { count }),
+      msg`${plural({ count }, { "=1": part`Every minute`, other: part`Every ${{ count }} minutes` })}`,
     );
   }
   const count = Math.round(everyMs / 1000);
   return resolve(
-    msg("{count, plural, =1 {Every second} other {Every {count} seconds}}", { count }),
+    msg`${plural({ count }, { "=1": part`Every second`, other: part`Every ${{ count }} seconds` })}`,
   );
 }
 
@@ -112,10 +114,7 @@ export function webhookRateLabel(everyMs: number, resolve: MessageResolver = m):
   if (everyMs >= HOUR_MS) return resolve(msg("Starts at most once an hour"));
   const count = Math.max(1, Math.round(everyMs / MINUTE_MS));
   return resolve(
-    msg(
-      "{count, plural, =1 {Starts at most once a minute} other {Starts at most every {count} minutes}}",
-      { count },
-    ),
+    msg`${plural({ count }, { "=1": part`Starts at most once a minute`, other: part`Starts at most every ${{ count }} minutes` })}`,
   );
 }
 

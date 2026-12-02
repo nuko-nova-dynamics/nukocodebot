@@ -195,14 +195,11 @@ function useBotChatState(environmentId: EnvironmentId, threadId: ThreadId) {
 function memoryOutcome(outcome: NukoMemoryOutcome, gt: ReturnType<typeof useGT>): string {
   switch (outcome.kind) {
     case "removed":
-      return gt("Removed from memory.");
+      return gt`Removed from memory.`;
     case "partly_removed":
-      return gt("Removed from {removed}. Still saved: {kept}", {
-        removed: outcome.removed,
-        kept: outcome.kept,
-      });
+      return gt`Removed from ${{ removed: outcome.removed }}. Still saved: ${{ kept: outcome.kept }}`;
     case "not_removed":
-      return gt("Not removed. {kept}", { kept: outcome.kept });
+      return gt`Not removed. ${{ kept: outcome.kept }}`;
   }
 }
 
@@ -227,7 +224,7 @@ function MemoryCard(props: {
   return (
     <div
       role="group"
-      aria-label={gt("Saved to memory")}
+      aria-label={gt`Saved to memory`}
       className="flex max-w-xl min-w-0 flex-col gap-1 rounded-lg border border-border/70 px-3 py-2 text-xs"
     >
       <div className="flex min-w-0 items-center gap-2">
@@ -307,7 +304,7 @@ function ProposalCard(props: {
   return (
     <div
       role="group"
-      aria-label={gt("Suggestion from {name}", { name: props.botName })}
+      aria-label={gt`Suggestion from ${{ name: props.botName }}`}
       className="flex max-w-xl min-w-0 flex-col gap-1.5 rounded-lg border border-border/70 px-3 py-2 text-xs"
     >
       <div className="flex min-w-0 items-center gap-2">
@@ -324,7 +321,7 @@ function ProposalCard(props: {
       {proposal === undefined ? null : (
         // Every line Update would write, scrolled when long, so nothing applies unread.
         <ul
-          aria-label={gt("Changes to its instructions")}
+          aria-label={gt`Changes to its instructions`}
           className="m-0 max-h-72 list-none overflow-y-auto p-0"
         >
           {nukoKeyedLines("removed", proposal.removed).map(({ key, line }) => (
@@ -332,13 +329,13 @@ function ProposalCard(props: {
               key={key}
               className="whitespace-pre-wrap break-words text-destructive-foreground line-through"
             >
-              <span className="sr-only">{gt("Removed:")} </span>
+              <span className="sr-only">{gt`Removed:`} </span>
               {line}
             </li>
           ))}
           {nukoKeyedLines("added", proposal.added).map(({ key, line }) => (
             <li key={key} className="whitespace-pre-wrap break-words text-success-foreground">
-              <span className="sr-only">{gt("Added:")} </span>
+              <span className="sr-only">{gt`Added:`} </span>
               {line}
             </li>
           ))}
@@ -455,7 +452,7 @@ export function NukoRoutineRunTimelineRow(props: {
     hour: "numeric",
     minute: "2-digit",
   });
-  const name = title ?? gt("a routine", { $context: "a routine whose name is not loaded" });
+  const name = title ?? gt({ context: "a routine whose name is not loaded" })`a routine`;
   return (
     <ActionLine
       icon={CalendarClockIcon}
@@ -482,11 +479,9 @@ export function NukoRoutineRunTimelineRow(props: {
           Ran <Var>{name}</Var>
         </T>
       ) : (
-        gt("Ran {name} {count} times", {
-          name,
-          count: props.row.runs,
-          $context: "a Bot's routine ran several times in a row",
-        })
+        gt({
+          context: "a Bot's routine ran several times in a row",
+        })`Ran ${{ name }} ${{ count: props.row.runs }} times`
       )}
     </ActionLine>
   );

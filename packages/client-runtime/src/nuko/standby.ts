@@ -12,7 +12,7 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { Atom } from "effect/reactivity";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -146,7 +146,7 @@ export function homeName(
 /** The status line for a standby; `none` means no standby is chosen. */
 export function standbyStatusLabel(
   status: StandbyStatus["status"],
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   switch (status) {
     case "none":
@@ -223,7 +223,7 @@ export function standbyStatusLine(
     readonly own?: StandbyOwnView | undefined;
     readonly now: number;
   },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): StandbyStatusLine {
   const { status, reason, approval: reported, approvalCheckedAt } = input.status;
   const name = input.standbyName;
@@ -256,9 +256,9 @@ export function standbyStatusLine(
       : "hint";
   const promptText =
     prompt === "hint"
-      ? resolve(msg("Approve it in Settings, Environments on {name}.", { name }))
+      ? resolve(msg`Approve it in Settings, Environments on ${{ name }}.`)
       : prompt === "enable-links"
-        ? resolve(msg("Turn on Linked environments on {name} to approve it.", { name }))
+        ? resolve(msg`Turn on Linked environments on ${{ name }} to approve it.`)
         : null;
   const line = (label: string, ready = false): StandbyStatusLine => ({
     label,
@@ -271,14 +271,14 @@ export function standbyStatusLine(
 
   if (status === "none") return line(standbyStatusLabel("none", resolve));
   if (reason !== null) return line(standbyStatusLabel("not-ready", resolve));
-  if (approval === "pending") return line(resolve(msg("Waiting for approval on {name}", { name })));
-  if (approval === "declined") return line(resolve(msg("Declined on {name}", { name })));
+  if (approval === "pending") return line(resolve(msg`Waiting for approval on ${{ name }}`));
+  if (approval === "declined") return line(resolve(msg`Declined on ${{ name }}`));
   if (!copyReady) return line(standbyStatusLabel("not-ready", resolve));
   if (approval === "approved")
     return recent
       ? line(standbyStatusLabel("ready", resolve), true)
-      : line(resolve(msg("Approved on {name} when last checked", { name })));
-  return line(resolve(msg("Copy ready, approval on {name} unknown", { name })));
+      : line(resolve(msg`Approved on ${{ name }} when last checked`));
+  return line(resolve(msg`Copy ready, approval on ${{ name }} unknown`));
 }
 
 /**

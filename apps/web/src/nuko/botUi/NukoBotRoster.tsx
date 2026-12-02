@@ -153,7 +153,7 @@ function SectionName(props: {
     <input
       autoFocus
       onFocus={(event) => event.currentTarget.select()}
-      aria-label={gt("Section name")}
+      aria-label={gt`Section name`}
       maxLength={NUKO_SIDEBAR_SECTION_NAME_MAX}
       value={value}
       onChange={(event) => setDraft(event.target.value)}
@@ -395,18 +395,18 @@ export function NukoBotRoster(props: {
   const onSectionContextMenu = async (event: React.MouseEvent, sectionId: string) => {
     if (!canEdit) return;
     const picked = await showMenu(event, [
-      { id: "rename", label: gt("Rename section"), icon: "pencil" },
-      { id: "create", label: gt("Create section"), icon: "folder-plus" },
+      { id: "rename", label: gt`Rename section`, icon: "pencil" },
+      { id: "create", label: gt`Create section`, icon: "folder-plus" },
       {
         id: "delete",
-        label: gt("Delete section"),
+        label: gt`Delete section`,
         icon: "trash",
         destructive: true,
         separatorBefore: true,
       },
     ]);
     if (picked === "rename") nukoStartSectionRename(sectionId);
-    if (picked === "create") void nukoCreateSectionAndRename(gt("New section"));
+    if (picked === "create") void nukoCreateSectionAndRename(gt`New section`);
     if (picked === "delete") {
       void nukoEditSidebarLayout((current, now) => nukoDeleteSection(current, sectionId, now));
     }
@@ -442,8 +442,8 @@ export function NukoBotRoster(props: {
   const placeOf = (id: string | number) => {
     const drop = target(String(id));
     if (drop === null) return "";
-    if (drop.container === PINNED) return gt("Pinned Bots");
-    if (drop.container === UNASSIGNED) return gt("Unassigned", { $context: "Bots in no section" });
+    if (drop.container === PINNED) return gt`Pinned Bots`;
+    if (drop.container === UNASSIGNED) return gt({ context: "Bots in no section" })`Unassigned`;
     return (
       roster.sections.find((section) => sectionContainer(section.id) === drop.container)?.name ?? ""
     );
@@ -451,7 +451,7 @@ export function NukoBotRoster(props: {
   // Screen readers hear the Bot's name and where it goes, not its internal id.
   const announcements = {
     onDragStart: ({ active }: { active: { id: string | number } }) =>
-      gt("Picked up {name}", { name: nameOf(active.id) }),
+      gt`Picked up ${{ name: nameOf(active.id) }}`,
     onDragOver: ({
       active,
       over,
@@ -461,7 +461,7 @@ export function NukoBotRoster(props: {
     }) =>
       over === null
         ? undefined
-        : gt("{name} is over {place}", { name: nameOf(active.id), place: placeOf(over.id) }),
+        : gt`${{ name: nameOf(active.id) }} is over ${{ place: placeOf(over.id) }}`,
     onDragEnd: ({
       active,
       over,
@@ -470,10 +470,10 @@ export function NukoBotRoster(props: {
       over: { id: string | number } | null;
     }) =>
       over === null
-        ? gt("{name} was dropped where it started", { name: nameOf(active.id) })
-        : gt("{name} was moved to {place}", { name: nameOf(active.id), place: placeOf(over.id) }),
+        ? gt`${{ name: nameOf(active.id) }} was dropped where it started`
+        : gt`${{ name: nameOf(active.id) }} was moved to ${{ place: placeOf(over.id) }}`,
     onDragCancel: ({ active }: { active: { id: string | number } }) =>
-      gt("Moving {name} was cancelled", { name: nameOf(active.id) }),
+      gt`Moving ${{ name: nameOf(active.id) }} was cancelled`,
   };
   return (
     <div
@@ -498,7 +498,7 @@ export function NukoBotRoster(props: {
         }}
       >
         {roster.pinned.length > 0 || activeKey !== null ? (
-          <DropList container={PINNED} tile label={gt("Pinned Bots")} highlight={crossDrop(PINNED)}>
+          <DropList container={PINNED} tile label={gt`Pinned Bots`} highlight={crossDrop(PINNED)}>
             {roster.pinned.length === 0 ? (
               <li className="w-full rounded-lg border border-dashed border-sidebar-border px-2 py-3 text-center text-2xs text-sidebar-muted-foreground">
                 <T>Drop here to pin</T>
@@ -544,17 +544,17 @@ export function NukoBotRoster(props: {
             </section>
           );
         })}
-        <section aria-label={gt("Bots")}>
+        <section aria-label={gt`Bots`}>
           {hasSections ? (
             <GroupHeading
               label={
                 <span className="truncate">
-                  {gt("Unassigned", { $context: "Bots in no section" })}
+                  {gt({ context: "Bots in no section" })`Unassigned`}
                 </span>
               }
             />
           ) : null}
-          <DropList container={UNASSIGNED} label={gt("Bots")} highlight={crossDrop(UNASSIGNED)}>
+          <DropList container={UNASSIGNED} label={gt`Bots`} highlight={crossDrop(UNASSIGNED)}>
             {hasSections && roster.unassigned.length === 0 ? <EmptyDrop /> : null}
             {list(UNASSIGNED, roster.unassigned)}
             {props.footer}
@@ -565,9 +565,9 @@ export function NukoBotRoster(props: {
         </DragOverlay>
       </DndContext>
       {roster.hidden.length === 0 ? null : (
-        <section aria-label={gt("Hidden Bots")}>
+        <section aria-label={gt`Hidden Bots`}>
           <GroupHeading
-            label={<span className="truncate">{gt("Hidden Bots")}</span>}
+            label={<span className="truncate">{gt`Hidden Bots`}</span>}
             collapsed={!showHidden}
             count={roster.hidden.length}
             onToggle={() => setShowHidden(!showHidden)}

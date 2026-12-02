@@ -78,10 +78,10 @@ export function nukoBotMenuItems(
           options.isPinned
             ? {
                 id: "unpin" as const,
-                label: m(msg("Unpin", { $context: "unpin a Bot" })),
+                label: m(msg({ context: "unpin a Bot" })`Unpin`),
                 icon: "pin-off",
               }
-            : { id: "pin" as const, label: m(msg("Pin", { $context: "pin a Bot" })), icon: "pin" },
+            : { id: "pin" as const, label: m(msg({ context: "pin a Bot" })`Pin`), icon: "pin" },
         ]
       : []),
     ...(thread.botConfig?.messagedAt === undefined
@@ -106,7 +106,7 @@ export function nukoBotMenuItems(
                     })),
                     {
                       id: "nuko-bot:section-none" as const,
-                      label: m(msg("Unassigned", { $context: "Bots in no section" })),
+                      label: m(msg({ context: "Bots in no section" })`Unassigned`),
                       checked: inSection === undefined,
                       separatorBefore: (layout?.sections.length ?? 0) > 0,
                     },

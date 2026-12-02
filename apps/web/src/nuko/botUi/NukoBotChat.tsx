@@ -15,9 +15,9 @@ function TimeAbove(props: { createdAt: string }) {
   const dayKey = nukoChatDayKey(at, now);
   const label =
     dayKey === "today"
-      ? gt("Today {time}", { time })
+      ? gt`Today ${{ time }}`
       : dayKey === "yesterday"
-        ? gt("Yesterday {time}", { time })
+        ? gt`Yesterday ${{ time }}`
         : `${at.toLocaleDateString(
             undefined,
             dayKey === "week" ? { weekday: "long" } : { month: "short", day: "numeric" },
@@ -136,10 +136,7 @@ export function nukoBotComposerPlaceholder(
   thread: ChatBot | null | undefined,
 ): string | null {
   if (!nukoIsBot(thread, true)) return null;
-  return gt("Message {name}", {
-    name: thread.title,
-    $context: "composer placeholder in a Bot's chat",
-  });
+  return gt({ context: "composer placeholder in a Bot's chat" })`Message ${{ name: thread.title }}`;
 }
 
 /**

@@ -49,7 +49,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Redacted from "effect/Redacted";
-import { T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 import {
   CircleCheckIcon,
   KeyRoundIcon,
@@ -129,7 +129,7 @@ function NukoBotToolFix(props: {
   const { check } = props;
   const failed = (result: AtomCommandResult<unknown, unknown> & { readonly _tag: "Failure" }) => {
     if (isAtomCommandInterrupted(result)) return;
-    setError(thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."));
+    setError(thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`);
   };
 
   const { button } = props;
@@ -171,7 +171,7 @@ function NukoBotToolFix(props: {
       setValue("");
       toastManager.add({
         type: "success",
-        title: gt("Saved {name} to 1Password", { name: secretName }),
+        title: gt`Saved ${{ name: secretName }} to 1Password`,
       });
       props.onChanged();
     };
@@ -189,8 +189,8 @@ function NukoBotToolFix(props: {
             size="compact"
             autoComplete="off"
             spellCheck={false}
-            aria-label={gt("Value for {name}", { name: secretName })}
-            placeholder={gt("Paste the value")}
+            aria-label={gt`Value for ${{ name: secretName }}`}
+            placeholder={gt`Paste the value`}
             value={value}
             disabled={busy}
             onChange={(event) => setValue(event.target.value)}
@@ -383,20 +383,20 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
   const tools = bot.botConfig.tools ?? {};
   const homeMachine =
     environments.find((entry) => entry.environmentId === props.threadRef.environmentId)?.label ??
-    gt("this machine");
+    gt`this machine`;
   const machine = elsewhere?.label ?? homeMachine;
   const remoteState = elsewhere === null ? null : nukoMachineToolsState(remote.data);
   const shownDriver = elsewhere === null ? inspection.data?.driver : remote.data?.driver;
   const sourceLabel = (from: NukoBotToolSource | undefined) => {
-    if (from === undefined) return gt("1Password, Agent Secrets");
-    if (from.kind === "machine") return gt("This machine");
-    if (from.kind === "nuko") return gt("Nuko MCP settings");
+    if (from === undefined) return gt`1Password, Agent Secrets`;
+    if (from.kind === "machine") return gt`This machine`;
+    if (from.kind === "nuko") return gt`Nuko MCP settings`;
     return (
       projects.find(
         (project) =>
           project.environmentId === from.project.environmentId &&
           project.id === from.project.projectId,
-      )?.title ?? gt("A project")
+      )?.title ?? gt`A project`
     );
   };
 
@@ -415,9 +415,9 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
       if (isAtomCommandInterrupted(result)) return;
       toastManager.add({
         type: "error",
-        title: gt("Failed to update Bot"),
+        title: gt`Failed to update Bot`,
         description:
-          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."),
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
       });
     });
 
@@ -442,25 +442,25 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
     PROVIDER_DISPLAY_NAMES[(inspection.data?.driver ?? "") as ProviderDriverKind] ?? null;
   const stateLabel = (check: NukoBotToolCheck) => {
     const state = nukoBotToolCheckState(check);
-    if (state === "ready") return gt("Ready");
-    if (state === "missing") return gt("Missing");
-    if (state === "needsSignIn") return gt("Needs sign-in");
-    if (state === "needsSecret") return gt("Needs secret");
-    if (state === "notSetUp") return gt("Not set up here");
-    if (state === "programMissing") return gt("Program missing");
-    if (state === "failing") return gt("Failing", { $context: "a Bot's tool status" });
-    if (state === "notFound") return gt("Not found");
-    return provider === null ? gt("Can't run here") : gt("Can't run on {provider}", { provider });
+    if (state === "ready") return gt`Ready`;
+    if (state === "missing") return gt`Missing`;
+    if (state === "needsSignIn") return gt`Needs sign-in`;
+    if (state === "needsSecret") return gt`Needs secret`;
+    if (state === "notSetUp") return gt`Not set up here`;
+    if (state === "programMissing") return gt`Program missing`;
+    if (state === "failing") return gt({ context: "a Bot's tool status" })`Failing`;
+    if (state === "notFound") return gt`Not found`;
+    return provider === null ? gt`Can't run here` : gt`Can't run on ${{ provider }}`;
   };
   const arrivalLabel = (check: NukoBotToolCheck) =>
     check.arrives === "provider"
       ? provider === null
-        ? gt("Loaded by its provider")
-        : gt("Loaded by {provider}", { provider })
+        ? gt`Loaded by its provider`
+        : gt`Loaded by ${{ provider }}`
       : check.arrives === "session"
-        ? gt("Added by Nuko")
+        ? gt`Added by Nuko`
         : check.arrives === "carried"
-          ? gt("Through Nuko")
+          ? gt`Through Nuko`
           : null;
   // A standby's rows are what it last checked, which can trail a rename on home, and are empty
   // before it has the copy with the Bot's first name. Before its first answer, the Bot's names.
@@ -565,7 +565,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                 size="icon-xs"
                 variant="ghost"
                 part="icon"
-                aria-label={gt("Remove {name}", { name: row.name })}
+                aria-label={gt`Remove ${{ name: row.name }}`}
                 onClick={remove}
               >
                 <XIcon className="size-3.5" />
@@ -581,7 +581,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
   return (
     <ThreadDetailsSection
       headingId="bot-board-tools"
-      title={gt("Skills & tools")}
+      title={gt`Skills & tools`}
       actions={
         <div className="flex items-center gap-0.5">
           {!intro ? (
@@ -591,7 +591,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                   size="icon-xs"
                   variant="ghost"
                   part="icon"
-                  aria-label={gt("Check again")}
+                  aria-label={gt`Check again`}
                   disabled={(elsewhere === null ? inspection : remote).isPending}
                   onClick={() => (elsewhere === null ? inspection : remote).refresh()}
                 >
@@ -603,7 +603,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                   />
                 </ThreadDetailsControl>
               }
-              label={gt("Check again on {machine}", { machine })}
+              label={gt`Check again on ${{ machine }}`}
             />
           ) : null}
           {editable ? (
@@ -619,7 +619,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                         size="icon-xs"
                         variant="ghost"
                         part="icon"
-                        aria-label={gt("Add a skill, MCP server or secret")}
+                        aria-label={gt`Add a skill, MCP server or secret`}
                       />
                     }
                   />
@@ -633,8 +633,8 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                   autoFocus
                   value={query}
                   onChange={(event) => setQuery(event.currentTarget.value)}
-                  placeholder={gt("Search, or type a secret's name")}
-                  aria-label={gt("Search skills and MCP servers")}
+                  placeholder={gt`Search, or type a secret's name`}
+                  aria-label={gt`Search skills and MCP servers`}
                 />
                 {secretCandidate !== null ? (
                   <MenuGroup>
@@ -644,9 +644,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                       }
                     >
                       <KeyRoundIcon className="size-3.5" />
-                      <MenuItemLabel>
-                        {gt("Add secret {name}", { name: secretCandidate })}
-                      </MenuItemLabel>
+                      <MenuItemLabel>{gt`Add secret ${{ name: secretCandidate }}`}</MenuItemLabel>
                     </MenuItem>
                   </MenuGroup>
                 ) : null}
@@ -697,9 +695,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                 ) : null}
                 {hidden > 0 ? (
                   <MenuGroup>
-                    <MenuItem disabled>
-                      {gt("{count} more: type to narrow", { count: hidden })}
-                    </MenuItem>
+                    <MenuItem disabled>{gt`${{ count: hidden }} more: type to narrow`}</MenuItem>
                   </MenuGroup>
                 ) : null}
               </MenuPopup>
@@ -719,7 +715,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
         <div className="flex flex-col gap-1">
           {machines.length > 0 ? (
             <ToggleGroup
-              aria-label={gt("Runs on")}
+              aria-label={gt`Runs on`}
               variant="default"
               className="mx-1.5 flex-wrap"
               value={[elsewhere?.environmentId ?? "home"]}
@@ -732,7 +728,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
               <Toggle variant="pill" size="compact" value="home">
                 {homeProvider === null
                   ? homeMachine
-                  : gt("{machine} · {provider}", { machine: homeMachine, provider: homeProvider })}
+                  : gt`${{ machine: homeMachine }} · ${{ provider: homeProvider }}`}
               </Toggle>
               {machines.map((entry) => (
                 <Toggle
@@ -741,29 +737,23 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                   size="compact"
                   value={entry.environmentId}
                 >
-                  {gt("Standby: {machine}", { machine: entry.label })}
+                  {gt`Standby: ${{ machine: entry.label }}`}
                 </Toggle>
               ))}
             </ToggleGroup>
           ) : null}
           {missing > 0 ? (
             <p className="mx-2.5 rounded-md bg-destructive/8 px-2 py-1.5 text-xs text-destructive-foreground">
-              {gt(
-                "{count, plural, one {{count} name is} other {{count} names are}} missing on {machine}. The Bot works without them and says so when a task needs one.",
-                {
-                  count: missing,
-                  machine,
-                },
-              )}
+              {gt`${plural({ count: missing }, { one: part`${{ count: missing }} name is`, other: part`${{ count: missing }} names are` })} missing on ${{ machine }}. The Bot works without them and says so when a task needs one.`}
             </p>
           ) : null}
           {rows.length === 0 && homeRows.length === 0 ? (
             <p className="px-2.5 text-xs text-muted-foreground">
-              {gt("No tools on {machine} yet.", { machine })}
+              {gt`No tools on ${{ machine }} yet.`}
             </p>
           ) : null}
           {rows.length === 0 ? null : (
-            <ul aria-label={gt("Skills & tools")} className="m-0 list-none p-0">
+            <ul aria-label={gt`Skills & tools`} className="m-0 list-none p-0">
               {rows.map((row) => renderRow(row, true))}
             </ul>
           )}
@@ -772,22 +762,20 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
               <p className="mt-1 px-2.5 text-2xs font-medium text-muted-foreground">
                 <T>From the home project</T>
               </p>
-              <ul aria-label={gt("From the home project")} className="m-0 list-none p-0">
+              <ul aria-label={gt`From the home project`} className="m-0 list-none p-0">
                 {homeRows.map((row) => renderRow(row, false))}
               </ul>
             </>
           )}
           {canWrite && offered.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5 px-2.5 text-2xs text-muted-foreground">
-              <span>
-                {gt("Its servers, from {project}:", { project: sourceLabel(offered[0]!.from) })}
-              </span>
+              <span>{gt`Its servers, from ${{ project: sourceLabel(offered[0]!.from) }}:`}</span>
               {offered.map((choice) => (
                 <InlineButton
                   key={`offer:${choice.name}`}
                   onClick={() => save(nukoBotToolAddition({ kind: "mcpServer", choice }))}
                 >
-                  {gt("Add {name}", { name: choice.name })}
+                  {gt`Add ${{ name: choice.name }}`}
                 </InlineButton>
               ))}
             </div>
@@ -795,46 +783,25 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
           <p className="px-2.5 text-2xs text-muted-foreground">
             {remoteState === null
               ? inspection.error !== null
-                ? gt("Couldn't check {machine}: {error}", { machine, error: inspection.error })
+                ? gt`Couldn't check ${{ machine }}: ${{ error: inspection.error }}`
                 : inspection.data === null
-                  ? gt("Checking {machine}…", { machine })
-                  : gt("Checked on {machine}.", { machine })
+                  ? gt`Checking ${{ machine }}…`
+                  : gt`Checked on ${{ machine }}.`
               : remote.error !== null
-                ? gt("Couldn't check {machine}: {error}", { machine, error: remote.error })
+                ? gt`Couldn't check ${{ machine }}: ${{ error: remote.error }}`
                 : remoteState.kind === "checking"
-                  ? gt("Checking {machine}…", { machine })
+                  ? gt`Checking ${{ machine }}…`
                   : remoteState.kind === "live"
-                    ? gt("Checked on {machine} {age}.", {
-                        machine,
-                        age: formatRelativeTimeLabel(remoteState.checkedAt),
-                      })
+                    ? gt`Checked on ${{ machine }} ${{ age: formatRelativeTimeLabel(remoteState.checkedAt) }}.`
                     : remoteState.kind === "awaitingApproval"
-                      ? gt(
-                          "Waiting for approval on {machine}. Approve it in Settings, Environments there.",
-                          { machine },
-                        )
+                      ? gt`Waiting for approval on ${{ machine }}. Approve it in Settings, Environments there.`
                       : remoteState.kind === "linksOff"
                         ? remoteState.lastCheckedAt === null
-                          ? gt(
-                              "Linked environments is off on {home}. Turn it on in Settings → Labs to check {machine}.",
-                              { home: homeMachine, machine },
-                            )
-                          : gt(
-                              "Linked environments is off on {home}. Turn it on in Settings → Labs. {machine} was last checked {age}.",
-                              {
-                                home: homeMachine,
-                                machine,
-                                age: formatRelativeTimeLabel(remoteState.lastCheckedAt),
-                              },
-                            )
+                          ? gt`Linked environments is off on ${{ home: homeMachine }}. Turn it on in Settings → Labs to check ${{ machine }}.`
+                          : gt`Linked environments is off on ${{ home: homeMachine }}. Turn it on in Settings → Labs. ${{ machine }} was last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt) }}.`
                         : remoteState.lastCheckedAt === null
-                          ? gt("{machine} can't be reached now and hasn't been checked yet.", {
-                              machine,
-                            })
-                          : gt("{machine}: last checked {age}, not reachable now.", {
-                              machine,
-                              age: formatRelativeTimeLabel(remoteState.lastCheckedAt),
-                            })}
+                          ? gt`${{ machine }} can't be reached now and hasn't been checked yet.`
+                          : gt`${{ machine }}: last checked ${{ age: formatRelativeTimeLabel(remoteState.lastCheckedAt) }}, not reachable now.`}
           </p>
         </div>
       )}

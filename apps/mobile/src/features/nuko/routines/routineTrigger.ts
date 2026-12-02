@@ -1,6 +1,6 @@
 import type { ScheduledTaskSchedule, ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
-import { msg } from "gt-react-native";
+import { msg, part, plural, type Msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../../i18n/messages";
 import { formatScheduledTaskInterval } from "../../settings/scheduledTaskPresentation";
@@ -85,11 +85,11 @@ export function isPastOnce(schedule: ScheduledTaskUpsertSchedule, now = Date.now
   return schedule.type === "once" && Date.parse(schedule.runAt) <= now;
 }
 
-export const TRIGGER_KIND_LABELS: Record<TriggerKind, string> = {
+export const TRIGGER_KIND_LABELS: Record<TriggerKind, string | Msg> = {
   hours: msg("Every few hours"),
   minutes: msg("Every few minutes"),
   daily: msg("Every day at a time"),
-  once: msg("Once", { $context: "one-time routine trigger" }),
+  once: msg({ context: "one-time routine trigger" })`Once`,
   webhook: msg("On webhook"),
 };
 
@@ -115,10 +115,7 @@ export function webhookRateLabel(everyMs: number, resolve: MessageResolver = m):
   if (everyMs >= HOUR_MS) return resolve(msg("Starts at most once an hour"));
   const count = Math.max(1, Math.round(everyMs / MINUTE_MS));
   return resolve(
-    msg(
-      "{count, plural, =1 {Starts at most once a minute} other {Starts at most every {count} minutes}}",
-      { count },
-    ),
+    msg`${plural({ count }, { "=1": part`Starts at most once a minute`, other: part`Starts at most every ${{ count }} minutes` })}`,
   );
 }
 
@@ -140,10 +137,7 @@ export function describeTrigger(
     case "once": {
       const runAt = new Date(schedule.runAt);
       return resolve(
-        msg("Once, {date} at {time}", {
-          date: runAt.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }),
-          time: runAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
-        }),
+        msg`Once, ${{ date: runAt.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) }} at ${{ time: runAt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }}`,
       );
     }
     case "fixed_time": {
@@ -152,13 +146,13 @@ export function describeTrigger(
       const weekdays = new Set(schedule.weekdays ?? []);
       if (weekdays.size === 0 || weekdays.size === 7) {
         return zone === undefined
-          ? resolve(msg("Every day at {time}", { time }))
-          : resolve(msg("Every day at {time} {zone}", { time, zone }));
+          ? resolve(msg`Every day at ${{ time }}`)
+          : resolve(msg`Every day at ${{ time }} ${{ zone }}`);
       }
       const days = weekdayNames([...weekdays], options.locale ?? "en");
       return zone === undefined
-        ? resolve(msg("{days} at {time}", { days, time }))
-        : resolve(msg("{days} at {time} {zone}", { days, time, zone }));
+        ? resolve(msg`${{ days }} at ${{ time }}`)
+        : resolve(msg`${{ days }} at ${{ time }} ${{ zone }}`);
     }
   }
 }

@@ -26,13 +26,13 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
   const state =
     item.state === "running"
       ? item.stalled === true
-        ? gt("No activity", { $context: "open work: running but quiet for a long time" })
-        : gt("Running", { $context: "open work state" })
+        ? gt({ context: "open work: running but quiet for a long time" })`No activity`
+        : gt({ context: "open work state" })`Running`
       : item.state === "needsInput"
-        ? gt("Needs input", { $context: "open work state" })
+        ? gt({ context: "open work state" })`Needs input`
         : item.outcome === "unreadable"
-          ? gt("Can't be read, not reported", { $context: "open work state" })
-          : gt("Ended, not reported", { $context: "open work state" });
+          ? gt({ context: "open work state" })`Can't be read, not reported`
+          : gt({ context: "open work state" })`Ended, not reported`;
   const open = () =>
     void navigate({
       to: "/$environmentId/$threadId",
@@ -54,7 +54,7 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
             {item.unreported === true ? (
               <span className="flex shrink-0">
                 <Badge variant="warning" size="sm">
-                  {gt("On your list", { $context: "open work moved to Needs you" })}
+                  {gt({ context: "open work moved to Needs you" })`On your list`}
                 </Badge>
               </span>
             ) : null}
@@ -83,12 +83,9 @@ export function NukoBotOpenWork(props: { threadRef: ScopedThreadRef }) {
   const closed = items.filter((item) => item.state === "closed");
   if (open.length === 0 && closed.length === 0) return null;
   return (
-    <ThreadDetailsSection headingId="bot-board-open-work" title={gt("Open work")}>
+    <ThreadDetailsSection headingId="bot-board-open-work" title={gt`Open work`}>
       {open.length === 0 ? null : (
-        <ul
-          aria-label={gt("Open work")}
-          className="m-0 max-h-[18rem] list-none overflow-y-auto p-0"
-        >
+        <ul aria-label={gt`Open work`} className="m-0 max-h-[18rem] list-none overflow-y-auto p-0">
           {open.map((item) => (
             <OpenWorkRow key={item.id} item={item} threadRef={props.threadRef} />
           ))}
@@ -96,15 +93,15 @@ export function NukoBotOpenWork(props: { threadRef: ScopedThreadRef }) {
       )}
       {hidden === 0 ? null : (
         <p className="px-2.5 py-1 text-xs text-muted-foreground">
-          {gt("{count} more not shown", { count: hidden })}
+          {gt`${{ count: hidden }} more not shown`}
         </p>
       )}
       {closed.length === 0 ? null : (
         <>
           <h4 className="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">
-            {gt("Closed without a report")}
+            {gt`Closed without a report`}
           </h4>
-          <ul aria-label={gt("Closed without a report")} className="m-0 list-none p-0">
+          <ul aria-label={gt`Closed without a report`} className="m-0 list-none p-0">
             {closed.map((item) => (
               <ClosedRow key={item.id} item={item} threadRef={props.threadRef} />
             ))}
@@ -122,8 +119,8 @@ function ClosedRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef }
   const { item } = props;
   const who =
     item.closedBy === "julio"
-      ? gt("Dismissed by you", { $context: "open work closed by the user" })
-      : gt("Closed by the Bot", { $context: "open work closed by the Bot" });
+      ? gt({ context: "open work closed by the user" })`Dismissed by you`
+      : gt({ context: "open work closed by the Bot" })`Closed by the Bot`;
   return (
     <li>
       <ThreadDetailsControl

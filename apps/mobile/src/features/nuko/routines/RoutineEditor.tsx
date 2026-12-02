@@ -119,8 +119,8 @@ export function RoutineEditor(props: {
     )
     .sort((left, right) => Number(right.pinnedAt != null) - Number(left.pinnedAt != null));
   const projectLabel = isScratch(projectId)
-    ? gt("No project")
-    : (choices.find((project) => project.id === projectId)?.title ?? gt("Unknown project"));
+    ? gt`No project`
+    : (choices.find((project) => project.id === projectId)?.title ?? gt`Unknown project`);
   const signature = (fields: typeof initial) =>
     draftSignature({ ...fields, projectId: isScratch(fields.projectId) ? null : fields.projectId });
   const changed = signature(initial) !== signature({ title, prompt, trigger, projectId });
@@ -152,9 +152,9 @@ export function RoutineEditor(props: {
       return;
     }
     Dialog.confirm({
-      title: gt("Discard changes?"),
-      message: gt("Your unsaved changes will be lost."),
-      confirmText: gt("Discard changes"),
+      title: gt`Discard changes?`,
+      message: gt`Your unsaved changes will be lost.`,
+      confirmText: gt`Discard changes`,
       destructive: true,
       onConfirm: props.onClose,
     });
@@ -167,14 +167,11 @@ export function RoutineEditor(props: {
       return;
     const schedule = scheduleFromTrigger(trigger);
     if (!title.trim() || !prompt.trim() || schedule === null) {
-      Dialog.alert(gt("Incomplete routine"), gt("Add a title, a prompt and a valid trigger."));
+      Dialog.alert(gt`Incomplete routine`, gt`Add a title, a prompt and a valid trigger.`);
       return;
     }
     if (isPastOnce(schedule)) {
-      Dialog.alert(
-        gt("Pick a later time"),
-        gt("A routine that runs once needs a time in the future."),
-      );
+      Dialog.alert(gt`Pick a later time`, gt`A routine that runs once needs a time in the future.`);
       return;
     }
     setSaving(true);
@@ -189,7 +186,7 @@ export function RoutineEditor(props: {
     });
     setSaving(false);
     if (result._tag === "Failure") {
-      alertOnFailure(gt("Could not save routine"), result);
+      alertOnFailure(gt`Could not save routine`, result);
       return;
     }
     props.onClose();
@@ -204,12 +201,12 @@ export function RoutineEditor(props: {
   return (
     <>
       <ListSection
-        title={task === null ? gt("New routine") : gt("Edit routine")}
+        title={task === null ? gt`New routine` : gt`Edit routine`}
         trailing={
           <Button
             size="compact"
             tone="text"
-            label={readOnly ? gt("Done") : gt("Cancel")}
+            label={readOnly ? gt`Done` : gt`Cancel`}
             disabled={saving}
             onPress={close}
           />
@@ -221,8 +218,8 @@ export function RoutineEditor(props: {
           </Text>
         ) : null}
         <TextInput
-          accessibilityLabel={gt("Title")}
-          placeholder={gt("Title")}
+          accessibilityLabel={gt`Title`}
+          placeholder={gt`Title`}
           editable={editable}
           autoFocus={task === null}
           maxLength={120}
@@ -233,8 +230,8 @@ export function RoutineEditor(props: {
         <View className="mx-4 border-t border-separator" />
         <TextInput
           multiline
-          accessibilityLabel={gt("Prompt")}
-          placeholder={gt("What to check, and what is worth telling the Bot.")}
+          accessibilityLabel={gt`Prompt`}
+          placeholder={gt`What to check, and what is worth telling the Bot.`}
           editable={editable}
           value={prompt}
           onChangeText={setPrompt}
@@ -244,17 +241,17 @@ export function RoutineEditor(props: {
       </ListSection>
 
       <ListSection
-        title={gt("When it runs")}
+        title={gt`When it runs`}
         footer={
           trigger.kind === "daily"
             ? zone === undefined
-              ? gt("The time is in the environment's time zone.")
-              : gt("The time is in {zone}, the environment's time zone.", { zone })
+              ? gt`The time is in the environment's time zone.`
+              : gt`The time is in ${{ zone }}, the environment's time zone.`
             : undefined
         }
       >
         <MenuRow
-          label={gt("Runs")}
+          label={gt`Runs`}
           value={m(TRIGGER_KIND_LABELS[trigger.kind])}
           disabled={!editable}
           actions={kinds.map((kind) => ({
@@ -271,11 +268,11 @@ export function RoutineEditor(props: {
           <>
             <View className="min-h-14 flex-row items-center gap-3 border-t border-separator px-4 py-3">
               <Text textRole="body" className="min-w-0 flex-1 text-foreground">
-                {trigger.kind === "hours" ? gt("Hours between runs") : gt("Minutes between runs")}
+                {trigger.kind === "hours" ? gt`Hours between runs` : gt`Minutes between runs`}
               </Text>
               <RNTextInput
                 accessibilityLabel={
-                  trigger.kind === "hours" ? gt("Hours between runs") : gt("Minutes between runs")
+                  trigger.kind === "hours" ? gt`Hours between runs` : gt`Minutes between runs`
                 }
                 keyboardType="number-pad"
                 readOnly={!editable}
@@ -295,7 +292,7 @@ export function RoutineEditor(props: {
         {trigger.kind === "daily" ? (
           <>
             <PickerRow
-              label={gt("Time", { $context: "time of day" })}
+              label={gt({ context: "time of day" })`Time`}
               value={formatTimeOfDay(trigger.timeOfDay)}
               disabled={!editable}
               onPress={() => setPicker(picker === "time" ? null : "time")}
@@ -330,7 +327,7 @@ export function RoutineEditor(props: {
               return (
                 <View key={field}>
                   <PickerRow
-                    label={field === "date" ? gt("Date") : gt("Time", { $context: "time of day" })}
+                    label={field === "date" ? gt`Date` : gt({ context: "time of day" })`Time`}
                     value={
                       field === "date"
                         ? runAt.toLocaleDateString([], {
@@ -368,15 +365,15 @@ export function RoutineEditor(props: {
             ) : (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={gt("Copy webhook URL")}
-                accessibilityHint={gt("Copies the URL to the clipboard")}
+                accessibilityLabel={gt`Copy webhook URL`}
+                accessibilityHint={gt`Copies the URL to the clipboard`}
                 disabled={!webhook.copyable}
                 onPress={() => void tryCopyTextWithHaptic(webhook.address)}
                 className="gap-1 active:opacity-70"
               >
                 <View className="flex-row items-center gap-2">
                   <Text textRole="body" className="min-w-0 flex-1 text-foreground">
-                    {webhook.copyable ? gt("Webhook URL") : gt("Webhook path")}
+                    {webhook.copyable ? gt`Webhook URL` : gt`Webhook path`}
                   </Text>
                   {webhook.copyable ? (
                     <SymbolView name="doc.on.doc" size={16} tintColorClassName="accent-icon" />
@@ -393,11 +390,7 @@ export function RoutineEditor(props: {
               </Text>
             ) : null}
             <Text textRole="footnote" className="text-foreground-muted">
-              {gt("The prompt can use {body}, {headers} and {query} from the request.", {
-                body: "{{body.a.b}}",
-                headers: "{{headers.name}}",
-                query: "{{query.name}}",
-              })}
+              {gt`The prompt can use ${{ body: "{{body.a.b}}" }}, ${{ headers: "{{headers.name}}" }} and ${{ query: "{{query.name}}" }} from the request.`}
             </Text>
             {webhookDenial === undefined ? null : (
               <Text textRole="footnote" className="text-danger-foreground">
@@ -408,15 +401,15 @@ export function RoutineEditor(props: {
         ) : null}
       </ListSection>
 
-      <ListSection title={gt("Project")}>
+      <ListSection title={gt`Project`}>
         <MenuRow
-          label={gt("Runs in")}
+          label={gt`Runs in`}
           value={projectLabel}
           disabled={!editable}
           actions={[
             {
               id: NO_PROJECT,
-              title: gt("No project"),
+              title: gt`No project`,
               state: isScratch(projectId) ? "on" : undefined,
             },
             ...choices.map((project) => ({
@@ -440,7 +433,7 @@ export function RoutineEditor(props: {
           tone="primary"
           fullWidth
           loading={saving}
-          label={task === null ? gt("Create routine") : gt("Save routine")}
+          label={task === null ? gt`Create routine` : gt`Save routine`}
           onPress={() => void submit()}
         />
       )}
@@ -488,7 +481,7 @@ export function MenuRow(props: {
   const row = (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("{label}, {value}", { label: props.label, value: props.value })}
+      accessibilityLabel={gt`${{ label: props.label }}, ${{ value: props.value }}`}
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       className={cn(ROW_CLASS, props.disabled && "opacity-45")}
@@ -517,7 +510,7 @@ export function PickerRow(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("{label}, {value}", { label: props.label, value: props.value })}
+      accessibilityLabel={gt`${{ label: props.label }}, ${{ value: props.value }}`}
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       onPress={props.onPress}
