@@ -11,6 +11,7 @@ import {
   nukoReportsTo,
   type EnvironmentId,
   type NukoBotToolCheck,
+  type NukoBotToolsMachineInspection,
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -94,6 +95,44 @@ export function nukoBotToolFixButton(
     default:
       return null;
   }
+}
+
+/**
+ * What Skills & tools says about another machine: `checking` before its first answer, `live` when
+ * it answered just now, `unreachable` when it did not, with the time of the last answer the Bot's
+ * home kept (null when it has none since it started). `missing` counts the rows that need the user
+ * in the answer shown.
+ */
+export type NukoMachineToolsState =
+  | { readonly kind: "checking" }
+  | { readonly kind: "live"; readonly checkedAt: string; readonly missing: number }
+  /** It answers, but its owner has not approved the Bot there, so it checked nothing. */
+  | { readonly kind: "awaitingApproval" }
+  /** Linked environments is off on the home, so it did not ask; the last answer is kept. */
+  | { readonly kind: "linksOff"; readonly lastCheckedAt: string | null; readonly missing: number }
+  | {
+      readonly kind: "unreachable";
+      readonly lastCheckedAt: string | null;
+      readonly reason: string | null;
+      readonly missing: number;
+    };
+
+export function nukoMachineToolsState(
+  inspection: NukoBotToolsMachineInspection | null,
+): NukoMachineToolsState {
+  if (inspection === null) return { kind: "checking" };
+  const missing = inspection.checks.filter((check) => check.status === "missing").length;
+  if (inspection.reachable && inspection.checkedAt !== null)
+    return { kind: "live", checkedAt: inspection.checkedAt, missing };
+  if (inspection.awaitingApproval) return { kind: "awaitingApproval" };
+  if (inspection.linksOff)
+    return { kind: "linksOff", lastCheckedAt: inspection.checkedAt, missing };
+  return {
+    kind: "unreachable",
+    lastCheckedAt: inspection.checkedAt,
+    reason: inspection.reason,
+    missing,
+  };
 }
 
 /**

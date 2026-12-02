@@ -1,16 +1,24 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   type NukoBotToolFixButton,
   nukoBotToolSecretName,
   nukoBotToolsInspectionKey,
+  nukoMachineToolsState,
 } from "@t3tools/client-runtime/nuko/bot-chain";
+import {
+  standbyCopyKey,
+  standbyLinkKey,
+  standbyMissingMachine,
+  standbyToolMachines,
+} from "@t3tools/client-runtime/nuko/standby";
 import {
   nukoBotToolAddition,
   nukoBotToolPickable,
   nukoBotToolRowActions,
   nukoBotToolRowRemoval,
   nukoBotToolRows,
+  nukoBotToolRowsOf,
   nukoBotToolSecretCandidate,
   nukoBotToolsEdit,
 } from "@t3tools/client-runtime/nuko/bot-tools";
@@ -22,10 +30,12 @@ import {
 import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  type EnvironmentId,
   type NukoBotToolCheck,
   nukoBotToolCheckState,
   type NukoBotToolChoice,
   type NukoBotToolsChange,
+  nukoBotToolsEmpty,
   type NukoBotToolSource,
   type NukoBotToolsInspection,
   nukoIsBot,
@@ -47,7 +57,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 
 import { McpSignInAction } from "~/components/chat/McpSignInAction";
 import { ThreadDetailsControl } from "~/components/chat/ThreadDetailsControl";
@@ -69,6 +79,7 @@ import {
 } from "~/components/ui/menu";
 import { Button, InlineButton } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { toastManager } from "~/components/ui/toast";
 import { m } from "~/i18n/messages";
@@ -77,13 +88,17 @@ import { botFilesEnvironment } from "~/state/botFiles";
 import { useProjects, useQuietThreadShell } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
+import { standbyEnvironment } from "~/nuko/standby/state";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
+import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { botChatEnvironment } from "./botUi/state";
 
 const PICKER_LIMIT = 40;
+// A standby's rows are for reading: the fixes and edits act on the Bot's home.
+const NO_ROW_ACTIONS = { fix: null, remove: false } as const;
 
 const KIND_ICON = { skill: WrenchIcon, mcpServer: PlugIcon, secret: KeyRoundIcon } as const;
 
@@ -273,21 +288,106 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
       : null,
     messages,
   );
+  const otherMachines = useEnvironmentQuery(
+    isBot
+      ? botChatEnvironment.toolMachines({
+          environmentId: props.threadRef.environmentId,
+          input: { threadId: props.threadRef.threadId },
+        })
+      : null,
+    messages,
+  );
+  // Null: the Bot's home, checked here. Another machine is asked over its link by the home.
+  const [chosen, setChosen] = useState<EnvironmentId | null>(null);
+  const standbyStatus = useEnvironmentQuery(
+    isBot
+      ? standbyEnvironment.status({
+          environmentId: props.threadRef.environmentId,
+          input: { botThreadId: props.threadRef.threadId },
+        })
+      : null,
+    messages,
+  );
+  const machines = standbyToolMachines(otherMachines.data?.machines ?? [], standbyStatus.data);
+  // With no names left, as when another device removes the last one, there are no machine chips
+  // to pick from, so the section is back on the home, where names are added.
+  const elsewhere = nukoBotToolsEmpty(bot?.botConfig?.tools ?? undefined)
+    ? null
+    : (machines.find((entry) => entry.environmentId === chosen) ?? null);
+  const remote = useEnvironmentQuery(
+    isBot && elsewhere !== null
+      ? botChatEnvironment.inspectToolsOn({
+          environmentId: props.threadRef.environmentId,
+          input: { threadId: props.threadRef.threadId, environmentId: elsewhere.environmentId },
+        })
+      : null,
+    messages,
+  );
   const toolStatuses = nukoBotToolsInspectionKey(bot);
   const seenStatuses = useRef(toolStatuses);
+  const copyKey = standbyCopyKey(standbyStatus.data);
+  const seenCopy = useRef(copyKey);
+  const linkKey = standbyLinkKey(standbyStatus.data);
+  const seenLink = useRef(linkKey);
   const refreshInspection = inspection.refresh;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the Bot's saved tools or statuses changed, so the open section reads them again
+  const refreshMachines = otherMachines.refresh;
+  const registry = use(RegistryContext);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the Bot's saved tools or statuses changed, its standby acknowledged a new copy of them, or its standby changed, so the open section reads them again
   useEffect(() => {
-    if (seenStatuses.current === toolStatuses) return;
+    const toolsChanged = seenStatuses.current !== toolStatuses;
+    // A save reaches the standby on the next copy, so its answer is asked again once it has it.
+    const copyChanged =
+      seenCopy.current !== null && copyKey !== null && seenCopy.current !== copyKey;
+    // Another device set or removed the standby.
+    const linkChanged =
+      seenLink.current !== null && linkKey !== null && seenLink.current !== linkKey;
     seenStatuses.current = toolStatuses;
-    refreshInspection();
-  }, [toolStatuses, refreshInspection]);
+    if (copyKey !== null) seenCopy.current = copyKey;
+    if (linkKey !== null) seenLink.current = linkKey;
+    if (!toolsChanged && !copyChanged && !linkChanged) return;
+    if (toolsChanged) refreshInspection();
+    if (linkChanged) refreshMachines();
+    for (const entry of machines)
+      registry.refresh(
+        botChatEnvironment.inspectToolsOn({
+          environmentId: props.threadRef.environmentId,
+          input: { threadId: props.threadRef.threadId, environmentId: entry.environmentId },
+        }),
+      );
+  }, [
+    toolStatuses,
+    copyKey,
+    linkKey,
+    refreshInspection,
+    refreshMachines,
+    seenStatuses,
+    seenCopy,
+    seenLink,
+    registry,
+    machines,
+    props.threadRef,
+  ]);
+  // A standby chosen on another device is missing from the cached chips until they are read again.
+  const missingStandby =
+    otherMachines.data === null
+      ? null
+      : standbyMissingMachine(otherMachines.data.machines, standbyStatus.data);
+  const askedForStandby = useRef<EnvironmentId | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the cached machine list lacks home's current standby, so it is read again once for that standby
+  useEffect(() => {
+    if (missingStandby === null || askedForStandby.current === missingStandby) return;
+    askedForStandby.current = missingStandby;
+    refreshMachines();
+  }, [missingStandby, askedForStandby, refreshMachines]);
   const [query, setQuery] = useState("");
   if (!isBot) return null;
   const tools = bot.botConfig.tools ?? {};
-  const machine =
+  const homeMachine =
     environments.find((entry) => entry.environmentId === props.threadRef.environmentId)?.label ??
     gt("this machine");
+  const machine = elsewhere?.label ?? homeMachine;
+  const remoteState = elsewhere === null ? null : nukoMachineToolsState(remote.data);
+  const shownDriver = elsewhere === null ? inspection.data?.driver : remote.data?.driver;
   const sourceLabel = (from: NukoBotToolSource | undefined) => {
     if (from === undefined) return gt("1Password, Agent Secrets");
     if (from.kind === "machine") return gt("This machine");
@@ -338,7 +438,8 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
   const hidden =
     skillChoices.length - shownSkills.length + serverChoices.length - shownServers.length;
 
-  const provider =
+  const provider = PROVIDER_DISPLAY_NAMES[(shownDriver ?? "") as ProviderDriverKind] ?? null;
+  const homeProvider =
     PROVIDER_DISPLAY_NAMES[(inspection.data?.driver ?? "") as ProviderDriverKind] ?? null;
   const stateLabel = (check: NukoBotToolCheck) => {
     const state = nukoBotToolCheckState(check);
@@ -362,7 +463,16 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
         : check.arrives === "carried"
           ? gt("Through Nuko")
           : null;
-  const rows = nukoBotToolRows(tools, inspection.data?.checks);
+  // A standby's rows are what it last checked, which can trail a rename on home, and are empty
+  // before it has the copy with the Bot's first name. Before its first answer, the Bot's names.
+  const rows =
+    elsewhere === null
+      ? nukoBotToolRows(tools, inspection.data?.checks)
+      : remote.data?.checkedAt == null
+        ? nukoBotToolRows(tools, undefined)
+        : nukoBotToolRowsOf(remote.data.checks);
+  // Only a Bot with no names shows the intro; a standby that checked none keeps its chips.
+  const intro = elsewhere === null && rows.length === 0;
   const allowed = {
     signIn: canSignIn,
     messageFirst: canSignIn,
@@ -370,6 +480,8 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
     tryAgain: canTryAgain,
     remove: canWrite,
   } satisfies Record<NukoBotToolFixButton, boolean>;
+  // Adding, removing and fixing act on the Bot's home: its saved names, vault and provider sessions.
+  const editable = canWrite && elsewhere === null;
   const missing = rows.filter((row) => row.check?.status === "missing").length;
 
   return (
@@ -378,7 +490,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
       title={gt("Skills & tools")}
       actions={
         <div className="flex items-center gap-0.5">
-          {rows.length > 0 ? (
+          {!intro ? (
             <SharedTooltipTrigger
               render={
                 <ThreadDetailsControl
@@ -386,16 +498,21 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                   variant="ghost"
                   part="icon"
                   aria-label={gt("Check again")}
-                  disabled={inspection.isPending}
-                  onClick={() => inspection.refresh()}
+                  disabled={(elsewhere === null ? inspection : remote).isPending}
+                  onClick={() => (elsewhere === null ? inspection : remote).refresh()}
                 >
-                  <RotateCwIcon className={cn("size-3.5", inspection.isPending && "opacity-50")} />
+                  <RotateCwIcon
+                    className={cn(
+                      "size-3.5",
+                      (elsewhere === null ? inspection : remote).isPending && "opacity-50",
+                    )}
+                  />
                 </ThreadDetailsControl>
               }
-              label={<T>Check again on this machine</T>}
+              label={gt("Check again on {machine}", { machine })}
             />
           ) : null}
-          {canWrite ? (
+          {editable ? (
             <Menu
               // Its projects may have changed since the last check, so opening asks again.
               onOpenChange={(open) => (open ? inspection.refresh() : setQuery(""))}
@@ -497,7 +614,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
         </div>
       }
     >
-      {rows.length === 0 ? (
+      {intro ? (
         <p className="px-2.5 text-xs text-muted-foreground">
           <T>
             Its own skills, MCP servers and secret names, on top of what every session on its
@@ -506,6 +623,35 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
         </p>
       ) : (
         <div className="flex flex-col gap-1">
+          {machines.length > 0 ? (
+            <ToggleGroup
+              aria-label={gt("Runs on")}
+              variant="default"
+              className="mx-1.5 flex-wrap"
+              value={[elsewhere?.environmentId ?? "home"]}
+              onValueChange={(value) => {
+                const next = value[0];
+                if (next === undefined) return;
+                setChosen(next === "home" ? null : (next as EnvironmentId));
+              }}
+            >
+              <Toggle variant="pill" size="compact" value="home">
+                {homeProvider === null
+                  ? homeMachine
+                  : gt("{machine} · {provider}", { machine: homeMachine, provider: homeProvider })}
+              </Toggle>
+              {machines.map((entry) => (
+                <Toggle
+                  key={entry.environmentId}
+                  variant="pill"
+                  size="compact"
+                  value={entry.environmentId}
+                >
+                  {gt("Standby: {machine}", { machine: entry.label })}
+                </Toggle>
+              ))}
+            </ToggleGroup>
+          ) : null}
           {missing > 0 ? (
             <p className="mx-2.5 rounded-md bg-destructive/8 px-2 py-1.5 text-xs text-destructive-foreground">
               {gt(
@@ -517,15 +663,23 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
               )}
             </p>
           ) : null}
+          {rows.length === 0 ? (
+            <p className="px-2.5 text-xs text-muted-foreground">
+              {gt("No tools on {machine} yet.", { machine })}
+            </p>
+          ) : null}
           <ul aria-label={gt("Skills & tools")} className="m-0 list-none p-0">
             {rows.map((row) => {
               const Icon = KIND_ICON[row.kind];
               const status = row.check?.status;
-              const { fix, remove: removable } = nukoBotToolRowActions(row, {
-                activeProviderThreadId: bot.activeProviderThreadId,
-                allowed,
-                canEdit: canWrite,
-              });
+              const { fix, remove: removable } =
+                elsewhere === null
+                  ? nukoBotToolRowActions(row, {
+                      activeProviderThreadId: bot.activeProviderThreadId,
+                      allowed,
+                      canEdit: canWrite,
+                    })
+                  : NO_ROW_ACTIONS;
               const remove = () => save(nukoBotToolRowRemoval(row));
               return (
                 <li
@@ -607,11 +761,48 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
             })}
           </ul>
           <p className="px-2.5 text-2xs text-muted-foreground">
-            {inspection.error !== null
-              ? gt("Couldn't check {machine}: {error}", { machine, error: inspection.error })
-              : inspection.data === null
-                ? gt("Checking {machine}…", { machine })
-                : gt("Checked on {machine}.", { machine })}
+            {remoteState === null
+              ? inspection.error !== null
+                ? gt("Couldn't check {machine}: {error}", { machine, error: inspection.error })
+                : inspection.data === null
+                  ? gt("Checking {machine}…", { machine })
+                  : gt("Checked on {machine}.", { machine })
+              : remote.error !== null
+                ? gt("Couldn't check {machine}: {error}", { machine, error: remote.error })
+                : remoteState.kind === "checking"
+                  ? gt("Checking {machine}…", { machine })
+                  : remoteState.kind === "live"
+                    ? gt("Checked on {machine} {age}.", {
+                        machine,
+                        age: formatRelativeTimeLabel(remoteState.checkedAt),
+                      })
+                    : remoteState.kind === "awaitingApproval"
+                      ? gt(
+                          "Waiting for approval on {machine}. Approve it in Settings, Environments there.",
+                          { machine },
+                        )
+                      : remoteState.kind === "linksOff"
+                        ? remoteState.lastCheckedAt === null
+                          ? gt(
+                              "Linked environments is off on {home}. Turn it on in Settings → Labs to check {machine}.",
+                              { home: homeMachine, machine },
+                            )
+                          : gt(
+                              "Linked environments is off on {home}. Turn it on in Settings → Labs. {machine} was last checked {age}.",
+                              {
+                                home: homeMachine,
+                                machine,
+                                age: formatRelativeTimeLabel(remoteState.lastCheckedAt),
+                              },
+                            )
+                        : remoteState.lastCheckedAt === null
+                          ? gt("{machine} can't be reached now and hasn't been checked yet.", {
+                              machine,
+                            })
+                          : gt("{machine}: last checked {age}, not reachable now.", {
+                              machine,
+                              age: formatRelativeTimeLabel(remoteState.lastCheckedAt),
+                            })}
           </p>
         </div>
       )}

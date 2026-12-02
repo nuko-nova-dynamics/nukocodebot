@@ -7,6 +7,7 @@ import {
   nukoBotToolRowActions,
   nukoBotToolRowRemoval,
   nukoBotToolRows,
+  nukoBotToolRowsOf,
   nukoBotToolSecretCandidate,
   nukoBotToolsEdit,
   nukoBotToolsSwitchLine,
@@ -51,6 +52,22 @@ describe("nukoBotToolRows", () => {
       ["skill", "triage", "ready"],
       ["mcpServer", "linear", null],
       ["mcpServer", "sentry", "needsSignIn"],
+      ["secret", "LINEAR_TOKEN", "ready"],
+    ]);
+  });
+});
+
+describe("nukoBotToolRowsOf", () => {
+  it("lists what a machine checked, not the Bot's current names", () => {
+    // Home replaced `triage` with `review` since the standby last answered.
+    const answered = [
+      { ...ready("skill", "triage"), from: machine },
+      { ...ready("secret", "LINEAR_TOKEN") },
+    ];
+    expect(
+      nukoBotToolRowsOf(answered).map((row) => [row.kind, row.name, row.check?.state ?? null]),
+    ).toEqual([
+      ["skill", "triage", "ready"],
       ["secret", "LINEAR_TOKEN", "ready"],
     ]);
   });

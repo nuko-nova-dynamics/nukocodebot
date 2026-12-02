@@ -18,6 +18,7 @@ import {
   ComposerContextRecord,
   DeviceOperationError,
   DeviceSummary,
+  NukoBotTools,
   OrchestratorMcpTaskRole,
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
@@ -450,6 +451,7 @@ export const McpToolUseCase = Schema.Struct({
       preferences: Schema.String,
       summary: Schema.String,
       memory: Schema.String,
+      tools: Schema.optional(NukoBotTools),
     }),
   ), // nuko: use the tool-free stand-in prompt
   nukoSummary: Schema.optional(
@@ -1380,7 +1382,12 @@ export const buildMessages = (sample: Sample) => {
   }
   const userText = testCase.nukoStandbyReply
     ? standbyReplyPrompt(
-        { ...testCase.nukoStandbyReply, notes: [], workers: [] },
+        {
+          ...testCase.nukoStandbyReply,
+          notes: [],
+          workers: [],
+          botConfig: { tools: testCase.nukoStandbyReply.tools },
+        },
         [],
         testCase.prompt,
         [{ text: testCase.nukoStandbyReply.memory }],

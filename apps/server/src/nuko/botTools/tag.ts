@@ -6,6 +6,7 @@ import type {
   NukoBotToolsInspectInput,
   NukoBotToolsInspection,
   NukoBotToolsNeedYou,
+  NukoBotToolsPeerReply,
   NukoBotWorkerTools,
   NukoBotWorkerToolsInput,
   OrchestrationV2AppThread,
@@ -146,6 +147,11 @@ export class NukoBotToolsService extends Context.Service<
     readonly workerTools: (
       input: NukoBotWorkerToolsInput,
     ) => Effect.Effect<NukoBotWorkerTools, NukoBotChatError>;
+    /**
+     * A linked machine's answer to a Bot's home: the names looked up here, on the provider new
+     * threads start on, with no thread, no skill links and no cached lookup.
+     */
+    readonly checkNames: (tools: NukoBotTools) => Effect.Effect<NukoBotToolsPeerReply>;
     /** `tools`: names to check instead of the saved ones; server callers only. */
     readonly inspect: (
       input: NukoBotToolsInspectInput,

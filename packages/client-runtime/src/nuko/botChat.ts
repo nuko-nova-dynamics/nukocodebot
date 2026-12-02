@@ -62,6 +62,20 @@ export function createBotChatEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:bot-chat:inspect-tools-once",
       tag: NUKO_BOT_CHAT_WS_METHODS.inspectTools,
     }),
+    /** The Bot's machines besides its home, for the chips on Skills & tools. */
+    toolMachines: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:tool-machines",
+      tag: NUKO_BOT_CHAT_WS_METHODS.toolMachines,
+      staleTimeMs: 60_000,
+    }),
+    /** The Bot's names as one of those machines sees them, asked over the peer link. */
+    inspectToolsOn: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:inspect-tools-on",
+      tag: NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn,
+      // Each answer reads the Bot's secrets in 1Password on that machine, so it is asked on demand
+      // and shows its age, never on a timer.
+      staleTimeMs: 30_000,
+    }),
     /** Which of the Bot's own tools it handed each worker it shows. */
     workerTools: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:nuko:bot-chat:worker-tools",

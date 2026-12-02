@@ -4,6 +4,8 @@ import {
   type NukoBotChatStateInput,
   type NukoBotSecretAddInput,
   type NukoBotToolsInspectInput,
+  type NukoBotToolsMachineInput,
+  type NukoBotToolsMachinesInput,
   type NukoBotWorkerToolsInput,
   type NukoBotToolTryAgainInput,
   type NukoMessageSeenInput,
@@ -13,14 +15,26 @@ import {
   type NukoSidebarLayout,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import { BotService } from "../../bots/BotService.ts";
+import { NukoOtherMachines } from "../botTools/otherMachines.ts";
 import { NukoBotToolsService } from "../botTools/tag.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
+
+/** The other-machines service, which only the routes get, for each connection's handlers. */
+export const captureNukoOtherMachines = Effect.serviceOption(NukoOtherMachines).pipe(
+  Effect.map((service) =>
+    Option.match(service, {
+      onNone: () => Layer.empty,
+      onSome: (machines) => Layer.succeed(NukoOtherMachines, machines),
+    }),
+  ),
+);
 
 /** The WebSocket handlers for a Bot's chat cards. */
 export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(function* (
@@ -31,6 +45,7 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
   const openWork = yield* Effect.serviceOption(OpenWork);
   const bots = yield* Effect.serviceOption(BotService);
   const botTools = yield* Effect.serviceOption(NukoBotToolsService);
+  const otherMachines = yield* Effect.serviceOption(NukoOtherMachines);
   const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
   return {
     [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: (input: NukoBotToolsInspectInput) =>
@@ -47,6 +62,15 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
       Option.isNone(botTools)
         ? Effect.fail(new NukoBotChatError({ message: "This server can't check Bot tools." }))
         : botTools.value.tryAgain(input.threadId, input.name),
+    // A server without it has no other machines to show, which older servers say the same way.
+    [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: (input: NukoBotToolsMachinesInput) =>
+      Option.isNone(otherMachines)
+        ? Effect.succeed({ machines: [] })
+        : otherMachines.value.machines(input),
+    [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: (input: NukoBotToolsMachineInput) =>
+      Option.isNone(otherMachines)
+        ? Effect.fail(new NukoBotChatError({ message: "This server can't check other machines." }))
+        : otherMachines.value.inspect(input),
     [NUKO_BOT_CHAT_WS_METHODS.subscribe]: (input: NukoBotChatStateInput) =>
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.subscribe(input.threadId),
     [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: (input: NukoProposalDecideInput) =>

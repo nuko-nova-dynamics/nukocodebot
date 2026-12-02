@@ -250,6 +250,64 @@ export type NukoBotSecretAddInput = typeof NukoBotSecretAddInput.Type;
 export const NukoBotToolTryAgainInput = Schema.Struct({ threadId: ThreadId, name: ToolName });
 export type NukoBotToolTryAgainInput = typeof NukoBotToolTryAgainInput.Type;
 
+/**
+ * The peer call: a Bot's home asks its standby how the Bot's names look there. It names the Bot
+ * and its current enrollment only; the standby checks the names in the copy of that enrollment it
+ * accepted from that home, never names sent here.
+ */
+export const NukoBotToolsPeerRequest = Schema.Struct({
+  home: EnvironmentId,
+  bot: ThreadId,
+  enrollmentId: Schema.String,
+});
+export type NukoBotToolsPeerRequest = typeof NukoBotToolsPeerRequest.Type;
+
+/** A linked machine's answer: each name's status and detail, and the provider it checked with. */
+export const NukoBotToolsPeerReply = Schema.Struct({
+  checkedAt: IsoDateTime,
+  driver: Schema.NullOr(Schema.String),
+  checks: Schema.Array(NukoBotToolCheck),
+});
+export type NukoBotToolsPeerReply = typeof NukoBotToolsPeerReply.Type;
+
+/** A machine other than its home where a Bot's tools are needed. This version knows its standby. */
+export const NukoBotToolsMachine = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  role: Schema.Literals(["standby"]),
+});
+export type NukoBotToolsMachine = typeof NukoBotToolsMachine.Type;
+
+export const NukoBotToolsMachinesInput = Schema.Struct({ threadId: ThreadId });
+export type NukoBotToolsMachinesInput = typeof NukoBotToolsMachinesInput.Type;
+
+export const NukoBotToolsMachines = Schema.Struct({ machines: Schema.Array(NukoBotToolsMachine) });
+export type NukoBotToolsMachines = typeof NukoBotToolsMachines.Type;
+
+export const NukoBotToolsMachineInput = Schema.Struct({
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+});
+export type NukoBotToolsMachineInput = typeof NukoBotToolsMachineInput.Type;
+
+/**
+ * The Bot's names as another machine sees them. Not `reachable`: the last answer the home server
+ * kept since it started, `checkedAt` saying when, or no checks and a null `checkedAt` when none.
+ * `awaitingApproval`: the machine answered, but its owner has not approved the Bot's copy there.
+ * `linksOff`: the home did not ask, because Linked environments is off on the home.
+ */
+export const NukoBotToolsMachineInspection = Schema.Struct({
+  environmentId: EnvironmentId,
+  reachable: Schema.Boolean,
+  awaitingApproval: Schema.Boolean,
+  linksOff: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+  checkedAt: Schema.NullOr(IsoDateTime),
+  driver: Schema.NullOr(Schema.String),
+  checks: Schema.Array(NukoBotToolCheck),
+});
+export type NukoBotToolsMachineInspection = typeof NukoBotToolsMachineInspection.Type;
+
 export const NukoBotToolsInspection = Schema.Struct({
   environmentId: EnvironmentId,
   checkedAt: IsoDateTime,

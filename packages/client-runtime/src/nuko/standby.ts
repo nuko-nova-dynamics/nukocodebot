@@ -27,6 +27,11 @@ import { peerLinkHealth } from "../state/peerLinks.ts";
  */
 export function createStandbyEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  /** The machine chips on a Bot's Skills & tools, which name its standby. */
+  toolMachines: (key: {
+    readonly environmentId: EnvironmentId;
+    readonly input: { readonly threadId: ThreadId };
+  }) => Atom.Atom<unknown>,
 ) {
   const status = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:nuko:standby:status",
@@ -45,11 +50,58 @@ export function createStandbyEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.botThreadId]),
       },
       onSuccess: ({ environmentId, input }, registry) =>
-        Effect.sync(() =>
-          registry.refresh(status({ environmentId, input: { botThreadId: input.botThreadId } })),
-        ),
+        Effect.sync(() => {
+          registry.refresh(status({ environmentId, input: { botThreadId: input.botThreadId } }));
+          registry.refresh(toolMachines({ environmentId, input: { threadId: input.botThreadId } }));
+        }),
     }),
   };
+}
+
+/**
+ * Changes when home learns its standby acknowledged a new copy of the Bot, or a new decision or
+ * enrollment there, so an answer the standby gave about the earlier copy is asked again. Null
+ * before home has said.
+ */
+export function standbyCopyKey(status: StandbyStatus | null): string | null {
+  if (status === null) return null;
+  return JSON.stringify([
+    status.enrollmentId ?? null,
+    status.lastCopiedAt,
+    status.approval ?? null,
+  ]);
+}
+
+/** Changes when home names another standby or enrollment. Null before home has said. */
+export function standbyLinkKey(status: StandbyStatus | null): string | null {
+  if (status === null) return null;
+  return JSON.stringify([status.standbyEnvironmentId, status.enrollmentId ?? null]);
+}
+
+/**
+ * The machine chips to show for home's current standby. The chips are cached longer than the
+ * status, so a standby removed or replaced from another device drops out on the first render.
+ */
+export function standbyToolMachines<T extends { readonly environmentId: EnvironmentId }>(
+  machines: ReadonlyArray<T>,
+  status: Pick<StandbyStatus, "standbyEnvironmentId"> | null,
+): ReadonlyArray<T> {
+  if (status === null) return machines;
+  const shown = machines.filter((entry) => entry.environmentId === status.standbyEnvironmentId);
+  return shown.length === machines.length ? machines : shown;
+}
+
+/**
+ * Home's current standby when the cached machine chips lack it, as when another device just chose
+ * it, so the chips are read again. Null when they have it or home names none.
+ */
+export function standbyMissingMachine(
+  machines: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
+  status: Pick<StandbyStatus, "standbyEnvironmentId"> | null,
+): EnvironmentId | null {
+  const standby = status?.standbyEnvironmentId ?? null;
+  if (standby === null) return null;
+  return machines.some((entry) => entry.environmentId === standby) ? null : standby;
 }
 
 /** A linked machine Julio can pick as a standby. */

@@ -146,7 +146,17 @@ around it. Fix them on that machine, or remove the names. A server that fails to
 in a row is left out of the Bot's sessions until you tap **Try again**. Change them while the Bot is idle: a
 Bot in the middle of a turn refuses an edit from its page, and a change the Bot makes itself applies
 once it has no turn running. A stand-in on a standby machine answers without the Bot's own tools, as it answers
-without its other tools.
+without its other tools. It knows which ones the Bot has at home, so when your message needs one it
+says it can't reach that tool from the standby instead of guessing.
+
+A Bot with a standby shows a row of machines at the top of **Skills & tools**: its home, then
+**Standby:** and the standby's name. Tap the standby to see the same list as that machine sees it,
+checked over its link with your setup there, once the standby has accepted the Bot's copy. Until
+then it says to approve the Bot in Settings, Environments on the standby. You add, remove and fix
+tools only on the home machine for now.
+The standby's list says when it was checked; it is checked again when you open it, not on a timer.
+If the standby can't be reached, the list keeps its last answer and says when that was; the Bot's
+home remembers it until it restarts.
 
 A few limits:
 

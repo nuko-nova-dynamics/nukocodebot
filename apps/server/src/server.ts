@@ -19,6 +19,7 @@ import { withCatchUpRoutine } from "./nuko/catchUpRoutine.ts"; // nuko:
 import { startNukoIdleCompaction } from "./nuko/idleCompactionRecovery.ts"; // nuko:
 import * as NukoPush from "./nuko/push/service.ts"; // nuko:
 import { withStandbyCopy } from "./nuko/standby/runtime.ts"; // nuko:
+import { withBotToolsElsewhere } from "./nuko/botTools/runtime.ts"; // nuko:
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -979,6 +980,7 @@ const layerMakeRoutes = Layer.mergeAll(
 )
   .pipe(
     withStandbyCopy, // nuko:
+    withBotToolsElsewhere, // nuko: a Bot's tools on its other machines
     withCatchUpRoutine, // nuko: register the local catch-up setup command
   )
   .pipe(

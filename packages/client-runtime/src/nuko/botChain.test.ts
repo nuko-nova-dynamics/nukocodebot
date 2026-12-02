@@ -17,6 +17,7 @@ import {
   nukoBotToolSecretName,
   nukoBotToolsInspectionKey,
   nukoBotTreeOf,
+  nukoMachineToolsState,
   nukoNeedsYou,
   nukoUnreportedWork,
   nukoWorkerApprovalItems,
@@ -222,6 +223,94 @@ describe("a Bot whose own tools need the user", () => {
       ["tools", 2],
       ["question", null],
     ]);
+  });
+});
+
+describe("another machine's chip", () => {
+  const standby = EnvironmentId.make("environment-standby");
+  const needsSignIn = {
+    kind: "mcpServer",
+    name: "linear",
+    status: "missing",
+    state: "needsSignIn",
+    detail: "Sign in on Codex.",
+  } as const;
+
+  it("shows the last answer and when it came while the machine can't be reached", () => {
+    expect(
+      nukoMachineToolsState({
+        environmentId: standby,
+        reachable: false,
+        awaitingApproval: false,
+        linksOff: false,
+        reason: "It can't be reached now.",
+        checkedAt: "2026-12-02T06:00:00.000Z",
+        driver: "codex",
+        checks: [needsSignIn],
+      }),
+    ).toEqual({
+      kind: "unreachable",
+      lastCheckedAt: "2026-12-02T06:00:00.000Z",
+      reason: "It can't be reached now.",
+      missing: 1,
+    });
+  });
+
+  it("says it never answered when the home kept no answer, and live once it does", () => {
+    const never = {
+      environmentId: standby,
+      reachable: false,
+      awaitingApproval: false,
+      linksOff: false,
+      reason: "It can't be reached now.",
+      checkedAt: null,
+      driver: null,
+      checks: [],
+    };
+    expect(nukoMachineToolsState(never)).toMatchObject({
+      kind: "unreachable",
+      lastCheckedAt: null,
+    });
+    expect(
+      nukoMachineToolsState({
+        ...never,
+        reachable: true,
+        reason: null,
+        checkedAt: "2026-12-02T08:00:00.000Z",
+        checks: [needsSignIn],
+      }),
+    ).toEqual({ kind: "live", checkedAt: "2026-12-02T08:00:00.000Z", missing: 1 });
+    expect(nukoMachineToolsState(null)).toEqual({ kind: "checking" });
+  });
+
+  it("waits for approval, not for the machine, when it answers but its owner hasn't approved", () => {
+    expect(
+      nukoMachineToolsState({
+        environmentId: standby,
+        reachable: false,
+        awaitingApproval: true,
+        linksOff: false,
+        reason: "Its owner hasn't approved this Bot there yet.",
+        checkedAt: null,
+        driver: null,
+        checks: [],
+      }),
+    ).toEqual({ kind: "awaitingApproval" });
+  });
+
+  it("says Linked environments is off on the home, with the last answer's time", () => {
+    expect(
+      nukoMachineToolsState({
+        environmentId: standby,
+        reachable: false,
+        awaitingApproval: false,
+        linksOff: true,
+        reason: "Linked environments is off on this machine. Turn it on in Settings → Labs.",
+        checkedAt: "2026-12-02T06:00:00.000Z",
+        driver: "codex",
+        checks: [needsSignIn],
+      }),
+    ).toEqual({ kind: "linksOff", lastCheckedAt: "2026-12-02T06:00:00.000Z", missing: 1 });
   });
 });
 

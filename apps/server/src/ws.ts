@@ -151,7 +151,7 @@ import {
 } from "./nuko/serverUpdate.ts"; // nuko:
 import { routineRpcHandlers } from "./nuko/routines/routineRpc.ts";
 import { captureStandbyRpc, standbyRpcHandlers } from "./nuko/standby/rpc.ts"; // nuko:
-import { nukoBotChatRpcHandlers } from "./nuko/botChat/rpc.ts"; // nuko:
+import { captureNukoOtherMachines, nukoBotChatRpcHandlers } from "./nuko/botChat/rpc.ts"; // nuko:
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -4043,6 +4043,7 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const pushRpc = yield* captureNukoPush; // nuko:
     const standbyRpc = yield* captureStandbyRpc; // nuko:
+    const otherMachinesRpc = yield* captureNukoOtherMachines; // nuko:
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
@@ -4124,6 +4125,7 @@ export const layer = Layer.unwrap(
                 Layer.provideMerge(RpcSerialization.layerJson),
                 Layer.provide(pushRpc), // nuko:
                 Layer.provide(standbyRpc), // nuko:
+                Layer.provide(otherMachinesRpc), // nuko:
               )
               .pipe(
                 // Handler-context reporters see only request defects, not server-wide defects.

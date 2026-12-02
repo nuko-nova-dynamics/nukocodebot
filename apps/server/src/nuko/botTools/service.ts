@@ -314,8 +314,9 @@ export const layer = Layer.effect(
     });
 
     /** Every project the names point at here, plus, for picking, the Bot's own projects. */
+    // `thread` is absent for a linked machine's check, which has no Bot here.
     const inventoryFor = Effect.fn("Nuko.botToolsInventory")(function* (
-      thread: OrchestrationV2AppThread,
+      thread: OrchestrationV2AppThread | undefined,
       modelSelection: ModelSelection,
       tools: NukoBotTools,
       withChoices: boolean,
@@ -504,7 +505,7 @@ export const layer = Layer.effect(
         projects: inventories,
         secrets,
         environment: (name: string) => environment[name] ?? shell[name],
-        serverReports: reportsOf(thread.id, modelSelection.instanceId),
+        serverReports: thread && reportsOf(thread.id, modelSelection.instanceId),
       } satisfies NukoToolInventory;
     });
 
@@ -792,6 +793,39 @@ export const layer = Layer.effect(
         } satisfies NukoBotToolsInspection;
       },
     );
+
+    const checkNames: NukoBotToolsService["Service"]["checkNames"] = Effect.fn(
+      "Nuko.checkBotToolNames",
+    )(function* (tools) {
+      const settings = Option.isSome(settingsService)
+        ? yield* settingsService.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+      const selection = settings?.defaultModelSelection ?? settings?.textGenerationModelSelection;
+      const checkedAt = DateTime.formatIso(yield* DateTime.now);
+      if (selection === undefined)
+        return { checkedAt, driver: null, checks: lookupFailedChecks(tools) };
+      const found = yield* inventoryFor(undefined, selection, tools, false).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not check a Bot's names for a linked machine.", { cause }).pipe(
+            Effect.as(undefined),
+          ),
+        ),
+      );
+      if (found === undefined)
+        return { checkedAt, driver: null, checks: lookupFailedChecks(tools) };
+      const inventory = found;
+      return {
+        checkedAt,
+        driver: inventory.driver,
+        // The Bot's home holds its projects; "pick one on this Bot's machine" is wrong here.
+        checks: nukoResolveBotTools(tools, inventory).checks.map((check) =>
+          check.from?.kind === "project" &&
+          check.from.project.environmentId !== inventory.environmentId
+            ? { ...check, detail: "Its project is on another machine, not this one." }
+            : check,
+        ),
+      };
+    });
 
     const openedWith: NukoBotToolsService["Service"]["openedWith"] = (threadId) =>
       Effect.sync(() => opened.get(threadId));
@@ -1125,6 +1159,7 @@ export const layer = Layer.effect(
       toolsNeedYouUpdate,
       loadSkill,
       inspect,
+      checkNames,
       handToWorker,
       forgetUnlaunchedWorker,
       workerTools,

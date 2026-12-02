@@ -5,11 +5,15 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   homeName,
   standbyCandidates,
+  standbyCopyKey,
+  standbyLinkKey,
+  standbyMissingMachine,
   standbyName,
   standbySetInput,
   standbyOwnRequest,
   standbyStatusLabel,
   standbyStatusLine,
+  standbyToolMachines,
 } from "./standby.ts";
 
 const now = DateTime.makeUnsafe("2026-11-28T12:00:00.000Z");
@@ -221,5 +225,84 @@ describe("standbyStatusLine", () => {
       label: "Standby ready",
       ready: true,
     });
+  });
+});
+
+describe("standbyCopyKey", () => {
+  it("changes once the standby acknowledges a new copy or decides, not before home has said", () => {
+    const pending = {
+      homeEnvironmentId: EnvironmentId.make("home"),
+      standbyEnvironmentId: EnvironmentId.make("vps"),
+      status: "not-ready",
+      lastCopiedAt: "2026-12-02T08:00:00.000Z",
+      reason: null,
+      enrollmentId: "enrollment-0123456789abcdef",
+      approval: "pending",
+    } as const;
+    const approved = { ...pending, status: "ready", approval: "approved" } as const;
+    const copied = { ...approved, lastCopiedAt: "2026-12-02T08:05:00.000Z" } as const;
+    expect(standbyCopyKey(null)).toBeNull();
+    expect(standbyCopyKey(approved)).not.toBe(standbyCopyKey(pending));
+    expect(standbyCopyKey(copied)).not.toBe(standbyCopyKey(approved));
+    expect(standbyCopyKey({ ...copied, reason: "Copying…" })).toBe(standbyCopyKey(copied));
+  });
+});
+
+describe("standbyLinkKey", () => {
+  it("changes when the standby or its enrollment changes", () => {
+    const ready = {
+      homeEnvironmentId: EnvironmentId.make("home"),
+      standbyEnvironmentId: EnvironmentId.make("vps"),
+      status: "ready",
+      lastCopiedAt: "2026-12-02T08:00:00.000Z",
+      reason: null,
+      enrollmentId: "enrollment-a",
+      approval: "approved",
+    } as const;
+    const down = { ...ready, status: "not-ready", reason: "vps did not answer." } as const;
+    expect(standbyLinkKey(null)).toBeNull();
+    // A dropped link alone does not ask the standby again; the chip shows its last answer's age.
+    expect(standbyLinkKey(down)).toBe(standbyLinkKey(ready));
+    expect(standbyLinkKey({ ...ready, enrollmentId: "enrollment-b" })).not.toBe(
+      standbyLinkKey(ready),
+    );
+    const removed = {
+      homeEnvironmentId: ready.homeEnvironmentId,
+      standbyEnvironmentId: null,
+      status: "none",
+      lastCopiedAt: null,
+      reason: null,
+    } as const;
+    expect(standbyLinkKey(removed)).not.toBe(standbyLinkKey(ready));
+  });
+});
+
+describe("standbyToolMachines", () => {
+  it("drops a cached chip for a standby that home no longer names", () => {
+    const vps = {
+      environmentId: EnvironmentId.make("vps"),
+      label: "vps",
+      role: "standby",
+    } as const;
+    const machines = [vps];
+    expect(standbyToolMachines(machines, null)).toBe(machines);
+    expect(standbyToolMachines(machines, { standbyEnvironmentId: vps.environmentId })).toBe(
+      machines,
+    );
+    expect(standbyToolMachines(machines, { standbyEnvironmentId: null })).toEqual([]);
+    expect(
+      standbyToolMachines(machines, { standbyEnvironmentId: EnvironmentId.make("mac") }),
+    ).toEqual([]);
+  });
+});
+
+describe("standbyMissingMachine", () => {
+  it("names home's standby only while the cached chips lack it", () => {
+    const vps = EnvironmentId.make("vps");
+    const machines = [{ environmentId: vps }];
+    expect(standbyMissingMachine(machines, null)).toBeNull();
+    expect(standbyMissingMachine(machines, { standbyEnvironmentId: null })).toBeNull();
+    expect(standbyMissingMachine(machines, { standbyEnvironmentId: vps })).toBeNull();
+    expect(standbyMissingMachine([], { standbyEnvironmentId: vps })).toBe(vps);
   });
 });

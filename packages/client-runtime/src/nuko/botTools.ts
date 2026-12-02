@@ -70,6 +70,22 @@ export function nukoBotToolRows(
 }
 
 /**
+ * The rows of a machine's own answer, in its order: what it checked, even after home renamed or
+ * replaced a name it has not seen yet.
+ */
+export function nukoBotToolRowsOf(
+  checks: ReadonlyArray<NukoBotToolCheck>,
+): ReadonlyArray<NukoBotToolRow> {
+  return checks.flatMap((check): ReadonlyArray<NukoBotToolRow> => {
+    if (check.kind === "secret")
+      return [{ kind: "secret", name: check.name, from: undefined, check }];
+    return check.from === undefined
+      ? []
+      : [{ kind: check.kind, name: check.name, from: check.from, check }];
+  });
+}
+
+/**
  * What a row shows: at most one fix button this user may press, and a small remove control on
  * every row they can edit, since removing is editing, not fixing. A row whose fix is Remove gets
  * no second one.

@@ -13,6 +13,10 @@ import {
   NukoBotSecretAddInput,
   NukoBotToolsInspectInput,
   NukoBotToolsInspection,
+  NukoBotToolsMachineInput,
+  NukoBotToolsMachineInspection,
+  NukoBotToolsMachines,
+  NukoBotToolsMachinesInput,
   NukoBotToolTryAgainInput,
   NukoBotWorkerTools,
   NukoBotWorkerToolsInput,
@@ -229,6 +233,8 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   workerTools: "nuko.botChat.workerTools",
   addToolSecret: "nuko.botChat.addToolSecret",
   tryToolAgain: "nuko.botChat.tryToolAgain",
+  toolMachines: "nuko.botChat.toolMachines",
+  inspectToolsOn: "nuko.botChat.inspectToolsOn",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -293,6 +299,18 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: Schema.Void,
     error,
   }),
+  /** The Bot's machines besides its home, for the chips on Skills & tools. */
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.toolMachines, {
+    payload: NukoBotToolsMachinesInput,
+    success: NukoBotToolsMachines,
+    error,
+  }),
+  /** The Bot's names as one of those machines sees them, asked over the peer link. */
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn, {
+    payload: NukoBotToolsMachineInput,
+    success: NukoBotToolsMachineInspection,
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
@@ -312,6 +330,8 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: AuthOrchestrationReadScope,
   ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
@@ -327,4 +347,6 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.addToolSecret]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.tryToolAgain]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: "nukoBotChat",
 } as const;
