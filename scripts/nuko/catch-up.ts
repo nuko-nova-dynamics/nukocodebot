@@ -25,6 +25,7 @@ import {
   json,
   refspec,
   removeWorktree,
+  routineMissReason,
   run,
   type Result,
   toolchain,
@@ -344,7 +345,9 @@ await job(
       terminal = true;
       if (conflicts.length > 0) {
         step("Finish the nightly merge");
-        throw new Error("The merge needed an agent, and no routine resolved it.");
+        const attemptFile = NodePath.join(folder, "attempt.json");
+        const attempt = NodeFS.existsSync(attemptFile) ? json<Result>(attemptFile) : undefined;
+        throw new Error(routineMissReason(attempt, result.night));
       }
       await verify(prepared);
     }
@@ -364,12 +367,15 @@ await job(
   {
     record: (result) => terminal && !dryRun && result.status !== "skipped",
     observe: (result) => {
+      // A routine run's skip is not recorded in last.json, so the fallback can still try; keep it
+      // here so the fallback can say why the routine left the merge unfinished.
       if (
         !dryRun &&
-        !terminal &&
         result.threadId &&
-        (result.status === "failed" ||
-          (action === "prepare" && result.status === "ok" && result.commit))
+        (result.status === "skipped" ||
+          (!terminal &&
+            (result.status === "failed" ||
+              (action === "prepare" && result.status === "ok" && result.commit))))
       ) {
         atomicJson(NodePath.join(folder, "attempt.json"), result);
       }
