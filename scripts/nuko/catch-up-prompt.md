@@ -1,4 +1,4 @@
-Run `~/.nuko/maintenance/catch-up.ts prepare` with the Node version pinned in `package.json`. That is the installed copy the catch-up timer runs; run `verify` and `publish` from it too, not from this checkout. Use the reported worktree for all edits.
+Run `~/.nuko/maintenance/catch-up.ts prepare` with the Node version pinned in `package.json`, and run `verify` and `publish` the same way. That installed copy matches the running Nuko build. Use the reported worktree for all edits.
 
 Run every command in the foreground and wait for it to finish before you reply. Your reply ends this run, and a run that ends before `publish` finishes is recorded as failed.
 
