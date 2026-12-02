@@ -16,3 +16,24 @@ export function nukoSidebarBotTree<T extends Bot>(
     return { bot, depth: underChief && depth > 0 ? depth - 1 : depth };
   });
 }
+
+export interface NukoTreeGuide {
+  /** Per level above the row, whether that level's line runs on below it; the last is its own branch. */
+  readonly continues: ReadonlyArray<boolean>;
+  /** The next row reports to this one, so a line leaves its avatar downward. */
+  readonly hasReports: boolean;
+}
+
+/** The tree lines each row draws, from the depths of the rows as listed. */
+export function nukoTreeGuides(depths: ReadonlyArray<number>): ReadonlyArray<NukoTreeGuide> {
+  return depths.map((depth, index) => {
+    const continues = Array.from({ length: depth }, (_, level) => {
+      for (let next = index + 1; next < depths.length; next++) {
+        const nextDepth = depths[next]!;
+        if (nextDepth <= level + 1) return nextDepth === level + 1;
+      }
+      return false;
+    });
+    return { continues, hasReports: (depths[index + 1] ?? 0) > depth };
+  });
+}

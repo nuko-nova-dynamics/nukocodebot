@@ -476,7 +476,12 @@ export function NukoBotRoster(props: {
       gt("Moving {name} was cancelled", { name: nameOf(active.id) }),
   };
   return (
-    <div ref={rosterRef} className="mb-2 flex flex-col gap-1 pb-2">
+    <div
+      ref={rosterRef}
+      // Tree lines follow the saved order, so they hide while a drag previews another.
+      data-dragging-bot={activeKey === null ? undefined : ""}
+      className="mb-2 flex flex-col gap-1 pb-2"
+    >
       <DndContext
         sensors={sensors}
         collisionDetection={collision}

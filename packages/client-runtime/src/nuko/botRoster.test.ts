@@ -78,6 +78,22 @@ describe("nukoArrangeRoster", () => {
     expect(roster.unassigned.map((entry) => entry.depth)).toEqual([0, 0, 0]);
   });
 
+  it("moves a Bot whose manager sits elsewhere after its old tree, not between its manager's reports", () => {
+    const egg = { key: "e:egg" };
+    const deep = [
+      { bot: chief, depth: 0 },
+      { bot: { ...scout, pinned: true }, depth: 1 },
+      { bot: egg, depth: 2 },
+      { bot: ledger, depth: 1 },
+    ];
+    const roster = arrange(deep, null);
+    expect(roster.unassigned.map((entry) => [entry.key, entry.depth])).toEqual([
+      [chief.key, 0],
+      [ledger.key, 1],
+      [egg.key, 0],
+    ]);
+  });
+
   it("returns a deleted section's Bots to the list", () => {
     let layout = nukoCreateSection(nukoEmptySidebarLayout(T0), { id: "s", name: "Work" }, T0);
     layout = nukoMoveBot(layout, toSection(scout.key), T0);

@@ -1,7 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { nukoSidebarBotTree } from "./sidebarBotTree.logic";
+import { nukoSidebarBotTree, nukoTreeGuides } from "./sidebarBotTree.logic";
 
 const bot = (env: string, id: string, config: { chief?: true; reportsTo?: string } = {}) => ({
   environmentId: EnvironmentId.make(env),
@@ -28,6 +28,20 @@ describe("nukoSidebarBotTree", () => {
       ["egg", 1],
       ["manager", 0],
       ["helper", 1],
+    ]);
+  });
+});
+
+describe("nukoTreeGuides", () => {
+  it("runs a level's line on only while a sibling below still reports to the same Bot", () => {
+    // chief, its two reports, the first with a report of its own, then another top Bot.
+    const guides = nukoTreeGuides([0, 1, 2, 1, 0]);
+    expect(guides.map((guide) => [guide.continues, guide.hasReports])).toEqual([
+      [[], true],
+      [[true], true],
+      [[true, false], false],
+      [[false], false],
+      [[], false],
     ]);
   });
 });

@@ -20,10 +20,14 @@ import { botLiveMomentMs, resolveBotStatus } from "../bot/botStatus";
 import { useBotAvatarReaction } from "../bot/useBotAvatarReaction";
 import { openNewBotDialog } from "../chat/NewBotDialog";
 import { ThreadRenameInput } from "./SidebarThreadRow";
-import { nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
+import { NukoTreeGuides, nukoTreeIndent } from "~/nuko/NukoSidebar"; // nuko:
 import { NukoStandbyOnlyRows } from "~/nuko/standby/NukoStandbyChat"; // nuko:
 import * as NukoBotRow from "~/nuko/botUi/NukoSidebarBotRow"; // nuko: roster rows with a message line and its time
-import { nukoSidebarBotTree } from "~/nuko/botUi/sidebarBotTree.logic"; // nuko:
+import {
+  type NukoTreeGuide,
+  nukoSidebarBotTree,
+  nukoTreeGuides,
+} from "~/nuko/botUi/sidebarBotTree.logic"; // nuko:
 import { NukoBotRoster } from "~/nuko/botUi/NukoBotRoster"; // nuko: pinned tiles, sections, drag and drop
 import { useNukoSidebarLayout } from "~/nuko/botUi/sidebarLayout"; // nuko:
 import { nukoArrangeRoster, type NukoRosterEntry } from "@t3tools/client-runtime/nuko/bot-roster"; // nuko:
@@ -57,6 +61,7 @@ function BotRow(props: {
   bot: EnvironmentThreadShell;
   board: BotWorkersBoard<EnvironmentThreadShell>;
   depth?: number; // nuko:
+  guide?: NukoTreeGuide | undefined; // nuko: lines to its manager and reports
   tile?: boolean; // nuko: a pinned Bot shows as a tile
   isActive: boolean;
   rename: SidebarRename;
@@ -90,6 +95,8 @@ function BotRow(props: {
     timer = setTimeout(wake, jitter(FIDGET_EVERY_MS + FIDGET_SPREAD_MS));
     return () => clearTimeout(timer);
   }, [state]);
+  const avatarPx = NukoBotRow.nukoBotAvatarSize(props.tile); // nuko:
+  const guides = <NukoTreeGuides guide={props.guide} avatarPx={avatarPx} />; // nuko:
   const avatar = nukoTreeIndent(
     props.depth, // nuko:
     <BotAvatar
@@ -97,14 +104,15 @@ function BotRow(props: {
       choice={props.bot.botConfig?.avatar}
       state={reaction.pose}
       mood={status.mood}
-      size={NukoBotRow.nukoBotAvatarSize(props.tile)} // nuko:
+      size={avatarPx} // nuko:
       live={hovered || reaction.reacting || fidgeting}
     />,
   );
   // An input cannot sit inside the row's button, so renaming swaps the row for a plain one.
   if (props.rename.threadKey === scopedThreadKey(threadRef)) {
     return (
-      <div className={cn(ROW_CLASS, "bg-sidebar-row-active text-sidebar-foreground")}>
+      <div className={cn(ROW_CLASS, "relative bg-sidebar-row-active text-sidebar-foreground")}>
+        {guides}
         {avatar}
         <ThreadRenameInput
           title={props.rename.title}
@@ -133,11 +141,13 @@ function BotRow(props: {
       }}
       className={cn(
         NukoBotRow.nukoBotRowClass(props.tile), // nuko:
+        "relative", // nuko: for the tree lines
         props.isActive
           ? "bg-sidebar-row-active text-sidebar-foreground"
           : "text-sidebar-foreground hover:bg-sidebar-row-hover",
       )}
     >
+      {guides}
       {
         // nuko: avatar and name with the time and the start of the last message, or a tile.
         <Body bot={props.bot} threadRef={threadRef} avatar={avatar} status={status} />
@@ -189,6 +199,9 @@ export function SidebarBotBlock(props: {
     isPinned: (bot) => bot.pinnedAt !== null,
     sortPinned: sortPinnedThreadsByOrderKey,
   });
+  // nuko: only the list in reporting order steps Bots in.
+  const guides = nukoTreeGuides(roster.unassigned.map((entry) => entry.depth));
+  const guideOf = new Map(roster.unassigned.map((entry, index) => [entry.key, guides[index]]));
   const renderBot = (entry: NukoRosterEntry<EnvironmentThreadShell>, tile: boolean) => {
     const board = botWorkersBoard(props.botGroups, entry.key);
     const routeKey = props.routeThreadKey;
@@ -204,6 +217,7 @@ export function SidebarBotBlock(props: {
         bot={entry.bot}
         board={board}
         depth={entry.depth}
+        guide={tile ? undefined : guideOf.get(entry.key)}
         tile={tile}
         isActive={isActive}
         rename={props.rename}

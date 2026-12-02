@@ -103,17 +103,34 @@ export function nukoArrangeRoster<T>(input: {
     if (manager !== undefined) managerOf.set(keyOf(entry.bot), manager);
     chain[entry.depth] = keyOf(entry.bot);
   }
-  // A Bot whose manager sits elsewhere starts flush, so it never hangs under a stranger.
+  // A Bot whose manager sits elsewhere starts flush, so it never hangs under a stranger. It and
+  // its reports wait until the tree they came from ends, so no row splits a manager from its
+  // later reports.
   const shownDepth = new Map<string, number>();
-  const treeEntries = tree
-    .filter((entry) => !placed.has(keyOf(entry.bot)))
-    .map((entry) => {
-      const key = keyOf(entry.bot);
-      const managerDepth = shownDepth.get(managerOf.get(key) ?? "");
-      const depth = ordered.length > 0 || managerDepth === undefined ? 0 : managerDepth + 1;
-      shownDepth.set(key, depth);
-      return { bot: entry.bot, key, depth };
-    });
+  const treeEntries: NukoRosterEntry<T>[] = [];
+  let deferred: NukoRosterEntry<T>[] = [];
+  const deferredKeys = new Set<string>();
+  for (const entry of tree) {
+    if (entry.depth === 0) {
+      treeEntries.push(...deferred);
+      deferred = [];
+    }
+    const key = keyOf(entry.bot);
+    if (placed.has(key)) continue;
+    const manager = managerOf.get(key);
+    const managerDepth = shownDepth.get(manager ?? "");
+    const depth = ordered.length > 0 || managerDepth === undefined ? 0 : managerDepth + 1;
+    shownDepth.set(key, depth);
+    const row = { bot: entry.bot, key, depth };
+    const orphan = manager !== undefined && managerDepth === undefined;
+    if (ordered.length === 0 && (orphan || deferredKeys.has(manager ?? ""))) {
+      deferredKeys.add(key);
+      deferred.push(row);
+    } else {
+      treeEntries.push(row);
+    }
+  }
+  treeEntries.push(...deferred);
   return { pinned, sections, unassigned: [...ordered, ...treeEntries], hidden };
 }
 

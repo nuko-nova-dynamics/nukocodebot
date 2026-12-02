@@ -29,11 +29,17 @@ import { useEnvironmentScope, usePreparedConnection } from "~/state/session";
 import { botWorkerRequestsAtom, environmentThreadShells, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { environmentAtomList, environmentIdsKey } from "~/state/environmentAtomList";
+import { cn } from "~/lib/utils";
 import { botChatEnvironment } from "./botUi/state";
+import type { NukoTreeGuide } from "./botUi/sidebarBotTree.logic";
 import { routineEnvironment } from "./routines/state";
 
-// One step of the reporting tree; a few levels still leave room for the name.
-const INDENT_PX = 12;
+// One step of the reporting tree: wide enough that the branch line, which drops from the middle
+// of the manager's avatar, shows a short elbow before it reaches the report's avatar.
+const INDENT_PX = 24;
+// The row's px-2, so the lines line up with avatars in both the button and the rename row.
+const ROW_INSET_PX = 8;
+const LINE_GAP_PX = 1;
 
 /** Shifts a Bot row's avatar right by its depth in the reporting tree. */
 export function nukoTreeIndent(depth: number | undefined, avatar: ReactNode): ReactNode {
@@ -42,6 +48,66 @@ export function nukoTreeIndent(depth: number | undefined, avatar: ReactNode): Re
     <span className="flex shrink-0" style={{ marginInlineStart: depth * INDENT_PX }}>
       {avatar}
     </span>
+  );
+}
+
+/**
+ * The lines that tie a Bot row to the Bot it reports to and to its own reports, so a step in reads
+ * as a branch. Drawn inside a `relative` row; each segment runs 1px past the row to bridge the gap
+ * to the next one.
+ */
+export function NukoTreeGuides(props: { guide: NukoTreeGuide | undefined; avatarPx: number }) {
+  if (props.guide === undefined) return null;
+  const { continues, hasReports } = props.guide;
+  const depth = continues.length;
+  if (depth === 0 && !hasReports) return null;
+  const column = (level: number) => ROW_INSET_PX + level * INDENT_PX + props.avatarPx / 2;
+  const line =
+    "pointer-events-none absolute border-s border-sidebar-muted-foreground/40 in-data-dragging-bot:hidden";
+  // Out of the row's flex flow, so no wrapper here: one would take a gap before the avatar.
+  return (
+    <>
+      {continues.slice(0, -1).map((through, level) =>
+        through ? (
+          <span
+            aria-hidden
+            // oxlint-disable-next-line react/no-array-index-key -- a level is its column
+            key={level}
+            className={cn(line, "top-0 -bottom-px")}
+            style={{ insetInlineStart: column(level) }}
+          />
+        ) : null,
+      )}
+      {depth === 0 ? null : (
+        <>
+          <span
+            aria-hidden
+            className={cn(line, "top-0 h-1/2 border-b", !continues[depth - 1] && "rounded-es-md")}
+            style={{
+              insetInlineStart: column(depth - 1),
+              width: ROW_INSET_PX + depth * INDENT_PX - LINE_GAP_PX - column(depth - 1),
+            }}
+          />
+          {continues[depth - 1] ? (
+            <span
+              aria-hidden
+              className={cn(line, "top-1/2 -bottom-px")}
+              style={{ insetInlineStart: column(depth - 1) }}
+            />
+          ) : null}
+        </>
+      )}
+      {hasReports ? (
+        <span
+          aria-hidden
+          className={cn(line, "-bottom-px")}
+          style={{
+            insetInlineStart: column(depth),
+            top: `min(calc(50% + ${props.avatarPx / 2 + LINE_GAP_PX}px), 100%)`,
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 
