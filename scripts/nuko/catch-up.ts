@@ -59,10 +59,13 @@ const launchFile = NodePath.join(folder, "agents.json");
 const workerAttempt = (worker: string) => {
   const attempts = NodePath.join(folder, "attempts");
   NodeFS.mkdirSync(attempts, { recursive: true, mode: 0o700 });
-  // Records older than any cycle the timer still reads.
+  // Records older than any cycle the timer still reads. Another run can be renaming its
+  // temporary file into place here, so only finished records count and a vanished one is fine.
   for (const name of NodeFS.readdirSync(attempts)) {
+    if (!name.endsWith(".json")) continue;
     const file = NodePath.join(attempts, name);
-    if (Date.now() - NodeFS.statSync(file).mtimeMs > 2 * 86_400_000)
+    const modified = NodeFS.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
+    if (modified !== undefined && Date.now() - modified > 2 * 86_400_000)
       NodeFS.rmSync(file, { force: true });
   }
   return NodePath.join(
