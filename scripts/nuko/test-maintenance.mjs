@@ -25,7 +25,7 @@ const catchUpScript = NodePath.join(import.meta.dirname, "catch-up.ts");
 
 NodeTest.test("the fallback starts the routine's agent until one it started fails", () => {
   const cycle = "2026-12-02T00";
-  const launch = (at, error) => ({ cycle, at, ...(error ? { error } : {}) });
+  const launch = (at, error) => ({ cycle, at, ...(error ? { error } : { threadId: "thread-1" }) });
   const attempt = (fields) => ({
     id: "a",
     night: "2026-12-02",
@@ -85,8 +85,13 @@ NodeTest.test("the fallback starts the routine's agent until one it started fail
     at: "2026-12-02T05:40:00.000Z",
     reason: "Another maintenance job is running.",
   });
-  NodeAssert.deepStrictEqual(agentStep(refused.slice(0, 3), skippedAgain, cycle), { launch: true });
-  NodeAssert.deepStrictEqual(agentStep(refused, skippedAgain, cycle), {
+  const skippedLast = [...refused.slice(0, 3), launch("2026-12-02T05:30:00.000Z")];
+  NodeAssert.deepStrictEqual(agentStep(skippedLast.slice(0, 3), skippedAgain, cycle), {
+    launch: true,
+  });
+  // Another run's skip does not answer a start the server refused.
+  NodeAssert.match(agentStep(refused, skippedAgain, cycle).reason, /did not start an agent/);
+  NodeAssert.deepStrictEqual(agentStep(skippedLast, skippedAgain, cycle), {
     launch: false,
     quiet: true,
     reason:

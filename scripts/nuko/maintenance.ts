@@ -421,8 +421,8 @@ export function catchUpCycle(date: Date) {
   return `${day}T${pad(Math.floor(date.getHours() / 6) * 6)}`;
 }
 
-/** A start of the catch-up routine's agent by the fallback; `error` when the server refused it. */
-export type AgentLaunch = { cycle: string; at: string; error?: string };
+/** A start of the catch-up routine's agent by the fallback: its worker thread, or the server's refusal. */
+export type AgentLaunch = { cycle: string; at: string; threadId?: string; error?: string };
 
 /**
  * What the fallback does with a merge only an agent can finish: start the catch-up routine's
@@ -438,7 +438,14 @@ export function agentStep(
   const ours = launches.filter((launch) => launch.cycle === cycle);
   const last = ours.at(-1);
   if (!last) return { launch: true };
-  const answer = attempt?.cycle === cycle && attempt.at > last.at ? attempt : undefined;
+  // Only the worker the latest start launched answers it; another run's record does not.
+  const answer =
+    attempt?.cycle === cycle &&
+    attempt.at > last.at &&
+    last.threadId !== undefined &&
+    attempt.threadId === last.threadId
+      ? attempt
+      : undefined;
   const prefix = "The merge needed an agent, and";
   // No agent failed, so the next cycle tries again without a failure.
   if (answer?.status === "skipped")

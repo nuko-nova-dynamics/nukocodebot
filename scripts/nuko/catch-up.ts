@@ -446,17 +446,21 @@ await job(
 );
 
 if (handoff) {
-  try {
-    const { threadId } = await startCatchUpAgent(repo, root, sandbox);
-    console.log(`Started the catch-up agent in thread ${threadId}.`);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+  const settle = (outcome: { threadId: string } | { error: string }) => {
     const { launches } = json<{ launches: AgentLaunch[] }>(launchFile);
     atomicJson(launchFile, {
       launches: launches.map((launch, index) =>
-        index === launches.length - 1 ? { ...launch, error: reason } : launch,
+        index === launches.length - 1 ? { ...launch, ...outcome } : launch,
       ),
     });
+  };
+  try {
+    const { threadId } = await startCatchUpAgent(repo, root, sandbox);
+    settle({ threadId });
+    console.log(`Started the catch-up agent in thread ${threadId}.`);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    settle({ error: reason });
     console.error(`Could not start the catch-up agent: ${reason}`);
     process.exitCode = 1;
   }
