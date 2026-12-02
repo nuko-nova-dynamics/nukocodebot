@@ -86,10 +86,12 @@ NodeTest.test("the fallback starts the routine's agent until one it started fail
     reason: "Another maintenance job is running.",
   });
   NodeAssert.deepStrictEqual(agentStep(refused.slice(0, 3), skippedAgain, cycle), { launch: true });
-  NodeAssert.match(
-    agentStep(refused, skippedAgain, cycle).reason,
-    /agent skipped it 4 times: Another maintenance job is running\./,
-  );
+  NodeAssert.deepStrictEqual(agentStep(refused, skippedAgain, cycle), {
+    launch: false,
+    quiet: true,
+    reason:
+      "The merge needed an agent, and the last of 4 agents started this cycle skipped it: Another maintenance job is running.",
+  });
   NodeAssert.deepStrictEqual(agentStep(refused, undefined, "2026-12-02T06"), { launch: true });
 });
 

@@ -434,18 +434,20 @@ export function agentStep(
   attempt: Result | undefined,
   cycle: string,
   maxLaunches = 4,
-): { launch: true } | { launch: false; reason: string } {
+): { launch: true } | { launch: false; reason: string; quiet?: true } {
   const ours = launches.filter((launch) => launch.cycle === cycle);
   const last = ours.at(-1);
   if (!last) return { launch: true };
   const answer = attempt?.cycle === cycle && attempt.at > last.at ? attempt : undefined;
   const prefix = "The merge needed an agent, and";
+  // No agent failed, so the next cycle tries again without a failure.
   if (answer?.status === "skipped")
     return ours.length < maxLaunches
       ? { launch: true }
       : {
           launch: false,
-          reason: `${prefix} the agent skipped it ${ours.length} times: ${answer.reason ?? "no reason recorded"}`,
+          quiet: true,
+          reason: `${prefix} the last of ${ours.length} agents started this cycle skipped it: ${answer.reason ?? "no reason recorded"}`,
         };
   if (answer?.status === "failed")
     return {

@@ -30,6 +30,7 @@ import {
   removeWorktree,
   run,
   type Result,
+  Skip,
   toolchain,
   upgradeProbe,
   withServer,
@@ -398,7 +399,7 @@ await job(
             : []
         ).filter((launch) => launch.cycle === cycle);
         const next = agentStep(launches, attempt, cycle);
-        if (!next.launch) throw new Error(next.reason);
+        if (!next.launch) throw next.quiet ? new Skip(next.reason) : new Error(next.reason);
         launches.push({ cycle, at: new Date().toISOString() });
         atomicJson(launchFile, { launches });
         note(`Starting the catch-up routine's agent for ${conflicts.length} unresolved paths.`);
