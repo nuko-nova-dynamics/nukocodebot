@@ -85,8 +85,12 @@ Every session on a machine gets that machine's own skills and MCP servers. A Bot
 own: skills and servers from the machine, skills from one of its projects, MCP servers from a
 project's `.mcp.json` or Nuko's MCP settings, and the names of secrets those servers need. "From the
 machine" means any provider's setup there: a server defined only in Claude's config still reaches
-the Bot after you move it to Codex, and the reverse. A skill found only in another provider's skill
-folder reaches a Bot on Claude. Nuko reads the
+the Bot after you move it to Codex, and the reverse. Skills work on every provider: where the
+provider can't load a skill's folder by itself (Codex, OpenCode, Cursor and ACP agents, for a skill
+outside their own folders), Nuko lists it in the Bot's turn and the Bot loads it when a task fits.
+A skill marked for you to start (`disable-model-invocation`) stays off that list and loads when you
+name it. Settings only Claude applies, such as `allowed-tools`, do nothing on the others, and the
+skill's row says so. Nuko reads the
 definition where you made it and adds it to the Bot's session, so a later change there reaches the
 Bot too. A Bot stores names only. The machine that
 runs its session looks each name up when the session starts, and fills each secret in from its own
@@ -117,8 +121,6 @@ A few limits:
 - A Bot's own MCP servers load on Claude, Codex, OpenCode and Cursor, and stdio servers also on ACP
   agents. Otherwise its turn stops and says so.
 - Giving a Bot a new secret name needs a device that can manage providers and secrets.
-- On Codex, a project skill loads only from the Bot's home project. Install it in `~/.agents/skills`,
-  make that project the home, or run the Bot on Claude.
 
 ## Needs you
 

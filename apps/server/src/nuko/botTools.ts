@@ -24,6 +24,7 @@ import {
   nukoBotProjectLookupHandler,
   nukoBotProjectsUpdateHandler,
 } from "./botProjectsTool.ts";
+import { NukoBotSkill, nukoBotSkillHandler } from "./botTools/skillTool.ts";
 import { NukoBotToolsUpdate, nukoBotToolsUpdateHandler } from "./botTools/tool.ts";
 import { NukoBotNotificationsTool, nukoBotNotificationsHandler } from "./notifications/tools.ts";
 import {
@@ -51,6 +52,7 @@ export const NukoBotTools = [
   NukoBotProjectsUpdate,
   NukoBotProjectLookup,
   NukoBotToolsUpdate,
+  NukoBotSkill,
   NukoBotGoalsUpdate,
   NukoBotNotificationsTool,
   NukoBotInstructions,
@@ -74,6 +76,7 @@ export const nukoBotHandlers = {
   t3_bot_projects_update: nukoBotProjectsUpdateHandler,
   t3_bot_project_lookup: nukoBotProjectLookupHandler,
   t3_bot_tools_update: nukoBotToolsUpdateHandler,
+  t3_bot_skill: nukoBotSkillHandler,
   t3_bot_goals_update: nukoBotGoalsUpdateHandler,
   t3_bot_notifications: nukoBotNotificationsHandler,
   t3_bot_instructions: nukoBotInstructionsHandler,

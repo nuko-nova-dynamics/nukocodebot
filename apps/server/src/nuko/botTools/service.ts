@@ -44,6 +44,7 @@ import {
   nukoProjectInventory,
   nukoProviderConfigServers,
   nukoProviderSkillRoots,
+  nukoReadSkillFolder,
   nukoSkillFolders,
 } from "./inventory.ts";
 import { NUKO_NO_BOT_TOOLS, NukoBotToolsService, type NukoPreparedBotTools } from "./tag.ts";
@@ -64,6 +65,7 @@ const SECRETS_VAULT = "Agent Secrets";
 /** Session start, the MCP prepare and the turn check all ask within moments of each other. */
 const CACHE_MS = 30_000;
 const FAILURE_CACHE_MS = 5_000;
+
 const encodeKey = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const readSecret = (name: string, environment: NodeJS.ProcessEnv) =>
@@ -223,10 +225,15 @@ export const layer = Layer.effect(
           secrets.set(name, yield* readSecret(name, secretEnvironment));
       }
       const native = {
-        skills: yield* nukoSkillFolders(
-          nukoProviderSkillRoots(driver, providerEnvironment, path.join),
-          driver === "cursor" || driver === "opencode",
-        ).pipe(Effect.provideContext(context)),
+        // Cursor's docs cover its app, not the SDK sessions Nuko starts: only what its own scan
+        // reports counts as loaded there, and Nuko carries the rest.
+        skills:
+          driver === "cursor"
+            ? []
+            : yield* nukoSkillFolders(
+                nukoProviderSkillRoots(driver, providerEnvironment, path.join),
+                driver === "opencode",
+              ).pipe(Effect.provideContext(context)),
         servers: yield* nukoProviderConfigServers(driver, providerEnvironment).pipe(
           Effect.provideContext(context),
         ),
@@ -460,6 +467,36 @@ export const layer = Layer.effect(
       (effect, _threadId, base) => effect.pipe(Effect.orElseSucceed(() => base)),
     );
 
+    const loadSkill: NukoBotToolsService["Service"]["loadSkill"] = Effect.fn("Nuko.loadBotSkill")(
+      function* (threadId, name, providerInstanceId) {
+        const unreadable = () => new NukoBotChatError({ message: "Could not read the Bot." });
+        const thread = yield* projections.findThread(threadId).pipe(Effect.mapError(unreadable));
+        if (thread === null || !nukoIsBot(thread, true))
+          return yield* new NukoBotChatError({ message: `Thread ${threadId} is not a Bot.` });
+        // The calling session's provider, which its turn listed the skills for.
+        const prepared = yield* prepare(
+          thread,
+          providerInstanceId === undefined
+            ? thread.modelSelection
+            : ({ ...thread.modelSelection, instanceId: providerInstanceId } as ModelSelection),
+        );
+        const skill = prepared.carriedSkills.find(
+          (carried) => carried.name.toLowerCase() === name.trim().toLowerCase(),
+        );
+        if (skill === undefined)
+          return yield* new NukoBotChatError({
+            message: `Nuko carries no skill named ${name} for you here. Skills your provider loads itself work as usual.`,
+          });
+        const read = yield* nukoReadSkillFolder(skill.path).pipe(
+          Effect.provideContext(context),
+          Effect.mapError(
+            () => new NukoBotChatError({ message: `Could not read ${skill.name}'s SKILL.md.` }),
+          ),
+        );
+        return { name: skill.name, ...read };
+      },
+    );
+
     const inspect: NukoBotToolsService["Service"]["inspect"] = Effect.fn("Nuko.inspectBotTools")(
       function* (input, draft) {
         const thread = yield* projections
@@ -483,6 +520,6 @@ export const layer = Layer.effect(
       },
     );
 
-    return NukoBotToolsService.of({ prepare, sessionTools, inspect });
+    return NukoBotToolsService.of({ prepare, sessionTools, loadSkill, inspect });
   }),
 );

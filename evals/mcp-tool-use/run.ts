@@ -72,6 +72,7 @@ import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/too
 import { nukoWorkerTurnInstructions } from "../../packages/provider-core/src/nuko/workerInstructions.ts"; // nuko:
 import { nukoRenderBotTurnNote } from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
 import { withBotInstructions } from "../../apps/server/src/bots/botInstructions.ts";
+import { nukoCarriedSkillsNote } from "../../apps/server/src/nuko/botTools/resolve.ts"; // nuko:
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
 import {
@@ -455,6 +456,16 @@ export const McpToolUseCase = Schema.Struct({
         Schema.Struct({ speaker: Schema.Literals(["user", "agent", "bot"]), text: Schema.String }),
       ),
     }),
+  ), // nuko:
+  /** A Bot's skills its provider can't load itself, listed in its turn as Nuko lists them. */
+  nukoCarriedSkills: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        description: Schema.optional(Schema.String),
+        path: Schema.String,
+      }),
+    ),
   ), // nuko:
   /** Records for the context chips `prompt` links, projected as T3 sends them. */
   promptContext: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
@@ -1367,7 +1378,18 @@ export const buildMessages = (sample: Sample) => {
       : testCase.promptContext === undefined
         ? testCase.prompt
         : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
-  const botText = testCase.setup.bot === undefined ? userText : withBotInstructions(userText);
+  const carriedNote =
+    testCase.nukoCarriedSkills === undefined
+      ? undefined
+      : nukoCarriedSkillsNote(
+          testCase.nukoCarriedSkills.map((skill) => ({ ...skill, userInvokedOnly: false })),
+        );
+  const botText =
+    testCase.setup.bot === undefined
+      ? userText
+      : carriedNote === undefined
+        ? withBotInstructions(userText)
+        : `${withBotInstructions(userText)}\n\n${carriedNote}`; // nuko:
   const standbyContext =
     testCase.nukoHandBack === undefined
       ? undefined

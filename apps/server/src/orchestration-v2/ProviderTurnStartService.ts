@@ -90,7 +90,7 @@ import {
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
-import { NukoBotToolsService, nukoBotToolsRefusal } from "../nuko/botTools/tag.ts"; // nuko:
+import { NukoBotToolsService, nukoBotToolsTurn } from "../nuko/botTools/tag.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -1085,7 +1085,7 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       // nuko: a Bot whose named skills, servers or secrets are missing here says so instead of starting.
-      const nukoRefusal = yield* nukoBotToolsRefusal(
+      const { refusal: nukoRefusal, skillsNote: nukoSkillsNote } = yield* nukoBotToolsTurn(
         nukoBotTools,
         projection.thread,
         run.modelSelection,
@@ -1399,6 +1399,7 @@ export const layer: Layer.Layer<
         providerMessage,
         recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
         promptText,
+        nukoSkillsNote,
       ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(

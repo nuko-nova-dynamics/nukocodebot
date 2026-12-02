@@ -199,7 +199,17 @@ export const nukoTurnPrompt = Effect.fn("Nuko.turnPrompt")(function* (
   message: TurnMessage,
   history: History,
   prompt: string,
+  /** The skills Nuko carries for a Bot whose provider can't load them itself. */
+  skillsNote?: string | undefined,
 ) {
   if (plainCommand || !nukoIsBot(thread, true)) return prompt;
-  return yield* withBotMemory(thread.id, message, history, withBotInstructions(prompt));
+  const instructed = withBotInstructions(prompt);
+  return yield* withBotMemory(
+    thread.id,
+    message,
+    history,
+    skillsNote === undefined || instructed === prompt
+      ? instructed
+      : `${instructed}\n\n${skillsNote}`,
+  );
 });

@@ -13,11 +13,21 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import type { NukoResolvedBotTools } from "./resolve.ts";
+import { nukoCarriedSkillsNote, type NukoResolvedBotTools } from "./resolve.ts";
 
 export interface NukoPreparedBotTools extends NukoResolvedBotTools {
   /** The folder to add to the session so Claude loads the linked skills; absent when none. */
   readonly skillsRoot: string | undefined;
+}
+
+export interface NukoLoadedSkill {
+  readonly name: string;
+  /** The skill's folder, which holds its scripts and reference files. */
+  readonly folder: string;
+  readonly text: string;
+  /** Up to ten more files in the folder, by full path. */
+  readonly files: ReadonlyArray<string>;
+  readonly truncated?: true | undefined;
 }
 
 export const NUKO_NO_BOT_TOOLS: NukoPreparedBotTools = {
@@ -25,6 +35,7 @@ export const NUKO_NO_BOT_TOOLS: NukoPreparedBotTools = {
   refusal: null,
   servers: [],
   skillLinks: [],
+  carriedSkills: [],
   skillsRoot: undefined,
 };
 
@@ -42,6 +53,12 @@ export class NukoBotToolsService extends Context.Service<
       tools: McpProviderSessionTools,
       providerInstanceId?: ProviderInstanceId,
     ) => Effect.Effect<McpProviderSessionTools>;
+    /** One skill Nuko carries for the Bot, its text read fresh from its folder. */
+    readonly loadSkill: (
+      threadId: ThreadId,
+      name: string,
+      providerInstanceId?: ProviderInstanceId,
+    ) => Effect.Effect<NukoLoadedSkill, NukoBotChatError>;
     /** `tools`: names to check instead of the saved ones; server callers only. */
     readonly inspect: (
       input: NukoBotToolsInspectInput,
@@ -61,14 +78,20 @@ export const nukoBotSessionTools = (
     ? Effect.succeed(tools)
     : service.value.sessionTools(threadId, tools, providerInstanceId);
 
-/** Why a Bot's turn must not start on this machine, or null. */
-export const nukoBotToolsRefusal = (
+/**
+ * For a Bot's turn on this machine: why it must not start, or null, and the note listing the skills
+ * Nuko carries because the provider can't load them itself.
+ */
+export const nukoBotToolsTurn = (
   service: Option.Option<NukoBotToolsService["Service"]>,
   thread: OrchestrationV2AppThread,
   modelSelection: ModelSelection,
 ) =>
   Option.isNone(service)
-    ? Effect.succeed(null)
-    : service.value
-        .prepare(thread, modelSelection)
-        .pipe(Effect.map((prepared) => prepared.refusal));
+    ? Effect.succeed({ refusal: null, skillsNote: undefined })
+    : service.value.prepare(thread, modelSelection).pipe(
+        Effect.map((prepared) => ({
+          refusal: prepared.refusal,
+          skillsNote: nukoCarriedSkillsNote(prepared.carriedSkills),
+        })),
+      );

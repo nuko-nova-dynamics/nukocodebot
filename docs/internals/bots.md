@@ -33,8 +33,11 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   `mcpServers`, Codex through its thread config), so there is no `--strict-mcp-config`: it would drop
   the machine's user and plugin servers that every session relies on. Project skills are symlinked
   into `<base>/bot-tools/<thread>/.claude/skills` and added as a workspace root, which Claude loads
-  like `--add-dir`. Codex has no such folder: it reads skills only from its working folder up to the
-  repo root and `~/.agents/skills`, and `skills.config` paths only switch skills it already found.
+  like `--add-dir`. No other provider has a per-session folder: Codex and Cursor read fixed folders,
+  and OpenCode reads extra ones from config, which its shared service would hand every session. So
+  elsewhere Nuko carries the skill itself: the turn prompt lists it (`nukoCarriedSkillsNote`) and
+  `t3_bot_skill` returns its text. Writing into `~/.agents/skills` or a repo would give the skill to
+  every session there, so Nuko never does.
   The turn start refuses a Bot with a missing name through one marked call in
   `ProviderTurnStartService`, so the reason lands in the Bot's chat instead of failing the send.
   Sessions fix their MCP servers and skills when they open, so a change to the names ends the

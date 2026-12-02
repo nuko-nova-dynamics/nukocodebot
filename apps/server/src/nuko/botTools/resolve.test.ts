@@ -9,12 +9,14 @@ import {
   nukoCodexConfigServers,
   nukoJsonConfigServers,
   nukoMcpJsonTransport,
+  nukoReadSkillFolder,
   nukoRelocateStdio,
   nukoSkillFolders,
   nukoSkillHeader,
 } from "./inventory.ts";
 import {
   nukoBotToolChoices,
+  nukoCarriedSkillsNote,
   nukoMergeBotSessionTools,
   nukoProjectKey,
   type NukoProjectInventory,
@@ -173,15 +175,69 @@ describe("nukoResolveBotTools", () => {
     expect(resolved.servers[0]?.transport).toMatchObject({ url: "https://notes.example/mcp" });
   });
 
-  it("refuses project skills a Codex session can't load", () => {
+  it("carries a project skill on every provider that can't load its folder", () => {
     const tools: NukoBotTools = { skills: [{ name: "deploy", from: fromApp }] };
-    expect(nukoResolveBotTools(tools, inventory({ driver: "codex" })).refusal).toContain(
-      "Codex loads skills only from .agents/skills",
-    );
-    // A home project's .claude/skills is still not a Codex folder.
+    for (const driver of ["codex", "opencode", "cursor", "kiro", "acpRegistry"]) {
+      const resolved = nukoResolveBotTools(tools, inventory({ driver }));
+      expect(resolved.refusal).toBeNull();
+      expect(resolved.checks[0]?.status).toBe("ready");
+      expect(resolved.skillLinks).toEqual([]);
+      expect(resolved.carriedSkills).toEqual([
+        { name: "deploy", path: "/work/app/.claude/skills/deploy", userInvokedOnly: false },
+      ]);
+    }
+    // A home project's .claude/skills is still not a Codex folder, but OpenCode reads it.
     expect(
-      nukoResolveBotTools(tools, inventory({ driver: "codex", homeProjectId: "app" })).refusal,
-    ).toContain("Codex loads skills only from .agents/skills");
+      nukoResolveBotTools(tools, inventory({ driver: "codex", homeProjectId: "app" }))
+        .carriedSkills,
+    ).toHaveLength(1);
+    expect(
+      nukoResolveBotTools(tools, inventory({ driver: "opencode", homeProjectId: "app" }))
+        .carriedSkills,
+    ).toEqual([]);
+    // Claude still loads it from the Bot's linked folder, as before.
+    const claude = nukoResolveBotTools(tools, inventory());
+    expect(claude.carriedSkills).toEqual([]);
+    expect(claude.skillLinks).toHaveLength(1);
+  });
+
+  it("lists carried skills in the turn, leaving out the ones the user starts", () => {
+    const skills = [
+      {
+        name: "triage",
+        folder: "triage",
+        path: "/w/.agents/skills/triage",
+        description: "x".repeat(2000),
+        claudeOnlySettings: true,
+        provider: "Claude",
+      },
+      {
+        name: "release",
+        folder: "release",
+        path: "/w/.agents/skills/release",
+        description: "Cut a release.",
+        userInvokedOnly: true,
+        provider: "Claude",
+      },
+    ];
+    const resolved = nukoResolveBotTools(
+      {
+        skills: [
+          { name: "triage", from: { kind: "machine" } },
+          { name: "release", from: { kind: "machine" } },
+        ],
+      },
+      inventory({ driver: "codex", otherMachineSkills: skills }),
+    );
+    expect(resolved.refusal).toBeNull();
+    expect(resolved.carriedSkills[0]?.description).toHaveLength(1024);
+    expect(resolved.checks[0]?.detail).toContain("Its Claude-only settings do not apply on Codex.");
+    expect(resolved.checks[1]?.detail).toContain("the Bot loads it when you name it");
+    const note = nukoCarriedSkillsNote(resolved.carriedSkills)!;
+    expect(note).toContain("t3_bot_skill");
+    expect(note).toContain("- triage: xxx");
+    expect(note).not.toContain("release");
+    expect(nukoCarriedSkillsNote([])).toBeUndefined();
   });
 
   it("refuses a project on another machine", () => {
@@ -304,11 +360,21 @@ describe("reading a project's files", () => {
   it("names a skill from its frontmatter, else its folder", () => {
     expect(
       nukoSkillHeader("seed", "---\nname: seed-db\ndescription: Seeds it.\n---\nBody"),
-    ).toEqual({ name: "seed-db", description: "Seeds it." });
+    ).toEqual({
+      name: "seed-db",
+      description: "Seeds it.",
+      userInvokedOnly: false,
+      claudeOnlySettings: false,
+    });
     expect(nukoSkillHeader("plain", "No frontmatter")).toEqual({
       name: "plain",
       description: undefined,
+      userInvokedOnly: false,
+      claudeOnlySettings: false,
     });
+    expect(
+      nukoSkillHeader("go", "---\ndisable-model-invocation: true\nallowed-tools: Bash\n---\n"),
+    ).toMatchObject({ userInvokedOnly: true, claudeOnlySettings: true });
   });
 
   it("reads .mcp.json entries as Nuko transports", () => {
@@ -676,3 +742,44 @@ it.effect("names a skill by its folder where the provider does (Cursor, OpenCode
     yield* fs.remove(root, { recursive: true });
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+describe("reading a carried skill", () => {
+  it.effect("returns its text and files, and never reads through a link out of its folder", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectory({ prefix: "nuko-skill-" }));
+      const skill = path.join(root, "release");
+      yield* fs.makeDirectory(path.join(skill, "scripts"), { recursive: true });
+      yield* fs.writeFileString(path.join(skill, "SKILL.md"), "---\nname: release\n---\nRun it.");
+      yield* fs.writeFileString(path.join(skill, "scripts", "go.sh"), "echo go");
+      yield* fs.writeFileString(path.join(root, "secret.txt"), "outside");
+      yield* fs.symlink(root, path.join(skill, "parent"));
+      const read = yield* nukoReadSkillFolder(skill);
+      expect(read.text).toContain("Run it.");
+      expect(read.files).toEqual([path.join(skill, "scripts", "go.sh")]);
+
+      const linked = path.join(root, "linked");
+      yield* fs.makeDirectory(linked);
+      yield* fs.symlink(path.join(root, "secret.txt"), path.join(linked, "SKILL.md"));
+      const refused = yield* nukoReadSkillFolder(linked).pipe(Effect.flip);
+      expect(String(refused)).toContain("outside its folder");
+      // Discovery keeps it for Claude, which follows the link, and marks it so Nuko won't carry it.
+      const found = yield* nukoSkillFolders([root]);
+      expect(found.map((skill) => [skill.folder, skill.linkedOutside === true])).toEqual([
+        ["linked", true],
+        ["release", false],
+      ]);
+      const onCodex = nukoResolveBotTools(
+        { skills: [{ name: "linked", from: { kind: "machine" } }] },
+        inventory({
+          driver: "codex",
+          otherMachineSkills: found.map((skill) => ({ ...skill, provider: "Claude" })),
+        }),
+      );
+      expect(onCodex.carriedSkills).toEqual([]);
+      expect(onCodex.refusal).toContain("links outside its folder");
+      yield* fs.remove(root, { recursive: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

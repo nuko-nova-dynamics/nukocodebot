@@ -19,7 +19,26 @@ export interface NukoFoundSkill {
   readonly folder: string;
   readonly path: string;
   readonly description?: string | undefined;
+  /** For the user to start by name only (`disable-model-invocation`, or Codex's policy). */
+  readonly userInvokedOnly?: boolean | undefined;
+  /** Carries settings only Claude applies, such as `allowed-tools` or `hooks`. */
+  readonly claudeOnlySettings?: boolean | undefined;
+  /** Has Codex's own `agents/openai.yaml`. */
+  readonly codexOnlySettings?: boolean | undefined;
+  /** Its `SKILL.md` links outside its folder: Claude follows it, Nuko does not carry it. */
+  readonly linkedOutside?: boolean | undefined;
 }
+
+/** A skill Nuko hands the Bot itself: listed in its turn, loaded with `t3_bot_skill`. */
+export interface NukoCarriedSkill {
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly path: string;
+  readonly userInvokedOnly: boolean;
+}
+
+/** The Agent Skills limit on a description; longer ones are cut where Nuko lists them. */
+const NUKO_SKILL_DESCRIPTION_MAX_CHARS = 1024;
 
 export interface NukoProjectInventory {
   readonly title: string;
@@ -77,6 +96,8 @@ export interface NukoResolvedBotTools {
   readonly servers: ReadonlyArray<ResolvedMcpServer>;
   /** Skill folders to link into the Bot's generated skills folder (Claude's `--add-dir`). */
   readonly skillLinks: ReadonlyArray<NukoSkillLink>;
+  /** Skills the provider can't load from another folder, which Nuko hands the Bot itself. */
+  readonly carriedSkills: ReadonlyArray<NukoCarriedSkill>;
 }
 
 export const nukoProjectKey = (project: {
@@ -106,8 +127,25 @@ const LOADS_SESSION_MCP_SERVERS = new Set([
  */
 const ACP_DRIVERS = new Set(["kiro", "fx", "acpRegistry"]);
 
-/** Providers that load a skill folder T3 adds to the session (`--add-dir`). */
+/**
+ * Providers that load a skill folder T3 adds to the session (`--add-dir`). OpenCode reads extra
+ * folders only from config, which its shared service would give every session, so Nuko carries.
+ */
 const LOADS_ADDED_SKILL_FOLDERS = new Set(["claudeAgent"]);
+
+/** A project's skill folders each provider reads by itself when the project is its working folder. */
+const NATIVE_PROJECT_SKILL_FOLDERS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  claudeAgent: [".claude"],
+  codex: [".agents"],
+  opencode: [".claude", ".agents"],
+};
+
+const PROVIDER_NAMES: Readonly<Record<string, string>> = {
+  claudeAgent: "Claude",
+  codex: "Codex",
+  opencode: "OpenCode",
+  cursor: "Cursor",
+};
 
 const sourceLabel = (from: NukoBotToolSource, project: NukoProjectInventory | null | undefined) =>
   from.kind === "machine"
@@ -140,6 +178,7 @@ export function nukoResolveBotTools(
 ): NukoResolvedBotTools {
   const checks: NukoBotToolCheck[] = [];
   const skillLinks: NukoSkillLink[] = [];
+  const carriedSkills: NukoCarriedSkill[] = [];
   const picked: ResolvedMcpServer[] = [];
   const pickedRefs: NukoBotToolRef[] = [];
   const ready = (kind: NukoBotToolCheck["kind"], ref: NukoBotToolRef, detail: string) =>
@@ -151,12 +190,46 @@ export function nukoResolveBotTools(
 
   const deliverSkill = (ref: NukoBotToolRef, skill: NukoFoundSkill, where: string) => {
     if (inventory.driver === null || !LOADS_ADDED_SKILL_FOLDERS.has(inventory.driver)) {
-      missing(
+      if (skill.linkedOutside === true) {
+        missing(
+          "skill",
+          ref,
+          "Its SKILL.md links outside its folder, so Nuko can't hand it to this provider. Run the Bot on Claude, or keep the file inside the skill's folder.",
+        );
+        return;
+      }
+      if (
+        carriedSkills.some((carried) => carried.name.toLowerCase() === skill.name.toLowerCase())
+      ) {
+        missing("skill", ref, "Another picked skill has the same name.");
+        return;
+      }
+      carriedSkills.push({
+        name: skill.name,
+        ...(skill.description === undefined
+          ? {}
+          : { description: skill.description.slice(0, NUKO_SKILL_DESCRIPTION_MAX_CHARS) }),
+        path: skill.path,
+        userInvokedOnly: skill.userInvokedOnly === true,
+      });
+      const here = PROVIDER_NAMES[inventory.driver ?? ""] ?? "this provider";
+      const notes = [
+        ...(skill.claudeOnlySettings === true && inventory.driver !== "claudeAgent"
+          ? [`Its Claude-only settings do not apply on ${here}.`]
+          : []),
+        // Codex applies its own file only to a skill it loads itself.
+        ...(skill.codexOnlySettings === true ? ["Its Codex-only settings do not apply here."] : []),
+        ...(skill.userInvokedOnly === true
+          ? ["It is for you to start: the Bot loads it when you name it."]
+          : []),
+      ];
+      ready(
         "skill",
         ref,
-        inventory.driver === "codex"
-          ? "Codex loads skills only from .agents/skills in its working folder and from ~/.agents/skills. Put it there, make its project the Bot's home, or run the Bot on Claude."
-          : "This Bot's provider can't load skills from another folder. Run the Bot on Claude.",
+        [
+          `From ${where}. Nuko hands it to the Bot: its turn lists the skill and t3_bot_skill loads it.`,
+          ...notes,
+        ].join(" "),
       );
       return;
     }
@@ -196,16 +269,11 @@ export function nukoResolveBotTools(
       continue;
     }
     const candidates = lookup.project.skills.filter((candidate) => candidate.name === ref.name);
-    const nativeFolder =
-      inventory.driver === "claudeAgent"
-        ? ".claude"
-        : inventory.driver === "codex"
-          ? ".agents"
-          : undefined;
-    const native = candidates.find(
-      (candidate) =>
-        nativeFolder !== undefined &&
-        candidate.path.replaceAll("\\", "/").includes(`/${nativeFolder}/skills/`),
+    const nativeFolders = NATIVE_PROJECT_SKILL_FOLDERS[inventory.driver ?? ""] ?? [];
+    const native = candidates.find((candidate) =>
+      nativeFolders.some((folder) =>
+        candidate.path.replaceAll("\\", "/").includes(`/${folder}/skills/`),
+      ),
     );
     const skill = native ?? candidates[0];
     if (skill === undefined) {
@@ -435,7 +503,24 @@ export function nukoResolveBotTools(
         : `This Bot's skills and tools aren't all on this machine, so its session did not start.\n${lines.map((line) => `• ${line}`).join("\n")}\nFix them under Skills & tools on the Bot's page on desktop or web, or remove the names.`,
     servers,
     skillLinks,
+    carriedSkills,
   };
+}
+
+/**
+ * The note a Bot's turn gets for the skills Nuko carries, the way a provider lists its own: names
+ * and descriptions here, the full text on demand. Skills for the user to start stay off the list.
+ */
+export function nukoCarriedSkillsNote(skills: ReadonlyArray<NukoCarriedSkill>): string | undefined {
+  const listed = skills.filter((skill) => !skill.userInvokedOnly);
+  if (listed.length === 0) return undefined;
+  return [
+    "[Your skills, carried by Nuko]",
+    "This provider does not load these skills of yours by itself. When a task matches one, call t3_bot_skill with its name before you start, then follow what it returns; its scripts and reference files are in the folder it gives, so run them by full path.",
+    ...listed.map((skill) =>
+      skill.description === undefined ? `- ${skill.name}` : `- ${skill.name}: ${skill.description}`,
+    ),
+  ].join("\n");
 }
 
 const REFERENCE = /\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g;

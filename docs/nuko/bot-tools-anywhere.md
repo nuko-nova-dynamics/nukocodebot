@@ -1,6 +1,6 @@
 # A Bot's skills and tools on any provider, model and machine
 
-Design for Julio's review, written 2026-12-01. Packages 1 (routines follow their Bot's model) and 2 (a machine name means the machine) are built; the rest is being built in order. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
+Design for Julio's review, written 2026-12-01. Packages 1 to 3 are built (routines follow their Bot's model, a machine name means the machine, skills carried by Nuko); the rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
 
 Two words used throughout. A **provider** is the agent program that runs a Bot's turns: Claude, Codex, OpenCode, Cursor, or an agent that speaks ACP (Agent Client Protocol, the common protocol Kiro, fx and the registry agents use). An **MCP server** is a program or web address that gives an agent extra tools, such as Linear or Sentry.
 
@@ -264,7 +264,7 @@ One fetch misled me and I discarded it: an extraction of the Codex app-server RE
 
 ## Open questions, each as an experiment
 
-1. **Does a Bot use a skill carried by Nuko as readily as a native one?** Eval: the same skill and matching task on Codex through Nuko and on Claude natively, ten runs each. It passes if the carried skill is loaded unprompted at least as often, and never on an unrelated task.
+1. **Does a Bot use a skill carried by Nuko as readily as a native one?** Eval: the same skill and matching task on Codex through Nuko and on Claude natively, ten runs each. It passes if the carried skill is loaded unprompted at least as often, and never on an unrelated task. Result, 2026-12-02 on Claude Sonnet 5.5: a carried skill was loaded and its bundled script run by full path in 10 of 10 runs, and left alone on an unrelated task in 10 of 10 (`bot-carried-skill-*` in `nuko.ndjson`). The eval cannot model Claude's native skill loading, so there is no matched native baseline; a live Bot on Codex loaded a carried skill the same way.
 2. **Which definition wins on Claude when a session adds a server whose name is also in `~/.claude.json`?** Two echo servers under one name; ask which answered. If the session's does not win, a clash on Claude shows "Name clash" with **Use this machine's**, and the rule in section 5 is stated per provider.
 3. **Will Codex load a `SKILL.md` from any path when a turn names it?** The app-server accepts a `skill` input item with a name and a path. Probe it with the script under `packages/effect-codex-app-server/test/examples/`. If it works, a skill you invoke by name on Codex can load natively.
 4. **Does a session started through `@cursor/sdk` load the skill folders the Cursor docs list?** The docs cover the app and cloud agents only. If not, every skill on Cursor goes through Nuko.

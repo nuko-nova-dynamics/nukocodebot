@@ -20,11 +20,34 @@ const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unkno
 
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
-/** A `SKILL.md`'s name and description; the folder's name when its frontmatter has none. */
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+/** Frontmatter keys only Claude Code acts on (code.claude.com/docs/en/skills). */
+const CLAUDE_ONLY_KEYS = [
+  "allowed-tools",
+  "disallowed-tools",
+  "model",
+  "effort",
+  "context",
+  "agent",
+  "hooks",
+  "paths",
+  "shell",
+];
+
+/**
+ * A `SKILL.md`'s name and description, the folder's name when its frontmatter has none, and
+ * whether it is for the user to start only or carries settings only Claude applies.
+ */
 export function nukoSkillHeader(folder: string, contents: string) {
   const match = FRONTMATTER.exec(contents);
   let name = folder;
   let description: string | undefined;
+  let userInvokedOnly = false;
+  let claudeOnlySettings = false;
   if (match !== null) {
     try {
       const parsed: unknown = parseYaml(match[1] ?? "");
@@ -33,12 +56,24 @@ export function nukoSkillHeader(folder: string, contents: string) {
         if (typeof record.name === "string" && record.name.trim() !== "") name = record.name.trim();
         if (typeof record.description === "string" && record.description.trim() !== "")
           description = record.description.trim();
+        userInvokedOnly = record["disable-model-invocation"] === true;
+        claudeOnlySettings = CLAUDE_ONLY_KEYS.some((key) => key in record);
       }
     } catch {
       // Claude repairs some invalid YAML; the folder name is still the skill's name then.
     }
   }
-  return { name, description };
+  return { name, description, userInvokedOnly, claudeOnlySettings };
+}
+
+/** Codex's `agents/openai.yaml` for a skill: present, and whether it forbids implicit use. */
+function codexSkillSettings(contents: string) {
+  try {
+    const parsed = asRecord(parseYaml(contents));
+    return { implicit: asRecord(parsed?.policy)?.allow_implicit_invocation !== false };
+  } catch {
+    return { implicit: true };
+  }
 }
 
 /** Skill folders under `root`, each holding a `SKILL.md`. Symlinked folders count. */
@@ -53,12 +88,31 @@ const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (
   for (const folder of entries.toSorted()) {
     if (folder.startsWith(".")) continue;
     const skillPath = path.join(root, folder);
+    // Claude follows a SKILL.md linked from elsewhere; Nuko carries only one inside its folder.
+    const inside = yield* Effect.all([
+      fileSystem.realPath(skillPath),
+      fileSystem.realPath(path.join(skillPath, "SKILL.md")),
+    ]).pipe(
+      Effect.map(([real, file]) => path.dirname(file) === real),
+      Effect.orElseSucceed(() => false),
+    );
     const contents = yield* fileSystem
       .readFileString(path.join(skillPath, "SKILL.md"))
       .pipe(Effect.option);
     if (Option.isNone(contents)) continue;
     const header = nukoSkillHeader(folder, contents.value);
-    skills.push({ ...header, ...(namedByFolder ? { name: folder } : {}), folder, path: skillPath });
+    const codex = yield* fileSystem
+      .readFileString(path.join(skillPath, "agents", "openai.yaml"))
+      .pipe(Effect.option, Effect.map(Option.map(codexSkillSettings)));
+    skills.push({
+      ...header,
+      ...(namedByFolder ? { name: folder } : {}),
+      folder,
+      path: skillPath,
+      ...(Option.isSome(codex) ? { codexOnlySettings: true } : {}),
+      ...(inside ? {} : { linkedOutside: true }),
+      userInvokedOnly: header.userInvokedOnly || (Option.isSome(codex) && !codex.value.implicit),
+    });
   }
   return skills;
 });
@@ -188,11 +242,6 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
 });
 
 type ConfigServers = Map<string, McpServerTransport | { readonly unsupported: string }>;
-
-const asRecord = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 
 /** `mcpServers` in a JSON config (Claude's `~/.claude.json`, Cursor's `mcp.json`, which may hold comments). */
 export function nukoJsonConfigServers(json: string): ConfigServers {
@@ -384,4 +433,54 @@ export const nukoSkillFolders = Effect.fn("Nuko.skillFolders")(function* (
       if (!skills.some((other) => other.name.toLowerCase() === skill.name.toLowerCase()))
         skills.push(skill);
   return skills;
+});
+
+export class NukoSkillOutsideFolderError extends Schema.TaggedError<NukoSkillOutsideFolderError>()(
+  "NukoSkillOutsideFolderError",
+  { message: Schema.String },
+) {}
+
+/** How much of a carried skill `t3_bot_skill` returns: its SKILL.md, and paths of other files. */
+const SKILL_TEXT_MAX_CHARS = 60_000;
+const SKILL_FILES_LISTED = 10;
+
+/**
+ * A skill's `SKILL.md` and up to ten other file paths, read fresh. Reads stay inside the skill's
+ * own folder: a `SKILL.md` linked from elsewhere fails, and linked folders are not listed.
+ */
+export const nukoReadSkillFolder = Effect.fn("Nuko.readSkillFolder")(function* (skillPath: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const folder = yield* fileSystem.realPath(skillPath);
+  const skillFile = yield* fileSystem.realPath(path.join(folder, "SKILL.md"));
+  if (path.dirname(skillFile) !== folder)
+    return yield* new NukoSkillOutsideFolderError({
+      message: "SKILL.md points outside its folder.",
+    });
+  const text = yield* fileSystem.readFileString(skillFile);
+  const files: string[] = [];
+  const folders: Array<readonly [string, number]> = [[folder, 0]];
+  while (folders.length > 0 && files.length < SKILL_FILES_LISTED) {
+    const [current, depth] = folders.shift()!;
+    const entries = yield* fileSystem
+      .readDirectory(current)
+      .pipe(Effect.orElseSucceed(() => [] as string[]));
+    for (const entry of entries.toSorted()) {
+      if (files.length >= SKILL_FILES_LISTED) break;
+      if (entry.startsWith(".") || entry === "node_modules") continue;
+      const full = path.join(current, entry);
+      if (Option.isSome(yield* fileSystem.readLink(full).pipe(Effect.option))) continue;
+      const info = yield* fileSystem.stat(full).pipe(Effect.option);
+      if (Option.isNone(info)) continue;
+      if (info.value.type === "Directory") {
+        if (depth < 3) folders.push([full, depth + 1]);
+      } else if (!(depth === 0 && entry === "SKILL.md")) files.push(full);
+    }
+  }
+  return {
+    folder,
+    text: text.length > SKILL_TEXT_MAX_CHARS ? text.slice(0, SKILL_TEXT_MAX_CHARS) : text,
+    files,
+    ...(text.length > SKILL_TEXT_MAX_CHARS ? { truncated: true as const } : {}),
+  };
 });
