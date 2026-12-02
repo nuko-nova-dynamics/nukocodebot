@@ -411,14 +411,14 @@ export class Skip extends Error {}
 class AlreadyFinished extends Error {}
 
 /**
- * The catch-up cycle `date` falls in, such as "2026-12-02T06": catch-ups run every six hours
- * from local midnight, and each cycle finishes at most once. The server's maintenanceStatus.ts
+ * The catch-up cycle `date` falls in, such as "2026-12-02T01": one per local day, run by the
+ * timer from 1 AM, and each cycle finishes at most once. The server's maintenanceStatus.ts
  * computes the same key.
  */
 export function catchUpCycle(date: Date) {
   const pad = (part: number) => String(part).padStart(2, "0");
   const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(pad).join("-");
-  return `${day}T${pad(Math.floor(date.getHours() / 6) * 6)}`;
+  return `${day}T01`;
 }
 
 /** A start of the catch-up routine's agent by the fallback: its worker thread, or the server's refusal. */

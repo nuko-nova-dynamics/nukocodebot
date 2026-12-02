@@ -256,16 +256,18 @@ it.effect("tells the chief about each failed catch-up cycle on the same day", ()
       });
     const morning = yield* writeFailure(queue, 1, { cycle: `${night}T00` });
     const noon = yield* writeFailure(queue, 2, { cycle: `${night}T12` });
-    yield* deliverMaintenanceFailures(queue, [morning, noon], chief, send, new Map());
+    const nightly = yield* writeFailure(queue, 3, { cycle: `${night}T01` });
+    yield* deliverMaintenanceFailures(queue, [morning, noon, nightly], chief, send, new Map());
     expect(sent).toEqual([
       `nuko-maintenance:${night}T00-catch-up`,
       `nuko-maintenance:${night}T12-catch-up`,
+      `nuko-maintenance:${night}T01-catch-up`,
     ]);
   }).pipe(Effect.provide(Layer.merge(NodeServices.layer, emptyProjection))),
 );
 
 it.effect(
-  "records a catch-up agent's failure in a later cycle of a day that already caught up",
+  "records a catch-up agent's failure on the night after a failed six-hour cycle, once",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -278,10 +280,10 @@ it.effect(
         last,
         JSON.stringify({
           id: "67c019ba-59cb-4d62-9f61-d077cabcbac1",
-          night: "2026-12-02",
-          cycle: "2026-12-02T00",
-          at: localTime(4),
-          status: "ok",
+          night: "2026-12-01",
+          cycle: "2026-12-01T18",
+          at: "2026-12-01T23:00:00.000Z",
+          status: "failed",
           step: null,
           reason: null,
           logPath: path.join(directory, "early.log"),
@@ -293,15 +295,15 @@ it.effect(
         recordCatchUpRoutineFailure(ThreadId.make("catch-up-worker"), localTime(hour), reason).pipe(
           Effect.provide(ServerConfig.layerTest(home, home)),
         );
-      yield* fail(13, "Verify failed three times.");
+      yield* fail(4, "Verify failed three times.");
       const recorded = JSON.parse(yield* fs.readFileString(last));
       expect(recorded).toMatchObject({
         status: "failed",
-        cycle: "2026-12-02T12",
+        cycle: "2026-12-02T01",
         reason: "Verify failed three times.",
       });
-      // The cycle has its result; a second report from it is not another failure.
-      yield* fail(14, "Again.");
+      // The night has its result; a second report from it is not another failure.
+      yield* fail(6, "Again.");
       expect(JSON.parse(yield* fs.readFileString(last)).reason).toBe("Verify failed three times.");
       expect(yield* fs.readDirectory(path.join(home, "maintenance-failures"))).toHaveLength(1);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
