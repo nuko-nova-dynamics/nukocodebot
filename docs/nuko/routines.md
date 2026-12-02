@@ -7,6 +7,7 @@ A routine is a standing job that belongs to a Bot and starts by itself: on a clo
 - **On the Bot's page** (web and desktop: the Routines section of the Bot's panel; mobile: the Routines section of the Bot's page), each routine shows its trigger, its last run, its last result and a switch to pause or resume it. You can add, change, run now and delete routines there, at any frequency.
 - **From the Bot**: ask it in its chat, for example "every morning at 8, check whether CI on main is green and tell me only if it is red." It saves the routine with `t3_bot_routine_save` and lists its routines with `t3_bot_routine_list`. It can pause and resume them.
 - **Projects**: a routine's runs work in the project it names, or in No project.
+- **Model**: each run uses the Bot's provider and model as they are when the run starts, so changing the Bot's model carries its routines along. Ask the Bot to run one routine on another model ("run the morning brief on Haiku") and that routine keeps it; the Bot sets a model only in a turn your own message started, because a model is a cost. Its row then says "set for this routine", with **Use the Bot's model** to undo it. A heartbeat always runs on the heartbeat model from Settings. Routines made before this keep their model unless it was the Bot's at the upgrade.
 - **Settings → Scheduled tasks** lists routines too, read-only, with a link to their Bot's page. A routine's task can be changed only on the Bot's page or by the Bot.
 
 ## How often a routine runs

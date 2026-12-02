@@ -1025,3 +1025,149 @@ it.effect("records a result past a pull request watch whose checks finished", ()
     }),
   );
 });
+
+const cheaper = { ...model, model: "gpt-5-mini" };
+
+it.effect("runs on its Bot's model as it is now, unless the routine has its own", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
+        { kind: "bot" },
+      );
+      assert.isFalse(routine.ownModel);
+      world.bot.modelSelection = cheaper;
+      yield* scheduled.runNow({ id: routine.task.id });
+      assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, cheaper);
+
+      const own = yield* routines.save(
+        { id: routine.task.id, botThreadId: botId, modelSelection: model },
+        { kind: "user" },
+      );
+      assert.isTrue(own.ownModel);
+      world.finishRun(world.launched.at(-1)!.threadId!, "completed", "NOTHING TO REPORT");
+      yield* TestClock.adjust("1 second");
+      yield* scheduled.runNow({ id: routine.task.id });
+      assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, model);
+
+      const reset = yield* routines.save(
+        { id: routine.task.id, botThreadId: botId, modelSelection: null },
+        { kind: "user" },
+      );
+      assert.isFalse(reset.ownModel);
+      assert.strictEqual(reset.task.title, "PR queue");
+      world.finishRun(world.launched.at(-1)!.threadId!, "completed", "NOTHING TO REPORT");
+      yield* TestClock.adjust("1 second");
+      yield* scheduled.runNow({ id: routine.task.id });
+      assert.deepStrictEqual(world.launched.at(-1)!.modelSelection, cheaper);
+    }),
+  );
+});
+
+it.effect("lets a Bot set a routine's model only in a turn Julio's message started", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
+        { kind: "bot" },
+      );
+      const unasked = yield* routines
+        .save({ id: routine.task.id, botThreadId: botId, modelSelection: cheaper }, { kind: "bot" })
+        .pipe(Effect.flip);
+      assert.include(unasked.message, "user's own message");
+      const asked = yield* routines.save(
+        { id: routine.task.id, botThreadId: botId, modelSelection: cheaper },
+        { kind: "bot", julioMessageId: "message:julio" },
+      );
+      assert.isTrue(asked.ownModel);
+      assert.deepStrictEqual(asked.task.modelSelection, cheaper);
+
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "user" },
+      );
+      assert.isUndefined(heartbeat.ownModel);
+      const refused = yield* routines
+        .save(
+          { id: heartbeat.task.id, botThreadId: botId, modelSelection: cheaper },
+          { kind: "user" },
+        )
+        .pipe(Effect.flip);
+      assert.include(refused.message, "heartbeat model in Settings");
+    }),
+  );
+});
+
+it.effect("settles routines from before the upgrade: on the Bot's model they follow it", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const older = yield* routines.save(
+        { botThreadId: botId, title: "Old", prompt: "Made on the old model." },
+        { kind: "user" },
+      );
+      world.bot.modelSelection = cheaper;
+      const same = yield* routines.save(
+        { botThreadId: botId, title: "Same", prompt: "Made on the Bot's model." },
+        { kind: "user" },
+      );
+      yield* sql`UPDATE nuko_routines SET own_model = NULL`;
+      // Not settled yet: it keeps its task's model.
+      assert.isTrue((yield* routineOf(same.task.id)).ownModel);
+      yield* routines.reconcile();
+      assert.isTrue((yield* routineOf(older.task.id)).ownModel);
+      assert.isFalse((yield* routineOf(same.task.id)).ownModel);
+    }),
+  );
+});
+
+it.effect("changes only the model on a model save: the rate and a waiting request stay", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const hook = yield* routines.save(
+        { botThreadId: botId, title: "Mail", prompt: "Sort mail.", schedule: { type: "webhook" } },
+        { kind: "bot" },
+      );
+      yield* routines.save(
+        { botThreadId: botId, id: hook.task.id, webhookEveryMs: 5 * 60_000 },
+        { kind: "bot", julioMessageId: "message:julio" },
+      );
+      const clock = yield* routines.save(
+        { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
+        { kind: "bot" },
+      );
+      yield* routines.save(
+        { botThreadId: botId, id: clock.task.id, schedule: fifteenMinutes },
+        { kind: "bot" },
+      );
+      // A fast clock from before approvals were recorded.
+      const legacy = yield* routines.save(
+        { botThreadId: botId, title: "Old", prompt: "Old fast job.", schedule: fifteenMinutes },
+        { kind: "user" },
+      );
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE nuko_routines SET approved_trigger = NULL WHERE task_id = ${legacy.task.id}`;
+      for (const id of [hook.task.id, clock.task.id, legacy.task.id]) {
+        yield* routines.save({ id, botThreadId: botId, modelSelection: cheaper }, { kind: "user" });
+        yield* routines.save({ id, botThreadId: botId, modelSelection: null }, { kind: "user" });
+      }
+      assert.strictEqual((yield* routineOf(hook.task.id)).webhookEveryMs, 5 * 60_000);
+      const waiting = yield* routineOf(clock.task.id);
+      assert.deepStrictEqual(waiting.pendingChange?.schedule, fifteenMinutes);
+      assert.isFalse(waiting.ownModel);
+      assert.deepStrictEqual((yield* routineOf(legacy.task.id)).task.schedule, fifteenMinutes);
+    }),
+  );
+});

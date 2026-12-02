@@ -14,6 +14,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
+import { ModelSelection } from "../modelSelection.ts";
 import { ScheduledTask, ScheduledTaskUpsertSchedule } from "../scheduledTask.ts";
 
 /**
@@ -162,6 +163,11 @@ export const Routine = Schema.Struct({
   recentRuns: Schema.optional(Schema.Array(RoutineRun)),
   /** A built-in routine. Any string, so a kind added later does not break an older client. */
   kind: Schema.optional(Schema.Union([RoutineKind, Schema.String])),
+  /**
+   * The routine runs on `task.modelSelection` whatever its Bot uses. False: each run takes the
+   * Bot's model as it is then. Absent from older servers, whose routines keep their own model.
+   */
+  ownModel: Schema.optional(Schema.Boolean),
 });
 export type Routine = typeof Routine.Type;
 
@@ -180,18 +186,21 @@ export const RoutineListResult = Schema.Struct({
 });
 export type RoutineListResult = typeof RoutineListResult.Type;
 
+/** On a change, an omitted field keeps its value; a new routine needs a title and a prompt. */
 export const RoutineSaveInput = Schema.Struct({
   /** Omit to create a routine. */
   id: Schema.optional(ScheduledTaskId),
   botThreadId: ThreadId,
-  title: TrimmedNonEmptyString,
-  prompt: TrimmedNonEmptyString,
-  enabled: Schema.Boolean,
-  schedule: ScheduledTaskUpsertSchedule,
+  title: Schema.optional(TrimmedNonEmptyString),
+  prompt: Schema.optional(TrimmedNonEmptyString),
+  enabled: Schema.optional(Schema.Boolean),
+  schedule: Schema.optional(ScheduledTaskUpsertSchedule),
   /** Null runs in No project. */
-  projectId: Schema.NullOr(ProjectId),
+  projectId: Schema.optional(Schema.NullOr(ProjectId)),
   /** Creates a built-in routine; a Bot has at most one heartbeat. Ignored on a change. */
   kind: Schema.optional(RoutineKind),
+  /** The routine's own model. Null: follow the Bot's model again. Not for a heartbeat. */
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
 });
 export type RoutineSaveInput = typeof RoutineSaveInput.Type;
 

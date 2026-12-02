@@ -360,6 +360,22 @@ function RoutineRow(props: {
     label: "routine delete",
     reportFailure: false,
   });
+  const save = useAtomCommand(routineEnvironment.save, {
+    label: "routine save",
+    reportFailure: false,
+  });
+  const [resetting, setResetting] = useState(false);
+
+  const followBotModel = async () => {
+    if (resetting || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    setResetting(true);
+    const result = await save({
+      environmentId,
+      input: { id: task.id, botThreadId: props.routine.botThreadId, modelSelection: null },
+    });
+    setResetting(false);
+    alertOnFailure(gt("Could not update routine"), result);
+  };
 
   const toggle = async (enabled: boolean) => {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
@@ -493,6 +509,22 @@ function RoutineRow(props: {
         </Text>
       ) : null}
       <RoutineRateLine routine={props.routine} />
+      {props.routine.ownModel === true ? (
+        <View className="flex-row items-center gap-2">
+          <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+            <T>
+              Model: <Var>{task.modelSelection.model}</Var>, set for this routine
+            </T>
+          </Text>
+          <Button
+            size="compact"
+            tone="secondary"
+            label={gt("Use the Bot's model")}
+            disabled={!props.canOperate || resetting}
+            onPress={() => void followBotModel()}
+          />
+        </View>
+      ) : null}
       {pendingChange === null ? null : (
         <PendingRoutineChange
           change={pendingChange}

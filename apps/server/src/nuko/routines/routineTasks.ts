@@ -207,7 +207,11 @@ export const routineLaunches = Layer.effect(
             builtIn: parts?.builtIn,
           },
         );
-        return parts === null ? launch : { ...launch, modelSelection: parts.modelSelection };
+        if (parts !== null) return { ...launch, modelSelection: parts.modelSelection };
+        // A routine without a model of its own runs on its Bot's model as it is now.
+        return owner.ownModel === false && nukoIsBot(bot)
+          ? { ...launch, modelSelection: bot.modelSelection }
+          : launch;
       });
 
       // Same command, same occurrence: a replayed launch reuses its worker thread.

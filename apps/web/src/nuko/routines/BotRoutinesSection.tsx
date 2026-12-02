@@ -230,6 +230,7 @@ function RoutineRow(props: {
   onToggle: (enabled: boolean) => void;
   onRun: () => void;
   onDecide: (approve: boolean) => void;
+  onUseBotModel: () => void;
   onOpenRun: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
@@ -371,6 +372,20 @@ function RoutineRow(props: {
         </p>
       ) : null}
       <RoutineRateLine routine={props.routine} />
+      {props.routine.ownModel === true ? (
+        <p className="pl-5.5 text-2xs text-muted-foreground">
+          <T>
+            Model: <Var>{task.modelSelection.model}</Var>, set for this routine.
+          </T>{" "}
+          <InlineButton
+            tone="muted"
+            disabled={!props.canOperate || props.busy}
+            onClick={props.onUseBotModel}
+          >
+            <T>Use the Bot's model</T>
+          </InlineButton>
+        </p>
+      ) : null}
       {runs.length > 0 ? null : (
         <p className="truncate pl-5.5 text-2xs text-muted-foreground">
           {activeRunThreadId !== null ? (
@@ -753,6 +768,14 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
                 onRun={() =>
                   void withBusy(routine.task.id, () =>
                     runNow({ environmentId, input: { id: routine.task.id } }),
+                  )
+                }
+                onUseBotModel={() =>
+                  void withBusy(routine.task.id, () =>
+                    save({
+                      environmentId,
+                      input: { id: routine.task.id, botThreadId: threadId, modelSelection: null },
+                    }),
                   )
                 }
                 onDecide={(approve) =>

@@ -106,6 +106,7 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
           },
         }),
     ...(routine.kind === "heartbeat" ? { heartbeat: true as const } : {}),
+    ...(routine.ownModel === true ? { ownModel: task.modelSelection } : {}),
   };
   return summary;
 });

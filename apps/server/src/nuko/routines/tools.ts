@@ -1,5 +1,6 @@
 import {
   IsoDateTime,
+  ModelSelection,
   NukoChatOutputFields,
   OrchestratorMcpFailure,
   ProjectId,
@@ -72,6 +73,8 @@ export const RoutineSummary = Schema.Struct({
   watcher: Schema.optional(RoutineWatcher),
   /** Your heartbeat: its prompt is your checklist. */
   heartbeat: Schema.optional(Schema.Literal(true)),
+  /** The model this routine keeps whatever yours is. Absent: each run uses your model. */
+  ownModel: Schema.optional(ModelSelection),
 });
 export type RoutineSummary = typeof RoutineSummary.Type;
 
@@ -135,6 +138,12 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
       }),
     ),
     minIntervalMinutes: MinIntervalMinutes,
+    modelSelection: Schema.optional(
+      Schema.NullOr(ModelSelection).annotate({
+        description:
+          "Omit unless the user asks: each run uses your model as it is then. A model here stays with this routine (values from orchestrator_capabilities); null makes it follow yours again. Only in a turn the user's own message started. Not for your heartbeat.",
+      }),
+    ),
   }),
   success: Schema.Struct({ ...RoutineSummary.fields, ...NukoChatOutputFields }),
 })

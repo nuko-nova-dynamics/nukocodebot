@@ -28,6 +28,8 @@ const ROUTINE_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["paused_with_bot", "INTEGER NOT NULL DEFAULT 0"],
   ["kind", "TEXT"],
   ["approval_json", "TEXT"],
+  // Null on routines made before this column: `settleRoutineModels` decides them once.
+  ["own_model", "INTEGER"],
 ];
 const RUN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["result_run_ordinal", "INTEGER"],
@@ -108,6 +110,7 @@ interface RoutineRow {
   readonly paused_with_bot: number;
   readonly kind: string | null;
   readonly approval_json: string | null;
+  readonly own_model: number | null;
 }
 
 export interface RoutineOwnerRow {
@@ -125,6 +128,11 @@ export interface RoutineOwnerRow {
   readonly disabledReason: string | null;
   readonly pausedWithBot: boolean;
   readonly kind: RoutineKind | null;
+  /**
+   * The routine keeps its task's model; false: each run takes its Bot's model. Null: made before
+   * routines followed their Bot and not settled yet, so it keeps its task's model meanwhile.
+   */
+  readonly ownModel: boolean | null;
 }
 
 const PendingJson = Schema.fromJsonString(RoutinePendingChange);
@@ -155,6 +163,7 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   disabledReason: row.disabled_reason,
   pausedWithBot: row.paused_with_bot === 1,
   kind: row.kind === "heartbeat" ? "heartbeat" : null,
+  ownModel: row.own_model === null ? null : row.own_model === 1,
 });
 
 export const listRoutineOwners = (sql: SqlClient.SqlClient) =>
@@ -171,9 +180,11 @@ export const insertRoutineOwner = (
   taskId: ScheduledTaskId,
   botThreadId: ThreadId,
   kind: RoutineKind | null = null,
+  ownModel = false,
 ) =>
   sql`
-    INSERT INTO nuko_routines (task_id, bot_thread_id, kind) VALUES (${taskId}, ${botThreadId}, ${kind})
+    INSERT INTO nuko_routines (task_id, bot_thread_id, kind, own_model)
+    VALUES (${taskId}, ${botThreadId}, ${kind}, ${ownModel ? 1 : 0})
     ON CONFLICT (task_id) DO NOTHING
   `.pipe(Effect.asVoid);
 
@@ -199,6 +210,7 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
     readonly approval?: RoutineApproval | null;
     readonly disabledReason?: string | null;
     readonly pausedWithBot?: boolean;
+    readonly ownModel?: boolean;
   },
 ) {
   if (fields.pending !== undefined) {
@@ -217,6 +229,9 @@ export const updateRoutineOwner = Effect.fn("RoutineStore.updateOwner")(function
   }
   if (fields.pausedWithBot !== undefined) {
     yield* sql`UPDATE nuko_routines SET paused_with_bot = ${fields.pausedWithBot ? 1 : 0} WHERE task_id = ${taskId}`;
+  }
+  if (fields.ownModel !== undefined) {
+    yield* sql`UPDATE nuko_routines SET own_model = ${fields.ownModel ? 1 : 0} WHERE task_id = ${taskId}`;
   }
 });
 

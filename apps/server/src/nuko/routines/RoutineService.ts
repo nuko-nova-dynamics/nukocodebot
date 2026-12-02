@@ -2,6 +2,7 @@ import { nukoChief, nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
   MessageId,
+  type ModelSelection,
   type OrchestrationV2Notification,
   type OrchestrationV2Run,
   NUKO_HEARTBEAT_CHECKLIST,
@@ -108,7 +109,13 @@ export interface RoutineSaveRequest {
   readonly kind?: RoutineKind | undefined;
   /** A webhook routine: start at most once per this many ms. Omitted: keep the current limit. */
   readonly webhookEveryMs?: number | undefined;
+  /** The routine's own model; null follows the Bot's model again. Omitted: unchanged. */
+  readonly modelSelection?: ModelSelection | null | undefined;
 }
+
+/** Whether a routine's stored model is its Bot's: the same provider instance and model. */
+const sameRoutineModel = (left: ModelSelection, right: ModelSelection) =>
+  left.instanceId === right.instanceId && left.model === right.model;
 
 /**
  * Who asks. The user saves anything from the Bot's page (`by` says where they approved a Bot's
@@ -276,6 +283,8 @@ const make = Effect.gen(function* () {
           activeRunThreadId: (activeThread ?? null) as ThreadId | null,
           recentRuns: runsByTask.get(task.id) ?? [],
           ...(owner.kind === null ? {} : { kind: owner.kind }),
+          // A heartbeat's model comes from Settings at each run.
+          ...(owner.kind === "heartbeat" ? {} : { ownModel: owner.ownModel ?? true }),
         },
       ];
     });
@@ -354,9 +363,33 @@ const make = Effect.gen(function* () {
         request.title ?? existing?.title ?? (heartbeat ? NUKO_HEARTBEAT_TITLE : undefined);
       const prompt =
         request.prompt ?? existing?.prompt ?? (heartbeat ? NUKO_HEARTBEAT_CHECKLIST : undefined);
+      const isHeartbeat = heartbeat || owner?.kind === "heartbeat";
+      if (request.modelSelection !== undefined) {
+        if (isHeartbeat)
+          return yield* fail(
+            "A heartbeat runs on the heartbeat model in Settings, not a model of its own.",
+            request.id,
+          );
+        // A model is a cost, so a Bot sets one only when the user's own message asked for it.
+        if (actor.kind === "bot" && actor.julioMessageId === undefined)
+          return yield* fail(
+            "Set a routine's model only in a turn the user's own message started. Ask the user first.",
+            request.id,
+          );
+      }
+      const ownModel =
+        request.modelSelection === undefined
+          ? existing !== null && (owner?.ownModel ?? true)
+          : request.modelSelection !== null;
       const modelSelection =
-        existing?.modelSelection ??
-        (heartbeat ? yield* heartbeatModel(bot.modelSelection) : bot.modelSelection);
+        request.modelSelection ??
+        (heartbeat
+          ? yield* heartbeatModel(bot.modelSelection)
+          : existing === null
+            ? bot.modelSelection
+            : ownModel || isHeartbeat
+              ? existing.modelSelection
+              : bot.modelSelection);
       if (title === undefined || prompt === undefined) {
         return yield* fail("A new routine needs a title and a prompt.");
       }
@@ -468,9 +501,33 @@ const make = Effect.gen(function* () {
           id,
           request.botThreadId,
           heartbeat ? "heartbeat" : null,
+          ownModel,
         ).pipe(Effect.mapError(() => fail("Could not save the routine.")));
       }
       const saveFailed = () => fail("Could not save the routine.", id);
+      // Set after the task saved, so a refused save leaves the routine as it was.
+      const setOwnModel =
+        existing !== null && request.modelSelection !== undefined
+          ? updateRoutineOwner(sql, id, { ownModel }).pipe(Effect.mapError(saveFailed))
+          : Effect.void;
+      // A model change alone keeps the routine's trigger, its approval and any waiting request.
+      if (
+        existing !== null &&
+        request.modelSelection !== undefined &&
+        [
+          request.title,
+          request.prompt,
+          request.enabled,
+          request.schedule,
+          request.projectId,
+          request.webhookEveryMs,
+        ].every((field) => field === undefined)
+      ) {
+        yield* upsert({ enabled: existing.enabled, schedule: existing.schedule });
+        yield* setOwnModel;
+        yield* notify;
+        return yield* routineById(id);
+      }
       let createdRequestId: string | undefined;
       const pendingProject = (yield* managedFolders.isScratchProject(projectId)) ? null : projectId;
       const requestId = yield* random
@@ -546,6 +603,7 @@ const make = Effect.gen(function* () {
           ...trigger,
         }).pipe(Effect.mapError(saveFailed));
       }
+      yield* setOwnModel;
       yield* notify;
       const saved = yield* routineById(id);
       return createdRequestId === undefined ? saved : { ...saved, createdRequestId };
@@ -887,10 +945,20 @@ const make = Effect.gen(function* () {
     const byId = new Map(tasks.map((task) => [task.id, task]));
     for (const owner of yield* listRoutineOwners(sql)) {
       const task = byId.get(owner.taskId);
-      if (task === undefined || owner.disabledReason !== null) continue;
+      if (task === undefined) continue;
       const bot = yield* projections
         .findThread(owner.botThreadId)
         .pipe(Effect.orElseSucceed(() => null));
+      // Decided once for routines made before they followed their Bot: one on the Bot's current
+      // model follows it from now on, any other keeps its model, so nothing changes at upgrade.
+      if (owner.ownModel === null && bot !== null && nukoIsBot(bot)) {
+        yield* updateRoutineOwner(sql, owner.taskId, {
+          ownModel:
+            owner.kind !== "heartbeat" &&
+            !sameRoutineModel(task.modelSelection, bot.modelSelection),
+        });
+      }
+      if (owner.disabledReason !== null) continue;
       const projectGone =
         !(yield* managedFolders.isScratchProject(task.projectId)) &&
         Option.isNone(
@@ -972,7 +1040,11 @@ const make = Effect.gen(function* () {
                         projectId: task.projectId,
                         title: task.title,
                         titleRenamed: true,
-                        modelSelection: heartbeat?.modelSelection ?? task.modelSelection,
+                        modelSelection:
+                          heartbeat?.modelSelection ??
+                          (owner.ownModel === false && nukoIsBot(bot)
+                            ? bot.modelSelection
+                            : task.modelSelection),
                         runtimeMode: task.runtimeMode,
                         interactionMode: task.interactionMode,
                         workspaceStrategy: task.workspaceStrategy,
