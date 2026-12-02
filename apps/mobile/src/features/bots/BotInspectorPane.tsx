@@ -265,7 +265,7 @@ function BotOverview(props: {
               <>
                 <NukoBotHomeSection threadRef={props.threadRef} canWrite={props.canWrite} />
                 <NukoBotProjectsSection threadRef={props.threadRef} canWrite={props.canWrite} />
-                <NukoBotToolsSection threadRef={props.threadRef} />
+                <NukoBotToolsSection threadRef={props.threadRef} canWrite={props.canWrite} />
                 <NukoBotBackupSection threadRef={props.threadRef} canWrite={props.canWrite} />
               </>
             ) : null}

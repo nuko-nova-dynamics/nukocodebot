@@ -158,6 +158,8 @@ export const NukoBotToolCheck = Schema.Struct({
   state: Schema.optional(NukoBotToolState),
   arrives: Schema.optional(NukoBotToolArrival),
   fix: Schema.optional(NukoBotToolFix),
+  /** An MCP server's: the Bot secret it needs that Add can save here. */
+  secret: Schema.optional(NukoBotSecretName),
 });
 export type NukoBotToolCheck = typeof NukoBotToolCheck.Type;
 
@@ -222,6 +224,22 @@ export const NukoBotWorkerTools = Schema.Struct({
   workers: Schema.Array(Schema.Struct({ threadId: ThreadId, names: Schema.Array(Schema.String) })),
 });
 export type NukoBotWorkerTools = typeof NukoBotWorkerTools.Type;
+
+/**
+ * A value for one of the Bot's secret names, saved to its machine's vault. Redacted, so logs and
+ * traces print a placeholder; the server checks the value with its own words, since a schema
+ * failure can quote what it got.
+ */
+export const NukoBotSecretAddInput = Schema.Struct({
+  threadId: ThreadId,
+  name: NukoBotSecretName,
+  value: Schema.RedactedFromValue(Schema.String),
+});
+export type NukoBotSecretAddInput = typeof NukoBotSecretAddInput.Type;
+
+/** Start one of the Bot's tools again: a left-out server, or a lookup that failed. */
+export const NukoBotToolTryAgainInput = Schema.Struct({ threadId: ThreadId, name: ToolName });
+export type NukoBotToolTryAgainInput = typeof NukoBotToolTryAgainInput.Type;
 
 export const NukoBotToolsInspection = Schema.Struct({
   environmentId: EnvironmentId,

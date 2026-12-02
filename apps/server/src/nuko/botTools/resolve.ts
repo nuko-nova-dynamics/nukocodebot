@@ -231,6 +231,7 @@ export function nukoResolveBotTools(
     state: Exclude<NukoBotToolCheck["state"], "ready" | undefined>,
     detail: string,
     fix?: NukoBotToolFix,
+    secret?: string,
   ) =>
     checks.push({
       kind,
@@ -240,6 +241,7 @@ export function nukoResolveBotTools(
       detail,
       state,
       fix: fix ?? FIX_FOR[state],
+      ...(secret === undefined ? {} : { secret }),
     });
   const elsewhere = (kind: NukoBotToolCheck["kind"], ref: NukoBotToolRef) =>
     missing(
@@ -552,6 +554,15 @@ export function nukoResolveBotTools(
       const named = unset.filter((name) => (tools.secrets ?? []).includes(name));
       const unnamed = unset.filter((name) => !named.includes(name));
       const it = (list: ReadonlyArray<string>) => (list.length === 1 ? "it" : "them");
+      // As on the secret's own row: a machine without 1Password access can't take one.
+      const addable = named.find((name) => {
+        const answer = inventory.secrets.get(name);
+        return !(
+          answer !== undefined &&
+          "error" in answer &&
+          answer.error.startsWith("This machine")
+        );
+      });
       missing(
         "mcpServer",
         ref,
@@ -569,6 +580,8 @@ export function nukoResolveBotTools(
                 `${named.join(", ")} ${named.length === 1 ? "is" : "are"} not in the 1Password vault Agent Secrets on this machine; save ${it(named)} there.`,
               ]),
         ].join(" "),
+        undefined,
+        addable,
       );
       return;
     }
@@ -689,7 +702,7 @@ export function nukoApplyServerReports(
               ...base,
               state: "failing",
               fix: "tryAgain",
-              detail: `It failed to start ${report.failedStarts} times in a row, so Nuko leaves it out. Remove it and add it back to try again. Last error: ${firstLine(report.error)}`,
+              detail: `It failed to start ${report.failedStarts} times in a row, so Nuko leaves it out. Try again on the Bot's page starts it again. Last error: ${firstLine(report.error)}`,
             }
           : {
               ...base,

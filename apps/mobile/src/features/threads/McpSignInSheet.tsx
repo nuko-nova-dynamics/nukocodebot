@@ -1,4 +1,9 @@
-import type { EnvironmentId, ProviderThreadId, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProviderInstanceId,
+  ProviderThreadId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   type AtomCommandResult,
@@ -22,6 +27,8 @@ export interface McpSignInTarget {
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
   readonly server: string;
+  /** nuko: set by a Bot's tools page, the provider instance its rows are checked on. */
+  readonly checkedInstanceId?: ProviderInstanceId;
 }
 
 /**

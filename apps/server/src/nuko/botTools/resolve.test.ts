@@ -175,6 +175,26 @@ describe("nukoResolveBotTools", () => {
     );
   });
 
+  it("names the Bot secret a server needs only when Add can save it here", () => {
+    const secretOf = (tools: NukoBotTools, error: string) =>
+      nukoResolveBotTools(
+        tools,
+        inventory({ secrets: new Map([["LINEAR_TOKEN", { error }]]) }),
+      ).checks.find((check) => check.kind === "mcpServer")?.secret;
+    const linear = { name: "linear", from: fromApp };
+    expect(
+      secretOf({ mcpServers: [linear], secrets: ["LINEAR_TOKEN"] }, "Not found in 1Password."),
+    ).toBe("LINEAR_TOKEN");
+    // Not one of the Bot's secrets, or a machine without 1Password access.
+    expect(secretOf({ mcpServers: [linear] }, "Not found in 1Password.")).toBeUndefined();
+    expect(
+      secretOf(
+        { mcpServers: [linear], secrets: ["LINEAR_TOKEN"] },
+        "This machine has no 1Password access.",
+      ),
+    ).toBeUndefined();
+  });
+
   it("lets a Nuko server read the server's environment, as T3 does", () => {
     const resolved = nukoResolveBotTools(
       { mcpServers: [{ name: "notes", from: { kind: "nuko" } }] },

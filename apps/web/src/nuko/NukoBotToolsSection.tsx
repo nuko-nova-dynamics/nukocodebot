@@ -1,7 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { nukoBotToolsInspectionKey } from "@t3tools/client-runtime/nuko/bot-chain";
 import {
+  type NukoBotToolFixButton,
+  nukoBotToolFixButton,
+  nukoBotToolSecretName,
+  nukoBotToolsInspectionKey,
+} from "@t3tools/client-runtime/nuko/bot-chain";
+import {
+  type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
@@ -13,13 +19,17 @@ import {
   type NukoBotToolChoice,
   type NukoBotTools,
   type NukoBotToolSource,
+  type NukoBotToolsInspection,
   nukoBotToolsAfter,
   nukoBotToolsEmpty,
   nukoIsBot,
   PROVIDER_DISPLAY_NAMES,
   type ProviderDriverKind,
+  type ProviderInstanceId,
+  type ProviderThreadId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import * as Redacted from "effect/Redacted";
 import { T, useGT, useMessages } from "gt-react";
 import {
   CircleCheckIcon,
@@ -33,6 +43,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { McpSignInAction } from "~/components/chat/McpSignInAction";
 import { ThreadDetailsControl } from "~/components/chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
 import {
@@ -50,6 +61,8 @@ import {
   MenuSearchInput,
   MenuTrigger,
 } from "~/components/ui/menu";
+import { Button, InlineButton } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { toastManager } from "~/components/ui/toast";
 import { m } from "~/i18n/messages";
@@ -60,6 +73,7 @@ import { useEnvironments } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "~/state/threads";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { botChatEnvironment } from "./botUi/state";
 
@@ -106,6 +120,146 @@ function rowsOf(tools: NukoBotTools, checks: ReadonlyArray<NukoBotToolCheck> | n
 const KIND_ICON = { skill: WrenchIcon, mcpServer: PlugIcon, secret: KeyRoundIcon } as const;
 
 /**
+ * The one button a row that needs the user gets: Sign in, Add, Try again or Remove. `button` is
+ * already narrowed to what this user may do.
+ */
+function NukoBotToolFix(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly check: NukoBotToolCheck;
+  readonly button: NukoBotToolFixButton;
+  readonly inspection: NukoBotToolsInspection | null;
+  readonly activeProviderThreadId: ProviderThreadId | null;
+  readonly checkedInstanceId: ProviderInstanceId;
+  readonly onRemove: () => void;
+  readonly onChanged: () => void;
+}) {
+  const gt = useGT();
+  const { environmentId, threadId } = props.threadRef;
+  const addSecret = useAtomCommand(botChatEnvironment.addToolSecret, { reportFailure: false });
+  const tryAgain = useAtomCommand(botChatEnvironment.tryToolAgain, { reportFailure: false });
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { check } = props;
+  const failed = (result: AtomCommandResult<unknown, unknown> & { readonly _tag: "Failure" }) => {
+    if (isAtomCommandInterrupted(result)) return;
+    setError(thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("An error occurred."));
+  };
+
+  const { button } = props;
+  const secretName = nukoBotToolSecretName(check);
+  if (button === "messageFirst")
+    return (
+      <span className="text-2xs text-muted-foreground">
+        <T>Send the Bot a message first, then sign in.</T>
+      </span>
+    );
+  if (button === "signIn" && props.activeProviderThreadId !== null)
+    return (
+      <span className="flex">
+        <McpSignInAction
+          environmentId={environmentId}
+          threadId={threadId}
+          providerThreadId={props.activeProviderThreadId}
+          checkedInstanceId={props.checkedInstanceId}
+          server={check.name}
+          noticeAt={props.inspection === null ? 0 : Date.parse(props.inspection.checkedAt)}
+          onSignedIn={props.onChanged}
+        />
+      </span>
+    );
+  if (button === "addSecret" && secretName !== null) {
+    const submit = async () => {
+      if (value === "" || busy) return;
+      setBusy(true);
+      setError(null);
+      const result = await addSecret({
+        environmentId,
+        input: { threadId, name: secretName, value: Redacted.make(value) },
+      });
+      setBusy(false);
+      if (result._tag === "Failure") {
+        failed(result);
+        return;
+      }
+      setValue("");
+      toastManager.add({
+        type: "success",
+        title: gt("Saved {name} to 1Password", { name: secretName }),
+      });
+      props.onChanged();
+    };
+    return (
+      <form
+        className="mt-1 flex flex-col gap-1"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <span className="flex items-center gap-1.5">
+          <Input
+            type="password"
+            size="compact"
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={gt("Value for {name}", { name: secretName })}
+            placeholder={gt("Paste the value")}
+            value={value}
+            disabled={busy}
+            onChange={(event) => setValue(event.target.value)}
+          />
+          <Button type="submit" size="xs" variant="outline" disabled={value === "" || busy}>
+            <T>Add</T>
+          </Button>
+        </span>
+        {error !== null ? (
+          <span role="alert" className="text-2xs text-destructive-foreground">
+            {error}
+          </span>
+        ) : (
+          <span className="text-2xs text-muted-foreground">
+            <T>Saved to this machine's 1Password vault, never to the Bot or a chat.</T>
+          </span>
+        )}
+      </form>
+    );
+  }
+  if (button === "tryAgain")
+    return (
+      <span className="flex flex-col items-start gap-0.5">
+        <InlineButton
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(null);
+            const result = await tryAgain({ environmentId, input: { threadId, name: check.name } });
+            setBusy(false);
+            if (result._tag === "Failure") failed(result);
+            else props.onChanged();
+          }}
+        >
+          <T>Try again</T>
+        </InlineButton>
+        {error !== null ? (
+          <span role="alert" className="text-2xs text-destructive-foreground">
+            {error}
+          </span>
+        ) : null}
+      </span>
+    );
+  if (button === "remove")
+    return (
+      <span className="flex">
+        <InlineButton tone="destructive" onClick={props.onRemove}>
+          <T>Remove</T>
+        </InlineButton>
+      </span>
+    );
+  return null;
+}
+
+/**
  * A Bot's own skills, MCP servers and secret names, on its page: pick them from what its machine
  * has, and see whether each is there. A missing one is left out of the Bot's sessions.
  */
@@ -126,6 +280,15 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
   const canNameSecrets = useEnvironmentScope(
     props.threadRef.environmentId,
     AuthProvidersManageScope,
+  );
+  const canSignIn = useAtomValue(
+    threadEnvironment.mcpSignInStart.permissionAtom(props.threadRef.environmentId),
+  );
+  const canAddSecret = useAtomValue(
+    botChatEnvironment.addToolSecret.permissionAtom(props.threadRef.environmentId),
+  );
+  const canTryAgain = useAtomValue(
+    botChatEnvironment.tryToolAgain.permissionAtom(props.threadRef.environmentId),
   );
   const projects = useProjects();
   const { environments } = useEnvironments();
@@ -245,6 +408,17 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
           ? gt("Through Nuko")
           : null;
   const rows = rowsOf(tools, inspection.data?.checks ?? null);
+  const allowed = {
+    signIn: canSignIn,
+    messageFirst: canSignIn,
+    addSecret: canAddSecret,
+    tryAgain: canTryAgain,
+    remove: canWrite,
+  } satisfies Record<NukoBotToolFixButton, boolean>;
+  const fixOf = (check: NukoBotToolCheck | undefined) => {
+    const button = check && nukoBotToolFixButton(check, bot.activeProviderThreadId);
+    return button && allowed[button] ? button : null;
+  };
   const missing = rows.filter((row) => row.check?.status === "missing").length;
 
   return (
@@ -406,6 +580,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
             {rows.map((row) => {
               const Icon = KIND_ICON[row.kind];
               const status = row.check?.status;
+              const fix = fixOf(row.check);
               const remove = () =>
                 save(
                   nukoBotToolsAfter(tools, {
@@ -455,8 +630,28 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                         .filter((part) => part)
                         .join(" · ")}
                     </span>
+                    {row.check === undefined || fix === null ? null : (
+                      <NukoBotToolFix
+                        // A typed value never carries over to another machine, Bot or secret.
+                        key={[
+                          props.threadRef.environmentId,
+                          props.threadRef.threadId,
+                          row.kind,
+                          row.name,
+                          nukoBotToolSecretName(row.check) ?? "",
+                        ].join("\n")}
+                        threadRef={props.threadRef}
+                        check={row.check}
+                        button={fix}
+                        inspection={inspection.data}
+                        activeProviderThreadId={bot.activeProviderThreadId}
+                        checkedInstanceId={bot.modelSelection.instanceId}
+                        onRemove={remove}
+                        onChanged={() => inspection.refresh()}
+                      />
+                    )}
                   </div>
-                  {canWrite ? (
+                  {canWrite && (fix === null || fix === "messageFirst") ? (
                     <SharedTooltipTrigger
                       render={
                         <ThreadDetailsControl

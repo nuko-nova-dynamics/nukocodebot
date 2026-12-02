@@ -1,4 +1,9 @@
-import type { EnvironmentId, ProviderThreadId, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProviderInstanceId,
+  ProviderThreadId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
 import { CheckIcon, CopyIcon, ExternalLinkIcon } from "lucide-react";
@@ -38,15 +43,20 @@ export function McpSignInAction({
   environmentId,
   threadId,
   providerThreadId,
+  checkedInstanceId,
   server,
   noticeAt,
+  onSignedIn,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
+  /** nuko: set by a Bot's tools page, the provider instance its rows are checked on. */
+  readonly checkedInstanceId?: ProviderInstanceId;
   readonly server: string;
   /** When the environment raised the notice, in epoch milliseconds. */
   readonly noticeAt: number;
+  readonly onSignedIn?: () => void;
 }) {
   const gt = useGT();
   const formId = useId();
@@ -63,13 +73,19 @@ export function McpSignInAction({
   const attempt = useRef(0);
   if (!allowed) return null;
 
-  const input = { threadId, providerThreadId, server };
+  const input = {
+    threadId,
+    providerThreadId,
+    server,
+    ...(checkedInstanceId === undefined ? {} : { checkedInstanceId }),
+  };
   const close = () => {
     attempt.current += 1;
     setSignIn(null);
   };
   const done = () => {
     close();
+    onSignedIn?.();
     toastManager.add({ type: "success", title: gt("Signed in to {server}", { server }) });
   };
   const begin = async () => {

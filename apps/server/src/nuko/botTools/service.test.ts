@@ -15,6 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -376,6 +377,82 @@ it.effect("gives a worker exactly what its Bot handed it, and nothing without a 
           .pipe(Effect.map((prepared) => prepared.servers.map((server) => server.name)));
       assert.deepEqual(yield* names(handed), ["github"]);
       assert.deepEqual(yield* names(plain), []);
+    }),
+  ),
+);
+
+it.effect("tries a left-out server again: its live session ends and the next one gets it", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      for (let start = 0; start < NUKO_SERVER_FAILED_STARTS_MAX; start++)
+        yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
+      const servers = service
+        .prepare(githubOnly, on(claudeA))
+        .pipe(Effect.map((prepared) => prepared.servers.map((server) => server.name)));
+      assert.deepEqual(yield* servers, []);
+      const changes = yield* service.toolsNeedYouChanges.pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      const ends = yield* service.sessionsToEnd.pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* service.tryAgain(githubOnly.id, "github");
+      assert.deepEqual([...(yield* published(changes))], [githubOnly.id]);
+      assert.deepEqual(
+        [...(yield* published(ends))].map((end) => end.threadId),
+        [githubOnly.id],
+      );
+      assert.deepEqual(yield* servers, ["github"]);
+    }),
+  ),
+);
+
+it.effect("a sign-in clears the report only on the provider it signed in on", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      for (const instance of [claudeA, claudeB]) {
+        yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, instance);
+        for (let start = 0; start < NUKO_SERVER_FAILED_STARTS_MAX; start++)
+          yield* service.observeServerStatus(githubOnly.id, instance, failedStart);
+      }
+      const servers = (instance: ProviderInstanceId) =>
+        service
+          .prepare(githubOnly, on(instance))
+          .pipe(Effect.map((prepared) => prepared.servers.map((server) => server.name)));
+      yield* service.signedIn(githubOnly.id, claudeA, "github");
+      assert.deepEqual(yield* servers(claudeA), ["github"]);
+      assert.deepEqual(yield* servers(claudeB), []);
+    }),
+  ),
+);
+
+it.effect("refuses a secret it can't save without ever saying the value back", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      current = bot({ secrets: ["LINEAR_TOKEN"] });
+      const secret = "sk-live-never-echo-0123456789";
+      const refusal = (name: string, value: string) =>
+        service.addSecret(current.id, name, Redacted.make(value)).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        );
+      const messages = [
+        yield* refusal("linear", secret),
+        yield* refusal("OTHER_TOKEN", secret),
+        yield* refusal("LINEAR_TOKEN", "short"),
+        // The test environment has no service account token.
+        yield* refusal("LINEAR_TOKEN", secret),
+      ];
+      assert.match(messages[0]!, /uppercase environment variable name/);
+      assert.match(messages[1]!, /doesn't name the secret OTHER_TOKEN/);
+      assert.match(messages[2]!, /at least 8 characters/);
+      assert.match(messages[3]!, /no 1Password access, so it can't save LINEAR_TOKEN/);
+      for (const message of messages) assert.notInclude(message, secret);
     }),
   ),
 );

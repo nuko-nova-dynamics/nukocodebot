@@ -1,4 +1,5 @@
 import {
+  type ProviderInstanceId,
   ProviderMcpSignInError,
   type ProviderMcpSignInCompleteInput,
   type ProviderMcpSignInCompleteResult,
@@ -15,6 +16,7 @@ import * as Schema from "effect/Schema";
 
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
 
 /**
  * Signs an agent's MCP server in through the session that reported it needs
@@ -37,6 +39,19 @@ const isSignInError = Schema.is(ProviderMcpSignInError);
 const make = Effect.gen(function* () {
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  // nuko: a Bot's page shows "Needs sign-in" from the provider's report, which this answers.
+  const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService);
+  const signedIn = (
+    input: ProviderMcpSignInStartInput,
+    providerThread: { readonly providerInstanceId: ProviderInstanceId },
+  ) =>
+    Option.isNone(nukoBotTools)
+      ? Effect.void
+      : nukoBotTools.value.signedIn(
+          input.threadId,
+          providerThread.providerInstanceId,
+          input.server,
+        );
 
   const fail = (server: string, detail: string) => new ProviderMcpSignInError({ server, detail });
   const stopped = (server: string) =>
@@ -46,14 +61,43 @@ const make = Effect.gen(function* () {
     const projection = yield* threadManagement.getThreadRecords(input.threadId, [
       "providerThreads",
     ]);
-    const providerThread = projection.providerThreads.find(
+    // nuko: a Bot's page shows the report from its saved provider, so sign in on that one.
+    const botInstance = input.checkedInstanceId;
+    const liveOn = (candidate: (typeof projection.providerThreads)[number] | undefined) =>
+      candidate?.providerSessionId == null
+        ? Effect.undefined
+        : providerSessions.get(candidate.providerSessionId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.map((runtime) =>
+              runtime === undefined ? undefined : { providerThread: candidate, runtime },
+            ),
+          );
+    const requested = projection.providerThreads.find(
       (candidate) => candidate.id === input.providerThreadId,
     );
-    if (providerThread?.providerSessionId == null) return yield* stopped(input.server);
-    const runtime = Option.getOrUndefined(
-      yield* providerSessions.get(providerThread.providerSessionId),
-    );
-    if (runtime === undefined) return yield* stopped(input.server);
+    let live =
+      botInstance === undefined || requested?.providerInstanceId === botInstance
+        ? yield* liveOn(requested)
+        : undefined;
+    if (live === undefined && botInstance !== undefined) {
+      for (const candidate of projection.providerThreads) {
+        if (live !== undefined) break;
+        // Only the Bot's own sessions: a native child's session carries its own MCP setup.
+        if (
+          candidate.providerInstanceId === botInstance &&
+          candidate.appThreadId === input.threadId &&
+          candidate.ownerNodeId === null
+        )
+          live = yield* liveOn(candidate);
+      }
+      if (live === undefined)
+        return yield* fail(
+          input.server,
+          "This Bot has no live session on the provider its tools are checked on. Send the Bot a message, then sign in.",
+        );
+    }
+    if (live === undefined) return yield* stopped(input.server);
+    const { providerThread, runtime } = live;
     if (runtime.mcpSignIn === undefined) {
       return yield* fail(input.server, "This agent can't sign MCP servers in from T3 Code.");
     }
@@ -79,6 +123,7 @@ const make = Effect.gen(function* () {
         providerThread,
         server: input.server,
       });
+      if (authorizationUrl === null) yield* signedIn(input, providerThread);
       return {
         authorizationUrl,
         signedInAt: authorizationUrl === null ? DateTime.formatIso(yield* DateTime.now) : null,
@@ -98,6 +143,7 @@ const make = Effect.gen(function* () {
         server: input.server,
         callbackUrl: input.callbackUrl,
       });
+      yield* signedIn(input, providerThread);
       return { signedInAt: DateTime.formatIso(yield* DateTime.now) };
     },
     (effect, input) =>

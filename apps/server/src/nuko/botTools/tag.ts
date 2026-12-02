@@ -16,6 +16,7 @@ import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpS
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type * as Redacted from "effect/Redacted";
 import type * as Stream from "effect/Stream";
 
 import type { NukoResolvedBotTools } from "./resolve.ts";
@@ -95,8 +96,31 @@ export class NukoBotToolsService extends Context.Service<
         readonly failedStart?: boolean | undefined;
       },
     ) => Effect.Effect<void>;
-    /** Forgets a server's failed starts, so the Bot's next session tries it again. */
-    readonly tryAgain: (threadId: ThreadId, server: string) => Effect.Effect<void>;
+    /**
+     * Forgets a server's failed starts and reports, and the Bot's cached lookup, so the page and
+     * the Bot's next session try it again; asks for its live sessions to end (`sessionsToEnd`).
+     */
+    readonly tryAgain: (threadId: ThreadId, name: string) => Effect.Effect<void>;
+    /** A finished sign-in on `instanceId`: forgets that instance's report on the server only. */
+    readonly signedIn: (
+      threadId: ThreadId,
+      instanceId: ProviderInstanceId,
+      server: string,
+    ) => Effect.Effect<void>;
+    /**
+     * Bots whose provider sessions should end so the next one opens with their tools; `key` is
+     * unique per request. The Bot reactor ends them once the Bot has no turn running.
+     */
+    readonly sessionsToEnd: Stream.Stream<{ readonly threadId: ThreadId; readonly key: string }>;
+    /**
+     * Saves a value for one of the Bot's secret names to this machine's vault, then drops the
+     * cached lookups so the next check reads it. The value never reaches a log or an error.
+     */
+    readonly addSecret: (
+      threadId: ThreadId,
+      name: string,
+      value: Redacted.Redacted<string>,
+    ) => Effect.Effect<void, NukoBotChatError>;
     /** A Bot whose tool statuses may have changed; `toolsNeedYouUpdate` says what to write. */
     readonly toolsNeedYouChanges: Stream.Stream<ThreadId>;
     /**

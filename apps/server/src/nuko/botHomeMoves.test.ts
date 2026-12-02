@@ -104,6 +104,7 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
       ids,
       onRunSettled: moves.onRunSettled,
       onDomainEvent: moves.onDomainEvent,
+      endSessions: moves.endSessions,
     };
   });
 
@@ -150,6 +151,18 @@ it.effect("retries a Bot that was mid-turn when its home moved, once that turn e
     // Done once: a later turn of the same Bot sends nothing more.
     yield* onRunSettled(settled("bot:mwa"));
     assert.deepEqual(ended(), ["bot:mwa"]);
+  }),
+);
+
+it.effect("ends one Bot's sessions on request, after the turn it is in", () =>
+  Effect.gen(function* () {
+    const busy = new Set(["bot:scratch"]);
+    const moves = yield* follow([], busy);
+    yield* moves.endSessions(ThreadId.make("bot:scratch"), "try-again:1");
+    assert.deepEqual(moves.ended(), []);
+    busy.clear();
+    yield* moves.onRunSettled(settled("bot:scratch"));
+    assert.deepEqual(moves.ended(), ["bot:scratch"]);
   }),
 );
 

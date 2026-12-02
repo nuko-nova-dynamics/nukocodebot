@@ -13,6 +13,8 @@ import { scopedThreadKey, scopeThreadRef } from "../environment/scoped.ts";
 import {
   NUKO_BOT_APPROVAL_GRACE_MS,
   type NukoBotWorkerRequest,
+  nukoBotToolFixButton,
+  nukoBotToolSecretName,
   nukoBotToolsInspectionKey,
   nukoBotTreeOf,
   nukoNeedsYou,
@@ -397,4 +399,37 @@ it("re-reads a Bot's tools after a status change or a save of its names, provide
   ])
     expect(nukoBotToolsInspectionKey(changed)).not.toBe(key);
   expect(nukoBotToolsInspectionKey(shell("plain"))).toBeNull();
+});
+
+describe("nukoBotToolFixButton", () => {
+  const check = (kind: "skill" | "mcpServer" | "secret", fix?: string, status = "missing") =>
+    ({ kind, name: "linear", status, detail: "", ...(fix === undefined ? {} : { fix }) }) as never;
+
+  it("offers the one button that fixes each row", () => {
+    expect(nukoBotToolFixButton(check("mcpServer", "signIn"), "provider-thread")).toBe("signIn");
+    expect(nukoBotToolFixButton(check("secret", "addSecret"), null)).toBe("addSecret");
+    expect(nukoBotToolFixButton(check("mcpServer", "tryAgain"), null)).toBe("tryAgain");
+    expect(nukoBotToolFixButton(check("skill", "tryAgain"), null)).toBe("tryAgain");
+    expect(nukoBotToolFixButton(check("skill", "remove"), null)).toBe("remove");
+  });
+
+  it("offers an MCP server's Add only for the Bot secret it names", () => {
+    const needs = { ...(check("mcpServer", "addSecret") as object), secret: "LINEAR_TOKEN" };
+    expect(nukoBotToolFixButton(needs as never, null)).toBe("addSecret");
+    expect(nukoBotToolSecretName(needs as never)).toBe("LINEAR_TOKEN");
+    expect(nukoBotToolFixButton(check("mcpServer", "addSecret"), null)).toBe(null);
+  });
+
+  it("asks for a message first when no session can take the sign-in", () => {
+    expect(nukoBotToolFixButton(check("mcpServer", "signIn"), null)).toBe("messageFirst");
+  });
+
+  it("offers nothing for a ready row, an unbuilt fix or an older server's check", () => {
+    expect(nukoBotToolFixButton(check("mcpServer", "signIn", "ready"), "provider-thread")).toBe(
+      null,
+    );
+    expect(nukoBotToolFixButton(check("mcpServer", "setUp"), null)).toBe(null);
+    expect(nukoBotToolFixButton(check("mcpServer", "askBot"), null)).toBe(null);
+    expect(nukoBotToolFixButton(check("secret"), null)).toBe(null);
+  });
 });

@@ -62,6 +62,21 @@ export function createBotChatEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:bot-chat:worker-tools",
       tag: NUKO_BOT_CHAT_WS_METHODS.workerTools,
     }),
+    /** Saves a value for one of the Bot's secret names to its machine's vault. */
+    addToolSecret: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:add-tool-secret",
+      tag: NUKO_BOT_CHAT_WS_METHODS.addToolSecret,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.threadId, input.name]),
+      },
+    }),
+    tryToolAgain: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:try-tool-again",
+      tag: NUKO_BOT_CHAT_WS_METHODS.tryToolAgain,
+    }),
     recordSeen: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:record-seen",
       tag: NUKO_BOT_CHAT_WS_METHODS.recordSeen,

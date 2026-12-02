@@ -2,8 +2,10 @@ import {
   NUKO_BOT_CHAT_WS_METHODS,
   NukoBotChatError,
   type NukoBotChatStateInput,
+  type NukoBotSecretAddInput,
   type NukoBotToolsInspectInput,
   type NukoBotWorkerToolsInput,
+  type NukoBotToolTryAgainInput,
   type NukoMessageSeenInput,
   type NukoMemoryUndoInput,
   type NukoOpenWorkDismissInput,
@@ -37,6 +39,14 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
         : botTools.value.inspect({ threadId: input.threadId }),
     [NUKO_BOT_CHAT_WS_METHODS.workerTools]: (input: NukoBotWorkerToolsInput) =>
       Option.isNone(botTools) ? Effect.succeed({ workers: [] }) : botTools.value.workerTools(input),
+    [NUKO_BOT_CHAT_WS_METHODS.addToolSecret]: (input: NukoBotSecretAddInput) =>
+      Option.isNone(botTools)
+        ? Effect.fail(new NukoBotChatError({ message: "This server can't save Bot secrets." }))
+        : botTools.value.addSecret(input.threadId, input.name, input.value),
+    [NUKO_BOT_CHAT_WS_METHODS.tryToolAgain]: (input: NukoBotToolTryAgainInput) =>
+      Option.isNone(botTools)
+        ? Effect.fail(new NukoBotChatError({ message: "This server can't check Bot tools." }))
+        : botTools.value.tryAgain(input.threadId, input.name),
     [NUKO_BOT_CHAT_WS_METHODS.subscribe]: (input: NukoBotChatStateInput) =>
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.subscribe(input.threadId),
     [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: (input: NukoProposalDecideInput) =>

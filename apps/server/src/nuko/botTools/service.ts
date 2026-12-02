@@ -1,6 +1,7 @@
 import {
   type McpServerName,
   type ModelSelection,
+  NukoBotSecretName,
   type NukoBotToolCheck,
   type NukoBotTools,
   type NukoBotToolsInspection,
@@ -22,6 +23,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -40,8 +42,13 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import {
   hasOnePasswordAccess,
+  isLongEnough,
+  isUsableValue,
   OnePasswordReadError,
+  type OnePasswordWriteFailure,
+  OnePasswordWriteError,
   readOnePasswordField,
+  writeOnePasswordItem,
 } from "../linkedCommandOp.ts";
 import { nukoLoginPath } from "../loginPath.ts";
 import { routineRunOwner } from "../routines/routineStore.ts";
@@ -123,6 +130,26 @@ const readSecret = (name: string, environment: NodeJS.ProcessEnv) =>
     Effect.map((value) => ({ value }) as const),
     Effect.catch((error) => Effect.succeed({ error } as const)),
   );
+
+const isSecretName = Schema.is(NukoBotSecretName);
+
+/** Nuko's words for a save that did not happen; the CLI's own text can hold the value. */
+export const nukoSecretSaveFailure = (reason: OnePasswordWriteFailure, name: string): string => {
+  switch (reason) {
+    case "noAccess":
+      return `This machine's Nuko has no 1Password access, so it can't save ${name}. Add it to the vault ${SECRETS_VAULT} in 1Password.`;
+    case "cliMissing":
+      return `The 1Password CLI isn't installed on this machine, so Nuko can't save ${name}.`;
+    case "cantRead":
+      return `Nuko couldn't read the vault ${SECRETS_VAULT} on this machine, so ${name} is not saved.`;
+    case "exists":
+      return `${SECRETS_VAULT} already has an item named ${name}, so Nuko saved nothing. Check again; if it still needs a value, fix or remove that item in 1Password.`;
+    case "cantWrite":
+      return `This machine's 1Password service account can't add items to ${SECRETS_VAULT}. It needs write access to that vault, which 1Password sets only when a service account is created. Add ${name} in 1Password instead.`;
+    case "timedOut":
+      return `1Password timed out, so ${name} may not be saved. Check again before adding it again.`;
+  }
+};
 
 const PROVIDER_LABELS: Record<string, string> = {
   claudeAgent: "Claude",
@@ -910,14 +937,19 @@ export const layer = Layer.effect(
         return statusesChanged(threadId);
       });
 
-    const tryAgain: NukoBotToolsService["Service"]["tryAgain"] = (threadId, server) =>
+    const forgetReports = (threadId: ThreadId, name: string, instanceId?: string) =>
       Effect.suspend(() => {
         const byInstance = reports.get(threadId);
-        if (byInstance === undefined) return Effect.void;
-        for (const instanceId of byInstance.keys())
-          if (byInstance.get(instanceId)?.has(server) === true)
-            setReport(threadId, instanceId, server, undefined);
-        return Effect.void;
+        for (const instance of byInstance?.keys() ?? [])
+          if (
+            (instanceId === undefined || instance === instanceId) &&
+            byInstance?.get(instance)?.has(name) === true
+          )
+            setReport(threadId, instance, name, undefined);
+        // A failed lookup or link is cached briefly too; the next check reads again.
+        cache.delete(threadId);
+        latest.delete(threadId);
+        return statusesChanged(threadId);
       });
 
     const handToWorker: NukoBotToolsService["Service"]["handToWorker"] = Effect.fn(
@@ -993,6 +1025,81 @@ export const layer = Layer.effect(
       return { workers };
     });
 
+    const endSessions = yield* PubSub.unbounded<{
+      readonly threadId: ThreadId;
+      readonly key: string;
+    }>();
+    let tries = 0;
+    const tryAgain: NukoBotToolsService["Service"]["tryAgain"] = (threadId, name) =>
+      forgetReports(threadId, name).pipe(
+        // A live session keeps the servers it opened with, so the next turn needs a new one.
+        Effect.andThen(Clock.currentTimeMillis),
+        Effect.flatMap((now) =>
+          PubSub.publish(endSessions, { threadId, key: `try-again:${now}:${++tries}` }),
+        ),
+        Effect.asVoid,
+      );
+
+    const signedIn: NukoBotToolsService["Service"]["signedIn"] = (threadId, instanceId, server) =>
+      forgetReports(threadId, server, instanceId);
+
+    const addSecret: NukoBotToolsService["Service"]["addSecret"] = Effect.fn("Nuko.addBotSecret")(
+      function* (threadId, name, value) {
+        const refuse = (message: string) => new NukoBotChatError({ message });
+        if (!isSecretName(name))
+          return yield* refuse(
+            "A secret name is an uppercase environment variable name, such as LINEAR_API_KEY.",
+          );
+        const thread = yield* projections
+          .findThread(threadId)
+          .pipe(Effect.mapError(() => refuse("Could not read the Bot.")));
+        if (thread === null || !nukoIsBot(thread, true))
+          return yield* refuse(`Thread ${threadId} is not a Bot.`);
+        if (!(thread.botConfig.tools?.secrets ?? []).includes(name))
+          return yield* refuse(`This Bot doesn't name the secret ${name}.`);
+        if (!isLongEnough(Redacted.value(value)))
+          return yield* refuse(
+            "That value is too short to protect. It needs at least 8 characters.",
+          );
+        if (!isUsableValue(Redacted.value(value)))
+          return yield* refuse("That value can't be used as an environment variable.");
+        const hostEnvironment = yield* HostProcess.Environment;
+        if (!hasOnePasswordAccess(hostEnvironment))
+          return yield* refuse(nukoSecretSaveFailure("noAccess", name));
+        const environment = { ...hostEnvironment, PATH: yield* nukoLoginPath() };
+        yield* Effect.tryPromise({
+          try: (signal) =>
+            writeOnePasswordItem(
+              { name, value: Redacted.value(value), vault: SECRETS_VAULT },
+              environment,
+              signal,
+            ),
+          catch: (cause) =>
+            refuse(
+              nukoSecretSaveFailure(
+                cause instanceof OnePasswordWriteError ? cause.reason : "cantWrite",
+                name,
+              ),
+            ),
+        });
+        // Every Bot that names this secret reads it again at its next check, and a live session
+        // that opened without it starts again before its next turn, as Try again does.
+        cache.clear();
+        const affected = new Set<ThreadId>([threadId]);
+        for (const [botId, known] of latest)
+          if (known.unreported.some((check) => check.kind === "secret" && check.name === name)) {
+            latest.delete(botId);
+            affected.add(botId as ThreadId);
+          }
+        const now = yield* Clock.currentTimeMillis;
+        for (const botId of affected) {
+          yield* PubSub.publish(endSessions, { threadId: botId, key: `secret:${now}:${++tries}` });
+          if (botId !== threadId) yield* statusesChanged(botId);
+        }
+        yield* statusesChanged(threadId);
+      },
+    );
+
     return NukoBotToolsService.of({
       prepare,
       sessionTools,
@@ -1000,6 +1107,9 @@ export const layer = Layer.effect(
       turn,
       observeServerStatus,
       tryAgain,
+      signedIn,
+      sessionsToEnd: Stream.fromPubSub(endSessions),
+      addSecret,
       toolsNeedYouChanges: Stream.fromPubSub(needYou),
       toolsNeedYouUpdate,
       loadSkill,

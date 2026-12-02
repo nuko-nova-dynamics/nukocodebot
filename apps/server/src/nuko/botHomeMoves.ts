@@ -42,10 +42,9 @@ type Dispatch = Orchestrator.OrchestratorV2["Service"]["dispatch"];
 const encodeTools = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 /**
- * Follows committed project events from now on, and ends the provider sessions of every Bot
- * homed in a moved project, as changing its home does. A Bot in the middle of a turn refuses,
- * so it is retried when that turn ends. Optional services, so test layers built without them
- * still start the Bot reactor.
+ * Ends the provider sessions of every Bot homed in a moved project, or of one Bot through
+ * `endSessions`. A Bot mid-turn refuses, so it is retried when that turn ends. Optional
+ * services, so test layers built without them still start the Bot reactor.
  */
 export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
   projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "listBots" | "findThread">,
@@ -135,7 +134,7 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
   const events = yield* Effect.serviceOption(OrchestrationEventStore.OrchestrationEventStore);
   const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   if (Option.isNone(events) || Option.isNone(environment))
-    return { follow: Effect.void, onRunSettled, onDomainEvent };
+    return { follow: Effect.void, onRunSettled, onDomainEvent, endSessions };
   const here = yield* environment.value.getEnvironmentId;
   const afterSequence = yield* events.value.latestApplicationSequence.pipe(
     Effect.orElseSucceed(() => 0),
@@ -154,5 +153,5 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
     events.value.streamApplicationEvents({ afterSequence }),
     (event) => onEvent(event).pipe(Effect.ignoreCause({ log: true })),
   ).pipe(Effect.ignoreCause({ log: true }));
-  return { follow, onRunSettled, onDomainEvent };
+  return { follow, onRunSettled, onDomainEvent, endSessions };
 });

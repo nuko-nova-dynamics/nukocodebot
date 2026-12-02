@@ -124,6 +124,12 @@ const make = Effect.gen(function* () {
     yield* forkParked(nukoBackup.follow); // nuko:
     // nuko: a Bot whose own tools need Julio gets one Needs you item, list only.
     if (Option.isSome(nukoBotTools)) {
+      // nuko: a tool tried again starts in the Bot's next session, after any turn it is in.
+      yield* forkParked(
+        Stream.runForEach(nukoBotTools.value.sessionsToEnd, ({ threadId, key }) =>
+          nukoHomeMoves.endSessions(threadId, key),
+        ),
+      );
       yield* forkParked(
         nukoFollowBotToolsNeedYou({
           service: nukoBotTools.value,

@@ -101,8 +101,27 @@ Pick them in the **Skills & tools** section of the Bot's page on desktop or web:
 skills and servers on the Bot's machine and in its projects, and typing an uppercase name such as
 `LINEAR_TOKEN` adds a secret name. Each row shows one status, such as Ready, Needs sign-in, Needs
 secret, Failing, Not found or Can't run on Pi, with the reason under it, and **Check again** looks
-once more. The iPhone shows the list read-only. You can also ask the Bot in its chat, or give
-a new Bot its tools when you ask another Bot to create it.
+once more. You can also ask the Bot in its chat, or give a new Bot its tools when you ask another
+Bot to create it.
+
+A row that needs you has one button, on desktop, web and iPhone:
+
+- **Sign in** (Needs sign-in) signs the server in through the Bot's provider, the way the sign-in
+  button in a chat does: approve in your browser, then paste back the address it lands on. It needs
+  the Bot's session to be running, so if the Bot hasn't run on that provider yet, send it a message
+  first. The row turns Ready once you finish.
+- **Add** (Needs secret) takes the value in a private field and saves it to the Bot's machine, in its
+  1Password vault **Agent Secrets**. The value never goes into a chat, a log or the Bot's settings.
+  The machine's 1Password service account needs write access to that vault; 1Password sets that
+  only when the service account is created, so if it can't write, the row says so and you add the
+  secret in 1Password instead. Nuko won't save over an item that already has that name. An MCP
+  server that needs one of the Bot's secrets offers the same **Add** for that secret.
+- **Try again** (Failing) starts a server Nuko left out, or looks a name up again. The Bot's next
+  message starts a new session that has it; if the Bot is in the middle of a turn, that turn
+  finishes first.
+- **Remove** (Not found, Can't run) takes the name off the Bot.
+
+Adding a secret needs the same permission as naming one.
 
 A Bot's workers get none of these unless the Bot hands them over. When it starts a worker, it names
 the tools that task needs, and the worker gets exactly those; a worker the Bot launched shows
@@ -114,7 +133,7 @@ If a name is missing on the machine, the Bot still answers, without it. Its chat
 one and why, its page shows the reason, and the Bot appears in **Needs you** (in the list only, with
 no notification). When a task needs a missing one the Bot says so and stops instead of working
 around it. Fix them on that machine, or remove the names. A server that fails to start three times
-in a row is left out of the Bot's sessions; remove it and add it back to try it again. Change them while the Bot is idle: a
+in a row is left out of the Bot's sessions until you tap **Try again**. Change them while the Bot is idle: a
 Bot in the middle of a turn refuses an edit from its page, and a change the Bot makes itself applies
 once it has no turn running. A stand-in on a standby machine answers without the Bot's own tools, as it answers
 without its other tools.

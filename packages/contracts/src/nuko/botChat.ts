@@ -4,13 +4,16 @@ import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthProvidersManageScope,
   EnvironmentAuthorizationError,
 } from "../auth.ts";
 import { IsoDateTime, ScheduledTaskId, ThreadId, TurnItemId } from "../baseSchemas.ts";
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
 import {
+  NukoBotSecretAddInput,
   NukoBotToolsInspectInput,
   NukoBotToolsInspection,
+  NukoBotToolTryAgainInput,
   NukoBotWorkerTools,
   NukoBotWorkerToolsInput,
 } from "./botTools.ts";
@@ -224,6 +227,8 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   setSidebarLayout: "nuko.botChat.setSidebarLayout",
   inspectTools: "nuko.botChat.inspectTools",
   workerTools: "nuko.botChat.workerTools",
+  addToolSecret: "nuko.botChat.addToolSecret",
+  tryToolAgain: "nuko.botChat.tryToolAgain",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -278,6 +283,16 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: NukoBotWorkerTools,
     error,
   }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.addToolSecret, {
+    payload: NukoBotSecretAddInput,
+    success: Schema.Void,
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.tryToolAgain, {
+    payload: NukoBotToolTryAgainInput,
+    success: Schema.Void,
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
@@ -287,6 +302,9 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   // Anyone who can read the chat can say they saw it.
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: AuthOrchestrationOperateScope,
+  // The same grant that naming a secret on the Bot needs.
+  [NUKO_BOT_CHAT_WS_METHODS.addToolSecret]: AuthProvidersManageScope,
+  [NUKO_BOT_CHAT_WS_METHODS.tryToolAgain]: AuthOrchestrationOperateScope,
 } as const;
 
 export const NUKO_BOT_CHAT_RPC_SCOPES = {
@@ -307,4 +325,6 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.addToolSecret]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.tryToolAgain]: "nukoBotChat",
 } as const;

@@ -10,6 +10,7 @@ import {
   nukoIsBot,
   nukoReportsTo,
   type EnvironmentId,
+  type NukoBotToolCheck,
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -63,6 +64,36 @@ export function nukoBotToolsInspectionKey(
     modelSelection.model,
     botConfig.homeProject ?? null,
   ]);
+}
+
+/** The secret a row's Add saves: its own name, or the Bot secret an MCP server needs. */
+export const nukoBotToolSecretName = (check: NukoBotToolCheck): string | null =>
+  check.kind === "secret" ? check.name : (check.secret ?? null);
+
+/** The one button a Bot's tool row offers. `messageFirst`: a sign-in that needs a live session. */
+export type NukoBotToolFixButton = "signIn" | "messageFirst" | "addSecret" | "tryAgain" | "remove";
+
+/**
+ * Which button a tool row shows, or null when it needs none. Sign in goes through the Bot's live
+ * provider session. Set up and Ask the Bot get none: no check asks for them yet.
+ */
+export function nukoBotToolFixButton(
+  check: NukoBotToolCheck,
+  activeProviderThreadId: string | null,
+): NukoBotToolFixButton | null {
+  if (check.status !== "missing") return null;
+  switch (check.fix) {
+    case "signIn":
+      if (check.kind !== "mcpServer") return null;
+      return activeProviderThreadId === null ? "messageFirst" : "signIn";
+    case "addSecret":
+      return nukoBotToolSecretName(check) === null ? null : "addSecret";
+    case "tryAgain":
+    case "remove":
+      return check.fix;
+    default:
+      return null;
+  }
 }
 
 /**
