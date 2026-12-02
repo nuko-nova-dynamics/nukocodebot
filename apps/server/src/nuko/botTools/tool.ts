@@ -2,6 +2,7 @@ import {
   NUKO_BOT_TOOL_SECRETS_MAX,
   NUKO_BOT_TOOL_SERVERS_MAX,
   NUKO_BOT_TOOL_SKILLS_MAX,
+  type NukoBotProject,
   NukoBotSecretName,
   NukoBotToolCheck,
   NukoBotToolChoice,
@@ -28,6 +29,7 @@ import { nukoCheckProjectExists } from "../botProjectsTool.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { nukoSameTools } from "../botHome.ts";
 import { NukoDeferredBotTools } from "./deferred.ts";
+import { nukoHomeSkillClash } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 
 const ToolRefParameter = Schema.Struct({
@@ -109,6 +111,25 @@ export const nukoToolNamesFromParameters = Effect.fn("Nuko.toolNamesFromParamete
     ...(mcpServers.length === 0 ? {} : { mcpServers }),
     ...(secrets.length === 0 ? {} : { secrets }),
   } satisfies NukoBotTools;
+});
+
+/** Fails when `after` adds a skill its home project already has, which the Bot gets by itself. */
+export const nukoRefuseHomeSkillClash = Effect.fn("Nuko.refuseHomeSkillClash")(function* (
+  scope: McpInvocationContext.McpInvocationScope,
+  home: NukoBotProject | undefined,
+  before: NukoBotTools | undefined,
+  after: NukoBotTools,
+) {
+  if (home === undefined || home.environmentId !== scope.environmentId) return;
+  if ((after.skills ?? []).length === 0) return;
+  const service = yield* Effect.serviceOption(NukoBotToolsService);
+  if (Option.isNone(service)) return;
+  const homeSkills = yield* service.value.projectTools(home.projectId).pipe(
+    Effect.map((tools) => tools.skills),
+    Effect.orElseSucceed(() => []),
+  );
+  const clash = nukoHomeSkillClash(homeSkills, before, after);
+  if (clash !== null) return yield* failure(clash);
 });
 
 const ToolsUpdateParameters = Schema.Struct({
@@ -203,6 +224,12 @@ export const nukoBotToolsUpdateHandler = McpToolAccess.actsAsCaller(
         );
         const refusal = nukoBotToolsRefusal(tools);
         if (refusal !== null) return yield* failure(refusal);
+        yield* nukoRefuseHomeSkillClash(
+          scope,
+          caller.botConfig.homeProject,
+          caller.botConfig.tools,
+          tools,
+        );
         deferred.set(callerId, {
           base: queued === undefined ? saved : queued.base,
           next: nukoBotToolsEmpty(tools) ? null : tools,

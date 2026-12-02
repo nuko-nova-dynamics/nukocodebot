@@ -7,7 +7,9 @@ import {
   type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { describe, expect } from "vite-plus/test";
@@ -15,10 +17,14 @@ import { describe, expect } from "vite-plus/test";
 import * as BotService from "../bots/BotService.ts";
 import { makeOrchestration, model, provideBots } from "../bots/BotTestkit.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../project/ProjectService.ts";
 import { nukoBotCreateAction, nukoIsJulioMessage } from "./botCreateTool.ts";
+import * as NukoBotTools from "./botTools/service.ts";
+import { NukoBotToolsService } from "./botTools/tag.ts";
 
 describe("t3_bot_create", () => {
   it("counts only a message Julio typed as one that may create a Bot", () => {
@@ -123,6 +129,111 @@ describe("t3_bot_create", () => {
       assert.include(refused.message, "No project project:gone");
     }).pipe(
       Effect.provide(projects),
+      provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
+    );
+  });
+  it.effect("tells the creating Bot the new Bot's tools with the statuses its page shows", () => {
+    const here = EnvironmentId.make("env:here");
+    const chiefId = ThreadId.make("bot-chief");
+    const orchestration = makeOrchestration();
+    const chief = orchestration.addThread(chiefId, {
+      botConfig: { enabled: true, muteChildren: false } as ThreadBotConfig,
+      activeRunId: RunId.make("run-julio"),
+    });
+    const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (threadId) => Effect.succeed((threadId === chiefId ? chief : null) as never),
+      getThreadRecords: () =>
+        Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
+    });
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-nuko-create-home-" });
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-nuko-create-app-" });
+      yield* fileSystem.makeDirectory(`${root}/.claude/skills/deploy`, { recursive: true });
+      yield* fileSystem.writeFileString(
+        `${root}/.claude/skills/deploy/SKILL.md`,
+        "---\nname: deploy\ndescription: Ship it.\n---\nShip it.\n",
+      );
+      yield* fileSystem.writeFileString(
+        `${root}/.mcp.json`,
+        JSON.stringify({
+          mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp" } },
+        }),
+      );
+      const appId = ProjectId.make("project:app");
+      const toolsLayer = NukoBotTools.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectStore.ProjectStoreV2)({
+              get: (projectId) =>
+                Effect.succeed(
+                  projectId === appId
+                    ? Option.some({ projectId, title: "acme/app", workspaceRoot: root } as never)
+                    : Option.none(),
+                ),
+            }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                { instanceId: model.instanceId, driver: "claudeAgent", skills: [] },
+              ] as never),
+            }),
+          ),
+        ),
+      );
+      const projects = Layer.mock(Project.ProjectService)({
+        getById: (projectId) =>
+          Effect.succeed(projectId === appId ? Option.some({} as never) : Option.none()),
+      });
+      return yield* Effect.gen(function* () {
+        const created = yield* nukoBotCreateAction({
+          name: "Shipper",
+          job: "Ship acme/app.",
+          mustNot: "Change files itself.",
+          tools: "Linear.",
+          homeProjectId: appId,
+          secrets: ["LINEAR_TOKEN"],
+        }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: here,
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 1,
+            requestNamespace: "create-test",
+            client: undefined,
+            thread: {
+              threadId: chiefId,
+              providerSessionId: "provider-chief",
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              bot: true,
+            },
+          }),
+        );
+        const page = yield* (yield* NukoBotToolsService).inspect({ threadId: created.threadId });
+        // What the creating Bot reads is what the new Bot's page shows.
+        assert.deepStrictEqual(created.checks, page.checks);
+        assert.deepStrictEqual(
+          created.checks?.map((check) => [check.name, check.status, check.homeProject ?? false]),
+          [
+            ["LINEAR_TOKEN", "missing", false],
+            ["deploy", "ready", true],
+          ],
+        );
+        // The project's server is offered, not given.
+        assert.deepStrictEqual(created.offered, ["linear"]);
+        assert.isUndefined(
+          orchestration.threads.get(created.threadId)?.botConfig?.tools?.mcpServers,
+        );
+        // Its first message is asked to name what needs Julio.
+        assert.include(
+          orchestration.launched.find((entry) => entry.threadId === created.threadId)?.text,
+          "Skills & tools on your page",
+        );
+      }).pipe(
+        Effect.provide(Layer.merge(toolsLayer, projects)),
+        Effect.provideService(HostProcess.Environment, { HOME: home }),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+      );
+    }).pipe(
+      Effect.scoped,
       provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
     );
   });

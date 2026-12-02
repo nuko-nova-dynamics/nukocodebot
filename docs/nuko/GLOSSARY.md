@@ -41,7 +41,7 @@ A project on the bot's home machine whose folder the bot works in, so it reads t
 _Avoid_: Home (that is the machine), workspace, owned project
 
 **Skills & tools**:
-The skills, MCP servers and secret names a bot has on top of its machine's own, stored as names and looked up on whichever machine runs its session, in any provider's setup there. A name missing there is left out of the session, and the bot is told. A bot's workers get only the names it hands them when it starts them.
+The skills, MCP servers and secret names a bot has on top of its machine's own, stored as names and looked up on whichever machine runs its session, in any provider's setup there. A name missing there is left out of the session, and the bot is told. A bot with a home project also has that project's skills, with nothing picked; the project's MCP servers are only offered. A bot's workers get only the names it hands them when it starts them.
 _Avoid_: Toolset, plugins, connectors
 
 **Goal**:

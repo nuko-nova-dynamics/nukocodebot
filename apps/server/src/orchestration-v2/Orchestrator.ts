@@ -246,6 +246,7 @@ import {
   nukoWithChainLock,
 } from "../nuko/botChain.ts"; // nuko:
 import { nukoHomeSessionsEnd } from "../nuko/botHome.ts"; // nuko:
+import { nukoProjectSkillNames } from "../nuko/botTools/inventory.ts"; // nuko:
 import { nukoBotMarkUnreadAfter } from "../nuko/botMarkUnread.ts"; // nuko:
 import { nukoContinuesOnAnotherModel } from "../nuko/backupContinuation.ts"; // nuko:
 
@@ -1782,6 +1783,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  // nuko: a Bot's page save refuses a skill its home project already has.
+  const nukoScanContext = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const nukoHomeSkillNames = (projectId: ProjectId) =>
+    projects.get(projectId).pipe(
+      Effect.flatMap((row) =>
+        Option.isNone(row)
+          ? Effect.succeed<ReadonlyArray<string>>([])
+          : nukoProjectSkillNames(row.value.workspaceRoot),
+      ),
+      Effect.provideContext(nukoScanContext),
+      Effect.orElseSucceed((): ReadonlyArray<string> => []),
+    );
   const providerAdapters = yield* ProviderAdapterRegistryV2;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
@@ -4826,7 +4839,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* refuse(`Thread ${command.threadId} is not a Bot.`);
       }
-      yield* nukoCheckUpdate(command, thread, projectionStore).pipe(Effect.mapError(refuse)); // nuko:
+      yield* nukoCheckUpdate(command, thread, projectionStore, nukoHomeSkillNames).pipe(
+        Effect.mapError(refuse),
+      ); // nuko:
       const leaderId = command.groupedUnderThreadId;
       if (leaderId != null && leaderId !== thread.groupedUnderThreadId) {
         if (leaderId === command.threadId) {

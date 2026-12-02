@@ -2,6 +2,7 @@ import {
   NUKO_BOT_CHAT_WS_METHODS,
   NukoBotChatError,
   type NukoBotChatStateInput,
+  type NukoBotProjectToolsInput,
   type NukoBotSecretAddInput,
   type NukoBotToolsInspectInput,
   type NukoBotToolsMachineInput,
@@ -71,6 +72,10 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
       Option.isNone(otherMachines)
         ? Effect.fail(new NukoBotChatError({ message: "This server can't check other machines." }))
         : otherMachines.value.inspect(input),
+    [NUKO_BOT_CHAT_WS_METHODS.projectTools]: (input: NukoBotProjectToolsInput) =>
+      Option.isNone(botTools)
+        ? Effect.succeed({ skills: [], mcpServers: [] })
+        : botTools.value.projectTools(input.projectId),
     [NUKO_BOT_CHAT_WS_METHODS.subscribe]: (input: NukoBotChatStateInput) =>
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.subscribe(input.threadId),
     [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: (input: NukoProposalDecideInput) =>

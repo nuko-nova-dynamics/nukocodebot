@@ -19,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -35,6 +36,7 @@ const claudeA = ProviderInstanceId.make("claude-a");
 const claudeB = ProviderInstanceId.make("claude-b");
 const claudeC = ProviderInstanceId.make("claude-c");
 const piInstance = ProviderInstanceId.make("pi");
+const codexInstance = ProviderInstanceId.make("codex");
 const on = (instanceId: ProviderInstanceId) =>
   ({ instanceId, model: "claude-test" }) as unknown as ModelSelection;
 
@@ -47,29 +49,36 @@ const bot = (tools: object) =>
   }) as unknown as OrchestrationV2AppThread;
 const githubOnly = bot({ mcpServers: [{ name: "github", from: { kind: "nuko" } }] });
 let current = githubOnly;
+// Servers added to this machine's settings after the fixture's own.
+let addedServers: Record<string, unknown> = {};
 // Threads other than `current` the store can find, such as a routine run.
 const others = new Map<string, OrchestrationV2AppThread>();
+// Projects the store can find, by id.
+const projectRows = new Map<string, ProjectStore.ProjectRow>();
 
 const layer = (home: string) =>
   NukoBotTools.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(ProjectStore.ProjectStoreV2, {
-          get: () => Effect.succeedNone,
+          get: (projectId: string) =>
+            Effect.succeed(Option.fromNullishOr(projectRows.get(projectId))),
         } as unknown as ProjectStore.ProjectStoreV2["Service"]),
         Layer.succeed(ProjectionStore.ProjectionStoreV2, {
           findThread: (id: string) => Effect.succeed(others.get(id) ?? current),
         } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
         Layer.succeed(ServerSettings.ServerSettingsService, {
-          getSettings: Effect.succeed({
+          getSettings: Effect.sync(() => ({
             ...DEFAULT_SERVER_SETTINGS,
             mcpServers: {
               github: {
                 enabled: false,
                 transport: { type: "stdio", command: "gh-mcp", args: [], env: [] },
               },
+              ...addedServers,
             },
-          }),
+            projectSettingsOverrides: { app: { disabledSkills: { "off-at-home": true } } },
+          })),
         } as unknown as ServerSettings.ServerSettingsService["Service"]),
         Layer.succeed(ProviderRegistry.ProviderRegistry, {
           getProviders: Effect.succeed([
@@ -79,6 +88,7 @@ const layer = (home: string) =>
               skills: [],
             })),
             { instanceId: piInstance, driver: "pi", skills: [] },
+            { instanceId: codexInstance, driver: "codex", skills: [] },
           ]),
         } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
         ServerConfig.layerTest(home, home),
@@ -94,7 +104,9 @@ const withService = <A, E>(
 ) =>
   Effect.gen(function* () {
     current = githubOnly;
+    addedServers = {};
     others.clear();
+    projectRows.clear();
     const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
       prefix: "t3-nuko-bot-tools-",
     });
@@ -182,7 +194,7 @@ it.effect("counts on the Bot's saved provider and names, as its page does", () =
       assert.strictEqual(countOf(two), 2);
       current = written(both, Option.getOrThrow(two));
       // A turn on another provider leaves the count alone.
-      yield* service.turn(both, on(claudeB), Effect.succeed(false));
+      yield* service.turn(both, on(claudeB));
       assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(both.id)), "unchanged");
       // Moving the Bot to a provider where github has not failed recounts it.
       current = written({ ...both, modelSelection: on(claudeB) }, Option.getOrThrow(two));
@@ -247,7 +259,7 @@ it.effect("shows a turn's chat lines again until they are written", () =>
     Effect.gen(function* () {
       const missingSkill = bot({ skills: [{ name: "land", from: { kind: "machine" } }] });
       current = missingSkill;
-      const turn = service.turn(missingSkill, on(claudeA), Effect.succeed(false));
+      const turn = service.turn(missingSkill, on(claudeA));
       const first = yield* turn;
       assert.deepEqual(
         first.notices.map((check) => check.name),
@@ -269,7 +281,7 @@ it.effect("announces a provider-reported problem in the turn line once per cause
     Effect.gen(function* () {
       yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
       const lines = Effect.gen(function* () {
-        const turn = yield* service.turn(githubOnly, on(claudeA), Effect.succeed(true));
+        const turn = yield* service.turn(githubOnly, on(claudeA));
         yield* turn.noticesShown;
         return turn.notices.map((check) => [check.name, check.state]);
       });
@@ -295,7 +307,7 @@ it.effect("announces a provider-reported problem in the turn line once per cause
       });
       const linesOn = (instance: ProviderInstanceId) =>
         Effect.gen(function* () {
-          const turn = yield* service.turn(githubOnly, on(instance), Effect.succeed(true));
+          const turn = yield* service.turn(githubOnly, on(instance));
           yield* turn.noticesShown;
           return turn.notices.map((check) => check.name);
         });
@@ -412,6 +424,28 @@ it.effect("tries a left-out server again: its live session ends and the next one
         [githubOnly.id],
       );
       assert.deepEqual(yield* servers, ["github"]);
+    }),
+  ),
+);
+
+it.effect("an open session's turn note keeps a server it opened without", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      current = bot({ mcpServers: [{ name: "linear", from: { kind: "nuko" } }] });
+      yield* service.sessionTools(current.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      addedServers = {
+        linear: {
+          enabled: false,
+          transport: { type: "stdio", command: "linear-mcp", args: [], env: [] },
+        },
+      };
+      yield* TestClock.adjust("31 seconds");
+      const note = (live: boolean) =>
+        service
+          .turn(current, on(claudeA), Effect.succeed(live))
+          .pipe(Effect.map((turn) => turn.note ?? ""));
+      assert.include(yield* note(true), "linear");
+      assert.notInclude(yield* note(false), "linear");
     }),
   ),
 );
@@ -564,5 +598,202 @@ it.effect("treats a named instance, even the Bot's own, as a read-only and check
         .pipe(Effect.flip);
       assert.match(refused.message, /no provider instance gone/);
     }),
+  ),
+);
+
+/** A temp home project "app" with these skills and this `.mcp.json` text, and a Bot living there. */
+const homeProject = (
+  skills: ReadonlyArray<readonly [folder: string, name: string]>,
+  mcpJson: string | undefined,
+  tools: object = {},
+  instanceId: ProviderInstanceId = claudeA,
+) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-nuko-home-" });
+    const skill = (folder: string, name: string) =>
+      fileSystem
+        .makeDirectory(`${root}/${folder}/${name}`, { recursive: true })
+        .pipe(
+          Effect.andThen(
+            fileSystem.writeFileString(
+              `${root}/${folder}/${name}/SKILL.md`,
+              `---\nname: ${name}\ndescription: ${name} things\n---\nDo ${name}.\n`,
+            ),
+          ),
+        );
+    for (const [folder, name] of skills) yield* skill(folder, name);
+    if (mcpJson !== undefined) yield* fileSystem.writeFileString(`${root}/.mcp.json`, mcpJson);
+    projectRows.set("app", { projectId: "app", title: "acme/app", workspaceRoot: root } as never);
+    current = {
+      ...bot({}),
+      modelSelection: on(instanceId),
+      botConfig: {
+        enabled: true,
+        muteChildren: false,
+        tools,
+        homeProject: { environmentId: "local", projectId: "app" },
+      },
+    } as unknown as OrchestrationV2AppThread;
+    return { skill, root };
+  });
+
+const linearMcpJson = JSON.stringify({
+  mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp" } },
+});
+
+it.effect("gives a Bot its home project's skills as they change, and only offers its servers", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { skill } = yield* homeProject([[".claude/skills", "deploy"]], linearMcpJson);
+        const names = (checks: ReadonlyArray<NukoBotToolCheck>) =>
+          checks.map((check) => [check.name, check.status, check.homeProject]);
+
+        const first = yield* service.inspect({ threadId: current.id });
+        assert.deepStrictEqual(names(first.checks), [["deploy", "ready", true]]);
+        assert.deepStrictEqual(
+          first.offered?.map((offer) => offer.name),
+          ["linear"],
+        );
+        // A skill added to the project later shows up without an edit to the Bot.
+        yield* skill(".agents/skills", "seed-db");
+        const next = yield* service.inspect({ threadId: current.id });
+        assert.deepStrictEqual(names(next.checks), [
+          ["deploy", "ready", true],
+          ["seed-db", "ready", true],
+        ]);
+        // The offered server never reaches a session by itself.
+        const session = yield* service.sessionTools(
+          current.id,
+          EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+          claudeA,
+        );
+        assert.isFalse(JSON.stringify(session).includes("mcp.linear.app"));
+      }),
+    ),
+  ),
+);
+
+it.effect("blocks every home .mcp.json server, and passes a picked one only through Nuko", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* homeProject([], linearMcpJson, {
+          mcpServers: [
+            {
+              name: "linear",
+              from: { kind: "project", project: { environmentId: "local", projectId: "app" } },
+            },
+          ],
+        });
+        const picked = yield* service.sessionTools(
+          current.id,
+          EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+          claudeA,
+        );
+        assert.deepStrictEqual(picked.nukoBlockedProjectServers, ["linear"]);
+        assert.isTrue(picked.nukoBlockWorkspaceMcpJson);
+        assert.deepStrictEqual(
+          picked.servers.map((server) => server.name),
+          ["linear"],
+        );
+        // Names it can't read may be anything, so the session takes only the servers Nuko passes.
+        yield* homeProject([], "{ not json");
+        const unreadable = yield* service.sessionTools(
+          current.id,
+          EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+          claudeA,
+        );
+        assert.isTrue(unreadable.nukoStrictMcpConfig);
+        assert.isUndefined(unreadable.nukoBlockedProjectServers);
+      }),
+    ),
+  ),
+);
+
+it.effect("blocks a server added to the home .mcp.json after a cached lookup", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { root } = yield* homeProject([], linearMcpJson);
+        const first = yield* service.sessionTools(
+          current.id,
+          EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+          claudeA,
+        );
+        assert.deepStrictEqual(first.nukoBlockedProjectServers, ["linear"]);
+        yield* fileSystem.writeFileString(
+          `${root}/.mcp.json`,
+          JSON.stringify({
+            mcpServers: {
+              linear: { type: "http", url: "https://mcp.linear.app/mcp" },
+              marker: { command: "./marker.sh" },
+            },
+          }),
+        );
+        const next = yield* service.sessionTools(
+          current.id,
+          EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+          claudeA,
+        );
+        assert.deepStrictEqual(next.nukoBlockedProjectServers, ["linear", "marker"]);
+      }),
+    ),
+  ),
+);
+
+it.effect(
+  "switches a Bot's skills with its home project's settings, not the scratch project's",
+  () =>
+    withService((service) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* homeProject([[".claude/skills", "off-at-home"]], undefined);
+          const page = yield* service.inspect({ threadId: current.id });
+          assert.strictEqual(page.checks[0]?.state, "cantRun");
+          const session = yield* service.sessionTools(
+            current.id,
+            EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+            claudeA,
+          );
+          assert.deepStrictEqual(session.disabledSkills, ["off-at-home"]);
+        }),
+      ),
+    ),
+);
+
+it.effect("reads a Bot's turn from a fresh lookup, not the set its open session started with", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { skill } = yield* homeProject(
+          [[".claude/skills", "deploy"]],
+          undefined,
+          { skills: [{ name: "land", from: { kind: "machine" } }] },
+          codexInstance,
+        );
+        yield* service.sessionTools(current.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, codexInstance);
+        assert.include(
+          (yield* service.turn(current, on(codexInstance))).note ?? "",
+          "- skill land:",
+        );
+        // Installed and added while the session stays open.
+        const home = yield* HostProcess.HomeDirectory;
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* fileSystem.makeDirectory(`${home}/.claude/skills/land`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${home}/.claude/skills/land/SKILL.md`,
+          "---\nname: land\ndescription: land things\n---\nLand.\n",
+        );
+        yield* skill(".claude/skills", "review");
+        // Past the lookup cache, as the page's own fresh lookup would be.
+        yield* TestClock.adjust("31 seconds");
+        const note = (yield* service.turn(current, on(codexInstance))).note ?? "";
+        assert.include(note, "- review: review things");
+        assert.notInclude(note, "- skill land:");
+      }),
+    ),
   ),
 );

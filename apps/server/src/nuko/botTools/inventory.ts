@@ -171,6 +171,33 @@ export function nukoRelocateStdio(
   return { ...transport, command: relocate(transport.command), args: transport.args.map(relocate) };
 }
 
+/** A project's `.mcp.json` entries: none when the file is missing, null when it can't be read. */
+const readMcpJsonEntries = Effect.fn("Nuko.readMcpJson")(function* (root: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const text = yield* fileSystem.readFileString(path.join(root, ".mcp.json")).pipe(
+    Effect.asSome,
+    Effect.catch((error) =>
+      Effect.succeed(error.reason._tag === "NotFound" ? Option.some("{}") : Option.none()),
+    ),
+  );
+  const parsed = Option.flatMap(text, (value) => decodeJson(value));
+  if (Option.isNone(parsed)) return null;
+  const entries =
+    parsed.value !== null && typeof parsed.value === "object"
+      ? (parsed.value as { mcpServers?: unknown }).mcpServers
+      : undefined;
+  return entries !== null && typeof entries === "object"
+    ? (entries as Record<string, unknown>)
+    : {};
+});
+
+/** Every server name in a project's `.mcp.json`; null when the file is there but can't be read. */
+export const nukoMcpJsonServerNames = (root: string) =>
+  readMcpJsonEntries(root).pipe(
+    Effect.map((entries) => (entries === null ? null : Object.keys(entries))),
+  );
+
 /** What one project holds for Bots: its skill folders and the servers it defines. */
 export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function* (
   project: ProjectStore.ProjectRow,
@@ -190,20 +217,11 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
     skills.push(...(yield* scanSkillRoot(path.join(root, folder), false)));
   }
   const servers = new Map<string, McpServerTransport | { readonly unsupported: string }>();
-  const mcpJson = yield* fileSystem
-    .readFileString(path.join(root, ".mcp.json"))
-    .pipe(Effect.option);
-  if (Option.isSome(mcpJson)) {
-    const parsed = Option.getOrUndefined(decodeJson(mcpJson.value));
-    const entries =
-      parsed !== null && typeof parsed === "object"
-        ? (parsed as { mcpServers?: unknown }).mcpServers
-        : undefined;
-    if (entries !== null && typeof entries === "object") {
-      for (const [name, entry] of Object.entries(entries as Record<string, unknown>))
-        servers.set(name, nukoMcpJsonTransport(entry));
-    }
-  }
+  // A missing file names no servers; one Nuko can't read or parse may name any.
+  const entries = yield* readMcpJsonEntries(root);
+  for (const [name, entry] of Object.entries(entries ?? {}))
+    servers.set(name, nukoMcpJsonTransport(entry));
+  const mcpJsonServers = entries === null ? null : Object.keys(entries);
   // Nuko's own project settings win over the file, as they do for the project's threads.
   const own = settings?.projectSettingsOverrides[project.projectId as ProjectId]?.mcpServers ?? {};
   for (const [name, entry] of Object.entries(own)) {
@@ -238,7 +256,18 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
     root,
     skills,
     servers,
+    mcpJsonServers,
   } satisfies NukoProjectInventory;
+});
+
+/** The names of the skills in a project's folders, which a Bot with it as home gets by itself. */
+export const nukoProjectSkillNames = Effect.fn("Nuko.projectSkillNames")(function* (root: string) {
+  const path = yield* Path.Path;
+  const names: string[] = [];
+  for (const folder of [".claude/skills", ".agents/skills"])
+    for (const skill of yield* scanSkillRoot(path.join(root, folder), false))
+      names.push(skill.name);
+  return names;
 });
 
 type ConfigServers = Map<string, McpServerTransport | { readonly unsupported: string }>;

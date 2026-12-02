@@ -106,6 +106,18 @@ secret, Failing, Not found or Can't run on Pi, with the reason under it, and **C
 once more. You can also ask the Bot in its chat, or give a new Bot its tools when you ask another
 Bot to create it.
 
+A Bot with a home project also has that project's skills, with nothing to pick: those in its
+`.claude/skills` and `.agents/skills`, on every provider. They show in their own group, **From the
+home project**, and follow the project: a skill added there later shows up by itself, and changing
+the home changes the group. To drop one, change the home project. You can't also pick a skill with
+the name of one in the home project, since the Bot already has it. The project's MCP servers are only offered, since a server carries access to an
+account: the page shows **Add linear**, **Add sentry** for each one the Bot doesn't have, and nothing
+starts until you tap one. The New Bot form shows the same once you pick a home project.
+
+When another Bot creates a Bot for you, it tells you the new Bot's tools with the same statuses its
+page shows, and which ones need you. A new Bot whose tools need you says so at the end of its first
+message.
+
 A row that needs you also has one fix button, on desktop, web and iPhone:
 
 - **Sign in** (Needs sign-in) signs the server in through the Bot's provider, the way the sign-in

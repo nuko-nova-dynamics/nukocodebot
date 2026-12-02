@@ -2,6 +2,7 @@ import type { NukoBotToolCheck, NukoBotTools } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  nukoBotToolsShowsIntro,
   nukoBotToolAddition,
   nukoBotToolPickable,
   nukoBotToolRowActions,
@@ -10,6 +11,7 @@ import {
   nukoBotToolRowsOf,
   nukoBotToolSecretCandidate,
   nukoBotToolsEdit,
+  nukoBotToolsShownStandby,
   nukoBotToolsSwitchLine,
 } from "./botTools.ts";
 
@@ -185,5 +187,23 @@ describe("nukoBotToolsSwitchLine", () => {
       )?.text,
     ).toBe("1 works, github can't run on Pi, and 2 more");
     expect(nukoBotToolsSwitchLine([], "Codex")).toBeNull();
+  });
+});
+
+describe("nukoBotToolsShowsIntro", () => {
+  it("keeps the chips for a home project that only offers servers", () => {
+    const base = { onStandby: false, rows: [], homeRows: [], offered: [], canWrite: true };
+    expect(nukoBotToolsShowsIntro(base)).toBe(true);
+    expect(nukoBotToolsShowsIntro({ ...base, offered: ["linear"] })).toBe(false);
+    expect(nukoBotToolsShowsIntro({ ...base, offered: ["linear"], canWrite: false })).toBe(true);
+  });
+});
+
+describe("nukoBotToolsShownStandby", () => {
+  it("opens a standby for a Bot with home skills and no saved picks, and not for an empty Bot", () => {
+    const standby = { environmentId: "vps" };
+    const homeProject = { environmentId: "home", projectId: "app" };
+    expect(nukoBotToolsShownStandby({ homeProject }, [standby], "vps")).toBe(standby);
+    expect(nukoBotToolsShownStandby({}, [standby], "vps")).toBeNull();
   });
 });

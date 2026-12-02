@@ -1405,10 +1405,15 @@ const make = Effect.gen(function* () {
     // project only changes the folder its turns run in (nuko/botHome.ts).
     const { projectId } = yield* managedFolders.ensureScratchProject.pipe(Effect.mapError(failed));
     // Without instructions the chat opens on the Bot's greeting, and the user's reply is the first turn.
+    // nuko: the first message names what needs the user, from the turn's note on missing tools.
+    const toolsLine =
+      input.nukoChain?.tools === undefined
+        ? ""
+        : " If your turn lists skills or tools of yours that are missing here, end with one line that names each and says the user can fix it under Skills & tools on your page.";
     const text =
       instructions === ""
         ? null
-        : `You are a new Bot named "${input.title}".\nYour instructions from the user, also in your preferences.md:\n\n${instructions}\n\nIntroduce yourself in a few lines: what you understand your job to be and how you will work.`;
+        : `You are a new Bot named "${input.title}".\nYour instructions from the user, also in your preferences.md:\n\n${instructions}\n\nIntroduce yourself in a few lines: what you understand your job to be and how you will work.${toolsLine}`;
     yield* launches
       .launch({
         commandId: CommandId.make(`bot-create:${id}`),

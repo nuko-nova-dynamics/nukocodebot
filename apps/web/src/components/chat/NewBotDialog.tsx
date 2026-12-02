@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { nukoNewBotOfferedTools } from "@t3tools/client-runtime/nuko/bot-tools";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import {
   isAtomCommandInterrupted,
@@ -8,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   nukoHomeProjectOptions,
   resolveEnvironmentMachineKind,
   type EnvironmentId,
@@ -17,7 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { Atom } from "effect/reactivity";
 import { useState, type FormEvent } from "react";
 
@@ -29,14 +31,16 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { botFilesEnvironment } from "~/state/botFiles";
 import { useProjects } from "~/state/entities";
 import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
-import { useEnvironmentsWithScope } from "~/state/session";
+import { useEnvironmentQuery } from "~/state/query";
+import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
+import { botChatEnvironment } from "~/nuko/botUi/state";
 import { EMPTY_SERVER_PROVIDERS } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTasksSettings.logic";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import {
   Dialog,
   DialogDescription,
@@ -106,6 +110,29 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
   const projects = useProjects();
   const homeOptions = nukoHomeProjectOptions(projects, environmentId);
   const home = homeOptions.find((project) => project.id === homeId);
+  // nuko: the home project's skills come along; its servers only when added here.
+  const messages = useMessages();
+  const canGiveTools = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const homeTools = useEnvironmentQuery(
+    home === undefined
+      ? null
+      : botChatEnvironment.projectTools({ environmentId, input: { projectId: home.id } }),
+    messages,
+  );
+  const [added, setAdded] = useState<{ home: ProjectId | null; names: ReadonlyArray<string> }>({
+    home: null,
+    names: [],
+  });
+  const addedNames = added.home === (home?.id ?? null) ? added.names : [];
+  const offered = canGiveTools ? (homeTools.data?.mcpServers ?? []) : [];
+  const offeredTools = nukoNewBotOfferedTools(offered, addedNames);
+  const toggleServer = (name: string) =>
+    setAdded({
+      home: home?.id ?? null,
+      names: addedNames.includes(name)
+        ? addedNames.filter((other) => other !== name)
+        : [...addedNames, name],
+    });
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -137,7 +164,12 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
         modelSelection: selection,
         ...(home === undefined
           ? {}
-          : { nukoChain: { homeProject: { environmentId, projectId: home.id } } }),
+          : {
+              nukoChain: {
+                homeProject: { environmentId, projectId: home.id },
+                ...(offeredTools === undefined ? {} : { tools: offeredTools }),
+              },
+            }),
       },
     });
     setPending(false);
@@ -287,6 +319,34 @@ function NewBotDialog({ initialEnvironmentId }: { readonly initialEnvironmentId:
                     still go to workers.
                   </T>
                 </p>
+                {home === undefined || homeTools.data === null ? null : (
+                  <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+                    {homeTools.data.skills.length === 0 ? null : (
+                      <span>
+                        <T>Skills from this project come along.</T>
+                      </span>
+                    )}
+                    {offered.length === 0 ? null : (
+                      <>
+                        <span>
+                          <T>Its servers:</T>
+                        </span>
+                        {offered.map((choice) => (
+                          <InlineButton
+                            key={choice.name}
+                            disabled={pending}
+                            aria-pressed={addedNames.includes(choice.name)}
+                            onClick={() => toggleServer(choice.name)}
+                          >
+                            {addedNames.includes(choice.name)
+                              ? gt("{name} added", { name: choice.name })
+                              : gt("Add {name}", { name: choice.name })}
+                          </InlineButton>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             {error === null ? null : (

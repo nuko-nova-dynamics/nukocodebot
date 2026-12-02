@@ -1,5 +1,6 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { nukoClaudeCompactionText } from "../../nuko/botCompaction.ts"; // nuko:
+import { nukoMcpJsonServerNames } from "../../nuko/botTools/inventory.ts"; // nuko:
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -2623,6 +2624,7 @@ export function makeClaudeQueryOptions(input: {
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly strictMcpConfig?: true;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
@@ -2779,6 +2781,7 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(input.environment === undefined ? {} : { env: input.environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    ...(input.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -2944,16 +2947,36 @@ export function claudeMcpQueryOverrides(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly readOnlySandbox: boolean;
   readonly allowedTools?: ReadonlyArray<string>;
+  /** nuko: the working folder's `.mcp.json` names read at process start; null when unreadable. */
+  readonly workspaceMcpJsonServers?: ReadonlyArray<string> | null;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly sdkSettings?: ClaudeSdkSettings;
+  readonly strictMcpConfig?: true;
 } {
   const session = input.mcpSession;
   if (session === undefined) {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const fresh = input.workspaceMcpJsonServers;
+  const blocked = (fresh === undefined ? tools.nukoBlockedProjectServers : fresh) ?? [];
+  const strict = fresh === undefined ? tools.nukoStrictMcpConfig === true : fresh === null;
+  // Flag settings outrank the user's and project's files. "In claude -p runs, Agent SDK sessions
+  // [...] Claude Code can't show that prompt: it loads project-scoped servers without asking."
+  // (https://code.claude.com/docs/en/mcp). This key stops only those `.mcp.json` servers.
+  const sdkSettings: ClaudeSdkSettings = {
+    ...(tools.disabledSkills.length === 0
+      ? {}
+      : {
+          // An "off" here hides the skill from both the model and the slash menu.
+          skillOverrides: Object.fromEntries(
+            tools.disabledSkills.map((name) => [name, "off" as const]),
+          ),
+        }),
+    ...(blocked.length === 0 ? {} : { disabledMcpjsonServers: [...blocked] }),
+  };
   const mcpAllowedTools = input.readOnlySandbox
     ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
     : [CLAUDE_T3_MCP_TOOL_WILDCARD];
@@ -2972,18 +2995,10 @@ export function claudeMcpQueryOverrides(input: {
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
     },
-    ...(tools.disabledSkills.length === 0
-      ? {}
-      : {
-          // The flag-settings layer outranks the user's and project's
-          // settings files, so an "off" here hides the skill from both the
-          // model and the slash menu whatever those files say.
-          sdkSettings: {
-            skillOverrides: Object.fromEntries(
-              tools.disabledSkills.map((name) => [name, "off" as const]),
-            ),
-          },
-        }),
+    ...(Object.keys(sdkSettings).length === 0 ? {} : { sdkSettings }),
+    // nuko: a Bot whose home `.mcp.json` names can't be read takes only the servers passed here,
+    // which also drops the machine's and user's own servers for that session.
+    ...(strict ? { strictMcpConfig: true as const } : {}),
   };
 }
 
@@ -4058,16 +4073,26 @@ function claudeSdkLaunchArgSettings(settings: ClaudeSdkSettings): ClaudeSdkSetti
     : (claudeSdkBypassSettings(decoded.value) as ClaudeSdkSettings);
 }
 
-/** --settings with the thread's skill switches on top: a skill either one turns off stays off. */
+/**
+ * --settings with the thread's skill and `.mcp.json` switches on top: a skill or server either one
+ * turns off stays off.
+ */
 function withThreadSkillSettings(
   launch: ClaudeSdkSettings | undefined,
   thread: ClaudeSdkSettings | undefined,
 ): ClaudeSdkSettings | undefined {
   if (launch === undefined || thread === undefined) return launch ?? thread;
+  const disabledMcpjsonServers = [
+    ...new Set([
+      ...(launch.disabledMcpjsonServers ?? []),
+      ...(thread.disabledMcpjsonServers ?? []),
+    ]),
+  ];
   return {
     ...launch,
     ...thread,
     skillOverrides: { ...launch.skillOverrides, ...thread.skillOverrides },
+    ...(disabledMcpjsonServers.length === 0 ? {} : { disabledMcpjsonServers }),
   };
 }
 
@@ -4239,6 +4264,7 @@ export function claudeEffectiveQueryPolicyKey(
     readonly allowedTools?: ReadonlyArray<string>;
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly sdkSettings?: ClaudeSdkSettings;
+    readonly strictMcpConfig?: true;
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
@@ -4254,6 +4280,7 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
+    strictMcpConfig: mcpOverrides.strictMcpConfig,
   });
 }
 
@@ -14396,17 +14423,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
-          const mcpOverrides = claudeMcpQueryOverrides({
-            mcpSession,
-            readOnlySandbox:
-              sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
-            ...(queryPolicy.allowedTools === undefined
-              ? {}
-              : { allowedTools: queryPolicy.allowedTools }),
-          });
+          const mcpOverridesWith = (workspaceMcpJsonServers?: ReadonlyArray<string> | null) =>
+            claudeMcpQueryOverrides({
+              mcpSession,
+              ...(workspaceMcpJsonServers === undefined ? {} : { workspaceMcpJsonServers }),
+              readOnlySandbox:
+                sandboxPolicyKindForClaudeRuntimePolicy(turnInput.runtimePolicy) === "readOnly",
+              ...(queryPolicy.allowedTools === undefined
+                ? {}
+                : { allowedTools: queryPolicy.allowedTools }),
+            });
+          // nuko: keyed on the session's list, so a server added to `.mcp.json` never replaces a
+          // running process (that would stop its background work); a new process reads it below.
           const queryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
-            mcpOverrides,
+            mcpOverridesWith(),
             turnInput.runtimePolicy.workspace,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
@@ -14594,6 +14625,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             turnInput.nativeThreadHasTurns ?? turnInput.providerTurnOrdinal > 1;
           const shouldResume =
             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
+          const mcpOverrides = mcpOverridesWith(
+            mcpSession?.tools?.nukoBlockWorkspaceMcpJson === true &&
+              turnInput.runtimePolicy.cwd != null
+              ? yield* nukoMcpJsonServerNames(turnInput.runtimePolicy.cwd).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
+                  Effect.provideService(Path.Path, path),
+                )
+              : undefined,
+          );
           const sdkSettings = withThreadSkillSettings(
             launchArgSettings === undefined
               ? undefined
@@ -14633,6 +14673,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
+            ...(mcpOverrides.strictMcpConfig === undefined
+              ? {}
+              : { strictMcpConfig: mcpOverrides.strictMcpConfig }),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined

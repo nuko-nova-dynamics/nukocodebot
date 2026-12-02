@@ -1,15 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { nukoNewBotOfferedTools } from "@t3tools/client-runtime/nuko/bot-tools";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  AuthSettingsWriteScope,
   DEFAULT_RUNTIME_MODE,
   type EnvironmentId,
   type ModelSelection,
   NUKO_BOT_TITLE_MAX_CHARS,
+  type ProjectId,
   nukoHomeProjectOptions,
   nukoIsBot,
 } from "@t3tools/contracts";
@@ -40,6 +43,9 @@ import { environmentThreadShells, threadEnvironment } from "../../state/threads"
 import { stickyComposerModelSelectionAtom } from "../../state/use-composer-drafts";
 import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
+import { botChatEnvironment } from "../nuko/botChat/botChatState";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTaskDraft";
@@ -108,6 +114,20 @@ export function NewBotRouteScreen() {
   // nuko: a home must be on the machine the Bot runs on.
   const homeOptions = environmentId === null ? [] : nukoHomeProjectOptions(projects, environmentId);
   const home = homeOptions.find((project) => project.id === draft?.homeProjectId);
+  // nuko: the home project's skills come along; its servers only when added here.
+  const canGiveTools = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const homeTools = useEnvironmentQuery(
+    home === undefined || environmentId === null
+      ? null
+      : botChatEnvironment.projectTools({ environmentId, input: { projectId: home.id } }),
+  );
+  const [added, setAdded] = useState<{ home: ProjectId | null; names: ReadonlyArray<string> }>({
+    home: null,
+    names: [],
+  });
+  const addedNames = added.home === (home?.id ?? null) ? added.names : [];
+  const offered = canGiveTools ? (homeTools.data?.mcpServers ?? []) : [];
+  const offeredTools = nukoNewBotOfferedTools(offered, addedNames);
   const canCreate = useAtomValue(botFilesEnvironment.create.permissionAtom(environmentId));
   const create = useAtomCommand(botFilesEnvironment.create, { reportFailure: false });
   const setAvatar = useAtomCommand(threadEnvironment.setBotAvatar, { reportFailure: false });
@@ -130,6 +150,7 @@ export function NewBotRouteScreen() {
       ...(given === "" ? {} : { named: true as const }),
       ...(avatarPicked ? { avatarPicked: true as const } : {}),
       ...(home === undefined ? {} : { homeProject: { environmentId, projectId: home.id } }),
+      ...(home === undefined || offeredTools === undefined ? {} : { tools: offeredTools }),
     };
     const result = await create({
       environmentId,
@@ -286,9 +307,15 @@ export function NewBotRouteScreen() {
         {homeOptions.length === 0 ? null : (
           <ListSection
             title={gt("Home project")}
-            footer={gt(
-              "Optional. The Bot runs in this project's folder and reads its files. Changes still go to workers.",
-            )}
+            footer={
+              (homeTools.data?.skills.length ?? 0) > 0
+                ? gt(
+                    "The Bot runs in this project's folder and reads its files. Skills from this project come along. Changes still go to workers.",
+                  )
+                : gt(
+                    "Optional. The Bot runs in this project's folder and reads its files. Changes still go to workers.",
+                  )
+            }
           >
             {[null, ...homeOptions].map((project, index) => (
               <ListChoiceRow
@@ -302,6 +329,30 @@ export function NewBotRouteScreen() {
                     ...current,
                     homeProjectId: project?.id ?? null,
                   }))
+                }
+              />
+            ))}
+          </ListSection>
+        )}
+        {home === undefined || offered.length === 0 ? null : (
+          <ListSection
+            title={gt("Servers from {project}", { project: home.title })}
+            footer={gt("Only the ones you add start for this Bot.")}
+          >
+            {offered.map((choice, index) => (
+              <ListChoiceRow
+                key={choice.name}
+                label={gt("Add {name}", { name: choice.name })}
+                selected={addedNames.includes(choice.name)}
+                separated={index > 0}
+                disabled={pending}
+                onPress={() =>
+                  setAdded({
+                    home: home.id,
+                    names: addedNames.includes(choice.name)
+                      ? addedNames.filter((name) => name !== choice.name)
+                      : [...addedNames, choice.name],
+                  })
                 }
               />
             ))}

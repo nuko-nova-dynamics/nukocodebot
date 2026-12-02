@@ -1378,8 +1378,8 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || plainCommand
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
-      // nuko: a Bot starts without names missing here; its turn says which, from the set its open
-      // session holds, and lists the skills Nuko carries.
+      // nuko: a Bot starts without names missing here; its turn says which, and lists the skills
+      // Nuko carries.
       const {
         note: nukoToolsNote,
         notices: nukoToolNotices,

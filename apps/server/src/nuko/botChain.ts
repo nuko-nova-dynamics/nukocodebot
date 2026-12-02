@@ -17,6 +17,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ServerCommand,
   CommandId,
+  type ProjectId,
   ThreadId,
   type ThreadBotConfig,
 } from "@t3tools/contracts";
@@ -37,10 +38,13 @@ import { nukoHomeSessionsEnd, nukoSameTools } from "./botHome.ts";
 import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
+import { nukoHomeSkillClash } from "./botTools/resolve.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
 type ThreadCreate = Extract<OrchestrationV2Command, { readonly type: "thread.create" }>;
 type Store = ProjectionStore.ProjectionStoreV2["Service"];
+/** The skill names in a project's folders on this machine; none when it can't be read. */
+export type NukoProjectSkillNames = (projectId: ProjectId) => Effect.Effect<ReadonlyArray<string>>;
 
 const unreadable = () => "The Bots could not be read.";
 
@@ -67,6 +71,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   command: MetadataUpdate,
   thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
+  projectSkillNames: NukoProjectSkillNames,
 ) {
   const update = command.nukoBotChain;
   if (update === undefined) return;
@@ -95,6 +100,16 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "Some" && !editor.value)
       return yield* Effect.fail("Only a device that can change settings can change a Bot's tools.");
+    const home =
+      update.homeProject === undefined ? thread.botConfig.homeProject : update.homeProject;
+    if (home != null && (update.tools?.skills ?? []).length > 0) {
+      const clash = nukoHomeSkillClash(
+        yield* projectSkillNames(home.projectId),
+        thread.botConfig.tools,
+        update.tools,
+      );
+      if (clash !== null) return yield* Effect.fail(clash);
+    }
   }
   // Clients carry the editor grant, true or false; only the server's own callers carry none.
   if (
@@ -200,6 +215,7 @@ export const nukoCheckUpdate = Effect.fn("Nuko.checkUpdate")(function* (
   command: MetadataUpdate,
   thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
+  projectSkillNames: NukoProjectSkillNames,
 ) {
   if (command.nukoApprovalQuestions !== undefined) {
     if (!nukoIsBot(thread, true))
@@ -213,7 +229,7 @@ export const nukoCheckUpdate = Effect.fn("Nuko.checkUpdate")(function* (
       return yield* Effect.fail("Change a Bot's approval questions on their own.");
     }
   }
-  yield* nukoCheckBotChain(command, thread, projectionStore);
+  yield* nukoCheckBotChain(command, thread, projectionStore, projectSkillNames);
 });
 
 /** The same check for a Bot created with chain fields: it joins the roster as it is born. */

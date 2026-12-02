@@ -86,6 +86,71 @@ export function nukoBotToolRowsOf(
 }
 
 /**
+ * The skills the Bot has from its home project without picking them, shown as their own group.
+ * They follow the project, so none is removed from the Bot.
+ */
+export function nukoBotToolHomeRows(
+  checks: ReadonlyArray<NukoBotToolCheck> | null | undefined,
+): ReadonlyArray<NukoBotToolRow> {
+  return (checks ?? []).flatMap((check) =>
+    check.homeProject === true && check.kind === "skill" && check.from !== undefined
+      ? [{ kind: "skill" as const, name: check.name, from: check.from, check }]
+      : [],
+  );
+}
+
+/**
+ * Whether the section shows only its intro: on the Bot's home, with no rows, no home skills, and
+ * no home servers offered to someone who can add them. A standby that checked none keeps its chips.
+ */
+export function nukoBotToolsShowsIntro(input: {
+  readonly onStandby: boolean;
+  readonly rows: ReadonlyArray<unknown>;
+  readonly homeRows: ReadonlyArray<unknown>;
+  readonly offered: ReadonlyArray<unknown>;
+  readonly canWrite: boolean;
+}): boolean {
+  return (
+    !input.onStandby &&
+    input.rows.length === 0 &&
+    input.homeRows.length === 0 &&
+    (!input.canWrite || input.offered.length === 0)
+  );
+}
+
+/**
+ * The standby whose tools the section shows, or null for the Bot's home. A Bot with neither names
+ * nor a home project shows no machine chips, as when another device removes its last name, so it
+ * is back on the home, where names are added.
+ */
+export function nukoBotToolsShownStandby<T extends { readonly environmentId: string }>(
+  botConfig:
+    | { readonly tools?: NukoBotTools | null | undefined; readonly homeProject?: unknown }
+    | null
+    | undefined,
+  machines: ReadonlyArray<T>,
+  chosen: string | null,
+): T | null {
+  if (nukoBotToolsEmpty(botConfig?.tools ?? undefined) && botConfig?.homeProject === undefined)
+    return null;
+  return machines.find((entry) => entry.environmentId === chosen) ?? null;
+}
+
+/**
+ * The names a new Bot starts with from the New Bot sheet: the home project's servers the user
+ * added from its offer, and nothing else. Undefined when none was added.
+ */
+export function nukoNewBotOfferedTools(
+  offered: ReadonlyArray<NukoBotToolChoice>,
+  added: ReadonlyArray<string>,
+): NukoBotTools | undefined {
+  const mcpServers = offered
+    .filter((choice) => added.includes(choice.name))
+    .map((choice) => ({ name: choice.name, from: choice.from }));
+  return mcpServers.length === 0 ? undefined : { mcpServers };
+}
+
+/**
  * What a row shows: at most one fix button this user may press, and a small remove control on
  * every row they can edit, since removing is editing, not fixing. A row whose fix is Remove gets
  * no second one.
