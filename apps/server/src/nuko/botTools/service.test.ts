@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   type ModelSelection,
+  type NukoBotToolCheck,
   type NukoBotToolsNeedYou,
   type OrchestrationV2AppThread,
   ProviderInstanceId,
@@ -32,6 +33,8 @@ import { NUKO_SERVER_FAILED_STARTS_MAX } from "./resolve.ts";
 
 const claudeA = ProviderInstanceId.make("claude-a");
 const claudeB = ProviderInstanceId.make("claude-b");
+const claudeC = ProviderInstanceId.make("claude-c");
+const piInstance = ProviderInstanceId.make("pi");
 const on = (instanceId: ProviderInstanceId) =>
   ({ instanceId, model: "claude-test" }) as unknown as ModelSelection;
 
@@ -69,13 +72,14 @@ const layer = (home: string) =>
           }),
         } as unknown as ServerSettings.ServerSettingsService["Service"]),
         Layer.succeed(ProviderRegistry.ProviderRegistry, {
-          getProviders: Effect.succeed(
-            [claudeA, claudeB].map((instanceId) => ({
+          getProviders: Effect.succeed([
+            ...[claudeA, claudeB, claudeC].map((instanceId) => ({
               instanceId,
               driver: "claudeAgent",
               skills: [],
             })),
-          ),
+            { instanceId: piInstance, driver: "pi", skills: [] },
+          ]),
         } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
         ServerConfig.layerTest(home, home),
       ),
@@ -453,6 +457,112 @@ it.effect("refuses a secret it can't save without ever saying the value back", (
       assert.match(messages[2]!, /at least 8 characters/);
       assert.match(messages[3]!, /no 1Password access, so it can't save LINEAR_TOKEN/);
       for (const message of messages) assert.notInclude(message, secret);
+    }),
+  ),
+);
+
+it.effect(
+  "checks another provider instance as its next session there gets it, changing nothing",
+  () =>
+    withService((service) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* HostProcess.HomeDirectory;
+        // Only Codex's folder has `triage`, so Claude links it into the session and Pi gets it carried.
+        yield* fileSystem.makeDirectory(`${home}/.agents/skills/triage`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          `${home}/.agents/skills/triage/SKILL.md`,
+          "---\nname: triage\ndescription: Sort new issues.\n---\nSort them.\n",
+        );
+        current = bot({
+          skills: [
+            { name: "triage", from: { kind: "machine" } },
+            { name: "land", from: { kind: "machine" } },
+          ],
+          mcpServers: [{ name: "github", from: { kind: "nuko" } }],
+          secrets: ["LINEAR_TOKEN"],
+        });
+        // Each instance's report is its own: github fails on the Bot's claudeA and on claudeB.
+        for (const [instance, error] of [
+          [claudeA, "a is down"],
+          [claudeB, "b is down"],
+        ] as const) {
+          yield* service.sessionTools(current.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, instance);
+          yield* service.observeServerStatus(current.id, instance, { ...failedStart, error });
+        }
+        // The sessions above linked skills; the previews must not touch them.
+        yield* fileSystem.remove(`${home}/bot-tools`, { recursive: true }).pipe(Effect.ignore);
+        const states = (checks: ReadonlyArray<NukoBotToolCheck>) =>
+          checks.map((check) => [check.name, check.state]);
+        const expected = {
+          [claudeB]: [
+            ["triage", "ready"],
+            ["land", "notFound"],
+            ["github", "failing"],
+            ["LINEAR_TOKEN", "needsSecret"],
+          ],
+          [claudeC]: [
+            ["triage", "ready"],
+            ["land", "notFound"],
+            ["github", "ready"],
+            ["LINEAR_TOKEN", "needsSecret"],
+          ],
+          [piInstance]: [
+            ["triage", "ready"],
+            ["land", "notFound"],
+            ["github", "cantRun"],
+            ["LINEAR_TOKEN", "needsSecret"],
+          ],
+        };
+        for (const [instance, want] of Object.entries(expected)) {
+          const instanceId = ProviderInstanceId.make(instance);
+          const preview = yield* service.inspect({
+            threadId: current.id,
+            providerInstanceId: instanceId,
+          });
+          assert.strictEqual(preview.providerInstanceId, instanceId);
+          assert.deepEqual(states(preview.checks), want);
+          assert.isFalse(yield* fileSystem.exists(`${home}/bot-tools`));
+          const prepared = yield* service.prepare(current, on(instanceId));
+          assert.deepEqual(preview.checks, prepared.checks);
+          yield* fileSystem.remove(`${home}/bot-tools`, { recursive: true }).pipe(Effect.ignore);
+        }
+        assert.include(
+          (yield* service.inspect({
+            threadId: current.id,
+            providerInstanceId: claudeB,
+          })).checks.find((check) => check.name === "github")?.detail,
+          "b is down",
+        );
+        // The Bot's own provider still reads its own report.
+        assert.deepEqual(states((yield* service.inspect({ threadId: current.id })).checks)[2], [
+          "github",
+          "failing",
+        ]);
+      }),
+    ),
+);
+
+it.effect("treats a named instance, even the Bot's own, as a read-only and checked preview", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+      yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
+      // A preview of the saved names without github must not forget github's report.
+      current = bot({});
+      yield* service.inspect({ threadId: githubOnly.id, providerInstanceId: claudeA });
+      current = githubOnly;
+      assert.strictEqual(
+        (yield* service.inspect({ threadId: githubOnly.id })).checks[0]?.state,
+        "failing",
+      );
+      // The Bot's saved instance, once removed from this machine, is refused like any other.
+      const gone = ProviderInstanceId.make("gone");
+      current = { ...githubOnly, modelSelection: on(gone) } as OrchestrationV2AppThread;
+      const refused = yield* service
+        .inspect({ threadId: githubOnly.id, providerInstanceId: gone })
+        .pipe(Effect.flip);
+      assert.match(refused.message, /no provider instance gone/);
     }),
   ),
 );

@@ -1,23 +1,32 @@
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
-  nukoBotToolFixButton,
+  type NukoBotToolFixButton,
   nukoBotToolSecretName,
   nukoBotToolsInspectionKey,
 } from "@t3tools/client-runtime/nuko/bot-chain";
+import {
+  nukoBotToolAddition,
+  nukoBotToolPickable,
+  nukoBotToolRowActions,
+  nukoBotToolRowRemoval,
+  nukoBotToolRows,
+  nukoBotToolSecretCandidate,
+  nukoBotToolsEdit,
+} from "@t3tools/client-runtime/nuko/bot-tools";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  AuthProvidersManageScope,
   AuthSettingsWriteScope,
   type NukoBotToolCheck,
   nukoBotToolCheckState,
-  type NukoBotTools,
+  type NukoBotToolChoice,
+  type NukoBotToolsChange,
   type NukoBotToolSource,
-  nukoBotToolsAfter,
-  nukoBotToolsEmpty,
   nukoIsBot,
   PROVIDER_DISPLAY_NAMES,
   type ProviderDriverKind,
@@ -33,6 +42,8 @@ import { View } from "react-native";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListRow } from "../../components/ui/ListRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
 import { m } from "../../i18n/messages";
@@ -44,28 +55,23 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { McpSignInSheet } from "../threads/McpSignInSheet";
 import { botChatEnvironment } from "./botChat/botChatState";
 
-const sameSource = (left: NukoBotToolSource | undefined, right: NukoBotToolSource | undefined) =>
-  left?.kind === right?.kind &&
-  (left?.kind !== "project" ||
-    (right?.kind === "project" &&
-      left.project.environmentId === right.project.environmentId &&
-      left.project.projectId === right.project.projectId));
+const PICKER_LIMIT = 40;
 
-/** The one button a row that needs the user gets: Sign in, Add, Try again or Remove. */
+/**
+ * The one fix button a row that needs the user gets: Sign in, Add, Try again or Remove. `button`
+ * is already narrowed to what this user may do.
+ */
 function NukoBotToolFix(props: {
   readonly threadRef: ScopedThreadRef;
   readonly check: NukoBotToolCheck;
+  readonly button: NukoBotToolFixButton;
   readonly activeProviderThreadId: ProviderThreadId | null;
   readonly checkedInstanceId: ProviderInstanceId;
-  readonly canRemove: boolean;
   readonly onRemove: () => void;
   readonly onChanged: () => void;
 }) {
   const gt = useGT();
   const { environmentId, threadId } = props.threadRef;
-  const canSignIn = useAtomValue(threadEnvironment.mcpSignInStart.permissionAtom(environmentId));
-  const canAddSecret = useAtomValue(botChatEnvironment.addToolSecret.permissionAtom(environmentId));
-  const canTryAgain = useAtomValue(botChatEnvironment.tryToolAgain.permissionAtom(environmentId));
   const addSecret = useAtomCommand(botChatEnvironment.addToolSecret, {
     label: "add a Bot's secret",
     reportFailure: false,
@@ -96,16 +102,15 @@ function NukoBotToolFix(props: {
       </Text>
     );
 
-  const button = nukoBotToolFixButton(check, props.activeProviderThreadId);
+  const { button } = props;
   const secretName = nukoBotToolSecretName(check);
   if (button === "messageFirst")
-    return canSignIn ? (
+    return (
       <Text className="font-sans text-sm text-foreground-muted">
         {gt("Send the Bot a message first, then sign in.")}
       </Text>
-    ) : null;
+    );
   if (button === "signIn" && props.activeProviderThreadId !== null) {
-    if (!canSignIn) return null;
     const providerThreadId = props.activeProviderThreadId;
     return (
       <>
@@ -134,7 +139,6 @@ function NukoBotToolFix(props: {
     );
   }
   if (button === "addSecret" && secretName !== null) {
-    if (!canAddSecret) return null;
     const submit = async () => {
       if (value === "" || busy) return;
       setBusy(true);
@@ -180,7 +184,6 @@ function NukoBotToolFix(props: {
     );
   }
   if (button === "tryAgain") {
-    if (!canTryAgain) return null;
     return (
       <>
         <Button
@@ -200,7 +203,7 @@ function NukoBotToolFix(props: {
       </>
     );
   }
-  if (button === "remove" && props.canRemove)
+  if (button === "remove")
     return (
       <Button
         label={gt("Remove")}
@@ -215,7 +218,7 @@ function NukoBotToolFix(props: {
 
 /**
  * A Bot's own skills, MCP servers and secret names on the phone: each with whether its machine has
- * it, and the one button that fixes it. Picking new ones happens on desktop.
+ * it and the one button that fixes it, plus adding them and removing any, as on desktop.
  */
 export function NukoBotToolsSection(props: {
   readonly threadRef: ScopedThreadRef;
@@ -235,6 +238,22 @@ export function NukoBotToolsSection(props: {
     AuthSettingsWriteScope,
   );
   const canWrite = props.canWrite && canChangeSettings;
+  // A secret name picks a 1Password item, which the server leaves to the providers grant.
+  const canNameSecrets = useEnvironmentScope(
+    props.threadRef.environmentId,
+    AuthProvidersManageScope,
+  );
+  const canSignIn = useAtomValue(
+    threadEnvironment.mcpSignInStart.permissionAtom(props.threadRef.environmentId),
+  );
+  const canAddSecret = useAtomValue(
+    botChatEnvironment.addToolSecret.permissionAtom(props.threadRef.environmentId),
+  );
+  const canTryAgain = useAtomValue(
+    botChatEnvironment.tryToolAgain.permissionAtom(props.threadRef.environmentId),
+  );
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState("");
   const setChain = useAtomCommand(threadEnvironment.setNukoBotChain, { reportFailure: false });
   const isBot = nukoIsBot(bot);
   const inspection = useEnvironmentQuery(
@@ -256,16 +275,12 @@ export function NukoBotToolsSection(props: {
   }, [toolStatuses, refreshInspection, seenStatuses]);
   if (!isBot) return null;
   const tools = bot.botConfig.tools ?? {};
-  const save = (next: NukoBotTools) =>
+  const save = (change: NukoBotToolsChange) =>
     void setChain({
       environmentId: props.threadRef.environmentId,
       input: {
         threadId: props.threadRef.threadId,
-        // The set this edit started from, so a save from another device is not undone.
-        nukoBotChain: {
-          tools: nukoBotToolsEmpty(next) ? null : next,
-          toolsBase: bot.botConfig.tools ?? null,
-        },
+        nukoBotChain: nukoBotToolsEdit(bot.botConfig.tools, change),
       },
     }).then((result) => {
       if (result._tag === "Success") {
@@ -320,17 +335,41 @@ export function NukoBotToolsSection(props: {
         : check.arrives === "carried"
           ? gt("Through Nuko")
           : null;
-  const rows = [
-    ...(tools.skills ?? []).map((ref) => ({ kind: "skill" as const, ...ref })),
-    ...(tools.mcpServers ?? []).map((ref) => ({ kind: "mcpServer" as const, ...ref })),
-    ...(tools.secrets ?? []).map((name) => ({ kind: "secret" as const, name, from: undefined })),
-  ].map((row) => ({
-    ...row,
-    check: inspection.data?.checks.find(
-      (check) =>
-        check.kind === row.kind && check.name === row.name && sameSource(check.from, row.from),
-    ),
-  }));
+  const rows = nukoBotToolRows(tools, inspection.data?.checks);
+  const search = query.trim().toLowerCase();
+  const filter = (kind: "skill" | "mcpServer", list: ReadonlyArray<NukoBotToolChoice>) =>
+    nukoBotToolPickable(tools, kind, list).filter(
+      (choice) =>
+        search === "" ||
+        choice.name.toLowerCase().includes(search) ||
+        sourceLabel(choice.from).toLowerCase().includes(search),
+    );
+  const skillChoices = filter("skill", inspection.data?.choices.skills ?? []);
+  const serverChoices = filter("mcpServer", inspection.data?.choices.mcpServers ?? []);
+  const shownSkills = skillChoices.slice(0, PICKER_LIMIT);
+  const shownServers = serverChoices.slice(0, Math.max(0, PICKER_LIMIT - shownSkills.length));
+  const hidden =
+    skillChoices.length - shownSkills.length + serverChoices.length - shownServers.length;
+  const secretCandidate = canNameSecrets ? nukoBotToolSecretCandidate(query, tools) : null;
+  const closeAdding = () => {
+    setAdding(false);
+    setQuery("");
+  };
+  const allowed = {
+    signIn: canSignIn,
+    messageFirst: canSignIn,
+    addSecret: canAddSecret,
+    tryAgain: canTryAgain,
+    remove: canWrite,
+  } satisfies Record<NukoBotToolFixButton, boolean>;
+  const confirmRemove = (row: (typeof rows)[number]) =>
+    Dialog.confirm({
+      title: gt("Remove {name} from this Bot?", { name: row.name }),
+      message: gt("Its sessions start without it."),
+      confirmText: gt("Remove"),
+      destructive: true,
+      onConfirm: () => save(nukoBotToolRowRemoval(row)),
+    });
 
   return (
     <ListSection
@@ -338,74 +377,147 @@ export function NukoBotToolsSection(props: {
       footer={
         rows.length === 0
           ? gt(
-              "Its own skills, MCP servers and secret names, on top of what every session on its machine gets. Pick them on desktop.",
+              "Its own skills, MCP servers and secret names, on top of what every session on its machine gets.",
             )
           : inspection.error !== null
             ? gt("Couldn't check its machine: {error}", { error: inspection.error })
-            : gt("Checked on the Bot's machine. Add new ones on desktop.")
+            : inspection.data === null
+              ? gt("Checking the Bot's machine…")
+              : gt("Checked on the Bot's machine.")
       }
     >
-      {rows.map((row) => (
-        <View key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`} className="bg-grouped-card">
-          <ListRowLayout
-            icon={
-              row.check?.status === "missing"
-                ? "exclamationmark.triangle"
-                : row.check?.status === "ready"
-                  ? "checkmark.circle.fill"
-                  : "wrench.and.screwdriver"
-            }
-            label={row.name}
-            description={[
-              kindLabel(row.kind),
-              row.check === undefined ? null : stateLabel(row.check),
-              row.kind === "secret" && row.check?.status === "missing"
-                ? null
-                : sourceLabel(row.from),
-              row.check === undefined
-                ? null
-                : row.check.status === "missing"
-                  ? row.check.detail
-                  : arrivalLabel(row.check),
-            ]
-              .filter((part) => part)
-              .join(" · ")}
+      {rows.map((row) => {
+        const { fix, remove } = nukoBotToolRowActions(row, {
+          activeProviderThreadId: bot.activeProviderThreadId,
+          allowed,
+          canEdit: canWrite,
+        });
+        return (
+          <View
+            key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`}
+            className="bg-grouped-card"
+          >
+            <ListRowLayout
+              icon={
+                row.check?.status === "missing"
+                  ? "exclamationmark.triangle"
+                  : row.check?.status === "ready"
+                    ? "checkmark.circle.fill"
+                    : "wrench.and.screwdriver"
+              }
+              label={row.name}
+              description={[
+                kindLabel(row.kind),
+                row.check === undefined ? null : stateLabel(row.check),
+                row.kind === "secret" && row.check?.status === "missing"
+                  ? null
+                  : sourceLabel(row.from),
+                row.check === undefined
+                  ? null
+                  : row.check.status === "missing"
+                    ? row.check.detail
+                    : arrivalLabel(row.check),
+              ]
+                .filter((part) => part)
+                .join(" · ")}
+            />
+            {row.check === undefined || fix === null ? null : (
+              <View className="items-start gap-2 px-4 pb-2">
+                <NukoBotToolFix
+                  // A typed value never carries over to another machine, Bot or secret.
+                  key={[
+                    props.threadRef.environmentId,
+                    props.threadRef.threadId,
+                    row.kind,
+                    row.name,
+                    nukoBotToolSecretName(row.check) ?? "",
+                  ].join("\n")}
+                  threadRef={props.threadRef}
+                  check={row.check}
+                  button={fix}
+                  activeProviderThreadId={bot.activeProviderThreadId}
+                  checkedInstanceId={bot.modelSelection.instanceId}
+                  onRemove={() => save(nukoBotToolRowRemoval(row))}
+                  onChanged={() => inspection.refresh()}
+                />
+              </View>
+            )}
+            {remove ? (
+              <View className="items-start px-4 pb-2">
+                <Button
+                  label={gt("Remove")}
+                  accessibilityLabel={gt("Remove {name}", { name: row.name })}
+                  // Beside a fix button, Remove stays the quieter action.
+                  tone={fix === null ? "danger" : "text"}
+                  size="compact"
+                  onPress={() => confirmRemove(row)}
+                />
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+      {adding ? (
+        <>
+          <TextInput
+            autoFocus
+            accessibilityLabel={gt("Search, or type a secret's name")}
+            placeholder={gt("Search, or type a secret's name")}
+            value={query}
+            onChangeText={setQuery}
+            autoCorrect={false}
+            autoCapitalize="none"
+            returnKeyType="search"
+            className="rounded-none border-0 bg-transparent px-4 py-3"
           />
-          {row.check === undefined ||
-          nukoBotToolFixButton(row.check, bot.activeProviderThreadId) === null ? null : (
-            <View className="items-start gap-2 px-4 pb-2">
-              <NukoBotToolFix
-                // A typed value never carries over to another machine, Bot or secret.
-                key={[
-                  props.threadRef.environmentId,
-                  props.threadRef.threadId,
-                  row.kind,
-                  row.name,
-                  nukoBotToolSecretName(row.check) ?? "",
-                ].join("\n")}
-                threadRef={props.threadRef}
-                check={row.check}
-                activeProviderThreadId={bot.activeProviderThreadId}
-                checkedInstanceId={bot.modelSelection.instanceId}
-                canRemove={canWrite}
-                onRemove={() =>
-                  save(
-                    nukoBotToolsAfter(tools, {
-                      remove:
-                        row.kind === "secret"
-                          ? { secrets: [row.name] }
-                          : row.kind === "skill"
-                            ? { skills: [{ name: row.name, from: row.from! }] }
-                            : { mcpServers: [{ name: row.name, from: row.from! }] },
-                    }),
-                  )
-                }
-                onChanged={() => inspection.refresh()}
-              />
-            </View>
+          {secretCandidate === null ? null : (
+            <ListRow
+              icon="plus"
+              label={gt("Add secret {name}", { name: secretCandidate })}
+              onPress={() => save(nukoBotToolAddition({ kind: "secret", name: secretCandidate }))}
+            />
           )}
-        </View>
-      ))}
+          {shownSkills.map((choice) => (
+            <ListRow
+              key={`skill:${choice.name}:${sourceLabel(choice.from)}`}
+              icon="plus"
+              label={choice.name}
+              description={[kindLabel("skill"), sourceLabel(choice.from)].join(" · ")}
+              onPress={() => save(nukoBotToolAddition({ kind: "skill", choice }))}
+            />
+          ))}
+          {shownServers.map((choice) => (
+            <ListRow
+              key={`server:${choice.name}:${sourceLabel(choice.from)}`}
+              icon="plus"
+              label={choice.name}
+              description={[kindLabel("mcpServer"), sourceLabel(choice.from)].join(" · ")}
+              onPress={() => save(nukoBotToolAddition({ kind: "mcpServer", choice }))}
+            />
+          ))}
+          {shownSkills.length === 0 && shownServers.length === 0 && secretCandidate === null ? (
+            <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
+              {inspection.data === null ? gt("Loading…") : gt("Nothing matches")}
+            </Text>
+          ) : null}
+          {hidden > 0 ? (
+            <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
+              {gt("{count} more: type to narrow", { count: hidden })}
+            </Text>
+          ) : null}
+          <ListActionRow icon="checkmark" label={gt("Done")} onPress={closeAdding} />
+        </>
+      ) : canWrite ? (
+        <ListActionRow
+          icon="plus"
+          label={gt("Add a skill, MCP server or secret")}
+          onPress={() => {
+            // Its projects may have changed since the last check, so opening asks again.
+            inspection.refresh();
+            setAdding(true);
+          }}
+        />
+      ) : null}
     </ListSection>
   );
 }

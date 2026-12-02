@@ -764,10 +764,20 @@ export const layer = Layer.effect(
         if (thread === null || !nukoIsBot(thread, true))
           return yield* new NukoBotChatError({ message: `Thread ${input.threadId} is not a Bot.` });
         const tools = draft ?? thread.botConfig.tools ?? {};
-        if (draft === undefined) forgetRemovedServers(thread.id, tools);
-        const inventory = yield* inventoryFor(thread, thread.modelSelection, tools, true);
+        // A named instance, even the Bot's own, is a preview: it resolves as `prepare` would there
+        // and changes nothing: no links, cache, remembered statuses or forgotten reports.
+        const preview = input.providerInstanceId !== undefined;
+        const modelSelection = preview
+          ? ({ ...thread.modelSelection, instanceId: input.providerInstanceId } as ModelSelection)
+          : thread.modelSelection;
+        if (preview && (yield* providerOf(modelSelection)) === undefined)
+          return yield* new NukoBotChatError({
+            message: `This machine has no provider instance ${input.providerInstanceId}.`,
+          });
+        if (draft === undefined && !preview) forgetRemovedServers(thread.id, tools);
+        const inventory = yield* inventoryFor(thread, modelSelection, tools, !preview);
         const resolved = nukoResolveBotTools(tools, inventory);
-        if (draft === undefined) {
+        if (draft === undefined && !preview) {
           remember(thread, thread.modelSelection.instanceId, resolved);
           yield* statusesChanged(thread.id);
         }
@@ -775,6 +785,7 @@ export const layer = Layer.effect(
           environmentId: inventory.environmentId as NukoBotToolsInspection["environmentId"],
           checkedAt: DateTime.formatIso(yield* DateTime.now),
           driver: inventory.driver,
+          providerInstanceId: modelSelection.instanceId,
           checks: resolved.checks,
           refusal: resolved.refusal,
           choices: nukoBotToolChoices(inventory),

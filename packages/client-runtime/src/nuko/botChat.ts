@@ -57,6 +57,11 @@ export function createBotChatEnvironmentAtoms<R, E>(
       // It reads skill folders and 1Password, so a page open for a while asks again only now and then.
       staleTimeMs: 30_000,
     }),
+    /** The same check asked once, for a caller that must not read another caller's answer. */
+    inspectToolsOnce: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:inspect-tools-once",
+      tag: NUKO_BOT_CHAT_WS_METHODS.inspectTools,
+    }),
     /** Which of the Bot's own tools it handed each worker it shows. */
     workerTools: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:nuko:bot-chat:worker-tools",

@@ -1,6 +1,6 @@
 # A Bot's skills and tools on any provider, model and machine
 
-Design for Julio's review, written 2026-12-01. Packages 1 to 6 and package 8 are built: routines follow their Bot's model, a machine name means the machine, skills carried by Nuko, and an MCP decision for every provider (1 to 4); a missing tool no longer stops the turn, and each tool has a real status (5); Sign in, Add, Try again and Remove on each row, on web and iPhone (6); routine runs and heartbeats get the Bot's tools, and workers get the ones the Bot hands them by name (8). The rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
+Design for Julio's review, written 2026-12-01. Packages 1 to 8 are built: routines follow their Bot's model, a machine name means the machine, skills carried by Nuko, and an MCP decision for every provider (1 to 4); a missing tool no longer stops the turn, and each tool has a real status (5); Sign in, Add, Try again and Remove on each row, on web and iPhone (6); the line before a provider switch in the web composer, and adding and removing tools on iPhone (7); routine runs and heartbeats get the Bot's tools, and workers get the ones the Bot hands them by name (8). The rest is being built in order. OpenCode carries skills through Nuko too: its newer service is shared by every session, so a session-only skill folder there would leak to the others. It extends [A Bot's own skills, MCP servers and secrets](SPEC.md#a-bots-own-skills-mcp-servers-and-secrets) from PR #163. Terms are in [the glossary](GLOSSARY.md).
 
 Two words used throughout. A **provider** is the agent program that runs a Bot's turns: Claude, Codex, OpenCode, Cursor, or an agent that speaks ACP (Agent Client Protocol, the common protocol Kiro, fx and the registry agents use). An **MCP server** is a program or web address that gives an agent extra tools, such as Linear or Sentry.
 
@@ -196,7 +196,7 @@ triage         Skill         Ready
 + Add
 ```
 
-One status per row, and one button when it is not Ready:
+One status per row, and one fix button when it is not Ready. Every row you can edit also keeps a small remove control (the × on web, **Remove** on iPhone), because a name added by mistake must come off even while it needs a fix; a row whose fix button is **Remove** gets no second one:
 
 | Status          | Means                                                                      | Button          |
 | --------------- | -------------------------------------------------------------------------- | --------------- |
@@ -342,6 +342,8 @@ Smallest first. Each is one pull request and updates the docs it makes wrong: `d
 - The tools check accepts a provider to check against. The model picker shows the one-line result, including the size warning.
 - The iPhone section gets add, remove and the fix buttons.
 - Accept when: the preview matches what the next session actually gets, in a test for each status; with everything ready the picker adds no step; iPhone and web show the same rows for the same Bot.
+- Found while building it: the size warning is not built. It waits on open question 6, which providers defer tool definitions themselves, so it shows only where it is true.
+- Found while building it: the line shows in the web composer, which is also the Bot's page on web and desktop. The iPhone composer's model picker switches without it (follow-up).
 
 ### Everywhere the Bot's work runs
 

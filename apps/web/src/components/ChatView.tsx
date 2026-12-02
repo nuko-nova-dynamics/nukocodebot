@@ -351,6 +351,7 @@ import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { BotBoardPanel } from "./bot/BotBoardPanel";
 import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
+import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -2846,11 +2847,13 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const nukoBackupBanner = useNukoBackupBanner(environmentId, serverProjection); // nuko:
+  const nukoBackupBanner = useNukoBackupBanner(environmentId, serverProjection);
+  const nukoSwitchPreview = useNukoBotSwitchPreview(isBotThread ? activeThreadRef : null);
   const composerBannerItems = (() => {
     const handoffItems = [
       ...(threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem]),
       ...nukoBackupBanner.items, // nuko: a Bot's backup model or its one-tap switch
+      ...nukoSwitchPreview, // nuko: what a provider switch does to a Bot's tools
     ];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =

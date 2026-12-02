@@ -97,14 +97,16 @@ runs its session looks each name up when the session starts, and fills each secr
 1Password vault **Agent Secrets**, the vault secrets-env saves to. Secrets are never copied between
 machines.
 
-Pick them in the **Skills & tools** section of the Bot's page on desktop or web: **+** lists the
-skills and servers on the Bot's machine and in its projects, and typing an uppercase name such as
-`LINEAR_TOKEN` adds a secret name. Each row shows one status, such as Ready, Needs sign-in, Needs
+Pick them in the **Skills & tools** section of the Bot's page, on desktop, web or iPhone: **+** (on
+iPhone, **Add a skill, MCP server or secret**) lists the skills and servers on the Bot's machine and
+in its projects, and typing an uppercase name such as `LINEAR_TOKEN` adds a secret name. To take a
+name off, use the **×** on its row, or **Remove** on iPhone; every row has it, even one that needs a fix. Every device shows the same rows in the
+same order. Each row shows one status, such as Ready, Needs sign-in, Needs
 secret, Failing, Not found or Can't run on Pi, with the reason under it, and **Check again** looks
 once more. You can also ask the Bot in its chat, or give a new Bot its tools when you ask another
 Bot to create it.
 
-A row that needs you has one button, on desktop, web and iPhone:
+A row that needs you also has one fix button, on desktop, web and iPhone:
 
 - **Sign in** (Needs sign-in) signs the server in through the Bot's provider, the way the sign-in
   button in a chat does: approve in your browser, then paste back the address it lands on. It needs
@@ -122,6 +124,14 @@ A row that needs you has one button, on desktop, web and iPhone:
 - **Remove** (Not found, Can't run) takes the name off the Bot.
 
 Adding a secret needs the same permission as naming one.
+
+Before a Bot moves to another provider, you see what happens to its tools. When you pick a model
+on another provider in the Bot's composer, Nuko checks its tools there first and changes nothing
+until you decide. If every tool works there, the switch goes ahead with no extra step. If not, one
+line above the composer says how many work and names the first one that needs you, such as "6 work,
+sentry needs a sign-in on Codex"; tap **Switch** to go ahead anyway, or **Cancel** to stay. You fix
+the rest on the Bot's page after the switch. Picking another model on the same provider never
+checks, since a Bot's tools don't depend on the model.
 
 A Bot's workers get none of these unless the Bot hands them over. When it starts a worker, it names
 the tools that task needs, and the worker gets exactly those; a worker the Bot launched shows

@@ -1,0 +1,222 @@
+import {
+  type NukoBotToolCheck,
+  nukoBotToolCheckState,
+  type NukoBotToolChoice,
+  type NukoBotTools,
+  type NukoBotToolsChange,
+  type NukoBotToolSource,
+  nukoBotToolsAfter,
+  nukoBotToolsEmpty,
+} from "@t3tools/contracts";
+import { mFallback, msg } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
+
+import { type NukoBotToolFixButton, nukoBotToolFixButton } from "./botChain.ts";
+
+/** What a Bot's Skills & tools list shows on web and iPhone alike. */
+
+const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/u;
+
+const sameSource = (left: NukoBotToolSource | undefined, right: NukoBotToolSource | undefined) =>
+  left?.kind === right?.kind &&
+  (left?.kind !== "project" ||
+    (right?.kind === "project" &&
+      left.project.environmentId === right.project.environmentId &&
+      left.project.projectId === right.project.projectId));
+
+export type NukoBotToolRow =
+  | {
+      readonly kind: "skill" | "mcpServer";
+      readonly name: string;
+      readonly from: NukoBotToolSource;
+      readonly check: NukoBotToolCheck | undefined;
+    }
+  | {
+      readonly kind: "secret";
+      readonly name: string;
+      readonly from: undefined;
+      readonly check: NukoBotToolCheck | undefined;
+    };
+
+/** The Bot's names in its own order (skills, servers, secrets), each with its machine's check. */
+export function nukoBotToolRows(
+  tools: NukoBotTools,
+  checks: ReadonlyArray<NukoBotToolCheck> | null | undefined,
+): ReadonlyArray<NukoBotToolRow> {
+  const find = (kind: NukoBotToolCheck["kind"], name: string, from?: NukoBotToolSource) =>
+    checks?.find(
+      (check) => check.kind === kind && check.name === name && sameSource(check.from, from),
+    );
+  return [
+    ...(tools.skills ?? []).map((ref) => ({
+      kind: "skill" as const,
+      name: ref.name,
+      from: ref.from,
+      check: find("skill", ref.name, ref.from),
+    })),
+    ...(tools.mcpServers ?? []).map((ref) => ({
+      kind: "mcpServer" as const,
+      name: ref.name,
+      from: ref.from,
+      check: find("mcpServer", ref.name, ref.from),
+    })),
+    ...(tools.secrets ?? []).map((name) => ({
+      kind: "secret" as const,
+      name,
+      from: undefined,
+      check: find("secret", name),
+    })),
+  ];
+}
+
+/**
+ * What a row shows: at most one fix button this user may press, and a small remove control on
+ * every row they can edit, since removing is editing, not fixing. A row whose fix is Remove gets
+ * no second one.
+ */
+export function nukoBotToolRowActions(
+  row: NukoBotToolRow,
+  options: {
+    readonly activeProviderThreadId: string | null;
+    readonly allowed: Readonly<Record<NukoBotToolFixButton, boolean>>;
+    readonly canEdit: boolean;
+  },
+): { readonly fix: NukoBotToolFixButton | null; readonly remove: boolean } {
+  const button =
+    row.check === undefined
+      ? null
+      : nukoBotToolFixButton(row.check, options.activeProviderThreadId);
+  const fix = button !== null && options.allowed[button] ? button : null;
+  return { fix, remove: options.canEdit && fix !== "remove" };
+}
+
+/** The change that takes one row off the Bot. */
+export const nukoBotToolRowRemoval = (row: NukoBotToolRow): NukoBotToolsChange => ({
+  remove:
+    row.kind === "secret"
+      ? { secrets: [row.name] }
+      : row.kind === "skill"
+        ? { skills: [{ name: row.name, from: row.from }] }
+        : { mcpServers: [{ name: row.name, from: row.from }] },
+});
+
+/** The change that adds a skill or server choice, or a secret by name. */
+export const nukoBotToolAddition = (
+  pick:
+    | { readonly kind: "skill" | "mcpServer"; readonly choice: NukoBotToolChoice }
+    | { readonly kind: "secret"; readonly name: string },
+): NukoBotToolsChange => ({
+  add:
+    pick.kind === "secret"
+      ? { secrets: [pick.name] }
+      : pick.kind === "skill"
+        ? { skills: [{ name: pick.choice.name, from: pick.choice.from }] }
+        : { mcpServers: [{ name: pick.choice.name, from: pick.choice.from }] },
+});
+
+/**
+ * The `nukoBotChain` a Skills & tools edit saves: the new set, and the set the edit started from,
+ * so a save from another device is not undone.
+ */
+export function nukoBotToolsEdit(current: NukoBotTools | undefined, change: NukoBotToolsChange) {
+  const next = nukoBotToolsAfter(current, change);
+  return {
+    tools: nukoBotToolsEmpty(next) ? null : next,
+    toolsBase: current ?? null,
+  };
+}
+
+/** The choices of one kind the Bot has not picked yet, in the inspection's order. */
+export function nukoBotToolPickable(
+  tools: NukoBotTools,
+  kind: "skill" | "mcpServer",
+  choices: ReadonlyArray<NukoBotToolChoice>,
+): ReadonlyArray<NukoBotToolChoice> {
+  const picked = (kind === "skill" ? tools.skills : tools.mcpServers) ?? [];
+  return choices.filter(
+    (choice) =>
+      !picked.some((ref) => ref.name === choice.name && sameSource(ref.from, choice.from)),
+  );
+}
+
+/** A typed search as a secret name the Bot does not have yet, or null. */
+export function nukoBotToolSecretCandidate(query: string, tools: NukoBotTools): string | null {
+  const name = query.trim().toUpperCase();
+  return SECRET_NAME.test(name) && !(tools.secrets ?? []).includes(name) ? name : null;
+}
+
+/**
+ * The line a Bot's model picker shows before a switch to another provider: whether every tool is
+ * ready there, and if not, how many work and the first that needs the user. Null for a Bot with
+ * no tools.
+ */
+export function nukoBotToolsSwitchLine(
+  checks: ReadonlyArray<NukoBotToolCheck>,
+  provider: string,
+  resolve: MFunctionType = mFallback,
+): { readonly allReady: boolean; readonly text: string } | null {
+  if (checks.length === 0) return null;
+  const blocked = checks.filter((check) => check.status !== "ready");
+  const first = blocked[0];
+  if (first === undefined)
+    return {
+      allReady: true,
+      text: resolve(
+        msg(
+          "{count, plural, =1 {Its one tool works on {provider}} other {All {count} tools work on {provider}}}",
+          { count: checks.length, provider },
+        ),
+      ),
+    };
+  const values = {
+    ready: checks.length - blocked.length,
+    name: first.name,
+    provider,
+    more: blocked.length - 1,
+  };
+  const text = (() => {
+    switch (nukoBotToolCheckState(first)) {
+      case "needsSignIn":
+        return msg(
+          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} needs a sign-in on {provider}{more, plural, =0 {} other {, and {more} more}}",
+          values,
+        );
+      case "needsSecret":
+        return msg(
+          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} needs a secret on {provider}{more, plural, =0 {} other {, and {more} more}}",
+          values,
+        );
+      case "notSetUp":
+        return msg(
+          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} is not set up for {provider}{more, plural, =0 {} other {, and {more} more}}",
+          values,
+        );
+      case "programMissing":
+        return msg(
+          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} needs a program installed for {provider}{more, plural, =0 {} other {, and {more} more}}",
+          values,
+        );
+      case "failing":
+        return msg(
+          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} is failing on {provider}{more, plural, =0 {} other {, and {more} more}}",
+          values,
+        );
+      case "notFound":
+        return msg(
+          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} is not found for {provider}{more, plural, =0 {} other {, and {more} more}}",
+          values,
+        );
+      case "cantRun":
+        return msg(
+          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} can't run on {provider}{more, plural, =0 {} other {, and {more} more}}",
+          values,
+        );
+      default:
+        return msg(
+          "{ready, plural, one {{ready} works} other {{ready} work}}, {name} is missing on {provider}{more, plural, =0 {} other {, and {more} more}}",
+          values,
+        );
+    }
+  })();
+  return { allReady: false, text: resolve(text) };
+}

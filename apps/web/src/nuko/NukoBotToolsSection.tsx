@@ -2,10 +2,18 @@ import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   type NukoBotToolFixButton,
-  nukoBotToolFixButton,
   nukoBotToolSecretName,
   nukoBotToolsInspectionKey,
 } from "@t3tools/client-runtime/nuko/bot-chain";
+import {
+  nukoBotToolAddition,
+  nukoBotToolPickable,
+  nukoBotToolRowActions,
+  nukoBotToolRowRemoval,
+  nukoBotToolRows,
+  nukoBotToolSecretCandidate,
+  nukoBotToolsEdit,
+} from "@t3tools/client-runtime/nuko/bot-tools";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -17,11 +25,9 @@ import {
   type NukoBotToolCheck,
   nukoBotToolCheckState,
   type NukoBotToolChoice,
-  type NukoBotTools,
+  type NukoBotToolsChange,
   type NukoBotToolSource,
   type NukoBotToolsInspection,
-  nukoBotToolsAfter,
-  nukoBotToolsEmpty,
   nukoIsBot,
   PROVIDER_DISPLAY_NAMES,
   type ProviderDriverKind,
@@ -78,50 +84,12 @@ import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { botChatEnvironment } from "./botUi/state";
 
 const PICKER_LIMIT = 40;
-const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/u;
-
-type Kind = NukoBotToolCheck["kind"];
-
-const sameSource = (left: NukoBotToolSource | undefined, right: NukoBotToolSource | undefined) =>
-  left?.kind === right?.kind &&
-  (left?.kind !== "project" ||
-    (right?.kind === "project" &&
-      left.project.environmentId === right.project.environmentId &&
-      left.project.projectId === right.project.projectId));
-
-/** The Bot's names in its own order, each with what its machine last said about it. */
-function rowsOf(tools: NukoBotTools, checks: ReadonlyArray<NukoBotToolCheck> | null) {
-  const find = (kind: Kind, name: string, from?: NukoBotToolSource) =>
-    checks?.find(
-      (check) => check.kind === kind && check.name === name && sameSource(check.from, from),
-    );
-  return [
-    ...(tools.skills ?? []).map((ref) => ({
-      kind: "skill" as const,
-      name: ref.name,
-      from: ref.from,
-      check: find("skill", ref.name, ref.from),
-    })),
-    ...(tools.mcpServers ?? []).map((ref) => ({
-      kind: "mcpServer" as const,
-      name: ref.name,
-      from: ref.from,
-      check: find("mcpServer", ref.name, ref.from),
-    })),
-    ...(tools.secrets ?? []).map((name) => ({
-      kind: "secret" as const,
-      name,
-      from: undefined,
-      check: find("secret", name),
-    })),
-  ];
-}
 
 const KIND_ICON = { skill: WrenchIcon, mcpServer: PlugIcon, secret: KeyRoundIcon } as const;
 
 /**
- * The one button a row that needs the user gets: Sign in, Add, Try again or Remove. `button` is
- * already narrowed to what this user may do.
+ * The one fix button a row that needs the user gets: Sign in, Add, Try again or Remove. `button`
+ * is already narrowed to what this user may do.
  */
 function NukoBotToolFix(props: {
   readonly threadRef: ScopedThreadRef;
@@ -333,16 +301,12 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
     );
   };
 
-  const save = (next: NukoBotTools) =>
+  const save = (change: NukoBotToolsChange) =>
     void setChain({
       environmentId: props.threadRef.environmentId,
       input: {
         threadId: props.threadRef.threadId,
-        // The set this edit started from, so a save from another device is not undone.
-        nukoBotChain: {
-          tools: nukoBotToolsEmpty(next) ? null : next,
-          toolsBase: bot.botConfig.tools ?? null,
-        },
+        nukoBotChain: nukoBotToolsEdit(bot.botConfig.tools, change),
       },
     }).then((result) => {
       if (result._tag === "Success") {
@@ -358,26 +322,17 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
       });
     });
 
-  const picked = (kind: "skill" | "mcpServer", choice: NukoBotToolChoice) =>
-    ((kind === "skill" ? tools.skills : tools.mcpServers) ?? []).some(
-      (ref) => ref.name === choice.name && sameSource(ref.from, choice.from),
-    );
   const search = query.trim().toLowerCase();
   const filter = (kind: "skill" | "mcpServer", list: ReadonlyArray<NukoBotToolChoice>) =>
-    list.filter(
+    nukoBotToolPickable(tools, kind, list).filter(
       (choice) =>
-        !picked(kind, choice) &&
-        (search === "" ||
-          choice.name.toLowerCase().includes(search) ||
-          sourceLabel(choice.from).toLowerCase().includes(search)),
+        search === "" ||
+        choice.name.toLowerCase().includes(search) ||
+        sourceLabel(choice.from).toLowerCase().includes(search),
     );
   const skillChoices = filter("skill", inspection.data?.choices.skills ?? []);
   const serverChoices = filter("mcpServer", inspection.data?.choices.mcpServers ?? []);
-  const secretCandidate = query.trim().toUpperCase();
-  const offerSecret =
-    canNameSecrets &&
-    SECRET_NAME.test(secretCandidate) &&
-    !(tools.secrets ?? []).includes(secretCandidate);
+  const secretCandidate = canNameSecrets ? nukoBotToolSecretCandidate(query, tools) : null;
   const shownSkills = skillChoices.slice(0, PICKER_LIMIT);
   const shownServers = serverChoices.slice(0, Math.max(0, PICKER_LIMIT - shownSkills.length));
   const hidden =
@@ -407,7 +362,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
         : check.arrives === "carried"
           ? gt("Through Nuko")
           : null;
-  const rows = rowsOf(tools, inspection.data?.checks ?? null);
+  const rows = nukoBotToolRows(tools, inspection.data?.checks);
   const allowed = {
     signIn: canSignIn,
     messageFirst: canSignIn,
@@ -415,10 +370,6 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
     tryAgain: canTryAgain,
     remove: canWrite,
   } satisfies Record<NukoBotToolFixButton, boolean>;
-  const fixOf = (check: NukoBotToolCheck | undefined) => {
-    const button = check && nukoBotToolFixButton(check, bot.activeProviderThreadId);
-    return button && allowed[button] ? button : null;
-  };
   const missing = rows.filter((row) => row.check?.status === "missing").length;
 
   return (
@@ -474,11 +425,11 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                   placeholder={gt("Search, or type a secret's name")}
                   aria-label={gt("Search skills and MCP servers")}
                 />
-                {offerSecret ? (
+                {secretCandidate !== null ? (
                   <MenuGroup>
                     <MenuItem
                       onClick={() =>
-                        save(nukoBotToolsAfter(tools, { add: { secrets: [secretCandidate] } }))
+                        save(nukoBotToolAddition({ kind: "secret", name: secretCandidate }))
                       }
                     >
                       <KeyRoundIcon className="size-3.5" />
@@ -496,13 +447,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                     {shownSkills.map((choice) => (
                       <MenuItem
                         key={`skill:${choice.name}:${sourceLabel(choice.from)}`}
-                        onClick={() =>
-                          save(
-                            nukoBotToolsAfter(tools, {
-                              add: { skills: [{ name: choice.name, from: choice.from }] },
-                            }),
-                          )
-                        }
+                        onClick={() => save(nukoBotToolAddition({ kind: "skill", choice }))}
                       >
                         <span className="flex min-w-0 items-baseline gap-2">
                           <MenuItemLabel>{choice.name}</MenuItemLabel>
@@ -520,13 +465,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                     {shownServers.map((choice) => (
                       <MenuItem
                         key={`server:${choice.name}:${sourceLabel(choice.from)}`}
-                        onClick={() =>
-                          save(
-                            nukoBotToolsAfter(tools, {
-                              add: { mcpServers: [{ name: choice.name, from: choice.from }] },
-                            }),
-                          )
-                        }
+                        onClick={() => save(nukoBotToolAddition({ kind: "mcpServer", choice }))}
                       >
                         <span className="flex min-w-0 items-baseline gap-2">
                           <MenuItemLabel>{choice.name}</MenuItemLabel>
@@ -536,7 +475,9 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                     ))}
                   </MenuGroup>
                 ) : null}
-                {shownSkills.length === 0 && shownServers.length === 0 && !offerSecret ? (
+                {shownSkills.length === 0 &&
+                shownServers.length === 0 &&
+                secretCandidate === null ? (
                   <MenuGroup>
                     <MenuItem disabled>
                       {inspection.data === null ? <T>Loading…</T> : <T>Nothing matches</T>}
@@ -580,18 +521,12 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
             {rows.map((row) => {
               const Icon = KIND_ICON[row.kind];
               const status = row.check?.status;
-              const fix = fixOf(row.check);
-              const remove = () =>
-                save(
-                  nukoBotToolsAfter(tools, {
-                    remove:
-                      row.kind === "secret"
-                        ? { secrets: [row.name] }
-                        : row.kind === "skill"
-                          ? { skills: [{ name: row.name, from: row.from! }] }
-                          : { mcpServers: [{ name: row.name, from: row.from! }] },
-                  }),
-                );
+              const { fix, remove: removable } = nukoBotToolRowActions(row, {
+                activeProviderThreadId: bot.activeProviderThreadId,
+                allowed,
+                canEdit: canWrite,
+              });
+              const remove = () => save(nukoBotToolRowRemoval(row));
               return (
                 <li
                   key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`}
@@ -651,7 +586,7 @@ export function NukoBotToolsSection(props: { threadRef: ScopedThreadRef }) {
                       />
                     )}
                   </div>
-                  {canWrite && (fix === null || fix === "messageFirst") ? (
+                  {removable ? (
                     <SharedTooltipTrigger
                       render={
                         <ThreadDetailsControl

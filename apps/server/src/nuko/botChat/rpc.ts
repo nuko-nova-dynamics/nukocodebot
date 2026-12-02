@@ -36,7 +36,7 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
     [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: (input: NukoBotToolsInspectInput) =>
       Option.isNone(botTools)
         ? Effect.fail(new NukoBotChatError({ message: "This server can't check Bot tools." }))
-        : botTools.value.inspect({ threadId: input.threadId }),
+        : botTools.value.inspect(input),
     [NUKO_BOT_CHAT_WS_METHODS.workerTools]: (input: NukoBotWorkerToolsInput) =>
       Option.isNone(botTools) ? Effect.succeed({ workers: [] }) : botTools.value.workerTools(input),
     [NUKO_BOT_CHAT_WS_METHODS.addToolSecret]: (input: NukoBotSecretAddInput) =>

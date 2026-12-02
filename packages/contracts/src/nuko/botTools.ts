@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, ThreadId, TrimmedNonEmptyString } from "../baseSchemas.ts";
+import { ProviderInstanceId } from "../providerInstance.ts";
 import { NukoBotProject, nukoSameProject } from "./botProjects.ts";
 
 /**
@@ -184,7 +185,15 @@ export const NukoBotToolChoice = Schema.Struct({
 });
 export type NukoBotToolChoice = typeof NukoBotToolChoice.Type;
 
-export const NukoBotToolsInspectInput = Schema.Struct({ threadId: ThreadId });
+/**
+ * `providerInstanceId`: check the Bot's saved names on that provider instance instead of its own,
+ * as its next session there would get them, without changing anything (the preview before a
+ * switch). An older server drops the field and checks the Bot's own provider.
+ */
+export const NukoBotToolsInspectInput = Schema.Struct({
+  threadId: ThreadId,
+  providerInstanceId: Schema.optional(ProviderInstanceId),
+});
 export type NukoBotToolsInspectInput = typeof NukoBotToolsInspectInput.Type;
 
 /**
@@ -246,6 +255,8 @@ export const NukoBotToolsInspection = Schema.Struct({
   checkedAt: IsoDateTime,
   /** The provider the Bot's sessions run on, such as `claudeAgent` or `codex`. */
   driver: Schema.NullOr(Schema.String),
+  /** The provider instance the checks were made for; absent from older servers. */
+  providerInstanceId: Schema.optional(ProviderInstanceId),
   checks: Schema.Array(NukoBotToolCheck),
   /** Null when every named item is ready: what is missing and why, in one message. */
   refusal: Schema.NullOr(Schema.String),
