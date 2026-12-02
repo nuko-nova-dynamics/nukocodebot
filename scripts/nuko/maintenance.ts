@@ -602,6 +602,7 @@ export async function job(
   } catch (error) {
     fail(error);
     note(result.reason!);
+    observe?.(result);
     if (requestId) atomicJson(NodePath.join(folder, `${requestId}.json`), result);
   }
   if (requestId)

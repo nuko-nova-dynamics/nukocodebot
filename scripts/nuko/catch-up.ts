@@ -61,6 +61,8 @@ const splitFiles = (output: string) => output.split("\0").filter(Boolean);
 
 type Prepared = {
   cycle: string;
+  /** Read by catch-up scripts from before cycles, which discard a merge from another night. */
+  night: string;
   repo: string;
   base: string;
   tips: UpstreamTips;
@@ -79,9 +81,13 @@ await job(
   async ({ result, step, note }) => {
     const allowedMissing = dryRun || sandbox !== undefined;
     result.threadId = threadId;
-    const cycle = catchUpCycle(new Date(result.at));
-    result.cycle = cycle;
     let state = NodeFS.existsSync(stateFile) ? json<Prepared>(stateFile) : undefined;
+    // Verifying and publishing finish the cycle the merge was prepared in, even after it ends.
+    const cycle =
+      (action === "verify" || action === "publish") && state
+        ? state.cycle
+        : catchUpCycle(new Date(result.at));
+    result.cycle = cycle;
     const last = NodeFS.existsSync(lastFile) ? json<Result>(lastFile) : undefined;
     const done = !dryRun && last?.cycle === cycle && last.status !== "skipped";
     if (state && state.repo !== repo)
@@ -172,6 +178,7 @@ await job(
         const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "nightly-"));
         state = {
           cycle,
+          night: result.night,
           repo,
           base,
           tips,
@@ -420,6 +427,9 @@ await job(
     observe: (result) => {
       // A routine run's skip is not recorded in last.json, so the fallback can still try; keep it
       // here so the fallback knows whether the agent it started skipped, failed, or never ran.
+      // A run refused the maintenance lock ends before its task sets these.
+      if (action !== "fallback") result.threadId ??= threadId;
+      result.cycle ??= catchUpCycle(new Date(result.at));
       if (
         !dryRun &&
         result.threadId &&

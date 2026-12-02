@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Exercise the standalone installer with disposable files.
 import * as NodeAssert from "node:assert";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -102,6 +103,7 @@ NodeTest.test("translation catalogs merge by key without hand edits", () => {
     nukoOnly: "Nur Nuko",
     rebrand: "Nuko starten",
     entry: [{ c: "Nuko" }],
+    brandedEntry: ["Nuko ", { c: "starten" }],
   };
   const theirs = {
     kept: "Hallo",
@@ -110,6 +112,7 @@ NodeTest.test("translation catalogs merge by key without hand edits", () => {
     upstreamOnly: "Neu",
     rebrand: "T3 Code starten",
     entry: [{ c: "Upstream" }, { c: "Teil" }],
+    brandedEntry: ["T3 Code ", { c: "starten" }],
   };
   NodeAssert.deepStrictEqual(mergeCatalog(base, ours, theirs), {
     kept: "Hallo",
@@ -120,6 +123,7 @@ NodeTest.test("translation catalogs merge by key without hand edits", () => {
     rebrand: "Nuko starten",
     // JSX entries stay whole.
     entry: [{ c: "Upstream" }, { c: "Teil" }],
+    brandedEntry: ["Nuko ", { c: "starten" }],
     upstreamDropped: "Geändert",
     nukoOnly: "Nur Nuko",
   });
@@ -163,13 +167,14 @@ function catchUpSandbox({ conflict }) {
   );
   const env = { ...process.env };
   delete env.T3CODE_THREAD_ID;
-  const fallback = () =>
+  const phase = (name, extraEnv = {}) =>
     NodeChildProcess.spawnSync(
       process.execPath,
-      [catchUpScript, "fallback", "--sandbox", sandbox, "--repo", repo],
-      { encoding: "utf8", env },
+      [catchUpScript, name, "--sandbox", sandbox, "--repo", repo],
+      { encoding: "utf8", env: { ...env, ...extraEnv } },
     );
-  return { sandbox, fallback, cycle: () => catchUpCycle(new Date()) };
+  const fallback = () => phase("fallback");
+  return { sandbox, phase, fallback, cycle: () => catchUpCycle(new Date()) };
 }
 
 NodeTest.test(
@@ -721,3 +726,21 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("a routine run refused the maintenance lock leaves a skip the timer retries", () => {
+  const { sandbox, phase, cycle } = catchUpSandbox({ conflict: true });
+  try {
+    using lock = new NodeSqlite.DatabaseSync(NodePath.join(sandbox, "maintenance.sqlite"));
+    lock.exec("BEGIN EXCLUSIVE");
+    const started = cycle();
+    const run = phase("prepare", { T3CODE_THREAD_ID: "routine-worker" });
+    NodeAssert.strict.equal(run.status, 0, run.stderr);
+    const attempt = json(NodePath.join(sandbox, "catch-up", "attempt.json"));
+    NodeAssert.strict.equal(attempt.status, "skipped");
+    NodeAssert.strict.equal(attempt.reason, "Another maintenance job is running.");
+    NodeAssert.strict.equal(attempt.threadId, "routine-worker");
+    NodeAssert.ok([started, cycle()].includes(attempt.cycle));
+  } finally {
+    NodeFS.rmSync(sandbox, { recursive: true, force: true });
+  }
+});

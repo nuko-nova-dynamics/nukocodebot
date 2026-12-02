@@ -1,6 +1,6 @@
 # Catching Nuko up to upstream
 
-Nuko catches up once per six-hour cycle (starting at local midnight, 6 AM, noon and 6 PM), so each merge carries a few hours of upstream changes. A timer runs every 30 minutes and does nothing once the cycle's catch-up has finished. The catch-up routine in the Nuko checkout project also runs at 4 AM local time. Its workers use a separate Git worktree. Check the routine's runs on its Bot's page.
+Nuko catches up once per six-hour cycle (starting at local midnight, 6 AM, noon and 6 PM), so each merge carries a few hours of upstream changes. A timer runs every 30 minutes and does nothing once the cycle's catch-up has finished. The catch-up routine in the Nuko checkout project also runs at 4 AM local time. Its workers run the installed scripts in `~/.nuko/maintenance`, the same copy as the timer, since the checkout's files can be older than the running build, and they work in a separate Git worktree. Check the routine's runs on its Bot's page.
 
 ## Resolve a merge
 

@@ -130,23 +130,26 @@ function placeLaunchAgent(jobs: string, label: string) {
 function refreshCatchUpSchedule(build: string) {
   const jobs = NodePath.join(build, "scripts", "nuko");
   if (platform === "linux") {
-    const folder = systemdFolder();
-    if (!NodeFS.existsSync(NodePath.join(folder, "nuko-catch-up.timer"))) return;
-    const stale = ["nuko-catch-up.service", "nuko-catch-up.timer"].filter(
-      (unit) =>
-        !NodeFS.existsSync(NodePath.join(folder, unit)) ||
-        NodeFS.readFileSync(NodePath.join(folder, unit), "utf8") !==
-          NodeFS.readFileSync(NodePath.join(jobs, "systemd", unit), "utf8"),
-    );
-    if (stale.length === 0) return;
-    for (const unit of stale)
-      NodeFS.copyFileSync(NodePath.join(jobs, "systemd", unit), NodePath.join(folder, unit));
-    checked(repo, "systemctl", ["--user", "daemon-reload"]);
-    // A timer someone stopped stays stopped.
-    checked(repo, "systemctl", ["--user", "try-restart", "nuko-catch-up.timer"]);
+    const timer = NodePath.join(systemdFolder(), "nuko-catch-up.timer");
+    if (!NodeFS.existsSync(timer)) return;
+    const previous = NodeFS.readFileSync(timer, "utf8");
+    const next = NodeFS.readFileSync(NodePath.join(jobs, "systemd", "nuko-catch-up.timer"), "utf8");
+    if (previous === next) return;
+    NodeFS.writeFileSync(timer, next);
+    try {
+      checked(repo, "systemctl", ["--user", "daemon-reload"]);
+      // A timer someone stopped stays stopped.
+      checked(repo, "systemctl", ["--user", "try-restart", "nuko-catch-up.timer"]);
+    } catch (error) {
+      // The old file makes the next update try again.
+      NodeFS.writeFileSync(timer, previous);
+      throw error;
+    }
   } else if (platform === "darwin") {
     const label = "com.nukonova.nuko.catch-up";
-    if (NodeFS.existsSync(NodePath.join(launchAgents(), `${label}.plist`)))
+    const domain = `gui/${process.getuid!()}`;
+    // A job someone unloaded stays unloaded; the installer loads it.
+    if (run(repo, "launchctl", ["print", `${domain}/${label}`]).status === 0)
       placeLaunchAgent(jobs, label);
   }
 }

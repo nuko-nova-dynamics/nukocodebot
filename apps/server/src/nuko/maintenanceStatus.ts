@@ -382,14 +382,16 @@ export const deliverMaintenanceFailures = Effect.fn("NukoMaintenance.deliverFail
         const key = `${NUKO_MAINTENANCE_MESSAGE_PREFIX}${suffix}`;
         const id = MessageId.make(key);
         const legacyId = MessageId.make(`${NUKO_MAINTENANCE_MESSAGE_PREFIX}${result.night}`);
+        // Day-keyed notices predate cycles, so they answer only for records without one.
+        const legacyApplies = failed && result.cycle === undefined;
         const messages = yield* projection.getMessagesById(
           chief.id,
-          failed ? [id, legacyId] : [id],
+          legacyApplies ? [id, legacyId] : [id],
         );
         const legacy = messages.get(legacyId);
         const alreadyDelivered =
           messages.get(id)?.role === "user" ||
-          (failed &&
+          (legacyApplies &&
             legacy?.role === "user" &&
             legacy.notification?.summary.startsWith(`Nuko ${result.kind} failed at `) === true);
         if (!alreadyDelivered) {

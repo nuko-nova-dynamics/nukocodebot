@@ -49,10 +49,11 @@ export function mergeCatalog(
   ours: Record<string, unknown>,
   theirs: Record<string, unknown>,
 ) {
-  const rebranded = (text: unknown) =>
-    typeof text === "string"
-      ? text.replaceAll("T3 Code", "Nuko").replaceAll("T3 Connect", "Nuko Connect")
-      : text;
+  // JSX entries hold their text in nested strings, so rebrand the whole entry.
+  const rebranded = (entry: unknown) =>
+    JSON.parse(
+      JSON.stringify(entry).replaceAll("T3 Code", "Nuko").replaceAll("T3 Connect", "Nuko Connect"),
+    );
   return Object.fromEntries(
     [...new Set([...Object.keys(theirs), ...Object.keys(ours)])].flatMap((key) => {
       const [was, mine, upstream] = [base?.[key], ours[key], theirs[key]];
