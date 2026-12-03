@@ -119,10 +119,12 @@ export function make(
     readonly botName?: (threadId: ThreadId) => Effect.Effect<string | undefined>;
     /** How a save to engines that learn in the background runs; it never holds up the tool. */
     readonly background?: (write: Effect.Effect<void>) => Effect.Effect<unknown>;
+    /** The memory eval passes timed engines here. */
+    readonly engines?: ReadonlyArray<MemoryEngine>;
   } = {},
 ): BotMemory["Service"] {
   const { hindsight } = settings;
-  const engines = memoryEngines(settings);
+  const engines = options.engines ?? memoryEngines(settings);
   const isChief = options.isChief ?? isChiefBot;
   const listBots = options.listBots ?? (() => Effect.succeed([]));
   const background = options.background ?? ((write) => Effect.forkDetach(write));

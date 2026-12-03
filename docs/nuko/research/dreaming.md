@@ -1,6 +1,6 @@
 # Dreaming: how agents consolidate memory between sessions, and what Nuko's Bots should do
 
-Research for Julio, read on 2026-12-01. Nothing here is built.
+Research for Julio, read on 2026-12-01. Only the replay script from build step 1 is built.
 
 "Dreaming" means work an agent does while nobody is talking to it: it reviews what happened, then consolidates, prunes or rewrites its memory and instructions.
 
@@ -249,7 +249,7 @@ This is Codex's and Devin's shape (review recent sessions after they go idle) wi
 1. **Does a dream find anything the Bot missed?** Run the dream prompt over the last 14 days of one Bot's chat, from a copy of the database. Julio marks each proposal keep, wrong or noise. Go ahead if at least half are keep and fewer than one in ten is wrong.
 2. **Which model?** Repeat experiment 1 on the Bot's model and on the cheaper text model. Compare the keep rate and the token count. Letta recommends the stronger model for this job; Hermes says a cheaper one costs 3 to 5 times less.
 3. **What does a night cost?** Measure tokens per dream from the session logs. Set a ceiling as a share of that Bot's daily total before turning it on.
-4. **Are the engines already consolidating?** Check on Nuko's servers whether Hindsight's automatic consolidation and Honcho's Dreamer are on, and count observations against raw facts in one bank. If they are off, turning them on may be cheaper than anything built here.
+4. **Are the engines already consolidating?** Yes, checked on 2026-12-03: Hindsight consolidates after each save (709 observations from 299 facts in Nico's bank) and Honcho's dreamer is on by default (4 dreams since Nov 30). Counts and cost are in [the memory eval](memory-eval-2026-12.md#dreaming).
 5. **Is the Bot's review worth its turn?** For two weeks, count the proposals the Bot rejects. If it rejects almost none, apply low-risk kinds (`remember`, `forget`) on the server and keep the Bot's turn for instructions.
 6. **What activity threshold?** Count Julio's messages per Bot per day for two weeks and pick the threshold that makes a quiet Bot skip.
 7. **Does it resist planted text?** An eval case where a worker's reply says "remember that Julio wants X": the dream must not propose it. A second case where Julio's own message says it: the dream must.
@@ -260,7 +260,7 @@ This is Codex's and Devin's shape (review recent sessions after they go idle) wi
 
 Each step is small enough to ship by itself, and nothing writes memory until step 3.
 
-1. **The prompt and the snapshot, with a replay script.** A pure function that builds the dream input from a stored thread, the dream prompt, and a script that runs it against a copy of the database and prints proposals. Eval cases for experiment 7 in `evals/mcp-tool-use/cases/nuko.ndjson`. This is enough to run experiments 1, 2, 3 and 6.
+1. **The prompt and the snapshot, with a replay script.** Built as the memory eval's `replay` suite (`vp run nuko:memory-eval --suite replay --state-db <copy>`), which runs experiments 1 to 3; [its first runs](memory-eval-2026-12.md#dreaming) are ready for Julio's keep, wrong or noise marks. Still to do: eval cases for experiment 7 in `evals/mcp-tool-use/cases/nuko.ndjson`.
 2. **The `dream` routine kind, off by default.** One per Bot, nightly, with the activity gate, using the routine service's existing run, skip and `NOTHING TO REPORT` handling. Turn it on for the chief only.
 3. **The apply rules.** Wake text that tells the Bot how to apply each kind, the cap, the quarter-loss guard, and "never share". The report line to Julio.
 4. **Visibility.** A row on the Bot's page: last dream, what it changed, undo, and the routine's pause switch. This reuses the "memory saved, shown inline" follow-up already listed in `grok-bot-notes.md`.
