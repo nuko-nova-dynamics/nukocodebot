@@ -10,12 +10,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as BotService from "../bots/BotService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 
 /**
  * A link's session ends 30 days after an authenticated call renews it (at most once a day, on the
  * receiving server, which reports the new end in a header this server records). The address probe
- * used here is unauthenticated and never renews a link.
+ * used here is unauthenticated and never renews a link; `renewIdleLinks` makes that call instead.
  */
 export const NukoLinkHealth = Schema.Struct({
   environmentId: Schema.String,
@@ -78,6 +79,56 @@ const readLinkHealth = Effect.fn("Nuko.readLinkHealth")(function* (
   return health;
 });
 
+const DAY_MS = 86_400_000;
+// The receiving server's peer link lifetime and renewal step (EnvironmentAuth): a call moves the
+// end back out to 30 days only once it is a day short, so calling sooner renews nothing.
+const LINK_LIFETIME_MS = 30 * DAY_MS;
+const LINK_RENEWAL_STEP_MS = DAY_MS;
+
+/** Whether one authenticated call now would move a link's end back out. */
+export const linkNeedsRenewal = (expiresAt: DateTime.DateTime, now: number): boolean => {
+  const left = expiresAt.epochMilliseconds - now;
+  return left > 0 && left <= LINK_LIFETIME_MS - LINK_RENEWAL_STEP_MS;
+};
+
+/**
+ * Makes one read on each linked machine whose link that read would renew, about once a day per
+ * link. A link otherwise renews only when a Bot or agent uses it, so a direction nobody used for
+ * 30 days would expire. The peer's reply carries the link's new end, which the call stores here.
+ */
+export const renewIdleLinks = Effect.fn("Nuko.renewIdleLinks")(function* (
+  links: Pick<PeerLinks.PeerLinks["Service"], "names" | "get">,
+  peers: Pick<PeerMcpClient.PeerMcpClient["Service"], "call">,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const stored = yield* Effect.forEach(yield* links.names, (name) => links.get(name.environmentId));
+  const due = stored.flatMap((link) =>
+    Option.isSome(link) && linkNeedsRenewal(link.value.expiresAt, now) ? [link.value] : [],
+  );
+  yield* Effect.forEach(
+    due,
+    (link) =>
+      peers
+        .call({
+          environmentId: link.environmentId,
+          tool: "t3_environment_read",
+          arguments: {},
+          limits: { runtimeMode: "approval-required", interactionMode: "default" },
+          success: Schema.Unknown,
+        })
+        .pipe(
+          // An unreachable or refused link is already on its listing and the chief's warnings.
+          Effect.catchCause((cause) =>
+            Effect.logDebug("Could not renew an idle link.", {
+              environmentId: link.environmentId,
+              cause,
+            }),
+          ),
+        ),
+    { concurrency: 4, discard: true },
+  );
+});
+
 /** What wakes the chief about one link, once per expiry or outage. Null when nothing does. */
 export const linkWarning = (
   link: NukoLinkHealth,
@@ -103,9 +154,18 @@ export const linkWarning = (
   return null;
 };
 
-/** Wakes the chief once for each link that ends soon or has been down a day. */
+/**
+ * Renews idle links on every server, then wakes the chief once for each link that ends soon or has
+ * been down a day.
+ */
 export const checkLinkHealth = Effect.fn("Nuko.checkLinkHealth")(function* () {
   const links = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const peers = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
+  if (Option.isSome(links) && Option.isSome(peers)) {
+    yield* renewIdleLinks(links.value, peers.value).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("Could not renew idle links.", { cause })),
+    );
+  }
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const bots = yield* Effect.serviceOption(BotService.BotService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
