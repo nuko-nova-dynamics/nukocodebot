@@ -58,6 +58,8 @@ describe("nukoMergeGate", () => {
     ["auth", "apps/server/src/provider/CodexChatGptAuth.ts"],
     ["auth", "apps/server/src/auth/RpcAuthorization.ts"],
     ["auth", "apps/desktop/src/linuxSecretStorage.ts"],
+    ["auth", "apps/server/src/mcp/threadAccess.ts"],
+    ["auth", "apps/server/src/peer/PeerClientPairing.ts"],
     ["auth", "apps/web/src/components/LoginForm.tsx"],
     ["database schema", "apps/server/src/persistence/Migrations.ts"],
     ["database schema", "db/0042_saved_cards.sql"],
@@ -232,7 +234,6 @@ describe("nukoMergeGate", () => {
       "apps/server/src/provider/managedRelease.ts",
       "apps/server/src/git/sharedCheckoutGuard.ts",
       "apps/mobile/src/lib/designTokens.ts",
-      "apps/server/src/assets/AssetAccess.ts",
       "apps/web/src/components/settings/SubscriptionList.tsx",
     ]) {
       expect(nukoSensitiveArea(path), path).toBeNull();
@@ -390,8 +391,9 @@ describe("GitHub reads", () => {
       defaultBranch: "main",
       mergeQueue: false,
       baseReports: 1,
+      checksAfter: null,
     });
-    // A deleted base and an unread merge queue are unknowns; checks past the first page fail.
+    // A deleted base and an unread merge queue are unknowns; a second page of checks is read next.
     const sparse = parsePullRequestQuery(
       JSON.stringify({
         data: {
@@ -403,7 +405,7 @@ describe("GitHub reads", () => {
                   {
                     commit: {
                       statusCheckRollup: {
-                        contexts: { pageInfo: { hasNextPage: true }, nodes: [] },
+                        contexts: { pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] },
                       },
                     },
                   },
@@ -414,8 +416,13 @@ describe("GitHub reads", () => {
         },
       }),
     );
-    expect(sparse).toMatchObject({ baseSha: "", baseReports: null, mergeQueue: null });
-    expect(sparse.checks).toEqual([{ name: "checks past the first 100", outcome: "unlisted" }]);
+    expect(sparse).toMatchObject({
+      baseSha: "",
+      baseReports: null,
+      mergeQueue: null,
+      checks: [],
+      checksAfter: "c1",
+    });
 
     const tree = (entry: Record<string, unknown>) =>
       JSON.stringify({ data: { repository: { object: { entries: [entry] } } } });

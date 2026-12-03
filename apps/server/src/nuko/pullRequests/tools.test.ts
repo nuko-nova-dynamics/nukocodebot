@@ -122,6 +122,61 @@ it.effect("sends a billing change to Julio with the proof, and lets a footer fix
   }),
 );
 
+it.effect("reads checks past the first page at the head commit, as gh pr view did", () =>
+  Effect.gen(function* () {
+    const firstPage = JSON.parse(facts) as {
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: Array<{
+                commit: { statusCheckRollup: { contexts: { pageInfo: Record<string, unknown> } } };
+              }>;
+            };
+          };
+        };
+      };
+    };
+    firstPage.data.repository.pullRequest.commits.nodes[0]!.commit.statusCheckRollup.contexts.pageInfo =
+      { hasNextPage: true, endCursor: "c1" };
+    const paged = (conclusion: string) =>
+      withGh((args) => {
+        if (args.some((arg) => arg === `after=c1`)) {
+          return JSON.stringify({
+            data: {
+              repository: {
+                object: {
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "Test 101",
+                          status: "COMPLETED",
+                          conclusion,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+          });
+        }
+        if (args[1] === "graphql" && !args.some((arg) => arg.startsWith("expression="))) {
+          return JSON.stringify(firstPage);
+        }
+        return answers("apps/web/src/components/Footer.tsx")(args);
+      });
+    const green = paged("SUCCESS");
+    assert.isTrue((yield* nukoBotMergeCheckAction(input).pipe(green.provide)).autoMerge);
+    assert.isTrue(green.calls.some((args) => args.includes(`oid=${HEAD}`)));
+    const red = yield* nukoBotMergeCheckAction(input).pipe(paged("FAILURE").provide);
+    assert.include(red.reasons.join(" "), "Test 101 (failure)");
+  }),
+);
+
 it.effect("sends a pull request GitHub cannot show to Julio, with the proof", () =>
   Effect.gen(function* () {
     const result = yield* nukoBotMergeCheckAction(input).pipe(

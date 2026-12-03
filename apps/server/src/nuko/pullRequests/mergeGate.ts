@@ -135,6 +135,9 @@ const AREA_NAMES: ReadonlyArray<{
       "jwt",
       "rbac",
       "acl",
+      // Pairing grants a device access; access files decide who may read or run what.
+      "pairing",
+      "access",
     ]),
   },
   {

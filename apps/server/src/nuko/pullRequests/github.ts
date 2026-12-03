@@ -74,6 +74,14 @@ const MERGE_POLICY_NAME = "nuko-merge.json";
 // A regular file (git mode 100644); the policy is never read through a symlink.
 const REGULAR_FILE_MODE = 0o100644;
 const CHECKS_PAGE = 100;
+// A pull request with more checks than this many pages counts as not passed.
+const CHECKS_MAX_PAGES = 20;
+const CHECK_FIELDS = `pageInfo { hasNextPage endCursor }
+        nodes {
+          __typename
+          ... on CheckRun { name status conclusion }
+          ... on StatusContext { context state }
+        }`;
 
 /** `{ "localChecks": ["vp run check:changed"] }`; anything else counts as no policy. */
 export const parseMergePolicy = (content: string): ReadonlyArray<string> | null => {
@@ -101,16 +109,13 @@ const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
         status { contexts { state } }
       } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${CHECKS_PAGE}) {
-        pageInfo { hasNextPage }
-        nodes {
-          __typename
-          ... on CheckRun { name status conclusion }
-          ... on StatusContext { context state }
-        }
+        ${CHECK_FIELDS}
       } } } } }
     }
   }
 }`;
+
+type CheckFact = { readonly name: string; readonly outcome: string };
 
 /** A check run's conclusion once it completed, else its status; a commit status's state. */
 const checkOutcome = (check: Record<string, unknown>) => {
@@ -122,6 +127,38 @@ const checkOutcome = (check: Record<string, unknown>) => {
 
 const list = (value: unknown) => (Array.isArray(value) ? value.map(record) : []);
 
+/** One page of a check rollup, and the cursor of the next page when there is one. */
+const readChecks = (contexts: Record<string, unknown>) => {
+  const page = record(contexts.pageInfo);
+  return {
+    checks: list(contexts.nodes).map((check) => ({
+      name: text(check.name) || text(check.context) || "check",
+      outcome: checkOutcome(check),
+    })),
+    checksAfter: page.hasNextPage === true ? text(page.endCursor) || null : null,
+  };
+};
+
+// Later pages of the head commit's checks, pinned to that commit.
+const CHECKS_PAGE_QUERY = `query($owner: String!, $repo: String!, $oid: GitObjectID!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    object(oid: $oid) { ... on Commit { statusCheckRollup { contexts(first: ${CHECKS_PAGE}, after: $after) {
+      ${CHECK_FIELDS}
+    } } } }
+  }
+}`;
+
+/** A later page of checks, from CHECKS_PAGE_QUERY. */
+const parseCheckPage = (stdout: string) =>
+  readChecks(
+    record(
+      record(
+        record(record(record(record(JSON.parse(stdout) as unknown).data).repository).object)
+          .statusCheckRollup,
+      ).contexts,
+    ),
+  );
+
 /** Everything the facts need except the file list and Actions settings, from FACTS_QUERY. */
 export const parsePullRequestQuery = (stdout: string) => {
   const repository = record(record(record(JSON.parse(stdout) as unknown).data).repository);
@@ -131,15 +168,7 @@ export const parsePullRequestQuery = (stdout: string) => {
   const rollup = record(
     record(record(list(record(pull.commits).nodes)[0]).commit).statusCheckRollup,
   );
-  const contexts = record(rollup.contexts);
-  const checks = list(contexts.nodes).map((check) => ({
-    name: text(check.name) || text(check.context) || "check",
-    outcome: checkOutcome(check),
-  }));
-  // A check past the first page is unseen, so it counts as not passed rather than as passing.
-  if (record(contexts.pageInfo).hasNextPage === true) {
-    checks.push({ name: `checks past the first ${CHECKS_PAGE}`, outcome: "unlisted" });
-  }
+  const { checks, checksAfter } = readChecks(record(rollup.contexts));
   // Check runs and commit statuses on the base commit: CI outside Actions reports as these.
   const baseReports =
     baseSha === ""
@@ -159,6 +188,7 @@ export const parsePullRequestQuery = (stdout: string) => {
     baseSha,
     changedFiles: count(pull.changedFiles),
     checks,
+    checksAfter,
     defaultBranch: text(record(repository.defaultBranchRef).name),
     mergeQueue: typeof pull.isMergeQueueEnabled === "boolean" ? pull.isMergeQueueEnabled : null,
     baseReports,
@@ -257,11 +287,52 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
             ),
             Effect.orElseSucceed(() => null),
           );
+  // Like `gh pr view`, read every page of checks; one GitHub could not list counts as not passed.
+  const allChecks = Effect.fn("Nuko.pullRequestChecks")(function* (
+    headSha: string,
+    first: { readonly checks: ReadonlyArray<CheckFact>; readonly checksAfter: string | null },
+  ) {
+    const checks = [...first.checks];
+    let after = first.checksAfter;
+    for (let page = 1; after !== null && headSha !== "" && page < CHECKS_MAX_PAGES; page++) {
+      const next = yield* gh
+        .run([
+          "api",
+          "graphql",
+          "-f",
+          `query=${CHECKS_PAGE_QUERY}`,
+          "-f",
+          `owner=${owner}`,
+          "-f",
+          `repo=${repo}`,
+          "-f",
+          `oid=${headSha}`,
+          "-f",
+          `after=${after}`,
+        ])
+        .pipe(
+          Effect.flatMap((stdout) =>
+            Effect.try({
+              try: () => parseCheckPage(stdout),
+              catch: readFailed("gh returned checks Nuko could not read."),
+            }),
+          ),
+        );
+      checks.push(...next.checks);
+      after = next.checksAfter;
+    }
+    if (after !== null) checks.push({ name: "checks GitHub did not list", outcome: "unlisted" });
+    return checks;
+  });
   const withPolicy = query.pipe(
-    Effect.flatMap((facts) =>
-      localChecksPolicy(facts.baseSha).pipe(
-        Effect.map((policy) => ({ ...facts, localChecksPolicy: policy })),
-      ),
+    Effect.flatMap(({ checksAfter, ...facts }) =>
+      Effect.all(
+        [
+          localChecksPolicy(facts.baseSha),
+          allChecks(facts.headSha, { checks: facts.checks, checksAfter }),
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(Effect.map(([policy, checks]) => ({ ...facts, checks, localChecksPolicy: policy }))),
     ),
   );
   const files = gh
