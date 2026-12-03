@@ -69,6 +69,7 @@ import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nu
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
 import { nukoRunLive } from "../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -2730,7 +2731,7 @@ export const layerWithOptions = (
         const busyTurn = <E>(
           input: Pick<
             ProviderAdapter.ProviderAdapterV2TurnInput,
-            "threadId" | "providerThread" | "runOrdinal" | "runId"
+            "threadId" | "providerThread" | "runOrdinal" | "runId" | "appThread" // nuko: appThread
           >,
           run: () => Effect.Effect<void, E>,
         ) =>
@@ -2779,8 +2780,12 @@ export const layerWithOptions = (
                         ),
                   ),
                 ),
-                // nuko: from here the provider can be making this run's calls.
-                () => nukoRunLive(input.threadId, input.runId).pipe(Effect.andThen(run())),
+                // nuko: only once the adapter has handed the provider the turn can a Bot's calls be
+                // this run's; one that comes during any wait before that is an earlier run's.
+                () =>
+                  nukoIsBot(input.appThread, true)
+                    ? run().pipe(Effect.tap(() => nukoRunLive(input.threadId, input.runId)))
+                    : run(),
                 (_, exit) =>
                   Exit.isFailure(exit)
                     ? observeActivity(

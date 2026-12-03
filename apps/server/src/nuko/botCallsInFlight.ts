@@ -1,28 +1,46 @@
 import type { RunId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
 
 /** How long a Bot's next turn waits for the last run's calls to finish before it starts. */
 const NUKO_DRAIN_CAP_MS = 2_000;
 
 type InFlight = { readonly runId: RunId | null; readonly done: Deferred.Deferred<void> };
 
-// Provider MCP clients live for the whole session, so a call says nothing about its run but the
-// run that was active when it arrived.
+// Provider MCP clients live for the whole session, so a call says nothing about its run but when
+// it arrived.
 const calls = new Map<ThreadId, Set<InFlight>>();
-// A run between its drain and its provider turn: the active run already, but its provider has not
-// been asked anything, so a call that arrives now is a late one from an earlier run.
-const starting = new Map<ThreadId, RunId>();
+// Each live mark takes the next number, and a call notes the latest one before it awaits anything:
+// the order of the two, not when the call gets around to checking, decides its run.
+let marks = 0;
+const live = new Map<ThreadId, { readonly runId: RunId; readonly since: number }>();
 
-/** Whether a call stamped with `runId` arrived before that run's provider turn was sent. */
-export const nukoRunNotLive = (threadId: ThreadId, runId: RunId) =>
-  starting.get(threadId) === runId;
+/** When a Bot's call arrived, among the live marks. Read it before the call awaits anything. */
+export const nukoCallArrival = () => marks;
 
-/** The provider is about to get the run's turn: calls from now on can be its own. */
+/**
+ * The provider has taken the run's turn, so calls from now on can be its own. Until then a call is
+ * an earlier run's, even once this run is the thread's active one.
+ */
 export const nukoRunLive = (threadId: ThreadId, runId: RunId) =>
   Effect.sync(() => {
-    if (starting.get(threadId) === runId) starting.delete(threadId);
+    if (live.get(threadId)?.runId !== runId) live.set(threadId, { runId, since: ++marks });
   });
+
+/** The run a call that arrived at `arrival` belongs to: the one live then, while it is the active one. */
+export const nukoCallRun = (
+  threadId: ThreadId,
+  arrival: number,
+  activeRunId: RunId | null | undefined,
+) => {
+  const current = live.get(threadId);
+  return current !== undefined && current.since <= arrival && current.runId === activeRunId
+    ? current.runId
+    : null;
+};
 
 /** Marks a Bot's MCP call in flight for its run; the returned release may run more than once. */
 export const nukoBeginBotCall = (threadId: ThreadId, runId: RunId | null) =>
@@ -38,7 +56,7 @@ export const nukoBeginBotCall = (threadId: ThreadId, runId: RunId | null) =>
     }).pipe(Effect.andThen(Deferred.succeed(call.done, undefined)), Effect.asVoid);
   });
 
-/** Runs a Bot's MCP call as in flight for the run that was active when it arrived. */
+/** Runs a Bot's MCP call as in flight for the run it arrived in. */
 export const nukoTrackBotCall = <A, E, R>(
   threadId: ThreadId,
   runId: RunId | null,
@@ -51,6 +69,21 @@ export const nukoTrackBotCall = <A, E, R>(
   );
 
 /**
+ * Keeps a call in flight until its streamed answer ends, or `limit` at most, since a body nobody
+ * reads never ends. An answer that ends first stops the timer.
+ */
+export const nukoReleaseAfterStream = <A, E, R>(
+  stream: Stream.Stream<A, E, R>,
+  release: Effect.Effect<void>,
+  limit: Duration.Input,
+) =>
+  Effect.forkDetach(Effect.andThen(Effect.sleep(limit), release)).pipe(
+    Effect.map((fallback) =>
+      stream.pipe(Stream.ensuring(Effect.andThen(Fiber.interrupt(fallback), release))),
+    ),
+  );
+
+/**
  * Before a Bot's run starts, waits up to the cap for calls an earlier run started. One still in
  * flight after it straddles the turn change, so its attestation fails.
  */
@@ -59,7 +92,6 @@ export const nukoDrainBotCalls = Effect.fn("Nuko.drainBotCalls")(function* (
   runId: RunId,
   capMs = NUKO_DRAIN_CAP_MS,
 ) {
-  starting.set(threadId, runId);
   const earlier = [...(calls.get(threadId) ?? [])].filter((call) => call.runId !== runId);
   if (earlier.length === 0) return;
   yield* Effect.forEach(earlier, (call) => Deferred.await(call.done), { discard: true }).pipe(

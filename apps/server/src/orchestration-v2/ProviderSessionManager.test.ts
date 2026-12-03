@@ -53,6 +53,9 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { McpInvocationContext } from "../mcp/McpInvocationContext.ts"; // nuko:
+import { nukoCaptureWithThreads } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
 import {
   CodexProviderCapabilitiesV2,
   normalizeCodexThreadLoadModelSelection,
@@ -6824,5 +6827,135 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
       delegatedBy: ThreadId.make("thread-provider-session-manager-parent"),
     });
     assert.isTrue(child?.capabilities?.has("device"));
+  }),
+);
+
+// nuko: a Bot's call is its run's only once the adapter has handed the provider the turn.
+it.effect("credits a Bot's call to a run only after its provider has taken the turn", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const holds = yield* Ref.make<{
+      readonly at: "settings" | "adapter";
+      readonly reached: Deferred.Deferred<void>;
+      readonly release: Deferred.Deferred<void>;
+    } | null>(null);
+    const hold = (at: "settings" | "adapter") =>
+      Ref.getAndUpdate(holds, (current) => (current?.at === at ? null : current)).pipe(
+        Effect.flatMap((current) =>
+          current?.at === at
+            ? Deferred.succeed(current.reached, undefined).pipe(
+                Effect.andThen(Deferred.await(current.release)),
+              )
+            : Effect.void,
+        ),
+      );
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const bot = ThreadId.make("thread-provider-session-manager-bot-live");
+      const providerSessionId = idAllocator.derive.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: bot, now })],
+      });
+      const runtime = yield* manager.open({
+        threadId: bot,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const appThread = {
+        ...(yield* projectionStore.getThreadProjection(bot)).thread,
+        botConfig: { enabled: true as const, muteChildren: false },
+      };
+      const runOf = (ordinal: number) => idAllocator.derive.run({ threadId: bot, ordinal });
+      const startTurn = (ordinal: number) =>
+        Effect.gen(function* () {
+          const runId = runOf(ordinal);
+          return yield* runtime.startTurn({
+            appThread,
+            threadId: bot,
+            runId,
+            runOrdinal: ordinal,
+            providerTurnOrdinal: ordinal,
+            attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+            rootNodeId: idAllocator.derive.rootNode({ runId }),
+            providerThread: makeProviderThread({
+              idAllocator,
+              threadId: bot,
+              providerSessionId,
+              now,
+            }),
+            message: {
+              createdBy: "user",
+              creationSource: "web",
+              messageId: yield* idAllocator.allocate.message({ threadId: bot, ordinal }),
+              text: "turn",
+              attachments: [],
+            },
+            modelSelection,
+            runtimePolicy,
+          });
+        });
+      const scope = {
+        environmentId: EnvironmentId.make("environment-bot-live"),
+        capabilities: new Set<never>(),
+        issuedAt: 0,
+        requestNamespace: "test",
+        thread: { bot: true, threadId: bot, providerSessionId, providerInstanceId: "codex" },
+        client: undefined,
+      } as unknown as McpInvocationContext["Service"];
+      // A Bot's MCP call, as the intake runs it, while `active` is the thread's active run.
+      const callIn = (active: RunId) =>
+        nukoCaptureWithThreads({
+          getThreadShell: () => Effect.succeed({ activeRunId: active }),
+        } as unknown as Parameters<typeof nukoCaptureWithThreads>[0])(
+          "t3_thread_send",
+          Effect.serviceOption(McpInvocationContext).pipe(
+            Effect.map((context) => Option.getOrUndefined(context)?.nukoCallerRun?.id ?? null),
+          ),
+        ).pipe(Effect.provideService(McpInvocationContext, scope));
+
+      yield* startTurn(1);
+      assert.equal(yield* callIn(runOf(1)), runOf(1));
+      for (const [ordinal, at] of [
+        [2, "settings"],
+        [3, "adapter"],
+      ] as const) {
+        const reached = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        yield* Ref.set(holds, { at, reached, release });
+        // As the turn start does right before it starts a Bot's run.
+        yield* nukoDrainBotCalls(bot, runOf(ordinal));
+        const starting = yield* startTurn(ordinal).pipe(Effect.forkChild);
+        yield* Deferred.await(reached);
+        // The new run is active, but its provider has no turn yet: this call is the last run's.
+        assert.isNull(yield* callIn(runOf(ordinal)), at);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(starting);
+        assert.equal(yield* callIn(runOf(ordinal)), runOf(ordinal), at);
+      }
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          startTurn: hold("adapter"),
+          serverSettingsLayer: Layer.effect(
+            ServerSettings.ServerSettingsService,
+            Effect.gen(function* () {
+              const service = yield* ServerSettings.ServerSettingsService;
+              return ServerSettings.ServerSettingsService.of({
+                ...service,
+                getSettings: hold("settings").pipe(Effect.andThen(service.getSettings)),
+              });
+            }),
+          ).pipe(Layer.provide(ServerSettings.layerTest())),
+        }),
+      ),
+    );
   }),
 );

@@ -27,7 +27,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { holdsSecretValue } from "./memory/secrets.ts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
-import { nukoRunNotLive, nukoTrackBotCall } from "./botCallsInFlight.ts";
+import { nukoCallArrival, nukoCallRun, nukoTrackBotCall } from "./botCallsInFlight.ts";
 
 const jsonLine = (value: unknown): string =>
   JSON.stringify(value).replace(
@@ -496,8 +496,8 @@ const recentPersonInput = Effect.fn("Nuko.recentPersonInput")(function* (
 });
 
 /**
- * The one attestation for a Bot's call. The call carries the run that was active when it arrived
- * (nukoCaptureWithThreads); this reads that run only while it is still the active one, so a call
+ * The one attestation for a Bot's call. The call carries the run its provider had taken when it
+ * arrived (nukoCaptureWithThreads); this reads that run only while it is still the active one, so a call
  * that straddles a turn change gets nothing. Provider MCP clients live for the whole session, so
  * the arrival stamp is the only link from a call to its run.
  */
@@ -677,16 +677,14 @@ export const nukoCaptureWithThreads = (threads: BotTurnThreads | undefined) =>
         : effect;
     if (threads === undefined) return call;
     return Effect.gen(function* () {
+      const arrival = nukoCallArrival();
       const context = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       if (context._tag === "None" || context.value.thread?.bot !== true) return yield* call;
       const scope = context.value;
       const threadId = context.value.thread.threadId;
-      // Stamped on arrival: the run active now is the one this call belongs to.
       const enteredAt = yield* Clock.currentTimeMillis;
       const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-      const active = shell?.activeRunId ?? null;
-      // A call that arrives before the active run's provider turn is a late one from an earlier run.
-      const runId = active === null || nukoRunNotLive(threadId, active) ? null : active;
+      const runId = nukoCallRun(threadId, arrival, shell?.activeRunId);
       return yield* nukoTrackBotCall(
         threadId,
         runId,

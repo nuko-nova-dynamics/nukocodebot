@@ -3,10 +3,11 @@ import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
-import { nukoDrainBotCalls, nukoTrackBotCall } from "./botCallsInFlight.ts";
+import { nukoDrainBotCalls, nukoReleaseAfterStream, nukoTrackBotCall } from "./botCallsInFlight.ts";
 
 const bot = ThreadId.make("nico");
 const previous = RunId.make("previous");
@@ -47,5 +48,19 @@ it.effect("does not wait for the new run's own calls", () =>
     yield* Effect.yieldNow;
     yield* nukoDrainBotCalls(bot, next);
     yield* Fiber.interrupt(call);
+  }),
+);
+
+it.effect("stops the fallback timer once the answer has streamed back", () =>
+  Effect.gen(function* () {
+    let releases = 0;
+    const release = Effect.sync(() => {
+      releases += 1;
+    });
+    const answer = yield* nukoReleaseAfterStream(Stream.make("a", "b"), release, "2 minutes");
+    yield* Stream.runDrain(answer);
+    expect(releases).toBe(1);
+    yield* TestClock.adjust("2 minutes");
+    expect(releases).toBe(1);
   }),
 );

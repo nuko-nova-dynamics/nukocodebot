@@ -11,7 +11,9 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Fiber from "effect/Fiber";
 import { HttpClient, HttpClientResponse, HttpRouter } from "effect/http";
+import { it as effectIt } from "@effect/vitest";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -27,6 +29,7 @@ import {
   routeLayer,
 } from "./mcpProxy.ts";
 import { OWNER_INSTRUCTION_LIFETIME_MS, ownerInstructionKeyFromSeed } from "./ownerInstruction.ts";
+import { nukoDrainBotCalls, nukoRunLive } from "../botCallsInFlight.ts";
 
 const SEED = new Uint8Array(32).fill(7);
 const PUBLIC_KEY = ownerInstructionKeyFromSeed(SEED).publicKey;
@@ -124,7 +127,12 @@ const fixture = (input: {
   readonly runChangesDuringLookup?: boolean;
   /** Julio's next run takes over while the signing key loads. */
   readonly runChangesDuringKeyLoad?: boolean;
+  /** Behest's answers stream without end. */
+  readonly endlessAnswers?: boolean;
+  /** The Bot's thread, when its calls in flight must not mix with other tests'. */
+  readonly thread?: ThreadId;
 }) => {
+  const thread = input.thread ?? bot;
   let activeRunId = runId;
   const starter = input.starter ?? julio;
   const messages = input.steer === undefined ? [starter] : [starter, input.steer];
@@ -144,23 +152,29 @@ const fixture = (input: {
         request,
         request.url.endsWith("/api/v1/me")
           ? Response.json({ agent: { id: AGENT_ID } })
-          : Response.json({
-              jsonrpc: "2.0",
-              id: 1,
-              result: { content: [{ type: "text", text: "exit code: 0 (done)" }] },
-            }),
+          : input.endlessAnswers === true
+            ? new Response(new ReadableStream(), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            : Response.json({
+                jsonrpc: "2.0",
+                id: 1,
+                result: { content: [{ type: "text", text: "exit code: 0 (done)" }] },
+              }),
       );
     }),
   );
   const { handler, dispose } = HttpRouter.toWebHandler(
     routeLayer.pipe(
+      // Its provider has taken the run's turn.
+      Layer.provideMerge(Layer.effectDiscard(nukoRunLive(thread, runId))),
       Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, client)),
       Layer.provideMerge(
         Layer.mock(McpSessionRegistry.McpSessionRegistry)({
           resolve: (token) =>
             Effect.succeed(
               token === SESSION_TOKEN
-                ? ({ thread: { threadId: bot, bot: input.isBot ?? true } } as never)
+                ? ({ thread: { threadId: thread, bot: input.isBot ?? true } } as never)
                 : undefined,
             ),
         }),
@@ -171,7 +185,7 @@ const fixture = (input: {
             Effect.sync(
               () =>
                 ({
-                  id: bot,
+                  id: thread,
                   projectId: ProjectId.make("home"),
                   activeRunId,
                   botConfig: {},
@@ -231,9 +245,17 @@ const fixture = (input: {
         }),
       }),
     );
+  /** The session's event stream, which an MCP client opens once and keeps. */
+  const listen = () =>
+    handler(
+      new Request(sessionUrl, {
+        method: "GET",
+        headers: { authorization: `Bearer ${SESSION_TOKEN}`, accept: "text/event-stream" },
+      }),
+    );
   const mcpCall = () =>
     upstream.find(({ url }) => url === (input.upstreamUrl ?? "https://atmybehest.com/mcp"));
-  return { call, mcpCall, upstream };
+  return { call, listen, mcpCall, upstream };
 };
 
 describe("Behest MCP proxy", () => {
@@ -337,6 +359,28 @@ describe("Behest MCP proxy", () => {
     expect((await call()).status).toBe(200);
     expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
   });
+
+  effectIt.effect(
+    "counts a call as in flight until its answer ends, but not the session's event stream",
+    () =>
+      Effect.gen(function* () {
+        const thread = ThreadId.make("streaming-bot");
+        const { call, listen } = fixture({ endlessAnswers: true, thread });
+        const drainNow = Effect.gen(function* () {
+          const drain = yield* nukoDrainBotCalls(thread, RunId.make("next")).pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          const done = drain.pollUnsafe() !== undefined;
+          yield* Fiber.interrupt(drain);
+          return done;
+        });
+        const events = yield* Effect.promise(listen);
+        expect(events.status).toBe(200);
+        expect(yield* drainNow).toBe(true);
+        const answer = yield* Effect.promise(() => call());
+        expect(yield* drainNow).toBe(false);
+        yield* Effect.promise(() => Promise.all([events.body?.cancel(), answer.body?.cancel()]));
+      }),
+  );
 
   it("looks the agent up once for calls with the same token", async () => {
     const { call, upstream } = fixture({});

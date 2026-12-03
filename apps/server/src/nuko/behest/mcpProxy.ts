@@ -2,7 +2,7 @@
 /**
  * A Bot's Behest MCP server, reached through this server. Provider processes keep their MCP
  * clients for the whole session, so a per-turn header cannot ride on the Bot's own connection.
- * The proxy signs an owner instruction for each call whose thread's active run Julio's own message
+ * The proxy signs an owner instruction for each call that arrived in a run Julio's own message
  * started, and adds it with the agent token, so neither reaches the model.
  */
 import * as NodeCrypto from "node:crypto";
@@ -17,7 +17,6 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import {
   HttpClient,
   HttpClientRequest,
@@ -35,7 +34,12 @@ import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOwnerMessage } from "../botTurnNote.ts";
-import { nukoBeginBotCall, nukoRunNotLive } from "../botCallsInFlight.ts";
+import {
+  nukoBeginBotCall,
+  nukoCallArrival,
+  nukoCallRun,
+  nukoReleaseAfterStream,
+} from "../botCallsInFlight.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
 import { BEHEST_HOST, findBehestServer } from "../watchers/sources.ts";
 import { loadOwnerInstructionKey } from "./ownerInstruction.ts";
@@ -222,6 +226,7 @@ const DROPPED_RESPONSE_HEADERS = new Set([
 ]);
 
 const handler = Effect.gen(function* () {
+  const arrival = nukoCallArrival();
   const request = yield* HttpServerRequest.HttpServerRequest;
   // Only provider processes call this; refuse browsers as /mcp does.
   if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
@@ -231,17 +236,14 @@ const handler = Effect.gen(function* () {
   if (scope?.thread.bot !== true) return HttpServerResponse.empty({ status: 401 });
   const threadId = scope.thread.threadId;
   const threads = yield* ThreadManagement.ThreadManagementService;
-  // Stamped on arrival: the run active now is the one this call belongs to.
   const enteredAt = yield* Clock.currentTimeMillis;
   const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-  const run =
-    shell?.activeRunId == null ||
-    shell.botConfig == null ||
-    nukoRunNotLive(threadId, shell.activeRunId)
-      ? null
-      : { id: shell.activeRunId, enteredAt };
-  // In flight until Behest's whole answer has streamed back, not only its headers.
-  const release = yield* nukoBeginBotCall(threadId, run?.id ?? null);
+  const runId = shell?.botConfig == null ? null : nukoCallRun(threadId, arrival, shell.activeRunId);
+  const run = runId === null ? null : { id: runId, enteredAt };
+  // A POST carries a call, in flight until Behest's whole answer has streamed back. A GET is the
+  // session's event stream, which outlives every turn.
+  const release =
+    request.method === "POST" ? yield* nukoBeginBotCall(threadId, runId) : Effect.void;
   return yield* proxied(request, threadId, run, release).pipe(Effect.onError(() => release));
 }).pipe(
   Effect.catchCause(() =>
@@ -309,11 +311,11 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
   for (const [name, value] of Object.entries(response.headers)) {
     if (!DROPPED_RESPONSE_HEADERS.has(name) && value !== undefined) responseHeaders[name] = value;
   }
-  // A HEAD answer has no body to stream, and a body nobody reads never ends: neither keeps the call
-  // in flight past a short wait.
-  if (method === "HEAD") yield* release;
-  else yield* Effect.forkDetach(Effect.andThen(Effect.sleep(STREAM_HOLD_LIMIT), release));
-  return HttpServerResponse.stream(response.stream.pipe(Stream.ensuring(release)), {
+  const body =
+    method === "POST"
+      ? yield* nukoReleaseAfterStream(response.stream, release, STREAM_HOLD_LIMIT)
+      : response.stream;
+  return HttpServerResponse.stream(body, {
     status: response.status,
     headers: responseHeaders,
     ...(responseHeaders["content-type"] ? { contentType: responseHeaders["content-type"] } : {}),

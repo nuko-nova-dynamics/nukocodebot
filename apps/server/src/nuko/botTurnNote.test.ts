@@ -16,7 +16,7 @@ import { expect } from "vite-plus/test";
 
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
-import { nukoDrainBotCalls, nukoRunLive } from "./botCallsInFlight.ts";
+import { nukoRunLive } from "./botCallsInFlight.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
   nukoAgentPrompt,
@@ -251,6 +251,7 @@ it.effect(
       const { nukoCallerRun: _run, ...unstamped } = scope;
       // Julio's message starts the run as soon as the last one stops; the Bot calls a second later.
       yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
+      yield* nukoRunLive(caller.id, typed.runId!);
       const metadata = yield* nukoCaptureWithThreads(service)(
         "t3_thread_send",
         nukoBotTurn(service, caller),
@@ -265,18 +266,21 @@ it.effect(
 );
 
 it.effect(
-  "withholds approval from a late call that arrives before the new run's provider turn",
+  "withholds approval from a late call that arrived before Julio's run had its provider turn",
   () =>
     Effect.gen(function* () {
-      const service = threads(typed);
+      yield* nukoRunLive(caller.id, RunId.make("old"));
+      // Julio's run is active; its provider takes the turn while the late call reads the thread.
+      const service = {
+        ...threads(typed),
+        getThreadShell: () =>
+          nukoRunLive(caller.id, typed.runId!).pipe(Effect.as({ activeRunId: typed.runId })),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"];
       const { nukoCallerRun: _run, ...unstamped } = scope;
       const call = nukoCaptureWithThreads(service)("t3_thread_send", nukoBotTurn(service, caller));
       yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
-      // Julio's run is active and drained, but its provider has not been sent the turn yet.
-      yield* nukoDrainBotCalls(caller.id, typed.runId!);
       const late = yield* call.pipe(Effect.provideService(McpInvocationContext, unstamped));
       expect(render(late)).toContain("The server could not attest which run made this call.");
-      yield* nukoRunLive(caller.id, typed.runId!);
       const own = yield* call.pipe(Effect.provideService(McpInvocationContext, unstamped));
       expect(render(own)).toContain(typed.text);
     }),
