@@ -271,7 +271,7 @@ export const WatchPullRequestResult = Schema.Struct({
 export type WatchPullRequestResult = typeof WatchPullRequestResult.Type;
 
 export const alreadyEndedWatchNext = (state: "merged" | "closed") =>
-  `This PR is already ${state}, so there is nothing to watch. Report that and end your turn.`;
+  `This PR is already ${state}, so there is nothing to watch. First do what you were going to do when it ${state}, such as a recheck after a merge; then report that and end your turn.`; // nuko: a Bot rechecks a merge
 
 export const CHECKS_ALREADY_PASSED_WATCH_NEXT =
   "Checks already pass on this head, so no wake will come for them. Act on that now; the watch still wakes you on later changes.";

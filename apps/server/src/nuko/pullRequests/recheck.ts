@@ -43,6 +43,8 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   readonly headSha: string;
   readonly baseSha: string;
   readonly baseRef: string;
+  /** The method the Bot passed to pull_request_merge; a squash sits right on the base it met. */
+  readonly method?: "merge" | "squash" | "rebase" | undefined;
 }) {
   const match = PULL_URL.exec(input.pullRequestUrl.trim());
   if (match === null) {
@@ -114,10 +116,11 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
     return { ...result, baseMoved: false } satisfies MergeRecheck;
   }
   // One parent that is not the checked commit: a squash onto a moved base, or a rebase of several
-  // commits, which this cannot tell apart; a single-commit pull request has no such doubt.
+  // commits, which the history alone cannot tell apart. A single-commit pull request, or one the
+  // Bot squash-merged, has no such doubt.
   const commits = typeof pull.commits === "number" ? pull.commits : 0;
   // Unknown has no list: the commits under it may be the pull request's own, rebased.
-  if (parents.length === 1 && commits !== 1) return result;
+  if (parents.length === 1 && commits !== 1 && input.method !== "squash") return result;
   const compare = yield* json([
     "api",
     `repos/${owner}/${repo}/compare/${input.baseSha}...${onto}`,

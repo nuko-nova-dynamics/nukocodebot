@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, PullRequestMergeMethod } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
@@ -85,6 +85,16 @@ const MergeRecheckParameters = Schema.Struct({
     description: "pullRequest.baseSha from the t3_bot_merge_check that allowed the merge.",
   }),
   baseRef: Text.annotate({ description: "pullRequest.baseRef from that same check." }),
+  method: Schema.optional(
+    PullRequestMergeMethod.annotate({
+      description: "The method you passed to pull_request_merge.",
+    }),
+  ),
+  merged: Schema.optional(
+    Schema.Boolean.annotate({
+      description: 'true when pull_request_merge answered state "merged".',
+    }),
+  ),
 });
 
 export const NukoBotMergeRecheck = Tool.make("t3_bot_merge_recheck", {
@@ -191,7 +201,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     reasons: gate.reasons,
     proof: input.proof,
     next: gate.autoMerge
-      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with headSha, baseSha and baseRef before you report it merged. Report merged, installed and verified as separate states, with the proof."
+      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states, with the proof."
       : WAITS_FOR_JULIO,
   };
 });
@@ -212,6 +222,19 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
   input: typeof MergeRecheckParameters.Type,
 ) {
   const read = yield* mergeRecheck(input).pipe(Effect.result);
+  // pull_request_merge already confirmed the merge: a failed read leaves only its checks unknown.
+  if (read._tag === "Failure" && input.merged === true) {
+    return {
+      merged: true,
+      mergeCommit: null,
+      mergedInto: null,
+      mergedHead: null,
+      baseMoved: null,
+      landedBetween: [],
+      landedCount: 0,
+      next: `It merged (pull_request_merge said so), but GitHub could not be read (${read.failure.message}), so its base and head are not checked. Run t3_bot_merge_recheck again shortly with the same arguments; if it still fails, report it merged with its base and head unverified, and tell Julio.`,
+    };
+  }
   if (read._tag === "Failure") {
     return {
       merged: null,
@@ -225,10 +248,17 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
     };
   }
   const { intoCheckedBranch, headIsApproved, baseRewritten, ...shown } = read.success;
+  if (!shown.merged && input.merged === true) {
+    return {
+      ...shown,
+      merged: true,
+      next: "pull_request_merge said it merged, but GitHub does not show it yet. Run t3_bot_merge_recheck again shortly with the same arguments; if GitHub still disagrees, report it merged with its base and head unverified, and tell Julio.",
+    };
+  }
   if (!shown.merged) {
     return {
       ...shown,
-      next: 'It has not merged yet; it may be in a merge queue. Report it not merged, call watch_pull_request on it with until "merged", and when it merges run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef. If the watch answers that it already merged, run that recheck right away.',
+      next: 'It has not merged yet; it may be in a merge queue. Report it not merged, call watch_pull_request on it with until "merged", and when it merges run t3_bot_merge_recheck again with the same headSha, baseSha, baseRef and method, and merged true. If the watch answers that it already merged, run that recheck right away, before you end your turn.',
     };
   }
   if (intoCheckedBranch === false) {

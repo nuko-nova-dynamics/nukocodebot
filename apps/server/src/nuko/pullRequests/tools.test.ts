@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { NukoGh, NukoGhError } from "./github.ts";
+import { alreadyEndedWatchNext } from "../../mcp/toolkits/pullRequests/tools.ts";
 import { nukoBotMergeCheckAction, nukoBotMergeRecheckAction } from "./tools.ts";
 
 const BASE = "b".repeat(40);
@@ -201,10 +202,13 @@ it.effect(
       assert.isFalse(queued.merged);
       assert.include(
         queued.next,
-        "run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef",
+        "run t3_bot_merge_recheck again with the same headSha, baseSha, baseRef and method",
       );
       assert.include(queued.next, 'watch_pull_request on it with until "merged"');
-      assert.include(queued.next, "already merged, run that recheck right away");
+      assert.include(
+        queued.next,
+        "already merged, run that recheck right away, before you end your turn",
+      );
 
       const down = yield* nukoBotMergeRecheckAction(recheck).pipe(
         Effect.provideService(NukoGh, {
@@ -286,3 +290,52 @@ it.effect("keeps a merge GitHub confirmed before it named the merge commit", () 
     assert.notInclude(result.next, "watch_pull_request");
   }),
 );
+
+it.effect("judges a squash of several commits by the commit it sits on", () =>
+  Effect.gen(function* () {
+    const squash = (answer: (args: ReadonlyArray<string>) => string) =>
+      nukoBotMergeRecheckAction({ ...recheck, method: "squash" }).pipe(withGh(answer).provide);
+    // Two commits squashed right onto the checked base: clean.
+    const onBase = yield* squash(merged({ [MERGE]: [BASE] }, { commits: 2 }));
+    assert.isFalse(onBase.baseMoved);
+    assert.include(onBase.next, "Report it merged");
+    // Main moved first: the squash sits on the new base, and what landed is listed.
+    const moved = yield* squash(merged({ [MERGE]: [LANDED] }, { commits: 2 }));
+    assert.isTrue(moved.baseMoved);
+    assert.deepStrictEqual(moved.landedBetween, [
+      { sha: LANDED.slice(0, 12), title: "fix: other change" },
+    ]);
+    // Without the method, the same history may be a rebase: unknown, to Julio.
+    const unsure = yield* run(merged({ [MERGE]: [LANDED] }, { commits: 2 }));
+    assert.isNull(unsure.baseMoved);
+  }),
+);
+
+it.effect("keeps a merge pull_request_merge confirmed when GitHub can't confirm it yet", () =>
+  Effect.gen(function* () {
+    const confirmed = { ...recheck, merged: true };
+    const down = yield* nukoBotMergeRecheckAction(confirmed).pipe(
+      Effect.provideService(NukoGh, {
+        run: () => Effect.fail(new NukoGhError({ message: "gh failed: HTTP 503" })),
+      }),
+    );
+    assert.isTrue(down.merged);
+    assert.include(down.next, "report it merged with its base and head unverified");
+    assert.notInclude(down.next, "do not report it merged");
+    // GitHub lags behind the merge it just made: still merged, check again.
+    const lagging = yield* nukoBotMergeRecheckAction(confirmed).pipe(
+      withGh(merged({}, { merged: false })).provide,
+    );
+    assert.isTrue(lagging.merged);
+    assert.include(lagging.next, "GitHub does not show it yet");
+    assert.notInclude(lagging.next, "watch_pull_request");
+  }),
+);
+
+it("has a watch on a pull request that already merged finish its recheck first", () => {
+  // The recheck says to watch a queued merge; if it merged in between, the watch registers no
+  // wake, so its answer must not end the turn before the recheck runs.
+  const next = alreadyEndedWatchNext("merged");
+  assert.include(next, "First do what you were going to do when it merged");
+  assert.include(next, "recheck after a merge");
+});
