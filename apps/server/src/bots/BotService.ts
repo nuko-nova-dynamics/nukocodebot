@@ -3,6 +3,8 @@ import {
   makeWorkerHeldEnds,
   openWorkerDeliveryOwners,
 } from "../nuko/workerHeldEnds.ts";
+import { restartContinuationState } from "../nuko/restartContinuation.ts"; // nuko:
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts"; // nuko:
 import { isUndeliveredMailboxSteer } from "../orchestration-v2/NotificationMailbox.ts";
 import { SqlClient } from "effect/sql/SqlClient";
 import {
@@ -394,6 +396,15 @@ const make = Effect.gen(function* () {
   const heldEnds = makeWorkerHeldEnds(sql);
   const delegatedEndChecks = new Map<ThreadId, number>();
   const recovering = new Set<ThreadId>();
+  // nuko: ends of runs a restart cut, held while Nuko continues them; the continuation's end wakes.
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const continuedEnds = new Map<RunId, Extract<MilestoneEvent, { type: "thread.run_settled" }>>();
+  const continuationPending = (runId: RunId) =>
+    restartContinuationState(runId).pipe(
+      Effect.provideService(EffectOutbox.EffectOutboxV2, outbox),
+      Effect.map((state) => state === "pending"),
+      Effect.orElseSucceed(() => false),
+    );
   const startedAt = yield* Clock.currentTimeMillis;
   const settlements = (yield* Semaphore.make(1)).withPermits(1);
   const lock = yield* Semaphore.make(1);
@@ -1044,6 +1055,15 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
         );
       }
+      // nuko: the worker has not stopped: Nuko continues the run, and the continuation ends it.
+      if (
+        event.type === "thread.run_settled" &&
+        event.outcome !== "completed" &&
+        (yield* continuationPending(event.runId))
+      ) {
+        continuedEnds.set(event.runId, event);
+        return;
+      }
       const leaderId = thread?.groupedUnderThreadId;
       const settledThread = event.type === "thread.run_settled" ? event.threadId : null;
       const staged = settledThread === null ? undefined : yield* heldEnds.get(settledThread);
@@ -1259,13 +1279,20 @@ const make = Effect.gen(function* () {
           return undefined;
         }
         const shell = yield* threads.getThreadShell(threadId);
+        // nuko: a restart cut its background work or a later turn, and Nuko continues the worker.
+        const continuing =
+          (yield* continuationPending(staged.runId)) ||
+          (shell?.latestRunId != null &&
+            shell.latestRunId !== staged.runId &&
+            (yield* continuationPending(shell.latestRunId)));
         if (
-          shell !== null &&
-          (workerStillWorking({
-            ...shell,
-            pendingBackgroundTasks: shell.pendingBackgroundTasks ?? [],
-          }) ||
-            (yield* awaitsDelegatedReply(threadId, staged.runId, staged.completedAt)))
+          continuing ||
+          (shell !== null &&
+            (workerStillWorking({
+              ...shell,
+              pendingBackgroundTasks: shell.pendingBackgroundTasks ?? [],
+            }) ||
+              (yield* awaitsDelegatedReply(threadId, staged.runId, staged.completedAt))))
         ) {
           if (staged.held !== 1) yield* heldEnds.hold(threadId, staged.runId);
           return undefined;
@@ -1312,6 +1339,22 @@ const make = Effect.gen(function* () {
           const event = yield* workerEnd(threadId);
           if (event !== undefined) yield* settle(event);
         }).pipe(Effect.ensuring(Effect.sync(() => recovering.delete(threadId))));
+      }
+      // nuko: Nuko gave up continuing a cut run, so it ended after all: interrupted.
+      if (mode !== "retry") return;
+      for (const [runId, event] of continuedEnds) {
+        if (yield* continuationPending(runId)) continue;
+        continuedEnds.delete(runId);
+        if (event.threadId === null) continue;
+        const continued = yield* projectionStore
+          .getMessagesById(event.threadId, [
+            MessageId.make(`message:restart-continuation:${runId}`),
+          ])
+          .pipe(
+            Effect.map((found) => found.size > 0),
+            Effect.orElseSucceed(() => true),
+          );
+        if (!continued) yield* settle({ ...event, outcome: "interrupted" });
       }
     },
     Effect.ignoreCause({ log: true }),
@@ -1582,4 +1625,4 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(BotService, make);
+export const layer = Layer.effect(BotService, make).pipe(Layer.provide(EffectOutbox.layer)); // nuko: reads restart continuations

@@ -29,9 +29,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnByPerson, nukoBotTurnOrigin } from "../botTurnNote.ts";
+import { restartContinuationState } from "../restartContinuation.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
 import {
   ensureOpenWorkTable,
@@ -247,6 +249,23 @@ const make = Effect.gen(function* () {
   const newId = random.uuidV4().pipe(Effect.orDie);
   const store = makeOpenWorkStore(sql);
   yield* ensureOpenWorkTable(sql);
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+
+  /**
+   * The outcome a settled run ends its item with, or null while Nuko still continues it. A run
+   * Nuko cut to continue and then did not continue was interrupted, not stopped by anyone.
+   */
+  const finalOutcome = Effect.fn("OpenWork.finalOutcome")(function* (
+    runId: RunId,
+    outcome: NukoOpenWorkOutcome,
+  ) {
+    const continuation = yield* restartContinuationState(runId).pipe(
+      Effect.provideService(EffectOutbox.EffectOutboxV2, outbox),
+      Effect.orElseSucceed(() => "none" as const),
+    );
+    if (continuation === "pending") return null;
+    return continuation === "settled" && outcome === "cancelled" ? "interrupted" : outcome;
+  });
 
   const nowIso = Clock.currentTimeMillis.pipe(Effect.map(iso));
   const seen = new Set<string>();
@@ -334,7 +353,7 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Ends a local item whose run settled or whose thread is gone. A run interrupted by a server
+   * Ends a local item whose run settled or whose thread is gone. A run cut short by a server
    * restart and continued afterwards is followed to its continuation. A worker that kept working
    * after its turn ended is followed to its last run, and an item that ended early runs again.
    * True when the row moved.
@@ -342,9 +361,12 @@ const make = Effect.gen(function* () {
   const reconcileLocal = Effect.fn("OpenWork.reconcileLocal")(function* (row: OpenWorkRow) {
     if (row.environment_id !== HOME || row.run_id === null) return false;
     const live = row.state === "running" || row.state === "needsInput";
-    const interrupted = row.state === "ended" && row.outcome === "interrupted";
+    // Restart recovery cancels the runs it cuts, and a continuation that fails to start fails.
+    const cutShort =
+      row.state === "ended" &&
+      (row.outcome === "interrupted" || row.outcome === "cancelled" || row.outcome === "failed");
     const endedEarly = row.state === "ended" && row.outcome === "completed";
-    if (!live && !interrupted && !endedEarly) return false;
+    if (!live && !cutShort && !endedEarly) return false;
     const threadId = ThreadId.make(row.thread_id);
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     const at = yield* nowIso;
@@ -374,11 +396,15 @@ const make = Effect.gen(function* () {
     }
     if (current === undefined) return false;
     const latest = runs.reduce((last, run) => (run.ordinal > last.ordinal ? run : last), current);
+    // An ended item moves only into a continuation after the run it ended at.
+    if (!live && (current.id === row.run_id || latest.id === (row.ended_run_id ?? row.run_id)))
+      return false;
     // The outcome the item ends with now, or null while its worker still works.
-    const endOutcome = (() => {
-      const outcome = runOutcome(latest.status);
-      return outcome === "completed" && working ? null : outcome;
-    })();
+    const settled = runOutcome(latest.status);
+    const endOutcome =
+      settled === null || (settled === "completed" && working)
+        ? null
+        : yield* finalOutcome(latest.id, settled);
     if (current.id !== row.run_id) {
       // The work goes on in the continuation: the item follows it as a new round.
       if (!(yield* store.followRun(row, current.id, at))) return false;
@@ -407,13 +433,15 @@ const make = Effect.gen(function* () {
   ) {
     if (event.outcome === "completed" && working) return false;
     if (row.state !== "running" && row.state !== "needsInput") return false;
+    const outcome = yield* finalOutcome(event.runId, event.outcome);
+    if (outcome === null) return false;
     if (row.run_id === event.runId)
       return yield* store.transition(
         row.id,
         { states: LIVE, round: row.round, runId: event.runId },
         "ended",
         at,
-        { outcome: event.outcome },
+        { outcome },
       );
     if (row.run_id === null) return false;
     // A later run the worker started by itself after the item's turn: the item ends with it.
@@ -427,7 +455,7 @@ const make = Effect.gen(function* () {
       { states: LIVE, round: row.round, runId: row.run_id },
       "ended",
       at,
-      { outcome: event.outcome, endedRunId: event.runId },
+      { outcome, endedRunId: event.runId },
     );
   });
 
@@ -964,4 +992,4 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(OpenWork, make);
+export const layer = Layer.effect(OpenWork, make).pipe(Layer.provide(EffectOutbox.layer));

@@ -137,8 +137,11 @@ with a queued message. Its command id derives from the milestone and Bot, so a r
 first send. A workflow run a Bot starts with `t3_workflow` is watched for it. A run watch also
 matches its agent-step threads' milestones (they carry `workflowRunId`) except their turns ending,
 which `workflow.run_ended` reports for the run. A thread watch ends when the thread's turn settles
-and a run watch when the run ends; workers are never unwatched. Milestones are local, so wakes cover
-this environment's threads and runs only.
+and a run watch when the run ends; workers are never unwatched. A turn a restart cut has not settled
+while its `effect:restart-continuation:<runId>` outbox effect is unsettled: wakes, held ends and open
+work wait for the continuation's end, and treat a continuation that never comes as `interrupted`
+([`restartContinuation.ts`](../../apps/server/src/nuko/restartContinuation.ts)). Milestones are
+local, so wakes cover this environment's threads and runs only.
 
 ## Goals
 
