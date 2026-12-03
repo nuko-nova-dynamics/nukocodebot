@@ -88,7 +88,8 @@ export const NukoBotOpenPullRequests = Tool.make("t3_bot_open_prs", {
   dependencies,
   description:
     "Julio's open pull requests across his repositories, newest change first, each marked working (draft or checks running), ready (waits only for review or merge) or blocked (conflicts, failing checks or changes requested).",
-  parameters: Schema.Struct({}),
+  // No `parameters`: Schema.Struct({}) advertises `anyOf: [object, array]`, which MCP rejects when
+  // the server registers its tools, so the server would not start.
   success: Schema.Struct({ pullRequests: Schema.Array(OpenPullRequest), total: Schema.Number }),
 })
   .annotate(Tool.Title, "Julio's open pull requests")
