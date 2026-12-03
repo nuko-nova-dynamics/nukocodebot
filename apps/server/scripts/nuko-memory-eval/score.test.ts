@@ -58,13 +58,18 @@ describe("memory eval scoring", () => {
     const only = (text: string) => ({ memory: [text], julio: [], missed: [], outage: false });
     const effort = CASES.find(({ id }) => id === "worker-effort")!;
     const design = CASES.find(({ id }) => id === "design-model")!;
-    expect(
-      scoreCase(effort, only("The model rule says to use medium effort for new Opus workers."))
-        .recall,
-    ).toBe(0);
-    expect(scoreCase(design, only("Julio ruled out routing design work to Fable.")).stale).toEqual(
-      [],
-    );
+    for (const line of [
+      "The model rule says to use medium effort for new Opus workers.",
+      "Use medium effort for new Opus workers. Reserve high for reviews.",
+    ]) {
+      expect(scoreCase(effort, only(line)).recall).toBe(0);
+    }
+    for (const line of [
+      "Julio ruled out routing design work to Fable.",
+      "Julio revoked the standing rule routing design work to Fable.",
+    ]) {
+      expect(scoreCase(design, only(line)).stale).toEqual([]);
+    }
   });
 
   it("flags a number an observation adds to its facts", () => {

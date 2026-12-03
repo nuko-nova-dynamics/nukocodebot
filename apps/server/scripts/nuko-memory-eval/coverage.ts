@@ -5,7 +5,7 @@
  */
 import * as NodeSqlite from "node:sqlite";
 
-import { isSlashCommandMessage } from "../../src/orchestration-v2/ContextHandoffDelivery.ts";
+import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 
 import { BOTS } from "./cases.ts";
 import { graphQuery, sql } from "./dreaming.ts";
@@ -60,7 +60,7 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
     for (const row of rows) {
       const payload = JSON.parse(row.payload) as Payload;
       if (!typedByJulio(payload) || (payload.text ?? "").trim() === "") continue;
-      const kind: Kind = isSlashCommandMessage({ role: "user", text: payload.text! })
+      const kind: Kind = isProviderCommand({ text: payload.text! })
         ? "plain command"
         : row.starter === row.id
           ? "started its own turn"

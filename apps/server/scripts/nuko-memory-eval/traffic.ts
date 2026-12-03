@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 
 import type { MemorySettings } from "../../src/nuko/memory/config.ts";
 import type { MemoryEngine } from "../../src/nuko/memory/engines.ts";
-import { isSlashCommandMessage } from "../../src/orchestration-v2/ContextHandoffDelivery.ts";
+import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 import { BOTS } from "./cases.ts";
 import { type EngineSample, recallTurn } from "./live.ts";
 import { percentile } from "./score.ts";
@@ -63,8 +63,7 @@ function recentTurns(stateDb: string, limit: number) {
     .map((row) => ({ ...row, payload: JSON.parse(row.payload) as Payload }))
     .filter(
       ({ payload }) =>
-        (payload.text ?? "").trim() !== "" &&
-        !isSlashCommandMessage({ role: "user", text: payload.text! }),
+        (payload.text ?? "").trim() !== "" && !isProviderCommand({ text: payload.text! }),
     )
     .reverse();
 }

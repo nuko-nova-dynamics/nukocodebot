@@ -273,15 +273,19 @@ async function restartMidWrite(
   const writer = NodeChildProcess.spawn(
     process.execPath,
     [entry, "--writer", JSON.stringify({ urls, count: WRITES, tag: "before" })],
-    { stdio: ["ignore", "ignore", "inherit"] },
+    { stdio: ["ignore", "pipe", "inherit"] },
   );
   const killed = new Promise((resolve) => writer.once("exit", resolve));
-  // Kill it once each engine has refused a send, so both outboxes hold writes.
+  let queued = false;
+  writer.stdout.on("data", (chunk: Buffer) => {
+    if (chunk.toString().includes("queued")) queued = true;
+  });
+  // Kill it once every turn has queued its writes and each engine has refused a send.
   for (let waited = 0; waited < 20_000; waited += 100) {
-    if (servers.graphiti.refused > 0 && servers.honcho.refused > 0) break;
+    if (queued && servers.graphiti.refused > 0 && servers.honcho.refused > 0) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  const bothRefused = servers.graphiti.refused > 0 && servers.honcho.refused > 0;
+  const bothRefused = queued && servers.graphiti.refused > 0 && servers.honcho.refused > 0;
   writer.kill("SIGKILL");
   await killed;
   servers.graphiti.mode.rejectWrites = false;
@@ -329,5 +333,6 @@ export async function runWriter(raw: string) {
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     return;
   }
+  console.log("queued");
   await new Promise(() => {});
 }
