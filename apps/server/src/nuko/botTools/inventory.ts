@@ -272,12 +272,16 @@ export const nukoProjectSkillNames = Effect.fn("Nuko.projectSkillNames")(functio
 
 type ConfigServers = Map<string, McpServerTransport | { readonly unsupported: string }>;
 
-/** `mcpServers` in a JSON config (Claude's `~/.claude.json`, Cursor's `mcp.json`, which may hold comments). */
-export function nukoJsonConfigServers(json: string): ConfigServers {
+/**
+ * `mcpServers` in a JSON config (Claude's `~/.claude.json`, Cursor's `mcp.json`, which may hold
+ * comments); null when it does not parse, since it may then name any server.
+ */
+export function nukoJsonConfigServers(json: string): ConfigServers | null {
   const servers: ConfigServers = new Map();
   const errors: ParseError[] = [];
   const parsed: unknown = parseJsonc(json, errors, { allowTrailingComma: true });
-  const entries = asRecord(asRecord(errors.length === 0 ? parsed : undefined)?.mcpServers);
+  if (errors.length > 0 || asRecord(parsed) === undefined) return null;
+  const entries = asRecord(asRecord(parsed)?.mcpServers);
   for (const [name, entry] of Object.entries(entries ?? {})) {
     const record = asRecord(entry);
     servers.set(
@@ -305,13 +309,13 @@ export function nukoJsonConfigServers(json: string): ConfigServers {
  * The `[mcp_servers.<name>]` tables in a Codex `config.toml`, less those set `enabled = false`.
  * Names Codex reads from its own environment become `${NAME}`, filled in where Nuko adds them.
  */
-export function nukoCodexConfigServers(toml: string): ConfigServers {
+export function nukoCodexConfigServers(toml: string): ConfigServers | null {
   const servers: ConfigServers = new Map();
   let parsed: Record<string, unknown> | undefined;
   try {
     parsed = asRecord(parseToml(toml));
   } catch {
-    return servers;
+    return null;
   }
   const reference = (name: string) => `\${${name}}`;
   for (const [name, value] of Object.entries(asRecord(parsed?.mcp_servers) ?? {})) {
@@ -396,7 +400,10 @@ export function nukoCodexConfigServers(toml: string): ConfigServers {
 /** Providers whose own MCP config Nuko reads. */
 export const NUKO_CONFIG_PROVIDERS = ["claudeAgent", "codex", "cursor"] as const;
 
-/** The MCP servers one provider's own config gives every session on this machine. */
+/**
+ * The MCP servers one provider's own config gives every session on this machine; null when the
+ * file is there but can't be read or parsed.
+ */
 export const nukoProviderConfigServers = Effect.fn("Nuko.providerConfigServers")(function* (
   driver: string | null,
   environment: NodeJS.ProcessEnv,
@@ -404,21 +411,26 @@ export const nukoProviderConfigServers = Effect.fn("Nuko.providerConfigServers")
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = environment.HOME ?? "";
-  const read = (file: string) => fileSystem.readFileString(file).pipe(Effect.option);
-  if (driver === "claudeAgent") {
-    const contents = yield* read(path.join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json"));
-    return Option.isNone(contents) ? new Map() : nukoJsonConfigServers(contents.value);
-  }
-  if (driver === "codex") {
-    const contents = yield* read(
-      path.join(environment.CODEX_HOME ?? path.join(home, ".codex"), "config.toml"),
+  const parse = (file: string, parser: (contents: string) => ConfigServers | null) =>
+    fileSystem.readFileString(file).pipe(
+      Effect.map(parser),
+      Effect.catchReason("PlatformError", "NotFound", () =>
+        Effect.succeed<ConfigServers | null>(new Map()),
+      ),
+      Effect.orElseSucceed(() => null),
     );
-    return Option.isNone(contents) ? new Map() : nukoCodexConfigServers(contents.value);
-  }
-  if (driver === "cursor") {
-    const contents = yield* read(path.join(home, ".cursor", "mcp.json"));
-    return Option.isNone(contents) ? new Map() : nukoJsonConfigServers(contents.value);
-  }
+  if (driver === "claudeAgent")
+    return yield* parse(
+      path.join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json"),
+      nukoJsonConfigServers,
+    );
+  if (driver === "codex")
+    return yield* parse(
+      path.join(environment.CODEX_HOME ?? path.join(home, ".codex"), "config.toml"),
+      nukoCodexConfigServers,
+    );
+  if (driver === "cursor")
+    return yield* parse(path.join(home, ".cursor", "mcp.json"), nukoJsonConfigServers);
   return new Map() as ConfigServers;
 });
 

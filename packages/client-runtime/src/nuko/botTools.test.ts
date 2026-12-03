@@ -149,6 +149,15 @@ describe("Skills & tools edits", () => {
       toolsBase: one,
     });
     expect(nukoBotToolsEdit(tools, nukoBotToolRowRemoval(secret!)).tools?.secrets).toBeUndefined();
+    // A page still showing 20 servers sends only the name, which fits if one was removed since.
+    const full: NukoBotTools = {
+      mcpServers: Array.from({ length: 20 }, (_, index) => ({ name: `s${index}`, from: nuko })),
+    };
+    const twentieth = nukoBotToolAddition({
+      kind: "mcpServer",
+      choice: { name: "s20", from: nuko },
+    });
+    expect(nukoBotToolsEdit(full, twentieth)).toEqual({ toolsChange: twentieth });
   });
 
   it("offers only choices and secret names the Bot does not have yet", () => {

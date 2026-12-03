@@ -386,6 +386,9 @@ export const layer = Layer.effect(
           Effect.provideContext(context),
         ),
       };
+      // An unreadable config may name any server, so a name under "machine" can't be moved.
+      let machineConfigUnreadable = native.servers === null;
+      const nativeServers = native.servers ?? new Map();
       // Every provider's config and skill folders here, for each instance configured, so a name
       // picked "from this machine" still resolves after the Bot moves to another provider.
       const others: Array<{
@@ -422,14 +425,15 @@ export const layer = Layer.effect(
       const carriable = (transport: NukoOtherServer["transport"]) =>
         !("unsupported" in transport) && nukoPlainFieldReferences(transport).length === 0;
       for (const other of others) {
-        for (const [name, transport] of yield* nukoProviderConfigServers(
-          other.driver,
-          other.env,
-        ).pipe(Effect.provideContext(context))) {
+        const otherServers = yield* nukoProviderConfigServers(other.driver, other.env).pipe(
+          Effect.provideContext(context),
+        );
+        if (otherServers === null) machineConfigUnreadable = true;
+        for (const [name, transport] of otherServers ?? []) {
           const known = otherMachineServers.get(name);
           // A usable definition wins over an earlier one Nuko can't carry.
           if (
-            !native.servers.has(name) &&
+            !nativeServers.has(name) &&
             (known === undefined || (!carriable(known.transport) && carriable(transport)))
           )
             otherMachineServers.set(name, {
@@ -455,7 +459,7 @@ export const layer = Layer.effect(
       const shellNames = environmentReferenceNames(
         (tools.mcpServers ?? []).flatMap((ref) => {
           const carried =
-            ref.from.kind === "machine" && !native.servers.has(ref.name)
+            ref.from.kind === "machine" && !nativeServers.has(ref.name)
               ? otherMachineServers.get(ref.name)?.transport
               : undefined;
           const transport =
@@ -507,7 +511,8 @@ export const layer = Layer.effect(
             index,
         ),
         otherMachineSkills,
-        machineServers: [...native.servers.keys()].toSorted(),
+        machineServers: [...nativeServers.keys()].toSorted(),
+        machineConfigUnreadable,
         otherMachineServers,
         nukoServers: settings?.mcpServers ?? {},
         projects: inventories,

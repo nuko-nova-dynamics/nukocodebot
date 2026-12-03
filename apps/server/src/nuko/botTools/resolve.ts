@@ -75,6 +75,8 @@ export interface NukoToolInventory {
   readonly machineServers: ReadonlyArray<string>;
   /** MCP servers only other providers' configs on this machine define; Nuko adds them. */
   readonly otherMachineServers: ReadonlyMap<string, NukoOtherServer>;
+  /** A provider's MCP config here is there but can't be read or parsed, so it may name any. */
+  readonly machineConfigUnreadable?: boolean | undefined;
   /** Nuko's own MCP settings, secrets filled in. */
   readonly nukoServers: Readonly<Record<string, McpServerConfig>>;
   /** Keyed by `environmentId/projectId`. Absent: not on this machine. Null: gone or unreadable. */
@@ -1102,11 +1104,14 @@ export function nukoPlaceBotTools(
       const sameSource = (from: NukoBotToolSource) =>
         nukoSameToolRef({ name: ref.name, from }, ref);
       // A project on another machine or one that can't be read here can't be judged here, nor can
-      // a server named from a project whose .mcp.json is there but unreadable.
+      // a server named from a source whose config file is there but unreadable.
       const named = projectOf(ref.from);
       const unknown =
-        ref.from.kind === "project" &&
-        (named == null || (kind === "mcpServer" && named.mcpJsonServers === null));
+        (ref.from.kind === "project" &&
+          (named == null || (kind === "mcpServer" && named.mcpJsonServers === null))) ||
+        (kind === "mcpServer" &&
+          ref.from.kind === "machine" &&
+          inventory.machineConfigUnreadable === true);
       let placed = ref;
       if (!unknown && !found.some(sameSource)) {
         const what = kind === "skill" ? "skill" : "MCP server";

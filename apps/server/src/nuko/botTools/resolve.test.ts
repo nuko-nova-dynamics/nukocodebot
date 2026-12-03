@@ -164,6 +164,13 @@ describe("nukoPlaceBotTools", () => {
       moved: [],
       ambiguous: null,
     });
+    // So may a provider's own config that does not parse, for a server named from the machine.
+    const github = { mcpServers: [{ name: "github", from: { kind: "machine" as const } }] };
+    expect(nukoPlaceBotTools(github, inventory({ machineConfigUnreadable: true }))).toEqual({
+      tools: github,
+      moved: [],
+      ambiguous: null,
+    });
   });
 });
 
@@ -1023,7 +1030,10 @@ describe("a name picked from this machine, after a switch of provider", () => {
       inventory({
         machineServers: [],
         otherMachineServers: new Map(
-          [...codexOnly].map(([name, transport]) => [name, { provider: "Codex", transport }]),
+          [...(codexOnly ?? [])].map(([name, transport]) => [
+            name,
+            { provider: "Codex", transport },
+          ]),
         ),
         secrets: new Map([
           ["NOTES_TOKEN", { value: "notes-secret-value" }],
@@ -1156,7 +1166,7 @@ it("reads Codex's MCP servers, less the disabled ones, as Nuko transports", () =
     "[profiles.fast]",
     "enabled = false",
   ].join("\n");
-  const servers = nukoCodexConfigServers(toml);
+  const servers = nukoCodexConfigServers(toml)!;
   expect([...servers.keys()]).toEqual(["github-mcp", "figma", "helper"]);
   expect(servers.get("github-mcp")).toEqual({
     type: "stdio",
@@ -1174,33 +1184,35 @@ it("reads Codex's MCP servers, less the disabled ones, as Nuko transports", () =
   });
   expect(servers.get("helper")).toHaveProperty("unsupported");
   expect(
-    nukoCodexConfigServers('[mcp_servers.gh]\ncommand = "gh"\nenabled_tools = ["read"]').get("gh"),
+    nukoCodexConfigServers('[mcp_servers.gh]\ncommand = "gh"\nenabled_tools = ["read"]')?.get("gh"),
   ).toHaveProperty("unsupported");
-  expect(nukoCodexConfigServers("not = [toml")).toEqual(new Map());
+  // A file that does not parse may name any server.
+  expect(nukoCodexConfigServers("not = [toml")).toBeNull();
+  expect(nukoJsonConfigServers('{"mcpServers": {')).toBeNull();
   expect(
     nukoJsonConfigServers('{"mcpServers":{"x":{"type":"streamable-http","url":"https://x/mcp"}}}'),
   ).toEqual(new Map([["x", { type: "http", url: "https://x/mcp", headers: [] }]]));
   expect(
-    nukoJsonConfigServers('{"mcpServers":{"z":{"command":"z","enabledTools":["read"]}}}').get("z"),
+    nukoJsonConfigServers('{"mcpServers":{"z":{"command":"z","enabledTools":["read"]}}}')?.get("z"),
   ).toHaveProperty("unsupported");
   expect(
-    nukoJsonConfigServers('{"mcpServers":{"w":{"command":"node","cwd":"/tools"}}}').get("w"),
+    nukoJsonConfigServers('{"mcpServers":{"w":{"command":"node","cwd":"/tools"}}}')?.get("w"),
   ).toHaveProperty("unsupported");
   expect(
     nukoJsonConfigServers(
       '{"mcpServers":{"g":{"type":"http","url":"https://g/mcp","oauth":{"clientId":"c"}}}}',
-    ).get("g"),
+    )?.get("g"),
   ).toHaveProperty("unsupported");
   expect(
     nukoCodexConfigServers(
       '[mcp_servers.g]\nurl = "https://g/mcp"\n[mcp_servers.g.oauth]\nclient_id = "c"',
-    ).get("g"),
+    )?.get("g"),
   ).toHaveProperty("unsupported");
   // Cursor's mcp.json may hold comments and trailing commas.
   expect([
     ...nukoJsonConfigServers(
       '{\n  // mine\n  "mcpServers": { "y": { "command": "y" }, },\n}',
-    ).keys(),
+    )!.keys(),
   ]).toEqual(["y"]);
 });
 
