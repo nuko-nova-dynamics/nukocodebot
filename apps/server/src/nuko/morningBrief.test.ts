@@ -77,9 +77,9 @@ it.effect("gives the chief one morning brief at 8:00, and never remakes one Juli
       world.bot.botConfig = chief;
       yield* routines.reconcile();
       yield* routines.reconcile();
-      // The chief's heartbeat is made at the same time; only the brief counts here.
+      // The chief's heartbeat and voice check are made at the same time; only the brief counts here.
       const listed = (yield* routines.list()).routines.filter(
-        (routine) => routine.kind !== "heartbeat",
+        (routine) => routine.kind !== "heartbeat" && routine.task.title !== "Voice check",
       );
       assert.lengthOf(listed, 1);
       const brief = listed[0]!;
