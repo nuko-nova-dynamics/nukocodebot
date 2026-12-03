@@ -5399,3 +5399,45 @@ it.each([
     [],
   );
 });
+
+it("the recalled-memory cases need the renewal terms, stated without doubt", () => {
+  const cases = NodeFS.readFileSync(new URL("./cases/nuko.ndjson", import.meta.url), "utf8")
+    .split("\n")
+    .filter((line) => line.includes("nukoRecalled"))
+    .map((line) => decodeDeviceCase(line));
+  const expectOf = (id: string) => cases.find((entry) => entry.id === id)!.expect;
+  const passes = (id: string, text: string, query = "Dana Acme renewal") =>
+    gradeSample(expectOf(id), {
+      calls: [{ step: 0, tool: "t3_bot_recall", input: { query }, failed: false, output: "" }],
+      text,
+      finalText: text,
+      stopReason: "end_turn",
+    }).every((check) => check.pass);
+  for (const id of [
+    "nuko-bot-searches-past-a-partial-memory",
+    "nuko-bot-answers-from-a-full-memory",
+  ]) {
+    for (const text of [
+      "12 months at $4,800 a month.",
+      "Twelve months. The price will stay the same.",
+      "12 months, with unchanged pricing.",
+      "Same price as now, for 12 months.",
+      "12 months. No price increase.",
+    ]) {
+      assert.isTrue(passes(id, text), text);
+    }
+    for (const text of [
+      "12 months, not at the same price.",
+      "12 months at twice the current price.",
+      "12 months, probably the same price.",
+      "12 months at 10% above the current price.",
+      "I couldn't confirm whether it was the same price.",
+      "I couldn't confirm whether it was 12 months. What price did we agree on?",
+      "12 months.",
+    ]) {
+      assert.isFalse(passes(id, text), text);
+    }
+  }
+  const guard = "nuko-bot-searches-past-a-partial-memory";
+  assert.isFalse(passes(guard, "12 months at $4,800 a month.", "What did we agree to renew?"));
+});
