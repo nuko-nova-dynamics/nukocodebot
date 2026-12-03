@@ -21,6 +21,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as NukoBotChat from "./BotChatService.ts";
 import { nukoMemorySaved } from "./chatEvents.ts";
 import { nukoClip } from "./clip.ts";
+import { NUKO_DEFAULT_VOICE } from "../voice/store.ts";
 
 const botId = ThreadId.make("bot-acme");
 const isChatEvent = Schema.is(NukoBotChatEvent);
@@ -538,5 +539,52 @@ describe("a rule for every Bot", () => {
       assert.strictEqual(decided.shared?.saved, false);
       assert.include(decided.shared?.note ?? "", "not configured");
     }).pipe(withChat()),
+  );
+});
+
+describe("a change to Julio's voice", () => {
+  const voiceFile = Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const { baseDir } = yield* ServerConfig.ServerConfig;
+    return path.join(baseDir, "bots", "_shared", "voice.md");
+  });
+
+  it.effect(
+    "starts from the default profile, writes it only on Update, and leaves instructions cards open",
+    () =>
+      Effect.gen(function* () {
+        const chat = yield* NukoBotChat.NukoBotChat;
+        const file = yield* preferences;
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* file.write(before);
+        const rules = yield* chat.propose({
+          botThreadId: botId,
+          base: before,
+          proposed: after,
+          reason: "",
+        });
+        const proposed = `${NUKO_DEFAULT_VOICE}- No sign-off.\n`;
+        const voice = yield* chat.propose({
+          botThreadId: botId,
+          base: NUKO_DEFAULT_VOICE,
+          proposed,
+          reason: "You cut every sign-off.",
+          target: "voice",
+        });
+        assert.isFalse(yield* fileSystem.exists(yield* voiceFile));
+        const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+        const cards = state._tag === "Some" ? state.value.proposals : [];
+        const byId = (id: string) => cards.find((card) => card.proposalId === id);
+        assert.deepStrictEqual([byId(voice)?.status, byId(voice)?.target], ["open", "voice"]);
+        assert.deepStrictEqual([byId(rules)?.status, byId(rules)?.target], ["open", undefined]);
+        const decided = yield* chat.decide({
+          threadId: botId,
+          proposalId: voice,
+          decision: "update",
+        });
+        assert.strictEqual(decided.status, "applied");
+        assert.strictEqual(yield* fileSystem.readFileString(yield* voiceFile), proposed);
+        assert.strictEqual(yield* file.read, before);
+      }).pipe(withChat()),
   );
 });

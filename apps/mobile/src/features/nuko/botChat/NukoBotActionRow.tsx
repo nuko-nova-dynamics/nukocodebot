@@ -431,6 +431,9 @@ function proposalStatus(
 ): string | null {
   switch (proposal.status) {
     case "applied":
+      if (proposal.target === "voice") {
+        return gt`Updated. Every Bot writes this way now.`;
+      }
       if (proposal.shared?.saved === true && proposal.shared.note !== undefined) {
         return gt`Updated. Shared memory for every Bot: ${{ note: proposal.shared.note }}`;
       }
@@ -522,6 +525,11 @@ function ProposalCard(props: {
           ))}
         </View>
       )}
+      {props.event.target === "voice" ? (
+        <Text className="font-sans text-xs text-foreground-muted">
+          <T>A change to your voice profile, which every Bot follows when it writes for you.</T>
+        </Text>
+      ) : null}
       {props.event.forAllBots === true ? (
         <Text className="font-sans text-xs text-foreground-muted">
           <T>A rule for every Bot: Update also saves it to shared memory.</T>

@@ -1,4 +1,4 @@
-import { type ModelSelection, nukoIsBot } from "@t3tools/contracts";
+import { type ModelSelection, nukoIsBot, type ServerSettings } from "@t3tools/contracts";
 import {
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   ScheduledTaskError,
@@ -36,7 +36,7 @@ import {
   readMorningBriefFacts,
 } from "../morningBrief.ts";
 import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
-import { readSentMail } from "../promises/sentMail.ts";
+import { type DraftReplies, readDraftReplies, readSentMail } from "../promises/sentMail.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
 import { behestAccess, findBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
@@ -59,6 +59,16 @@ import {
 } from "./routineStore.ts";
 import { routineLaunchInput, webhookEveryMs } from "./routineTriggers.ts";
 import { catchUpRunText } from "../catchUpRoutinePrompt.ts";
+import {
+  ensureVoiceCheckTable,
+  isVoiceCheck,
+  readVoiceDrafts,
+  VOICE_REPLIES_MANAGED_HOOKS,
+  VOICE_REPLIES_NEED_CLAUDE,
+  voiceCheckRunText,
+  voiceCheckSkippedText,
+} from "../voice/check.ts";
+import { nukoReadVoice } from "../voice/store.ts";
 
 // A launch claimed this long ago that never reached a worker died with its server.
 const STALE_LAUNCH_MS = 10 * 60_000;
@@ -81,6 +91,21 @@ const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =
 /** Launches through `ThreadLaunchService`, deciding for each routine run whether and where it runs. */
 
 /**
+ * The Behest server mail is read from: an agent of its own with a reader policy, when Julio saved
+ * one, keeps these reads off the chief's agent; otherwise the chief's token reads.
+ */
+const behestReader = (current: { readonly mcpServers: ServerSettings["mcpServers"] }) => {
+  const reader = current.mcpServers["behest-reader"];
+  const servers = reader === undefined ? current.mcpServers : { behest: reader };
+  return {
+    access: behestAccess(servers),
+    server: findBehestServer(
+      Object.entries(servers).map(([name, config]) => ({ name, transport: config.transport })),
+    ),
+  };
+};
+
+/**
  * Julio's sent mail for the brief, read here through Behest's API with the token saved for its MCP
  * server, so the brief run itself needs no mail tool and cannot act on what it reads.
  */
@@ -92,15 +117,8 @@ export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
     managedHooks: Effect.Effect<boolean>,
   ) {
     if (Option.isNone(settings)) return {};
-    const current = yield* settings.value.getSettings;
-    // A Behest agent of its own with a reader policy, when Julio saved one, keeps these reads off
-    // the chief's agent; otherwise the chief's token reads. Links point at the server that was read.
-    const reader = current.mcpServers["behest-reader"];
-    const servers = reader === undefined ? current.mcpServers : { behest: reader };
-    const server = findBehestServer(
-      Object.entries(servers).map(([name, config]) => ({ name, transport: config.transport })),
-    );
-    const access = behestAccess(servers);
+    // Links point at the server that was read.
+    const { access, server } = behestReader(yield* settings.value.getSettings);
     if (access !== null && !onClaude) return { sentMail: BRIEF_MAIL_NEEDS_CLAUDE };
     // The run turns hooks off, but Claude's managed hooks still run and would see the mail.
     if (access !== null && (yield* managedHooks)) {
@@ -112,6 +130,22 @@ export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
   // Settings that can't be read (a secret file it names, say) leave mail and calendars unread.
   Effect.orElseSucceed(() => ({ sentMail: BRIEF_MAIL_NO_SETTINGS })),
 );
+
+/** The draft pairs a voice check reads: like the brief's mail, only on Claude and without managed hooks. */
+export const nukoVoiceReplies = <E, R>(
+  drafts: ReadonlyArray<unknown>,
+  onClaude: boolean,
+  /** Whether Claude's managed settings run hooks the run can't turn off. */
+  managedHooks: Effect.Effect<boolean>,
+  read: Effect.Effect<DraftReplies, E, R>,
+): Effect.Effect<DraftReplies, E, R> =>
+  drafts.length === 0
+    ? Effect.succeed({ pairs: [], skipped: { unsent: 0, unchanged: 0, ambiguous: 0 }, gap: null })
+    : !onClaude
+      ? Effect.succeed(VOICE_REPLIES_NEED_CLAUDE)
+      : Effect.flatMap(managedHooks, (hooks) =>
+          hooks ? Effect.succeed(VOICE_REPLIES_MANAGED_HOOKS) : read,
+        );
 
 /** This server's id, for links in the morning brief; left out where it is not available. */
 const briefEnvironmentId = Effect.serviceOption(ServerEnvironment.ServerEnvironment).pipe(
@@ -145,6 +179,7 @@ export const routineLaunches = Layer.effect(
     const providers = yield* Effect.serviceOption(ProviderRegistry);
     yield* ensureRoutineTables(sql);
     yield* ensureMorningBriefTable(sql);
+    yield* ensureVoiceCheckTable(sql);
     const files = Option.all({
       fs: yield* Effect.serviceOption(FileSystem.FileSystem),
       path: yield* Effect.serviceOption(Path.Path),
@@ -270,6 +305,38 @@ export const routineLaunches = Layer.effect(
           ),
         ),
       );
+      const voice = yield* isVoiceCheck(sql, taskId).pipe(Effect.orElseSucceed(() => false));
+      // Like the brief: Julio's sent mail is untrusted text, read here and only for a Claude run.
+      const voiceText = Effect.fn("RoutineLaunch.voiceText")(
+        function* (modelSelection: ModelSelection) {
+          const drafts = yield* readVoiceDrafts({ projections });
+          const onClaude = nukoBriefReadsMail(
+            Option.isNone(providers) ? [] : yield* providers.value.getProviders,
+            modelSelection,
+          );
+          const replies = yield* nukoVoiceReplies(
+            drafts,
+            onClaude,
+            managedHooks,
+            Effect.gen(function* () {
+              return yield* readDraftReplies(
+                Option.isNone(models.settings)
+                  ? null
+                  : behestReader(yield* models.settings.value.getSettings).access,
+                drafts,
+              ).pipe(Effect.provide(FetchHttpClient.layer));
+            }),
+          );
+          return `${message.text}\n\n${voiceCheckRunText({ voice: yield* nukoReadVoice(), replies })}`;
+        },
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not read this week's drafts.", { cause }).pipe(
+            Effect.as(
+              `${message.text}\n\n${voiceCheckSkippedText("this week's drafts could not be read")}`,
+            ),
+          ),
+        ),
+      );
       // A heartbeat runs on the model Settings name now, and sees the Bot's area as it is now.
       const routine = Effect.fn("RoutineLaunch.routine")(function* (threadId: ThreadId) {
         const parts =
@@ -298,14 +365,20 @@ export const routineLaunches = Layer.effect(
           fallback?.modelSelection ??
           (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
         // Marked before the run starts and kept after the routine is gone: the mail stays with it.
-        if (brief) {
+        if (brief || voice) {
           yield* markToolFreeThread(sql, threadId, taskId, modelSelection.instanceId).pipe(
             Effect.catchCause((cause) =>
-              Effect.logWarning("Could not mark the morning brief's run as tool-free.", { cause }),
+              Effect.logWarning("Could not mark a run that reads Julio's mail as tool-free.", {
+                cause,
+              }),
             ),
           );
         }
-        const text = brief ? yield* briefText(modelSelection) : catchUpRunText(message.text);
+        const text = brief
+          ? yield* briefText(modelSelection)
+          : voice
+            ? yield* voiceText(modelSelection)
+            : catchUpRunText(message.text);
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
           {

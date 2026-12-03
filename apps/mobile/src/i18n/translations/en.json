@@ -12843,6 +12843,7 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "b16d1bd12a7fddc5": "Updated. Every Bot writes this way now.",
   "fd6c23be81dcfe37": ["Updated. Shared memory for every Bot: ", ["note"]],
   "6b5592e390c9d66e": "Updated, and saved to shared memory for every Bot.",
   "06dd7a9f979a2bcf": ["Updated. Not saved to shared memory: ", ["note"]],
@@ -12879,6 +12880,7 @@
     " lines of its instructions."
   ],
   "73a3aeb080c64c9f": "What you said each time:",
+  "c18207e0b9dd6f5c": "A change to your voice profile, which every Bot follows when it writes for you.",
   "41b680486d9a3d52": "A rule for every Bot: Update also saves it to shared memory.",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Could not switch the Bot's model",

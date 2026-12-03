@@ -107,11 +107,31 @@ it.effect("closes a thread that read Julio's mail to follow-ups and forks", () =
       ),
       "read Julio's mail",
     );
+    for (const command of [
+      { type: "provider.switch", commandId: "provider", threadId: brief, modelSelection: codex },
+      {
+        type: "thread.metadata.update",
+        commandId: "update",
+        threadId: brief,
+        continuation: { messageId: "m-update", text: "Continue with your tools." },
+      },
+    ]) {
+      const refused = yield* Effect.flip(dispatch(command as never));
+      assert.include(String(refused.cause), "read Julio's mail", command.type);
+    }
+    // A plain rename carries no message.
+    yield* dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("rename"),
+      threadId: brief,
+      title: "Brief",
+    } as never);
     yield* dispatch(message(other));
     yield* dispatch(fork(other));
     assert.deepStrictEqual(passed, [
       "message.dispatch",
       "message.dispatch",
+      "thread.metadata.update",
       "message.dispatch",
       "thread.fork",
     ]);

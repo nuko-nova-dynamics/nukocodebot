@@ -22480,6 +22480,7 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Undo",
   "3c943ec748266aaa": "Try again",
+  "26891a3dc9040d47": "Updated. Every Bot writes this way now.",
   "c4dbde01688b1be8": [
     "Updated. Shared memory for every Bot: ",
     {
@@ -22519,6 +22520,7 @@
     " lines of its instructions."
   ],
   "73a3aeb080c64c9f": "What you said each time:",
+  "c18207e0b9dd6f5c": "A change to your voice profile, which every Bot follows when it writes for you.",
   "41b680486d9a3d52": "A rule for every Bot: Update also saves it to shared memory.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Update",

@@ -22882,6 +22882,7 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Annuler",
   "3c943ec748266aaa": "Réessayer",
+  "26891a3dc9040d47": "Mis à jour. Chaque Bot écrit ainsi désormais.",
   "c4dbde01688b1be8": [
     "Mis à jour. Mémoire partagée pour chaque Bot : ",
     {
@@ -22921,6 +22922,7 @@
     " lignes de ses instructions."
   ],
   "73a3aeb080c64c9f": "Ce que vous avez dit chaque fois :",
+  "c18207e0b9dd6f5c": "Une modification de votre profil de style, que chaque Bot suit quand il écrit pour vous.",
   "41b680486d9a3d52": "Une règle pour chaque Bot : Mettre à jour l’enregistre aussi dans la mémoire partagée.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Mettre à jour",

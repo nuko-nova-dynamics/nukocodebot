@@ -40,6 +40,7 @@ workers stay out of the thread list.
   and quotes what you said each time. A rule every Bot should follow says so on the card, and
   **Update** also saves it to the shared memory every Bot reads.
 - Tell a Bot when you promise someone something ("I'll send Ana the deck Friday"). Your morning brief lists it, along with promises and unanswered questions it finds in your sent mail, until it is done. Tell the Bot when you have done it. Sent mail is read only when the morning brief runs on a Claude model.
+- Every Bot writes mail and messages you send as your own in one voice profile, which starts as short and plain. Once a week your chief compares what Bots drafted with what you actually sent and suggests changes to the profile on a card; nothing changes until you pick **Update**.
 - Hover a working Bot in the sidebar to see what it is doing now, and how many of its threads it
   is waiting on.
 - Every thread a Bot starts or hands work to, on this machine or a linked one, is open work until

@@ -35,6 +35,8 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN for_all_bots INTEGER NOT NULL DEFAULT 0`;
   if (!proposalColumns.has("shared_json"))
     yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN shared_json TEXT`;
+  if (!proposalColumns.has("target"))
+    yield* sql`ALTER TABLE nuko_instruction_proposals ADD COLUMN target TEXT NOT NULL DEFAULT 'instructions'`;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_memory_saves (
       save_id TEXT PRIMARY KEY,
@@ -70,7 +72,11 @@ export interface ProposalRow {
   readonly for_all_bots: number;
   /** After Update on a card for every Bot: `{ saved, note? }`. */
   readonly shared_json: string | null;
+  /** `voice`: a change to Julio's voice profile every Bot reads, not the Bot's instructions. */
+  readonly target: NukoProposalTarget;
 }
+
+export type NukoProposalTarget = "instructions" | "voice";
 
 export interface SaveRow {
   readonly save_id: string;
@@ -90,8 +96,15 @@ export const insertProposal = (
   sql: SqlClient.SqlClient,
   row: Omit<
     ProposalRow,
-    "status" | "decided_at" | "removed_json" | "added_json" | "for_all_bots" | "shared_json"
+    | "status"
+    | "decided_at"
+    | "removed_json"
+    | "added_json"
+    | "for_all_bots"
+    | "shared_json"
+    | "target"
   > & {
+    readonly target?: NukoProposalTarget;
     readonly forAllBots: boolean;
     readonly removed: ReadonlyArray<string>;
     readonly added: ReadonlyArray<string>;
@@ -100,10 +113,10 @@ export const insertProposal = (
   sql`
     INSERT INTO nuko_instruction_proposals
       (proposal_id, bot_thread_id, created_at, reason, base_text, proposed_text, removed_json,
-        added_json, for_all_bots)
+        added_json, for_all_bots, target)
     VALUES (${row.proposal_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.reason},
       ${row.base_text}, ${row.proposed_text}, ${JSON.stringify(row.removed)},
-      ${JSON.stringify(row.added)}, ${row.forAllBots ? 1 : 0})
+      ${JSON.stringify(row.added)}, ${row.forAllBots ? 1 : 0}, ${row.target ?? "instructions"})
   `.pipe(Effect.asVoid);
 
 export const findProposal = (sql: SqlClient.SqlClient, proposalId: string) =>
@@ -135,15 +148,20 @@ export const recordProposalShared = (
   `.pipe(Effect.asVoid);
 
 /** A newer proposal replaces the Bot's open ones: only one change waits at a time. */
-export const supersedeOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId, at: string) =>
+export const supersedeOpenProposals = (
+  sql: SqlClient.SqlClient,
+  bot: ThreadId,
+  at: string,
+  target: NukoProposalTarget = "instructions",
+) =>
   sql`
     UPDATE nuko_instruction_proposals SET status = 'outdated', decided_at = ${at}
-    WHERE bot_thread_id = ${bot} AND status = 'open'
+    WHERE bot_thread_id = ${bot} AND status = 'open' AND target = ${target}
   `.pipe(Effect.asVoid);
 
 export const listOpenProposals = (sql: SqlClient.SqlClient, bot: ThreadId) =>
-  sql<Pick<ProposalRow, "proposal_id" | "base_text">>`
-    SELECT proposal_id, base_text FROM nuko_instruction_proposals
+  sql<Pick<ProposalRow, "proposal_id" | "base_text" | "target">>`
+    SELECT proposal_id, base_text, target FROM nuko_instruction_proposals
     WHERE bot_thread_id = ${bot} AND status = 'open'
   `;
 

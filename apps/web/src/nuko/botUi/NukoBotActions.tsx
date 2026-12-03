@@ -269,6 +269,9 @@ function MemoryCard(props: {
 function ProposalStatus(props: { proposal: NukoInstructionsProposal }) {
   switch (props.proposal.status) {
     case "applied":
+      if (props.proposal.target === "voice") {
+        return <T>Updated. Every Bot writes this way now.</T>;
+      }
       if (props.proposal.shared?.saved === true && props.proposal.shared.note !== undefined) {
         return (
           <T>
@@ -363,6 +366,11 @@ function ProposalCard(props: {
           </ul>
         </div>
       )}
+      {props.event.target === "voice" ? (
+        <p className="text-muted-foreground">
+          <T>A change to your voice profile, which every Bot follows when it writes for you.</T>
+        </p>
+      ) : null}
       {props.event.forAllBots === true ? (
         <p className="text-muted-foreground">
           <T>A rule for every Bot: Update also saves it to shared memory.</T>
