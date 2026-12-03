@@ -1106,11 +1106,11 @@ const make = Effect.gen(function* () {
       let told: Settlement["outcome"] | undefined;
       // nuko: an end is told where its work ended: a restart can cut the turn or its background
       // work while Nuko continues it, and a Stop makes it cancelled. Open work decides the same
-      // way. A recovered end was resolved by the scan that found it.
+      // way. A recovered end was resolved by the scan that found it. Resolved with no Bot to wake
+      // too: an end that waits stays staged for a watch added meanwhile.
       if (
         !recovered &&
         !working &&
-        ends.size > 0 &&
         event.type === "thread.run_settled" &&
         settledThread !== null &&
         staged !== undefined

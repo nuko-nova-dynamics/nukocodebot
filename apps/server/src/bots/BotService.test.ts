@@ -1218,6 +1218,33 @@ it.effect(
   },
 );
 
+it.effect(
+  "a cut turn of a thread no Bot watches keeps its end staged, so a watch added during the wait hears it",
+  () => {
+    const { orchestration, worker, record } = setupWorker();
+    const observer = orchestration.addThread("observer-unled", { botConfig: bot });
+    worker.groupedUnderThreadId = null;
+    worker.pendingBackgroundTasks = [];
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const restart = yield* restartContinuations;
+      const cut = yield* record(1, "julio", "Working on it.", true, "cancelled");
+      yield* restart.plan(worker.id, cut.runId);
+      // Nobody leads or watches the thread when its cut turn settles.
+      yield* bots.handleMilestone(cut);
+      yield* TestClock.adjust("1 minute");
+      yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
+      yield* restart.settle;
+      yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true));
+      assert.deepStrictEqual(
+        orchestration.sent.map(({ commandId }) => commandId),
+        [`bot-wake:run:${cut.runId}:${observer.id}`],
+      );
+      assert.include(orchestration.sent[0]!.text, "turn interrupted.");
+    }).pipe(provideBots(orchestration));
+  },
+);
+
 it.effect("a later turn a restart cut replaces a held end, and only that turn's end wakes", () => {
   const { orchestration, leader, worker, record } = setupWorker();
   return Effect.gen(function* () {

@@ -398,12 +398,14 @@ const make = Effect.gen(function* () {
       if (cursor !== undefined && cursor.startedAt !== null) current = cursor;
     }
     if (current === undefined || (!live && current.id === start)) return false;
-    // A prompt held in the queue waits for a person; it says nothing about the worker's end.
+    // The newest turn that ran or is still to run. A prompt held in the queue waits for a
+    // person, and one cancelled before it started never ran: neither says how the work ended.
     const latest = runs.reduce(
       (last, run) =>
         run.ordinal > last.ordinal &&
         run.queueHeld !== true &&
-        (run.startedAt !== null || run.restartContinuationOfRunId === undefined)
+        (run.startedAt !== null ||
+          (run.restartContinuationOfRunId === undefined && runOutcome(run.status) === null))
           ? run
           : last,
       current,
@@ -442,6 +444,17 @@ const make = Effect.gen(function* () {
   ) {
     if (working) return false;
     if (row.state !== "running" && row.state !== "needsInput") return false;
+    // The newest turn that ran ends the item, as it ends the Bot's wake: a settle a later turn
+    // overtook, for example one handled late, says nothing about the end.
+    const { runs } = yield* projections
+      .getThreadRecords(ThreadId.make(row.thread_id), ["runs"])
+      .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+    const ended = runs.find((run) => run.id === event.runId);
+    if (
+      ended !== undefined &&
+      runs.some((run) => run.ordinal > ended.ordinal && run.startedAt !== null)
+    )
+      return false;
     const outcome = yield* finalOutcome(ThreadId.make(row.thread_id), event.runId, event.outcome);
     if (outcome === null) return false;
     if (row.run_id === event.runId)

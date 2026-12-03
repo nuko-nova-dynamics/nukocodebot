@@ -1207,6 +1207,78 @@ it.effect(
     }).pipe(provideSql),
 );
 
+it.effect(
+  "ends a worker's item with a later turn's end when an earlier turn's failure is handled after it",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const later = RunId.make("run-worker-2");
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          // Turn 1 failed and turn 2 ran and completed before turn 1's settle was handled.
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "failed" });
+          w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "completed" });
+          w.shells.get(worker)!.activeRunId = null;
+          yield* service.onMilestone(settled(worker, workerRun, "failed"));
+          assert.strictEqual(item()?.state, "running");
+          yield* service.onMilestone(settled(worker, later));
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a cut turn's item running past a queued prompt someone cancelled, and ends it with the continuation",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      const cancelledPrompt = RunId.make("run-worker-2");
+      const continuation = RunId.make("run-worker-3");
+      const shell = w.shells.get(worker)!;
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          // A follow-up queued behind turn 1 was cancelled before it started; then a restart
+          // cut turn 1 and planned its continuation.
+          w.runs.set(`${worker}:${cancelledPrompt}`, {
+            ordinal: 2,
+            status: "cancelled",
+            startedAt: null,
+          });
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          shell.activeRunId = null;
+          yield* restart.plan(worker, workerRun);
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 3,
+            status: "running",
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          shell.activeRunId = continuation;
+          yield* restart.settle;
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 3,
+            status: "completed",
+            restartContinuationOfRunId: workerRun,
+          });
+          shell.activeRunId = null;
+          yield* service.onMilestone(settled(worker, continuation));
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
 it.effect("keeps a local worker waiting while another of its requests is still open", () =>
   Effect.gen(function* () {
     const w = world();
