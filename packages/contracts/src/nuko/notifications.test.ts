@@ -121,14 +121,20 @@ describe("Nuko notification settings", () => {
       nukoAlertInterruption({ settings: undefined, ...input }).level;
     expect(level({ kind: "message" })).toBe("active");
     expect(level({ kind: "routine" })).toBe("active");
-    expect(level({ kind: "message", priority: "reply" })).toBe("time-sensitive");
+    // An ordinary reply to Julio can wait: it notifies at once but does not break through Focus.
+    expect(level({ kind: "message", priority: "reply" })).toBe("active");
     expect(level({ kind: "message", priority: "urgent" })).toBe("time-sensitive");
     expect(level({ kind: "question" })).toBe("time-sensitive");
     expect(level({ kind: "approval" })).toBe("time-sensitive");
     expect(level({ kind: "failedNight" })).toBe("time-sensitive");
-    expect(nukoAlertInterruption({ settings: { urgent: false }, kind: "failedNight" }).level).toBe(
-      "active",
-    );
+    for (const input of [
+      { kind: "message", priority: "urgent" },
+      { kind: "question" },
+      { kind: "approval" },
+      { kind: "failedNight" },
+    ] as const) {
+      expect(nukoAlertInterruption({ settings: { urgent: false }, ...input }).level).toBe("active");
+    }
   });
 
   it("counts a failed-night mark only on the chief", () => {

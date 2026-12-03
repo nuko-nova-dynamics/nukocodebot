@@ -120,7 +120,7 @@ export function BotNotificationsSection(props: { readonly threadRef: ScopedThrea
         })}
       </ListSection>
       <ListSection
-        footer={gt`Your decisions, replies you're waiting on, failures and messages the Bot marks urgent arrive as Time Sensitive. Failures and urgent messages also come through quiet hours.`}
+        footer={gt`Questions and approvals passed up to you, failures and messages the Bot marks urgent arrive as Time Sensitive. Failures and urgent messages also come through quiet hours.`}
       >
         <ListToggleRow
           label={gt`Urgent alerts (Time Sensitive)`}

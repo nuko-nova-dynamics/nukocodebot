@@ -181,8 +181,8 @@ export type NukoInterruptionLevel = "active" | "time-sensitive";
 /**
  * How an alert interrupts on iOS (APNs `interruption-level`) and where it ranks in the notification
  * summary (`relevance-score`, 0 to 1). Time Sensitive is for what needs Julio now: a failure, his
- * decision, a reply he is waiting on, or a message the Bot flagged urgent. Focus can still hold it
- * back with the iPhone's per-app Time Sensitive switch.
+ * decision, or a message the Bot flagged urgent. A reply to his message ranks higher but can wait.
+ * Focus can still hold it back with the iPhone's per-app Time Sensitive switch.
  */
 export function nukoAlertInterruption(input: {
   readonly settings: NukoBotNotifications | null | undefined;
@@ -199,7 +199,7 @@ export function nukoAlertInterruption(input: {
           : input.kind === "routine"
             ? 0.4
             : 0.2;
-  const timeSensitive = relevance >= 0.6 && nukoUrgentAlerts(input.settings);
+  const timeSensitive = relevance >= 0.8 && nukoUrgentAlerts(input.settings);
   return { level: timeSensitive ? "time-sensitive" : "active", relevance };
 }
 
