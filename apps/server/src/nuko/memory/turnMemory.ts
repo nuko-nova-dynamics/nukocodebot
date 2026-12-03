@@ -9,6 +9,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { withBotInstructions } from "../../bots/botInstructions.ts";
+import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
@@ -213,18 +214,27 @@ export function makeSteerObserver(
     threadId: ThreadId,
     message: TurnMessage,
   ) {
-    const text = message.text.trim();
-    if (observers.length === 0 || !typedByJulio(message) || text === "" || text.startsWith("/")) {
+    if (
+      observers.length === 0 ||
+      !typedByJulio(message) ||
+      message.text.trim() === "" ||
+      isSlashCommandMessage(message)
+    ) {
       return;
     }
-    const thread = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
-    if (!nukoIsBot(thread, true)) return;
-    const lines = [chatLine(message, "julio")];
+    // Off the steer's path: the Bot lookup and the engines' secret check take time.
     yield* background(
-      Effect.all(
-        observers.map((observeLines) => observeLines(threadId, lines)),
-        { concurrency: "unbounded", discard: true },
-      ),
+      Effect.gen(function* () {
+        const thread = yield* projections
+          .findThread(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!nukoIsBot(thread, true)) return;
+        const lines = [chatLine(message, "julio")];
+        yield* Effect.all(
+          observers.map((observeLines) => observeLines(threadId, lines)),
+          { concurrency: "unbounded", discard: true },
+        );
+      }),
     );
   });
 }
