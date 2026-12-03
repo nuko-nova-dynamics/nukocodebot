@@ -17,15 +17,15 @@ const holdsSecretPlain = (text: string): boolean =>
 
 /**
  * Text a memory engine must not learn from or be queried with: a secret value, or a command or
- * path the credential check flags. A quote carries its words percent-encoded in its citation link,
- * so they are checked decoded too.
+ * path the credential check flags. A quote carries its words and the text around them
+ * percent-encoded in its citation link, so those are checked decoded too.
  */
 export const holdsSecret = (text: string): boolean =>
   holdsSecretPlain(text) ||
-  collectAssistantCitations(text).some(
-    ({ citation }) =>
-      holdsSecretPlain(citation.text) ||
-      (citation.comment !== undefined && holdsSecretPlain(citation.comment)),
+  collectAssistantCitations(text).some(({ citation }) =>
+    [citation.text, citation.comment ?? "", citation.prefix, citation.suffix].some(
+      holdsSecretPlain,
+    ),
   );
 
 /**
