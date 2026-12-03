@@ -167,3 +167,37 @@ it.effect("never keeps the row of a write cancelled while it was being saved", (
     expect([...rows]).toEqual([]);
   }),
 );
+
+it.effect("holds a new write while the restarted outbox is still reading its table", () =>
+  Effect.gen(function* () {
+    const removing = yield* Deferred.make<void>();
+    const removed = yield* Deferred.make<void>();
+    const store: OutboxStore = {
+      load: () =>
+        Effect.succeed([
+          { key: "group", id: "a", seq: 0, item: { id: "a" }, attempted: true },
+          { key: "group", id: "bad", seq: 1, item: 42, attempted: false },
+        ]),
+      add: () => Effect.succeed(true),
+      markAttempted: () => Effect.void,
+      remove: (_engine, _destination, _key, ids) =>
+        ids.includes("bad")
+          ? Deferred.succeed(removing, undefined).pipe(
+              Effect.andThen(Deferred.await(removed)),
+              Effect.as(true),
+            )
+          : Effect.succeed(true),
+    };
+    const after = recording();
+    const attaching = yield* Effect.forkChild(after.send.attach(store));
+    yield* Deferred.await(removing);
+
+    yield* after.send("group", [{ id: "c" }]);
+    expect(after.sent).toEqual([]);
+    yield* Deferred.succeed(removed, undefined);
+    const sends = yield* Fiber.join(attaching);
+    yield* TestClock.adjust("30 seconds");
+    yield* Fiber.joinAll(sends);
+    expect(after.sent).toEqual(["a", "c"]);
+  }),
+);

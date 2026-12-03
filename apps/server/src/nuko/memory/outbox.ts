@@ -294,10 +294,10 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
 
   const drain = (key: K, box: Outbox): Effect.Effect<void> =>
     Effect.suspend(() => {
-      if (box.sending) return Effect.void;
+      if (box.sending || box.holding) return Effect.void;
       box.sending = true;
       return Effect.gen(function* () {
-        while (box.entries.length > 0) {
+        while (box.entries.length > 0 && !box.holding) {
           const batch = box.entries.slice(0, options.batchSize).map(({ item }) => item);
           for (const item of batch) inFlight.set(item.id, { key, item });
           const first = batch.filter((item) => !attempted.has(item));
@@ -418,6 +418,7 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
       const box = outboxFor(key);
       box.entries = [...entries, ...box.entries];
     }
+    for (const key of cutOff) outboxFor(key).holding = true;
     store = next;
     cancelledEarly.clear();
     const dropped = evict();
@@ -426,7 +427,6 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     const sends: Array<Fiber.Fiber<void>> = [];
     for (const [key, box] of outboxes) {
       if (box.entries.length === 0) continue;
-      if (cutOff.has(key)) box.holding = true;
       sends.push(
         box.holding ? yield* retryLater(key, box) : yield* Effect.forkDetach(drain(key, box)),
       );
