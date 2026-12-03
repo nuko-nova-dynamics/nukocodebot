@@ -12,6 +12,8 @@ const Pending = Schema.Struct({
   summary: Schema.String,
   /** Kept for the end wake instead of waking the Bot on its own. */
   quiet: Schema.optional(Schema.Boolean),
+  /** The reply asks something, so it skips the reply cooldown and the batch window. */
+  asks: Schema.optional(Schema.Boolean),
 });
 const Entry = Schema.Struct({
   botThreadId: ThreadId,

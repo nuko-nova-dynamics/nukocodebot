@@ -1,0 +1,38 @@
+import { ThreadId } from "@t3tools/contracts";
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import { SqlClient } from "effect/sql/SqlClient";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ensureBotWakeBatch, makeBotWakeBatch } from "./botWakeBatch.ts";
+
+const bot = ThreadId.make("bot");
+const wake = (key: string) => ({
+  key,
+  text: `Watch update ${key}.`,
+  notification: {
+    source: { kind: "system" as const },
+    outcome: "completed" as const,
+    summary: key,
+  },
+});
+
+it.effect("a batch cut short by a crash is sent again under its first id", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient;
+    yield* ensureBotWakeBatch(sql);
+    const batches = makeBotWakeBatch(sql);
+    yield* batches.queue(bot, wake("a"), 1);
+    yield* batches.queue(bot, wake("b"), 2);
+    const first = yield* batches.next(bot, "one", new Set());
+    // The send went out and the server stopped before it was marked; a later wake waits its turn.
+    yield* batches.queue(bot, wake("c"), 3);
+    const again = yield* batches.next(bot, "two", new Set());
+    assert.strictEqual(again?.id, first?.id);
+    assert.deepStrictEqual(again?.keys, ["a", "b"]);
+    yield* batches.sent(again!.id, 4);
+    const next = yield* batches.next(bot, "three", new Set());
+    assert.deepStrictEqual([next?.id, next?.keys], ["c", ["c"]]);
+    assert.isTrue(yield* batches.sentAny(["a"]));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

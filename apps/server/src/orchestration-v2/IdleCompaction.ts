@@ -47,6 +47,7 @@ export function idleCompactionWindow(
   readonly runId: (typeof runs)[number]["id"];
   readonly startMs: number;
   readonly endMs: number;
+  readonly usedTokens: number;
 } | null {
   if (thread.deletedAt !== null || thread.archivedAt !== null) return null;
   if (thread.settledAt !== null || thread.settledOverride === "settled") return null;
@@ -108,5 +109,10 @@ export function idleCompactionWindow(
   const expiresAt = usages[0]?.promptCacheExpiresAt;
   const endMs = expiresAt === undefined ? Number.NaN : Date.parse(expiresAt);
   if (!Number.isFinite(endMs) || nowMs >= endMs) return null;
-  return { runId: latestRun.id, startMs: endMs - LEAD_MS, endMs };
+  return {
+    runId: latestRun.id,
+    startMs: endMs - LEAD_MS,
+    endMs,
+    usedTokens: usages[0]!.usedTokens,
+  };
 }

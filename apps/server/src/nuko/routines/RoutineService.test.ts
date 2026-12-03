@@ -1388,6 +1388,11 @@ it.effect(
         assert.lengthOf(world.sent, 2);
         yield* beat(`NEEDS JULIO NOW\n${limit("2026-12-03T13:00:00Z")}`);
         assert.lengthOf(world.sent, 3);
+        // A date that is the finding, not when it was seen, is news when it changes.
+        yield* beat("Line 2: the certificate expires on 2026-12-10.");
+        assert.lengthOf(world.sent, 4);
+        yield* beat("Line 2: the certificate expires on 2026-12-04.");
+        assert.lengthOf(world.sent, 5);
       }),
     );
   },

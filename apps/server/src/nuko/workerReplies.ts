@@ -27,11 +27,11 @@ export interface WorkerReply {
   readonly completedAt: string;
   readonly origin: WorkerReplyOrigin;
   /** Whether the reply asks something; unknown for a peer that does not say. */
-  readonly asks?: boolean;
+  readonly asks?: boolean | undefined;
 }
 
-/** A line that ends in a question mark, past closing quotes, brackets or emphasis. */
-const replyAsksQuestion = (text: string) => /\?["'”’)\]*_`]*[ \t]*$/mu.test(text);
+/** A question mark that ends a sentence, so not one inside a URL's query. */
+const replyAsksQuestion = (text: string) => /\?(?=$|[\s"'”’)\]*_`])/mu.test(text);
 
 /**
  * A worker's first reply to the Bot that launched it is its "started, still working" note. The

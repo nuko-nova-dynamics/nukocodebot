@@ -1,4 +1,4 @@
-import type { OrchestrationV2Notification, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, OrchestrationV2Notification, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -12,24 +12,57 @@ export const BotWakeBatchWindowMs = Context.Reference<number>("t3/nuko/BotWakeBa
   defaultValue: () => 15_000,
 });
 
-/** Sent wakes are kept this long, so a repeat of one is recognized and not sent again. */
-const SENT_KEPT_MS = 7 * 24 * 60 * 60_000;
+/**
+ * A batch watch holds its workers' ends this long after the first one at most, so the Bot hears
+ * before open work's ten-minute reminder about an unreported end.
+ */
+export const BATCH_WATCH_HOLD_MS = 9 * 60_000;
 
-export const ensureBotWakeBatch = (sql: SqlClient) => sql`
-  CREATE TABLE IF NOT EXISTS nuko_bot_wakes (
-    wake_key TEXT NOT NULL PRIMARY KEY,
-    bot_thread_id TEXT NOT NULL,
-    text TEXT NOT NULL,
-    notification_json TEXT NOT NULL,
-    queued_at INTEGER NOT NULL,
-    batch_id TEXT,
-    sent_at INTEGER
-  )
-`;
+// Well under the 120,000 characters a dispatched message may carry.
+const BATCH_MAX_CHARS = 100_000;
+
+export const ensureBotWakeBatch = (sql: SqlClient) =>
+  sql`
+    CREATE TABLE IF NOT EXISTS nuko_bot_wakes (
+      wake_key TEXT NOT NULL PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      notification_json TEXT NOT NULL,
+      queued_at INTEGER NOT NULL,
+      batch_id TEXT,
+      sent_at INTEGER,
+      solo INTEGER NOT NULL DEFAULT 0,
+      hold_group TEXT
+    )
+  `.pipe(
+    Effect.andThen(sql`
+      CREATE TABLE IF NOT EXISTS nuko_bot_wake_groups (
+        group_id TEXT NOT NULL PRIMARY KEY,
+        bot_thread_id TEXT NOT NULL,
+        members_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        held_since INTEGER
+      )
+    `),
+  );
 
 const NotificationJson = Schema.fromJsonString(Schema.Unknown);
 const encodeNotification = Schema.encodeSync(NotificationJson);
 const decodeNotification = Schema.decodeUnknownSync(NotificationJson);
+
+const Members = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({ environmentId: Schema.String, threadId: Schema.String, done: Schema.Boolean }),
+  ),
+);
+const encodeMembers = Schema.encodeSync(Members);
+const decodeMembers = Schema.decodeUnknownSync(Members);
+type Member = (typeof Members.Type)[number];
+
+export interface BatchMember {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
 
 export interface QueuedWake {
   readonly key: string;
@@ -48,7 +81,7 @@ export interface WakeBatch {
 const SUMMARY_MAX_CHARS = 300;
 
 /** One wake keeps its own id and text, so a lone wake looks exactly as it did before batching. */
-function combineWakes(wakes: ReadonlyArray<QueuedWake>): WakeBatch {
+function combineWakes(wakes: ReadonlyArray<QueuedWake>, id: string): WakeBatch {
   const first = wakes[0]!;
   if (wakes.length === 1) {
     return { id: first.key, text: first.text, notification: first.notification, keys: [first.key] };
@@ -60,7 +93,7 @@ function combineWakes(wakes: ReadonlyArray<QueuedWake>): WakeBatch {
   const outcomes = new Set(wakes.map((wake) => wake.notification.outcome));
   const summary = `${wakes.length} updates: ${wakes.map((wake) => wake.notification.summary).join("; ")}`;
   return {
-    id: `batch:${first.key}`,
+    id,
     text,
     notification: {
       source: { kind: "system" },
@@ -80,6 +113,7 @@ interface Row {
   readonly text: string;
   readonly notification_json: string;
   readonly batch_id: string | null;
+  readonly solo: number;
 }
 
 const queued = (row: Row): QueuedWake => ({
@@ -88,41 +122,65 @@ const queued = (row: Row): QueuedWake => ({
   notification: decodeNotification(row.notification_json) as OrchestrationV2Notification,
 });
 
+const sameMember = (left: Member, right: BatchMember) =>
+  left.environmentId === right.environmentId && left.threadId === right.threadId;
+
 /**
  * Wakes are written before they are sent, so a restart sends what a window still held. A batch is
  * named on its rows before it is sent: a send that a crash cut short is sent again under that id.
+ * Sent rows keep their key, without their text, so a source that repeats a wake never sends it
+ * twice.
  */
 export const makeBotWakeBatch = (sql: SqlClient) => ({
-  /** Whether a wake with one of these keys was sent within the kept window. */
+  /** Whether a wake with one of these keys was sent. */
   sentAny: (keys: ReadonlyArray<string>) =>
     sql<{ n: number }>`
       SELECT 1 AS n FROM nuko_bot_wakes WHERE ${sql.in("wake_key", keys)} AND sent_at IS NOT NULL
     `.pipe(Effect.map((rows) => rows.length > 0)),
-  queue: (botThreadId: ThreadId, wake: QueuedWake, at: number) => sql`
+  queue: (botThreadId: ThreadId, wake: QueuedWake, at: number, holdGroup?: string) => sql`
     INSERT OR IGNORE INTO nuko_bot_wakes
-      (wake_key, bot_thread_id, text, notification_json, queued_at)
-    VALUES (${wake.key}, ${botThreadId}, ${wake.text}, ${encodeNotification(wake.notification)}, ${at})
+      (wake_key, bot_thread_id, text, notification_json, queued_at, hold_group)
+    VALUES (${wake.key}, ${botThreadId}, ${wake.text}, ${encodeNotification(wake.notification)},
+      ${at}, ${holdGroup ?? null})
   `,
   /** Bots whose oldest waiting wake was queued at or before `cutoff`. */
   due: (cutoff: number) =>
     sql<{ bot_thread_id: ThreadId }>`
       SELECT DISTINCT bot_thread_id FROM nuko_bot_wakes
-      WHERE sent_at IS NULL AND queued_at <= ${cutoff}
+      WHERE sent_at IS NULL AND hold_group IS NULL AND queued_at <= ${cutoff}
     `.pipe(Effect.map((rows) => rows.map((row) => row.bot_thread_id))),
-  /** The Bot's next batch: a named one a crash left unsent, otherwise every waiting wake. */
-  next: Effect.fn("Nuko.nextBotWakeBatch")(function* (botThreadId: ThreadId) {
-    const rows = yield* sql<Row>`
-      SELECT wake_key, text, notification_json, batch_id FROM nuko_bot_wakes
-      WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL
+  /**
+   * The Bot's next batch: a named one a crash left unsent, a wake whose batch was refused, or the
+   * waiting wakes in order up to the size a message may have. `skip` leaves out wakes that failed
+   * in this pass.
+   */
+  next: Effect.fn("Nuko.nextBotWakeBatch")(function* (
+    botThreadId: ThreadId,
+    newId: string,
+    skip: ReadonlySet<string>,
+  ) {
+    const rows = (yield* sql<Row>`
+      SELECT wake_key, text, notification_json, batch_id, solo FROM nuko_bot_wakes
+      WHERE bot_thread_id = ${botThreadId} AND sent_at IS NULL AND hold_group IS NULL
       ORDER BY queued_at ASC, rowid ASC
-    `;
-    if (rows.length === 0) return undefined;
-    const named = rows[0]!.batch_id;
-    if (named !== null) {
-      const batch = combineWakes(rows.filter((row) => row.batch_id === named).map(queued));
-      return { ...batch, id: named };
+    `).filter((row) => !skip.has(row.wake_key));
+    const first = rows[0];
+    if (first === undefined) return undefined;
+    if (first.batch_id !== null) {
+      const named = rows.filter((row) => row.batch_id === first.batch_id).map(queued);
+      return { ...combineWakes(named, first.batch_id), id: first.batch_id };
     }
-    const batch = combineWakes(rows.map(queued));
+    const taken: Array<Row> = [first];
+    let chars = first.text.length;
+    if (first.solo === 0) {
+      for (const row of rows.slice(1)) {
+        if (row.batch_id !== null || row.solo !== 0) continue;
+        if (chars + row.text.length > BATCH_MAX_CHARS) break;
+        taken.push(row);
+        chars += row.text.length;
+      }
+    }
+    const batch = combineWakes(taken.map(queued), `batch:${newId}`);
     yield* sql`
       UPDATE nuko_bot_wakes SET batch_id = ${batch.id}
       WHERE sent_at IS NULL AND batch_id IS NULL AND ${sql.in("wake_key", batch.keys)}
@@ -130,10 +188,102 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     return batch;
   }),
   sent: (batchId: string, at: number) =>
-    sql`UPDATE nuko_bot_wakes SET sent_at = ${at} WHERE batch_id = ${batchId}`.pipe(
+    sql`
+      UPDATE nuko_bot_wakes SET sent_at = ${at}, text = '', notification_json = '{}'
+      WHERE batch_id = ${batchId}
+    `.pipe(Effect.asVoid),
+  /** A batch the thread refused goes out again one wake at a time. */
+  split: (batchId: string) =>
+    sql`
+      UPDATE nuko_bot_wakes SET batch_id = NULL, solo = 1
+      WHERE batch_id = ${batchId} AND sent_at IS NULL
+    `.pipe(Effect.asVoid),
+
+  /** Starts a batch watch; its members leave any other open batch of the Bot. */
+  watch: Effect.fn("Nuko.watchBotWakeGroup")(function* (
+    botThreadId: ThreadId,
+    groupId: string,
+    members: ReadonlyArray<BatchMember>,
+    at: number,
+  ) {
+    const open = yield* sql<{ group_id: string; members_json: string }>`
+      SELECT group_id, members_json FROM nuko_bot_wake_groups WHERE bot_thread_id = ${botThreadId}
+    `;
+    for (const group of open) {
+      const kept = decodeMembers(group.members_json).filter(
+        (member) => !members.some((wanted) => sameMember(member, wanted)),
+      );
+      yield* sql`UPDATE nuko_bot_wake_groups SET members_json = ${encodeMembers(kept)}
+        WHERE group_id = ${group.group_id}`;
+    }
+    yield* sql`
+      INSERT INTO nuko_bot_wake_groups (group_id, bot_thread_id, members_json, created_at)
+      VALUES (${groupId}, ${botThreadId},
+        ${encodeMembers(members.map((member) => ({ ...member, done: false })))}, ${at})
+    `;
+  }),
+  /** The open batch watch a worker's end belongs to, with how many of its workers are not done. */
+  groupOf: Effect.fn("Nuko.botWakeGroupOf")(function* (botThreadId: ThreadId, member: BatchMember) {
+    const open = yield* sql<{ group_id: string; members_json: string }>`
+      SELECT group_id, members_json FROM nuko_bot_wake_groups WHERE bot_thread_id = ${botThreadId}
+    `;
+    for (const group of open) {
+      const members = decodeMembers(group.members_json);
+      const found = members.find((candidate) => sameMember(candidate, member));
+      if (found === undefined || found.done) continue;
+      return { groupId: group.group_id, members };
+    }
+    return undefined;
+  }),
+  /** Marks a worker done; returns how many workers of the batch still run. */
+  markDone: Effect.fn("Nuko.botWakeGroupDone")(function* (
+    groupId: string,
+    members: ReadonlyArray<Member>,
+    member: BatchMember,
+    at: number,
+  ) {
+    const next = members.map((candidate) =>
+      sameMember(candidate, member) ? { ...candidate, done: true } : candidate,
+    );
+    const remaining = next.filter((candidate) => !candidate.done).length;
+    if (remaining === 0) {
+      yield* sql`DELETE FROM nuko_bot_wake_groups WHERE group_id = ${groupId}`;
+    } else {
+      yield* sql`
+        UPDATE nuko_bot_wake_groups
+        SET members_json = ${encodeMembers(next)}, held_since = COALESCE(held_since, ${at})
+        WHERE group_id = ${groupId}
+      `;
+    }
+    return remaining;
+  }),
+  /** Lets a batch's held ends go out. */
+  release: (groupId: string) =>
+    sql`UPDATE nuko_bot_wakes SET hold_group = NULL WHERE hold_group = ${groupId}`.pipe(
+      Effect.asVoid,
+    ),
+  /** Lets every held end of the Bot go out, as a question or a failure does. */
+  releaseBot: (botThreadId: ThreadId) =>
+    sql`
+      UPDATE nuko_bot_wakes SET hold_group = NULL
+      WHERE bot_thread_id = ${botThreadId} AND hold_group IS NOT NULL
+    `.pipe(Effect.asVoid),
+  /** Ends every batch watch of the Bot and lets their held ends go out. */
+  endGroups: (botThreadId: ThreadId) =>
+    sql`DELETE FROM nuko_bot_wake_groups WHERE bot_thread_id = ${botThreadId}`.pipe(
       Effect.andThen(
-        sql`DELETE FROM nuko_bot_wakes WHERE sent_at IS NOT NULL AND sent_at < ${at - SENT_KEPT_MS}`,
+        sql`UPDATE nuko_bot_wakes SET hold_group = NULL WHERE bot_thread_id = ${botThreadId}`,
       ),
       Effect.asVoid,
     ),
+  /** Batches holding an end since before `cutoff`: their held ends go out, the watch stays. */
+  overdue: Effect.fn("Nuko.overdueBotWakeGroups")(function* (cutoff: number) {
+    const rows = yield* sql<{ group_id: string }>`
+      SELECT group_id FROM nuko_bot_wake_groups WHERE held_since IS NOT NULL AND held_since <= ${cutoff}
+    `;
+    for (const row of rows) {
+      yield* sql`UPDATE nuko_bot_wakes SET hold_group = NULL WHERE hold_group = ${row.group_id}`;
+      yield* sql`UPDATE nuko_bot_wake_groups SET held_since = NULL WHERE group_id = ${row.group_id}`;
+    }
+  }),
 });

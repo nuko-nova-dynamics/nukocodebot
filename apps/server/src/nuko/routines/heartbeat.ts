@@ -311,9 +311,14 @@ export const heartbeatModel = Effect.fn("Heartbeat.model")(function* (
   return instance?.enabled === true ? chosen : botModel;
 });
 
-// Dates, clock times and "N minutes ago" change between runs that found the same thing.
-const VOLATILE =
-  /\b\d{4}-\d{2}-\d{2}(?:[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)?|\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|utc|et)?|\b\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\b(?:\s+ago)?/giu;
+// Only when a line was observed changes between runs that found the same thing: a time after
+// "at", "since", "as of" or "checked", and "N minutes ago". Other dates are findings.
+const TIMESTAMP =
+  "\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?|\\d{1,2}:\\d{2}(?::\\d{2})?\\s*(?:am|pm|utc|et)?";
+const VOLATILE = new RegExp(
+  `\\b(?:at|since|as of|checked(?: at)?)\\s+(?:${TIMESTAMP})|\\b\\d+\\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\\s+ago\\b`,
+  "giu",
+);
 
 const findingLines = (text: string) =>
   new Set(
