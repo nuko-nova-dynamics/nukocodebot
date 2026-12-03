@@ -150,7 +150,12 @@ const fromBot = (sender: ThreadId, fields: Record<string, unknown> = {}) => ({
   ...fields,
 });
 const fromJulio = { id: "message-julio", role: "user", text: "Also file it.", createdBy: "user" };
-const answer = (text: string) => ({ role: "assistant", text, createdBy: "agent" });
+const answer = (text: string, id = `message-answer-${text.length}`) => ({
+  id,
+  role: "assistant",
+  text,
+  createdBy: "agent",
+});
 const reply = (threads: Parameters<typeof nukoReplyToSenders>[0]) =>
   nukoReplyToSenders(threads, report, runId);
 
@@ -290,9 +295,12 @@ describe("nukoReplyToSenders", () => {
     });
     const answered = world({ messages: [withFile, answer("Read it. Two fixes needed.")] });
     const sentFiles = world({
-      messages: [withFile, answer("Sent you the fixed file.")],
+      messages: [withFile, answer("Fixed file attached.")],
       toolCalls: [
-        { toolName: "t3_thread_send_attachments", input: { threadId: chief, attachments: [] } },
+        {
+          toolName: "t3_thread_send_attachments",
+          input: { threadId: chief, message: "Fixed file attached.", attachments: [] },
+        },
       ],
     });
     return Effect.gen(function* () {
@@ -304,7 +312,7 @@ describe("nukoReplyToSenders", () => {
         answered.sent[0]?.text,
         "SH AHF's answer to your message:\n\nRead it. Two fixes needed.",
       );
-      // It already wrote to Nico with its files, so Nico gets nothing twice.
+      // It already sent Nico its answer with the files, so Nico gets nothing twice.
       assert.deepStrictEqual(sentFiles.sent, []);
     });
   });
@@ -331,6 +339,41 @@ describe("nukoReplyToSenders", () => {
             "SH AHF finished the turn your message joined with no written reply, so read it with t3_thread_read, threadId bot-ahf.",
           ],
         ],
+      );
+    });
+  });
+
+  it.effect("sends the answer when the Bot only told the asker it was on it", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief), answer("Found it: the watch had the wrong mailbox.")],
+      toolCalls: [{ toolName: "t3_thread_send", input: { threadId: chief, message: "On it." } }],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.strictEqual(
+        sent[0]?.text,
+        "SH AHF's answer to your message:\n\nFound it: the watch had the wrong mailbox.",
+      );
+    });
+  });
+
+  it.effect("does not send commentary as the answer when the turn wrote no final one", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief), answer("Checking the sources.", "message-commentary")],
+      toolCalls: [
+        {
+          type: "assistant_message",
+          messageId: "message-commentary",
+          phase: "commentary",
+          text: "Checking the sources.",
+        },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.strictEqual(
+        sent[0]?.text,
+        "SH AHF finished the turn your message started with no written reply, so read it with t3_thread_read, threadId bot-ahf.",
       );
     });
   });
@@ -404,13 +447,29 @@ describe("nukoReplyToSenders", () => {
         })),
       ],
     });
+    // Turns queued after it and cancelled since, which ended inside the window too.
+    const cancelled = world({
+      messages: [fromBot(chief), answer("Done.")],
+      runs: [
+        { id: runId, ordinal: 1, status: "completed", userMessageId: ask, completedAt: answeredAt },
+        ...Array.from({ length: 6 }, (_, index) => ({
+          id: RunId.make(`run-ahf-cancelled-${index}`),
+          ordinal: index + 2,
+          status: "cancelled",
+          userMessageId: null,
+          completedAt: DateTime.makeUnsafe(1_000_000 + 1_000 * (index + 1)),
+        })),
+      ],
+    });
     return Effect.gen(function* () {
       yield* nukoRecoverReplies(recent.threads, [report, chief], 1_000_000 + 60_000);
       yield* nukoRecoverReplies(old.threads, [report], 1_000_000 + 60 * 60_000);
       yield* nukoRecoverReplies(longQueue.threads, [report], 1_000_000 + 60_000);
+      yield* nukoRecoverReplies(cancelled.threads, [report], 1_000_000 + 60_000);
       assert.strictEqual(recent.sent.length, 1);
       assert.deepStrictEqual(old.sent, []);
       assert.strictEqual(longQueue.sent.length, 1);
+      assert.strictEqual(cancelled.sent.length, 1);
     });
   });
 });

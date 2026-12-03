@@ -23,7 +23,7 @@ const REPLY_TEXT_MAX = 20_000;
 /** How far back startup looks for a Bot's finished turn whose answer a restart may have cut off. */
 const RECOVER_WITHIN_MS = 15 * 60_000;
 const RECOVER_RUNS = 5;
-const UNFINISHED_RUN = ["preparing", "queued", "starting", "running", "waiting"] as const;
+const RECOVER_RUNS_MAX = 160;
 const WRITES_TO_A_THREAD = new Set(["t3_thread_send", "t3_thread_send_attachments"]);
 
 type Threads = Pick<
@@ -54,10 +54,15 @@ const sentTo = (input: unknown): string | undefined =>
     ? String((input as { readonly threadId: unknown }).threadId)
     : undefined;
 
+const sentText = (input: unknown): string =>
+  typeof input === "object" && input !== null && "message" in input
+    ? String((input as { readonly message: unknown }).message ?? "")
+    : "";
+
 /**
  * When a Bot's turn ends that other Bots' messages started or joined, tells each of them: the
  * answer itself to the Bot whose messages alone made up the turn, otherwise that the turn ended. A
- * Bot it already wrote to with t3_thread_send in that turn is skipped.
+ * Bot it already sent the answer to in that turn is skipped.
  */
 export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
   threads: Threads,
@@ -70,7 +75,7 @@ export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
     runIds: [runId],
     messageRunIds: [runId],
     turnItemRunId: runId,
-    turnItemTypes: ["dynamic_tool", "user_message"],
+    turnItemTypes: ["dynamic_tool", "user_message", "assistant_message"],
     turnItemStatuses: ["completed", "pending"],
   });
   const { runs, turnItems } = records;
@@ -106,20 +111,43 @@ export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
       : undefined;
   const startedBy =
     starter !== undefined && isHandoff(bot.id, starter) ? starter.senderThreadId : undefined;
-  const reply = messages
-    .filter((message) => message.role === "assistant" && message.text.trim() !== "")
-    .at(-1)?.text;
-  // Only a send that went through counts; some providers mark a refused call completed.
-  const written = new Set(
+  // Commentary, a partial answer or a mid-turn note is not the turn's answer, as for Codex.
+  const notAnswers = new Set(
     turnItems.flatMap((item) =>
-      item.type === "dynamic_tool" &&
-      item.status === "completed" &&
-      WRITES_TO_A_THREAD.has(resolveT3McpToolId(item.toolName) ?? "") &&
-      compactDynamicToolOutput(item.output)?.isError !== true
-        ? [sentTo(item.input)]
+      item.type === "assistant_message" &&
+      ((item.phase !== undefined && item.phase !== "final_answer") || item.delivery === "async")
+        ? [item.messageId]
         : [],
     ),
   );
+  const reply = messages
+    .filter(
+      (message) =>
+        message.role === "assistant" && message.text.trim() !== "" && !notAnswers.has(message.id),
+    )
+    .at(-1)?.text;
+  // What the Bot sent each thread itself; only a send that went through counts, since some
+  // providers mark a refused call completed.
+  const written = new Map<string, Array<string>>();
+  for (const item of turnItems) {
+    if (
+      item.type !== "dynamic_tool" ||
+      item.status !== "completed" ||
+      !WRITES_TO_A_THREAD.has(resolveT3McpToolId(item.toolName) ?? "") ||
+      compactDynamicToolOutput(item.output)?.isError === true
+    )
+      continue;
+    const to = sentTo(item.input);
+    if (to !== undefined) written.set(to, [...(written.get(to) ?? []), sentText(item.input)]);
+  }
+  const plain = (text: string) => text.replace(/\s+/g, " ").trim();
+  // Skipped only when what it sent is the answer, or there is no written answer to send: an
+  // "I'm on it" earlier in the turn is not the answer.
+  const alreadyTold = (recipientId: ThreadId) => {
+    const sent = written.get(recipientId);
+    if (sent === undefined) return false;
+    return reply === undefined || sent.some((text) => plain(text).includes(plain(reply)));
+  };
   const read = `read it with t3_thread_read, threadId ${bot.id}`;
   // A turn of only tool calls still ends, and the Bot that asked still needs to hear it did.
   const textFor = (recipientId: ThreadId) => {
@@ -133,7 +161,7 @@ export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
       : `${bot.title}'s answer to your message, cut at ${REPLY_TEXT_MAX} characters (${read} for the rest):\n\n${reply.slice(0, REPLY_TEXT_MAX)}`;
   };
   const deliver = Effect.fn("Nuko.replyToSender")(function* (recipientId: ThreadId) {
-    if (written.has(recipientId)) return;
+    if (alreadyTold(recipientId)) return;
     const recipient = yield* threads
       .getThreadShell(recipientId)
       .pipe(Effect.orElseSucceed(() => null));
@@ -221,24 +249,28 @@ export const nukoRecoverReplies = Effect.fn("Nuko.recoverReplies")(function* (
   bots: ReadonlyArray<ThreadId>,
   nowMs: number,
 ) {
+  const recent = (run: { readonly completedAt?: { readonly epochMilliseconds: number } | null }) =>
+    run.completedAt != null && nowMs - run.completedAt.epochMilliseconds <= RECOVER_WITHIN_MS;
   for (const botThreadId of bots) {
-    // Turns queued behind the answered one come after it, however many there are.
-    const { runs: unfinished } = yield* threads
-      .getThreadRecords(botThreadId, ["runs"], { runStatuses: UNFINISHED_RUN })
-      .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-    const { runs } = yield* threads
-      .getThreadRecords(botThreadId, ["runs"], {
-        latestRunLimit: unfinished.length + RECOVER_RUNS,
-      })
-      .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-    for (const run of runs) {
-      if (run.status !== "completed" || run.completedAt == null) continue;
-      if (nowMs - run.completedAt.epochMilliseconds > RECOVER_WITHIN_MS) continue;
-      yield* nukoReplyToSenders(threads, botThreadId, run.id).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("A Bot's answer was not sent again after a restart.", { cause }),
-        ),
-      );
+    const checked = new Set<RunId>();
+    // Queued, cancelled or other turns can sit after the answered one, so it looks further back
+    // until it reaches a turn that ended before the window, when every older one did too.
+    for (let limit = RECOVER_RUNS; ; limit *= 2) {
+      const { runs } = yield* threads
+        .getThreadRecords(botThreadId, ["runs"], { latestRunLimit: limit })
+        .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+      for (const run of runs) {
+        if (checked.has(run.id)) continue;
+        checked.add(run.id);
+        if (run.status !== "completed" || !recent(run)) continue;
+        yield* nukoReplyToSenders(threads, botThreadId, run.id).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A Bot's answer was not sent again after a restart.", { cause }),
+          ),
+        );
+      }
+      const older = runs.some((run) => run.completedAt != null && !recent(run));
+      if (older || runs.length < limit || limit >= RECOVER_RUNS_MAX) break;
     }
   }
 });
