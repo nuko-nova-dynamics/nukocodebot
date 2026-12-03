@@ -1671,7 +1671,9 @@ it.effect("a batch watch wakes once when all its workers finish, and at once on 
     assert.lengthOf(orchestration.sent, 2);
     assert.include(orchestration.sent[1]!.text, "3 updates arrived together");
 
-    // A failed worker lets the held ends out with its own.
+    // A failed worker lets the held ends out with its own. Past ten minutes, an earlier end of
+    // the same worker no longer counts as this batch's.
+    yield* TestClock.adjust("11 minutes");
     yield* bots.watchBatch(
       leader.id,
       workers.slice(0, 2).map((worker) => ({ environmentId: home, threadId: worker.id })),
@@ -1754,6 +1756,75 @@ it.effect("a first reply with a question mid-line wakes the Bot without the batc
     yield* bots.handleMilestone(
       yield* record(1, leader.id, "Which branch should I use? I'll wait for your answer."),
     );
+    assert.lengthOf(orchestration.sent, 1);
+  }).pipe(provideBots(orchestration, 15_000));
+});
+
+it.effect("a worker that ended before its batch watch began counts as done", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread("thread:early-bot", { botConfig: bot });
+  const fast = orchestration.addThread("thread:early-fast", { groupedUnderThreadId: leader.id });
+  const slow = orchestration.addThread("thread:early-slow", { groupedUnderThreadId: leader.id });
+  const home = EnvironmentId.make("env:here");
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    yield* bots.handleMilestone(yield* completeFixtureMilestone("early-fast", fast.id));
+    yield* bots.watchBatch(leader.id, [
+      { environmentId: home, threadId: fast.id },
+      { environmentId: home, threadId: slow.id },
+    ]);
+    yield* bots.handleMilestone(yield* completeFixtureMilestone("early-slow", slow.id));
+    assert.deepStrictEqual(
+      orchestration.sent.map(({ commandId }) => commandId),
+      [`bot-wake:run:run:early-fast:${leader.id}`, `bot-wake:run:run:early-slow:${leader.id}`],
+    );
+  }).pipe(provideBots(orchestration));
+});
+
+it.effect("a linked worker's stop lets its batch's held ends out at once", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread("thread:stop-bot", { botConfig: bot });
+  const remote = EnvironmentId.make("env:remote");
+  const [done, stopped] = [ThreadId.make("remote-done"), ThreadId.make("remote-stopped")];
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    for (const threadId of [done, stopped])
+      yield* bots.addWatch(leader.id, { environmentId: remote, threadId, reason: "launched" });
+    yield* bots.watchBatch(leader.id, [
+      { environmentId: remote, threadId: done },
+      { environmentId: remote, threadId: stopped },
+    ]);
+    const linked = (threadId: ThreadId, outcome: "completed" | "cancelled", ends: boolean) =>
+      bots.wakeLinkedWorker({
+        botThreadId: leader.id,
+        target: { environmentId: remote, threadId },
+        key: `linked:${threadId}:${outcome}`,
+        text: `Watch update. Linked worker's turn ${outcome} (threadId "${threadId}").`,
+        notification: { source: { kind: "system" }, outcome, summary: `turn ${outcome}` },
+        ends: ends ? [{ environmentId: remote, threadId }] : [],
+        subject: { environmentId: remote, threadId },
+        ...(ends ? { worker: { environmentId: remote, threadId, phase: "end" as const } } : {}),
+      });
+    yield* linked(done, "completed", true);
+    assert.lengthOf(orchestration.sent, 0);
+    yield* linked(stopped, "cancelled", false);
+    assert.lengthOf(orchestration.sent, 1);
+    assert.include(orchestration.sent[0]!.text, "2 updates arrived together");
+  }).pipe(provideBots(orchestration, 15_000));
+});
+
+it.effect("a batch-watched worker that ends its turn on a question wakes the Bot at once", () => {
+  const { orchestration, leader, worker, record } = setupWorker();
+  worker.pendingBackgroundTasks = [];
+  const other = orchestration.addThread("thread:asking-other", { groupedUnderThreadId: leader.id });
+  const home = EnvironmentId.make("env:here");
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    yield* bots.watchBatch(leader.id, [
+      { environmentId: home, threadId: worker.id },
+      { environmentId: home, threadId: other.id },
+    ]);
+    yield* bots.handleMilestone(yield* record(2, "julio", "Tests pass. Should I merge it?"));
     assert.lengthOf(orchestration.sent, 1);
   }).pipe(provideBots(orchestration, 15_000));
 });

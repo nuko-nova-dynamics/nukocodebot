@@ -311,12 +311,13 @@ export const heartbeatModel = Effect.fn("Heartbeat.model")(function* (
   return instance?.enabled === true ? chosen : botModel;
 });
 
-// Only when a line was observed changes between runs that found the same thing: a time after
-// "at", "since", "as of" or "checked", and "N minutes ago". Other dates are findings.
+// Only the stamp of when a line was observed changes between runs that found the same thing:
+// a time after "as of", "checked" or "observed", and "N minutes ago". A time after "at" or
+// "since" can be the finding itself, such as when a deploy is scheduled.
 const TIMESTAMP =
   "\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{1,2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:Z|[+-]\\d{2}:?\\d{2})?)?|\\d{1,2}:\\d{2}(?::\\d{2})?\\s*(?:am|pm|utc|et)?";
 const VOLATILE = new RegExp(
-  `\\b(?:at|since|as of|checked(?: at)?)\\s+(?:${TIMESTAMP})|\\b\\d+\\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\\s+ago\\b`,
+  `\\b(?:as of|(?:last )?checked(?: at)?|observed(?: at)?)\\s+(?:${TIMESTAMP})|\\b\\d+\\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\\s+ago\\b`,
   "giu",
 );
 

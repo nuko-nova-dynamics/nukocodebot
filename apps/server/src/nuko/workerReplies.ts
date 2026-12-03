@@ -192,6 +192,19 @@ export const localWorkerReply = Effect.fn("Nuko.localWorkerReply")(function* (
   };
 });
 
+/** Whether a finished run's written reply asks something. */
+export const nukoRunAsks = Effect.fn("Nuko.runAsks")(function* (
+  threads: Pick<ThreadManagementService["Service"], "getThreadRecords">,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+    messageRunIds: [runId],
+    messageRoles: ["assistant"],
+  });
+  return writtenReplies(messages).some((message) => replyAsksQuestion(message.text));
+});
+
 export const replyOriginText = (origin: WorkerReplyOrigin) =>
   origin === "watcher"
     ? "It replied to your message."

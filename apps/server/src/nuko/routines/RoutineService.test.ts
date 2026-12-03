@@ -1379,7 +1379,8 @@ it.effect(
             outcome: "completed",
           });
         });
-        const limit = (at: string) => `Line 3: 1Password hit 1000/1000 daily requests at ${at}.`;
+        const limit = (at: string) =>
+          `Line 3: 1Password is at 1000/1000 daily requests as of ${at}.`;
         yield* beat(limit("2026-12-03T10:00:00Z"));
         assert.lengthOf(world.sent, 1);
         yield* beat(limit("2026-12-03T11:00:00Z"));
@@ -1393,6 +1394,11 @@ it.effect(
         assert.lengthOf(world.sent, 4);
         yield* beat("Line 2: the certificate expires on 2026-12-04.");
         assert.lengthOf(world.sent, 5);
+        // So is a time that is the finding.
+        yield* beat("Line 4: the deploy is scheduled at 12:00.");
+        assert.lengthOf(world.sent, 6);
+        yield* beat("Line 4: the deploy is scheduled at 14:00.");
+        assert.lengthOf(world.sent, 7);
       }),
     );
   },

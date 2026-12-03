@@ -94,6 +94,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       ends,
       ...(worker === undefined ? {} : { worker }),
       ...(urgent ? { urgent } : {}),
+      subject: { environmentId: target.environmentId, threadId: target.threadId },
     });
   };
 
@@ -270,6 +271,8 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       "",
       ends,
       ends.length === 0 ? undefined : worker("end"),
+      // nuko: a turn that ends on a question is answered now, not after a batch.
+      reply?.runId === settled.runId && reply.asks === true,
     );
   }
   // Older incomplete runs can still settle. Revisit their ordinals on subsequent passes.
