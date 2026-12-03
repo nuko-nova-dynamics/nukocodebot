@@ -201,3 +201,35 @@ it.effect("holds a new write while the restarted outbox is still reading its tab
     expect(after.sent).toEqual(["a", "c"]);
   }),
 );
+
+it.effect("lifts the restart hold on a key whose recovered writes were all dropped", () =>
+  Effect.gen(function* () {
+    const store: OutboxStore = {
+      load: () =>
+        Effect.succeed([
+          { key: "group", id: "a", seq: 0, item: { id: "a" }, attempted: true },
+          { key: "other", id: "b", seq: 1, item: { id: "b" }, attempted: false },
+        ]),
+      add: () => Effect.succeed(true),
+      markAttempted: () => Effect.void,
+      remove: () => Effect.succeed(true),
+    };
+    const sent: string[] = [];
+    const send = makeOutboxes({
+      engine: "Test",
+      destination: "here",
+      limit: 10,
+      totalLimit: 1,
+      batchSize: 1,
+      isItem,
+      send: (_key: string, batch: ReadonlyArray<Item>) =>
+        Effect.sync(() => sent.push(...batch.map(({ id }) => id))),
+    });
+    yield* Fiber.joinAll(
+      yield* send.attach(store).pipe(Effect.tap(() => TestClock.adjust("30 seconds"))),
+    );
+
+    yield* send("group", [{ id: "c" }]);
+    expect(sent).toEqual(["b", "c"]);
+  }),
+);

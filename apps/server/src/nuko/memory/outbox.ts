@@ -426,10 +426,9 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     yield* sync(dropped);
     const sends: Array<Fiber.Fiber<void>> = [];
     for (const [key, box] of outboxes) {
-      if (box.entries.length === 0) continue;
-      sends.push(
-        box.holding ? yield* retryLater(key, box) : yield* Effect.forkDetach(drain(key, box)),
-      );
+      // A hold always gets its timer, even if eviction emptied the queue, or it would never lift.
+      if (box.holding) sends.push(yield* retryLater(key, box));
+      else if (box.entries.length > 0) sends.push(yield* Effect.forkDetach(drain(key, box)));
     }
     return sends;
   });
