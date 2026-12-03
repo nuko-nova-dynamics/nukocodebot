@@ -196,12 +196,14 @@ export const nukoBotToolAddition = (
 });
 
 /**
- * The `nukoBotChain` a Skills & tools edit saves: the new set, and the set the edit started from,
- * so a save from another device is not undone.
+ * The `nukoBotChain` a Skills & tools edit saves: the names it adds or removes, which the server
+ * applies to the set saved by then, so a save from another device or a Bot is kept. The new set
+ * and the set the edit started from are for an older server, which refuses it if that set changed.
  */
 export function nukoBotToolsEdit(current: NukoBotTools | undefined, change: NukoBotToolsChange) {
   const next = nukoBotToolsAfter(current, change);
   return {
+    toolsChange: change,
     tools: nukoBotToolsEmpty(next) ? null : next,
     toolsBase: current ?? null,
   };

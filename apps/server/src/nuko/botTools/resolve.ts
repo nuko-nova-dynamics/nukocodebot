@@ -1036,6 +1036,8 @@ export interface NukoPlacedBotTools {
     readonly kind: "skill" | "mcpServer";
     readonly name: string;
     readonly from: NukoBotToolSource;
+    /** Where it was not and where it is, without what was done about it. */
+    readonly where: string;
     readonly note: string;
   }>;
   /** Names under more than one other source, with each candidate; null when none. */
@@ -1106,11 +1108,13 @@ export function nukoPlaceBotTools(
         const what = kind === "skill" ? "skill" : "MCP server";
         if (found.length === 1) {
           placed = { name: ref.name, from: found[0]! };
+          const where = `It is not in ${labelOf(ref.from)}; it is in ${labelOf(placed.from)}`;
           moved.push({
             kind,
             name: ref.name,
             from: placed.from,
-            note: `It is not in ${labelOf(ref.from)}; it is in ${labelOf(placed.from)}, so it is saved from there.`,
+            where,
+            note: `${where}, so it is saved from there.`,
           });
         } else if (found.length > 1) {
           ambiguous.push(

@@ -1,8 +1,11 @@
 import {
   type NukoBotProject,
   type NukoBotTools,
+  type NukoBotToolsChange,
   type OrchestrationV2AppThread,
   type ProjectId,
+  nukoBotToolsAfter,
+  nukoBotToolsEmpty,
   nukoIsBot,
   nukoSameProject,
 } from "@t3tools/contracts";
@@ -30,11 +33,32 @@ export const nukoSameTools = (
   right: NukoBotTools | null | undefined,
 ) => encodeTools(left ?? null) === encodeTools(right ?? null);
 
+/** The set a tools update leaves: `toolsChange` on the saved names, or `tools` as given. */
+export const nukoToolsAfterUpdate = (
+  thread: HomeCandidate,
+  update: {
+    readonly tools?: NukoBotTools | null | undefined;
+    readonly toolsChange?: NukoBotToolsChange | undefined;
+  },
+): NukoBotTools | null | undefined => {
+  if (update.toolsChange === undefined) return update.tools;
+  const after = nukoBotToolsAfter(
+    nukoIsBot(thread) ? thread.botConfig.tools : undefined,
+    update.toolsChange,
+  );
+  return nukoBotToolsEmpty(after) ? null : after;
+};
+
+/**
+ * Starts the refusal of a `toolsChange` that no later try can pass, because the names themselves
+ * are refused. Any other refusal means the Bot is busy, so the change waits (botTools/deferred.ts).
+ */
+export const NUKO_TOOLS_CHANGE_REFUSED = "The tools change was refused: ";
+
 /** Whether `next` gives a Bot other skills, MCP servers or secret names than it has. */
 const nukoBotToolsChange = (thread: HomeCandidate, next: NukoBotTools | null | undefined) =>
   next !== undefined &&
-  encodeTools((nukoIsBot(thread) ? thread.botConfig.tools : undefined) ?? null) !==
-    encodeTools(next ?? null);
+  !nukoSameTools(nukoIsBot(thread) ? thread.botConfig.tools : undefined, next);
 
 /**
  * Whether an update moves where a Bot runs or changes its own tools, so its provider sessions
@@ -47,12 +71,13 @@ export const nukoHomeSessionsEnd = (
         readonly homeProject?: NukoBotProject | null | undefined;
         readonly homeMoved?: true | undefined;
         readonly tools?: NukoBotTools | null | undefined;
+        readonly toolsChange?: NukoBotToolsChange | undefined;
       }
     | undefined,
 ) =>
   update?.homeMoved === true ||
   nukoHomeProjectChanges(thread, update?.homeProject) ||
-  nukoBotToolsChange(thread, update?.tools);
+  (update !== undefined && nukoBotToolsChange(thread, nukoToolsAfterUpdate(thread, update)));
 
 /** Whether `next` points a Bot at another home. */
 export const nukoHomeProjectChanges = (

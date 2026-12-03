@@ -1,5 +1,4 @@
 import {
-  CommandId,
   NUKO_BOT_TOOL_SECRETS_MAX,
   NUKO_BOT_TOOL_SERVERS_MAX,
   NUKO_BOT_TOOL_SKILLS_MAX,
@@ -10,7 +9,6 @@ import {
   type NukoBotToolRef,
   type NukoBotTools,
   nukoBotToolsAfter,
-  nukoBotToolsEmpty,
   nukoBotToolsRefusal,
   nukoIsBot,
   nukoReportsTo,
@@ -22,7 +20,6 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
@@ -33,8 +30,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCheckProjectExists } from "../botProjectsTool.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
-import { nukoSameTools } from "../botHome.ts";
-import { NukoDeferredBotTools, type NukoDeferredToolChange } from "./deferred.ts";
+import { NukoDeferredBotTools } from "./deferred.ts";
 import { nukoHomeSkillClash } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 
@@ -166,7 +162,7 @@ export const nukoPlaceToolNames = Effect.fn("Nuko.placeToolNames")(function* (
       toHome.includes(one)
         ? {
             ...one,
-            note: `${one.note} Its home project's skills come along by themselves, so it is not saved as a pick.`,
+            note: `${one.where}, the Bot's home project. The Bot gets that project's skills without a pick, so it is not saved as one.`,
           }
         : one,
     ),
@@ -326,23 +322,8 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
       moved = placed.moved;
     }
     const edit = input.action === "add" ? { add: names } : { remove: names };
-    /** The change on the saved tools, carried on from a queued change made on the same save. */
-    const plan = (saved: NukoBotTools | null, pending: NukoDeferredToolChange | undefined) => {
-      // A change made on tools Julio has since replaced is stale; start from his save.
-      const queued =
-        pending !== undefined && nukoSameTools(pending.base, saved) ? pending : undefined;
-      const tools = nukoBotToolsAfter(
-        queued === undefined ? (saved ?? undefined) : (queued.next ?? undefined),
-        edit,
-      );
-      const change = {
-        base: queued === undefined ? saved : queued.base,
-        next: nukoBotToolsEmpty(tools) ? null : tools,
-      };
-      return { tools, change };
-    };
-    const pending = deferred.get(targetId);
-    const { tools, change } = plan(target.botConfig.tools ?? null, pending);
+    // Checked here for the caller's sake; the save checks again on the set saved by then.
+    const tools = nukoBotToolsAfter(deferred.preview(targetId, target.botConfig.tools), edit);
     const refusal = nukoBotToolsRefusal(tools);
     if (refusal !== null) return yield* failure(refusal);
     yield* nukoRefuseHomeSkillClash(
@@ -351,51 +332,18 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
       target.botConfig.tools,
       tools,
     );
-    // Another Bot with no turn running takes the change now, like a save on its page; one that
-    // started a turn since refuses it, so it waits like any other.
-    const saveNow = Effect.fn("Nuko.saveReportTools")(function* (next: NukoDeferredToolChange) {
-      const unique = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
-        Effect.provide(SecureRandom.layerWebCrypto),
-      );
-      return yield* threads
-        .dispatch({
-          type: "thread.metadata.update",
-          commandId: CommandId.make(`nuko-tools:${targetId}:by:${callerId}:${unique}`),
-          threadId: targetId,
-          nukoBotChain: { tools: next.next, toolsBase: next.base },
-        })
-        .pipe(
-          Effect.as(true),
-          Effect.catch((error) =>
-            Effect.logInfo("A report's tool change waits for its turn.", {
-              threadId: targetId,
-              error: error.message,
-            }).pipe(Effect.as(false)),
-          ),
-        );
-    });
-    let applied = targetId !== callerId && target.activeRunId === null && (yield* saveNow(change));
-    if (!applied) {
-      deferred.set(targetId, change);
-      // A turn that settled after the first read has gone past the queue, and may have saved a
-      // queued change, so read the saved tools again and build on them.
-      if (targetId !== callerId) {
-        const now = yield* threads.getThreadShell(targetId).pipe(Effect.orElseSucceed(() => null));
-        if (now !== null && nukoIsBot(now) && now.activeRunId === null) {
-          const again = plan(now.botConfig.tools ?? null, deferred.get(targetId));
-          applied = nukoBotToolsRefusal(again.tools) === null && (yield* saveNow(again.change));
-        }
-      }
-    }
-    if (applied) {
-      const left = deferred.get(targetId);
-      if (left === change || left === pending) deferred.delete(targetId);
-    } else {
-      draft = tools;
-    }
+    // Queued before the save is tried, so a turn that ends at any point from here finds it. The
+    // save is refused while the Bot is in a turn, and its turn end saves it then.
+    const change = deferred.add(targetId, edit);
+    yield* deferred.save(targetId, threads.dispatch);
+    if (change.refused !== undefined) return yield* failure(change.refused);
+    if (deferred.queued(targetId).includes(change)) draft = tools;
   } else {
-    const queued = deferred.get(targetId);
-    if (queued !== undefined) draft = queued.next ?? {};
+    if (deferred.queued(targetId).length > 0) {
+      const target = yield* threads.getThreadShell(targetId).pipe(Effect.orElseSucceed(() => null));
+      if (target !== null && nukoIsBot(target))
+        draft = deferred.preview(targetId, target.botConfig.tools);
+    }
   }
 
   const inspection = yield* service.value

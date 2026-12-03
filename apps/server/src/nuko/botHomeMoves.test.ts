@@ -19,7 +19,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { nukoFollowHomeMoves } from "./botHomeMoves.ts";
-import { NukoDeferredBotTools } from "./botTools/deferred.ts";
+import { makeNukoDeferredBotTools, NukoDeferredBotTools } from "./botTools/deferred.ts";
 
 const here = EnvironmentId.make("env:laptop");
 const mwa = ProjectId.make("project:mwa");
@@ -82,7 +82,7 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
     );
     yield* moves.follow;
     const isTools = (command: OrchestrationV2Command) =>
-      command.type === "thread.metadata.update" && command.nukoBotChain?.tools !== undefined;
+      command.type === "thread.metadata.update" && command.nukoBotChain?.toolsChange !== undefined;
     const ended = () =>
       sent
         .filter((command) => !isTools(command))
@@ -91,16 +91,16 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
             ? command.threadId
             : `unexpected ${command.type}`,
         );
-    const applied = () =>
+    const changes = () =>
       sent.flatMap((command) =>
-        command.type === "thread.metadata.update" && command.nukoBotChain?.tools !== undefined
-          ? [{ threadId: command.threadId, tools: command.nukoBotChain.tools }]
+        command.type === "thread.metadata.update" && command.nukoBotChain?.toolsChange !== undefined
+          ? [{ threadId: command.threadId, toolsChange: command.nukoBotChain.toolsChange }]
           : [],
       );
     const ids = () => sent.map((command) => command.commandId);
     return {
       ended,
-      applied,
+      changes,
       ids,
       onRunSettled: moves.onRunSettled,
       onDomainEvent: moves.onDomainEvent,
@@ -191,32 +191,24 @@ it.effect("retries when background work ends after the turn, with a fresh comman
   }),
 );
 
-it.effect("applies a Bot's own tool change once its turn settles", () =>
+it.effect("saves a Bot's waiting tool change once its turn settles, as names to add", () =>
   Effect.gen(function* () {
-    const deferred = yield* NukoDeferredBotTools;
-    const tools = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
-    deferred.set("bot:scratch", { base: null, next: tools });
+    const deferred = makeNukoDeferredBotTools();
+    const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
+    deferred.add("bot:scratch", { add: land });
     const busy = new Set(["bot:scratch"]);
-    const moves = yield* follow([], busy);
+    const moves = yield* follow([], busy).pipe(
+      Effect.provideService(NukoDeferredBotTools, deferred),
+    );
     yield* moves.onRunSettled(settled("bot:scratch"));
     // Still in a turn: it waits.
-    assert.isTrue(deferred.has("bot:scratch"));
+    assert.lengthOf(deferred.queued("bot:scratch"), 1);
     busy.delete("bot:scratch");
     yield* moves.onRunSettled(settled("bot:scratch"));
-    assert.isFalse(deferred.has("bot:scratch"));
-    assert.deepStrictEqual(moves.applied(), [{ threadId: ThreadId.make("bot:scratch"), tools }]);
-  }),
-);
-
-it.effect("drops a Bot's queued tool change when Julio saved its tools since", () =>
-  Effect.gen(function* () {
-    const deferred = yield* NukoDeferredBotTools;
-    const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
-    // Saved before Julio's edit, which left the Bot with no tools.
-    deferred.set("bot:docs", { base: land, next: null });
-    const moves = yield* follow([]);
-    yield* moves.onRunSettled(settled("bot:docs"));
-    assert.isFalse(deferred.has("bot:docs"));
-    assert.deepStrictEqual(moves.applied(), []);
+    assert.lengthOf(deferred.queued("bot:scratch"), 0);
+    // Sent as the names alone, never as a whole set built from an earlier read.
+    assert.deepStrictEqual(moves.changes(), [
+      { threadId: ThreadId.make("bot:scratch"), toolsChange: { add: land } },
+    ]);
   }),
 );

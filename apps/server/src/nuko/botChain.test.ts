@@ -16,6 +16,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
+import { makeNukoDeferredBotTools } from "./botTools/deferred.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
@@ -340,7 +341,7 @@ it.effect("only a settings-capable client can give or revoke Bot standing author
 );
 
 it.effect(
-  "a Bot's tools need the settings grant from a client, and a stale queued change loses",
+  "a Bot's tools need the settings grant from a client, and a page save on an older set is refused",
   () =>
     Effect.gen(function* () {
       const t = yield* harness;
@@ -353,11 +354,60 @@ it.effect(
       );
       yield* t.chain(id, { tools: land }).pipe(nukoClientAuthorityEditor(["settings:write"]));
       assert.deepEqual((yield* t.configOf(id))?.tools, land);
-      // The Bot queued a change when it had no tools; Julio has saved `land` since.
+      // A device edited the Bot's tools when it had none; another device has saved `land` since.
       assert.isTrue(yield* t.chain(id, { tools: seed, toolsBase: null }).pipe(Effect.isFailure));
       yield* t.chain(id, { tools: seed, toolsBase: land });
       assert.deepEqual((yield* t.configOf(id))?.tools, seed);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("saves tool changes made at once by name, so neither undoes the other", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const id = named("report");
+    yield* t.create(id, bot);
+    const server = (name: string) => ({ name, from: { kind: "nuko" as const } });
+    yield* t.chain(id, { tools: { mcpServers: [server("linear")] } });
+    // The Bot's own change, its chief's and a removal, each made on the same saved set.
+    const deferred = makeNukoDeferredBotTools();
+    deferred.add(id, { add: { mcpServers: [server("sentry")] } });
+    const chief = deferred.add(id, { add: { mcpServers: [server("behest")] } });
+    yield* Effect.all(
+      [
+        deferred.save(id, orchestrator.dispatch),
+        deferred.save(id, orchestrator.dispatch),
+        t.chain(id, { toolsChange: { remove: { mcpServers: [server("linear")] } } }),
+      ],
+      { concurrency: "unbounded" },
+    );
+    assert.sameDeepMembers(
+      [...((yield* t.configOf(id))?.tools?.mcpServers ?? [])],
+      [server("sentry"), server("behest")],
+    );
+    assert.deepEqual(deferred.queued(id), []);
+    assert.isUndefined(chief.refused);
+    // A page edit made before those saves keeps them; an older server would use its set and base.
+    yield* t
+      .chain(id, {
+        toolsChange: { add: { mcpServers: [server("github")] } },
+        tools: { mcpServers: [server("linear"), server("github")] },
+        toolsBase: { mcpServers: [server("linear")] },
+      })
+      .pipe(nukoClientAuthorityEditor(["settings:write"]));
+    assert.sameDeepMembers(
+      [...((yield* t.configOf(id))?.tools?.mcpServers ?? [])],
+      [server("sentry"), server("behest"), server("github")],
+    );
+    // One more server than a Bot may name is refused for good, with the reason, and not left queued.
+    const tooMany = deferred.add(id, {
+      add: { mcpServers: Array.from({ length: 18 }, (_, index) => server(`extra-${index}`)) },
+    });
+    yield* deferred.save(id, orchestrator.dispatch);
+    assert.strictEqual(tooMany.refused, "A Bot names at most 20 MCP servers.");
+    assert.deepEqual(deferred.queued(id), []);
+    assert.lengthOf((yield* t.configOf(id))?.tools?.mcpServers ?? [], 3);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("only the server sets whether a Bot's tools need you", () =>

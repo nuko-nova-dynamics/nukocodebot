@@ -4,6 +4,7 @@ import {
   type NukoNamedChainBot,
   nukoBotChainRefusal,
   nukoBotGoalsRefusal,
+  nukoBotToolsRefusal,
   nukoChainOfConfig,
   nukoChief,
   nukoIsBot,
@@ -35,7 +36,12 @@ import {
   nukoAddsSecretNames,
   NukoSecretReferenceEditor,
 } from "./actsForMe.ts";
-import { nukoHomeSessionsEnd, nukoSameTools } from "./botHome.ts";
+import {
+  NUKO_TOOLS_CHANGE_REFUSED,
+  nukoHomeSessionsEnd,
+  nukoSameTools,
+  nukoToolsAfterUpdate,
+} from "./botHome.ts";
 import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
@@ -77,8 +83,13 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
 ) {
   const update = command.nukoBotChain;
   if (update === undefined) return;
+  // Waiting cannot cure a refusal of the names themselves, so a queued change is told apart.
+  const refusedForGood = (reason: string) =>
+    Effect.fail(
+      update.toolsChange === undefined ? reason : `${NUKO_TOOLS_CHANGE_REFUSED}${reason}`,
+    );
   if (!nukoIsBot(thread, true))
-    return yield* Effect.fail(`Thread ${command.threadId} is not a Bot.`);
+    return yield* refusedForGood(`Thread ${command.threadId} is not a Bot.`);
   if (update.actsForMe !== undefined) {
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "None" || !editor.value)
@@ -88,29 +99,40 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   // callers (the Bot's own tool, in Julio's turn) carry no grant at all.
   if (update.toolsBase !== undefined) {
     if (update.tools === undefined) return yield* Effect.fail("A tools base needs the new tools.");
-    if (!nukoSameTools(thread.botConfig.tools, update.toolsBase))
+    // With `toolsChange`, `tools` and `toolsBase` are only for an older server.
+    if (
+      update.toolsChange === undefined &&
+      !nukoSameTools(thread.botConfig.tools, update.toolsBase)
+    )
       return yield* Effect.fail("A newer edit saved this Bot's tools.");
   }
-  if (nukoAddsSecretNames(thread.botConfig.tools?.secrets, update.tools?.secrets ?? undefined)) {
+  // The set this update leaves. `toolsChange` is read against the saved names here, under the
+  // thread's command lock, so it never undoes a change saved a moment earlier.
+  const tools = nukoToolsAfterUpdate(thread, update);
+  if (update.toolsChange !== undefined && tools != null) {
+    const refusal = nukoBotToolsRefusal(tools);
+    if (refusal !== null) return yield* refusedForGood(refusal);
+  }
+  if (nukoAddsSecretNames(thread.botConfig.tools?.secrets, tools?.secrets ?? undefined)) {
     const secrets = yield* Effect.serviceOption(NukoSecretReferenceEditor);
     if (secrets._tag === "Some" && !secrets.value)
       return yield* Effect.fail(
         "Only a device that can manage providers and secrets can give a Bot secret names.",
       );
   }
-  if (update.tools !== undefined) {
+  if (tools !== undefined) {
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "Some" && !editor.value)
       return yield* Effect.fail("Only a device that can change settings can change a Bot's tools.");
     const home =
       update.homeProject === undefined ? thread.botConfig.homeProject : update.homeProject;
-    if (home != null && (update.tools?.skills ?? []).length > 0) {
+    if (home != null && (tools?.skills ?? []).length > 0) {
       const clash = nukoHomeSkillClash(
         yield* projectSkillNames(home.projectId),
         thread.botConfig.tools,
-        update.tools,
+        tools,
       );
-      if (clash !== null) return yield* Effect.fail(clash);
+      if (clash !== null) return yield* refusedForGood(clash);
     }
   }
   // Clients carry the editor grant, true or false; only the server's own callers carry none.
@@ -189,7 +211,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
       .pipe(Effect.mapError(unreadable));
     if (runs.length > 0)
       return yield* Effect.fail(
-        settings.tools !== undefined && settings.homeProject === undefined
+        tools !== undefined && settings.homeProject === undefined
           ? "Stop the Bot's current turn, then change its skills and tools."
           : "Stop the Bot's current turn, then change its home project.",
       );

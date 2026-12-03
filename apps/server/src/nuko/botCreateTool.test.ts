@@ -269,10 +269,12 @@ describe("t3_bot_create", () => {
         assert.isUndefined(orchestration.threads.get(created.threadId)?.botConfig?.tools?.skills);
         const deploy = created.checks?.find((check) => check.name === "deploy");
         assert.strictEqual(deploy?.homeProject, true);
+        // The check says where it is and that it is not saved, never that it was saved.
         assert.include(
           deploy?.detail,
-          "Its home project's skills come along by themselves, so it is not saved as a pick.",
+          "It is not in this machine; it is in project acme/app (projectId project:app), the Bot's home project. The Bot gets that project's skills without a pick, so it is not saved as one.",
         );
+        assert.notInclude(deploy?.detail, "saved from there");
         const fromApp = {
           kind: "project",
           project: { environmentId: here, projectId: appId },

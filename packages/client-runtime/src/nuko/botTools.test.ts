@@ -119,24 +119,32 @@ describe("nukoBotToolRowActions", () => {
 });
 
 describe("Skills & tools edits", () => {
-  it("adds and removes through one save that names the set it started from", () => {
+  it("adds and removes by name, with the whole set and its base for an older server", () => {
     const [skill, , server, secret] = nukoBotToolRows(tools, null);
-    expect(nukoBotToolsEdit(tools, nukoBotToolRowRemoval(server!))).toEqual({
+    const removal = nukoBotToolRowRemoval(server!);
+    expect(nukoBotToolsEdit(tools, removal)).toEqual({
+      toolsChange: removal,
       tools: { ...tools, mcpServers: [{ name: "linear", from: nuko }] },
       toolsBase: tools,
     });
-    expect(
-      nukoBotToolsEdit(tools, nukoBotToolAddition({ kind: "secret", name: "SENTRY_TOKEN" })),
-    ).toEqual({ tools: { ...tools, secrets: ["LINEAR_TOKEN", "SENTRY_TOKEN"] }, toolsBase: tools });
-    expect(
-      nukoBotToolsEdit(
-        undefined,
-        nukoBotToolAddition({ kind: "mcpServer", choice: { name: "github", from: nuko } }),
-      ),
-    ).toEqual({ tools: { mcpServers: [{ name: "github", from: nuko }] }, toolsBase: null });
+    const secretAdd = nukoBotToolAddition({ kind: "secret", name: "SENTRY_TOKEN" });
+    expect(nukoBotToolsEdit(tools, secretAdd)).toEqual({
+      toolsChange: secretAdd,
+      tools: { ...tools, secrets: ["LINEAR_TOKEN", "SENTRY_TOKEN"] },
+      toolsBase: tools,
+    });
+    const github = nukoBotToolAddition({
+      kind: "mcpServer",
+      choice: { name: "github", from: nuko },
+    });
+    expect(nukoBotToolsEdit(undefined, github)).toEqual({
+      toolsChange: github,
+      tools: { mcpServers: [{ name: "github", from: nuko }] },
+      toolsBase: null,
+    });
     // Removing the last name saves none.
     const one: NukoBotTools = { skills: [{ name: "triage", from: machine }] };
-    expect(nukoBotToolsEdit(one, nukoBotToolRowRemoval(skill!))).toEqual({
+    expect(nukoBotToolsEdit(one, nukoBotToolRowRemoval(skill!))).toMatchObject({
       tools: null,
       toolsBase: one,
     });
