@@ -468,6 +468,24 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       });
     assert.strictEqual(withConfig().extraArgs?.["mcp-config"], "./mail.json");
     assert.isUndefined(withConfig(true).extraArgs?.["mcp-config"]);
+    // nuko: a run given no tools drops launch arguments that would hand some back.
+    const noTools = ClaudeAdapterV2.makeClaudeQueryOptions({
+      modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+      nativeThreadId: "native-no-tools",
+      resume: false,
+      cwd: "/workspace",
+      settings: {
+        ...AUTO_COMPACT_CLAUDE_SETTINGS,
+        launchArgs:
+          "--tools Bash,Write --allowedTools Bash --allowed-tools Edit --mcp-config ./mail.json",
+      },
+      tools: [],
+      strictMcpConfig: true,
+    });
+    assert.deepEqual(noTools.tools, []);
+    for (const flag of ["tools", "allowedTools", "allowed-tools", "mcp-config"]) {
+      assert.isUndefined(noTools.extraArgs?.[flag], flag);
+    }
   });
 
   it("gives delegated children Claude's subagent prompt cache TTL", () => {

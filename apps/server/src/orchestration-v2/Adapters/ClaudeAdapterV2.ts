@@ -2678,6 +2678,10 @@ export function makeClaudeQueryOptions(input: {
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   // nuko: Claude still loads a config named on its command line in strict mode.
   if (input.strictMcpConfig === true) delete extraArgs["mcp-config"];
+  // nuko: a run given no tools (the morning brief) keeps none, whatever launch arguments add.
+  if (Array.isArray(input.tools) && input.tools.length === 0) {
+    for (const flag of ["tools", "allowedTools", "allowed-tools"]) delete extraArgs[flag];
+  }
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
