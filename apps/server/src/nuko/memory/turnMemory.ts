@@ -206,9 +206,9 @@ export function makeSteerObserver(
     observe === undefined ? [] : [observe],
   );
   const background = options.background ?? ((write) => Effect.forkDetach(write));
-  return Effect.fn("NukoMemory.observeSteered")(function* (
+  return Effect.fn("NukoMemory.observeSteered")(function* <E>(
     projections: {
-      readonly findThread: (threadId: ThreadId) => Effect.Effect<NukoBotCandidate | null, unknown>;
+      readonly findThread: (threadId: ThreadId) => Effect.Effect<NukoBotCandidate | null, E>;
     },
     threadId: ThreadId,
     message: TurnMessage,
@@ -223,10 +223,10 @@ export function makeSteerObserver(
           .pipe(Effect.orElseSucceed(() => null));
         if (!nukoIsBot(thread, true)) return;
         const lines = [chatLine(message, "julio")];
-        yield* Effect.all(
-          observers.map((observeLines) => observeLines(threadId, lines)),
-          { concurrency: "unbounded", discard: true },
-        );
+        yield* Effect.forEach(observers, (observeLines) => observeLines(threadId, lines), {
+          concurrency: "unbounded",
+          discard: true,
+        });
       }),
     );
   });
