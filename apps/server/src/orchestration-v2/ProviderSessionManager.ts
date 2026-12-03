@@ -2742,8 +2742,6 @@ export const layerWithOptions = (
               providerInstanceId: runtime.instanceId,
             }),
           ).pipe(
-            // nuko: from here the provider can be making this run's calls.
-            Effect.tap(() => nukoRunLive(input.threadId, input.runId)),
             // Failed or stopped starts may omit turn.terminal; clear their turns so sessions can idle.
             Effect.andThen(
               holdThreadLoaded({
@@ -2781,7 +2779,8 @@ export const layerWithOptions = (
                         ),
                   ),
                 ),
-                run,
+                // nuko: from here the provider can be making this run's calls.
+                () => nukoRunLive(input.threadId, input.runId).pipe(Effect.andThen(run())),
                 (_, exit) =>
                   Exit.isFailure(exit)
                     ? observeActivity(

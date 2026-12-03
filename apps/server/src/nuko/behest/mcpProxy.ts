@@ -116,6 +116,7 @@ const decodeMe = Schema.decodeUnknownOption(
 );
 
 const AGENT_ID_TTL_MS = 5 * 60_000;
+const STREAM_HOLD_LIMIT = "2 minutes";
 // Keyed by origin and a digest of the token, so no token is kept in memory as a key.
 const agentIds = new Map<string, { readonly agentId: string; readonly expiresAt: number }>();
 /** For tests, which share this module's cache. */
@@ -180,12 +181,12 @@ const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(functio
     return undefined;
   const agent = yield* agentId;
   if (agent === undefined) return undefined;
-  // The lookup can outlast the drain at the next turn's start: sign only if this run still leads.
-  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-  if (shell?.activeRunId !== run.id) return undefined;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const key = yield* loadOwnerInstructionKey(secrets).pipe(Effect.option);
   if (Option.isNone(key)) return undefined;
+  // The lookups can outlast the drain at the next turn's start: sign only if this run still leads.
+  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  if (shell?.activeRunId !== run.id) return undefined;
   return key.value.sign({
     agentId: agent,
     messageId: message.id,
@@ -308,6 +309,10 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
   for (const [name, value] of Object.entries(response.headers)) {
     if (!DROPPED_RESPONSE_HEADERS.has(name) && value !== undefined) responseHeaders[name] = value;
   }
+  // A HEAD answer has no body to stream, and a body nobody reads never ends: neither keeps the call
+  // in flight past a short wait.
+  if (method === "HEAD") yield* release;
+  else yield* Effect.forkDetach(Effect.andThen(Effect.sleep(STREAM_HOLD_LIMIT), release));
   return HttpServerResponse.stream(response.stream.pipe(Stream.ensuring(release)), {
     status: response.status,
     headers: responseHeaders,

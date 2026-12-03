@@ -1,18 +1,11 @@
 import type { RunId, ThreadId } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
 /** How long a Bot's next turn waits for the last run's calls to finish before it starts. */
 const NUKO_DRAIN_CAP_MS = 2_000;
-// A streamed answer nobody read never releases its call; past this age the drain ignores it.
-const STALE_CALL_MS = 10 * 60_000;
 
-type InFlight = {
-  readonly runId: RunId | null;
-  readonly enteredAt: number;
-  readonly done: Deferred.Deferred<void>;
-};
+type InFlight = { readonly runId: RunId | null; readonly done: Deferred.Deferred<void> };
 
 // Provider MCP clients live for the whole session, so a call says nothing about its run but the
 // run that was active when it arrived.
@@ -33,8 +26,8 @@ export const nukoRunLive = (threadId: ThreadId, runId: RunId) =>
 
 /** Marks a Bot's MCP call in flight for its run; the returned release may run more than once. */
 export const nukoBeginBotCall = (threadId: ThreadId, runId: RunId | null) =>
-  Effect.map(Clock.currentTimeMillis, (enteredAt) => {
-    const call: InFlight = { runId, enteredAt, done: Deferred.makeUnsafe<void>() };
+  Effect.sync(() => {
+    const call: InFlight = { runId, done: Deferred.makeUnsafe<void>() };
     const set = calls.get(threadId) ?? new Set();
     set.add(call);
     calls.set(threadId, set);
@@ -67,10 +60,7 @@ export const nukoDrainBotCalls = Effect.fn("Nuko.drainBotCalls")(function* (
   capMs = NUKO_DRAIN_CAP_MS,
 ) {
   starting.set(threadId, runId);
-  const now = yield* Clock.currentTimeMillis;
-  const earlier = [...(calls.get(threadId) ?? [])].filter(
-    (call) => call.runId !== runId && now - call.enteredAt < STALE_CALL_MS,
-  );
+  const earlier = [...(calls.get(threadId) ?? [])].filter((call) => call.runId !== runId);
   if (earlier.length === 0) return;
   yield* Effect.forEach(earlier, (call) => Deferred.await(call.done), { discard: true }).pipe(
     Effect.timeout(capMs),

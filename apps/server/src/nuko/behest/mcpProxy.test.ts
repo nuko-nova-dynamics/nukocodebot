@@ -122,6 +122,8 @@ const fixture = (input: {
   readonly upstreamUrl?: string;
   /** Julio's next run takes over while the agent lookup is under way. */
   readonly runChangesDuringLookup?: boolean;
+  /** Julio's next run takes over while the signing key loads. */
+  readonly runChangesDuringKeyLoad?: boolean;
 }) => {
   let activeRunId = runId;
   const starter = input.starter ?? julio;
@@ -199,7 +201,11 @@ const fixture = (input: {
       ),
       Layer.provideMerge(
         Layer.mock(ServerSecretStore.ServerSecretStore)({
-          getOrCreateRandom: () => Effect.succeed(SEED),
+          getOrCreateRandom: () =>
+            Effect.sync(() => {
+              if (input.runChangesDuringKeyLoad === true) activeRunId = RunId.make("next");
+              return SEED;
+            }),
         }),
       ),
     ),
@@ -322,6 +328,12 @@ describe("Behest MCP proxy", () => {
 
   it("signs nothing when Julio's next run starts during the agent lookup", async () => {
     const { call, mcpCall } = fixture({ runChangesDuringLookup: true });
+    expect((await call()).status).toBe(200);
+    expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
+  });
+
+  it("signs nothing when Julio's next run starts while the signing key loads", async () => {
+    const { call, mcpCall } = fixture({ runChangesDuringKeyLoad: true });
     expect((await call()).status).toBe(200);
     expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
   });
