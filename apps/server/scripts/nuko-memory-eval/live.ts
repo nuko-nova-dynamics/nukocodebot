@@ -25,6 +25,8 @@ export interface TurnSample {
   readonly score: CaseScore;
   readonly missed: ReadonlyArray<string>;
   readonly query: string;
+  /** Characters of memory the turn or tool answer carried, for a token estimate. */
+  readonly injectedChars: number;
 }
 
 const BASE_PROMPT = "Answer Julio.";
@@ -92,6 +94,7 @@ export const recallTurn = Effect.fn("MemoryEval.recallTurn")(function* (
     ms: performance.now() - started,
     engines: samples,
     injected: parseInjected(prompt, BASE_PROMPT),
+    injectedChars: prompt.length - BASE_PROMPT.length,
     query: turnRecallQuery(turn.text),
   };
 });
@@ -122,6 +125,7 @@ export const turnSample = Effect.fn("MemoryEval.turn")(function* (
     score: scoreCase(evalCase, turn.injected),
     missed: turn.injected.missed,
     query: turn.query,
+    injectedChars: turn.injectedChars,
   } satisfies TurnSample;
 });
 
@@ -165,5 +169,6 @@ export const toolSample = Effect.fn("MemoryEval.tool")(function* (
     score: scoreCase(evalCase, { memory: current, julio: [], missed: [], outage: false }),
     missed: result.unavailable,
     query: evalCase.message,
+    injectedChars: result.matches.reduce((sum, { text }) => sum + text.length, 0),
   } satisfies TurnSample;
 });
