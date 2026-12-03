@@ -78,6 +78,9 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
 
 const MergeRecheckParameters = Schema.Struct({
   pullRequestUrl: Text,
+  headSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i)).annotate({
+    description: "pullRequest.headSha from the t3_bot_merge_check that allowed the merge.",
+  }),
   baseSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i)).annotate({
     description: "pullRequest.baseSha from the t3_bot_merge_check that allowed the merge.",
   }),
@@ -89,15 +92,16 @@ export const NukoBotMergeRecheck = Tool.make("t3_bot_merge_recheck", {
   failureMode: "return",
   dependencies,
   description:
-    "Right after merging a pull request t3_bot_merge_check allowed: whether it merged into the branch that check allowed, as the check saw it. GitHub pins the head commit, not the base, so a commit that landed in between merged without anyone reviewing the two together. Merge with the merge or squash method; a rebase of several commits cannot be checked and goes to Julio.",
+    "Right after merging a pull request t3_bot_merge_check allowed: whether the head it approved merged into the branch that check allowed, as the check saw it. GitHub pins the head commit, not the base, so a commit that landed in between merged without anyone reviewing the two together. Merge with the merge or squash method; a rebase of several commits cannot be checked and goes to Julio.",
   parameters: MergeRecheckParameters,
   success: Schema.Struct({
     merged: Schema.NullOr(Schema.Boolean),
     mergeCommit: Schema.NullOr(Schema.String),
     mergedInto: Schema.NullOr(Schema.String),
+    mergedHead: Schema.NullOr(Schema.String),
     baseMoved: Schema.NullOr(Schema.Boolean),
     landedBetween: Schema.Array(Schema.Struct({ sha: Schema.String, title: Schema.String })),
-    landedCount: Schema.Number,
+    landedCount: Schema.NullOr(Schema.Number),
     next: Schema.String,
   }),
 })
@@ -187,7 +191,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     reasons: gate.reasons,
     proof: input.proof,
     next: gate.autoMerge
-      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with baseSha and baseRef before you report it merged. Report merged, installed and verified as separate states, with the proof."
+      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with headSha, baseSha and baseRef before you report it merged. Report merged, installed and verified as separate states, with the proof."
       : WAITS_FOR_JULIO,
   };
 });
@@ -213,23 +217,33 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
       merged: null,
       mergeCommit: null,
       mergedInto: null,
+      mergedHead: null,
       baseMoved: null,
       landedBetween: [],
       landedCount: 0,
       next: `GitHub could not be read (${read.failure.message}), so neither the merge nor its base is confirmed. Try again shortly; if it still fails, tell Julio that, and do not report it merged or verified.`,
     };
   }
-  const { intoCheckedBranch, ...shown } = read.success;
+  const { intoCheckedBranch, headIsApproved, ...shown } = read.success;
   if (!shown.merged) {
     return {
       ...shown,
-      next: "It has not merged yet; it may be in a merge queue. Report it not merged, and run t3_bot_merge_recheck again with the same baseSha and baseRef once it merges.",
+      next: "It has not merged yet; it may be in a merge queue. Report it not merged, and run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef once it merges.",
     };
   }
   if (intoCheckedBranch === false) {
     return {
       ...shown,
       next: `It merged into ${shown.mergedInto ?? "another branch"}, not ${input.baseRef}, the branch the check allowed. ${ASK_JULIO}`,
+    };
+  }
+  if (headIsApproved !== true) {
+    return {
+      ...shown,
+      next:
+        headIsApproved === false
+          ? `The head that merged (${shown.mergedHead?.slice(0, 12)}) is not ${input.headSha.slice(0, 12)}, the head the check approved: commits nobody reviewed merged with it. ${ASK_JULIO}`
+          : `GitHub did not say which head merged, so it may not be the one the check approved. ${ASK_JULIO}`,
     };
   }
   if (shown.baseMoved === false && intoCheckedBranch === true) {
@@ -242,7 +256,9 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
     ...shown,
     next:
       shown.baseMoved === true
-        ? `It merged onto a base that changed after the check; these commits landed in between. ${ASK_JULIO}`
+        ? shown.landedCount === null
+          ? `It merged onto a base that changed after the check; GitHub could not list the commits that landed in between, so that list is unavailable. ${ASK_JULIO}`
+          : `It merged onto a base that changed after the check; these commits landed in between. ${ASK_JULIO}`
         : `Whether the base moved could not be worked out (a rebase of several commits, or a history that does not fit). ${ASK_JULIO}`,
   };
 });

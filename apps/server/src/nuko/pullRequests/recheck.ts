@@ -22,8 +22,12 @@ export interface MergeRecheck {
   readonly intoCheckedBranch: boolean | null;
   /** True when other commits landed on the base between the check and the merge; null if unknown. */
   readonly baseMoved: boolean | null;
+  /** The pull request's head when it merged, and whether it is the head the check approved. */
+  readonly mergedHead: string | null;
+  readonly headIsApproved: boolean | null;
   readonly landedBetween: ReadonlyArray<{ readonly sha: string; readonly title: string }>;
-  readonly landedCount: number;
+  /** Null when the base moved but GitHub could not list what landed. */
+  readonly landedCount: number | null;
 }
 
 /**
@@ -34,6 +38,7 @@ export interface MergeRecheck {
  */
 export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   readonly pullRequestUrl: string;
+  readonly headSha: string;
   readonly baseSha: string;
   readonly baseRef: string;
 }) {
@@ -59,6 +64,7 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   const pull = yield* json(["api", `repos/${owner}/${repo}/pulls/${number}`]);
   const mergeCommit = text(pull.merge_commit_sha);
   const mergedInto = text(record(pull.base).ref) || null;
+  const mergedHead = SHA.test(text(record(pull.head).sha)) ? text(record(pull.head).sha) : null;
   if (pull.merged !== true || !SHA.test(mergeCommit)) {
     return {
       merged: false,
@@ -66,6 +72,8 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
       mergedInto,
       intoCheckedBranch: null,
       baseMoved: null,
+      mergedHead: null,
+      headIsApproved: null,
       landedBetween: [],
       landedCount: 0,
     } satisfies MergeRecheck;
@@ -77,6 +85,10 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
     mergedInto,
     intoCheckedBranch: mergedInto === input.baseRef,
     baseMoved: null,
+    // A deferred merge (queue or auto-merge) merges whatever the head is when it runs.
+    mergedHead,
+    headIsApproved:
+      mergedHead === null ? null : mergedHead.toLowerCase() === input.headSha.toLowerCase(),
     landedBetween: [],
     landedCount: 0,
   } satisfies MergeRecheck;
@@ -99,12 +111,17 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   const compare = yield* json([
     "api",
     `repos/${owner}/${repo}/compare/${input.baseSha}...${onto}`,
-  ]).pipe(Effect.orElseSucceed(() => ({}) as Record<string, unknown>));
-  const landed = (Array.isArray(compare.commits) ? compare.commits : []).map(record);
+  ]).pipe(Effect.option);
+  // The first parent alone proves the base moved; a failed compare only loses the list.
+  if (compare._tag === "None" || !Array.isArray(compare.value.commits)) {
+    return { ...result, baseMoved: true, landedCount: null } satisfies MergeRecheck;
+  }
+  const landed = compare.value.commits.map(record);
   return {
     ...result,
     baseMoved: true,
-    landedCount: typeof compare.ahead_by === "number" ? compare.ahead_by : landed.length,
+    landedCount:
+      typeof compare.value.ahead_by === "number" ? compare.value.ahead_by : landed.length,
     landedBetween: landed.slice(-MAX_LANDED).map((entry) => ({
       sha: text(entry.sha).slice(0, 12),
       title: text(record(entry.commit).message).split("\n")[0] ?? "",

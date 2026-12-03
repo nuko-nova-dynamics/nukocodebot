@@ -45,7 +45,11 @@ const withGh = (answer: (args: ReadonlyArray<string>) => string) => {
   return {
     calls,
     provide: Effect.provideService(NukoGh, {
-      run: (args) => Effect.sync(() => (calls.push(args), answer(args))),
+      run: (args) =>
+        Effect.try({
+          try: () => (calls.push(args), answer(args)),
+          catch: (error) => new NukoGhError({ message: `gh failed: ${String(error)}` }),
+        }),
     }),
   };
 };
@@ -100,7 +104,13 @@ it.effect("sends a pull request GitHub cannot show to Julio, with the proof", ()
 const merged =
   (
     parents: Record<string, ReadonlyArray<string>>,
-    pull: { readonly commits?: number; readonly into?: string; readonly merged?: boolean } = {},
+    pull: {
+      readonly commits?: number;
+      readonly into?: string;
+      readonly merged?: boolean;
+      readonly head?: string;
+      readonly compareFails?: boolean;
+    } = {},
   ) =>
   (args: ReadonlyArray<string>) => {
     const endpoint = args[1] ?? "";
@@ -110,6 +120,7 @@ const merged =
         merge_commit_sha: pull.merged === false ? null : MERGE,
         commits: pull.commits ?? 1,
         base: { ref: pull.into ?? "main" },
+        head: { sha: pull.head ?? HEAD },
       });
     }
     const commit = /\/commits\/([0-9a-f]{40})$/.exec(endpoint)?.[1];
@@ -117,6 +128,7 @@ const merged =
       return JSON.stringify({ parents: (parents[commit] ?? []).map((sha) => ({ sha })) });
     }
     if (endpoint.includes("/compare/")) {
+      if (pull.compareFails === true) throw new Error("HTTP 502");
       return JSON.stringify({
         ahead_by: 1,
         commits: [{ sha: LANDED, commit: { message: "fix: other change\n\nbody" } }],
@@ -125,7 +137,12 @@ const merged =
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
 
-const recheck = { pullRequestUrl: input.pullRequestUrl, baseSha: BASE, baseRef: "main" };
+const recheck = {
+  pullRequestUrl: input.pullRequestUrl,
+  headSha: HEAD,
+  baseSha: BASE,
+  baseRef: "main",
+};
 const run = (answer: (args: ReadonlyArray<string>) => string) =>
   nukoBotMergeRecheckAction(recheck).pipe(withGh(answer).provide);
 
@@ -177,7 +194,7 @@ it.effect(
       assert.isFalse(queued.merged);
       assert.include(
         queued.next,
-        "run t3_bot_merge_recheck again with the same baseSha and baseRef",
+        "run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef",
       );
 
       const down = yield* nukoBotMergeRecheckAction(recheck).pipe(
@@ -189,4 +206,27 @@ it.effect(
       assert.notInclude(down.next, "changed after the check");
       assert.include(down.next, "neither the merge nor its base is confirmed");
     }),
+);
+
+it.effect("flags a deferred merge that took a newer head than the one the check approved", () =>
+  Effect.gen(function* () {
+    const newer = "f".repeat(40);
+    const result = yield* run(merged({ [MERGE]: [BASE, newer] }, { head: newer }));
+    assert.isFalse(result.baseMoved);
+    assert.strictEqual(result.mergedHead, newer);
+    assert.notInclude(result.next, "what merged is what was reviewed");
+    assert.include(result.next, "not 3f2a9c1d0e4b, the head the check approved");
+    assert.include(result.next, "Do not revert it yourself");
+  }),
+);
+
+it.effect("says the landed list is unavailable when GitHub's compare fails", () =>
+  Effect.gen(function* () {
+    const result = yield* run(merged({ [MERGE]: [LANDED, HEAD] }, { compareFails: true }));
+    assert.isTrue(result.baseMoved);
+    assert.isNull(result.landedCount);
+    assert.deepStrictEqual(result.landedBetween, []);
+    assert.include(result.next, "that list is unavailable");
+    assert.notInclude(result.next, "these commits landed");
+  }),
 );
