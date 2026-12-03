@@ -1,0 +1,105 @@
+import { factWords } from "../../src/nuko/memory/hygiene.ts";
+import type { EvalCase } from "./cases.ts";
+
+/** What a turn's prompt received from memory, read back from the text the turn appended. */
+export interface Injected {
+  /** Hindsight and Graphiti lines, in the order the turn shows them. */
+  readonly memory: ReadonlyArray<string>;
+  /** Honcho's "About Julio" lines. */
+  readonly julio: ReadonlyArray<string>;
+  /** Banks and graphs the turn named as not answering in time. */
+  readonly missed: ReadonlyArray<string>;
+  readonly outage: boolean;
+}
+
+const MISSED = "Not searched this turn (no answer in time): ";
+
+export function parseInjected(prompt: string, base: string): Injected {
+  const added = prompt.startsWith(base) ? prompt.slice(base.length) : prompt;
+  const memory: string[] = [];
+  const julio: string[] = [];
+  let missed: string[] = [];
+  let section: "memory" | "julio" = "memory";
+  for (const line of added.split("\n")) {
+    if (line === "About Julio:") section = "julio";
+    else if (line.startsWith(MISSED)) {
+      missed = line
+        .slice(MISSED.length)
+        .split(", ")
+        .map((name) => name.trim());
+    } else if (line.startsWith('"')) {
+      try {
+        const text: unknown = JSON.parse(line);
+        if (typeof text === "string") (section === "memory" ? memory : julio).push(text);
+      } catch {
+        // A line clipped by the character budget is not a recalled line.
+      }
+    }
+  }
+  return { memory, julio, missed, outage: added.includes("[Bot memory is unavailable") };
+}
+
+const matchesAny = (text: string, patterns: ReadonlyArray<RegExp>) =>
+  patterns.some((pattern) => pattern.test(text));
+
+/** Two lines share most of their words: a repeat the turn's stricter check let through. */
+export function overlapping(a: string, b: string, threshold = 0.6) {
+  const left = new Set(factWords(a));
+  const right = new Set(factWords(b));
+  if (left.size === 0 || right.size === 0) return false;
+  let shared = 0;
+  for (const word of left) if (right.has(word)) shared += 1;
+  return shared / (left.size + right.size - shared) >= threshold;
+}
+
+export interface CaseScore {
+  readonly lines: number;
+  /** 1-based rank of the first line that answers part of the question; undefined when none does. */
+  readonly firstHit: number | undefined;
+  /** Share of the answer's facts found anywhere in the lines; undefined when the case expects none. */
+  readonly recall: number | undefined;
+  /** Share of lines that answer or relate to the question. */
+  readonly precision: number | undefined;
+  readonly stale: ReadonlyArray<string>;
+  readonly duplicatePairs: number;
+}
+
+export function scoreCase(evalCase: EvalCase, injected: Injected): CaseScore {
+  const lines = [...injected.memory, ...injected.julio];
+  const answers = evalCase.expect.flat();
+  const hitIndex = lines.findIndex((line) => matchesAny(line, answers));
+  const relevant = [...answers, ...(evalCase.related ?? [])];
+  let duplicatePairs = 0;
+  for (let i = 0; i < lines.length; i++) {
+    for (let j = i + 1; j < lines.length; j++) {
+      if (overlapping(lines[i]!, lines[j]!)) duplicatePairs += 1;
+    }
+  }
+  return {
+    lines: lines.length,
+    firstHit: hitIndex === -1 ? undefined : hitIndex + 1,
+    recall:
+      evalCase.expect.length === 0
+        ? undefined
+        : evalCase.expect.filter((group) => lines.some((line) => matchesAny(line, group))).length /
+          evalCase.expect.length,
+    precision:
+      lines.length === 0
+        ? undefined
+        : lines.filter((line) => matchesAny(line, relevant)).length / lines.length,
+    stale: lines.filter((line) => matchesAny(line, evalCase.stale ?? [])),
+    duplicatePairs,
+  };
+}
+
+export function percentile(values: ReadonlyArray<number>, p: number) {
+  if (values.length === 0) return Number.NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = ((sorted.length - 1) * p) / 100;
+  const low = Math.floor(rank);
+  const high = Math.min(low + 1, sorted.length - 1);
+  return sorted[low]! + (sorted[high]! - sorted[low]!) * (rank - low);
+}
+
+export const mean = (values: ReadonlyArray<number>) =>
+  values.length === 0 ? Number.NaN : values.reduce((sum, value) => sum + value, 0) / values.length;

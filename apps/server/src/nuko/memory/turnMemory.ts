@@ -14,6 +14,7 @@ import { configuredSettings, type MemorySettings } from "./config.ts";
 import {
   type ChatLine,
   type EngineName,
+  type MemoryEngine,
   type MemoryMatch,
   mergeRecalls,
   type RecallBudget,
@@ -53,6 +54,10 @@ const TURN_BUDGETS: Record<EngineName, RecallBudget> = {
  * whole watch update searched as one query missed the turn's budget on the memory host.
  */
 const TURN_QUERY_CHARS = 200;
+
+/** What a turn searches memory with for an incoming message. */
+export const turnRecallQuery = (text: string) =>
+  text.trim().slice(0, TURN_QUERY_CHARS).toWellFormed();
 
 function quotedLines(matches: readonly MemoryMatch[], budget: number) {
   let data = "";
@@ -126,9 +131,11 @@ export function makeTurnMemory(
   options: {
     /** How the write to learning engines runs; it never holds up the turn. */
     readonly background?: (write: Effect.Effect<void>) => Effect.Effect<unknown>;
+    /** The memory eval passes timed engines here. */
+    readonly engines?: ReadonlyArray<MemoryEngine>;
   } = {},
 ) {
-  const engines = memoryEngines(settings);
+  const engines = options.engines ?? memoryEngines(settings);
   const background = options.background ?? ((write) => Effect.forkDetach(write));
   const notified = new Set<ThreadId>();
 
@@ -159,6 +166,7 @@ export function makeTurnMemory(
     if (engines.length === 0 || query === "" || prompt.trim() === "") return prompt;
     // The engines check only the start they are sent, and a secret can begin before the cut.
     if (holdsSecret(query.slice(0, 4_000))) return prompt;
+    const searched = turnRecallQuery(query);
 
     // An engine that models Julio is asked only with his own words.
     const julioAsked = typedByJulio(message);
@@ -166,19 +174,14 @@ export function makeTurnMemory(
     const scope = { caller: threadId, own: [threadId], shared: true, archives: false };
     const recalls = yield* Effect.forEach(
       asked,
-      (engine) =>
-        engine.recall(
-          scope,
-          query.slice(0, TURN_QUERY_CHARS).toWellFormed(),
-          TURN_BUDGETS[engine.name],
-        ),
+      (engine) => engine.recall(scope, searched, TURN_BUDGETS[engine.name]),
       { concurrency: "unbounded" },
     );
-    const searched = recalls.filter(
+    const answered = recalls.filter(
       ({ groups, unavailable }) => groups.length + unavailable.length > 0,
     );
-    if (searched.length === 0) return prompt;
-    if (searched.every(({ down }) => down)) {
+    if (answered.length === 0) return prompt;
+    if (answered.every(({ down }) => down)) {
       if (notified.has(threadId)) return prompt;
       notified.add(threadId);
       return prompt + OUTAGE_NOTICE;
