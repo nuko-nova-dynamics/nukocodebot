@@ -315,7 +315,13 @@ const replies = (request: HttpClientRequest.HttpClientRequest): Response => {
       sent("2026-12-01T11:00:00Z", `Ana, thanks!\n\nJ\n\n${quote("Can we meet?")}`),
     ],
     // Sent as drafted; Behest quoted the message it answers.
-    thr_ben: [sent("2026-12-01T12:00:00Z", `Ben, see you at 3.\n\n${quote("At 3?")}`)],
+    // Read back from its HTML, where the quote's rule is `---`.
+    thr_ben: [
+      sent(
+        "2026-12-01T12:00:00Z",
+        "Ben, see you at 3.\n---\n\nFrom: Ben <ben@acme.test>\nSent: Tuesday\nSubject: Re: hi\n\nAt 3?",
+      ),
+    ],
     // Two sends after one draft: neither is clearly the edit of it.
     thr_cy: [
       sent("2026-12-01T13:00:00Z", "Cy, yes."),

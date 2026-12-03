@@ -441,6 +441,8 @@ const same = (a: string, b: string) => {
 const QUOTE_STARTS = [
   /(^|\n)[ \t]*_{10,}[ \t]*\r?\n[ \t]*(?:From|De|Von|Da|Van|Från):/,
   /(^|\n)[ \t]*-{3,}[ \t]*Original Message[ \t]*-{3,}/i,
+  // The same quote in a body Behest read from HTML: its rule becomes `---`.
+  /(^|\n)[ \t]*-{3,}[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*(?:From|De|Von|Da|Van|Från):/,
 ];
 const ownWords = (value: string) => {
   const starts = QUOTE_STARTS.flatMap((re) => {

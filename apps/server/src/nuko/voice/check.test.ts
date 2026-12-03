@@ -69,6 +69,7 @@ describe("nukoDraftOfToolItem", () => {
       { content: text, _meta: {}, structuredContent: { exitCode: 0, stdout, stderr: "" } },
       { content: text },
       { content: [{ type: "text", text }] },
+      [{ type: "text", text }],
     ]) {
       expect(nukoDraftOfToolItem({ toolName: "mcp__behest__postmaster", input, output })).toEqual({
         thread: "thr_ana",
@@ -82,6 +83,17 @@ describe("nukoDraftOfToolItem", () => {
         output: { content: "exit code: 3 (held)\n--- stderr\nheld for approval" },
       }),
     ).toBeNull();
+    const json = JSON.stringify({
+      status: "executed",
+      result: { draftId: "d_1", threadId: "thr_ana" },
+    });
+    expect(
+      nukoDraftOfToolItem({
+        toolName: "mcp__behest__postmaster",
+        input: { args: [...input.args, "--json"] },
+        output: { content: `exit code: 0 (ok)\n--- stdout\n${json}` },
+      }),
+    ).toEqual({ thread: "thr_ana", text: "Friday works." });
   });
 
   it("ignores reads, sends and other tools", () => {

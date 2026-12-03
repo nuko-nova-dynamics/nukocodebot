@@ -153,12 +153,12 @@ const draftThreadOf = (output: unknown): string | undefined => {
   const envelope = record(output);
   const structured = record(envelope.structuredContent);
   const result = typeof structured.stdout === "string" ? structured : envelope;
-  const content = result.content;
+  const blocks = Array.isArray(output) ? output : result.content;
   const text =
-    typeof content === "string"
-      ? content
-      : Array.isArray(content)
-        ? content
+    typeof blocks === "string"
+      ? blocks
+      : Array.isArray(blocks)
+        ? blocks
             .map((block) => record(block).text)
             .filter((part) => typeof part === "string")
             .join("\n")
@@ -170,7 +170,11 @@ const draftThreadOf = (output: unknown): string | undefined => {
       ? result.exitCode
       : Number(/^exit code: (\d+)/.exec(text)?.[1] ?? 0);
   if (exitCode !== 0) return undefined;
-  const stdout = typeof result.stdout === "string" ? result.stdout : text;
+  // The text form puts stdout under `--- stdout` and stderr under `--- stderr`.
+  const stdout =
+    typeof result.stdout === "string"
+      ? result.stdout
+      : (/(?:^|\n)--- stdout\n([\s\S]*?)(?:\n--- stderr\n|$)/.exec(text)?.[1] ?? text);
   try {
     const answer = record(JSON.parse(stdout) as unknown);
     if (answer.status === "executed") {
