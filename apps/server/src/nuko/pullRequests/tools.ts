@@ -228,7 +228,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
   if (!shown.merged) {
     return {
       ...shown,
-      next: "It has not merged yet; it may be in a merge queue. Report it not merged, and run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef once it merges.",
+      next: 'It has not merged yet; it may be in a merge queue. Report it not merged, call watch_pull_request on it with until "merged", and when it merges run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef.',
     };
   }
   if (intoCheckedBranch === false) {
@@ -249,7 +249,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
   if (shown.baseMoved === false && intoCheckedBranch === true) {
     return {
       ...shown,
-      next: "The base did not move: what merged is what was reviewed. Report it merged.",
+      next: "The approved head merged onto the base commit the check saw. Report it merged.",
     };
   }
   return {

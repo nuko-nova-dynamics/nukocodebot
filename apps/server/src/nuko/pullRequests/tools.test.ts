@@ -203,6 +203,7 @@ it.effect(
         queued.next,
         "run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef",
       );
+      assert.include(queued.next, 'watch_pull_request on it with until "merged"');
 
       const down = yield* nukoBotMergeRecheckAction(recheck).pipe(
         Effect.provideService(NukoGh, {
@@ -221,7 +222,7 @@ it.effect("flags a deferred merge that took a newer head than the one the check 
     const result = yield* run(merged({ [MERGE]: [BASE, newer] }, { head: newer }));
     assert.isFalse(result.baseMoved);
     assert.strictEqual(result.mergedHead, newer);
-    assert.notInclude(result.next, "what merged is what was reviewed");
+    assert.notInclude(result.next, "The approved head merged");
     assert.include(result.next, "not 3f2a9c1d0e4b, the head the check approved");
     assert.include(result.next, "Do not revert it yourself");
   }),
