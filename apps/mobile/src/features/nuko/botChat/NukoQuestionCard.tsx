@@ -182,7 +182,8 @@ export function NukoQuestionCard(props: {
                     kind: "card",
                     questionId: props.event.questionId,
                   });
-                  composer.editorRef.current?.focus();
+                  // The tap's own end can take focus back; focus on the next frame, after it.
+                  requestAnimationFrame(() => composer.editorRef.current?.focus());
                 },
               }
             : {})}
@@ -236,7 +237,7 @@ export function NukoAnswerLine(props: {
 }) {
   const gt = useGT();
   return (
-    <View className="mx-4 mb-1 flex-row items-center gap-2">
+    <View className="flex-row items-center gap-2 bg-screen px-4 py-1.5">
       <Text className="min-w-0 flex-1 font-sans text-xs text-foreground-muted" numberOfLines={1}>
         {gt({
           context: "above the message box: typed words answer this question card",
