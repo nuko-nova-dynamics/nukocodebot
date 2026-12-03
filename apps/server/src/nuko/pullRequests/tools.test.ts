@@ -78,6 +78,7 @@ it.effect("sends a billing change to Julio with the proof, and lets a footer fix
     assert.include(allowed.next, "merged, installed and verified");
     assert.strictEqual(allowed.pullRequest.headSha, "3f2a9c1d0e4b5a6978877665544332211aabbccd");
     assert.strictEqual(allowed.pullRequest.baseSha, BASE);
+    assert.strictEqual(allowed.pullRequest.baseRef, "main");
     assert.include(allowed.next, "t3_bot_merge_recheck");
   }),
 );
@@ -111,7 +112,6 @@ const merged =
         base: { ref: pull.into ?? "main" },
       });
     }
-    if (endpoint === "repos/acme/web") return JSON.stringify({ default_branch: "main" });
     const commit = /\/commits\/([0-9a-f]{40})$/.exec(endpoint)?.[1];
     if (commit !== undefined) {
       return JSON.stringify({ parents: (parents[commit] ?? []).map((sha) => ({ sha })) });
@@ -125,7 +125,7 @@ const merged =
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
 
-const recheck = { pullRequestUrl: input.pullRequestUrl, baseSha: BASE };
+const recheck = { pullRequestUrl: input.pullRequestUrl, baseSha: BASE, baseRef: "main" };
 const run = (answer: (args: ReadonlyArray<string>) => string) =>
   nukoBotMergeRecheckAction(recheck).pipe(withGh(answer).provide);
 
@@ -159,9 +159,13 @@ it.effect("never calls a rebase of several commits clean, and flags a retargeted
     const rebased = yield* run(merged({ [MERGE]: [second], [second]: [BASE] }, { commits: 2 }));
     assert.isNull(rebased.baseMoved);
     assert.include(rebased.next, "could not be worked out");
+    // The commit under it may be the pull request's own: no list to mislead Julio.
+    assert.deepStrictEqual(rebased.landedBetween, []);
+    assert.strictEqual(rebased.landedCount, 0);
 
+    // Retargeted to release, even if release has since become the default branch.
     const retargeted = yield* run(merged({ [MERGE]: [BASE, HEAD] }, { into: "release" }));
-    assert.include(retargeted.next, "not the default branch");
+    assert.include(retargeted.next, "not main, the branch the check allowed");
   }),
 );
 

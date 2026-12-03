@@ -17,9 +17,9 @@ const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unkno
 export interface MergeRecheck {
   readonly merged: boolean;
   readonly mergeCommit: string | null;
-  /** The branch it merged into, and whether that is still the repository's default branch. */
+  /** The branch it merged into, and whether that is the branch the check allowed. */
   readonly mergedInto: string | null;
-  readonly intoDefaultBranch: boolean | null;
+  readonly intoCheckedBranch: boolean | null;
   /** True when other commits landed on the base between the check and the merge; null if unknown. */
   readonly baseMoved: boolean | null;
   readonly landedBetween: ReadonlyArray<{ readonly sha: string; readonly title: string }>;
@@ -35,6 +35,7 @@ export interface MergeRecheck {
 export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   readonly pullRequestUrl: string;
   readonly baseSha: string;
+  readonly baseRef: string;
 }) {
   const match = PULL_URL.exec(input.pullRequestUrl.trim());
   if (match === null) {
@@ -63,20 +64,18 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
       merged: false,
       mergeCommit: null,
       mergedInto,
-      intoDefaultBranch: null,
+      intoCheckedBranch: null,
       baseMoved: null,
       landedBetween: [],
       landedCount: 0,
     } satisfies MergeRecheck;
   }
-  // Retargeted after the check: a branch other than the default is outside Julio's approval.
-  const defaultBranch = text((yield* json(["api", `repos/${owner}/${repo}`])).default_branch);
-  const intoDefaultBranch = defaultBranch === "" ? null : mergedInto === defaultBranch;
+  // Retargeted after the check, even to a branch since made the default: outside the approval.
   const result = {
     merged: true,
     mergeCommit,
     mergedInto,
-    intoDefaultBranch,
+    intoCheckedBranch: mergedInto === input.baseRef,
     baseMoved: null,
     landedBetween: [],
     landedCount: 0,
@@ -95,6 +94,8 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   // One parent that is not the checked commit: a squash onto a moved base, or a rebase of several
   // commits, which this cannot tell apart; a single-commit pull request has no such doubt.
   const commits = typeof pull.commits === "number" ? pull.commits : 0;
+  // Unknown has no list: the commits under it may be the pull request's own, rebased.
+  if (parents.length === 1 && commits !== 1) return result;
   const compare = yield* json([
     "api",
     `repos/${owner}/${repo}/compare/${input.baseSha}...${onto}`,
@@ -102,7 +103,7 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   const landed = (Array.isArray(compare.commits) ? compare.commits : []).map(record);
   return {
     ...result,
-    baseMoved: parents.length === 1 && commits !== 1 ? null : true,
+    baseMoved: true,
     landedCount: typeof compare.ahead_by === "number" ? compare.ahead_by : landed.length,
     landedBetween: landed.slice(-MAX_LANDED).map((entry) => ({
       sha: text(entry.sha).slice(0, 12),

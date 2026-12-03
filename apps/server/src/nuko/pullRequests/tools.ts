@@ -60,6 +60,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
       url: Schema.String,
       title: Schema.String,
       headSha: Schema.String,
+      baseRef: Schema.String,
       baseSha: Schema.String,
     }),
     autoMerge: Schema.Boolean,
@@ -80,6 +81,7 @@ const MergeRecheckParameters = Schema.Struct({
   baseSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i)).annotate({
     description: "pullRequest.baseSha from the t3_bot_merge_check that allowed the merge.",
   }),
+  baseRef: Text.annotate({ description: "pullRequest.baseRef from that same check." }),
 });
 
 export const NukoBotMergeRecheck = Tool.make("t3_bot_merge_recheck", {
@@ -87,7 +89,7 @@ export const NukoBotMergeRecheck = Tool.make("t3_bot_merge_recheck", {
   failureMode: "return",
   dependencies,
   description:
-    "Right after merging a pull request t3_bot_merge_check allowed: whether it merged into the default branch as that check saw it. GitHub pins the head commit, not the base, so a commit that landed in between merged without anyone reviewing the two together. Merge with the merge or squash method; a rebase of several commits cannot be checked and goes to Julio.",
+    "Right after merging a pull request t3_bot_merge_check allowed: whether it merged into the branch that check allowed, as the check saw it. GitHub pins the head commit, not the base, so a commit that landed in between merged without anyone reviewing the two together. Merge with the merge or squash method; a rebase of several commits cannot be checked and goes to Julio.",
   parameters: MergeRecheckParameters,
   success: Schema.Struct({
     merged: Schema.NullOr(Schema.Boolean),
@@ -157,7 +159,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   // A pull request Nuko cannot read is not low risk: it goes to Julio with the proof.
   if (read._tag === "Failure") {
     return {
-      pullRequest: { url: input.pullRequestUrl, title: "", headSha: "", baseSha: "" },
+      pullRequest: { url: input.pullRequestUrl, title: "", headSha: "", baseRef: "", baseSha: "" },
       autoMerge: false,
       reasons: [`It could not be read from GitHub: ${read.failure.message}`],
       proof: input.proof,
@@ -178,13 +180,14 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       url: facts.url || input.pullRequestUrl,
       title: facts.title,
       headSha: facts.headSha,
+      baseRef: facts.baseRef,
       baseSha: facts.baseSha,
     },
     autoMerge: gate.autoMerge,
     reasons: gate.reasons,
     proof: input.proof,
     next: gate.autoMerge
-      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with baseSha before you report it merged. Report merged, installed and verified as separate states, with the proof."
+      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with baseSha and baseRef before you report it merged. Report merged, installed and verified as separate states, with the proof."
       : WAITS_FOR_JULIO,
   };
 });
@@ -216,20 +219,20 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
       next: `GitHub could not be read (${read.failure.message}), so neither the merge nor its base is confirmed. Try again shortly; if it still fails, tell Julio that, and do not report it merged or verified.`,
     };
   }
-  const { intoDefaultBranch, ...shown } = read.success;
+  const { intoCheckedBranch, ...shown } = read.success;
   if (!shown.merged) {
     return {
       ...shown,
       next: "It has not merged yet; it may be in a merge queue. Report it not merged, and run t3_bot_merge_recheck again with the same baseSha once it merges.",
     };
   }
-  if (intoDefaultBranch === false) {
+  if (intoCheckedBranch === false) {
     return {
       ...shown,
-      next: `It merged into ${shown.mergedInto ?? "another branch"}, not the default branch the check allowed. ${ASK_JULIO}`,
+      next: `It merged into ${shown.mergedInto ?? "another branch"}, not ${input.baseRef}, the branch the check allowed. ${ASK_JULIO}`,
     };
   }
-  if (shown.baseMoved === false && intoDefaultBranch === true) {
+  if (shown.baseMoved === false && intoCheckedBranch === true) {
     return {
       ...shown,
       next: "The base did not move: what merged is what was reviewed. Report it merged.",
