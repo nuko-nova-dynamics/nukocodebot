@@ -2901,6 +2901,7 @@ it.effect(
 
         const botTools = [
           "t3_bot_approval", // nuko: P10 lets a Bot answer its workers' approvals
+          "t3_bot_ask", // nuko: a Bot asks Julio on a question card
           "t3_bot_avatar_set",
           "t3_bot_create", // nuko: P1 adds Bot creation to the Bot toolkit
           "t3_bot_file_read", // nuko: P35 lets a Bot read a file here or on a linked machine
