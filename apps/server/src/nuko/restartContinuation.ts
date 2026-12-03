@@ -5,16 +5,16 @@ import type { SqlClient } from "effect/sql/SqlClient";
 
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { continuationStartRetryDelayMs } from "../orchestration-v2/RestartBackgroundNote.ts";
 
 const MAX_HOPS = 5;
+const TERMINAL = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
 type Settlement = Extract<MilestoneEvent, { type: "thread.run_settled" }>;
 
 /**
- * What became of a run a restart, a provider exit or a failed continuation start cut: `none` when
- * no continuation was planned, `pending` while it is still to come, `continued` once a later run
- * picked the work up (that run's end is the worker's end), `abandoned` when none ever will.
- * A cut run settles before its continuation exists, and a continuation can fail before it starts
- * and be retried, so this follows the chain through the outbox and the continuation messages.
+ * What became of a run a restart cut: `none` (no continuation planned), `pending` (still to come),
+ * `continued` (a later run took the work; its end is the worker's end) or `abandoned`. A cut run
+ * settles before its continuation exists, and a continuation can fail to start and be retried.
  */
 export const restartContinuationFate = Effect.fn("Nuko.restartContinuationFate")(function* (
   threadId: ThreadId,
@@ -22,6 +22,20 @@ export const restartContinuationFate = Effect.fn("Nuko.restartContinuationFate")
 ) {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  // A continuation that failed before its prompt commits first; its retry is enqueued after.
+  const startRetryDue = Effect.fn("Nuko.restartContinuationFate.startRetryDue")(function* (
+    source: RunId,
+  ) {
+    const run = yield* projections.getRun(threadId, source);
+    if (run?.status !== "failed" || run.restartContinuationOfRunId === undefined) return false;
+    if (yield* projections.hasRunInterruptRequest(threadId, source)) return false;
+    const records = yield* projections.getThreadRecords(
+      threadId,
+      ["runs", "providerTurns", "turnItems"],
+      { turnItemTypes: ["error"], turnItemRunIds: [source] },
+    );
+    return continuationStartRetryDelayMs(run, records) !== undefined;
+  });
   let source = runId;
   for (let hop = 0; hop < MAX_HOPS; hop += 1) {
     // The effect first: the continuation's message commits before its effect records success.
@@ -29,18 +43,22 @@ export const restartContinuationFate = Effect.fn("Nuko.restartContinuationFate")
     const messageId = MessageId.make(`message:restart-continuation:${source}`);
     const message = (yield* projections.getMessagesById(threadId, [messageId])).get(messageId);
     if (message === undefined) {
-      if (Option.isNone(effect)) return hop === 0 ? ("none" as const) : ("abandoned" as const);
-      const { status } = effect.value;
-      return status === "pending" || status === "running"
-        ? ("pending" as const)
-        : ("abandoned" as const);
+      if (Option.isSome(effect)) {
+        const { status } = effect.value;
+        return status === "pending" || status === "running"
+          ? ("pending" as const)
+          : ("abandoned" as const);
+      }
+      if (yield* startRetryDue(source)) return "pending" as const;
+      return hop === 0 ? ("none" as const) : ("abandoned" as const);
     }
     if (message.runId === null) return "continued" as const;
     const next = yield* projections.getRun(threadId, message.runId);
     if (next === undefined) return "pending" as const;
     if (next.startedAt !== null) return "continued" as const;
-    // Not started: it still may, or it failed before its prompt and a retry may continue it.
-    if (next.status !== "failed" && next.status !== "cancelled") return "pending" as const;
+    // Not started: it still may. Once it ended unstarted (failed, or stopped by someone), only
+    // its own continuation can pick the work up.
+    if (!TERMINAL.has(next.status)) return "pending" as const;
     source = next.id;
   }
   return "abandoned" as const;

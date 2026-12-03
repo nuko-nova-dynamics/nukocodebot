@@ -706,6 +706,64 @@ it.effect("a cut turn's settle that arrives after its continuation started wakes
   }).pipe(provideBots(orchestration));
 });
 
+it.effect("a Stop on a continuation that has not started ends the cut turn's wait", () => {
+  const { orchestration, leader, worker, record } = setupWorker();
+  worker.pendingBackgroundTasks = [];
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    const restart = yield* restartContinuations;
+    const retry = bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true), "retry");
+    const recorded = yield* record(1, "julio", "Working on it.", false);
+    const cut = { ...recorded, outcome: "cancelled" as const };
+    yield* restart.plan(worker.id, cut.runId);
+    yield* bots.handleMilestone(cut);
+    // The continuation was dispatched, then stopped before it started: no milestone of its own.
+    const stopped = yield* record(2, "julio", "", false);
+    const entry = orchestration.workerRuns.get(stopped.runId)!;
+    entry.run = { ...entry.run, status: "interrupted", startedAt: null };
+    const source = orchestration.workerRuns.get(cut.runId)!;
+    source.messages = [
+      ...source.messages,
+      { id: MessageId.make(`message:restart-continuation:${cut.runId}`), runId: stopped.runId },
+    ];
+    yield* restart.settle;
+    yield* retry;
+    assert.deepStrictEqual(
+      orchestration.sent.map(({ commandId }) => commandId),
+      [`bot-wake:run:${cut.runId}:${leader.id}`],
+    );
+    assert.include(orchestration.sent[0]!.text, "turn interrupted.");
+  }).pipe(provideBots(orchestration));
+});
+
+it.effect(
+  "a held end waits for a later turn's end that recovery declined before it was seen",
+  () => {
+    const { orchestration, leader, worker, record } = setupWorker();
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const restart = yield* restartContinuations;
+      const settle = (event: MilestoneEvent) => bots.handleMilestone(event, true);
+      yield* bots.handleMilestone(yield* record(1, "monitor"));
+      const recorded = yield* record(2, "julio", "Working on it.", false);
+      const entry = orchestration.workerRuns.get(recorded.runId)!;
+      entry.run = { ...entry.run, status: "cancelled" };
+      worker.pendingBackgroundTasks = [];
+      // Recovery cut run 2 and declined to continue it before the reactor saw the cancel.
+      yield* restart.plan(worker.id, recorded.runId);
+      yield* restart.settle;
+      yield* bots.recoverWorkerEnds(settle);
+      assert.lengthOf(orchestration.sent, 0, "run 1 is not reported as finished");
+      yield* bots.handleMilestone({ ...recorded, outcome: "cancelled" });
+      yield* bots.recoverWorkerEnds(settle);
+      assert.deepStrictEqual(
+        orchestration.sent.map(({ commandId }) => commandId),
+        [`bot-wake:run:${recorded.runId}:${leader.id}`],
+      );
+    }).pipe(provideBots(orchestration));
+  },
+);
+
 it.effect("a held end waits for a later turn a restart cut, and only that turn's end wakes", () => {
   const { orchestration, leader, worker, record } = setupWorker();
   return Effect.gen(function* () {

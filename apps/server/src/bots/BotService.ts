@@ -250,6 +250,8 @@ const encodeWatchesFile = Schema.encodeEffect(WatchesFile);
 
 /** A held end this old missed its live delivery, for example a wake that failed; scans retry it. */
 export const WORKER_END_RETRY_AFTER_MS = 30_000;
+/** nuko: how long a held end waits for a later unfinished turn's own end to be handled. */
+const LATER_END_WAIT_MS = 2 * 60_000;
 
 export const BOT_WAKING_MILESTONES = [
   "thread.run_settled",
@@ -1291,11 +1293,24 @@ const make = Effect.gen(function* () {
           continuationFate(threadId, runId).pipe(
             Effect.map((fate) => fate === "pending" || fate === "continued"),
           );
+        const later =
+          shell?.latestRunId != null && shell.latestRunId !== staged.runId
+            ? yield* projectionStore.getRun(threadId, shell.latestRunId)
+            : undefined;
+        // A later turn that ended without completing removes this end once its own end is
+        // handled. Bounded, so an end that never arrives cannot hold this one forever.
+        const laterEndDue =
+          later?.startedAt != null &&
+          later.completedAt != null &&
+          (later.status === "failed" ||
+            later.status === "interrupted" ||
+            later.status === "cancelled") &&
+          (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(later.completedAt) <
+            LATER_END_WAIT_MS;
         const continuing =
+          laterEndDue ||
           (yield* carriesOn(staged.runId)) ||
-          (shell?.latestRunId != null &&
-            shell.latestRunId !== staged.runId &&
-            (yield* carriesOn(shell.latestRunId))) ||
+          (later !== undefined && (yield* carriesOn(later.id))) ||
           (yield* continuedEnds.hasThread(threadId));
         if (
           continuing ||
