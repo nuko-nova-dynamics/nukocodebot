@@ -190,6 +190,58 @@ describe("nukoReplyToSenders", () => {
     });
   });
 
+  // Sending files is still one Bot messaging another, the handoff an answer goes back for.
+  it.effect("answers a message sent with t3_thread_send_attachments like any other", () => {
+    const withFile = fromBot(chief, {
+      attachments: [{ type: "file", id: "attachment-report", name: "report.pdf" }],
+    });
+    const answered = world({ messages: [withFile, answer("Read it. Two fixes needed.")] });
+    const sentFiles = world({
+      messages: [withFile, answer("Sent you the fixed file.")],
+      toolCalls: [
+        { toolName: "t3_thread_send_attachments", input: { threadId: chief, attachments: [] } },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(answered.threads);
+      yield* reply(sentFiles.threads);
+      assert.strictEqual(answered.sent.length, 1);
+      assert.strictEqual(answered.sent[0]?.threadId, chief);
+      assert.strictEqual(
+        answered.sent[0]?.text,
+        "SH AHF's answer to your message:\n\nRead it. Two fixes needed.",
+      );
+      // It already wrote to Nico with its files, so Nico gets nothing twice.
+      assert.deepStrictEqual(sentFiles.sent, []);
+    });
+  });
+
+  it.effect("tells each Bot the turn ended when it ended in tool calls with no text", () => {
+    const toolCalls = [{ toolName: "t3_bot_tools_update", input: { action: "check" } }];
+    const own = world({ messages: [fromBot(chief), answer(" ")], toolCalls });
+    const joined = world({
+      messages: [fromJulio, fromBot(chief, { id: "message-steer" })],
+      toolCalls,
+    });
+    return Effect.gen(function* () {
+      yield* reply(own.threads);
+      yield* reply(joined.threads);
+      assert.deepStrictEqual(
+        [...own.sent, ...joined.sent].map((send) => [send.threadId, send.text]),
+        [
+          [
+            chief,
+            "SH AHF finished the turn your message started with no written reply, so read it with t3_thread_read, threadId bot-ahf.",
+          ],
+          [
+            chief,
+            "SH AHF finished the turn your message joined with no written reply, so read it with t3_thread_read, threadId bot-ahf.",
+          ],
+        ],
+      );
+    });
+  });
+
   it.effect("sends nothing for an answer to a delivered reply, so two Bots never loop", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief, { creationSource: "server" }), answer("Thanks.")],

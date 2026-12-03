@@ -18,6 +18,7 @@ const REPLY_TEXT_MAX = 20_000;
 /** How far back startup looks for a Bot's finished turn whose answer a restart may have cut off. */
 const RECOVER_WITHIN_MS = 15 * 60_000;
 const RECOVER_RUNS = 5;
+const WRITES_TO_A_THREAD = new Set(["t3_thread_send", "t3_thread_send_attachments"]);
 
 type Threads = Pick<
   ThreadManagementService.ThreadManagementService["Service"],
@@ -30,8 +31,9 @@ type Message = Pick<
 >;
 
 /**
- * A Bot's t3_thread_send. A reply this server delivers is `creationSource: "server"`, and so is a
- * backup continuation of a turn one started, so an answer to a reply never goes back.
+ * A Bot's t3_thread_send or t3_thread_send_attachments: either is one Bot messaging another, so
+ * either gets its answer back. A reply this server delivers is `creationSource: "server"`, and so
+ * is a backup continuation of a turn one started, so an answer to a reply never goes back.
  */
 const isHandoff = (selfId: ThreadId, message: Message) =>
   message.role === "user" &&
@@ -91,23 +93,28 @@ export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
   const reply = messages
     .filter((message) => message.role === "assistant" && message.text.trim() !== "")
     .at(-1)?.text;
-  if (reply === undefined) return;
   // Only a send that went through counts; some providers mark a refused call completed.
   const written = new Set(
     turnItems.flatMap((item) =>
       item.type === "dynamic_tool" &&
-      resolveT3McpToolId(item.toolName) === "t3_thread_send" &&
+      WRITES_TO_A_THREAD.has(resolveT3McpToolId(item.toolName) ?? "") &&
       compactDynamicToolOutput(item.output)?.isError !== true
         ? [sentTo(item.input)]
         : [],
     ),
   );
   const read = `read it with t3_thread_read, threadId ${bot.id}`;
-  const joined = `${bot.title} finished the turn your message joined. It also answered other requests in it, so ${read}.`;
-  const full =
-    reply.length <= REPLY_TEXT_MAX
+  // A turn of only tool calls still ends, and the Bot that asked still needs to hear it did.
+  const textFor = (recipientId: ThreadId) => {
+    const how = ownedBy === recipientId ? "started" : "joined";
+    if (reply === undefined)
+      return `${bot.title} finished the turn your message ${how} with no written reply, so ${read}.`;
+    if (ownedBy !== recipientId)
+      return `${bot.title} finished the turn your message joined. It also answered other requests in it, so ${read}.`;
+    return reply.length <= REPLY_TEXT_MAX
       ? `${bot.title}'s answer to your message:\n\n${reply}`
       : `${bot.title}'s answer to your message, cut at ${REPLY_TEXT_MAX} characters (${read} for the rest):\n\n${reply.slice(0, REPLY_TEXT_MAX)}`;
+  };
   const deliver = Effect.fn("Nuko.replyToSender")(function* (recipientId: ThreadId) {
     if (written.has(recipientId)) return;
     const recipient = yield* threads
@@ -121,7 +128,7 @@ export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
       messageIds: [id],
     });
     if (delivered.length > 0) return;
-    const text = ownedBy === recipientId ? full : joined;
+    const text = textFor(recipientId);
     // As t3_thread_send would: a message from a thread with narrower modes cannot drive a broader
     // one, so its answer arrives as data, like a worker's reply in a watch update.
     const withinLimits =
