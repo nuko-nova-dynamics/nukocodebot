@@ -129,6 +129,7 @@ export const makeRoutineWorld = () => {
   };
 
   /** A worker's latest turn ends with `reply`, without anyone being told yet. */
+  const restartHolds = new Map<RunId, { readonly done: Promise<void> }>();
   const finishRun = (
     threadId: ThreadId,
     status: FakeRun["status"],
@@ -305,7 +306,14 @@ export const makeRoutineWorld = () => {
     Layer.mock(ServerEnvironment.ServerEnvironment)({
       getEnvironmentId: Effect.succeed(EnvironmentId.make("env:here")),
     }),
-    Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+    Layer.mock(Orchestrator.OrchestratorV2)({
+      streamDomainEvents: Stream.never,
+      restartContinuationPending: (run) => Effect.succeed(restartHolds.has(run.id)),
+      awaitRestartContinuation: (run) => {
+        const hold = restartHolds.get(run.id);
+        return hold === undefined ? Effect.void : Effect.promise(() => hold.done);
+      },
+    }),
     Layer.mock(SecretRequests.SecretRequests)({}),
   );
 
@@ -328,6 +336,18 @@ export const makeRoutineWorld = () => {
     addThread,
     finishRun,
     startReportRun,
+    /** A restart's continuation of this run stays pending until `release` (started or declined). */
+    holdRestart: (runId: RunId) => {
+      let release = () => {};
+      const done = new Promise<void>((resolve) => {
+        release = () => {
+          restartHolds.delete(runId);
+          resolve();
+        };
+      });
+      restartHolds.set(runId, { done });
+      return release;
+    },
     setDeliverWakes: (value: boolean) => {
       deliverWakes = value;
     },

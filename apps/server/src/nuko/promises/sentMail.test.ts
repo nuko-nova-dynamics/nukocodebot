@@ -278,6 +278,8 @@ it.effect("reads only the last 14 days of a thread an old one's reply woke up", 
         return busy(0, 0)(request);
       }),
     );
+    // Read and left out on purpose: not a thread Behest failed to answer in time.
+    assert.notInclude(mail.notes ?? [], "1 sent thread(s) were not read in time.");
     // The old thread holds no message of Julio's from the window: no promise or ask to list.
     assert.deepStrictEqual(
       mail.threads.map((thread) => [thread.id, thread.messages.map((message) => message.text)]),

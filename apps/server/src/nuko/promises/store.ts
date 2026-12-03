@@ -52,8 +52,9 @@ export const listOpenPromises = (sql: SqlClient.SqlClient) =>
  * with SQLite's LIKE, which folds only ASCII case ("álvaro" would miss "Álvaro").
  */
 export const searchOpenPromises = (sql: SqlClient.SqlClient, query: string) => {
-  // Full case folding: "Weiß" and "WEISS" both fold to "weiss", which lowercasing alone misses.
-  const fold = (value: string) => value.normalize("NFKC").toUpperCase().toLowerCase();
+  // Full case folding: "Weiß", "WEISS" and "WEIẞ" all fold to "weiss"; lowercasing alone misses.
+  // Lowercasing first maps a capital sharp s ("ẞ") to "ß", which upper-casing then spells "SS".
+  const fold = (value: string) => value.normalize("NFKC").toLowerCase().toUpperCase().toLowerCase();
   const needle = fold(query);
   return sql<PromiseRow>`
     SELECT * FROM nuko_julio_promises WHERE state = 'open' ORDER BY COALESCE(due, made_at)

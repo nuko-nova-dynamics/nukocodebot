@@ -225,6 +225,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const engine = yield* Orchestrator.OrchestratorV2;
+  const serviceScope = yield* Effect.scope;
   const events = yield* RoutineEvents.RoutineEvents;
   const random = yield* SecureRandom.SecureRandom;
   const maintenance = Option.all({
@@ -804,6 +805,11 @@ const make = Effect.gen(function* () {
       Effect.andThen(notify),
     );
 
+  let settleAfterRestart: (
+    occurrence: Occurrence,
+    run: OrchestrationV2Run,
+    outcome: "completed" | "failed" | "interrupted" | "cancelled",
+  ) => Effect.Effect<void, unknown> = () => Effect.void;
   const finish = Effect.fn("RoutineService.finish")(function* (
     occurrence: Occurrence,
     run: OrchestrationV2Run,
@@ -813,6 +819,18 @@ const make = Effect.gen(function* () {
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
+    // A restart's continuation of this run may still be coming: settle once it starts (its own
+    // end then settles the run) or is declined, so a restart never sends two results.
+    if (awaitLaterTurns && (yield* engine.restartContinuationPending(run))) {
+      yield* engine
+        .awaitRestartContinuation(run)
+        .pipe(
+          Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
+          Effect.ignoreCause({ log: true }),
+          Effect.forkIn(serviceScope),
+        );
+      return;
+    }
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     // Work the run left running reports back in a later turn, and that turn brings the result.
     if (
@@ -939,6 +957,16 @@ const make = Effect.gen(function* () {
     yield* notify;
     yield* deliverWake(occurrence.occurrenceId);
   });
+
+  /** After a restart's continuation was declined, or started: settle unless a later run took over. */
+  settleAfterRestart = (occurrence, run, outcome) =>
+    Effect.gen(function* () {
+      const fresh = yield* findOccurrence(sql, occurrence.occurrenceId);
+      if (fresh === null || fresh.state !== "running") return;
+      const { own } = yield* ownRuns(fresh);
+      if (own.at(-1)?.id !== run.id) return;
+      yield* finish(fresh, run, outcome);
+    });
 
   const handleRunSettled: RoutineService["Service"]["handleRunSettled"] = Effect.fn(
     "RoutineService.handleRunSettled",

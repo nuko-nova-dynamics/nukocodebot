@@ -160,6 +160,11 @@ it.effect("finds a promise past the first 30 by its words", () => {
       found.promises.map(({ who }) => who),
       ["Álvaro Weiß"],
     );
+    const capital = yield* asBot(nukoBotPromisesAction({ action: "list", query: "WEIẞ" }));
+    assert.deepStrictEqual(
+      capital.promises.map(({ who }) => who),
+      ["Álvaro Weiß"],
+    );
     const folded = yield* asBot(nukoBotPromisesAction({ action: "list", query: "WEISS" }));
     assert.deepStrictEqual(
       folded.promises.map(({ who }) => who),

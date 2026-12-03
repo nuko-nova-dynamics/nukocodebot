@@ -978,6 +978,75 @@ it.effect("takes a run's result from the turn the server resumed after a restart
   );
 });
 
+it.effect(
+  "waits for a restart's pending continuation before it settles a run, so one result goes out",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "CI", prompt: "Check CI." },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: routine.task.id });
+        const worker = world.launched[0]!.threadId!;
+        const first = world.finishRun(worker, "interrupted", null);
+        // Startup reconciliation reaches the cut-short run before recovery has queued its continuation.
+        const release = world.holdRestart(first.id);
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: first.id,
+          outcome: "interrupted",
+        });
+        assert.isNull((yield* routineOf(routine.task.id)).lastResult, "no failed result yet");
+        const resumed = world.startReportRun(worker, { kind: "system" });
+        resumed.restartContinuationOfRunId = first.id;
+        release();
+        for (let i = 0; i < 20; i++) yield* Effect.yieldNow;
+        assert.isNull((yield* routineOf(routine.task.id)).lastResult, "the continuation brings it");
+        world.finishRun(worker, "completed", "CI on main is red.");
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: resumed.id,
+          outcome: "completed",
+        });
+        const after = yield* routineOf(routine.task.id);
+        assert.strictEqual(after.lastResult?.text, "CI on main is red.");
+        assert.strictEqual(after.lastResult?.kind, "attention");
+      }),
+    );
+  },
+);
+
+it.effect("settles a cut-short run once its restart continuation is declined", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      const first = world.finishRun(worker, "interrupted", null);
+      const release = world.holdRestart(first.id);
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: first.id,
+        outcome: "interrupted",
+      });
+      assert.isNull((yield* routineOf(routine.task.id)).lastResult);
+      release();
+      for (let i = 0; i < 20; i++) yield* Effect.yieldNow;
+      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.kind, "failed");
+    }),
+  );
+});
+
 it.effect("ends a waiting run without a result once the Bot continues it", () => {
   const world = makeRoutineWorld();
   return run(

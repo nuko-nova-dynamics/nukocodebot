@@ -226,6 +226,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
       cursor = next;
     }
 
+    let answered = 0;
     let unread = 0;
     const read = new Map<string, SentMailThread>();
     const finished = yield* inTime(
@@ -234,6 +235,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
         (view) =>
           act(access, taskId, { type: "read-thread", threadId: text(view.id) }).pipe(
             Effect.map((answer) => {
+              answered++;
               // A recent reply can wake an old thread: only messages from the last 14 days count,
               // and a thread with none of Julio's in them holds no promise or ask to list.
               const recent = (Array.isArray(answer.messages) ? answer.messages : [])
@@ -275,7 +277,7 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
     );
     if (Option.isNone(finished)) late = true;
     if (unread > 0) mailNotes.push(`${unread} sent thread(s) could not be read.`);
-    const notReached = views.length - read.size - unread;
+    const notReached = views.length - answered - unread;
     if (notReached > 0) mailNotes.push(`${notReached} sent thread(s) were not read in time.`);
     // Newest thread first, each with its newest messages, until the budget is spent. The budget
     // counts everything the brief shows for a message, recipients included.
