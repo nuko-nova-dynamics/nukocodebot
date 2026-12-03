@@ -29,8 +29,8 @@ import type {
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 
 const REPLY_TEXT_MAX = 20_000;
-/** A turn plus the restart continuations that resumed it; the orchestrator allows three. */
-const CHAIN_MAX = 4;
+/** A turn plus the continuations that resumed it after a restart, failure or usage limit. */
+const CHAIN_MAX = 8;
 const WRITES_TO_A_THREAD = new Set(["t3_thread_send", "t3_thread_send_attachments"]);
 
 type Threads = Pick<
@@ -77,6 +77,12 @@ const sentText = (input: unknown): string =>
 
 const plain = (text: string) => text.replace(/\s+/g, " ").trim();
 
+/** The turn this one continues: after a restart, a usage limit, or a failure (Nuko's backup). */
+const continues = (run: OrchestrationV2Run) =>
+  run.restartContinuationOfRunId ??
+  run.usageLimitContinuationOfRunId ??
+  run.manualContinuationOfRunId;
+
 const effectFor = (run: { readonly runId: RunId; readonly threadId: ThreadId }) =>
   ({
     id: `effect:nuko.bot-reply:${run.runId}`,
@@ -107,6 +113,8 @@ const owedReplies = (sql: SqlClient, runs: ReadonlyArray<OrchestrationV2Run>) =>
       AND json_extract(thread.payload_json, '$.botConfig') IS NOT NULL
       AND (
         json_extract(run.payload_json, '$.restartContinuationOfRunId') IS NOT NULL
+        OR json_extract(run.payload_json, '$.usageLimitContinuationOfRunId') IS NOT NULL
+        OR json_extract(run.payload_json, '$.manualContinuationOfRunId') IS NOT NULL
         OR EXISTS (
           SELECT 1 FROM orchestration_v2_projection_messages AS message
           WHERE message.run_id = run.run_id
@@ -154,18 +162,20 @@ export const nukoWakeBotReplies = (
  */
 export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
   function* (threads: Threads, botThreadId: ThreadId, runId: RunId) {
-    const bot = yield* threads.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null));
+    // A failed read fails the effect, so the outbox retries; only a missing or deleted Bot ends it.
+    const bot = yield* threads.getThreadShell(botThreadId);
     if (!nukoIsBot(bot) || bot.deletedAt !== null) return;
-    // A turn a restart cut off finishes as a continuation whose only message is the server's prompt,
-    // so what was asked is in the turns it resumed.
+    // A continuation's own message only resumes the turn, so what was asked, and by whom, is in
+    // the turns it resumed.
     const chain: Array<OrchestrationV2Run> = [];
     for (let next: RunId | undefined = runId; next !== undefined && chain.length < CHAIN_MAX;) {
       const wanted: RunId = next;
       const { runs } = yield* threads.getThreadRecords(bot.id, ["runs"], { runIds: [wanted] });
       const found = runs.find((candidate) => candidate.id === wanted);
-      if (found === undefined) break;
+      // A turn that completed answered its own askers.
+      if (found === undefined || (chain.length > 0 && found.status === "completed")) break;
       chain.push(found);
-      next = found.restartContinuationOfRunId;
+      next = continues(found);
     }
     const run = chain[0];
     if (run === undefined || run.status !== "completed") return;
@@ -174,7 +184,6 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       messageRunIds: runIds,
       turnItemRunIds: runIds,
       turnItemTypes: ["dynamic_tool", "user_message", "assistant_message"],
-      turnItemStatuses: ["completed", "pending"],
     });
     const { turnItems } = records;
     // A steer the turn ended before reading moves to the next turn, which answers it.
@@ -189,7 +198,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     );
     const prompts = new Set(
       chain.flatMap((candidate) =>
-        candidate.restartContinuationOfRunId === undefined ? [] : [candidate.userMessageId],
+        continues(candidate) === undefined ? [] : [candidate.userMessageId],
       ),
     );
     const messages = records.messages.filter(
@@ -217,11 +226,14 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         : undefined;
     const startedBy =
       starter !== undefined && isHandoff(bot.id, starter) ? starter.senderThreadId : undefined;
-    // Commentary, a partial answer or a mid-turn note is not the turn's answer, as for Codex.
+    // Commentary, a partial answer, a mid-turn note or text a steer cut off is not the turn's
+    // answer, as for Codex.
     const notAnswers = new Set(
       turnItems.flatMap((item) =>
         item.type === "assistant_message" &&
-        ((item.phase !== undefined && item.phase !== "final_answer") || item.delivery === "async")
+        (item.status !== "completed" ||
+          (item.phase !== undefined && item.phase !== "final_answer") ||
+          item.delivery === "async")
           ? [item.messageId]
           : [],
       ),
@@ -250,19 +262,19 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       const to = sentTo(item.input);
       if (to !== undefined) written.set(to, [...(written.get(to) ?? []), sentText(item.input)]);
     }
-    // Skipped only when it sent the answer itself, or there is no written answer to send: an
-    // "I'm on it" earlier in the turn, or a send that quotes the answer among other text, is not it.
-    const alreadyTold = (recipientId: ThreadId) => {
-      const sent = written.get(recipientId);
-      if (sent === undefined) return false;
-      return reply === undefined || sent.some((text) => plain(text) === plain(reply));
-    };
+    // Skipped only when it sent the answer itself: an "I'm on it" earlier in the turn, or a send
+    // that quotes the answer among other text, does not tell the asker the turn ended.
+    const alreadyTold = (recipientId: ThreadId) =>
+      reply !== undefined &&
+      (written.get(recipientId) ?? []).some((text) => plain(text) === plain(reply));
     const read = `read it with t3_thread_read, threadId ${bot.id}`;
     // A turn of only tool calls still ends, and the Bot that asked still needs to hear it did.
     const textFor = (recipientId: ThreadId) => {
       const how = startedBy === recipientId ? "started" : "joined";
       if (reply === undefined)
-        return `${bot.title} finished the turn your message ${how} with no written reply, so ${read}.`;
+        return written.has(recipientId)
+          ? `${bot.title} finished the turn your message ${how} with no written reply beyond what it sent you, so ${read}.`
+          : `${bot.title} finished the turn your message ${how} with no written reply, so ${read}.`;
       if (ownedBy !== recipientId)
         return `${bot.title} finished the turn your message ${how}. It also answered other requests in it, so ${read}.`;
       return reply.length <= REPLY_TEXT_MAX
@@ -271,9 +283,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     };
     const deliver = Effect.fn("Nuko.replyToSender")(function* (recipientId: ThreadId) {
       if (alreadyTold(recipientId)) return;
-      const recipient = yield* threads
-        .getThreadShell(recipientId)
-        .pipe(Effect.orElseSucceed(() => null));
+      const recipient = yield* threads.getThreadShell(recipientId);
       if (!nukoIsBot(recipient) || recipient.deletedAt !== null || recipient.archivedAt !== null)
         return;
       // One id per run and recipient, so a retried or replayed effect sends it once.

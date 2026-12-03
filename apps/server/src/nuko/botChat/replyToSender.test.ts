@@ -1,16 +1,22 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
   isRuntimeModeAbove,
   MessageId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   ProjectId,
+  ProviderInstanceId,
   RunId,
   type RuntimeMode,
   type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -23,6 +29,8 @@ import * as CheckpointRollbackService from "../../orchestration-v2/CheckpointRol
 import { DispatchModeLimit } from "../../orchestration-v2/DispatchModeLimit.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import { OrchestratorThreadAboveModeLimitError } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -79,6 +87,8 @@ const world = (input: {
   readonly runs?: ReadonlyArray<Fake>;
   /** A send to this thread fails, as one can after committing. */
   readonly failFor?: ThreadId;
+  /** Reading this thread fails, as a busy database can. */
+  readonly unreadable?: ThreadId;
   /** The modes a live turn of this thread started with, which a limited send cannot steer. */
   readonly liveTurn?: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode };
 }) => {
@@ -99,7 +109,10 @@ const world = (input: {
   }));
   const sent: Array<Send> = [];
   const threads = {
-    getThreadShell: (threadId: ThreadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
+    getThreadShell: (threadId: ThreadId) =>
+      threadId === input.unreadable
+        ? Effect.fail("database is locked")
+        : Effect.succeed((shells.get(threadId) ?? null) as never),
     getThreadRecords: (
       threadId: ThreadId,
       _fields: unknown,
@@ -422,6 +435,50 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
+  it.effect("does not send text a steer cut off as the answer", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief), answer("Checking the wat", "message-cut")],
+      toolCalls: [
+        { type: "assistant_message", messageId: "message-cut", status: "interrupted" },
+        { toolName: "t3_bot_tools_update", input: { action: "check" } },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.strictEqual(
+        sent[0]?.text,
+        "SH AHF finished the turn your message started with no written reply, so read it with t3_thread_read, threadId bot-ahf.",
+      );
+    });
+  });
+
+  it.effect("tells the asker the turn ended when it only said it was on it", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief)],
+      toolCalls: [{ toolName: "t3_thread_send", input: { threadId: chief, message: "On it." } }],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(
+        sent.map((send) => send.text),
+        [
+          "SH AHF finished the turn your message started with no written reply beyond what it sent you, so read it with t3_thread_read, threadId bot-ahf.",
+        ],
+      );
+    });
+  });
+
+  it.effect("fails, so the outbox retries, when a Bot cannot be read", () => {
+    const bot = world({ messages: [fromBot(chief), answer("Done.")], unreadable: report });
+    const asker = world({ messages: [fromBot(chief), answer("Done.")], unreadable: chief });
+    return Effect.gen(function* () {
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(reply(bot.threads))));
+      const error = yield* Effect.flip(reply(asker.threads));
+      assert.deepStrictEqual(isNotDelivered(error) ? error.recipients : [], [chief]);
+      assert.deepStrictEqual([...bot.sent, ...asker.sent], []);
+    });
+  });
+
   it.effect("does not send commentary as the answer when the turn wrote no final one", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("Checking the sources.", "message-commentary")],
@@ -518,6 +575,50 @@ const restartedWorld = () =>
       },
     ],
   });
+
+// The main model failed after Peer joined Nico's turn; the backup continued it with a copy of
+// Nico's message, or the usage limit reset and the server resumed it with its own prompt.
+it.effect.each([
+  {
+    name: "on the backup model",
+    link: "manualContinuationOfRunId",
+    prompt: { ...fromBot(chief), id: `nuko-backup:${runId}`, text: "" },
+  },
+  {
+    name: "after a usage limit",
+    link: "usageLimitContinuationOfRunId",
+    prompt: { ...continuePrompt, id: "message-limit-reset" },
+  },
+])("answers each Bot that asked a turn that failed and continued $name", ({ link, prompt }) => {
+  const { threads, sent } = world({
+    messages: [
+      fromBot(chief),
+      fromBot(peer, { id: "message-peer" }),
+      { ...prompt, runId: continued },
+      answer("Both done.", "message-final", continued),
+    ],
+    runs: [
+      { id: runId, status: "failed", userMessageId: ask },
+      { id: continued, status: "completed", userMessageId: prompt.id, [link]: runId },
+    ],
+  });
+  return Effect.gen(function* () {
+    yield* reply(threads, continued);
+    assert.deepStrictEqual(
+      sent.map((send) => [send.threadId, send.text]),
+      [
+        [
+          chief,
+          "SH AHF finished the turn your message started. It also answered other requests in it, so read it with t3_thread_read, threadId bot-ahf.",
+        ],
+        [
+          peer,
+          "SH AHF finished the turn your message joined. It also answered other requests in it, so read it with t3_thread_read, threadId bot-ahf.",
+        ],
+      ],
+    );
+  });
+});
 
 it.effect("answers the Bot whose message started a turn a restart cut off and resumed", () => {
   const { threads, sent } = restartedWorld();
@@ -739,6 +840,25 @@ describe("a Bot's owed answer across a restart", () => {
     }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)));
   });
 
+  it.effect("owes the answer when a turn the usage limit stopped resumes and completes", () => {
+    const { threads } = world({ messages: [] });
+    const limitReset = { ...continuePrompt, id: "message-limit-reset" };
+    return inProcess(
+      threads,
+      Effect.gen(function* () {
+        yield* project({
+          runs: [
+            { id: runId, status: "failed" },
+            { id: continued, status: "running", usageLimitContinuationOfRunId: runId },
+          ],
+          messages: [fromBot(chief), limitReset],
+        });
+        yield* settle(continued);
+        assert.deepStrictEqual(yield* owed, [{ status: "pending" }]);
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)));
+  });
+
   it.effect(
     "owes nothing for a turn no Bot's message started, or on a thread that is no Bot",
     () => {
@@ -769,5 +889,121 @@ describe("a Bot's owed answer across a restart", () => {
         assert.deepStrictEqual(sent, []);
       }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)));
     },
+  );
+});
+
+describe("the event sink", () => {
+  const layer = EventSink.layer.pipe(
+    Layer.provideMerge(
+      Layer.merge(
+        EventStore.layer,
+        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+      ),
+    ),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+  );
+
+  it.effect("records a Bot's owed answer in the commit that completes its turn, once", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const providerInstanceId = ProviderInstanceId.make("claudeAgent");
+      const modelSelection = { instanceId: providerInstanceId, model: "claude-opus-5-5" };
+      const thread = (id: ThreadId, bot: boolean): OrchestrationV2AppThread => ({
+        id,
+        projectId: ProjectId.make("project"),
+        title: id,
+        createdBy: "user",
+        creationSource: "web",
+        providerInstanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        snoozedUntil: null,
+        snoozedAt: null,
+        lastVisitedAt: null,
+        ...(bot ? { botConfig: { enabled: true, muteChildren: false } } : {}),
+      });
+      const run = (threadId: ThreadId, id: RunId, completed: boolean): OrchestrationV2Run => ({
+        id,
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make(`ask:${id}`),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: completed ? "completed" : "running",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: completed ? now : null,
+        checkpointId: null,
+        contextHandoffId: null,
+      });
+      const askFromNico = (threadId: ThreadId, id: RunId): OrchestrationV2ConversationMessage => ({
+        id: MessageId.make(`ask:${id}`),
+        threadId,
+        runId: id,
+        nodeId: null,
+        role: "user",
+        text: "Take over the AHF mail watch.",
+        attachments: [],
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: chief,
+      });
+      const turn = (threadId: ThreadId, id: RunId, bot: boolean) =>
+        sink.write({
+          events: [
+            { type: "thread.created", payload: thread(threadId, bot) },
+            { type: "run.updated", runId: id, payload: run(threadId, id, false) },
+            { type: "message.updated", runId: id, payload: askFromNico(threadId, id) },
+          ].map((event, index) => ({
+            ...event,
+            id: EventId.make(`${id}:${index}`),
+            threadId,
+            occurredAt: now,
+          })) as never,
+        });
+      const complete = (threadId: ThreadId, id: RunId, attempt: number) =>
+        sink.write({
+          events: [
+            {
+              id: EventId.make(`${id}:completed:${attempt}`),
+              type: "run.updated",
+              threadId,
+              runId: id,
+              occurredAt: now,
+              payload: run(threadId, id, true),
+            },
+          ],
+        });
+      yield* turn(report, runId, true);
+      yield* turn(worker, RunId.make("run-worker"), false);
+      assert.deepStrictEqual(yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox`, []);
+      yield* complete(report, runId, 1);
+      yield* complete(report, runId, 2);
+      yield* complete(worker, RunId.make("run-worker"), 1);
+      assert.deepStrictEqual(
+        yield* sql`SELECT effect_id, thread_id, status FROM orchestration_v2_effect_outbox`,
+        [{ effect_id: `effect:nuko.bot-reply:${runId}`, thread_id: report, status: "pending" }],
+      );
+    }).pipe(Effect.provide(layer)),
   );
 });
