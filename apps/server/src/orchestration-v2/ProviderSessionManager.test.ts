@@ -6970,6 +6970,18 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
       assert.isNull(yield* callIn(runOf(4)), "queued");
       yield* endTurn(3);
       assert.equal(yield* callIn(runOf(4)), runOf(4), "queued");
+      // Force stop keeps the session for Julio's follow-up without the provider ending turn 4.
+      yield* manager.releaseUnlessBusy({
+        providerSessionId,
+        ownProviderThreadIds: [providerThreadOfBot.id],
+        throughRunOrdinal: 4,
+        keepIf: Effect.succeed(true),
+        reason: "manual_shutdown",
+      });
+      yield* startTurn(5);
+      assert.isNull(yield* callIn(runOf(5)), "force stopped");
+      yield* endTurn(4);
+      assert.equal(yield* callIn(runOf(5)), runOf(5), "force stopped");
     }).pipe(
       Effect.provide(
         layerTest({

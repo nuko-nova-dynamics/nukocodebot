@@ -372,6 +372,11 @@ interface LiveSessionEntry {
   readonly openGeneration: number;
   readonly idleGeneration: number;
   readonly busyTurns: ReadonlySet<string>;
+  /**
+   * nuko: busy turns the provider itself has not ended. Unlike `busyTurns`, a Force stop that keeps
+   * the session for a follow-up does not drop them, since the provider may still run them.
+   */
+  readonly nukoUnendedTurns: ReadonlySet<string>;
   readonly idleFiber: Fiber.Fiber<void, never> | null;
   readonly pinnedSinceMs: number | null;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
@@ -2198,6 +2203,7 @@ export const layerWithOptions = (
               updated.set(key, {
                 ...entry,
                 busyTurns: new Set(entry.busyTurns).add(turnKey),
+                nukoUnendedTurns: new Set(entry.nukoUnendedTurns).add(turnKey), // nuko:
                 idleFiber: null,
                 pinnedSinceMs: null,
               });
@@ -2209,7 +2215,7 @@ export const layerWithOptions = (
           }),
         );
 
-      // nuko: whether the session still runs a turn before `runOrdinal` on the provider thread.
+      // nuko: whether the provider has yet to end a turn before `runOrdinal` on its provider thread.
       const nukoEarlierTurnRunning =
         (providerSessionId: ProviderSessionId, providerThreadId: ProviderThreadId) =>
         (runOrdinal: number) =>
@@ -2222,7 +2228,7 @@ export const layerWithOptions = (
               const entry = current.get(sessionKey(providerSessionId));
               return (
                 entry !== undefined &&
-                [...entry.busyTurns].some((turnKey) => isOwnBusyTurn(turnKey, own))
+                [...entry.nukoUnendedTurns].some((turnKey) => isOwnBusyTurn(turnKey, own))
               );
             }),
           );
@@ -2243,10 +2249,13 @@ export const layerWithOptions = (
               }
               const busyTurns = new Set(entry.busyTurns);
               busyTurns.delete(busyTurnKey(providerThreadId, runOrdinal));
+              const nukoUnendedTurns = new Set(entry.nukoUnendedTurns); // nuko:
+              nukoUnendedTurns.delete(busyTurnKey(providerThreadId, runOrdinal));
               const updated = new Map(current);
               updated.set(key, {
                 ...entry,
                 busyTurns,
+                nukoUnendedTurns,
               });
               return updated;
             });
@@ -3700,6 +3709,7 @@ export const layerWithOptions = (
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
                 idleGeneration: 0,
                 busyTurns: new Set(),
+                nukoUnendedTurns: new Set(), // nuko:
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),
