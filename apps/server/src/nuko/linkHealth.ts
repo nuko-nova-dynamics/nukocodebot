@@ -84,6 +84,7 @@ const DAY_MS = 86_400_000;
 // end back out to 30 days only once it is a day short, so calling sooner renews nothing.
 const LINK_LIFETIME_MS = 30 * DAY_MS;
 const LINK_RENEWAL_STEP_MS = DAY_MS;
+const RENEWAL_CALL_TIMEOUT = "30 seconds";
 
 /** Whether one authenticated call now would move a link's end back out. */
 export const linkNeedsRenewal = (expiresAt: DateTime.DateTime, now: number): boolean => {
@@ -97,9 +98,11 @@ export const linkNeedsRenewal = (expiresAt: DateTime.DateTime, now: number): boo
  * 30 days would expire. The peer's reply carries the link's new end, which the call stores here.
  */
 export const renewIdleLinks = Effect.fn("Nuko.renewIdleLinks")(function* (
-  links: Pick<PeerLinks.PeerLinks["Service"], "names" | "get">,
+  links: Pick<PeerLinks.PeerLinks["Service"], "enabled" | "names" | "get">,
   peers: Pick<PeerMcpClient.PeerMcpClient["Service"], "call">,
 ) {
+  // A saved link's token outlives the setting, so it is never sent while the setting is off.
+  if (!(yield* links.enabled)) return;
   const now = yield* Clock.currentTimeMillis;
   const stored = yield* Effect.forEach(yield* links.names, (name) => links.get(name.environmentId));
   const due = stored.flatMap((link) =>
@@ -117,6 +120,8 @@ export const renewIdleLinks = Effect.fn("Nuko.renewIdleLinks")(function* (
           success: Schema.Unknown,
         })
         .pipe(
+          // A peer that answers its probe and then stalls must not hold up the chief's warnings.
+          Effect.timeout(RENEWAL_CALL_TIMEOUT),
           // An unreachable or refused link is already on its listing and the chief's warnings.
           Effect.catchCause((cause) =>
             Effect.logDebug("Could not renew an idle link.", {

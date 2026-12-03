@@ -1,6 +1,6 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
 
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -65,6 +65,35 @@ describe("linkNeedsRenewal", () => {
     expect(linkNeedsRenewal(ending(-1), now)).toBe(false);
   });
 });
+
+it.effect("sends nothing over a link while Linked environments is off here", () =>
+  Effect.gen(function* () {
+    const calls: Array<string> = [];
+    const stored = {
+      environmentId: EnvironmentId.make("env-builder"),
+      label: "builder",
+      urls: ["https://builder.example"],
+      access: "read-only" as const,
+      linkedAt: DateTime.makeUnsafe(0),
+      expiresAt: DateTime.makeUnsafe(20 * DAY),
+      lastReachedAt: null,
+      lastError: null,
+    };
+    const links = (enabled: boolean) => ({
+      enabled: Effect.succeed(enabled),
+      names: Effect.succeed([{ environmentId: stored.environmentId, label: stored.label }]),
+      get: () => Effect.succeedSome(stored),
+    });
+    const peers = {
+      call: (input: { readonly environmentId: string }) =>
+        Effect.sync(() => calls.push(input.environmentId)),
+    } as Pick<PeerMcpClient.PeerMcpClient["Service"], "call">;
+    yield* renewIdleLinks(links(false), peers);
+    expect(calls).toEqual([]);
+    yield* renewIdleLinks(links(true), peers);
+    expect(calls).toEqual(["env-builder"]);
+  }),
+);
 
 const toolkit = Toolkit.make(
   Tool.make("t3_environment_read", {
