@@ -781,7 +781,7 @@ export function useThreadActions() {
     });
   };
 
-  const sendPin = async (target: ScopedThreadRef, opts: { orderKey?: string } = {}) => {
+  const sendPin = async (target: ScopedThreadRef, opts: { orderKey?: string | null } = {}) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -793,7 +793,10 @@ export function useThreadActions() {
       );
     }
     // A new pinned Bot joins the end of the pinned Bots, so earlier pins keep their places.
-    const orderKey = opts.orderKey ?? newPinOrderKey(nukoIsBot(readThreadShell(target)));
+    const orderKey =
+      opts.orderKey === undefined
+        ? newPinOrderKey(nukoIsBot(readThreadShell(target)))
+        : (opts.orderKey ?? undefined);
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
     // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
     ThreadUndo.invalidate("settle", scopedThreadKey(target));
