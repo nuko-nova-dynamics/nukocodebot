@@ -2,13 +2,9 @@ import {
   CommandId,
   IDLE_COMPACTION_TEXT,
   MessageId,
-  nukoIsBot,
-  type OrchestrationV2AppThread,
-  type ProviderInstanceId,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   type RunId,
-  type ServerSettings as ServerSettingsValue,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -35,91 +31,6 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
 
-  const claudeInstanceOf = (
-    current: Pick<ServerSettingsValue, "providerInstances">,
-    providerInstanceId: ProviderInstanceId,
-  ) =>
-    Object.hasOwn(current.providerInstances, providerInstanceId)
-      ? current.providerInstances[providerInstanceId]?.driver === "claudeAgent"
-      : providerInstanceId === "claudeAgent";
-
-  const readRecords = (
-    thread: Pick<OrchestrationV2AppThread, "id" | "activeProviderThreadId">,
-    runId: RunId,
-  ) => {
-    const activeProviderThreadIds =
-      thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId];
-    return projections.getThreadRecords(
-      thread.id,
-      [
-        "runs",
-        "messages",
-        "providerThreads",
-        "providerTurns",
-        "runtimeRequests",
-        "turnItems",
-        "contextTransfers",
-      ],
-      {
-        messageRunIds: [runId],
-        turnItemStatuses: ["pending", "running", "waiting"],
-        // The latest run, active runs that hold background work, and rolled-back runs whose
-        // items it ignores.
-        runStatuses: ["preparing", "starting", "running", "rolled_back"],
-        includeLatestRun: true,
-        // Without an active provider thread there is no session to compact.
-        providerThreadIds: activeProviderThreadIds,
-        providerTurnThreadIds: activeProviderThreadIds,
-        latestProviderTurnUsageOnly: true,
-        runtimeRequestStatuses: ["pending"],
-        contextTransferStatuses: ["pending"],
-      },
-    );
-  };
-
-  const dispatchCompaction = (threadId: ThreadId, runId: RunId) =>
-    orchestrator.dispatch({
-      type: "message.dispatch",
-      // One compaction per completed run, even across duplicate events.
-      commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
-      messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
-      threadId,
-      text: IDLE_COMPACTION_TEXT,
-      attachments: [],
-      createdBy: "agent",
-      creationSource: "server",
-      idleCompaction: "beforeCacheExpires",
-      dispatchMode: { type: "start_immediately" },
-    });
-
-  // nuko: a Bot's chat compacts as soon as a turn leaves it above the ceiling, busy or not.
-  const compactAboveCeiling = Effect.fn("IdleCompactionService.compactAboveCeiling")(
-    function* (threadId: ThreadId, runId: RunId) {
-      const current = yield* settings.getSettings;
-      const ceiling = current.nukoBotCompactAboveTokens;
-      if (ceiling === 0) return;
-      const thread = yield* projections.getThread(threadId);
-      if (
-        !nukoIsBot(thread, true) ||
-        !claudeInstanceOf(current, thread.providerInstanceId) ||
-        !resolveProjectProviderInstanceEnabled(current, thread.projectId, thread.providerInstanceId)
-      )
-        return;
-      const window = idleCompactionWindow(
-        yield* readRecords(thread, runId),
-        DateTime.toEpochMillis(yield* DateTime.now),
-      );
-      if (window?.runId !== runId || window.usedTokens <= ceiling) return;
-      yield* dispatchCompaction(threadId, runId);
-    },
-    (effect, threadId) =>
-      effect.pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("ceiling compaction skipped", { threadId, cause }),
-        ),
-      ),
-  );
-
   // nuko: a Bot's deadline from its last turn that was not a wake, kept while wake turns run.
   const deadlines = new Map<ThreadId, number>();
 
@@ -131,7 +42,9 @@ export const make = Effect.gen(function* () {
       while (true) {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
-        const claudeInstance = claudeInstanceOf(current, thread.providerInstanceId);
+        const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
+          ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
+          : thread.providerInstanceId === "claudeAgent";
         if (
           !claudeInstance ||
           resolveIdleCompaction(current, thread.providerInstanceId) !== "beforeCacheExpires" ||
@@ -142,7 +55,34 @@ export const make = Effect.gen(function* () {
           )
         )
           return;
-        const records = yield* readRecords(thread, runId);
+        const activeProviderThreadIds =
+          thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId];
+        const records = yield* projections.getThreadRecords(
+          threadId,
+          [
+            "runs",
+            "messages",
+            "providerThreads",
+            "providerTurns",
+            "runtimeRequests",
+            "turnItems",
+            "contextTransfers",
+          ],
+          {
+            messageRunIds: [runId],
+            turnItemStatuses: ["pending", "running", "waiting"],
+            // The latest run, active runs that hold background work, and rolled-back runs whose
+            // items it ignores.
+            runStatuses: ["preparing", "starting", "running", "rolled_back"],
+            includeLatestRun: true,
+            // Without an active provider thread there is no session to compact.
+            providerThreadIds: activeProviderThreadIds,
+            providerTurnThreadIds: activeProviderThreadIds,
+            latestProviderTurnUsageOnly: true,
+            runtimeRequestStatuses: ["pending"],
+            contextTransferStatuses: ["pending"],
+          },
+        );
         if (
           resolveIdleCompaction(current, records.thread.providerInstanceId) !==
             "beforeCacheExpires" ||
@@ -174,7 +114,19 @@ export const make = Effect.gen(function* () {
           continue;
         }
         deadlines.delete(threadId);
-        yield* dispatchCompaction(threadId, runId);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          // One compaction per completed run, even across duplicate events.
+          commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+          messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+          threadId,
+          text: IDLE_COMPACTION_TEXT,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          idleCompaction: "beforeCacheExpires",
+          dispatchMode: { type: "start_immediately" },
+        });
         return;
       }
     },
@@ -190,8 +142,7 @@ export const make = Effect.gen(function* () {
     yield* forkParked(
       Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
         event.type === "run.updated" && event.payload.status === "completed"
-          ? compactAboveCeiling(event.threadId, event.payload.id).pipe(
-              Effect.andThen(nukoBotWakeRun(projections, event.threadId, event.payload)),
+          ? nukoBotWakeRun(projections, event.threadId, event.payload).pipe(
               // nuko: a wake turn's end checks the kept deadline at once instead of restarting it.
               Effect.flatMap((wake) => {
                 if (!wake) deadlines.delete(event.threadId);

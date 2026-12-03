@@ -16,7 +16,6 @@ import {
   EnvironmentId,
   ForwardCompatibleNullable,
   ForwardCompatibleOptional,
-  NonNegativeInt,
   OmittedWhenNull,
   ProjectId,
   ThreadId,
@@ -24,9 +23,6 @@ import {
   TrimmedString,
 } from "./baseSchemas.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
-
-/** nuko: the context a Bot's chat may keep after a turn before it compacts, even while busy. */
-const NUKO_BOT_COMPACT_ABOVE_TOKENS = 250_000;
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
@@ -1534,10 +1530,6 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
-  /** nuko: a Bot's Claude chat compacts after a turn that leaves more context than this. 0: never. */
-  nukoBotCompactAboveTokens: NonNegativeInt.pipe(
-    Schema.withDecodingDefault(Effect.succeed(NUKO_BOT_COMPACT_ABOVE_TOKENS)),
-  ),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snoozePresets: SnoozePresetSettings.pipe(
@@ -2002,7 +1994,6 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
-  nukoBotCompactAboveTokens: Schema.optionalKey(NonNegativeInt),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
