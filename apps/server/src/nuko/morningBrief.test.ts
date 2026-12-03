@@ -267,12 +267,10 @@ it.effect("shows work whose pull request merged as merged, beside the PRs open r
         `- Scout: "Fix login", running since 2026-12-02T20:00:00.000Z; its pull request ${mergedPr} is merged at 2026-12-03T07:45:00Z, so it is not pending`,
       );
       assert.include(text, "Open PRs right now (Julio's, read from GitHub at");
-      assert.include(text, `- acme/app: "Add search" ${openPr}, ready (checks passed)`);
+      assert.include(text, `- ${openPr}, ready (checks passed)`);
+      assert.notInclude(text, "Add search", "titles others can edit stay out of the prompt");
       assert.notInclude(text, `${mergedPr} is open`);
-      assert.include(
-        text,
-        'When "Open PRs right now" is listed, a pull request is pending only when it is there.',
-      );
+      assert.include(text, "Work whose pull request is merged or closed is not pending.");
       assert.deepStrictEqual(calls.at(-1), [
         "pr",
         "view",
@@ -333,14 +331,15 @@ it.effect("says on a Gap line that open pull requests could not be read when gh 
   );
 });
 
-it("labels each routine result with its age and leaves out text the previous brief had", () => {
-  const routine = (title: string, at: string) => ({
+it("labels each routine result with its age and leaves out heartbeat status the previous brief had", () => {
+  const routine = (title: string, at: string, heartbeat = true) => ({
     bot: "Nico",
     title,
     paused: false,
     note: null,
     lastResult: { kind: "attention" as const, text: "PR #240 is still pending.", at },
     waitsSince: null,
+    heartbeat,
   });
   const text = morningBriefRunText({
     now: "2026-12-03T08:00:00.000Z",
@@ -349,6 +348,7 @@ it("labels each routine result with its age and leaves out text the previous bri
     routines: [
       routine("Heartbeat", "2026-12-02T07:00:00.000Z"),
       routine("PR queue", "2026-12-03T05:00:00.000Z"),
+      routine("Backups", "2026-12-01T08:00:00.000Z", false),
     ],
     lastNight: null,
   });
@@ -359,6 +359,11 @@ it("labels each routine result with its age and leaves out text the previous bri
   assert.include(
     text,
     '- Nico: "PR queue", last result at 2026-12-03T05:00:00.000Z (3 h old): attention, "PR #240 is still pending."',
+  );
+  assert.include(
+    text,
+    '- Nico: "Backups", last result at 2026-12-01T08:00:00.000Z (2 days old): attention, "PR #240 is still pending."',
+    "only a heartbeat's old status is left out",
   );
 });
 

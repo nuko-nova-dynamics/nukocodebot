@@ -437,6 +437,8 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const retries = new Map<string, { since: number; delay: number; next: number }>();
       const readWithCursor = makeWorkerReplyCursor();
       const cursors = makeLinkedWatchCursors();
+      // Watches whose last pass failed: logged once until a pass succeeds, not every 5 s.
+      const failing = new Set<string>();
       const refresh = Effect.gen(function* () {
         const retryKeys = new Set<string>();
         const environmentId = yield* environment.getEnvironmentId;
@@ -618,7 +620,21 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       watch.environmentId,
                       watch.threadId,
                     ),
-                    Effect.ignoreCause({ log: true }),
+                    Effect.matchCauseEffect({
+                      onSuccess: () =>
+                        Effect.sync(() => failing.delete(watchRetryKey(watch, botThreadId))),
+                      onFailure: (cause) => {
+                        const key = watchRetryKey(watch, botThreadId);
+                        if (failing.has(key)) return Effect.void;
+                        failing.add(key);
+                        return Effect.logWarning("A linked worker watch pass failed.", {
+                          botThreadId,
+                          environmentId: watch.environmentId,
+                          threadId: watch.threadId,
+                          cause,
+                        });
+                      },
+                    }),
                   ),
                 { concurrency: 4, discard: true },
               );
@@ -628,6 +644,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         for (const key of retries.keys()) {
           if (!retryKeys.has(key)) retries.delete(key);
         }
+        for (const key of failing) if (!retryKeys.has(key)) failing.delete(key);
       });
       yield* Effect.forever(
         Effect.andThen(Effect.sleep(LINKED_WORKER_WATCH_INTERVAL), refresh),
