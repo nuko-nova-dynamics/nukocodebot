@@ -1161,7 +1161,8 @@ describe("source control tools", () => {
       const harness = yield* makeHarness({
         thread: branchThread,
         pullRequests: {
-          runAction: () => Effect.succeed({ state: "merged" } as never),
+          runAction: (input) =>
+            Effect.succeed((input.replyWithSummary ? { state: "merged" } : undefined) as never),
           summary: () =>
             Effect.fail(new PullRequestOperationError({ operation: "summary", detail: "503" })),
         },

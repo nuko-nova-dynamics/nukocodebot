@@ -1411,6 +1411,7 @@ const make = Effect.gen(function* () {
             expectedHeadSha: input.expectedHeadSha,
             ...(input.method === undefined ? {} : { mergeMethod: input.method }),
             ...stack,
+            replyWithSummary: true, // nuko: keeps the host's own answer for a failed read-back.
           })
           .pipe(Effect.mapError(forgeFailure));
         // The host has acted by now, so a failed read is not a failed merge: an error here
@@ -1419,8 +1420,8 @@ const make = Effect.gen(function* () {
           Effect.match({
             onSuccess: (after) => ({ ...identityOf(target), state: after.state }),
             onFailure: (error) =>
-              // nuko: a merge the host already confirmed keeps the state it reported.
-              acted !== undefined
+              // nuko: a merge the host already confirmed reports merged.
+              acted?.state === "merged"
                 ? { ...identityOf(target), state: acted.state }
                 : {
                     ...identityOf(target),
