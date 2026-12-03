@@ -1,22 +1,45 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EventId,
   isRuntimeModeAbove,
   MessageId,
+  type OrchestrationV2StoredEvent,
   ProjectId,
   RunId,
   type RuntimeMode,
   type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import { describe } from "vite-plus/test";
 
+import * as CheckpointRollbackService from "../../orchestration-v2/CheckpointRollbackService.ts";
 import { DispatchModeLimit } from "../../orchestration-v2/DispatchModeLimit.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import { OrchestratorThreadAboveModeLimitError } from "../../orchestration-v2/Orchestrator.ts";
-import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoRecoverReplies, nukoReplyToSenders } from "./replyToSender.ts";
+import * as ProjectionMaintenance from "../../orchestration-v2/ProjectionMaintenance.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
+import * as ProviderTurnControlService from "../../orchestration-v2/ProviderTurnControlService.ts";
+import * as ProviderTurnStartService from "../../orchestration-v2/ProviderTurnStartService.ts";
+import * as RunFinalizationService from "../../orchestration-v2/RunFinalizationService.ts";
+import * as RuntimeRequestService from "../../orchestration-v2/RuntimeRequestService.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadTitleRegenerationService from "../../orchestration-v2/ThreadTitleRegenerationService.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import {
+  NukoBotReplyNotDeliveredError,
+  nukoDeliverBotReply,
+  nukoStageBotReplies,
+} from "./replyToSender.ts";
 
 const chief = ThreadId.make("bot-nico");
 const peer = ThreadId.make("bot-peer");
@@ -24,9 +47,11 @@ const report = ThreadId.make("bot-ahf");
 const worker = ThreadId.make("thread-worker");
 const runId = RunId.make("run-ahf-1");
 const ask = MessageId.make("message-ask");
-const answeredAt = DateTime.makeUnsafe(1_000_000);
+
+const isNotDelivered = Schema.is(NukoBotReplyNotDeliveredError);
 
 type Send = Parameters<ThreadManagementService.ThreadManagementServiceShape["sendToThread"]>[0];
+type Fake = Record<string, unknown>;
 
 const shell = (
   id: ThreadId,
@@ -45,13 +70,13 @@ const shell = (
   deletedAt: null,
 });
 
-/** `report`'s run `runId` held these messages and tool calls; sends land in `sent`. */
+/** `report`'s runs held these messages and turn items; sends land in `sent`. */
 const world = (input: {
-  readonly messages: ReadonlyArray<Record<string, unknown>>;
+  readonly messages: ReadonlyArray<Fake>;
   readonly status?: string;
-  readonly toolCalls?: ReadonlyArray<Record<string, unknown>>;
+  readonly toolCalls?: ReadonlyArray<Fake>;
   readonly reportMode?: RuntimeMode;
-  readonly runs?: ReadonlyArray<Record<string, unknown>>;
+  readonly runs?: ReadonlyArray<Fake>;
   /** A send to this thread fails, as one can after committing. */
   readonly failFor?: ThreadId;
   /** The modes a live turn of this thread started with, which a limited send cannot steer. */
@@ -64,8 +89,14 @@ const world = (input: {
     [worker, shell(worker, "A worker", { bot: false })],
   ]);
   const runs = input.runs ?? [
-    { id: runId, status: input.status ?? "completed", userMessageId: ask, completedAt: answeredAt },
+    { id: runId, status: input.status ?? "completed", userMessageId: ask },
   ];
+  const turnItems = (input.toolCalls ?? []).map((call) => ({
+    type: "dynamic_tool",
+    status: "completed",
+    runId,
+    ...call,
+  }));
   const sent: Array<Send> = [];
   const threads = {
     getThreadShell: (threadId: ThreadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
@@ -73,10 +104,11 @@ const world = (input: {
       threadId: ThreadId,
       _fields: unknown,
       filter: {
+        readonly runIds?: ReadonlyArray<RunId>;
         readonly messageIds?: ReadonlyArray<MessageId>;
+        readonly messageRunIds?: ReadonlyArray<RunId>;
+        readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
         readonly turnItemStatuses?: ReadonlyArray<string>;
-        readonly runStatuses?: ReadonlyArray<string>;
-        readonly latestRunLimit?: number;
       },
     ) =>
       Effect.succeed(
@@ -90,25 +122,15 @@ const world = (input: {
               ),
             }
           : {
-              // As the projection store documents: the N highest-ordinal runs, or those matching.
-              runs:
-                filter.latestRunLimit !== undefined
-                  ? runs
-                      .toSorted(
-                        (left, right) => Number(right.ordinal ?? 0) - Number(left.ordinal ?? 0),
-                      )
-                      .slice(0, filter.latestRunLimit)
-                  : filter.runStatuses !== undefined
-                    ? runs.filter((run) => filter.runStatuses!.includes(run.status as string))
-                    : runs,
-              messages: input.messages,
-              turnItems: (input.toolCalls ?? [])
-                .map((call) => ({ type: "dynamic_tool", status: "completed", ...call }))
-                .filter(
-                  (item) =>
-                    filter.turnItemStatuses === undefined ||
-                    filter.turnItemStatuses.includes(item.status as string),
-                ),
+              runs: runs.filter((run) => filter.runIds?.includes(run.id as RunId) ?? true),
+              messages: input.messages.filter(
+                (message) => filter.messageRunIds?.includes(message.runId as RunId) ?? true,
+              ),
+              turnItems: turnItems.filter(
+                (item) =>
+                  (filter.turnItemRunIds?.includes(item.runId as RunId) ?? true) &&
+                  (filter.turnItemStatuses?.includes(item.status as string) ?? true),
+              ),
             }) as never,
       ),
     sendToThread: (send: Send) =>
@@ -136,12 +158,13 @@ const world = (input: {
         sent.push(send);
         return {} as never;
       }),
-  } as unknown as Parameters<typeof nukoReplyToSenders>[0];
+  } as unknown as Parameters<typeof nukoDeliverBotReply>[0];
   return { threads, sent };
 };
 
-const fromBot = (sender: ThreadId, fields: Record<string, unknown> = {}) => ({
+const fromBot = (sender: ThreadId, fields: Fake = {}) => ({
   id: ask,
+  runId,
   role: "user",
   text: "Take over the AHF mail watch.",
   createdBy: "agent",
@@ -149,17 +172,24 @@ const fromBot = (sender: ThreadId, fields: Record<string, unknown> = {}) => ({
   senderThreadId: sender,
   ...fields,
 });
-const fromJulio = { id: "message-julio", role: "user", text: "Also file it.", createdBy: "user" };
-const answer = (text: string, id = `message-answer-${text.length}`) => ({
+const fromJulio = {
+  id: "message-julio",
+  runId,
+  role: "user",
+  text: "Also file it.",
+  createdBy: "user",
+};
+const answer = (text: string, id = `message-answer-${text.length}`, inRun: RunId = runId) => ({
   id,
+  runId: inRun,
   role: "assistant",
   text,
   createdBy: "agent",
 });
-const reply = (threads: Parameters<typeof nukoReplyToSenders>[0]) =>
-  nukoReplyToSenders(threads, report, runId);
+const reply = (threads: Parameters<typeof nukoDeliverBotReply>[0], run: RunId = runId) =>
+  nukoDeliverBotReply(threads, report, run);
 
-describe("nukoReplyToSenders", () => {
+describe("nukoDeliverBotReply", () => {
   it.effect("sends a Bot's answer back to the Bot whose message started its turn, once", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("Looking."), answer("The watch was refused.")],
@@ -256,13 +286,14 @@ describe("nukoReplyToSenders", () => {
     });
   });
 
-  it.effect("still tells the next Bot when a send to one of them fails", () => {
+  it.effect("still tells the next Bot when a send fails, then fails so the outbox retries", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), fromBot(peer, { id: "message-peer" }), answer("Done.")],
       failFor: chief,
     });
     return Effect.gen(function* () {
-      yield* reply(threads);
+      const error = yield* Effect.flip(reply(threads));
+      assert.deepStrictEqual(isNotDelivered(error) ? error.recipients : [], [chief]);
       assert.deepStrictEqual(
         sent.map((send) => send.threadId),
         [peer],
@@ -357,6 +388,40 @@ describe("nukoReplyToSenders", () => {
     });
   });
 
+  it.effect("sends the answer when an earlier send only quoted it among other text", () => {
+    const quoted = world({
+      messages: [fromBot(chief), answer("Done.")],
+      toolCalls: [
+        {
+          toolName: "t3_thread_send",
+          input: { threadId: chief, message: "Not done yet. Done. once the watch moves." },
+        },
+      ],
+    });
+    // The same answer with its lines wrapped differently is the answer it already sent.
+    const respaced = world({
+      messages: [fromBot(chief), answer("The watch moved.\nIt now reads the AHF mailbox.")],
+      toolCalls: [
+        {
+          toolName: "t3_thread_send",
+          input: {
+            threadId: chief,
+            message: "  The watch moved. It now reads\n\nthe AHF mailbox. ",
+          },
+        },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(quoted.threads);
+      yield* reply(respaced.threads);
+      assert.deepStrictEqual(
+        quoted.sent.map((send) => send.text),
+        ["SH AHF's answer to your message:\n\nDone."],
+      );
+      assert.deepStrictEqual(respaced.sent, []);
+    });
+  });
+
   it.effect("does not send commentary as the answer when the turn wrote no final one", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("Checking the sources.", "message-commentary")],
@@ -422,54 +487,287 @@ describe("nukoReplyToSenders", () => {
       });
     },
   );
+});
 
-  it.effect("sends again at startup an answer a restart cut off, and only a recent one", () => {
-    // A newer turn was already queued, so the answered one is not the latest run.
-    const recent = world({
-      messages: [fromBot(chief), answer("Done.")],
-      runs: [
-        { id: RunId.make("run-ahf-2"), status: "queued", userMessageId: null, completedAt: null },
-        { id: runId, status: "completed", userMessageId: ask, completedAt: answeredAt },
-      ],
-    });
-    const old = world({ messages: [fromBot(chief), answer("Done.")] });
-    // More turns queued behind the answered one than the catch-up looks at by default.
-    const longQueue = world({
-      messages: [fromBot(chief), answer("Done.")],
-      runs: [
-        { id: runId, ordinal: 1, status: "completed", userMessageId: ask, completedAt: answeredAt },
-        ...Array.from({ length: 7 }, (_, index) => ({
-          id: RunId.make(`run-ahf-queued-${index}`),
-          ordinal: index + 2,
-          status: "queued",
-          userMessageId: null,
-          completedAt: null,
-        })),
-      ],
-    });
-    // Turns queued after it and cancelled since, which ended inside the window too.
-    const cancelled = world({
-      messages: [fromBot(chief), answer("Done.")],
-      runs: [
-        { id: runId, ordinal: 1, status: "completed", userMessageId: ask, completedAt: answeredAt },
-        ...Array.from({ length: 6 }, (_, index) => ({
-          id: RunId.make(`run-ahf-cancelled-${index}`),
-          ordinal: index + 2,
-          status: "cancelled",
-          userMessageId: null,
-          completedAt: DateTime.makeUnsafe(1_000_000 + 1_000 * (index + 1)),
-        })),
-      ],
-    });
-    return Effect.gen(function* () {
-      yield* nukoRecoverReplies(recent.threads, [report, chief], 1_000_000 + 60_000);
-      yield* nukoRecoverReplies(old.threads, [report], 1_000_000 + 60 * 60_000);
-      yield* nukoRecoverReplies(longQueue.threads, [report], 1_000_000 + 60_000);
-      yield* nukoRecoverReplies(cancelled.threads, [report], 1_000_000 + 60_000);
-      assert.strictEqual(recent.sent.length, 1);
-      assert.deepStrictEqual(old.sent, []);
-      assert.strictEqual(longQueue.sent.length, 1);
-      assert.strictEqual(cancelled.sent.length, 1);
-    });
+// A restart cut the turn off; it finished as a continuation whose only message is the prompt.
+const continued = RunId.make("run-ahf-continued");
+const continuePrompt = {
+  id: "message-continue",
+  runId: continued,
+  role: "user",
+  text: "Continue where you left off.",
+  createdBy: "agent",
+  creationSource: "server",
+};
+const restartedMessages = [
+  fromBot(chief),
+  answer("Checking the watch.", "message-partial"),
+  continuePrompt,
+  answer("The watch was refused.", "message-final", continued),
+];
+const restartedWorld = () =>
+  world({
+    messages: restartedMessages,
+    runs: [
+      { id: runId, status: "interrupted", userMessageId: ask },
+      {
+        id: continued,
+        status: "completed",
+        userMessageId: continuePrompt.id,
+        restartContinuationOfRunId: runId,
+      },
+    ],
   });
+
+it.effect("answers the Bot whose message started a turn a restart cut off and resumed", () => {
+  const { threads, sent } = restartedWorld();
+  return Effect.gen(function* () {
+    yield* reply(threads, continued);
+    assert.deepStrictEqual(
+      sent.map((send) => [send.threadId, send.messageId, send.text]),
+      [
+        [
+          chief,
+          `nuko-bot-reply:${continued}:${chief}`,
+          "SH AHF's answer to your message:\n\nThe watch was refused.",
+        ],
+      ],
+    );
+  });
+});
+
+describe("a Bot's owed answer across a restart", () => {
+  const at = "2026-12-03T00:00:00.000Z";
+
+  const executorFor = (threads: Parameters<typeof nukoDeliverBotReply>[0]) =>
+    EffectWorker.layerExecutor.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ThreadManagementService.ThreadManagementService)(threads),
+          Layer.mock(ProviderTurnControlService.ProviderTurnControlServiceV2)({}),
+          Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+          Layer.mock(ProviderTurnStartService.ProviderTurnStartServiceV2)({}),
+          Layer.mock(RunFinalizationService.RunFinalizationService)({}),
+          Layer.mock(CheckpointRollbackService.CheckpointRollbackServiceV2)({}),
+          Layer.mock(RuntimeRequestService.RuntimeRequestServiceV2)({}),
+          Layer.mock(ThreadTitleRegenerationService.ThreadTitleRegenerationService)({}),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+          Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
+          ServerSettings.layerTest(),
+        ),
+      ),
+    );
+
+  /** One server process: its own outbox signals and effect worker over the shared database. */
+  const inProcess = <A, E>(
+    threads: Parameters<typeof nukoDeliverBotReply>[0],
+    body: Effect.Effect<
+      A,
+      E,
+      EffectOutbox.EffectOutboxV2 | EffectWorker.OrchestrationEffectWorkerV2 | SqlClient.SqlClient
+    >,
+  ) =>
+    body.pipe(
+      Effect.provide(
+        EffectWorker.layerWithOptions({ workerId: "worker" }).pipe(
+          Layer.provideMerge(EffectOutbox.layer),
+          Layer.provide(executorFor(threads)),
+        ),
+      ),
+    );
+
+  /** What a restart does before the worker runs: requeue effects the old process left running. */
+  const restart = Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    yield* outbox.reconcileAfterProcessLoss;
+    return yield* (yield* EffectWorker.OrchestrationEffectWorkerV2).drain();
+  });
+
+  /** The projection rows the event transaction reads, as they stand before the run completes. */
+  const project = Effect.fnUntraced(function* (input: {
+    readonly threadId?: ThreadId;
+    readonly bot?: boolean;
+    readonly runs: ReadonlyArray<Fake>;
+    readonly messages: ReadonlyArray<Fake>;
+  }) {
+    const sql = yield* SqlClient.SqlClient;
+    const thread = input.threadId ?? report;
+    yield* sql`
+      INSERT OR IGNORE INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+      VALUES (${thread}, 'project', 'SH AHF', 'claudeAgent', 'full-access', 'default', ${at}, ${at},
+        ${JSON.stringify({ botConfig: input.bot === false ? null : { enabled: true } })})
+    `;
+    for (const [index, run] of input.runs.entries()) {
+      yield* sql`
+        INSERT OR REPLACE INTO orchestration_v2_projection_runs
+          (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES (${run.id as string}, ${thread}, ${index + 1}, 'claudeAgent', ${run.status as string}, ${at}, ${JSON.stringify(run)})
+      `;
+    }
+    for (const message of input.messages) {
+      yield* sql`
+        INSERT OR IGNORE INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${message.id as string}, ${thread}, ${message.runId as string}, ${message.role as string}, 0, ${at}, ${at}, ${JSON.stringify(message)})
+      `;
+    }
+  });
+
+  /** The event transaction that completes `run`. */
+  const settle = (run: RunId) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      yield* sql.withTransaction(
+        nukoStageBotReplies(sql, outbox, [
+          {
+            sequence: 1,
+            commandId: null,
+            event: {
+              id: EventId.make(`completion:${run}`),
+              type: "run.updated",
+              threadId: report,
+              runId: run,
+              occurredAt: at,
+              payload: {
+                id: run,
+                threadId: report,
+                status: "completed",
+                startedAt: at,
+                completedAt: at,
+              },
+            },
+          } as unknown as OrchestrationV2StoredEvent,
+        ]),
+      );
+    });
+
+  const owed = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<{ readonly status: string }>`
+      SELECT status FROM orchestration_v2_effect_outbox WHERE effect_type = 'nuko.bot-reply'
+    `;
+  });
+
+  const asked = [fromBot(chief), answer("The watch was refused.")];
+
+  it.effect("before the turn settles: nothing is owed until its continuation completes", () => {
+    const { threads, sent } = restartedWorld();
+    return Effect.gen(function* () {
+      yield* inProcess(
+        threads,
+        project({ runs: [{ id: runId, status: "running" }], messages: restartedMessages }),
+      );
+      // The restart interrupts the turn and resumes it as a continuation; nothing is owed yet.
+      assert.strictEqual(yield* inProcess(threads, restart), 0);
+      assert.deepStrictEqual(sent, []);
+      yield* inProcess(
+        threads,
+        Effect.gen(function* () {
+          yield* project({
+            runs: [
+              { id: runId, status: "interrupted" },
+              { id: continued, status: "running", restartContinuationOfRunId: runId },
+            ],
+            messages: [],
+          });
+          yield* settle(continued);
+          return yield* restart;
+        }),
+      );
+      assert.deepStrictEqual(
+        sent.map((send) => [send.threadId, send.text]),
+        [[chief, "SH AHF's answer to your message:\n\nThe watch was refused."]],
+      );
+      assert.deepStrictEqual(yield* owed, [{ status: "succeeded" }]);
+    }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)));
+  });
+
+  it.effect.each([
+    { name: "before the worker claimed it", claimed: false },
+    { name: "while the old process ran it", claimed: true },
+  ])(
+    "after the turn settles, before the send ($name): sent once after the restart",
+    ({ claimed }) => {
+      const { threads, sent } = world({ messages: asked });
+      return Effect.gen(function* () {
+        yield* inProcess(
+          threads,
+          Effect.gen(function* () {
+            yield* project({ runs: [{ id: runId, status: "running" }], messages: asked });
+            yield* settle(runId);
+            if (claimed) {
+              const outbox = yield* EffectOutbox.EffectOutboxV2;
+              yield* outbox.claimNext({ workerId: "process-that-stopped" });
+            }
+          }),
+        );
+        assert.deepStrictEqual(sent, []);
+        assert.deepStrictEqual(yield* owed, [{ status: claimed ? "running" : "pending" }]);
+        assert.strictEqual(yield* inProcess(threads, restart), 1);
+        assert.deepStrictEqual(
+          sent.map((send) => [send.threadId, send.messageId]),
+          [[chief, `nuko-bot-reply:${runId}:${chief}`]],
+        );
+        assert.deepStrictEqual(yield* owed, [{ status: "succeeded" }]);
+      }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)));
+    },
+  );
+
+  it.effect("after the send, before the effect was marked done: runs again, sends nothing", () => {
+    const { threads, sent } = world({ messages: asked });
+    return Effect.gen(function* () {
+      yield* inProcess(
+        threads,
+        Effect.gen(function* () {
+          yield* project({ runs: [{ id: runId, status: "running" }], messages: asked });
+          yield* settle(runId);
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          yield* outbox.claimNext({ workerId: "process-that-stopped" });
+          // The send commits; the process stops before it records the effect as done.
+          yield* nukoDeliverBotReply(threads, report, runId);
+        }),
+      );
+      assert.strictEqual(sent.length, 1);
+      assert.strictEqual(yield* inProcess(threads, restart), 1);
+      assert.strictEqual(sent.length, 1);
+      assert.deepStrictEqual(yield* owed, [{ status: "succeeded" }]);
+      // A later restart finds nothing left to do.
+      assert.strictEqual(yield* inProcess(threads, restart), 0);
+      assert.strictEqual(sent.length, 1);
+    }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)));
+  });
+
+  it.effect(
+    "owes nothing for a turn no Bot's message started, or on a thread that is no Bot",
+    () => {
+      const { threads, sent } = world({ messages: [fromJulio, answer("Filed.")] });
+      return Effect.gen(function* () {
+        const exit = yield* Effect.exit(
+          inProcess(
+            threads,
+            Effect.gen(function* () {
+              yield* project({
+                runs: [{ id: runId, status: "running" }],
+                messages: [fromJulio, answer("Filed.")],
+              });
+              yield* settle(runId);
+              yield* project({
+                threadId: worker,
+                bot: false,
+                runs: [{ id: RunId.make("run-worker"), status: "running" }],
+                messages: [fromBot(chief, { id: "message-worker", runId: "run-worker" })],
+              });
+              yield* settle(RunId.make("run-worker"));
+              return yield* restart;
+            }),
+          ),
+        );
+        assert.isTrue(Exit.isSuccess(exit));
+        assert.deepStrictEqual(yield* owed, []);
+        assert.deepStrictEqual(sent, []);
+      }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)));
+    },
+  );
 });

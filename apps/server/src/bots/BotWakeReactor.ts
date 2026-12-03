@@ -1,6 +1,5 @@
 import { nukoIsBot } from "@t3tools/contracts";
 import { CommandId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,13 +10,11 @@ import * as Stream from "effect/Stream";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
-import { nukoRecoverReplies, nukoReplyOnSettle } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts"; // nuko:
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
@@ -87,15 +84,6 @@ const make = Effect.gen(function* () {
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
   const nukoBackup = yield* makeNukoBackupModel(projections, engine.dispatch);
 
-  // nuko: a Bot's answer to another Bot's message goes back to it.
-  const nukoThreads = yield* ThreadManagementService.ThreadManagementService;
-  const nukoReplies = (event: Parameters<typeof bots.handleMilestone>[0]) =>
-    nukoReplyOnSettle(nukoThreads, event).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("A Bot's answer did not reach the Bot that asked.", { cause }),
-      ),
-    );
-
   const applyWorkerEnd = (event: Parameters<typeof bots.handleMilestone>[0]) =>
     nukoOpenWorkOn((openWork) => openWork.onMilestone(event)).pipe(
       Effect.andThen(bots.handleMilestone(event, true)),
@@ -113,7 +101,6 @@ const make = Effect.gen(function* () {
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onMilestone(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onRunSettled(event)), // nuko:
           Effect.andThen(nukoBackup.onRunSettled(event)), // nuko:
-          Effect.andThen(nukoReplies(event)), // nuko:
           Effect.ignoreCause({ log: true }),
         ),
       ),
@@ -153,17 +140,6 @@ const make = Effect.gen(function* () {
       );
     }
     yield* forkParked(bots.recoverWorkerEnds(applyWorkerEnd));
-    // nuko: a Bot's answer a restart cut off right after its turn settled.
-    yield* forkParked(
-      Effect.gen(function* () {
-        const rows = yield* projections.listBots();
-        yield* nukoRecoverReplies(
-          nukoThreads,
-          rows.map((row) => row.threadId),
-          yield* Clock.currentTimeMillis,
-        );
-      }).pipe(Effect.ignoreCause({ log: true })),
-    );
     yield* forkParked(
       Effect.forever(
         Effect.sleep("5 seconds").pipe(
