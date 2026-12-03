@@ -291,25 +291,24 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (input.openFindings > 0) {
     reasons.push(`${input.openFindings} blocker or should finding(s) are still open.`);
   }
-  // A repository with no CI always needs its local checks: a passing status that only pull
-  // requests get (a review bot, a preview deploy) does not run its tests.
+  // A policy's local checks are always required: a passing status can come from a review bot or
+  // a deploy, which runs no tests, and a deploy status on the base can even make it look like CI.
+  if (input.localChecksPolicy !== null) {
+    const passed = new Set(
+      input.proof.checks
+        .filter((check) => check.result === "passed")
+        .map((check) => check.name.trim()),
+    );
+    const missing = input.localChecksPolicy.filter((name) => !passed.has(name.trim()));
+    if (missing.length > 0) {
+      reasons.push(`These required local checks did not pass: ${missing.join(", ")}.`);
+    }
+  }
   if (input.repositoryHasCi === false) {
     if (input.localChecksPolicy === null) {
       reasons.push(
         "The repository has no CI and no .github/nuko-merge.json naming the local checks that stand in for it.",
       );
-    } else {
-      const passed = new Set(
-        input.proof.checks
-          .filter((check) => check.result === "passed")
-          .map((check) => check.name.trim()),
-      );
-      const missing = input.localChecksPolicy.filter((name) => !passed.has(name.trim()));
-      if (missing.length > 0) {
-        reasons.push(
-          `The repository has no CI, and these required local checks did not pass: ${missing.join(", ")}.`,
-        );
-      }
     }
   } else if (!input.checks.some((check) => check.outcome.toLowerCase() === "success")) {
     // A neutral or skipped check alone shows nothing ran, so it cannot stand in for CI.

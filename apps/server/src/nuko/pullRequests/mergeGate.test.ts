@@ -99,9 +99,7 @@ describe("nukoMergeGate", () => {
         repositoryHasCi: false,
         proof: { ...lowRisk.proof, checks: [{ name: "manual smoke test", result: "passed" }] },
       }).reasons,
-    ).toEqual([
-      "The repository has no CI, and these required local checks did not pass: vp run check:changed.",
-    ]);
+    ).toEqual(["These required local checks did not pass: vp run check:changed."]);
     expect(nukoMergeGate({ ...noChecks, repositoryHasCi: true }).autoMerge).toBe(false);
     expect(nukoMergeGate({ ...noChecks, repositoryHasCi: null }).autoMerge).toBe(false);
     expect(
@@ -232,19 +230,23 @@ describe("GitHub reads", () => {
       checks: names.map((name) => ({ name, result: "passed" as const })),
     });
     expect(nukoMergeGate({ ...noCi, proof: proof(policy ?? []) }).autoMerge).toBe(true);
-    // A status only pull requests get does not stand in for the local checks.
-    expect(
-      nukoMergeGate({
-        ...noCi,
-        checks: [{ name: "Vercel preview", outcome: "SUCCESS" }],
-        proof: proof(["vp run check:changed"]),
-      }).autoMerge,
-    ).toBe(false);
+    // A passing status does not stand in for the local checks, even where a deploy status on the
+    // base branch made the repository look like it runs CI.
+    for (const repositoryHasCi of [false, true]) {
+      expect(
+        nukoMergeGate({
+          ...noCi,
+          repositoryHasCi,
+          checks: [{ name: "Vercel preview", outcome: "SUCCESS" }],
+          proof: proof(["vp run check:changed"]),
+        }).autoMerge,
+      ).toBe(false);
+    }
     expect(
       nukoMergeGate({ ...noCi, proof: proof(["vp run check:changed", "vp run --filter t3 build"]) })
         .reasons,
     ).toEqual([
-      "The repository has no CI, and these required local checks did not pass: vp run --filter t3 test, vp run nuko:startup-check.",
+      "These required local checks did not pass: vp run --filter t3 test, vp run nuko:startup-check.",
     ]);
   });
 
