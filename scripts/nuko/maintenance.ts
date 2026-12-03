@@ -808,8 +808,9 @@ export async function ready(
   root: string,
   matches: (runtime: Runtime) => boolean,
   signal?: AbortSignal,
+  timeoutMs = 45_000,
 ) {
-  const deadline = Date.now() + 45_000;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (signal?.aborted) break;
     try {

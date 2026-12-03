@@ -232,6 +232,14 @@ describe("GitHub reads", () => {
       checks: names.map((name) => ({ name, result: "passed" as const })),
     });
     expect(nukoMergeGate({ ...noCi, proof: proof(policy ?? []) }).autoMerge).toBe(true);
+    // A status only pull requests get does not stand in for the local checks.
+    expect(
+      nukoMergeGate({
+        ...noCi,
+        checks: [{ name: "Vercel preview", outcome: "SUCCESS" }],
+        proof: proof(["vp run check:changed"]),
+      }).autoMerge,
+    ).toBe(false);
     expect(
       nukoMergeGate({ ...noCi, proof: proof(["vp run check:changed", "vp run --filter t3 build"]) })
         .reasons,

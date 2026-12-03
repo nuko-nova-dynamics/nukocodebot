@@ -12,7 +12,7 @@ import { ready, serverEntry } from "./maintenance.ts";
 const DEADLINE_MS = 60_000;
 const repo = NodeFS.realpathSync(NodePath.join(import.meta.dirname, "../.."));
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-startup-check-"));
-const deadline = AbortSignal.timeout(DEADLINE_MS);
+const polling = new AbortController();
 let child: NodeChildProcess.ChildProcess | undefined;
 let closed: Promise<void> = Promise.resolve();
 
@@ -29,21 +29,25 @@ const freePort = () =>
     });
   });
 
-const stop = async () => {
-  if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-  const timedOut = await Promise.race([
-    closed.then(() => false),
-    NodeTimersPromises.setTimeout(10_000, true, { ref: false }),
-  ]);
-  if (timedOut) {
-    child?.kill("SIGKILL");
-    await closed;
-  }
-  NodeFS.rmSync(home, { recursive: true, force: true });
-};
+// One cleanup however it ends; a second signal waits for it instead of cutting it short.
+let stopping: Promise<void> | undefined;
+const stop = () =>
+  (stopping ??= (async () => {
+    polling.abort();
+    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    const timedOut = await Promise.race([
+      closed.then(() => false),
+      NodeTimersPromises.setTimeout(10_000, true, { ref: false }),
+    ]);
+    if (timedOut) {
+      child?.kill("SIGKILL");
+      await closed;
+    }
+    NodeFS.rmSync(home, { recursive: true, force: true });
+  })());
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => {
+  process.on(signal, () => {
     void stop().finally(() => process.exit(1));
   });
 }
@@ -83,8 +87,11 @@ try {
     spawned.once("error", () => done());
   });
   await Promise.race([
-    // ready() gives up on its own after 45 s, or when the 60 s deadline aborts it first.
-    ready(home, (runtime) => runtime.pid === spawned.pid, deadline),
+    ready(home, (runtime) => runtime.pid === spawned.pid, polling.signal, DEADLINE_MS).catch(
+      (error: unknown) => {
+        throw polling.signal.aborted ? new Error("The check was stopped.") : error;
+      },
+    ),
     closed.then(() => {
       throw new Error("The built server exited before reporting ready.");
     }),
