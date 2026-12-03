@@ -1,6 +1,7 @@
 import { PeerMcpClient } from "../peer/PeerMcpClient.ts"; // nuko:
 import * as PeerForwarding from "../peer/PeerForwarding.ts"; // nuko:
 import { OpenWork } from "../nuko/openWork/OpenWorkService.ts"; // nuko:
+import { nukoRunLive } from "../nuko/botCallsInFlight.ts"; // nuko:
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -18,6 +19,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ProviderInteractionMode,
+  RunId,
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
@@ -1659,6 +1661,116 @@ it.effect("admits provider and OAuth client credentials and points only clients 
       expect((yield* foreignOrigin("POST", providerToken)).status).toBe(403);
       expect((yield* foreignOrigin("POST", undefined)).status).toBe(403);
       expect((yield* foreignOrigin("OPTIONS", undefined)).status).toBe(403);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// nuko: a Bot's call belongs to the run that was live when it reached /mcp, not when its tool ran.
+it.effect("credits a Bot's call only to a run live when the call reached /mcp", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const bot = ThreadId.make("thread-mcp-bot");
+      const earlier = RunId.make("run-mcp-bot-earlier");
+      const julios = RunId.make("run-mcp-bot-julios");
+      const token = "botProviderToken";
+      yield* nukoRunLive(bot, earlier);
+      const botScope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "bot-session",
+        thread: {
+          threadId: bot,
+          providerSessionId: "bot-session",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          bot: true,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      let authentications = 0;
+      const stamped: Array<string | null> = [];
+      const ProbeToolkit = Toolkit.make(
+        Tool.make("probe", {
+          description: "Reports the run the call was credited to.",
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+          dependencies: [McpInvocationContext.McpInvocationContext],
+        }),
+      );
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            probe: McpToolAccess.reads(() =>
+              McpInvocationContext.McpInvocationContext.pipe(
+                Effect.tap((scope) =>
+                  Effect.sync(() => stamped.push(scope.nukoCallerRun?.id ?? null)),
+                ),
+                Effect.as({ ok: true }),
+              ),
+            ),
+          }),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed({ activeRunId: julios } as never),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            // Julio's run goes live while the first tool call is still being authenticated.
+            resolve: (presented) =>
+              Effect.suspend(() =>
+                (authentications += 1) >= 2 ? nukoRunLive(bot, julios) : Effect.void,
+              ).pipe(
+                Effect.as(
+                  presented === token
+                    ? (botScope as McpInvocationContext.McpThreadInvocationScope)
+                    : undefined,
+                ),
+              ),
+          }),
+        ),
+        Layer.provide(ServerHttp.layerBrowserApiCors),
+        Layer.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-bot-arrival-test-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const headers = {
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+      };
+      const initialize = yield* httpClient.post("/mcp", {
+        headers,
+        body: HttpBody.text(
+          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+          "application/json",
+        ),
+      });
+      expect(initialize.status).toBe(200);
+      const probe = httpClient.post("/mcp", {
+        headers: {
+          ...headers,
+          "mcp-session-id": initialize.headers["mcp-session-id"]!,
+          "mcp-protocol-version": "2025-06-18",
+        },
+        body: HttpBody.text(
+          `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe","arguments":{}}}`,
+          "application/json",
+        ),
+      });
+      expect((yield* probe).status).toBe(200);
+      expect((yield* probe).status).toBe(200);
+      expect(stamped).toEqual([null, julios]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

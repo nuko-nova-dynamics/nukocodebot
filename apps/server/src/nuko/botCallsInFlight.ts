@@ -1,4 +1,4 @@
-import type { RunId, ThreadId } from "@t3tools/contracts";
+import type { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -28,6 +28,47 @@ export const nukoCallArrival = () => marks;
 export const nukoRunLive = (threadId: ThreadId, runId: RunId) =>
   Effect.sync(() => {
     if (live.get(threadId)?.runId !== runId) live.set(threadId, { runId, since: ++marks });
+  });
+
+type TakenRun = { readonly threadId: ThreadId; readonly runId: RunId; readonly runOrdinal: number };
+// A provider queues a turn behind one it has not ended, as after a Stop the server settled before
+// the provider did, so a Bot run whose adapter took the turn then waits here by provider thread.
+const waiting = new Map<ProviderThreadId, TakenRun>();
+
+const goLiveUnlessQueued = Effect.fn("Nuko.goLiveUnlessQueued")(function* (
+  providerThreadId: ProviderThreadId,
+  earlierTurnRunning: (runOrdinal: number) => Effect.Effect<boolean>,
+) {
+  const run = waiting.get(providerThreadId);
+  if (run === undefined || (yield* earlierTurnRunning(run.runOrdinal))) return;
+  if (waiting.get(providerThreadId) === run) waiting.delete(providerThreadId);
+  yield* nukoRunLive(run.threadId, run.runId);
+});
+
+/**
+ * The adapter has taken a Bot run's turn. It goes live now, or once its provider has ended every
+ * earlier turn on the provider thread, which `earlierTurnRunning` reads.
+ */
+export const nukoTurnTaken = (
+  providerThreadId: ProviderThreadId,
+  run: TakenRun,
+  earlierTurnRunning: (runOrdinal: number) => Effect.Effect<boolean>,
+) =>
+  Effect.sync(() => waiting.set(providerThreadId, run)).pipe(
+    Effect.andThen(goLiveUnlessQueued(providerThreadId, earlierTurnRunning)),
+  );
+
+/** A provider turn ended: the run waiting behind it on its provider thread may now be live. */
+export const nukoProviderTurnEnded = (
+  providerThreadId: ProviderThreadId,
+  runOrdinal: number,
+  earlierTurnRunning: (runOrdinal: number) => Effect.Effect<boolean>,
+) =>
+  Effect.suspend(() => {
+    if (waiting.get(providerThreadId)?.runOrdinal !== runOrdinal)
+      return goLiveUnlessQueued(providerThreadId, earlierTurnRunning);
+    waiting.delete(providerThreadId);
+    return Effect.void;
   });
 
 /** The run a call that arrived at `arrival` belongs to: the one live then, while it is the active one. */

@@ -677,14 +677,14 @@ export const nukoCaptureWithThreads = (threads: BotTurnThreads | undefined) =>
         : effect;
     if (threads === undefined) return call;
     return Effect.gen(function* () {
-      const arrival = nukoCallArrival();
+      const entered = nukoCallArrival();
       const context = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       if (context._tag === "None" || context.value.thread?.bot !== true) return yield* call;
       const scope = context.value;
       const threadId = context.value.thread.threadId;
       const enteredAt = yield* Clock.currentTimeMillis;
       const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-      const runId = nukoCallRun(threadId, arrival, shell?.activeRunId);
+      const runId = nukoCallRun(threadId, scope.nukoArrival ?? entered, shell?.activeRunId);
       return yield* nukoTrackBotCall(
         threadId,
         runId,

@@ -6831,7 +6831,7 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
 );
 
 // nuko: a Bot's call is its run's only once the adapter has handed the provider the turn.
-it.effect("credits a Bot's call to a run only after its provider has taken the turn", () =>
+it.effect("credits a Bot's call to a run only once its provider has the turn", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     const holds = yield* Ref.make<{
@@ -6872,6 +6872,12 @@ it.effect("credits a Bot's call to a run only after its provider has taken the t
         ...(yield* projectionStore.getThreadProjection(bot)).thread,
         botConfig: { enabled: true as const, muteChildren: false },
       };
+      const providerThreadOfBot = makeProviderThread({
+        idAllocator,
+        threadId: bot,
+        providerSessionId,
+        now,
+      });
       const runOf = (ordinal: number) => idAllocator.derive.run({ threadId: bot, ordinal });
       const startTurn = (ordinal: number) =>
         Effect.gen(function* () {
@@ -6884,12 +6890,7 @@ it.effect("credits a Bot's call to a run only after its provider has taken the t
             providerTurnOrdinal: ordinal,
             attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
             rootNodeId: idAllocator.derive.rootNode({ runId }),
-            providerThread: makeProviderThread({
-              idAllocator,
-              threadId: bot,
-              providerSessionId,
-              now,
-            }),
+            providerThread: providerThreadOfBot,
             message: {
               createdBy: "user",
               creationSource: "web",
@@ -6920,12 +6921,37 @@ it.effect("credits a Bot's call to a run only after its provider has taken the t
           ),
         ).pipe(Effect.provideService(McpInvocationContext, scope));
 
+      // The provider ends a turn; a fresh subscriber sees the end only once the manager handled it.
+      const endTurn = (ordinal: number) =>
+        Effect.gen(function* () {
+          const subscription = yield* runtime.subscribeEvents!;
+          const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver: CODEX_DRIVER,
+            providerThreadId: providerThreadOfBot.id,
+            providerTurnId: idAllocator.derive.providerTurn({
+              driver: CODEX_DRIVER,
+              nativeTurnId: `native-bot-turn-${ordinal}`,
+            }),
+            runOrdinal: ordinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* subscription.events.pipe(
+            Stream.filter((event) => event.type === "turn.terminal"),
+            Stream.runHead,
+          );
+        });
+
       yield* startTurn(1);
       assert.equal(yield* callIn(runOf(1)), runOf(1));
       for (const [ordinal, at] of [
         [2, "settings"],
         [3, "adapter"],
       ] as const) {
+        yield* endTurn(ordinal - 1);
         const reached = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
         yield* Ref.set(holds, { at, reached, release });
@@ -6939,6 +6965,11 @@ it.effect("credits a Bot's call to a run only after its provider has taken the t
         yield* Fiber.join(starting);
         assert.equal(yield* callIn(runOf(ordinal)), runOf(ordinal), at);
       }
+      // Turn 3 has not ended when turn 4 is taken, so the provider queues 4 behind it.
+      yield* startTurn(4);
+      assert.isNull(yield* callIn(runOf(4)), "queued");
+      yield* endTurn(3);
+      assert.equal(yield* callIn(runOf(4)), runOf(4), "queued");
     }).pipe(
       Effect.provide(
         layerTest({

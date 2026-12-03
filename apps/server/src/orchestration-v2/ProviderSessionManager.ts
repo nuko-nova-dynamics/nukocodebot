@@ -68,7 +68,7 @@ import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
 import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nuko:
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
-import { nukoRunLive } from "../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoProviderTurnEnded, nukoTurnTaken } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import {
   environmentReferenceNames,
@@ -2209,6 +2209,24 @@ export const layerWithOptions = (
           }),
         );
 
+      // nuko: whether the session still runs a turn before `runOrdinal` on the provider thread.
+      const nukoEarlierTurnRunning =
+        (providerSessionId: ProviderSessionId, providerThreadId: ProviderThreadId) =>
+        (runOrdinal: number) =>
+          Ref.get(sessions).pipe(
+            Effect.map((current) => {
+              const own = {
+                providerThreadIds: [providerThreadId],
+                throughRunOrdinal: runOrdinal - 1,
+              };
+              const entry = current.get(sessionKey(providerSessionId));
+              return (
+                entry !== undefined &&
+                [...entry.busyTurns].some((turnKey) => isOwnBusyTurn(turnKey, own))
+              );
+            }),
+          );
+
       const markIdle = (
         providerSessionId: ProviderSessionId,
         providerThreadId: ProviderThreadId,
@@ -2232,6 +2250,11 @@ export const layerWithOptions = (
               });
               return updated;
             });
+            yield* nukoProviderTurnEnded(
+              providerThreadId,
+              runOrdinal,
+              nukoEarlierTurnRunning(providerSessionId, providerThreadId),
+            ); // nuko:
             yield* scheduleIdleReleaseInternal(providerSessionId);
             yield* scheduleThreadUnload(providerSessionId, providerThreadId);
           }),
@@ -2780,11 +2803,23 @@ export const layerWithOptions = (
                         ),
                   ),
                 ),
-                // nuko: only once the adapter has handed the provider the turn can a Bot's calls be
-                // this run's; one that comes during any wait before that is an earlier run's.
+                // nuko: only once the provider has the turn can a Bot's calls be this run's; one
+                // that comes during any wait before that is an earlier run's.
                 () =>
                   nukoIsBot(input.appThread, true)
-                    ? run().pipe(Effect.tap(() => nukoRunLive(input.threadId, input.runId)))
+                    ? run().pipe(
+                        Effect.tap(() =>
+                          nukoTurnTaken(
+                            input.providerThread.id,
+                            {
+                              threadId: input.threadId,
+                              runId: input.runId,
+                              runOrdinal: input.runOrdinal,
+                            },
+                            nukoEarlierTurnRunning(providerSessionId, input.providerThread.id),
+                          ),
+                        ),
+                      )
                     : run(),
                 (_, exit) =>
                   Exit.isFailure(exit)
