@@ -20,7 +20,7 @@ import {
   mergeRecalls,
   type RecallBudget,
 } from "./engines.ts";
-import { holdsSecret } from "./secrets.ts";
+import { holdsSecret, quotesHoldSecret } from "./secrets.ts";
 
 type TurnMessage = Pick<
   OrchestrationV2ConversationMessage,
@@ -216,10 +216,16 @@ export function makeTurnMemory(
     yield* observe(threadId, message, history);
     const query = message.text.trim();
     if (engines.length === 0 || query === "" || prompt.trim() === "") return prompt;
-    // The engines check only the start they are sent, and a secret can begin before the cut. The
-    // words searched include decoded quotes, which the raw check can miss when a link crosses it.
+    // The engines check only the start they are sent, and a secret can begin before the cut. A
+    // quote is checked whole, with the text around it, since the cut can split its link.
     const words = recallWords(query);
-    if (holdsSecret(query.slice(0, 4_000)) || holdsSecret(words.slice(0, 4_000))) return prompt;
+    if (
+      holdsSecret(query.slice(0, 4_000)) ||
+      quotesHoldSecret(query) ||
+      holdsSecret(words.slice(0, 4_000))
+    ) {
+      return prompt;
+    }
     const searched = words.slice(0, TURN_QUERY_CHARS).toWellFormed();
     // Only links, ids or an image: nothing to search for.
     if (!/[\p{L}\p{N}]/u.test(searched)) return prompt;

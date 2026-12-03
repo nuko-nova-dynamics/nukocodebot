@@ -537,7 +537,22 @@ it.live("searches a turn with the start of a long message and skips one that hol
       ].flatMap((query) => Array.from({ length: 2 }, () => expect.objectContaining({ query }))),
     );
 
+    // A quote of only a password's value, its link crossing the start the raw check reads.
     hindsight.calls.length = 0;
+    const value = serializeAssistantCitation({
+      version: 1,
+      environmentId: "env",
+      threadId: "bot",
+      messageId: "message-1",
+      text: `hunter22secret ${"x".repeat(4_500)}`,
+      start: 12,
+      end: 4_527,
+      prefix: "DB_PASSWORD=",
+      suffix: "",
+    });
+    yield* turnMemory(threadId, julioSays(`${"a".repeat(3_900)} ${value}`), [], "Original prompt");
+    expect(hindsight.calls).toEqual([]);
+
     const secret = `${update}\nghp_${"a".repeat(36)}`;
     expect(yield* turnMemory(threadId, julioSays(secret), [], "Original prompt")).toBe(
       "Original prompt",
