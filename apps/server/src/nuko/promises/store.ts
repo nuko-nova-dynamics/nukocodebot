@@ -47,6 +47,12 @@ export const listOpenPromises = (sql: SqlClient.SqlClient) =>
     ORDER BY COALESCE(due, made_at) LIMIT ${OPEN_PROMISES_LIMIT}
   `;
 
+/** How many are open, for the brief to say how many it was not shown. */
+export const countOpenPromises = (sql: SqlClient.SqlClient) =>
+  sql<{ open: number }>`
+    SELECT COUNT(*) AS open FROM nuko_julio_promises WHERE state = 'open'
+  `.pipe(Effect.map((rows) => rows[0]?.open ?? 0));
+
 /** Settled in the last two weeks: the brief leaves the mail they describe out. */
 export const listRecentlyDone = (sql: SqlClient.SqlClient, now: DateTime.Utc) =>
   sql<PromiseRow>`
@@ -55,11 +61,16 @@ export const listRecentlyDone = (sql: SqlClient.SqlClient, now: DateTime.Utc) =>
     ORDER BY done_at DESC LIMIT ${OPEN_PROMISES_LIMIT}
   `;
 
-/** The same promise from the same message is kept once. */
-export const findOpenPromise = (sql: SqlClient.SqlClient, sourceRef: string, text: string) =>
+/** The same promise to the same person from the same message is kept once. */
+export const findOpenPromise = (
+  sql: SqlClient.SqlClient,
+  sourceRef: string,
+  text: string,
+  who: string,
+) =>
   sql<PromiseRow>`
     SELECT * FROM nuko_julio_promises
-    WHERE source_ref = ${sourceRef} AND text = ${text} AND state = 'open'
+    WHERE source_ref = ${sourceRef} AND text = ${text} AND who = ${who} AND state = 'open'
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 
 export const insertPromise = (sql: SqlClient.SqlClient, row: PromiseRow) =>

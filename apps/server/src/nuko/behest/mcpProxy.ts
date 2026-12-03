@@ -103,6 +103,7 @@ export const nukoProxyBehest = (
       nukoStrictMcpConfig: tools.nukoStrictMcpConfig,
       nukoBlockWorkspaceMcpJson: tools.nukoBlockWorkspaceMcpJson,
       nukoNoFolderServers: tools.nukoNoFolderServers,
+      nukoNoTools: tools.nukoNoTools,
     },
     nukoBehestUpstream: upstream,
   };

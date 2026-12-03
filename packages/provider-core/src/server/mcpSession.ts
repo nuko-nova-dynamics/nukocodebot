@@ -63,6 +63,11 @@ export interface McpProviderSessionTools {
    * by itself (Claude's `.mcp.json`) starts none, whatever a later read of that folder finds.
    */
   readonly nukoNoFolderServers?: true | undefined;
+  /**
+   * nuko: the morning brief's run, which reads Julio's mail. Its data comes in the prompt, so it
+   * gets no tool at all: no shell, no file writes, no MCP server, T3's included.
+   */
+  readonly nukoNoTools?: true | undefined;
 }
 
 export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {

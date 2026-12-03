@@ -448,3 +448,26 @@ it("keeps what the server could not read in a brief that otherwise found nothing
     "Nothing new since the last brief, and nothing waits on you.",
   );
 });
+
+it("fits a brief one message, keeps the gaps of a failed run, and says how many promises it hid", () => {
+  const clipped = morningBriefText({ kind: "attention", text: `${"x".repeat(4_000)}…` }, "");
+  assert.strictEqual(clipped.length, 4_000);
+  assert.isTrue(clipped.endsWith("…"));
+
+  const prompt = morningBriefRunText({
+    now: "2026-12-02T13:00:00.000Z",
+    since: null,
+    bots: [],
+    routines: [],
+    lastNight: null,
+    promises: { open: [], done: [], notListed: 3 },
+    sentMail: { threads: [], events: [], gap: "Behest did not finish within 45 seconds" },
+  });
+  const failed = morningBriefText({ kind: "failed", text: "The run's turn failed." }, prompt);
+  assert.include(failed, "The run's turn failed.");
+  assert.include(
+    failed,
+    "Gap: sent mail could not be read (Behest did not finish within 45 seconds).",
+  );
+  assert.include(failed, "Gap: 3 more open promise(s) are not in this brief");
+});

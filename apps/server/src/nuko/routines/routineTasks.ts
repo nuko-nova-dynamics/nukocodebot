@@ -216,7 +216,7 @@ export const routineLaunches = Layer.effect(
         .findThread(owner.botThreadId)
         .pipe(Effect.orElseSucceed(() => null));
       const brief = yield* isMorningBrief(sql, taskId).pipe(Effect.orElseSucceed(() => false));
-      // Sent mail is untrusted text: only a Claude run, which starts no server but T3's, reads it.
+      // Sent mail is untrusted text: only a Claude run, which gets no tool at all, reads it.
       const briefText = Effect.fn("RoutineLaunch.briefText")(
         function* (modelSelection: ModelSelection) {
           const facts = yield* readMorningBriefFacts({

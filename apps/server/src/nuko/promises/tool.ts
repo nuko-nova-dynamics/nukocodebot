@@ -213,13 +213,16 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
       return yield* failure("add needs text (what he promised) and who.");
     }
     const text = nukoClip(input.text, 300);
-    const existing = yield* findOpenPromise(sql, sourceRef, text).pipe(Effect.mapError(unreadable));
+    const who = nukoClip(input.who, 300);
+    const existing = yield* findOpenPromise(sql, sourceRef, text, who).pipe(
+      Effect.mapError(unreadable),
+    );
     if (existing === null) {
       yield* insertPromise(sql, {
         id,
         bot_thread_id: callerId,
         text,
-        who: nukoClip(input.who, 300),
+        who,
         source: "chat",
         source_ref: sourceRef,
         made_at: at,

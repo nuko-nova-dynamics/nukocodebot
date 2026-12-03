@@ -816,9 +816,10 @@ it.effect("gives a morning-brief run no MCP server, even one enabled in Settings
       };
       const brief = yield* service.sessionTools("thread-brief-run" as ThreadId, behest, claudeA);
       assert.deepStrictEqual(brief.servers, []);
-      // Claude starts only T3's own server, whatever a folder's `.mcp.json` lists.
+      // Claude starts no server, T3's included, whatever a folder's `.mcp.json` lists.
       assert.strictEqual(brief.nukoStrictMcpConfig, true);
       assert.strictEqual(brief.nukoNoFolderServers, true);
+      assert.strictEqual(brief.nukoNoTools, true);
     }),
   ),
 );

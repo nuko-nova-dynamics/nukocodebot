@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { readSentMail, type SentMail } from "./sentMail.ts";
@@ -91,6 +93,90 @@ it.effect("pages through sent mail, keeps recipients, and says what it could not
       Layer.succeed(HttpClient.HttpClient)(
         HttpClient.make((request) =>
           Effect.sync(() => HttpClientResponse.fromWeb(request, behest(request))),
+        ),
+      ),
+    ),
+  ),
+);
+
+const withBehest = (answer: (request: HttpClientRequest.HttpClientRequest) => Response) =>
+  Effect.provide(
+    Layer.succeed(HttpClient.HttpClient)(
+      HttpClient.make((request) =>
+        Effect.sync(() => HttpClientResponse.fromWeb(request, answer(request))),
+      ),
+    ),
+  );
+
+/** Behest with `count` recent sent threads of `messages` messages each, and a full calendar. */
+const busy =
+  (count: number, messages: number) =>
+  (request: HttpClientRequest.HttpClientRequest): Response => {
+    if (request.url.endsWith("/v1/mailboxes")) {
+      return new Response(JSON.stringify({ mailboxes: [{ id: "mb_1" }] }));
+    }
+    const { action } = bodyOf(request) as { action: Record<string, unknown> };
+    if (action.type === "search") {
+      return executed({
+        threads: Array.from({ length: count }, (_, index) => ({
+          id: `thr_${index}`,
+          subject: "Lease",
+          lastMessageAt: 10,
+        })),
+        nextCursor: null,
+      });
+    }
+    if (action.type === "read-thread") {
+      return executed({
+        messages: Array.from({ length: messages }, (_, index) => ({
+          from: { address: "julio@acme.test" },
+          isSent: true,
+          date: index,
+          body: { content: `${index} ${"word ".repeat(110)}` },
+        })),
+      });
+    }
+    return executed({
+      events: [{ start: "2026-12-01", details: { content: "Call" } }],
+      more: true,
+    });
+  };
+
+it.effect("caps the mail text a brief reads, and says what it left out", () =>
+  Effect.gen(function* () {
+    const mail = yield* readSentMail(access);
+    // Each thread keeps its newest 12 messages; 40,000 characters hold six such threads.
+    assert.deepStrictEqual(
+      mail.threads.map((thread) => thread.messages.length),
+      [12, 12, 12, 12, 12, 12],
+    );
+    assert.isTrue(mail.threads[0]?.messages[0]?.text.startsWith("8 "));
+    assert.deepStrictEqual(mail.notes, [
+      "14 older sent thread(s) were left out to keep the brief short.",
+      "6 long thread(s) were read from their newest 12 messages.",
+      "A calendar has more than 50 events in these two weeks; only 50 were read.",
+    ]);
+  }).pipe(withBehest(busy(20, 20))),
+);
+
+it.effect("gives up on a slow Behest at the deadline, so other scheduled runs are not held", () =>
+  Effect.gen(function* () {
+    const fiber = yield* readSentMail(access).pipe(Effect.forkChild);
+    yield* TestClock.adjust("46 seconds");
+    const mail = yield* Fiber.join(fiber);
+    assert.deepStrictEqual(mail, {
+      threads: [],
+      events: [],
+      gap: "Behest did not finish within 45 seconds",
+    });
+  }).pipe(
+    Effect.provide(
+      Layer.succeed(HttpClient.HttpClient)(
+        HttpClient.make((request) =>
+          // Each answer comes under the per-request limit; together they would take minutes.
+          Effect.sleep("15 seconds").pipe(
+            Effect.as(HttpClientResponse.fromWeb(request, busy(20, 1)(request))),
+          ),
         ),
       ),
     ),

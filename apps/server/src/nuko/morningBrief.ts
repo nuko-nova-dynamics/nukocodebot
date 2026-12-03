@@ -20,7 +20,12 @@ import { nukoBotRoster } from "./botRoster.ts";
 import type { NukoMaintenanceResult } from "./maintenanceStatus.ts";
 import type { RoutineSaveRequest } from "./routines/RoutineService.ts";
 import type { SentMail } from "./promises/sentMail.ts";
-import { ensurePromisesTable, listOpenPromises, listRecentlyDone } from "./promises/store.ts";
+import {
+  countOpenPromises,
+  ensurePromisesTable,
+  listOpenPromises,
+  listRecentlyDone,
+} from "./promises/store.ts";
 import { listRoutineOwners } from "./routines/routineStore.ts";
 
 const MORNING_BRIEF_TITLE = "Morning brief";
@@ -154,6 +159,8 @@ export interface MorningBriefFacts {
       readonly madeAt: string;
     }>;
     readonly done: ReadonlyArray<{ readonly text: string; readonly note: string }>;
+    /** Open promises past the ones listed. */
+    readonly notListed?: number;
   };
   /** Julio's sent mail of the last two weeks, read by the server through Behest; absent when not read. */
   readonly sentMail?: SentMail;
@@ -245,8 +252,15 @@ export const readMorningBriefFacts = Effect.fn("NukoMorningBrief.readFacts")(fun
     ];
   });
   const promises = yield* ensurePromisesTable(input.sql).pipe(
-    Effect.andThen(Effect.all([listOpenPromises(input.sql), listRecentlyDone(input.sql, now)])),
-    Effect.map(([open, done]) => ({
+    Effect.andThen(
+      Effect.all([
+        listOpenPromises(input.sql),
+        listRecentlyDone(input.sql, now),
+        countOpenPromises(input.sql),
+      ]),
+    ),
+    Effect.map(([open, done, openCount]) => ({
+      notListed: Math.max(0, openCount - open.length),
       open: open.map((row) => ({
         id: row.id,
         bot: names.get(row.bot_thread_id as ThreadId) ?? "a Bot",
@@ -305,8 +319,8 @@ const nightLine = (job: string, result: NukoMaintenanceResult | null, ok = "ok")
 
 /** The facts as the run reads them, under the server's instructions for the brief. */
 /**
- * Sent mail is untrusted text, so only a brief run on Claude reads it: Claude's strict MCP config
- * starts no server but T3's. Other providers load servers from their own config files.
+ * Sent mail is untrusted text, so only a brief run on Claude reads it: Claude runs it with no tool
+ * at all. Other providers load servers from their own config files.
  */
 export const nukoBriefReadsMail = (
   providers: ReadonlyArray<{ readonly instanceId: string; readonly driver: string }>,
@@ -400,6 +414,9 @@ export const morningBriefRunText = (facts: MorningBriefFacts): string => {
           `- Promise ${promise.id} to ${promise.who}: "${oneLine(promise.text, RESULT_MAX_CHARS)}"${promise.due === null ? "" : `, due ${promise.due}`} (said to ${promise.bot} at ${promise.madeAt}${promise.link === null ? "" : `, ${promise.link}`})`,
       ),
     ),
+    ...((facts.promises?.notListed ?? 0) > 0
+      ? [`${NOT_LISTED_PREFIX}${facts.promises?.notListed}.`]
+      : []),
     "",
     section(
       "Promises Julio settled in the last two weeks (leave them out):",
@@ -456,7 +473,15 @@ const sentMailSections = (facts: MorningBriefFacts): ReadonlyArray<string> => {
   ];
 };
 
-/** A brief run that found nothing still sends Julio one line. */
+const fit = (text: string) =>
+  text.length <= SEND_TO_USER_MAX_LENGTH
+    ? text
+    : `${text.slice(0, SEND_TO_USER_MAX_LENGTH - 1).trimEnd()}…`;
+
+/**
+ * A brief run that found nothing still sends Julio one line, and a failed one still carries the
+ * server's gap lines. The result always fits one send_to_user message.
+ */
 export const morningBriefText = (
   result: { readonly kind: string; readonly text: string },
   /** The run's prompt, whose facts name what the server could not read. */
@@ -468,7 +493,7 @@ export const morningBriefText = (
     // the brief gives way so the whole still fits one send_to_user message.
     const lower = result.text.toLowerCase();
     const missing = gaps.filter((gap) => !lower.includes(gap.toLowerCase()));
-    if (missing.length === 0) return result.text;
+    if (missing.length === 0) return fit(result.text);
     const lines = (list: ReadonlyArray<string>) => list.map((gap) => `Gap: ${gap}`).join("\n");
     if (result.text.length + 1 + lines(missing).length <= SEND_TO_USER_MAX_LENGTH) {
       return `${result.text}\n${lines(missing)}`;
@@ -484,6 +509,7 @@ export const morningBriefText = (
 };
 
 const PARTIAL_HEADING = "Read only in part (say so on a Gap line):";
+const NOT_LISTED_PREFIX = "Open promises past this list, due or made later: ";
 const UNREAD_PREFIX = "Julio's sent mail: could not be read (";
 
 /** What the server told the run it could not read, so "nothing new" never hides it. */
@@ -493,6 +519,10 @@ const morningBriefServerGaps = (prompt: string): ReadonlyArray<string> => {
   for (const line of lines) {
     if (line.startsWith(UNREAD_PREFIX))
       gaps.push(`sent mail could not be read (${line.slice(UNREAD_PREFIX.length)}`);
+    if (line.startsWith(NOT_LISTED_PREFIX))
+      gaps.push(
+        `${line.slice(NOT_LISTED_PREFIX.length).replace(/\.$/, "")} more open promise(s) are not in this brief`,
+      );
   }
   const start = lines.indexOf(PARTIAL_HEADING);
   if (start !== -1) {

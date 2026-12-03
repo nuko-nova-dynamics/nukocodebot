@@ -207,3 +207,14 @@ it("takes a promise's evidence only from the brief's Done part", () => {
     "sent in mail thr_ana",
   ]);
 });
+
+it.effect("keeps one promise per person when one message promises two people the same", () => {
+  const { asBot, provide } = world(julio);
+  return Effect.gen(function* () {
+    const to = (who: string) =>
+      nukoBotPromisesAction({ action: "add", text: "Send the signed lease", who });
+    yield* asBot(to("Ana"));
+    const { promises } = yield* asBot(to("Marco"));
+    assert.deepStrictEqual(promises.map(({ who }) => who).sort(), ["Ana", "Marco"]);
+  }).pipe(provide);
+});

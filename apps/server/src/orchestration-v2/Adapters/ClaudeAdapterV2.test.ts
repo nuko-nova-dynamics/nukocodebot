@@ -2289,6 +2289,124 @@ describe("ClaudeAdapterV2 user tools", () => {
       ),
     ),
   );
+  it.effect(
+    "nuko: launches a morning-brief run in full access with no tool and no MCP server",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+          const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-claude-brief-run-",
+          });
+          let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
+          const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+            instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+            settings: DEFAULT_CLAUDE_SETTINGS,
+            environment: {},
+            attachmentsDir,
+            fileSystem,
+            path: yield* Path.Path,
+            random: yield* SecureRandom.SecureRandom,
+            idAllocator,
+            queryRunner: {
+              allocateSessionId: Effect.succeed("native-thread-claude-brief-run"),
+              open: (input) =>
+                Effect.sync(() => {
+                  openedOptions = input.options;
+                  return {
+                    messages: Stream.never,
+                    offer: () => Effect.void,
+                    setModel: () => Effect.void,
+                    applyFlagSettings: () => Effect.void,
+                    setPermissionMode: () => Effect.void,
+                    renameSession: () => Effect.void,
+                    backgroundTasks: () => Effect.succeed(false),
+                    mcpServerStatus: Effect.succeed([]),
+                    readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                    callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                    mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                    mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                    reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                    listPermissionRules: Effect.die("unexpected permission rules read"),
+                    stopTask: () => Effect.void,
+                    interrupt: Effect.void,
+                    close: Effect.void,
+                  };
+                }),
+              forkSession: () => Effect.die("unused"),
+              subagentLaunchToolUseId: () => Effect.succeed(null),
+              subagentModel: () => Effect.succeed(null),
+              assertComplete: Effect.void,
+            },
+          });
+          const threadId = ThreadId.make("thread-claude-brief-run-turn");
+          yield* mcpSessions.set({
+            environmentId: EnvironmentId.make("environment-claude-brief-run"),
+            threadId,
+            providerSessionId: "mcp-session-claude-brief-run",
+            providerInstanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: "Bearer secret-claude-token",
+            browserToolsAvailable: true,
+            tools: {
+              servers: [
+                {
+                  name: "docs",
+                  transport: { type: "stdio", command: "npx", args: ["docs-mcp"], env: [] },
+                },
+              ],
+              disabledSkills: [],
+              fingerprint: "a",
+              nukoStrictMcpConfig: true,
+              nukoBlockWorkspaceMcpJson: true,
+              nukoNoFolderServers: true,
+              nukoNoTools: true,
+            },
+          });
+          const runtime = yield* adapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-claude-brief-run"),
+            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+          });
+          const providerThread = yield* runtime.ensureThread({
+            threadId,
+            modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+          });
+          yield* runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId,
+              providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("attempt-claude-brief-run"),
+              text: "Hello.",
+              attachments: [],
+              runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+            }),
+          );
+
+          // Full access skips every prompt, so the run must have nothing to act with: mail it reads
+          // could otherwise get it to run commands or write files as the server's user.
+          assert.equal(openedOptions?.permissionMode, "bypassPermissions");
+          assert.deepEqual(openedOptions?.tools, []);
+          assert.isUndefined(openedOptions?.mcpServers);
+          assert.isTrue(openedOptions?.strictMcpConfig);
+          assert.isUndefined(openedOptions?.allowedTools);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+      ),
+  );
 });
 
 describe("ClaudeAdapterV2 approval cancellation", () => {

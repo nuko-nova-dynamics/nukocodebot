@@ -841,13 +841,13 @@ const make = Effect.gen(function* () {
       classifyRoutineRun({ outcome, finalReply }),
       prompts.find((message) => message.scheduledTaskId !== undefined)?.text ?? "",
     );
-    const brief =
-      classified.kind !== "failed" &&
-      (yield* isMorningBrief(sql, occurrence.taskId).pipe(Effect.orElseSucceed(() => false)));
-    // Julio gets a brief every day, even a run that found nothing.
+    const brief = yield* isMorningBrief(sql, occurrence.taskId).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    // Julio gets a brief every day, even a run that found nothing; a failed one keeps the gaps.
     const result: RoutineRunOutcome = brief
       ? {
-          kind: "attention",
+          kind: classified.kind === "failed" ? "failed" : "attention",
           text: morningBriefText(
             classified,
             prompts.find((message) => message.scheduledTaskId !== undefined)?.text,

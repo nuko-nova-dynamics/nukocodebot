@@ -2957,12 +2957,15 @@ export function claudeMcpQueryOverrides(input: {
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly sdkSettings?: ClaudeSdkSettings;
   readonly strictMcpConfig?: true;
+  readonly tools?: ClaudeAgentSdkQueryToolList;
 } {
   const session = input.mcpSession;
   if (session === undefined) {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  // nuko: a run that reads untrusted text gets no built-in tool and no MCP server, T3's included.
+  if (tools.nukoNoTools === true) return { tools: [], strictMcpConfig: true };
   const fresh = input.workspaceMcpJsonServers;
   const blocked = (fresh === undefined ? tools.nukoBlockedProjectServers : fresh) ?? [];
   const strict =
@@ -4290,6 +4293,7 @@ export function claudeEffectiveQueryPolicyKey(
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly sdkSettings?: ClaudeSdkSettings;
     readonly strictMcpConfig?: true;
+    readonly tools?: ClaudeAgentSdkQueryToolList;
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
@@ -4306,6 +4310,7 @@ export function claudeEffectiveQueryPolicyKey(
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
     strictMcpConfig: mcpOverrides.strictMcpConfig,
+    tools: mcpOverrides.tools,
   });
 }
 
@@ -14692,7 +14697,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : undefined,
               shouldResume,
             ),
-            tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
+            tools: mcpOverrides.tools ?? queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS, // nuko: none for a brief run
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),

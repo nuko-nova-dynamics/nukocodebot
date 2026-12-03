@@ -737,6 +737,7 @@ export const layer = Layer.effect(
             nukoStrictMcpConfig: true as const,
             nukoBlockWorkspaceMcpJson: true as const,
             nukoNoFolderServers: true as const,
+            nukoNoTools: true as const,
           };
         }
         const thread = yield* projections.findThread(threadId);
