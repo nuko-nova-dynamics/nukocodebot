@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  isRuntimeModeAbove,
   MessageId,
   ProjectId,
   RunId,
@@ -9,8 +10,11 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
 import { describe } from "vite-plus/test";
 
+import { DispatchModeLimit } from "../../orchestration-v2/DispatchModeLimit.ts";
+import { OrchestratorThreadAboveModeLimitError } from "../../orchestration-v2/Orchestrator.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoRecoverReplies, nukoReplyToSenders } from "./replyToSender.ts";
 
@@ -50,6 +54,8 @@ const world = (input: {
   readonly runs?: ReadonlyArray<Record<string, unknown>>;
   /** A send to this thread fails, as one can after committing. */
   readonly failFor?: ThreadId;
+  /** The modes a live turn of this thread started with, which a limited send cannot steer. */
+  readonly liveTurn?: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode };
 }) => {
   const shells = new Map([
     [chief, shell(chief, "Nico")],
@@ -69,6 +75,8 @@ const world = (input: {
       filter: {
         readonly messageIds?: ReadonlyArray<MessageId>;
         readonly turnItemStatuses?: ReadonlyArray<string>;
+        readonly runStatuses?: ReadonlyArray<string>;
+        readonly latestRunLimit?: number;
       },
     ) =>
       Effect.succeed(
@@ -82,7 +90,17 @@ const world = (input: {
               ),
             }
           : {
-              runs,
+              // As the projection store documents: the N highest-ordinal runs, or those matching.
+              runs:
+                filter.latestRunLimit !== undefined
+                  ? runs
+                      .toSorted(
+                        (left, right) => Number(right.ordinal ?? 0) - Number(left.ordinal ?? 0),
+                      )
+                      .slice(0, filter.latestRunLimit)
+                  : filter.runStatuses !== undefined
+                    ? runs.filter((run) => filter.runStatuses!.includes(run.status as string))
+                    : runs,
               messages: input.messages,
               turnItems: (input.toolCalls ?? [])
                 .map((call) => ({ type: "dynamic_tool", status: "completed", ...call }))
@@ -94,12 +112,30 @@ const world = (input: {
             }) as never,
       ),
     sendToThread: (send: Send) =>
-      send.threadId === input.failFor
-        ? Effect.die("The send committed but its turn item was not found.")
-        : Effect.sync(() => {
-            sent.push(send);
-            return {} as never;
-          }),
+      Effect.gen(function* () {
+        if (send.threadId === input.failFor)
+          return yield* Effect.die("The send committed but its turn item was not found.");
+        const limit = yield* DispatchModeLimit;
+        // A steer goes into the live turn, which keeps the modes it started with.
+        if (
+          limit !== undefined &&
+          send.mode === "auto" &&
+          input.liveTurn?.threadId === send.threadId &&
+          isRuntimeModeAbove(input.liveTurn.runtimeMode, limit.runtimeMode)
+        ) {
+          const refusal = new OrchestratorThreadAboveModeLimitError({
+            commandId: send.commandId,
+            threadId: send.threadId,
+            mode: "runtime",
+            runtimeMode: input.liveTurn.runtimeMode,
+            interactionMode: "default",
+          });
+          if (limit.refused !== undefined) yield* Ref.set(limit.refused, refusal);
+          return yield* refusal;
+        }
+        sent.push(send);
+        return {} as never;
+      }),
   } as unknown as Parameters<typeof nukoReplyToSenders>[0];
   return { threads, sent };
 };
@@ -155,6 +191,63 @@ describe("nukoReplyToSenders", () => {
       }
       assert.notInclude(julio.sent[0]!.text, "Filed, Julio.");
       assert.notInclude(byWorker.sent[0]!.text, "Built it.");
+    });
+  });
+
+  it.effect("tells the Bot that started a turn Julio joined that its message started it", () => {
+    const answered = world({ messages: [fromBot(chief), fromJulio, answer("Done, both.")] });
+    const toolsOnly = world({
+      messages: [fromBot(chief), fromJulio],
+      toolCalls: [{ toolName: "t3_bot_tools_update", input: { action: "check" } }],
+    });
+    return Effect.gen(function* () {
+      yield* reply(answered.threads);
+      yield* reply(toolsOnly.threads);
+      assert.include(answered.sent[0]!.text, "SH AHF finished the turn your message started. It");
+      assert.include(
+        toolsOnly.sent[0]!.text,
+        "SH AHF finished the turn your message started with no written reply",
+      );
+    });
+  });
+
+  it.effect("leaves out a steer the turn ended before reading; the next turn answers it", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief), fromBot(peer, { id: "message-steer" }), answer("Done.")],
+      toolCalls: [
+        {
+          type: "user_message",
+          status: "pending",
+          messageId: "message-steer",
+          inputIntent: "steer",
+        },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      // Nico's message alone made the turn, so Nico gets the whole answer and Peer nothing yet.
+      assert.deepStrictEqual(
+        sent.map((send) => [send.threadId, send.text]),
+        [[chief, "SH AHF's answer to your message:\n\nDone."]],
+      );
+    });
+  });
+
+  it.effect("sends the answer as data when the asker's live turn started in broader modes", () => {
+    // Nico's thread was lowered to auto, but the turn it is still in started at full access.
+    const { threads, sent } = world({
+      messages: [fromBot(chief), answer("Done.")],
+      reportMode: "auto",
+      liveTurn: { threadId: chief, runtimeMode: "full-access" },
+    });
+    return Effect.gen(function* () {
+      const lowered = yield* threads.getThreadShell(chief);
+      (lowered as { runtimeMode: RuntimeMode }).runtimeMode = "auto";
+      yield* reply(threads);
+      assert.strictEqual(sent.length, 1);
+      assert.isUndefined(sent[0]?.senderThreadId);
+      assert.strictEqual(sent[0]?.mode, "queue");
+      assert.strictEqual(sent[0]?.messageId, `nuko-bot-reply:${runId}:${chief}`);
     });
   });
 
@@ -297,11 +390,27 @@ describe("nukoReplyToSenders", () => {
       ],
     });
     const old = world({ messages: [fromBot(chief), answer("Done.")] });
+    // More turns queued behind the answered one than the catch-up looks at by default.
+    const longQueue = world({
+      messages: [fromBot(chief), answer("Done.")],
+      runs: [
+        { id: runId, ordinal: 1, status: "completed", userMessageId: ask, completedAt: answeredAt },
+        ...Array.from({ length: 7 }, (_, index) => ({
+          id: RunId.make(`run-ahf-queued-${index}`),
+          ordinal: index + 2,
+          status: "queued",
+          userMessageId: null,
+          completedAt: null,
+        })),
+      ],
+    });
     return Effect.gen(function* () {
       yield* nukoRecoverReplies(recent.threads, [report, chief], 1_000_000 + 60_000);
       yield* nukoRecoverReplies(old.threads, [report], 1_000_000 + 60 * 60_000);
+      yield* nukoRecoverReplies(longQueue.threads, [report], 1_000_000 + 60_000);
       assert.strictEqual(recent.sent.length, 1);
       assert.deepStrictEqual(old.sent, []);
+      assert.strictEqual(longQueue.sent.length, 1);
     });
   });
 });
