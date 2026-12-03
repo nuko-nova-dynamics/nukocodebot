@@ -26,6 +26,8 @@ workers stay out of the thread list.
 - What the Bot did that you would otherwise ask about shows as one line in its chat: a routine it
   created, changed or paused, work it handed to another Bot, a worker it started, and what it
   saved to memory. Click a line to open the routine, the other Bot's chat or the worker.
+- When a Bot hands work to another Bot, the other Bot's answer comes back to it as a message, so
+  it can follow up without you checking the other Bot's chat.
 - When the Bot saves something to memory in a turn you started, the line shows the text and
   **Undo**. Undo removes that save from Hindsight and Graphiti. It cannot take back what the Bot
   already told you or other Bots, and a fact Graphiti marked as no longer true because of the save
@@ -73,6 +75,7 @@ workers stay out of the thread list.
   never sends, replies or pays because of it. GitHub uses the server's `gh` sign-in. Behest uses
   the agent token saved for Behest's [MCP server](tools.md), or, without one, the `behest`
   command's sign-in on the server.
+  Several Bots can each watch Behest; ask each to watch only its own mailbox.
 - When you ask a Bot in its chat to do something in your mail, Behest can run it without asking you
   again, even after the Bot read mail from a stranger. Nuko signs each of the Bot's Behest calls
   in a turn your own message started, and never one a routine, watch or heartbeat
