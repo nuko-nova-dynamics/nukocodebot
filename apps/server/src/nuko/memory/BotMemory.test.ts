@@ -31,7 +31,7 @@ import { graphitiFixture } from "./graphiti.testkit.ts";
 import { recentMessagesBefore } from "./recentMessages.ts";
 import { registerBotMemoryTools } from "./register.ts";
 import { retireInBank, unreadableBanks } from "./hindsight.ts";
-import { makeTurnMemory, nukoTurnPrompt } from "./turnMemory.ts";
+import { makeSteerObserver, makeTurnMemory, nukoTurnPrompt } from "./turnMemory.ts";
 
 const threadId = ThreadId.make("bot-acme");
 const otherId = ThreadId.make("bot-other");
@@ -927,6 +927,43 @@ it.live("teaches Honcho Julio's message and the Bot's reply to his last one, nev
               peer_id: "julio",
               content: "Good. I drink my coffee black.",
               metadata: { nuko_message_id: now.id },
+            },
+          ],
+        },
+      },
+    ]);
+  }),
+);
+
+it.live("teaches Honcho what Julio steers into a running turn, never a wake or a non-Bot's", () =>
+  Effect.gen(function* () {
+    const honcho = yield* honchoFixture;
+    const observeSteered = makeSteerObserver({ honcho: honcho.config }, { background: inline });
+    const projections = {
+      findThread: (id: ThreadId) =>
+        Effect.succeed(
+          id === threadId ? { botConfig: bot, lineage: { parentThreadId: null } } : null,
+        ),
+    };
+    const steered = julioSays("Also make the icon blue.", "run-1");
+
+    yield* observeSteered(projections, threadId, steered);
+    yield* observeSteered(projections, threadId, {
+      ...julioSays("Watch update"),
+      createdBy: "system" as const,
+      creationSource: "server" as const,
+    });
+    yield* observeSteered(projections, otherId, julioSays("Not a Bot's chat"));
+
+    expect(honcho.calls.filter(({ path }) => path.endsWith("/messages"))).toEqual([
+      {
+        path: "/v3/workspaces/nuko/sessions/chat-bot-acme/messages",
+        body: {
+          messages: [
+            {
+              peer_id: "julio",
+              content: "Also make the icon blue.",
+              metadata: { nuko_message_id: steered.id },
             },
           ],
         },
