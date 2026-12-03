@@ -16,12 +16,9 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import {
   continuationFailedBeforePrompt,
   continuationStartRetryDelayMs,
-  isAwaitedWork,
+  runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
 
-const MAX_HOPS = 5;
-/** Started continuations followed from one run: more than any worker's restarts in a row. */
-const MAX_CHAIN = 32;
 const TERMINAL = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
 
 /**
@@ -31,7 +28,6 @@ const TERMINAL = new Set(["completed", "failed", "interrupted", "cancelled", "ro
 const START_RETRY_WRITE_WAIT_MS = 2 * 60_000;
 
 type Outcome = "completed" | "failed" | "interrupted" | "cancelled";
-const OUTCOMES: ReadonlyArray<Outcome> = ["completed", "failed", "interrupted", "cancelled"];
 
 /**
  * What became of an ended run: `none` (nobody planned to continue it), `pending` (a continuation
@@ -44,8 +40,7 @@ type Fate =
 
 /**
  * The end a worker's run leads to: still `waiting` on a continuation, or `ended` at the last run
- * that had the work, with the outcome to tell. A run someone stopped was cancelled; one Nuko cut
- * and did not continue was interrupted.
+ * that had the work, with the outcome to tell.
  */
 export type RestartContinuationEnd =
   | { readonly state: "waiting" }
@@ -130,42 +125,46 @@ export const makeRestartContinuationEnd = Effect.gen(function* () {
         .hasRunInterruptRequest(threadId, source)
         .pipe(Effect.map((stop): Fate => ({ fate: stop ? "stopped" : "abandoned" })));
     let source = runId;
-    for (let hop = 0; hop < MAX_HOPS; hop += 1) {
+    // Each continuation is a newer run, so the chain ends; the set only guards against a bad record.
+    const seen = new Set<RunId>();
+    const withdrawn = new Set<RunId>();
+    while (!seen.has(source)) {
       // The effect first: the continuation's message commits before its effect records success.
-      let effect = yield* outbox.get(effectId(source));
+      const effect = yield* outbox.get(effectId(source));
       const messageId = MessageId.make(`message:restart-continuation:${source}`);
       const message = (yield* projections.getMessagesById(threadId, [messageId])).get(messageId);
       if (message === undefined) {
-        if (Option.isNone(effect)) {
-          // The failure commits first; its retry effect is written after.
-          const run = yield* projections.getRun(threadId, source);
-          const failed = yield* failedStart(threadId, run, now);
-          if (failed === "retry-due") return { fate: "pending" } satisfies Fate;
-          if (failed === "retry-overdue") {
-            yield* withdrawRetry(threadId, source);
-            effect = yield* outbox.get(effectId(source));
-          }
-          if (Option.isNone(effect)) {
-            // A continuation that never took its prompt had none of the work: wherever the look
-            // starts, with nothing after it Nuko gave up.
-            const tookNoWork =
-              run?.restartContinuationOfRunId !== undefined &&
-              (run.startedAt === null || failed !== "no");
-            return hop === 0 && !tookNoWork
-              ? ({ fate: "none" } satisfies Fate)
-              : yield* gaveUp(source);
-          }
+        if (Option.isSome(effect)) {
+          // The outbox worker owns an unsettled effect: it runs it, or fails it after its retries.
+          const { status } = effect.value;
+          return status === "pending" || status === "running"
+            ? ({ fate: "pending" } satisfies Fate)
+            : yield* gaveUp(source);
         }
-        // The outbox worker owns an unsettled effect: it runs it, or fails it after its retries.
-        const { status } = effect.value;
-        return status === "pending" || status === "running"
-          ? ({ fate: "pending" } satisfies Fate)
+        // The failure commits first; its retry effect is written after.
+        const run = yield* projections.getRun(threadId, source);
+        const failed = yield* failedStart(threadId, run, now);
+        if (failed === "retry-due") return { fate: "pending" } satisfies Fate;
+        if (failed === "retry-overdue" && !withdrawn.has(source)) {
+          // The retry may have been written meanwhile and won: read this run again either way.
+          withdrawn.add(source);
+          yield* withdrawRetry(threadId, source);
+          continue;
+        }
+        // A continuation that never took its prompt had none of the work: wherever the look
+        // starts, with nothing after it Nuko gave up.
+        const tookNoWork =
+          run?.restartContinuationOfRunId !== undefined &&
+          (run.startedAt === null || failed !== "no");
+        return source === runId && !tookNoWork
+          ? ({ fate: "none" } satisfies Fate)
           : yield* gaveUp(source);
       }
+      seen.add(source);
       // The orchestrator owns a dispatched run: it starts it, fails its start, or a Stop ends it.
       const next =
         message.runId === null ? undefined : yield* projections.getRun(threadId, message.runId);
-      if (next === undefined) return { fate: "pending" } satisfies Fate;
+      if (next === undefined) return yield* gaveUp(source);
       if (next.startedAt !== null) return { fate: "continued", runId: next.id } satisfies Fate;
       if (!TERMINAL.has(next.status)) return { fate: "pending" } satisfies Fate;
       // It ended unstarted (failed, or stopped by someone): only its own continuation can pick
@@ -175,6 +174,33 @@ export const makeRestartContinuationEnd = Effect.gen(function* () {
     return yield* gaveUp(source);
   });
 
+  /**
+   * The outcome told for work that ended at `runId`: `cancelled` when a person or Bot stopped it,
+   * `interrupted` when it ended early without a Stop (a restart cut it, Nuko gave up continuing
+   * it, or the restart cut background work it awaited), else the run's own outcome.
+   */
+  const outcomeAt = Effect.fn("Nuko.restartContinuation.outcome")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    ending: Outcome,
+    fate: "none" | "abandoned" | "stopped",
+  ) {
+    if (fate === "stopped" || (yield* projections.hasRunInterruptRequest(threadId, runId)))
+      return "cancelled" as const;
+    const run = yield* projections.getRun(threadId, runId);
+    // Upstream's outcome for a run whose awaited background work a restart cut.
+    switch (run === undefined ? ending : runOutcome(run)) {
+      case "completed":
+        return "completed" as const;
+      case "failed":
+        return fate === "abandoned" ? ("interrupted" as const) : ("failed" as const);
+      case "rolled_back":
+        return "cancelled" as const;
+      default:
+        return "interrupted" as const;
+    }
+  });
+
   const endOf = Effect.fn("Nuko.restartContinuation.end")(function* (
     threadId: ThreadId,
     runId: RunId,
@@ -182,7 +208,9 @@ export const makeRestartContinuationEnd = Effect.gen(function* () {
   ) {
     let subject = runId;
     let outcome: Outcome | undefined = ended;
-    for (let hop = 0; hop < MAX_CHAIN; hop += 1) {
+    const seen = new Set<RunId>();
+    while (!seen.has(subject)) {
+      seen.add(subject);
       // A continuation that still runs ends the work when it ends.
       if (outcome === undefined) return { state: "waiting" } satisfies RestartContinuationEnd;
       const next = yield* fateOf(threadId, subject);
@@ -190,28 +218,22 @@ export const makeRestartContinuationEnd = Effect.gen(function* () {
       if (next.fate === "continued") {
         subject = next.runId;
         const status = (yield* projections.getRun(threadId, subject))?.status;
-        outcome = status === "rolled_back" ? "cancelled" : OUTCOMES.find((o) => o === status);
+        outcome =
+          status === "rolled_back"
+            ? "cancelled"
+            : status === "completed" ||
+                status === "failed" ||
+                status === "interrupted" ||
+                status === "cancelled"
+              ? status
+              : undefined;
         continue;
       }
-      const ending: Outcome = outcome;
-      let told: Outcome;
-      if (next.fate === "stopped") told = "cancelled";
-      else if (next.fate === "none")
-        // A Stop on the turn itself ends the work the same way as one on its continuation.
-        told =
-          ending !== "completed" && (yield* projections.hasRunInterruptRequest(threadId, subject))
-            ? "cancelled"
-            : ending;
-      else if (ending !== "completed") told = "interrupted";
-      else {
-        // The turn completed. What Nuko did not continue is lost only if the restart cancelled
-        // background work the turn awaited; an effect planned for a turn that then finished is not.
-        const run = yield* projections.getRun(threadId, subject);
-        told = (run?.restartCancelledBackgroundWork ?? []).some(isAwaitedWork)
-          ? "interrupted"
-          : "completed";
-      }
-      return { state: "ended", runId: subject, outcome: told } satisfies RestartContinuationEnd;
+      return {
+        state: "ended",
+        runId: subject,
+        outcome: yield* outcomeAt(threadId, subject, outcome, next.fate),
+      } satisfies RestartContinuationEnd;
     }
     return { state: "waiting" } satisfies RestartContinuationEnd;
   });

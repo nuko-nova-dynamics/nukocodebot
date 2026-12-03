@@ -440,7 +440,7 @@ const make = Effect.gen(function* () {
     working: boolean,
     at: string,
   ) {
-    if (event.outcome === "completed" && working) return false;
+    if (working) return false;
     if (row.state !== "running" && row.state !== "needsInput") return false;
     const outcome = yield* finalOutcome(ThreadId.make(row.thread_id), event.runId, event.outcome);
     if (outcome === null) return false;
@@ -688,14 +688,17 @@ const make = Effect.gen(function* () {
       }
       if (localOpen.has(threadId)) {
         const at = yield* nowIso;
+        // A completed turn's worker may still work in the background. A turn that did not
+        // complete is followed by a later one already running, whose end the item ends with.
         const working =
           event.type === "thread.run_settled" &&
-          event.outcome === "completed" &&
           (yield* threads.getThreadShell(threadId).pipe(
             Effect.flatMap((shell) =>
               shell === null
                 ? Effect.succeed(false)
-                : localStillWorking(threadId, shell, event.runId),
+                : event.outcome === "completed"
+                  ? localStillWorking(threadId, shell, event.runId)
+                  : Effect.succeed(shell.activeRunId !== null && shell.activeRunId !== event.runId),
             ),
             Effect.orElseSucceed(() => false),
           ));

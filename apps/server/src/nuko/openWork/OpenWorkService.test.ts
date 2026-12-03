@@ -871,9 +871,10 @@ it.effect("follows an item that already ended cancelled into the continuation it
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
         // A server without this fix ended the item when restart recovery cancelled its run.
         w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
-        w.shells.get(worker)!.activeRunId = continuation;
+        w.shells.get(worker)!.activeRunId = null;
         yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "ended");
+        w.shells.get(worker)!.activeRunId = continuation;
         w.runs.set(`${worker}:${continuation}`, {
           ordinal: 2,
           status: "running",
@@ -1174,6 +1175,33 @@ it.effect.each([
           yield* restart.settle;
           yield* service.sweep;
           assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", outcome]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a worker's item running when a turn fails while a later turn already runs, and ends it with that turn",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const later = RunId.make("run-worker-2");
+      const shell = w.shells.get(worker)!;
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "failed" });
+          // Julio already sent the worker another message, which runs.
+          w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "running" });
+          shell.activeRunId = later;
+          yield* service.onMilestone(settled(worker, workerRun, "failed"));
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "completed" });
+          shell.activeRunId = null;
+          yield* service.onMilestone(settled(worker, later));
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
         }),
       );
     }).pipe(provideSql),
