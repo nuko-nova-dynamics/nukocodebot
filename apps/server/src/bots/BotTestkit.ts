@@ -87,6 +87,7 @@ export const makeOrchestration = () => {
         | "status"
         | "providerInstanceId"
         | "queueHeld"
+        | "restartContinuationOfRunId"
       >;
       messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
     }
@@ -220,6 +221,7 @@ export const makeOrchestration = () => {
       getRun: (threadId, runId) =>
         Effect.succeed(runsFor(threadId).find(({ run }) => run.id === runId)?.run as never),
       getRunMessage: () => Effect.undefined,
+      hasRunInterruptRequest: () => Effect.succeed(false),
       listBots: () =>
         Effect.succeed(
           [...threads.values()]

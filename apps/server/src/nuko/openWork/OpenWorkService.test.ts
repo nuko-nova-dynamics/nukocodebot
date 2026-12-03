@@ -115,6 +115,7 @@ const world = () => {
       status: string;
       restartContinuationOfRunId?: RunId;
       startedAt?: null;
+      completedAt?: DateTime.Utc;
       queueHeld?: boolean;
     }
   >([[`${worker}:${workerRun}`, { ordinal: 1, status: "running" }]]);
@@ -995,10 +996,81 @@ it.effect(
           // A sweep reconciles and then syncs the Bot's list after the startup reconcile too.
           yield* service.sweep;
           const [item] = openWorkOf(w.shells.get(bot));
-          assert.deepStrictEqual([item?.state, item?.outcome], ["ended", "failed"]);
+          assert.deepStrictEqual([item?.state, item?.outcome], ["ended", "interrupted"]);
         }),
       );
     }).pipe(provideSql),
+);
+
+it.effect(
+  "ends a worker's item as interrupted when the server stops after a continuation failed to start and before its retry was written",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const continuation = RunId.make("run-worker-continued");
+      yield* TestClock.setTime(START);
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          w.shells.get(worker)!.activeRunId = null;
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "failed",
+            startedAt: null,
+            completedAt: DateTime.makeUnsafe(START),
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          assert.strictEqual(item()?.state, "running");
+        }),
+      );
+      // The next server start finds the failed start and no retry effect: nothing will write one.
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 minute");
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running", "the retry may still be written");
+          yield* TestClock.adjust("2 minutes");
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "interrupted"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect("ends a worker's item as interrupted when a planned continuation stays overdue", () =>
+  Effect.gen(function* () {
+    const w = world();
+    const restart = yield* restartContinuations;
+    yield* TestClock.setTime(START);
+    const item = () => openWorkOf(w.shells.get(bot))[0];
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+        w.shells.get(worker)!.activeRunId = null;
+        yield* restart.plan(worker, workerRun);
+        yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+        yield* TestClock.adjust("10 minutes");
+        yield* service.sweep;
+        assert.strictEqual(item()?.state, "running");
+      }),
+    );
+    // A server start gives a continuation that was due while it was down its time again.
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("10 minutes");
+        yield* service.sweep;
+        assert.strictEqual(item()?.state, "running");
+        yield* TestClock.adjust("6 minutes");
+        yield* service.sweep;
+        assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "interrupted"]);
+      }),
+    );
+  }).pipe(provideSql),
 );
 
 it.effect("keeps a local worker waiting while another of its requests is still open", () =>

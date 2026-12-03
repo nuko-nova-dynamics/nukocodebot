@@ -33,7 +33,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnByPerson, nukoBotTurnOrigin } from "../botTurnNote.ts";
-import { restartContinuationFate } from "../restartContinuation.ts";
+import { endedOutcome, makeRestartContinuationFate } from "../restartContinuation.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
 import {
   ensureOpenWorkTable,
@@ -249,7 +249,7 @@ const make = Effect.gen(function* () {
   const newId = random.uuidV4().pipe(Effect.orDie);
   const store = makeOpenWorkStore(sql);
   yield* ensureOpenWorkTable(sql);
-  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const continuationFate = yield* makeRestartContinuationFate;
 
   /**
    * The outcome a settled run ends its item with, or null while Nuko still continues it. A run
@@ -260,13 +260,8 @@ const make = Effect.gen(function* () {
     runId: RunId,
     outcome: NukoOpenWorkOutcome,
   ) {
-    const fate = yield* restartContinuationFate(threadId, runId).pipe(
-      Effect.provideService(EffectOutbox.EffectOutboxV2, outbox),
-      Effect.provideService(ProjectionStore.ProjectionStoreV2, projections),
-      Effect.orElseSucceed(() => "none" as const),
-    );
-    if (fate === "pending" || fate === "continued") return null;
-    return fate === "abandoned" && outcome === "cancelled" ? "interrupted" : outcome;
+    const fate = yield* continuationFate(threadId, runId);
+    return fate === "pending" || fate === "continued" ? null : endedOutcome(fate, outcome);
   });
 
   const nowIso = Clock.currentTimeMillis.pipe(Effect.map(iso));

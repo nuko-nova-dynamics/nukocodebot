@@ -3,11 +3,7 @@ import {
   makeWorkerHeldEnds,
   openWorkerDeliveryOwners,
 } from "../nuko/workerHeldEnds.ts";
-import {
-  ensureContinuedEnds,
-  makeContinuedEnds,
-  restartContinuationFate,
-} from "../nuko/restartContinuation.ts"; // nuko:
+import { endedOutcome, makeRestartContinuationFate } from "../nuko/restartContinuation.ts"; // nuko:
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts"; // nuko:
 import { isUndeliveredMailboxSteer } from "../orchestration-v2/NotificationMailbox.ts";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -248,10 +244,10 @@ const WatchesFile = Schema.fromJsonString(
 const decodeWatchesFile = Schema.decodeEffect(WatchesFile);
 const encodeWatchesFile = Schema.encodeEffect(WatchesFile);
 
+const SETTLED_OUTCOMES = ["completed", "failed", "interrupted", "cancelled"] as const;
+
 /** A held end this old missed its live delivery, for example a wake that failed; scans retry it. */
 export const WORKER_END_RETRY_AFTER_MS = 30_000;
-/** nuko: how long a held end waits for a later unfinished turn's own end to be handled. */
-const LATER_END_WAIT_MS = 2 * 60_000;
 
 export const BOT_WAKING_MILESTONES = [
   "thread.run_settled",
@@ -402,16 +398,8 @@ const make = Effect.gen(function* () {
   const heldEnds = makeWorkerHeldEnds(sql);
   const delegatedEndChecks = new Map<ThreadId, number>();
   const recovering = new Set<ThreadId>();
-  // nuko: ends of runs a restart cut, held while Nuko continues them; the continuation's end wakes.
-  const outbox = yield* EffectOutbox.EffectOutboxV2;
-  yield* ensureContinuedEnds(sql).pipe(Effect.orDie);
-  const continuedEnds = makeContinuedEnds(sql);
-  const continuationFate = (threadId: ThreadId, runId: RunId) =>
-    restartContinuationFate(threadId, runId).pipe(
-      Effect.provideService(EffectOutbox.EffectOutboxV2, outbox),
-      Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore),
-      Effect.orElseSucceed(() => "none" as const),
-    );
+  // nuko: whether Nuko continues a run a restart cut; the continuation's end is then the worker's.
+  const continuationFate = yield* makeRestartContinuationFate;
   const startedAt = yield* Clock.currentTimeMillis;
   const settlements = (yield* Semaphore.make(1)).withPermits(1);
   const lock = yield* Semaphore.make(1);
@@ -1045,33 +1033,36 @@ const make = Effect.gen(function* () {
   type Settlement = Extract<MilestoneEvent, { type: "thread.run_settled" }>;
 
   const handleMilestone: BotService["Service"]["handleMilestone"] = Effect.fnUntraced(
-    function* (event, recovered = false) {
-      const nukoAnswered = yield* nukoWakesOnAnswer(event, projectionStore, threads);
-      if (!WAKING.has(event.type) && !nukoAnswered) return;
+    function* (received, recovered = false) {
+      const nukoAnswered = yield* nukoWakesOnAnswer(received, projectionStore, threads);
+      if (!WAKING.has(received.type) && !nukoAnswered) return;
       const home = yield* environment.getEnvironmentId;
       const ends = new Map<ThreadId, Array<WatchTarget>>();
       const thread =
-        event.threadId === null
+        received.threadId === null
           ? null
           : yield* projectionStore
-              .findThread(event.threadId)
+              .findThread(received.threadId)
               .pipe(Effect.orElseSucceed(() => null));
-      if (event.type === "thread.run_settled" && nukoIsBot(thread)) {
+      if (received.type === "thread.run_settled" && nukoIsBot(thread)) {
         yield* flushWorkerReplies(thread.id);
-        yield* noteMessaged(thread.id, event.runId, event.occurredAt).pipe(
+        yield* noteMessaged(thread.id, received.runId, received.occurredAt).pipe(
           Effect.ignoreCause({ log: true }),
         );
       }
-      // nuko: a run a restart cut has not ended while Nuko continues it; the continuation ends it.
-      if (
-        event.type === "thread.run_settled" &&
-        event.outcome !== "completed" &&
-        event.threadId !== null
-      ) {
-        const fate = yield* continuationFate(event.threadId, event.runId);
-        if (fate === "pending") yield* continuedEnds.add(event).pipe(Effect.orDie);
-        if (fate === "pending" || fate === "continued") return;
-      }
+      // nuko: a run a restart cut has not ended while Nuko continues it. Its staged end waits for
+      // the scans, which tell it as interrupted if the continuation never comes.
+      const fate =
+        received.type === "thread.run_settled" &&
+        received.outcome !== "completed" &&
+        received.threadId !== null
+          ? yield* continuationFate(received.threadId, received.runId)
+          : ("none" as const);
+      if (fate === "pending" || fate === "continued") return;
+      const event =
+        received.type === "thread.run_settled"
+          ? { ...received, outcome: endedOutcome(fate, received.outcome) }
+          : received;
       const leaderId = thread?.groupedUnderThreadId;
       const settledThread = event.type === "thread.run_settled" ? event.threadId : null;
       const staged = settledThread === null ? undefined : yield* heldEnds.get(settledThread);
@@ -1280,40 +1271,30 @@ const make = Effect.gen(function* () {
         yield* heldEnds.remove(threadId, staged.runId);
         return undefined;
       }
+      // nuko: the staged end is the thread's newest, whatever its outcome.
+      const run = yield* projectionStore.getRun(threadId, staged.runId);
+      let outcome = SETTLED_OUTCOMES.find((status) => status === run?.status);
       if (thread.deletedAt === null && thread.archivedAt === null) {
-        const run = yield* projectionStore.getRun(threadId, staged.runId);
-        if (run?.status !== "completed") {
+        if (outcome === undefined) {
           yield* heldEnds.remove(threadId, staged.runId);
           return undefined;
         }
         const shell = yield* threads.getThreadShell(threadId);
-        // nuko: a restart cut its background work or a later turn, and Nuko continues the worker or
-        // owes a later end. Read after the shell, so a continuation that just started is seen.
-        const carriesOn = (runId: RunId) =>
-          continuationFate(threadId, runId).pipe(
-            Effect.map((fate) => fate === "pending" || fate === "continued"),
-          );
-        const later =
-          shell?.latestRunId != null && shell.latestRunId !== staged.runId
-            ? yield* projectionStore.getRun(threadId, shell.latestRunId)
-            : undefined;
-        // A later turn that ended without completing removes this end once its own end is
-        // handled. Bounded, so an end that never arrives cannot hold this one forever.
-        const laterEndDue =
-          later?.startedAt != null &&
-          later.completedAt != null &&
-          (later.status === "failed" ||
-            later.status === "interrupted" ||
-            later.status === "cancelled") &&
-          (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(later.completedAt) <
-            LATER_END_WAIT_MS;
-        const continuing =
-          laterEndDue ||
-          (yield* carriesOn(staged.runId)) ||
-          (later !== undefined && (yield* carriesOn(later.id))) ||
-          (yield* continuedEnds.hasThread(threadId));
-        if (
-          continuing ||
+        // nuko: a restart cut the turn or its background work. Read after the shell, so a
+        // continuation that just started is seen.
+        const fate = yield* continuationFate(threadId, staged.runId);
+        if (outcome !== "completed") {
+          if (fate === "pending") return undefined;
+          // A continuation, or a later turn still running, ends the worker with its own end.
+          const activeRunId = shell?.activeRunId ?? null;
+          if (fate === "continued" || (activeRunId !== null && activeRunId !== staged.runId)) {
+            yield* heldEnds.remove(threadId, staged.runId);
+            return undefined;
+          }
+          outcome = endedOutcome(fate, outcome);
+        } else if (
+          fate === "pending" ||
+          fate === "continued" ||
           (shell !== null &&
             (workerStillWorking({
               ...shell,
@@ -1329,7 +1310,7 @@ const make = Effect.gen(function* () {
         id: MilestoneId.make(`thread.run_settled:${staged.runId}`),
         type: "thread.run_settled",
         runId: staged.runId,
-        outcome: "completed",
+        outcome: outcome ?? "completed",
         occurredAt: staged.completedAt,
         threadId,
         projectId: thread.projectId,
@@ -1366,21 +1347,6 @@ const make = Effect.gen(function* () {
           const event = yield* workerEnd(threadId);
           if (event !== undefined) yield* settle(event);
         }).pipe(Effect.ensuring(Effect.sync(() => recovering.delete(threadId))));
-      }
-      // nuko: a cut run's end waits for its continuation. One that never came ends it after all.
-      if (mode !== "retry") return;
-      for (const event of yield* continuedEnds.all) {
-        const fate =
-          event.threadId === null
-            ? ("continued" as const)
-            : yield* continuationFate(event.threadId, event.runId);
-        if (fate === "pending") continue;
-        // Not stopped by anyone: Nuko cut it to continue it, then could not.
-        if (fate === "abandoned")
-          yield* settle(
-            event.outcome === "cancelled" ? { ...event, outcome: "interrupted" } : event,
-          );
-        yield* continuedEnds.remove(event.runId);
       }
     },
     Effect.ignoreCause({ log: true }),
