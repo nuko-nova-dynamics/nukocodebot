@@ -148,11 +148,29 @@ describe("voiceCheckRunText", () => {
     expect(text).toContain("- Short and plain.");
   });
 
-  it("says why mail was left out of a run that is not on Claude", () => {
-    const text = voiceCheckRunText({ voice: "- Short.", replies: VOICE_REPLIES_NEED_CLAUDE });
-    expect(text).toContain(
-      "Gap: mail could not be read in full (mail is read only when the voice check runs on a Claude model",
-    );
-    expect(text).toContain("Pairs this week: none.");
+  it("has a run with nothing to compare report the gap, not NOTHING TO REPORT", () => {
+    for (const [replies, why] of [
+      [VOICE_REPLIES_NEED_CLAUDE, "mail is read only when the voice check runs on a Claude model"],
+      [
+        {
+          pairs: [],
+          skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+          gap: "Behest could not be read.",
+        },
+        "Behest could not be read",
+      ],
+    ] as const) {
+      const text = voiceCheckRunText({ voice: "- Short.", replies });
+      expect(text).toContain(`Gap: the voice check did not run this week (${why}`);
+      expect(text).not.toContain("NOTHING TO REPORT");
+      expect(text).not.toContain("- Short.");
+    }
+    // No drafts this week is not a gap: nothing to report.
+    const quiet = voiceCheckRunText({
+      voice: "- Short.",
+      replies: { pairs: [], skipped: { unsent: 0, unchanged: 0, ambiguous: 0 }, gap: null },
+    });
+    expect(quiet).toContain("Pairs this week: none.");
+    expect(quiet).toContain("NOTHING TO REPORT");
   });
 });

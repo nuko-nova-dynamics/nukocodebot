@@ -66,6 +66,7 @@ import {
   VOICE_REPLIES_MANAGED_HOOKS,
   VOICE_REPLIES_NEED_CLAUDE,
   voiceCheckRunText,
+  voiceCheckSkippedText,
 } from "../voice/check.ts";
 import { nukoReadVoice } from "../voice/store.ts";
 
@@ -330,7 +331,9 @@ export const routineLaunches = Layer.effect(
         },
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not read this week's drafts.", { cause }).pipe(
-            Effect.as(message.text),
+            Effect.as(
+              `${message.text}\n\n${voiceCheckSkippedText("this week's drafts could not be read")}`,
+            ),
           ),
         ),
       );

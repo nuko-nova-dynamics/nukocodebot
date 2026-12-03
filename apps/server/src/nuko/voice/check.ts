@@ -241,12 +241,24 @@ export const readVoiceDrafts = Effect.fn("NukoVoiceCheck.readDrafts")(function* 
     .slice(0, MAX_DRAFTS);
 });
 
+/** A run with nothing to compare reports why, so Julio learns the check was skipped. */
+export const voiceCheckSkippedText = (reason: string) => {
+  const why = reason.trim().replace(/\.$/, "");
+  return [
+    "[Voice check, from Nuko]",
+    `The voice check did not run this week: ${why}.`,
+    "Reply with exactly this line and nothing else, so Julio learns it was skipped:",
+    `Gap: the voice check did not run this week (${why}).`,
+  ].join("\n");
+};
+
 /** The pairs and the profile as the run reads them, under the server's instructions. */
 export const voiceCheckRunText = (input: {
   readonly voice: string;
   readonly replies: DraftReplies;
 }) => {
   const { pairs, skipped, gap } = input.replies;
+  if (pairs.length === 0 && gap !== null) return voiceCheckSkippedText(gap);
   const left = [
     skipped.unsent > 0 ? `${skipped.unsent} never sent` : null,
     skipped.unchanged > 0 ? `${skipped.unchanged} sent unchanged` : null,
