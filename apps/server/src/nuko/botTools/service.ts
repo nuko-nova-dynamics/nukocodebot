@@ -4,6 +4,7 @@ import {
   NukoBotSecretName,
   type NukoBotToolCheck,
   type NukoBotTools,
+  type NukoBotToolSource,
   type NukoBotToolsInspection,
   NukoBotChatError,
   nukoBotToolsEmpty,
@@ -67,6 +68,7 @@ import {
   NUKO_CONFIG_PROVIDERS,
   nukoMcpJsonServerNames,
   nukoProjectInventory,
+  nukoProviderConfigFile,
   nukoProviderConfigServers,
   nukoProviderSkillRoots,
   nukoReadSkillFolder,
@@ -86,6 +88,7 @@ import {
   nukoResolveBotTools,
   type NukoServerReport,
   type NukoToolInventory,
+  type NukoUnreadableSource,
   nukoErrorExcerpt,
   nukoHomeServerOffers,
   nukoNeedsYou,
@@ -344,18 +347,50 @@ export const layer = Layer.effect(
       if (botConfig?.homeProject !== undefined) want(botConfig.homeProject);
       if (withChoices) for (const project of botConfig?.projects ?? []) want(project);
       for (const project of alsoProjects) want(project);
+      // Every source here that is there but can't be read: it may hold any name of its kind.
+      const unreadable: NukoUnreadableSource[] = [];
+      const cantRead = (
+        kinds: ReadonlyArray<NukoUnreadableSource["kind"]>,
+        from: NukoBotToolSource,
+        what: string,
+      ) => {
+        for (const kind of kinds)
+          if (!unreadable.some((known) => known.kind === kind && known.what === what))
+            unreadable.push({ kind, from, what });
+      };
+      const machine = { kind: "machine" } as const;
+      // Its own servers and every project's MCP settings live there.
+      const settingsUnreadable = Option.isSome(settingsService) && settings === undefined;
+      if (settingsUnreadable) cantRead(["mcpServer"], { kind: "nuko" }, "Nuko's MCP settings");
       const inventories = new Map<string, NukoProjectInventory | null>();
       for (const [key, project] of wanted) {
         if (project.environmentId !== here) continue;
+        const from = { kind: "project", project } as NukoBotToolSource;
+        inventories.set(key, null);
         const row = yield* projects
           .get(project.projectId as ProjectId)
-          .pipe(Effect.orElseSucceed(() => Option.none()));
-        inventories.set(
-          key,
-          Option.isNone(row)
-            ? null
-            : yield* nukoProjectInventory(row.value, settings).pipe(Effect.provideContext(context)),
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (row === undefined) {
+          cantRead(["skill", "mcpServer"], from, `project ${project.projectId}`);
+          continue;
+        }
+        // A deleted project, or one whose folder is gone, holds nothing.
+        if (Option.isNone(row)) continue;
+        const read = yield* nukoProjectInventory(row.value, settings).pipe(
+          Effect.provideContext(context),
+          Effect.orElseSucceed(() => undefined),
         );
+        if (read === undefined)
+          cantRead(
+            ["skill", "mcpServer"],
+            from,
+            `project ${row.value.title}'s folder ${row.value.workspaceRoot}`,
+          );
+        if (read == null) continue;
+        inventories.set(key, read);
+        for (const part of read.unreadable) cantRead([part.kind], from, part.what);
+        if (settingsUnreadable)
+          cantRead(["mcpServer"], from, `Nuko's MCP settings for project ${read.title}`);
       }
       const environment = { ...(yield* HostProcess.Environment) };
       // Providers resolve `~` against the OS home, set or not in the environment.
@@ -372,22 +407,36 @@ export const layer = Layer.effect(
         for (const name of tools.secrets ?? [])
           secrets.set(name, yield* readSecret(name, secretEnvironment));
       }
+      const skillsHere = (found: { readonly unreadable: ReadonlyArray<string> }) => {
+        for (const where of found.unreadable)
+          cantRead(["skill"], machine, `${where} on this machine`);
+      };
+      const serversHere = (found: unknown, label: string, env: NodeJS.ProcessEnv, of: string) => {
+        if (found === null)
+          cantRead(
+            ["mcpServer"],
+            machine,
+            `${label}'s MCP config ${nukoProviderConfigFile(of, env, path.join) ?? ""}`.trim(),
+          );
+      };
+      // Cursor's docs cover its app, not the SDK sessions Nuko starts: only what its own scan
+      // reports counts as loaded there, and Nuko carries the rest.
+      const nativeSkills =
+        driver === "cursor"
+          ? { skills: [], unreadable: [] }
+          : yield* nukoSkillFolders(
+              nukoProviderSkillRoots(driver, providerEnvironment, path.join),
+              driver === "opencode",
+            ).pipe(Effect.provideContext(context));
+      skillsHere(nativeSkills);
       const native = {
-        // Cursor's docs cover its app, not the SDK sessions Nuko starts: only what its own scan
-        // reports counts as loaded there, and Nuko carries the rest.
-        skills:
-          driver === "cursor"
-            ? []
-            : yield* nukoSkillFolders(
-                nukoProviderSkillRoots(driver, providerEnvironment, path.join),
-                driver === "opencode",
-              ).pipe(Effect.provideContext(context)),
+        skills: nativeSkills.skills,
         servers: yield* nukoProviderConfigServers(driver, providerEnvironment).pipe(
           Effect.provideContext(context),
         ),
       };
-      // An unreadable config may name any server, so a name under "machine" can't be moved.
-      let machineConfigUnreadable = native.servers === null;
+      if (driver !== null)
+        serversHere(native.servers, PROVIDER_LABELS[driver] ?? driver, providerEnvironment, driver);
       const nativeServers = native.servers ?? new Map();
       // Every provider's config and skill folders here, for each instance configured, so a name
       // picked "from this machine" still resolves after the Bot moves to another provider.
@@ -428,7 +477,7 @@ export const layer = Layer.effect(
         const otherServers = yield* nukoProviderConfigServers(other.driver, other.env).pipe(
           Effect.provideContext(context),
         );
-        if (otherServers === null) machineConfigUnreadable = true;
+        serversHere(otherServers, other.label, other.env, other.driver);
         for (const [name, transport] of otherServers ?? []) {
           const known = otherMachineServers.get(name);
           // A usable definition wins over an earlier one Nuko can't carry.
@@ -442,10 +491,12 @@ export const layer = Layer.effect(
               environment: other.variables,
             });
         }
-        for (const skill of yield* nukoSkillFolders(
+        const otherSkills = yield* nukoSkillFolders(
           nukoProviderSkillRoots(other.driver, other.env, path.join),
           other.driver === "cursor" || other.driver === "opencode",
-        ).pipe(Effect.provideContext(context)))
+        ).pipe(Effect.provideContext(context));
+        skillsHere(otherSkills);
+        for (const skill of otherSkills.skills)
           if (
             !nativeSkill(skill.name) &&
             !otherMachineSkills.some(
@@ -512,7 +563,7 @@ export const layer = Layer.effect(
         ),
         otherMachineSkills,
         machineServers: [...nativeServers.keys()].toSorted(),
-        machineConfigUnreadable,
+        unreadable,
         otherMachineServers,
         nukoServers: settings?.mcpServers ?? {},
         projects: inventories,

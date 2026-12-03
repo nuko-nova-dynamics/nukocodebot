@@ -196,7 +196,7 @@ it.effect("saves a Bot's waiting tool change once its turn settles, as names to 
   Effect.gen(function* () {
     const deferred = makeNukoDeferredBotTools();
     const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
-    deferred.add("bot:scratch", { add: land });
+    deferred.add("bot:scratch", { add: land }, ThreadId.make("bot:scratch"));
     const busy = new Set(["bot:scratch"]);
     const moves = yield* follow([], busy).pipe(
       Effect.provideService(NukoDeferredBotTools, deferred),

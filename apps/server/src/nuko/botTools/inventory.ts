@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
@@ -76,15 +77,26 @@ function codexSkillSettings(contents: string) {
   }
 }
 
-/** Skill folders under `root`, each holding a `SKILL.md`. Symlinked folders count. */
+/** A path that is missing, or a file where a folder is expected, holds nothing. */
+const notThere = (error: PlatformError.PlatformError) =>
+  error.reason._tag === "NotFound" || error.reason._tag === "BadResource";
+
+/**
+ * Skill folders under `root`, each holding a `SKILL.md`. Symlinked folders count. `unreadable`
+ * lists the folder or `SKILL.md` files that are there but can't be read, which may hold any name.
+ */
 const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (
   root: string,
   namedByFolder: boolean,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const entries = yield* fileSystem.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
+  const unreadable: string[] = [];
   const skills: NukoFoundSkill[] = [];
+  const entries = yield* fileSystem
+    .readDirectory(root)
+    .pipe(Effect.catch((error) => Effect.succeed(notThere(error) ? [] : null)));
+  if (entries === null) return { skills, unreadable: [root] };
   for (const folder of entries.toSorted()) {
     if (folder.startsWith(".")) continue;
     const skillPath = path.join(root, folder);
@@ -96,11 +108,14 @@ const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (
       Effect.map(([real, file]) => path.dirname(file) === real),
       Effect.orElseSucceed(() => false),
     );
-    const contents = yield* fileSystem
-      .readFileString(path.join(skillPath, "SKILL.md"))
-      .pipe(Effect.option);
-    if (Option.isNone(contents)) continue;
-    const header = nukoSkillHeader(folder, contents.value);
+    const skillFile = path.join(skillPath, "SKILL.md");
+    const contents = yield* fileSystem.readFileString(skillFile).pipe(
+      Effect.map((text) => ({ text })),
+      Effect.catch((error) => Effect.succeed(notThere(error) ? undefined : null)),
+    );
+    if (contents === null) unreadable.push(skillFile);
+    if (contents == null) continue;
+    const header = nukoSkillHeader(folder, contents.text);
     const codex = yield* fileSystem
       .readFileString(path.join(skillPath, "agents", "openai.yaml"))
       .pipe(Effect.option, Effect.map(Option.map(codexSkillSettings)));
@@ -114,7 +129,7 @@ const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (
       userInvokedOnly: header.userInvokedOnly || (Option.isSome(codex) && !codex.value.implicit),
     });
   }
-  return skills;
+  return { skills, unreadable };
 });
 
 const variables = (record: unknown): McpServerVariable[] =>
@@ -177,9 +192,7 @@ const readMcpJsonEntries = Effect.fn("Nuko.readMcpJson")(function* (root: string
   const path = yield* Path.Path;
   const text = yield* fileSystem.readFileString(path.join(root, ".mcp.json")).pipe(
     Effect.asSome,
-    Effect.catch((error) =>
-      Effect.succeed(error.reason._tag === "NotFound" ? Option.some("{}") : Option.none()),
-    ),
+    Effect.catch((error) => Effect.succeed(notThere(error) ? Option.some("{}") : Option.none())),
   );
   const parsed = Option.flatMap(text, (value) => decodeJson(value));
   if (Option.isNone(parsed)) return null;
@@ -198,7 +211,10 @@ export const nukoMcpJsonServerNames = (root: string) =>
     Effect.map((entries) => (entries === null ? null : Object.keys(entries))),
   );
 
-/** What one project holds for Bots: its skill folders and the servers it defines. */
+/**
+ * What one project holds for Bots: its skill folders and the servers it defines, and the parts of
+ * it that are there but can't be read. Null when its folder is gone; fails when it can't be read.
+ */
 export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function* (
   project: ProjectStore.ProjectRow,
   settings: ServerSettings | undefined,
@@ -208,17 +224,23 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
   const root = project.workspaceRoot;
   const present = yield* fileSystem.stat(root).pipe(
     Effect.map((info) => info.type === "Directory"),
-    Effect.orElseSucceed(() => false),
+    Effect.catchIf(notThere, () => Effect.succeed(false)),
   );
   if (!present) return null;
+  const unreadable: Array<{ readonly kind: "skill" | "mcpServer"; readonly what: string }> = [];
+  const named = (where: string) => `project ${project.title}'s ${path.relative(root, where)}`;
   const skills: NukoFoundSkill[] = [];
   for (const folder of [".claude/skills", ".agents/skills"]) {
     // Both copies stay: each provider reads only its own folder.
-    skills.push(...(yield* scanSkillRoot(path.join(root, folder), false)));
+    const scanned = yield* scanSkillRoot(path.join(root, folder), false);
+    skills.push(...scanned.skills);
+    for (const where of scanned.unreadable) unreadable.push({ kind: "skill", what: named(where) });
   }
   const servers = new Map<string, McpServerTransport | { readonly unsupported: string }>();
   // A missing file names no servers; one Nuko can't read or parse may name any.
   const entries = yield* readMcpJsonEntries(root);
+  if (entries === null)
+    unreadable.push({ kind: "mcpServer", what: named(path.join(root, ".mcp.json")) });
   for (const [name, entry] of Object.entries(entries ?? {}))
     servers.set(name, nukoMcpJsonTransport(entry));
   const mcpJsonServers = entries === null ? null : Object.keys(entries);
@@ -257,7 +279,8 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
     skills,
     servers,
     mcpJsonServers,
-  } satisfies NukoProjectInventory;
+    unreadable,
+  } satisfies NukoProjectInventory & { readonly unreadable: typeof unreadable };
 });
 
 /** The names of the skills in a project's folders, which a Bot with it as home gets by itself. */
@@ -265,7 +288,7 @@ export const nukoProjectSkillNames = Effect.fn("Nuko.projectSkillNames")(functio
   const path = yield* Path.Path;
   const names: string[] = [];
   for (const folder of [".claude/skills", ".agents/skills"])
-    for (const skill of yield* scanSkillRoot(path.join(root, folder), false))
+    for (const skill of (yield* scanSkillRoot(path.join(root, folder), false)).skills)
       names.push(skill.name);
   return names;
 });
@@ -410,29 +433,30 @@ export const nukoProviderConfigServers = Effect.fn("Nuko.providerConfigServers")
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const home = environment.HOME ?? "";
-  const parse = (file: string, parser: (contents: string) => ConfigServers | null) =>
-    fileSystem.readFileString(file).pipe(
-      Effect.map(parser),
-      Effect.catchReason("PlatformError", "NotFound", () =>
-        Effect.succeed<ConfigServers | null>(new Map()),
-      ),
-      Effect.orElseSucceed(() => null),
-    );
-  if (driver === "claudeAgent")
-    return yield* parse(
-      path.join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json"),
-      nukoJsonConfigServers,
-    );
-  if (driver === "codex")
-    return yield* parse(
-      path.join(environment.CODEX_HOME ?? path.join(home, ".codex"), "config.toml"),
-      nukoCodexConfigServers,
-    );
-  if (driver === "cursor")
-    return yield* parse(path.join(home, ".cursor", "mcp.json"), nukoJsonConfigServers);
-  return new Map() as ConfigServers;
+  const file = nukoProviderConfigFile(driver, environment, path.join);
+  if (file === undefined) return new Map() as ConfigServers;
+  const parser = driver === "codex" ? nukoCodexConfigServers : nukoJsonConfigServers;
+  return yield* fileSystem.readFileString(file).pipe(
+    Effect.map(parser),
+    Effect.catch((error) =>
+      Effect.succeed<ConfigServers | null>(notThere(error) ? new Map() : null),
+    ),
+  );
 });
+
+/** The file holding one provider's own MCP config on this machine, for those Nuko reads. */
+export function nukoProviderConfigFile(
+  driver: string | null,
+  environment: NodeJS.ProcessEnv,
+  join: (...parts: ReadonlyArray<string>) => string,
+): string | undefined {
+  const home = environment.HOME ?? "";
+  if (driver === "claudeAgent") return join(environment.CLAUDE_CONFIG_DIR ?? home, ".claude.json");
+  if (driver === "codex")
+    return join(environment.CODEX_HOME ?? join(home, ".codex"), "config.toml");
+  if (driver === "cursor") return join(home, ".cursor", "mcp.json");
+  return undefined;
+}
 
 /** The home skill folders each provider reads by itself. */
 export function nukoProviderSkillRoots(
@@ -462,18 +486,25 @@ export function nukoProviderSkillRoots(
   }
 }
 
-/** Skills in the given folders, the first folder's copy winning a shared name. */
+/**
+ * Skills in the given folders, the first folder's copy winning a shared name, and the paths there
+ * that can't be read.
+ */
 export const nukoSkillFolders = Effect.fn("Nuko.skillFolders")(function* (
   roots: ReadonlyArray<string>,
   /** Cursor and OpenCode name a skill by its folder; the frontmatter name is only a label. */
   namedByFolder = false,
 ) {
   const skills: NukoFoundSkill[] = [];
-  for (const root of new Set(roots))
-    for (const skill of yield* scanSkillRoot(root, namedByFolder))
+  const unreadable: string[] = [];
+  for (const root of new Set(roots)) {
+    const scanned = yield* scanSkillRoot(root, namedByFolder);
+    unreadable.push(...scanned.unreadable);
+    for (const skill of scanned.skills)
       if (!skills.some((other) => other.name.toLowerCase() === skill.name.toLowerCase()))
         skills.push(skill);
-  return skills;
+  }
+  return { skills, unreadable };
 });
 
 export class NukoSkillOutsideFolderError extends Schema.TaggedError<NukoSkillOutsideFolderError>()(

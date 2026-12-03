@@ -75,8 +75,8 @@ export interface NukoToolInventory {
   readonly machineServers: ReadonlyArray<string>;
   /** MCP servers only other providers' configs on this machine define; Nuko adds them. */
   readonly otherMachineServers: ReadonlyMap<string, NukoOtherServer>;
-  /** A provider's MCP config here is there but can't be read or parsed, so it may name any. */
-  readonly machineConfigUnreadable?: boolean | undefined;
+  /** Sources here that are there but can't be read, so they may hold any name of their kind. */
+  readonly unreadable?: ReadonlyArray<NukoUnreadableSource> | undefined;
   /** Nuko's own MCP settings, secrets filled in. */
   readonly nukoServers: Readonly<Record<string, McpServerConfig>>;
   /** Keyed by `environmentId/projectId`. Absent: not on this machine. Null: gone or unreadable. */
@@ -89,6 +89,14 @@ export interface NukoToolInventory {
   readonly serverReports?: ReadonlyMap<string, NukoServerReport> | undefined;
   /** Skills switched off in the settings of the project the session works in. */
   readonly disabledSkills?: ReadonlyArray<string> | undefined;
+}
+
+/** A source of skills or of servers that Nuko could not read here, and what it could not read. */
+export interface NukoUnreadableSource {
+  readonly kind: "skill" | "mcpServer";
+  readonly from: NukoBotToolSource;
+  /** As the user finds it: a file or folder, a project, or Nuko's settings. */
+  readonly what: string;
 }
 
 /** A provider's report on one of a Bot's servers, kept until it connects or the user tries again. */
@@ -1042,21 +1050,25 @@ export interface NukoPlacedBotTools {
     readonly where: string;
     readonly note: string;
   }>;
-  /** Names under more than one other source, with each candidate; null when none. */
-  readonly ambiguous: string | null;
+  /**
+   * Why some names can't be placed: more than one other source has one, with each candidate, or a
+   * source that may have it can't be read. Null when every name is placed; nothing saves otherwise.
+   */
+  readonly refusal: string | null;
 }
 
 /**
  * Each skill or server name that is not under the source it was given, moved to the one other
  * source on this machine that has it: machine, Nuko's settings, or a project the inventory read.
- * A name under several other sources stays, and `ambiguous` lists them.
+ * A name under several other sources, or one that a source Nuko can't read may hold, is not
+ * placed, and `refusal` says why.
  */
 export function nukoPlaceBotTools(
   tools: NukoBotTools,
   inventory: NukoToolInventory,
 ): NukoPlacedBotTools {
   const moved: Array<NukoPlacedBotTools["moved"][number]> = [];
-  const ambiguous: string[] = [];
+  const refusals: string[] = [];
   const projects = [...inventory.projects].flatMap(([key, project]) => {
     if (project == null) return [];
     const [environmentId, projectId] = splitKey(key);
@@ -1098,24 +1110,31 @@ export function nukoPlaceBotTools(
         ...projects.filter(({ project }) => project.servers.has(name)).map(({ from }) => from),
       ];
     };
+    const what = kind === "skill" ? "skill" : "MCP server";
+    // Any of these may hold a name no lookup sees, so a name missing from its source stays unplaced.
+    const unreadable = (inventory.unreadable ?? [])
+      .filter((source) => source.kind === kind)
+      .map((source) => source.what);
     const out: NukoBotToolRef[] = [];
     for (const ref of refs) {
       const found = sources(ref.name);
       const sameSource = (from: NukoBotToolSource) =>
         nukoSameToolRef({ name: ref.name, from }, ref);
-      // A project on another machine or one that can't be read here can't be judged here, nor can
-      // a server named from a source whose config file is there but unreadable.
-      const named = projectOf(ref.from);
-      const unknown =
-        (ref.from.kind === "project" &&
-          (named == null || (kind === "mcpServer" && named.mcpJsonServers === null))) ||
-        (kind === "mcpServer" &&
-          ref.from.kind === "machine" &&
-          inventory.machineConfigUnreadable === true);
       let placed = ref;
-      if (!unknown && !found.some(sameSource)) {
-        const what = kind === "skill" ? "skill" : "MCP server";
-        if (found.length === 1) {
+      if (!found.some(sameSource)) {
+        const offMachine =
+          ref.from.kind === "project" &&
+          (ref.from.project.environmentId !== inventory.environmentId ||
+            !inventory.projects.has(nukoProjectKey(ref.from.project)));
+        const blockers = [
+          ...(offMachine ? [`${labelOf(ref.from)}, which is not on this machine`] : []),
+          ...unreadable,
+        ];
+        if (blockers.length > 0) {
+          refusals.push(
+            `Nuko can't tell where the ${what} ${ref.name} is: it is not in ${labelOf(ref.from)} as far as Nuko can read, and Nuko can't read ${blockers.join("; ")}, which may have it. Fix ${blockers.length === 1 ? "that" : "those"} and add it again.`,
+          );
+        } else if (found.length === 1) {
           placed = { name: ref.name, from: found[0]! };
           const where = `It is not in ${labelOf(ref.from)}; it is in ${labelOf(placed.from)}`;
           moved.push({
@@ -1126,7 +1145,7 @@ export function nukoPlaceBotTools(
             note: `${where}, so it is saved from there.`,
           });
         } else if (found.length > 1) {
-          ambiguous.push(
+          refusals.push(
             `The ${what} ${ref.name} is not in ${labelOf(ref.from)}, and more than one other place has it: ${found.map(labelOf).join("; ")}. Name the one you mean with from (and projectId for a project).`,
           );
         }
@@ -1144,7 +1163,7 @@ export function nukoPlaceBotTools(
       ...(mcpServers === undefined ? {} : { mcpServers }),
     },
     moved,
-    ambiguous: ambiguous.length === 0 ? null : ambiguous.join("\n"),
+    refusal: refusals.length === 0 ? null : refusals.join("\n"),
   };
 }
 

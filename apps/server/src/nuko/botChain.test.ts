@@ -378,9 +378,14 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
         Effect.orElseSucceed(() => undefined),
       ),
       homeSkills: () => Effect.succeed([]),
+      tell: () => Effect.void,
     };
-    deferred.add(id, { add: { mcpServers: [server("sentry")] } });
-    const chief = deferred.add(id, { add: { mcpServers: [server("behest")] } });
+    deferred.add(id, { add: { mcpServers: [server("sentry")] } }, id);
+    const chief = deferred.add(
+      id,
+      { add: { mcpServers: [server("behest")] } },
+      ThreadId.make("chief"),
+    );
     yield* Effect.all(
       [
         deferred.save(id, saveTarget),
@@ -408,9 +413,11 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
       [server("sentry"), server("behest"), server("github")],
     );
     // One more server than a Bot may name is refused for good, with the reason, and not left queued.
-    const tooMany = deferred.add(id, {
-      add: { mcpServers: Array.from({ length: 18 }, (_, index) => server(`extra-${index}`)) },
-    });
+    const tooMany = deferred.add(
+      id,
+      { add: { mcpServers: Array.from({ length: 18 }, (_, index) => server(`extra-${index}`)) } },
+      id,
+    );
     yield* deferred.save(id, saveTarget);
     assert.strictEqual(tooMany.refused, "A Bot names at most 20 MCP servers.");
     assert.deepEqual(deferred.queued(id), []);

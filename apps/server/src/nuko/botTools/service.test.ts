@@ -747,6 +747,22 @@ it.effect("blocks a server added to the home .mcp.json after a cached lookup", (
   ),
 );
 
+it.effect("places no name while its home project's .mcp.json can't be read", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* homeProject([], "{ not json");
+        const placed = yield* service.placeNames(
+          { mcpServers: [{ name: "linear", from: { kind: "machine" } }] },
+          { threadId: current.id },
+        );
+        assert.deepStrictEqual(placed.moved, []);
+        assert.include(placed.refusal ?? "", "Nuko can't read project acme/app's .mcp.json");
+      }),
+    ),
+  ),
+);
+
 it.effect(
   "switches a Bot's skills with its home project's settings, not the scratch project's",
   () =>

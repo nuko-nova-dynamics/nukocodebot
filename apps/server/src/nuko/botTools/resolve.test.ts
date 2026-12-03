@@ -9,6 +9,7 @@ import {
   nukoCodexConfigServers,
   nukoJsonConfigServers,
   nukoMcpJsonTransport,
+  nukoProjectInventory,
   nukoReadSkillFolder,
   nukoRelocateStdio,
   nukoSkillFolders,
@@ -99,7 +100,7 @@ describe("nukoPlaceBotTools", () => {
       },
       inventory(),
     );
-    expect(placed.ambiguous).toBeNull();
+    expect(placed.refusal).toBeNull();
     expect(placed.tools).toEqual({
       skills: [{ name: "deploy", from: fromApp }],
       mcpServers: [
@@ -138,38 +139,120 @@ describe("nukoPlaceBotTools", () => {
       }),
     );
     expect(placed.moved).toEqual([]);
-    expect(placed.ambiguous).toBe(
+    expect(placed.refusal).toBe(
       "The MCP server linear is not in this machine, and more than one other place has it: Nuko's MCP settings; project acme/app (projectId app). Name the one you mean with from (and projectId for a project).",
     );
   });
 
-  it("leaves names that are where they say, found nowhere, or in a project it can't read", () => {
-    const tools: NukoBotTools = {
-      skills: [{ name: "nowhere", from: { kind: "machine" } }],
-      mcpServers: [{ name: "github", from: { kind: "project", project: remote } }],
-    };
-    expect(nukoPlaceBotTools(tools, inventory())).toEqual({ tools, moved: [], ambiguous: null });
+  it("leaves names that are where they say, or found nowhere", () => {
+    const tools: NukoBotTools = { skills: [{ name: "nowhere", from: { kind: "machine" } }] };
+    expect(nukoPlaceBotTools(tools, inventory())).toEqual({ tools, moved: [], refusal: null });
     expect(nukoPlaceBotTools(everything, inventory())).toEqual({
       tools: everything,
       moved: [],
-      ambiguous: null,
+      refusal: null,
     });
-    // An unreadable .mcp.json may name the server, so the machine's copy does not replace it.
-    const firecrawl = { mcpServers: [{ name: "firecrawl", from: fromApp }] };
-    const unreadable = inventory({
-      projects: new Map([[nukoProjectKey(app), { ...appInventory, mcpJsonServers: null }]]),
+  });
+
+  const lib = { environmentId: here, projectId: ProjectId.make("lib") };
+  const fromLib = { kind: "project", project: lib } as const;
+  const libInventory: NukoProjectInventory = {
+    title: "acme/lib",
+    root: "/work/lib",
+    skills: [],
+    servers: new Map(),
+    mcpJsonServers: [],
+  };
+  const machine = { kind: "machine" } as const;
+  const nuko = { kind: "nuko" } as const;
+  const withLib = (project: NukoProjectInventory | null) =>
+    new Map([
+      [nukoProjectKey(app), appInventory],
+      [nukoProjectKey(lib), project],
+    ]);
+  // deploy is in project app, github in Nuko's settings, linear in project app: each one is found
+  // in a readable source other than the one named, which would move it if nothing else might hold it.
+  it.each([
+    {
+      source: "a machine skill folder",
+      unreadable: [{ kind: "skill", from: machine, what: "/home/u/.claude/skills" }],
+      elsewhere: { skills: [{ name: "deploy", from: fromLib }] },
+      named: { skills: [{ name: "deploy", from: machine }] },
+    },
+    {
+      source: "a provider's MCP config",
+      unreadable: [{ kind: "mcpServer", from: machine, what: "Codex's MCP config" }],
+      elsewhere: { mcpServers: [{ name: "github", from: fromApp }] },
+      named: { mcpServers: [{ name: "github", from: machine }] },
+    },
+    {
+      source: "Nuko's MCP settings",
+      unreadable: [{ kind: "mcpServer", from: nuko, what: "Nuko's MCP settings" }],
+      overrides: { nukoServers: {} },
+      elsewhere: { mcpServers: [{ name: "linear", from: machine }] },
+      named: { mcpServers: [{ name: "linear", from: nuko }] },
+    },
+    {
+      source: "a project's skill folder",
+      unreadable: [{ kind: "skill", from: fromLib, what: "project acme/lib's .claude/skills" }],
+      elsewhere: { skills: [{ name: "deploy", from: machine }] },
+      named: { skills: [{ name: "deploy", from: fromLib }] },
+    },
+    {
+      source: "a project's .mcp.json",
+      unreadable: [{ kind: "mcpServer", from: fromLib, what: "project acme/lib's .mcp.json" }],
+      elsewhere: { mcpServers: [{ name: "github", from: machine }] },
+      named: { mcpServers: [{ name: "github", from: fromLib }] },
+    },
+    {
+      source: "a whole project",
+      unreadable: [
+        { kind: "skill", from: fromLib, what: "project lib" },
+        { kind: "mcpServer", from: fromLib, what: "project lib" },
+      ],
+      projects: withLib(null),
+      elsewhere: {
+        skills: [{ name: "deploy", from: machine }],
+        mcpServers: [{ name: "github", from: machine }],
+      },
+      named: { skills: [{ name: "deploy", from: fromLib }] },
+    },
+  ] as const)(
+    "moves no name while $source can't be read, and says which",
+    ({ unreadable, elsewhere, named, ...rest }) => {
+      const here = inventory({
+        projects: "projects" in rest ? rest.projects : withLib(libInventory),
+        ...("overrides" in rest ? rest.overrides : {}),
+        unreadable,
+      });
+      // Whether the unreadable source is another one that may have it, or the one it was named from.
+      for (const tools of [elsewhere, named] as ReadonlyArray<NukoBotTools>) {
+        const placed = nukoPlaceBotTools(tools, here);
+        expect(placed.tools).toEqual(tools);
+        expect(placed.moved).toEqual([]);
+        const lines = placed.refusal?.split("\n") ?? [];
+        expect(lines).toHaveLength((tools.skills?.length ?? 0) + (tools.mcpServers?.length ?? 0));
+        for (const line of lines)
+          expect(line).toContain(`Nuko can't read ${unreadable[0].what}, which may have it.`);
+      }
+    },
+  );
+
+  it("still places a name its own source has, or one no unreadable source of its kind may hold", () => {
+    const here = inventory({
+      unreadable: [{ kind: "skill", from: machine, what: "/home/u/.claude/skills" }],
     });
-    expect(nukoPlaceBotTools(firecrawl, unreadable)).toEqual({
-      tools: firecrawl,
-      moved: [],
-      ambiguous: null,
-    });
-    // So may a provider's own config that does not parse, for a server named from the machine.
-    const github = { mcpServers: [{ name: "github", from: { kind: "machine" as const } }] };
-    expect(nukoPlaceBotTools(github, inventory({ machineConfigUnreadable: true }))).toEqual({
-      tools: github,
-      moved: [],
-      ambiguous: null,
+    const placed = nukoPlaceBotTools(
+      {
+        skills: [{ name: "land", from: machine }],
+        mcpServers: [{ name: "github", from: machine }],
+      },
+      here,
+    );
+    expect(placed.refusal).toBeNull();
+    expect(placed.tools).toEqual({
+      skills: [{ name: "land", from: machine }],
+      mcpServers: [{ name: "github", from: nuko }],
     });
   });
 });
@@ -1226,12 +1309,54 @@ it.effect("names a skill by its folder where the provider does (Cursor, OpenCode
       path.join(root, "review", "SKILL.md"),
       "---\nname: Review changes\n---\nBody",
     );
-    expect((yield* nukoSkillFolders([root])).map((skill) => skill.name)).toEqual([
+    expect((yield* nukoSkillFolders([root])).skills.map((skill) => skill.name)).toEqual([
       "Review changes",
     ]);
-    expect((yield* nukoSkillFolders([root], true)).map((skill) => skill.name)).toEqual(["review"]);
+    expect((yield* nukoSkillFolders([root], true)).skills.map((skill) => skill.name)).toEqual([
+      "review",
+    ]);
     yield* fs.remove(root, { recursive: true });
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+// Root reads through any mode, so the folders below are only unreadable to another user.
+it.effect.skipIf(process.getuid?.() === 0)(
+  "reports each skill folder, SKILL.md and project file that is there but can't be read",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectory({ prefix: "nuko-unreadable-" });
+      const locked = path.join(root, "locked");
+      yield* fs.makeDirectory(locked);
+      const open = path.join(root, "open");
+      for (const name of ["ok", "hidden"]) {
+        yield* fs.makeDirectory(path.join(open, name), { recursive: true });
+        yield* fs.writeFileString(path.join(open, name, "SKILL.md"), `---\nname: ${name}\n---\n`);
+      }
+      const project = path.join(root, "project");
+      yield* fs.makeDirectory(path.join(project, ".claude"), { recursive: true });
+      yield* fs.symlink(locked, path.join(project, ".claude", "skills"));
+      yield* fs.writeFileString(path.join(project, ".mcp.json"), "{ not json");
+      yield* fs.chmod(locked, 0o000);
+      yield* fs.chmod(path.join(open, "hidden", "SKILL.md"), 0o000);
+      const found = yield* nukoSkillFolders([locked, open, path.join(root, "missing")]).pipe(
+        Effect.ensuring(fs.chmod(locked, 0o755).pipe(Effect.ignore)),
+      );
+      expect(found.skills.map((skill) => skill.name)).toEqual(["ok"]);
+      expect(found.unreadable).toEqual([locked, path.join(open, "hidden", "SKILL.md")]);
+      yield* fs.chmod(locked, 0o000);
+      const read = yield* nukoProjectInventory(
+        { projectId: "p", title: "acme/p", workspaceRoot: project } as never,
+        undefined,
+      ).pipe(Effect.ensuring(fs.chmod(locked, 0o755).pipe(Effect.ignore)));
+      expect(read?.unreadable).toEqual([
+        { kind: "skill", what: "project acme/p's .claude/skills" },
+        { kind: "mcpServer", what: "project acme/p's .mcp.json" },
+      ]);
+      yield* fs.chmod(path.join(open, "hidden", "SKILL.md"), 0o644);
+      yield* fs.remove(root, { recursive: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 describe("reading a carried skill", () => {
@@ -1256,7 +1381,7 @@ describe("reading a carried skill", () => {
       const refused = yield* nukoReadSkillFolder(linked).pipe(Effect.flip);
       expect(String(refused)).toContain("outside its folder");
       // Discovery keeps it for Claude, which follows the link, and marks it so Nuko won't carry it.
-      const found = yield* nukoSkillFolders([root]);
+      const found = (yield* nukoSkillFolders([root])).skills;
       expect(found.map((skill) => [skill.folder, skill.linkedOutside === true])).toEqual([
         ["linked", true],
         ["release", false],

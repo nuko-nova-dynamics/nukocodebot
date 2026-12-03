@@ -8,6 +8,8 @@ import {
   NukoBotToolChoice,
   type NukoBotToolRef,
   type NukoBotTools,
+  type NukoBotToolsChange,
+  nukoBotToolsEmpty,
   nukoIsBot,
   nukoReportsTo,
   nukoSameProject,
@@ -28,7 +30,12 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCheckProjectExists } from "../botProjectsTool.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
-import { NukoDeferredBotTools, nukoHomeSkillsHere, nukoToolsWithQueued } from "./deferred.ts";
+import {
+  NukoDeferredBotTools,
+  nukoHomeSkillsHere,
+  nukoToolsRefusalTeller,
+  nukoToolsWithQueued,
+} from "./deferred.ts";
 import { nukoHomeSkillClash } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 
@@ -134,7 +141,8 @@ export const nukoRefuseHomeSkillClash = Effect.fn("Nuko.refuseHomeSkillClash")(f
 
 /**
  * The names with each one missing under its source saved from the one other source here that has
- * it; refused when several others have it. Unchanged when the lookup can't run.
+ * it; refused when several others have it, when a source that may have it can't be read, or when
+ * the lookup can't run. Unchanged on a server without the lookup.
  */
 export const nukoPlaceToolNames = Effect.fn("Nuko.placeToolNames")(function* (
   names: NukoBotTools,
@@ -142,23 +150,42 @@ export const nukoPlaceToolNames = Effect.fn("Nuko.placeToolNames")(function* (
   home: NukoBotProject | undefined,
 ) {
   const service = yield* Effect.serviceOption(NukoBotToolsService);
-  if (Option.isNone(service)) return { tools: names, moved: [], leftToHome: false };
-  const placed = yield* service.value.placeNames(names, bot).pipe(Effect.option);
-  if (Option.isNone(placed)) return { tools: names, moved: [], leftToHome: false };
-  if (placed.value.ambiguous !== null) return yield* failure(placed.value.ambiguous);
+  if (Option.isNone(service)) return { tools: names, moved: [], replaced: {}, leftToHome: false };
+  const placed = yield* service.value
+    .placeNames(names, bot)
+    .pipe(
+      Effect.mapError(() =>
+        failure(
+          "Nuko could not look up where these names are on this machine, so it saved none of them. Try again.",
+        ),
+      ),
+    );
+  if (placed.refusal !== null) return yield* failure(placed.refusal);
   // A skill found only in the home project comes along by itself, so it is not saved as a pick.
   const fromHome = (from: NukoBotToolRef["from"]) =>
     home !== undefined && from.kind === "project" && nukoSameProject(from.project, home);
-  const toHome = placed.value.moved.filter((one) => one.kind === "skill" && fromHome(one.from));
-  const skills = (placed.value.tools.skills ?? []).filter(
+  const toHome = placed.moved.filter((one) => one.kind === "skill" && fromHome(one.from));
+  const skills = (placed.tools.skills ?? []).filter(
     (ref) => !(fromHome(ref.from) && toHome.some((one) => one.name === ref.name)),
   );
-  const { skills: _skills, ...rest } = placed.value.tools;
+  const { skills: _skills, ...rest } = placed.tools;
+  const tools: NukoBotTools = skills.length === 0 ? rest : { ...rest, skills };
+  const notKept = (
+    given: ReadonlyArray<NukoBotToolRef> | undefined,
+    kept: ReadonlyArray<NukoBotToolRef> | undefined,
+  ) => (given ?? []).filter((ref) => !(kept ?? []).some((other) => nukoSameToolRef(other, ref)));
+  const replacedSkills = notKept(names.skills, tools.skills);
+  const replacedServers = notKept(names.mcpServers, tools.mcpServers);
   return {
-    tools: skills.length === 0 ? rest : { ...rest, skills },
+    tools,
+    /** Names as given that were saved from elsewhere or left to the home, so a saved one is stale. */
+    replaced: {
+      ...(replacedSkills.length === 0 ? {} : { skills: replacedSkills }),
+      ...(replacedServers.length === 0 ? {} : { mcpServers: replacedServers }),
+    } satisfies NukoBotTools,
     /** Skills were left out because `home` gives them, which holds only while it is the home. */
     leftToHome: toHome.length > 0,
-    moved: placed.value.moved.map((one) =>
+    moved: placed.moved.map((one) =>
       toHome.includes(one)
         ? {
             ...one,
@@ -320,23 +347,21 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
     if (target === null || !nukoIsBot(target))
       return yield* failure(`Bot ${targetId} could not be read.`);
     const given = yield* nukoToolNamesFromParameters(scope, input, input.action === "add");
-    let names: NukoBotTools = given;
-    let whenHome: NukoBotProject | null | undefined;
+    let edit: NukoBotToolsChange = { remove: given };
     if (input.action === "add") {
       const home = target.botConfig.homeProject;
       const placed = yield* nukoPlaceToolNames(given, { threadId: targetId }, home);
-      names = placed.tools;
       moved = placed.moved;
-      if (placed.leftToHome) whenHome = home ?? null;
+      edit = {
+        add: placed.tools,
+        // A saved pick of a name found elsewhere is the stale one, so it goes in the same save.
+        ...(nukoBotToolsEmpty(placed.replaced) ? {} : { remove: placed.replaced }),
+        ...(placed.leftToHome ? { whenHome: home ?? null } : {}),
+      };
     }
-    const edit = {
-      ...(input.action === "add" ? { add: names } : { remove: names }),
-      ...(whenHome === undefined ? {} : { whenHome }),
-    };
     // Queued before the save is tried, so a turn that ends at any point from here finds it. The
     // save checks it against the Bot as saved then, and a Bot in a turn saves it when that ends.
-    const change = deferred.add(targetId, edit);
-    yield* deferred.save(targetId, {
+    const { item, refused } = yield* deferred.request(targetId, edit, callerId, {
       dispatch: threads.dispatch,
       read: threads.getThreadShell(targetId).pipe(
         Effect.map((thread) =>
@@ -347,9 +372,10 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
         Effect.orElseSucceed(() => undefined),
       ),
       homeSkills: yield* nukoHomeSkillsHere(scope.environmentId),
+      tell: nukoToolsRefusalTeller(threads),
     });
-    if (change.refused !== undefined) return yield* failure(change.refused);
-    if (deferred.queued(targetId).includes(change)) draft = (yield* willHave) ?? {};
+    if (refused !== undefined) return yield* failure(refused);
+    if (deferred.queued(targetId).includes(item)) draft = (yield* willHave) ?? {};
   } else if (deferred.queued(targetId).length > 0) {
     draft = yield* willHave;
   }

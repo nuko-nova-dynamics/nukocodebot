@@ -18,7 +18,11 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { nukoBotRoster } from "./botRoster.ts";
-import { NukoDeferredBotTools, nukoHomeSkillsHere } from "./botTools/deferred.ts";
+import {
+  NukoDeferredBotTools,
+  nukoHomeSkillsHere,
+  type NukoToolsSaveTarget,
+} from "./botTools/deferred.ts";
 
 /**
  * The project whose folders an event moves: deleted, or given a new root or tracked folders. A
@@ -45,6 +49,9 @@ type Dispatch = Orchestrator.OrchestratorV2["Service"]["dispatch"];
 export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
   projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "listBots" | "findThread">,
   dispatch: Dispatch,
+  /** Tells a Bot that its waiting tool change was refused; logged only without it. */
+  tellRefusal: NukoToolsSaveTarget<unknown>["tell"] = (refusal) =>
+    Effect.logWarning("A waiting tool change was refused.", { refusal }),
 ) {
   // In memory: a restart ends every provider session anyway.
   const pending = new Set<ThreadId>();
@@ -88,6 +95,7 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
               Effect.orElseSucceed(() => undefined),
             ),
             homeSkills,
+            tell: tellRefusal,
           })
           .pipe(Effect.ignoreCause({ log: true }));
   const onRunSettled = (event: MilestoneEvent) =>
