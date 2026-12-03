@@ -2379,14 +2379,15 @@ export const make = Effect.gen(function* () {
                     ),
                   )
                 : Effect.succeed(false);
-            return pinnedHead(project, input, "runAction").pipe(
-              Effect.flatMap((expectedHeadSha) =>
+            return pinnedChangeRequest(project, input, "runAction").pipe(
+              Effect.flatMap((pinned) =>
                 Effect.map(mergeSettings, (removeAgentCreditsOnMerge) => ({
-                  expectedHeadSha,
+                  pinned,
+                  expectedHeadSha: pinned?.headSha,
                   removeAgentCreditsOnMerge,
                 })),
               ),
-              Effect.flatMap(({ expectedHeadSha, removeAgentCreditsOnMerge }) =>
+              Effect.flatMap(({ pinned, expectedHeadSha, removeAgentCreditsOnMerge }) =>
                 project.api
                   .runAction({
                     cwd: project.project.workspaceRoot,
@@ -2419,9 +2420,18 @@ export const make = Effect.gen(function* () {
                           ? input.repository.trim()
                           : project.repository,
                       summary:
-                        value === undefined || input.stackNumber !== undefined
-                          ? undefined
-                          : toSummary(project, value, observedAt, true),
+                        // A host that confirms a merge without the change request: the pinned
+                        // read before the merge, now merged.
+                        value === "merged"
+                          ? pinned === undefined
+                            ? undefined
+                            : {
+                                ...toSummary(project, pinned, observedAt),
+                                state: "merged" as const,
+                              }
+                          : value === undefined || input.stackNumber !== undefined
+                            ? undefined
+                            : toSummary(project, value, observedAt, true),
                     })),
                   ),
               ),
@@ -2451,7 +2461,18 @@ export const make = Effect.gen(function* () {
     project: SupportedProject,
     input: { readonly number: number; readonly expectedHeadSha?: string | undefined },
     operation: string,
-  ): Effect.Effect<string | undefined, PullRequestError> => {
+  ): Effect.Effect<string | undefined, PullRequestError> =>
+    pinnedChangeRequest(project, input, operation).pipe(Effect.map((pinned) => pinned?.headSha));
+
+  /** The change request read to pin its head, when the caller expects one. */
+  const pinnedChangeRequest = (
+    project: SupportedProject,
+    input: { readonly number: number; readonly expectedHeadSha?: string | undefined },
+    operation: string,
+  ): Effect.Effect<
+    (ProviderChangeRequestDetail & { readonly headSha: string }) | undefined,
+    PullRequestError
+  > => {
     const expected = input.expectedHeadSha;
     return expected === undefined
       ? Effect.undefined
@@ -2466,7 +2487,7 @@ export const make = Effect.gen(function* () {
             Effect.mapError(toPullRequestError(operation)),
             Effect.flatMap((current) =>
               typeof current.headSha === "string" && isHeadSha(current.headSha, expected)
-                ? Effect.succeed(current.headSha)
+                ? Effect.succeed({ ...current, headSha: current.headSha })
                 : Effect.fail(
                     new PullRequestOperationError({
                       operation,

@@ -2076,6 +2076,37 @@ it.effect("returns the host's merged reply as a summary and trusts it without an
   }),
 );
 
+it.effect("reports a stack merge the host confirmed even when no read follows it", () =>
+  Effect.gen(function* () {
+    const base = fakePullRequestProvider(SourceControlProviderKind.make("github"));
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        {
+          ...base,
+          capabilities: { ...base.capabilities, stackActions: true },
+          getChangeRequest: () =>
+            Effect.succeed({ ...changeRequest(3, "2026-07-01T00:00:00Z"), headSha: "ccc" }),
+          getChangeRequestSummary: () => Effect.fail(requestFailed),
+          runAction: () => Effect.succeed("merged" as const),
+        },
+      ],
+    });
+    const result = yield* service.runAction({
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 3,
+      action: "merge",
+      expectedHeadSha: "ccc",
+      stackNumber: 50,
+      expectedStackHeads: [{ number: 3, headSha: "ccc" }],
+      replyWithSummary: true,
+    });
+    assert.strictEqual(result?.number, 3);
+    assert.strictEqual(result?.state, "merged");
+  }),
+);
+
 it.effect("refreshes every reader before a queued merge confirmation finishes", () =>
   Effect.gen(function* () {
     const confirmationStarted = yield* Deferred.make<void>();
