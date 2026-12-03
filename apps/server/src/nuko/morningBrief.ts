@@ -6,12 +6,14 @@ import {
   type RoutineError,
   type RoutineResult,
   type ScheduledTaskId,
+  type OrchestrationV2AppThread,
   type ThreadId,
   type ThreadPullRequestLink,
   nukoChief,
 } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import { parseUrl } from "@t3tools/shared/url";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -209,6 +211,36 @@ const WORK_PR_BUDGET_MS = 15_000;
 type WorkLink = Pick<ThreadPullRequestLink, "url" | "snapshot">;
 const GITHUB_PULL = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+\/?$/;
 
+/**
+ * The pull requests a thread shows: its visible links; with none, its branch's pull request unless
+ * a link (an unlink tombstone too) names it; with no links at all, the older single link.
+ */
+export const threadWorkLinks = (
+  thread: Pick<
+    OrchestrationV2AppThread,
+    "pullRequests" | "linkedPullRequest" | "branchPullRequest"
+  > | null,
+): ReadonlyArray<WorkLink> => {
+  const all = thread?.pullRequests ?? [];
+  const visible = visibleThreadPullRequests(all);
+  if (visible.length > 0) return visible;
+  const branch = thread?.branchPullRequest;
+  const branchHost = branch == null ? undefined : parseUrl(branch.url)?.host;
+  const branchNamed =
+    branch != null &&
+    all.some(
+      (link) =>
+        link.number === branch.number &&
+        link.repository.toLowerCase() === branch.repository.toLowerCase() &&
+        parseUrl(link.url)?.host === branchHost,
+    );
+  const legacy = [
+    ...(all.length === 0 && thread?.linkedPullRequest != null ? [thread.linkedPullRequest] : []),
+    ...(branch != null && !branchNamed ? [branch] : []),
+  ];
+  return [...new Map(legacy.map((link) => [link.url, { url: link.url, snapshot: null }])).values()];
+};
+
 /** A linked pull request's state now, from GitHub; the thread's last sync when GitHub fails. */
 const readWorkPullRequests = Effect.fn("NukoMorningBrief.readWorkPullRequests")(function* (
   projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "findThread">,
@@ -222,15 +254,8 @@ const readWorkPullRequests = Effect.fn("NukoMorningBrief.readWorkPullRequests")(
     const thread = yield* projections
       .findThread(item.threadId)
       .pipe(Effect.orElseSucceed(() => null));
-    const links = new Map<string, WorkLink>();
-    for (const link of visibleThreadPullRequests(thread?.pullRequests ?? []))
-      links.set(link.url, link);
-    // Older threads name their pull request only here, with no synced state.
-    for (const link of [thread?.linkedPullRequest, thread?.branchPullRequest]) {
-      if (link != null && !links.has(link.url))
-        links.set(link.url, { url: link.url, snapshot: null });
-    }
-    if (links.size > 0) linked.set(item.id, [...links.values()]);
+    const links = threadWorkLinks(thread);
+    if (links.length > 0) linked.set(item.id, links);
   }
   const gh = yield* NukoGh;
   const seen = new Map<string, WorkPullRequest | null>();
@@ -475,13 +500,10 @@ const openPullRequestLines = (facts: MorningBriefFacts): ReadonlyArray<string> =
   const more = read.total - read.open.length;
   return [
     "",
-    section(
-      `Open PRs right now (Julio's, read from GitHub at ${facts.now}${more > 0 ? "" : "; one of his not listed here is merged or closed"}):`,
-      [
-        ...read.open.map((pr) => `- ${pr.url}, ${pr.state} (${pr.why})`),
-        ...(more > 0 ? [`- And ${more} more not listed.`] : []),
-      ],
-    ),
+    section(`Open PRs right now (Julio's, read from GitHub at ${facts.now}):`, [
+      ...read.open.map((pr) => `- ${pr.url}, ${pr.state} (${pr.why})`),
+      ...(more > 0 ? [`- And ${more} more not listed.`] : []),
+    ]),
   ];
 };
 

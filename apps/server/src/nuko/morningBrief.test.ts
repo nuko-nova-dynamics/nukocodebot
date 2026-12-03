@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -15,6 +15,7 @@ import {
   morningBriefRunText,
   morningBriefText,
   nukoBriefReadsMail,
+  threadWorkLinks,
   BRIEF_MAIL_NEEDS_CLAUDE,
   withNewBuild,
 } from "./morningBrief.ts";
@@ -306,6 +307,38 @@ it.effect("shows work whose pull request merged as merged, beside the PRs open r
       );
     },
   );
+});
+
+it("checks the pull requests a thread shows, never one it unlinked", () => {
+  const ref = (number: number) => ({
+    projectId: ProjectId.make("project:acme"),
+    repository: "acme/app",
+    number,
+    url: `https://github.com/acme/app/pull/${number}`,
+  });
+  const link = (number: number, source: "created" | "stack-dismissed") => ({
+    host: "github.com",
+    repository: "acme/app",
+    number,
+    // An unlink keeps the URL it was linked through.
+    url: `https://github.com/acme/app/pull/${number}${source === "stack-dismissed" ? "/files" : ""}`,
+    source,
+    linkedAt: "2026-12-02T20:00:00.000Z",
+    snapshot: null,
+    stack: null,
+  });
+  const urls = (thread: Parameters<typeof threadWorkLinks>[0]) =>
+    threadWorkLinks(thread).map((pr) => pr.url);
+  assert.deepStrictEqual(
+    urls({ pullRequests: [link(7, "stack-dismissed")], branchPullRequest: ref(7) }),
+    [],
+    "an unlinked branch pull request stays unlinked",
+  );
+  assert.deepStrictEqual(urls({ pullRequests: [], branchPullRequest: ref(8) }), [ref(8).url]);
+  assert.deepStrictEqual(urls({ pullRequests: [link(9, "created")], branchPullRequest: ref(8) }), [
+    link(9, "created").url,
+  ]);
+  assert.deepStrictEqual(urls({ linkedPullRequest: ref(5) }), [ref(5).url]);
 });
 
 it.effect("says on a Gap line that open pull requests could not be read when gh fails", () => {
