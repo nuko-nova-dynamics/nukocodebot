@@ -145,9 +145,8 @@ export function BotNotificationsSection(props: { threadRef: ScopedThreadRef }) {
           </div>
           <p className="text-muted-foreground text-xs">
             <T>
-              Your decisions, replies you're waiting on, failures and messages the Bot marks urgent
-              arrive on iPhone as Time Sensitive. Failures and urgent messages also come through
-              quiet hours.
+              Your decisions, failures and messages the Bot marks urgent arrive on iPhone as Time
+              Sensitive. Failures and urgent messages also come through quiet hours.
             </T>
           </p>
         </div>
