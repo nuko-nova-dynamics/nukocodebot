@@ -3000,6 +3000,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             deviceInstructionsDelivered: delivered.device,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
+            nukoSessionInstructions: turnInput.nukoSessionInstructions, // nuko:
           });
           const userText =
             interrupted === undefined

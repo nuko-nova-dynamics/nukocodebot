@@ -67,6 +67,7 @@ import { NukoBotToolsService, nukoBotSessionTools } from "../nuko/botTools/tag.t
 import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
 import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nuko:
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
+import { nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -2929,7 +2930,10 @@ export const layerWithOptions = (
           startTurn: (input) =>
             busyTurn(input, () =>
               agentFeedbackMode.pipe(
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap(
+                  (agentFeedback) =>
+                    runtime.startTurn(nukoWithSessionRules({ ...input, agentFeedback })), // nuko:
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -2938,7 +2942,8 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                    runtime.resumeTurn!(nukoWithSessionRules(input)).pipe(
+                      // nuko:
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -2948,7 +2953,8 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    runtime.compactThread!(nukoWithSessionRules(input)).pipe(
+                      // nuko:
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),

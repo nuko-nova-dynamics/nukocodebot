@@ -9,7 +9,6 @@ import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-import { withBotInstructions } from "../../bots/botInstructions.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
@@ -309,16 +308,10 @@ export const nukoTurnPrompt = Effect.fn("Nuko.turnPrompt")(function* (
   skillsNote?: string | undefined,
 ) {
   if (plainCommand) return prompt;
-  // A routine run working for a Bot gets only the note, not the Bot's rules or memory.
-  if (!nukoIsBot(thread, true))
-    return skillsNote === undefined || prompt.trim() === "" ? prompt : `${prompt}\n\n${skillsNote}`;
-  const instructed = withBotInstructions(prompt);
-  return yield* withBotMemory(
-    thread.id,
-    message,
-    history,
-    skillsNote === undefined || instructed === prompt
-      ? instructed
-      : `${instructed}\n\n${skillsNote}`,
-  );
+  // The Bot's rules ride the session's instructions (sessionRules.ts), not each turn.
+  const noted =
+    skillsNote === undefined || prompt.trim() === "" ? prompt : `${prompt}\n\n${skillsNote}`;
+  // A routine run working for a Bot gets only the note, not the Bot's memory.
+  if (!nukoIsBot(thread, true)) return noted;
+  return yield* withBotMemory(thread.id, message, history, noted);
 });

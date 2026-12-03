@@ -74,7 +74,8 @@ import { routineRunText } from "../../apps/server/src/nuko/routines/routineRunTe
 import { WorkflowToolkit } from "../../apps/server/src/mcp/toolkits/workflow/tools.ts";
 import { nukoWorkerTurnInstructions } from "../../packages/provider-core/src/nuko/workerInstructions.ts"; // nuko:
 import { nukoRenderBotTurnNote } from "../../packages/contracts/src/nuko/botTurnNote.ts"; // nuko:
-import { withBotInstructions } from "../../apps/server/src/bots/botInstructions.ts";
+import { botSessionInstructions } from "../../apps/server/src/bots/botInstructions.ts";
+import { nukoCodexRuleEntries } from "../../apps/server/src/nuko/sessionRules.ts"; // nuko:
 import {
   nukoCarriedSkillsNote,
   nukoUnavailableToolsNote,
@@ -754,6 +755,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
+  bot = false,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -768,6 +770,8 @@ const claudeQueryOptions = (
     agentFeedback,
     deviceToolsAvailable: device,
     browserToolsAvailable: browser,
+    // nuko: a Bot's rules ride its system prompt, as each Bot session's do.
+    ...(bot ? { nukoSessionInstructions: botSessionInstructions() } : {}),
   };
   return makeClaudeQueryOptions(input);
 };
@@ -778,8 +782,9 @@ export const t3SystemAppend = (
   device = true,
   browser = true,
   agentFeedback: Contracts.AgentFeedbackMode = "off",
+  bot = false,
 ) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback);
+  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, bot);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -900,7 +905,13 @@ export const buildBase = (
   const append = options.nativeSubagent
     ? ""
     : forArm(
-        t3SystemAppend(model, options.deviceAccess, options.browserAccess, options.agentFeedback),
+        t3SystemAppend(
+          model,
+          options.deviceAccess,
+          options.browserAccess,
+          options.agentFeedback,
+          options.bot === true,
+        ),
         options.arm,
       );
   const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
@@ -1018,8 +1029,10 @@ const buildCodexBase = (
     },
     { browser: options.browserAccess ?? true, device: options.deviceAccess ?? true },
   );
+  // nuko: a Bot's rules go in Codex's additional context, as each Bot session's do.
+  const rules = options.bot === true ? nukoCodexRuleEntries(botSessionInstructions()) : {};
   input.push(
-    ...Object.entries(context).map(([key, entry]) =>
+    ...Object.entries({ ...context, ...rules }).map(([key, entry]) =>
       message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
     ),
   );
@@ -1457,11 +1470,9 @@ export const buildMessages = (sample: Sample) => {
     .filter((note): note is string => note !== undefined)
     .join("\n\n");
   const botText =
-    testCase.setup.bot === undefined
+    testCase.setup.bot === undefined || carriedNote === ""
       ? userText
-      : carriedNote === ""
-        ? withBotInstructions(userText)
-        : `${withBotInstructions(userText)}\n\n${carriedNote}`; // nuko:
+      : `${userText}\n\n${carriedNote}`; // nuko:
   const standbyContext =
     testCase.nukoHandBack === undefined
       ? undefined

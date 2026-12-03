@@ -113,4 +113,33 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
+
+  // nuko: a Bot's rules ride with the orchestration text, so they come back after compaction.
+  it("send a Bot's rules on the first prompt and after compaction, not on every turn", () => {
+    const rules = "[Nuko Bot rules] Ask Julio first.";
+    const cursor = (orchestrationDelivered: boolean, hasT3Mcp = true) =>
+      t3OrchestrationPrompt({
+        prompt: "Check the inbox.",
+        hasT3Mcp,
+        hasDeviceTools: false,
+        orchestrationDelivered,
+        deviceInstructionsDelivered: false,
+        nukoSessionInstructions: rules,
+      });
+    assert.include(cursor(false), rules);
+    assert.equal(cursor(true), "Check the inbox.");
+    assert.include(cursor(false, false), rules);
+
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      nukoSessionInstructions: rules,
+    } as const;
+    assert.include(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), rules);
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
+      "Again.",
+    );
+  });
 });

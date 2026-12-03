@@ -454,6 +454,8 @@ interface PiThreadState {
   activeTurn: ActivePiTurn | null;
   /** Files an extension moved this thread off (ctx.newSession); queued turns may still name them. */
   readonly supersededSessionFiles: Set<string>;
+  /** nuko: a Bot's rules went with a prompt since this session started or last compacted. */
+  nukoRulesSent?: boolean;
 }
 
 const isLiveSessionOf = (state: PiThreadState, nativeId: string | null | undefined) =>
@@ -2505,6 +2507,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
               ...(afterTokenCount === undefined ? {} : { afterTokenCount }),
             });
+            if (threadState !== null) threadState.nukoRulesSent = false; // nuko:
             if (
               (turn.settleWhenIdle || !turn.sawAgentActivity) &&
               releasedPromptTurnId !== turn.providerTurn.id
@@ -3544,9 +3547,20 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const compactCommand = continuation
               ? null
               : parsePiCompactCommand(turnInput.message.text);
+            // nuko: Pi has no per-thread system prompt here, so a Bot's rules follow its words on
+            // the session's first prompt and after each compaction; a slash command stays intact.
+            const nukoRules =
+              state.nukoRulesSent === true || turnInput.message.text.trimStart().startsWith("/")
+                ? undefined
+                : turnInput.nukoSessionInstructions;
             const payload =
               !continuation && compactCommand === null
-                ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
+                ? yield* resolvePromptPayload(
+                    nukoRules === undefined
+                      ? turnInput.message.text
+                      : `${turnInput.message.text}\n\n${nukoRules}`,
+                    turnInput.message.attachments,
+                  )
                 : null;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
@@ -3640,6 +3654,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                       ...(payload.images.length === 0 ? {} : { images: payload.images }),
                     },
                   });
+                  if (nukoRules !== undefined) state.nukoRulesSent = true; // nuko:
                 }
                 yield* emit({
                   type: "provider_turn.updated",
