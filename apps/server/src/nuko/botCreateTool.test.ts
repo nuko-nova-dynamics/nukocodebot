@@ -269,7 +269,10 @@ describe("t3_bot_create", () => {
         assert.isUndefined(orchestration.threads.get(created.threadId)?.botConfig?.tools?.skills);
         const deploy = created.checks?.find((check) => check.name === "deploy");
         assert.strictEqual(deploy?.homeProject, true);
-        assert.include(deploy?.detail, "Its home project gives it to the Bot already.");
+        assert.include(
+          deploy?.detail,
+          "Its home project's skills come along by themselves, so it is not saved as a pick.",
+        );
         const fromApp = {
           kind: "project",
           project: { environmentId: here, projectId: appId },

@@ -879,7 +879,12 @@ export const layer = Layer.effect(
           );
         if (thread === null || !nukoIsBot(thread, true))
           return yield* new NukoBotChatError({ message: `Thread ${bot.threadId} is not a Bot.` });
-        inventory = yield* inventoryFor(thread, thread.modelSelection, names, true);
+        // The projects its saved picks come from are offered on its page too.
+        const picked = [
+          ...(thread.botConfig.tools?.skills ?? []),
+          ...(thread.botConfig.tools?.mcpServers ?? []),
+        ].flatMap((ref) => (ref.from.kind === "project" ? [ref.from.project] : []));
+        inventory = yield* inventoryFor(thread, thread.modelSelection, names, true, picked);
       } else {
         inventory = yield* inventoryFor(
           undefined,
