@@ -33,7 +33,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnByPerson, nukoBotTurnOrigin } from "../botTurnNote.ts";
-import { restartContinuationState } from "../restartContinuation.ts";
+import { restartContinuationFate } from "../restartContinuation.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
 import {
   ensureOpenWorkTable,
@@ -256,15 +256,17 @@ const make = Effect.gen(function* () {
    * Nuko cut to continue and then did not continue was interrupted, not stopped by anyone.
    */
   const finalOutcome = Effect.fn("OpenWork.finalOutcome")(function* (
+    threadId: ThreadId,
     runId: RunId,
     outcome: NukoOpenWorkOutcome,
   ) {
-    const continuation = yield* restartContinuationState(runId).pipe(
+    const fate = yield* restartContinuationFate(threadId, runId).pipe(
       Effect.provideService(EffectOutbox.EffectOutboxV2, outbox),
+      Effect.provideService(ProjectionStore.ProjectionStoreV2, projections),
       Effect.orElseSucceed(() => "none" as const),
     );
-    if (continuation === "pending") return null;
-    return continuation === "settled" && outcome === "cancelled" ? "interrupted" : outcome;
+    if (fate === "pending" || fate === "continued") return null;
+    return fate === "abandoned" && outcome === "cancelled" ? "interrupted" : outcome;
   });
 
   const nowIso = Clock.currentTimeMillis.pipe(Effect.map(iso));
@@ -387,24 +389,27 @@ const make = Effect.gen(function* () {
     const { runs } = yield* projections
       .getThreadRecords(threadId, ["runs"])
       .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-    let current = runs.find((run) => run.id === row.run_id);
+    // An ended item moves only into a continuation of the run it ended at.
+    const start = live ? row.run_id : (row.ended_run_id ?? row.run_id);
+    let current = runs.find((run) => run.id === start);
     for (let hops = 0; current !== undefined && hops < runs.length; hops += 1) {
       const id: RunId = current.id;
       const next = runs.find((run) => run.restartContinuationOfRunId === id);
       if (next === undefined) break;
       current = next;
     }
-    if (current === undefined) return false;
-    const latest = runs.reduce((last, run) => (run.ordinal > last.ordinal ? run : last), current);
-    // An ended item moves only into a continuation after the run it ended at.
-    if (!live && (current.id === row.run_id || latest.id === (row.ended_run_id ?? row.run_id)))
-      return false;
+    if (current === undefined || (!live && current.id === start)) return false;
+    // A prompt held in the queue waits for a person; it says nothing about the worker's end.
+    const latest = runs.reduce(
+      (last, run) => (run.ordinal > last.ordinal && run.queueHeld !== true ? run : last),
+      current,
+    );
     // The outcome the item ends with now, or null while its worker still works.
     const settled = runOutcome(latest.status);
     const endOutcome =
       settled === null || (settled === "completed" && working)
         ? null
-        : yield* finalOutcome(latest.id, settled);
+        : yield* finalOutcome(threadId, latest.id, settled);
     if (current.id !== row.run_id) {
       // The work goes on in the continuation: the item follows it as a new round.
       if (!(yield* store.followRun(row, current.id, at))) return false;
@@ -433,7 +438,7 @@ const make = Effect.gen(function* () {
   ) {
     if (event.outcome === "completed" && working) return false;
     if (row.state !== "running" && row.state !== "needsInput") return false;
-    const outcome = yield* finalOutcome(event.runId, event.outcome);
+    const outcome = yield* finalOutcome(ThreadId.make(row.thread_id), event.runId, event.outcome);
     if (outcome === null) return false;
     if (row.run_id === event.runId)
       return yield* store.transition(
