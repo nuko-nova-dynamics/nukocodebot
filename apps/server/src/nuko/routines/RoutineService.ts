@@ -60,7 +60,7 @@ import {
   morningBriefWakeText,
 } from "../morningBrief.ts";
 import * as ServerConfig from "../../config.ts";
-import { heartbeatFindingsUnchanged, heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
+import { heartbeatLaunchParts, heartbeatModel } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import { classifyRoutineRun, type RoutineRunOutcome, withModelFallback } from "./routineRunText.ts";
 import {
@@ -83,7 +83,6 @@ import {
   markOccurrence,
   markWake,
   previousRunFailed,
-  lastWokenResult,
   type Occurrence,
   occurrenceSummaries,
   recentOccurrences,
@@ -895,14 +894,6 @@ const make = Effect.gen(function* () {
               !(yield* previousRunFailed(sql, occurrence).pipe(Effect.orElseSucceed(() => false))))
           ? ("now" as const)
           : ("listOnly" as const);
-    // nuko: a list-only heartbeat that found only what its Bot already got leaves the Bot asleep.
-    const repeated =
-      heartbeat === "listOnly" &&
-      result.kind === "attention" &&
-      heartbeatFindingsUnchanged(
-        result.text,
-        yield* lastWokenResult(sql, occurrence).pipe(Effect.orElseSucceed(() => null)),
-      );
     const environmentId = yield* environment.getEnvironmentId;
     // A replaced result wakes the Bot itself: the night's failure notice is already written.
     const reported =
@@ -927,7 +918,7 @@ const make = Effect.gen(function* () {
       ));
     const link = formatThreadLink({ environmentId, threadId }, title);
     const text =
-      result.kind === "nothing" || reported || repeated
+      result.kind === "nothing" || reported
         ? null
         : brief
           ? morningBriefWakeText({ link, runThreadId: threadId, brief: result.text })

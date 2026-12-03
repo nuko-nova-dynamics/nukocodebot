@@ -409,18 +409,6 @@ export const previousRunFailed = (
     ORDER BY started_at DESC LIMIT 1
   `.pipe(Effect.map((rows) => rows[0]?.result_kind === "failed"));
 
-/** The result of the routine's latest earlier run whose wake reached its Bot. */
-export const lastWokenResult = (
-  sql: SqlClient.SqlClient,
-  occurrence: Pick<Occurrence, "taskId" | "startedAt">,
-) =>
-  sql<{ result_text: string | null }>`
-    SELECT result_text FROM nuko_routine_runs
-    WHERE task_id = ${occurrence.taskId} AND started_at < ${occurrence.startedAt}
-      AND result_kind = 'attention' AND wake_state = 'sent'
-    ORDER BY started_at DESC LIMIT 1
-  `.pipe(Effect.map((rows) => rows[0]?.result_text ?? null));
-
 /** Every occurrence that still owes something: a launch, a result or a wake. */
 export const unfinishedOccurrences = (sql: SqlClient.SqlClient) =>
   sql<OccurrenceRow>`
