@@ -1,5 +1,6 @@
 import {
   nukoIsBot,
+  type NukoBotCandidate,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type ThreadId,
@@ -192,6 +193,46 @@ export function makeTurnMemory(
 }
 
 const withBotMemory = makeTurnMemory(configuredSettings);
+
+/**
+ * A message Julio sends while his Bot works is steered into the running turn and never reaches
+ * the turn prompt, so the learning engines get it here. Its reply is learned with his next message.
+ */
+export function makeSteerObserver(
+  settings: MemorySettings,
+  options: { readonly background?: (write: Effect.Effect<void>) => Effect.Effect<unknown> } = {},
+) {
+  const observers = memoryEngines(settings).flatMap(({ observe }) =>
+    observe === undefined ? [] : [observe],
+  );
+  const background = options.background ?? ((write) => Effect.forkDetach(write));
+  return Effect.fn("NukoMemory.observeSteered")(function* <E>(
+    projections: {
+      readonly findThread: (threadId: ThreadId) => Effect.Effect<NukoBotCandidate | null, E>;
+    },
+    threadId: ThreadId,
+    message: TurnMessage,
+  ) {
+    // A command is never steered: CommandPolicy queues it after the running turn.
+    if (observers.length === 0 || !typedByJulio(message) || message.text.trim() === "") return;
+    // Off the steer's path: the Bot lookup and the engines' secret check take time.
+    yield* background(
+      Effect.gen(function* () {
+        const thread = yield* projections
+          .findThread(threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!nukoIsBot(thread, true)) return;
+        const lines = [chatLine(message, "julio")];
+        yield* Effect.forEach(observers, (observeLines) => observeLines(threadId, lines), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+      }),
+    );
+  });
+}
+
+export const nukoObserveSteered = makeSteerObserver(configuredSettings);
 
 export const nukoTurnPrompt = Effect.fn("Nuko.turnPrompt")(function* (
   thread: Pick<OrchestrationV2AppThread, "id" | "lineage" | "botConfig">,
