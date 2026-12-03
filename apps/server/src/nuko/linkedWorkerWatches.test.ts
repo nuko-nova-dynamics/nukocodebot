@@ -114,6 +114,8 @@ it.effect("wakes for open requests and skips requests already answered", () =>
       "Linked worker's turn completed",
     ]);
     expect(new Set(wakes.map((wake) => wake.key)).size).toBe(3);
+    // A request skips the batch window.
+    expect(wakes.slice(0, 2).map((wake) => wake.urgent)).toEqual([true, true]);
   }),
 );
 
@@ -183,9 +185,10 @@ it.effect("keeps the interrupted watch and reports its restart continuation", ()
     expect(wakes[0]?.ends).toEqual([]);
     const resumed = snapshot("completed");
     yield* read({ ...resumed, recentRuns: [...resumed.recentRuns, ...first.recentRuns] });
-    expect(wakes[0]?.key).toBe(wakes[1]?.key);
-    expect(wakes[2]?.notification.outcome).toBe("completed");
-    expect(wakes[2]?.ends).toEqual([watched]);
+    // The continued run is not reported again once a later run follows it.
+    expect(wakes).toHaveLength(2);
+    expect(wakes[1]?.notification.outcome).toBe("completed");
+    expect(wakes[1]?.ends).toEqual([watched]);
   }),
 );
 
@@ -251,7 +254,17 @@ it.effect("tells open work what a linked thread showed: a waiting approval, then
 
 const firstRun = RunId.make("run-1");
 const followed = { ...target, runId: firstRun };
-const run = (runId: string, ordinal: number, status: string) => ({ runId, ordinal, status });
+const run = (
+  runId: string,
+  ordinal: number,
+  status: string,
+  completedAt: string | null = null,
+) => ({
+  runId,
+  ordinal,
+  status,
+  completedAt,
+});
 const worker = (
   runs: ReadonlyArray<ReturnType<typeof run>>,
   thread: Record<string, unknown>,
@@ -327,6 +340,87 @@ it.effect("reports a worker's end once, for its last run, when nothing is left o
     expect(wakes).toHaveLength(1);
     expect(wakes[0]?.key).toContain("run:run-3");
     expect(wakes[0]?.ends).toEqual([followed]);
+  }),
+);
+
+it.effect("a restart's cancelled runs wake nothing while recovery continues the work", () =>
+  Effect.gen(function* () {
+    const { wakes, ended, follow } = following();
+    const at = "1970-01-01T00:00:00.000Z";
+    const cancelled = [
+      run("run-3", 3, "cancelled", at),
+      run("run-2", 2, "cancelled", at),
+      run("run-1", 1, "completed", at),
+    ];
+    yield* follow(
+      worker(cancelled, { latestRunId: "run-3", activeRunId: null, pendingBackgroundTasks: [] }),
+    );
+    yield* TestClock.adjust("25 seconds");
+    yield* follow(
+      worker([run("run-4", 4, "running"), ...cancelled], {
+        latestRunId: "run-4",
+        activeRunId: "run-4",
+        pendingBackgroundTasks: [],
+      }),
+    );
+    expect(wakes).toEqual([]);
+    expect(ended).toEqual([]);
+    yield* TestClock.adjust("5 minutes");
+    yield* follow(
+      worker([run("run-4", 4, "completed", at), ...cancelled], {
+        latestRunId: "run-4",
+        activeRunId: null,
+        pendingBackgroundTasks: [],
+      }),
+    );
+    expect(wakes.map((wake) => [wake.key.includes("run:run-4"), wake.ends])).toEqual([
+      [true, [followed]],
+    ]);
+  }),
+);
+
+it.effect("follows restart recovery's run on a peer that does not report background work", () =>
+  Effect.gen(function* () {
+    const { wakes, ended, follow } = following();
+    const cancelled = run("run-1", 1, "cancelled", "1970-01-01T00:00:00.000Z");
+    yield* follow(worker([cancelled], { latestRunId: "run-1", activeRunId: null }));
+    yield* TestClock.adjust("2 minutes");
+    yield* follow(
+      worker([run("run-2", 2, "running"), cancelled], {
+        latestRunId: "run-2",
+        activeRunId: "run-2",
+      }),
+    );
+    expect(wakes).toEqual([]);
+    expect(ended).toEqual([]);
+    yield* follow(
+      worker([run("run-2", 2, "completed", "1970-01-01T00:05:00.000Z"), cancelled], {
+        latestRunId: "run-2",
+        activeRunId: null,
+      }),
+    );
+    expect(ended).toEqual(["completed"]);
+    expect(wakes.map((wake) => [wake.key.includes("run:run-2"), wake.ends])).toEqual([
+      [true, [followed]],
+    ]);
+  }),
+);
+
+it.effect("a cancelled run nothing continues ends the watch once the recovery grace passes", () =>
+  Effect.gen(function* () {
+    const { wakes, ended, follow } = following();
+    const reply = worker(
+      [run("run-2", 2, "cancelled", "1970-01-01T00:00:00.000Z"), run("run-1", 1, "completed")],
+      { latestRunId: "run-2", activeRunId: null, pendingBackgroundTasks: [] },
+    );
+    yield* follow(reply);
+    expect(wakes).toEqual([]);
+    yield* TestClock.adjust("91 seconds");
+    yield* follow(reply);
+    expect(ended).toEqual(["cancelled"]);
+    expect(wakes.map((wake) => wake.notification.summary)).toEqual([
+      "Linked worker's turn cancelled",
+    ]);
   }),
 );
 
