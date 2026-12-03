@@ -175,7 +175,10 @@ it.effect(
     Effect.gen(function* () {
       const queued = yield* run(merged({}, { merged: false }));
       assert.isFalse(queued.merged);
-      assert.include(queued.next, "run t3_bot_merge_recheck again with the same baseSha");
+      assert.include(
+        queued.next,
+        "run t3_bot_merge_recheck again with the same baseSha and baseRef",
+      );
 
       const down = yield* nukoBotMergeRecheckAction(recheck).pipe(
         Effect.provideService(NukoGh, {
