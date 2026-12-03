@@ -45,7 +45,7 @@ HINDSIGHT_API_RERANKER_ONNX_THREADS="6"   # about half the host's cores
 HINDSIGHT_API_RERANKER_ONNX_BATCH_SIZE="8"
 ```
 
-A smaller batch pads each short memory less: on hermes-home, 60 candidates scored about a fifth faster than with the default of 32. The reranker's time also grows with the query, so a turn searches with only the start of the incoming message.
+A smaller batch pads each short memory less: on hermes-home, 60 candidates scored about a fifth faster than with the default of 32. The reranker's time also grows with the query, so a turn searches with the start of the incoming message's own words, leaving out links, ids and a wake's fixed opening line.
 
 hermes-home also sets `HINDSIGHT_API_RERANKER_LOCAL_BUCKET_BATCHING="true"`. It changes nothing with the `onnx` reranker, which always sorts candidates by length; only the `local` provider reads it.
 
