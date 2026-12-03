@@ -809,7 +809,7 @@ const make = Effect.gen(function* () {
     occurrence: Occurrence,
     run: OrchestrationV2Run,
     outcome: "completed" | "failed" | "interrupted" | "cancelled",
-  ) => Effect.Effect<void, unknown> = () => Effect.void;
+  ) => Effect.Effect<void> = () => Effect.void;
   const finish = Effect.fn("RoutineService.finish")(function* (
     occurrence: Occurrence,
     run: OrchestrationV2Run,
@@ -959,14 +959,20 @@ const make = Effect.gen(function* () {
   });
 
   /** After a restart's continuation was declined, or started: settle unless a later run took over. */
-  settleAfterRestart = (occurrence, run, outcome) =>
-    Effect.gen(function* () {
+  settleAfterRestart = Effect.fn("RoutineService.settleAfterRestart")(
+    function* (
+      occurrence: Occurrence,
+      run: OrchestrationV2Run,
+      outcome: "completed" | "failed" | "interrupted" | "cancelled",
+    ) {
       const fresh = yield* findOccurrence(sql, occurrence.occurrenceId);
       if (fresh === null || fresh.state !== "running") return;
       const { own } = yield* ownRuns(fresh);
       if (own.at(-1)?.id !== run.id) return;
       yield* finish(fresh, run, outcome);
-    });
+    },
+    Effect.ignoreCause({ log: true }),
+  );
 
   const handleRunSettled: RoutineService["Service"]["handleRunSettled"] = Effect.fn(
     "RoutineService.handleRunSettled",
