@@ -139,11 +139,11 @@ matches its agent-step threads' milestones (they carry `workflowRunId`) except t
 which `workflow.run_ended` reports for the run. A thread watch ends when the thread's turn settles
 and a run watch when the run ends; workers are never unwatched. Milestones are in memory, so the end of a
 turn is also staged in `nuko_worker_held_ends` in the transaction that ends the run: one row per
-thread, the newest end no Bot has been told, which startup and a periodic scan resolve. A turn a
-restart cut has not ended while Nuko continues it: its staged end and open work wait for the
-continuation's end, and a continuation that is declined or stays overdue ends them as `interrupted`
-([`restartContinuation.ts`](../../apps/server/src/nuko/restartContinuation.ts) reads this from the
-outbox and the projection, with a deadline on every wait). Milestones are local, so wakes cover this
+thread, the newest end no Bot has been told, which startup and a periodic scan resolve. A settle
+wakes a Bot only when its run is the staged one. A turn a restart cut has not ended while Nuko
+continues it: its staged end and open work wait while the outbox or the orchestrator owns the next
+step, and end as `interrupted` when recovery declines, or as `cancelled` when someone stops it
+([`restartContinuation.ts`](../../apps/server/src/nuko/restartContinuation.ts)). Milestones are local, so wakes cover this
 environment's threads and runs only.
 
 ## Goals

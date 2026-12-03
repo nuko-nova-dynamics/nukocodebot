@@ -22,6 +22,8 @@ export const restartContinuations = Effect.gen(function* () {
           request: { type: "provider-runtime.continue", sourceRunId: runId, processLossCount: 1 },
         },
       ]),
+    /** The continuation the effect worker would run next, if any is waiting. */
+    next: outbox.claimNext({ workerId: "test" }),
     /** The planned continuation ran: it continued the run, or gave up. */
     settle: outbox.claimNext({ workerId: "test" }).pipe(
       Effect.flatMap(

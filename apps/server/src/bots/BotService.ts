@@ -1051,9 +1051,11 @@ const make = Effect.gen(function* () {
         );
       }
       // nuko: a run a restart cut has not ended while Nuko continues it. Its staged end waits for
-      // the scans, which tell it as interrupted if the continuation never comes.
+      // the scans, which tell it as interrupted if Nuko gives the continuation up.
       let told: Settlement["outcome"] | undefined;
+      // A recovered end was resolved by the scan that staged it, also for a thread that is gone.
       if (
+        !recovered &&
         received.type === "thread.run_settled" &&
         received.outcome !== "completed" &&
         received.threadId !== null
@@ -1305,6 +1307,10 @@ const make = Effect.gen(function* () {
           staged = { ...followed, held: 0 };
         }
         outcome = end.outcome;
+        // nuko: a later turn already runs, for example on a message a person sent before the
+        // continuation was due. Its end replaces this one.
+        const active = shell?.activeRunId ?? null;
+        if (outcome !== "completed" && active !== null && active !== staged.runId) return undefined;
         if (
           outcome === "completed" &&
           shell !== null &&

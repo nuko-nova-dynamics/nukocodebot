@@ -90,6 +90,7 @@ export const makeOrchestration = () => {
         | "providerInstanceId"
         | "queueHeld"
         | "restartContinuationOfRunId"
+        | "restartCancelledBackgroundWork"
       >;
       messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
     }
