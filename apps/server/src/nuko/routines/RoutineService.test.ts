@@ -1355,3 +1355,40 @@ it.effect(
     );
   },
 );
+
+it.effect(
+  "a heartbeat that repeats what its Bot was woken for wakes nothing; news still does",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const heartbeat = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "user" },
+        );
+        const beat = Effect.fnUntraced(function* (text: string) {
+          yield* TestClock.adjust("1 hour");
+          yield* scheduled.runNow({ id: heartbeat.task.id });
+          const runThread = world.launched.at(-1)!.threadId!;
+          const done = world.finishRun(runThread, "completed", text);
+          yield* routines.handleRunSettled({
+            threadId: runThread,
+            runId: done.id,
+            outcome: "completed",
+          });
+        });
+        const limit = (at: string) => `Line 3: 1Password hit 1000/1000 daily requests at ${at}.`;
+        yield* beat(limit("2026-12-03T10:00:00Z"));
+        assert.lengthOf(world.sent, 1);
+        yield* beat(limit("2026-12-03T11:00:00Z"));
+        assert.lengthOf(world.sent, 1);
+        yield* beat(`${limit("2026-12-03T12:00:00Z")}\nLine 1: "Audit" ended and is not reported.`);
+        assert.lengthOf(world.sent, 2);
+        yield* beat(`NEEDS JULIO NOW\n${limit("2026-12-03T13:00:00Z")}`);
+        assert.lengthOf(world.sent, 3);
+      }),
+    );
+  },
+);

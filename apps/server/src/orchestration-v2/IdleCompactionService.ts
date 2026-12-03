@@ -18,6 +18,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { nukoBotWakeRun } from "../nuko/botCompaction.ts"; // nuko:
+
+const BUSY = new Set(["queued", "preparing", "starting", "running", "waiting"]);
+const BUSY_RECHECK = Duration.seconds(15);
 
 /**
  * Beta: when a run completes on a Claude instance set to compact before the
@@ -33,6 +37,8 @@ export const make = Effect.gen(function* () {
   const compactWhenDue = Effect.fn("IdleCompactionService.compactWhenDue")(
     function* (threadId: ThreadId, completedRunId: RunId) {
       let runId = completedRunId;
+      // nuko: the first deadline holds while later wake turns run, so a busy Bot still compacts.
+      let deadlineMs: number | undefined;
       // Loops after the wait or a retarget: the thread may have moved on.
       while (true) {
         const current = yield* settings.getSettings;
@@ -99,11 +105,17 @@ export const make = Effect.gen(function* () {
           runId = latestRun.id;
           continue;
         }
+        // nuko: a wake turn running at the deadline is waited out; its end does not restart the wait.
+        if (deadlineMs !== undefined && latestRun !== undefined && BUSY.has(latestRun.status)) {
+          yield* Effect.sleep(BUSY_RECHECK);
+          continue;
+        }
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const window = idleCompactionWindow(records, nowMs);
         if (window?.runId !== runId) return;
-        if (nowMs < window.startMs) {
-          yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
+        deadlineMs = Math.min(deadlineMs ?? window.startMs, window.startMs);
+        if (nowMs < deadlineMs) {
+          yield* Effect.sleep(Duration.millis(deadlineMs - nowMs));
           continue;
         }
         yield* orchestrator.dispatch({
@@ -134,7 +146,13 @@ export const make = Effect.gen(function* () {
     yield* forkParked(
       Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
         event.type === "run.updated" && event.payload.status === "completed"
-          ? FiberMap.run(timers, event.threadId, compactWhenDue(event.threadId, event.payload.id))
+          ? nukoBotWakeRun(projections, event.threadId, event.payload).pipe(
+              Effect.flatMap((wake) =>
+                FiberMap.run(timers, event.threadId, { onlyIfMissing: wake })(
+                  compactWhenDue(event.threadId, event.payload.id),
+                ),
+              ),
+            )
           : Effect.void,
       ),
     );

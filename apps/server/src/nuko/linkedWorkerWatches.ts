@@ -38,6 +38,8 @@ type ThreadWatch = {
 };
 
 export const LINKED_WORKER_WATCH_INTERVAL = "5 seconds";
+/** Restart recovery continues a cancelled run about 25 s after the restart; this covers it. */
+const LINKED_CANCEL_GRACE_MS = 90_000;
 
 export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function* (
   forwarding: Pick<PeerForwarding.PeerForwarding["Service"], "readThread">,
@@ -197,6 +199,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
           ordinal: candidate.ordinal,
           completedAt: candidate.completedAt,
           origin: candidate.nukoReplyOrigin,
+          ...(candidate.nukoReplyAsks === undefined ? {} : { asks: candidate.nukoReplyAsks }),
           summary: workerReplyUpdate(thread, "Linked worker"),
         };
   const worker = (phase: "progress" | "end") => ({
@@ -221,8 +224,20 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
     );
   }
 
+  const nowMs = yield* Clock.currentTimeMillis;
   for (const settled of terminal) {
     if (working !== undefined && settled.status === "completed" && (working || settled !== run))
+      continue;
+    // nuko: a run that stopped short with a later one after it is not news: the worker went on,
+    // as restart recovery does with the runs a restart cancelled.
+    if (settled !== run && settled.status !== "completed" && settled.status !== "failed") continue;
+    // nuko: the latest run cancelled just now may be continued by recovery; a later pass decides.
+    if (
+      settled === run &&
+      settled.status === "cancelled" &&
+      settled.completedAt != null &&
+      nowMs - Date.parse(settled.completedAt) < LINKED_CANCEL_GRACE_MS
+    )
       continue;
     const outcome =
       settled.status === "completed"

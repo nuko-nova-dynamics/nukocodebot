@@ -10,6 +10,8 @@ const Pending = Schema.Struct({
   completedAt: Schema.String,
   origin: Schema.Literals(["watcher", "julio"]),
   summary: Schema.String,
+  /** Kept for the end wake instead of waking the Bot on its own. */
+  quiet: Schema.optional(Schema.Boolean),
 });
 const Entry = Schema.Struct({
   botThreadId: ThreadId,

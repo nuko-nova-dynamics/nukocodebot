@@ -17,6 +17,7 @@ import { latestWorkerRead } from "../nuko/botThreadRead.ts";
 import { workerStillWorking } from "../nuko/openWork/stillWorking.ts";
 import {
   foldedWorkerReply,
+  isQuietProgressReply,
   localWorkerReply,
   replyOriginText,
   type WorkerReply,
@@ -90,6 +91,12 @@ import {
 import { nukoStorePreferences } from "../nuko/botInstructionsVersions.ts"; // nuko:
 import { nukoMessaged } from "../nuko/notifications/messagedKind.ts"; // nuko:
 import { nukoWorkerJulioNote } from "../nuko/workerJulioNote.ts"; // nuko:
+import {
+  BotWakeBatchWindowMs,
+  ensureBotWakeBatch,
+  makeBotWakeBatch,
+  type WakeBatch,
+} from "../nuko/botWakeBatch.ts"; // nuko:
 
 type WatchTarget = BotWatchTarget & {
   readonly environmentId?: EnvironmentId;
@@ -107,6 +114,8 @@ export interface BotWake {
   /** Watches that end with this wake. */
   readonly ends: ReadonlyArray<WatchTarget>;
   readonly legacyKey?: string;
+  /** Sent at once with whatever waits for the Bot, instead of after the batch window. */
+  readonly urgent?: boolean;
   readonly worker?: {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
@@ -179,6 +188,8 @@ export class BotService extends Context.Service<
       threadId: ThreadId,
     ) => Effect.Effect<{ readonly ordinal: number; readonly pending: boolean }>;
     readonly flushWorkerReplies: (botThreadId?: ThreadId) => Effect.Effect<void>;
+    /** Sends the wakes whose batch window has passed, including those a restart left waiting. */
+    readonly flushWakeBatches: () => Effect.Effect<void>;
     /**
      * Delivers held worker ends. `all` (startup) takes every one, `retry` only those due a timed
      * recheck, and `stale` those older than {@link WORKER_END_RETRY_AFTER_MS}, such as an end
@@ -392,6 +403,9 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient;
   yield* ensureWorkerHeldEnds(sql).pipe(Effect.orDie);
   const heldEnds = makeWorkerHeldEnds(sql);
+  yield* ensureBotWakeBatch(sql).pipe(Effect.orDie); // nuko:
+  const wakeBatch = makeBotWakeBatch(sql); // nuko:
+  const wakeWindowMs = yield* BotWakeBatchWindowMs; // nuko:
   const delegatedEndChecks = new Map<ThreadId, number>();
   const recovering = new Set<ThreadId>();
   const startedAt = yield* Clock.currentTimeMillis;
@@ -782,16 +796,19 @@ const make = Effect.gen(function* () {
     return thread !== null && thread.archivedAt === null;
   });
 
-  const deliverWake = Effect.fn("BotService.deliverWake")(function* (input: BotWake) {
-    const shell = yield* threads.getThreadShell(input.botThreadId);
+  const deliverWake = Effect.fn("BotService.deliverWake")(function* (
+    botThreadId: ThreadId,
+    batch: WakeBatch,
+  ) {
+    const shell = yield* threads.getThreadShell(botThreadId);
     if (shell !== null && shell.deletedAt === null) {
       yield* threads.sendToThread({
         projectId: shell.projectId,
-        commandId: CommandId.make(`bot-wake:${input.key}`),
-        threadId: input.botThreadId,
-        messageId: MessageId.make(`bot-wake:${input.key}`),
-        text: input.text,
-        notification: input.notification,
+        commandId: CommandId.make(`bot-wake:${batch.id}`),
+        threadId: botThreadId,
+        messageId: MessageId.make(`bot-wake:${batch.id}`),
+        text: batch.text,
+        notification: batch.notification,
         attachments: [],
         mode: "queue",
         // The orchestrator shows only agent-created queued messages as notifications.
@@ -801,31 +818,45 @@ const make = Effect.gen(function* () {
     }
   });
 
+  // nuko: sends what waits for one Bot, as one message per batch.
+  const flushWakes = Effect.fn("BotService.flushWakes")(function* (botThreadId: ThreadId) {
+    while (true) {
+      const batch = yield* wakeBatch.next(botThreadId);
+      if (batch === undefined) return;
+      yield* deliverWake(botThreadId, batch).pipe(
+        Effect.catchTags({
+          // A queued notification can be visible before its run enters the timeline.
+          ThreadManagementDurableRunProjectionError: (error) =>
+            projectionStore
+              .getMessagesById(botThreadId, [error.messageId])
+              .pipe(
+                Effect.flatMap((messages) =>
+                  messages.has(error.messageId) ? Effect.void : Effect.fail(error),
+                ),
+              ),
+        }),
+      );
+      yield* wakeBatch.sent(batch.id, yield* Clock.currentTimeMillis);
+    }
+  });
+
   const deliverLinkedWake = Effect.fn("BotService.deliverLinkedWake")(function* (input: BotWake) {
     const messageId = MessageId.make(`bot-wake:${input.key}`);
+    const keys = input.legacyKey === undefined ? [input.key] : [input.key, input.legacyKey];
     const saved = yield* projectionStore
       .getMessagesById(
         input.botThreadId,
-        input.legacyKey === undefined
-          ? [messageId]
-          : [messageId, MessageId.make(`bot-wake:${input.legacyKey}`)],
+        keys.map((key) => (key === input.key ? messageId : MessageId.make(`bot-wake:${key}`))),
       )
       .pipe(Effect.mapError(ioError(input.botThreadId)));
     if (saved.size > 0) return;
-    yield* deliverWake(input).pipe(
-      Effect.catchTags({
-        // A queued notification can be visible before its run enters the timeline.
-        ThreadManagementDurableRunProjectionError: (error) =>
-          projectionStore
-            .getMessagesById(input.botThreadId, [error.messageId])
-            .pipe(
-              Effect.flatMap((messages) =>
-                messages.has(error.messageId) ? Effect.void : Effect.fail(error),
-              ),
-            ),
-      }),
-      Effect.mapError(ioError(input.botThreadId)),
-    );
+    // nuko: a wake waits briefly for others, so a burst of them starts one Bot turn.
+    yield* Effect.gen(function* () {
+      if (yield* wakeBatch.sentAny(keys)) return;
+      const now = yield* Clock.currentTimeMillis;
+      yield* wakeBatch.queue(input.botThreadId, input, now);
+      if (wakeWindowMs === 0 || input.urgent === true) yield* flushWakes(input.botThreadId);
+    }).pipe(Effect.mapError(ioError(input.botThreadId)));
   });
 
   const saveReply = (key: string, entry: WorkerReplyEntry | undefined, botThreadId: ThreadId) =>
@@ -857,6 +888,7 @@ const make = Effect.gen(function* () {
       return;
     }
     if (read === "reading" || now - entry.deliveredAt < WORKER_REPLY_WINDOW_MS) return;
+    if (entry.pending.quiet === true) return; // nuko:
     const { pending, ...rest } = entry;
     const home = yield* environment.getEnvironmentId;
     const target =
@@ -906,7 +938,9 @@ const make = Effect.gen(function* () {
     const candidate = worker.reply;
     const now = yield* Clock.currentTimeMillis;
     if (candidate !== undefined && candidate.ordinal > entry.observedOrdinal) {
-      entry = { ...entry, pending: candidate, observedOrdinal: candidate.ordinal, ended: false };
+      // nuko: a first "still working" reply waits for the end; a later or asking one wakes now.
+      const pending = isQuietProgressReply(candidate) ? { ...candidate, quiet: true } : candidate;
+      entry = { ...entry, pending, observedOrdinal: candidate.ordinal, ended: false };
       if (worker.phase === "progress") yield* saveReply(key, entry, input.botThreadId);
     }
     if (worker.phase === "progress") {
@@ -1147,6 +1181,7 @@ const make = Effect.gen(function* () {
           text,
           notification: wakeNotification(event, thread?.title, text),
           ends: ended,
+          urgent: event.type === "thread.needs_input" || event.type === "workflow.needs_input",
           ...(settled && event.threadId !== null
             ? { worker: { environmentId: home, threadId: event.threadId, phase: "end" as const } }
             : {}),
@@ -1560,6 +1595,16 @@ const make = Effect.gen(function* () {
         }),
     ),
     flushWorkerReplies,
+    flushWakeBatches: Effect.fn("BotService.flushWakeBatches")(
+      function* () {
+        const now = yield* Clock.currentTimeMillis;
+        for (const botThreadId of yield* wakeBatch.due(now - wakeWindowMs)) {
+          yield* flushWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
+        }
+      },
+      locked,
+      Effect.ignoreCause({ log: true }),
+    ),
     recoverWorkerEnds,
     settledAfterBackgroundWork: Effect.fn("BotService.settledAfterBackgroundWork")((event) =>
       event.type === "thread.archived" ||
