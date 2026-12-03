@@ -9216,6 +9216,7 @@
   "94722bcbd8fb621e": "메시지를 보내려면 설정에서 제공자를 사용하도록 설정하세요",
   "aa043d5d3cbc027c": "제안된 프롬프트 사용",
   "1729510a38d64340": "실시간 받아쓰기",
+  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
   "b9e0dc478978cd0e": [["name"], "에게 메시지"],
   "f8f53a7be3e36bb7": [
     {
@@ -21806,6 +21807,9 @@
       }
     ]
   ],
+  "8023339b50b840a9": ["Question: ", ["question"]],
+  "6efc77ab501456ab": "Something else",
+  "732077f4f9b24b48": "Answered",
   "8b56f8718d0cd534": "어제",
   "9de84ea935fb0286": [
     [

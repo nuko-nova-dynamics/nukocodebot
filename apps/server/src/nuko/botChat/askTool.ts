@@ -1,0 +1,88 @@
+import {
+  NUKO_BOT_QUESTION_MAX_CHARS,
+  NukoBotQuestionOption,
+  NukoChatOutputFields,
+  OrchestratorMcpFailure,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool } from "effect/ai";
+
+import * as BotService from "../../bots/BotService.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { NukoBotChat } from "./BotChatService.ts";
+
+const AskOption = NukoBotQuestionOption.annotate({
+  description: "label: a short choice, such as Yes, test it. detail: optional, one line on it.",
+});
+
+const Parameters = Schema.Struct({
+  question: TrimmedNonEmptyString.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)).annotate({
+    description: "One question with the plain context Julio needs to answer it.",
+  }),
+  options: Schema.Array(AskOption)
+    .check(Schema.isMinLength(2), Schema.isMaxLength(4))
+    .annotate({ description: "2 to 4 choices, most likely first." }),
+});
+
+/** Listed to Bots only, like upstream's t3_bot_ tools. */
+export const NukoBotAsk = Tool.make("t3_bot_ask", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    BotService.BotService,
+  ],
+  description:
+    "Ask Julio a decision that is his as a question card in your chat, from any turn, including one a watch update or routine started. He taps one of your 2 to 4 options or types his own answer, now or later; several cards can be open at once, and each stays open until he answers. His answer reaches you as his own message quoting the question. The card is the question: do not repeat it in your reply or with send_to_user, and do not wait for the answer.",
+  parameters: Parameters,
+  success: Schema.Struct({ next: Schema.String, ...NukoChatOutputFields }),
+})
+  .annotate(Tool.Title, "Ask Julio a question")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+const failure = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeof Parameters.Type) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const bots = yield* BotService.BotService;
+  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
+  if (callerId === undefined || !(yield* bots.isBot(callerId))) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only a Bot asks Julio with a question card.",
+    });
+  }
+  const chat = yield* Effect.serviceOption(NukoBotChat);
+  if (Option.isNone(chat)) return yield* failure("This server cannot show question cards.");
+  const options = input.options.map((option) => ({
+    label: option.label.trim(),
+    ...(option.detail === undefined || option.detail.trim() === ""
+      ? {}
+      : { detail: option.detail.trim() }),
+  }));
+  if (options.some((option) => option.label === "")) {
+    return yield* failure("Give every option a label.");
+  }
+  const labels = new Set(options.map((option) => option.label.toLowerCase()));
+  if (labels.size !== options.length) return yield* failure("Give each option its own label.");
+  const questionId = yield* chat.value
+    .ask({ botThreadId: callerId, question: input.question, options })
+    .pipe(Effect.mapError((error) => failure(error.message)));
+  return {
+    nukoChat: { kind: "question" as const, questionId, question: input.question, options },
+    next: "Julio sees the card in your chat; his answer arrives as his message. Do not repeat the question.",
+  };
+});
+
+export const nukoBotAskHandler = McpToolAccess.actsAsCaller(nukoBotAskAction);

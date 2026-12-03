@@ -9812,6 +9812,7 @@
   "94722bcbd8fb621e": "Activa un proveedor en Ajustes para enviar un mensaje",
   "aa043d5d3cbc027c": "Usar el prompt sugerido",
   "1729510a38d64340": "Transcripción en directo",
+  "5dbdcb1e63baefb5": "Escribe tu respuesta, o habla de otra cosa",
   "b9e0dc478978cd0e": ["Mensaje para ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Cambiar a",
@@ -22908,6 +22909,9 @@
       }
     ]
   ],
+  "8023339b50b840a9": ["Pregunta: ", ["question"]],
+  "6efc77ab501456ab": "Otra cosa",
+  "732077f4f9b24b48": "Respondida",
   "8b56f8718d0cd534": "Ayer",
   "9de84ea935fb0286": [
     [

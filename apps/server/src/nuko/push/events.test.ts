@@ -14,6 +14,8 @@ import {
   type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,10 +27,12 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as NukoBotChat from "../botChat/BotChatService.ts";
 import { RoutineEvents } from "../routines/RoutineEvents.ts";
 import {
   ensureRoutineTables,
@@ -526,4 +530,45 @@ it.effect("does not send the child's inherited Bot message", () =>
     if (alert?.kind !== "alert") throw new Error("Expected an alert");
     assert.equal(alert.payload.body.botThreadId, botId);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("alerts a Bot's question card under its Questions setting, until Julio answers it", () =>
+  Effect.gen(function* () {
+    const { next, setBot } = yield* setup();
+    const chat = yield* NukoBotChat.NukoBotChat;
+    yield* Effect.yieldNow;
+    const ask = (question: string) =>
+      chat.ask({
+        botThreadId: botId,
+        question,
+        options: [{ label: "Yes, test it" }, { label: "No, hold off" }],
+      });
+    const questionId = yield* ask("Try it once layer 1 lands?");
+    const item = yield* next;
+    const alert = yield* item.read;
+    if (alert?.kind !== "alert") throw new Error("Expected an alert");
+    assert.deepEqual(alert.payload.aps.alert, {
+      title: "Nico",
+      subtitle: "Has a question for you.",
+      body: "Try it once layer 1 lands?",
+    });
+    assert.strictEqual(alert.payload.body.kind, "question");
+    assert.strictEqual(alert.payload.body.threadId, botId);
+    assert.isUndefined(alert.payload.body.requestId);
+    yield* chat.claimAnswer({ threadId: botId, questionId, answer: { option: 0 } });
+    assert.isNull(yield* item.read);
+
+    yield* setBot(botConfig({ notifications: { question: "list" } }));
+    yield* TestClock.adjust("1 second");
+    yield* ask("Merge #12?");
+    assert.strictEqual((yield* (yield* next).read)?.kind, "background");
+  }).pipe(
+    Effect.provide(
+      Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-push-ask-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );

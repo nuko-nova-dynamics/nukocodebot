@@ -9905,6 +9905,7 @@
   "94722bcbd8fb621e": "Aktiviere einen Anbieter in den Einstellungen, um eine Nachricht zu senden",
   "aa043d5d3cbc027c": "Vorgeschlagenen Prompt verwenden",
   "1729510a38d64340": "Live-Transkription",
+  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
   "b9e0dc478978cd0e": ["Nachricht an ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Wechseln zu",
@@ -22992,6 +22993,9 @@
       }
     ]
   ],
+  "8023339b50b840a9": ["Question: ", ["question"]],
+  "6efc77ab501456ab": "Something else",
+  "732077f4f9b24b48": "Answered",
   "8b56f8718d0cd534": "Gestern",
   "9de84ea935fb0286": [
     [

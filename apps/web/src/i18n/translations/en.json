@@ -9669,6 +9669,7 @@
   "94722bcbd8fb621e": "Enable a provider in Settings to send a message",
   "aa043d5d3cbc027c": "Use suggested prompt",
   "1729510a38d64340": "Live transcription",
+  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
   "b9e0dc478978cd0e": ["Message ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Switch to",
@@ -22625,6 +22626,9 @@
       }
     ]
   ],
+  "8023339b50b840a9": ["Question: ", ["question"]],
+  "6efc77ab501456ab": "Something else",
+  "732077f4f9b24b48": "Answered",
   "8b56f8718d0cd534": "Yesterday",
   "9de84ea935fb0286": [
     [

@@ -99,6 +99,7 @@ import {
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
 import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
+import { nukoQuestionPlaceholder, useNukoOpenQuestion } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
 import { nukoNotifyComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
@@ -1328,6 +1329,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const isComposerApprovalState = activePendingApproval !== null;
+  const nukoQuestionWaits = useNukoOpenQuestion(environmentId, activeThread) !== null; // nuko:
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
   const followUpBehavior = pendingApprovals.some(
@@ -4223,6 +4225,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             : showProviderUnavailable
                               ? gt`Enable a provider in Settings to send a message`
                               : (offeredPromptSuggestion ??
+                                (nukoQuestionWaits ? nukoQuestionPlaceholder(gt) : null) ?? // nuko: a question card waits
                                 nukoBotComposerPlaceholder(gt, activeThread) ?? // nuko: "Message Nico"
                                 m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }

@@ -239,7 +239,8 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
-import { nukoComposerPlaceholder } from "../nuko/chat/nukoComposer"; // nuko:
+import { nukoComposerPlaceholder, nukoQuestionPlaceholder } from "../nuko/chat/nukoComposer"; // nuko:
+import { useNukoAnswerBeforeSend, useNukoOpenQuestion } from "../nuko/botChat/NukoQuestionCard"; // nuko:
 import { useNukoComposerQuote } from "../nuko/chat/nukoComposerQuote"; // nuko:
 import { nukoFeedHoldsSentMessage } from "../nuko/chat/sentMessageId"; // nuko:
 
@@ -1346,6 +1347,18 @@ function ThreadDetailBody(
       : (appAtomRegistry.get(
           environmentThreadDetails.pendingRequestsAtom(props.selectedThreadDetailRef),
         )?.approvals ?? []);
+  // nuko: a Bot's newest open question card, which typed words answer.
+  const nukoOpenQuestionId = useNukoOpenQuestion(
+    props.environmentId,
+    props.queuedRunEdit === null && props.activePendingApproval === null
+      ? props.selectedThread
+      : null,
+  );
+  const nukoAnswerBeforeSend = useNukoAnswerBeforeSend(
+    props.environmentId,
+    props.selectedThread.id,
+    nukoOpenQuestionId,
+  );
   const handleSendMessage = async (
     followUp?: ActiveTurnComposerAction,
     stillSendable?: () => boolean,
@@ -1359,38 +1372,46 @@ function ThreadDetailBody(
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
     const declineBeforeDispatch =
-      approvalsToDecline.length > 0 && props.activePendingUserInput === null
-        ? async (text: string, hasAttachmentsOrContext: boolean) => {
-            if (scope.aborted || stillSendable?.() === false || props.respondingApprovalId !== null)
-              return false;
-            const feedbackTarget = approvalsToDecline[0];
-            if (feedbackTarget?.supportsFeedback) {
-              if (hasAttachmentsOrContext) {
-                Dialog.alert(
-                  gt`Approval feedback`,
-                  gt`Send approval feedback without attachments or added context.`,
-                );
-                return false;
-              }
-              return (await sendApprovalFeedback(feedbackTarget, text, props.onRespondToApproval))
-                ? ("responded" as const)
-                : false;
-            }
-            return (
-              props.respondingApprovalId === null &&
-              (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
-              !scope.aborted &&
-              // A draft edited or pasted into during the decline isn't what the user sent.
-              stillSendable?.() !== false &&
-              // An approval that arrived during the decline would block the redirect; the draft
-              // stays so the next send declines it too.
-              !currentPendingApprovals().some(
-                (approval) =>
-                  !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
+      approvalsToDecline.length === 0 && props.activePendingUserInput === null
+        ? nukoAnswerBeforeSend // nuko: typed words answer a waiting question card
+        : approvalsToDecline.length > 0 && props.activePendingUserInput === null
+          ? async (text: string, hasAttachmentsOrContext: boolean) => {
+              if (
+                scope.aborted ||
+                stillSendable?.() === false ||
+                props.respondingApprovalId !== null
               )
-            );
-          }
-        : undefined;
+                return false;
+              const feedbackTarget = approvalsToDecline[0];
+              if (feedbackTarget?.supportsFeedback) {
+                if (hasAttachmentsOrContext) {
+                  Dialog.alert(
+                    gt`Approval feedback`,
+                    gt`Send approval feedback without attachments or added context.`,
+                  );
+                  return false;
+                }
+                return (await sendApprovalFeedback(feedbackTarget, text, props.onRespondToApproval))
+                  ? ("responded" as const)
+                  : false;
+              }
+              return (
+                props.respondingApprovalId === null &&
+                (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
+                !scope.aborted &&
+                // A draft edited or pasted into during the decline isn't what the user sent.
+                stillSendable?.() !== false &&
+                // An approval that arrived during the decline would block the redirect; the draft
+                // stays so the next send declines it too.
+                !currentPendingApprovals().some(
+                  (approval) =>
+                    !approvalsToDecline.some(
+                      (declined) => declined.requestId === approval.requestId,
+                    ),
+                )
+              );
+            }
+          : undefined;
     let dismissingKeyboard = false;
     const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
       if (
@@ -2023,7 +2044,9 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
-                            : (nukoComposerPlaceholder(props.selectedThread) ?? gt`Ask anything`) // nuko:
+                            : nukoOpenQuestionId !== null
+                              ? nukoQuestionPlaceholder() // nuko: a question card waits
+                              : (nukoComposerPlaceholder(props.selectedThread) ?? gt`Ask anything`) // nuko:
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

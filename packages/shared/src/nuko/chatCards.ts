@@ -1,4 +1,4 @@
-import type { NukoMemorySave } from "@t3tools/contracts";
+import type { NukoBotQuestion, NukoMemorySave } from "@t3tools/contracts";
 
 const NUKO_MEMORY_ENGINE_NAMES = {
   hindsight: "Hindsight",
@@ -46,4 +46,38 @@ export function nukoKeyedLines(side: string, lines: ReadonlyArray<string>) {
     seen.set(line, nth);
     return { key: `${side}:${nth}:${line}`, line };
   });
+}
+
+/** The question card that words typed in a Bot's composer answer: its newest open one. */
+export function nukoOpenQuestionId(
+  questions: ReadonlyArray<NukoBotQuestion> | undefined,
+): string | null {
+  let newest: NukoBotQuestion | null = null;
+  for (const question of questions ?? []) {
+    if (question.status !== "open") continue;
+    if (newest === null || question.createdAt > newest.createdAt) newest = question;
+  }
+  return newest?.questionId ?? null;
+}
+
+/** An option's letter on a question card: A, B, C, D. */
+export const nukoOptionLetter = (index: number) => String.fromCharCode(65 + index);
+
+/**
+ * How a question card shows: open with its options, or answered with the option Julio picked or
+ * his own words. `unknown` while the chat's state has not loaded or an older server sent none.
+ */
+export function nukoQuestionCardView(
+  question: NukoBotQuestion | undefined,
+):
+  | { readonly status: "unknown" | "open" }
+  | { readonly status: "answered"; readonly option: number | null; readonly text: string | null } {
+  if (question === undefined) return { status: "unknown" };
+  if (question.status === "open") return { status: "open" };
+  const answer = question.answer;
+  return {
+    status: "answered",
+    option: answer !== null && "option" in answer ? answer.option : null,
+    text: answer !== null && "text" in answer ? answer.text : null,
+  };
 }

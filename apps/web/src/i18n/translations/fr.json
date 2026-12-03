@@ -9874,6 +9874,7 @@
   "94722bcbd8fb621e": "Activez un fournisseur dans les Paramètres pour envoyer un message",
   "aa043d5d3cbc027c": "Utiliser le prompt suggéré",
   "1729510a38d64340": "Transcription en direct",
+  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
   "b9e0dc478978cd0e": ["Message à ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Passer à",
@@ -23027,6 +23028,9 @@
       }
     ]
   ],
+  "8023339b50b840a9": ["Question: ", ["question"]],
+  "6efc77ab501456ab": "Something else",
+  "732077f4f9b24b48": "Answered",
   "8b56f8718d0cd534": "Hier",
   "9de84ea935fb0286": [
     [

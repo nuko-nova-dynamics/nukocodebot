@@ -67,7 +67,12 @@ export function parsePushResponse(
     threadId: ThreadId.make(data.threadId),
   };
   if (actionIdentifier === defaultAction) {
-    if (data.kind === "message" || data.kind === "failedNight")
+    // A Bot's question card carries no request: it waits in the Bot's chat.
+    if (
+      data.kind === "message" ||
+      data.kind === "failedNight" ||
+      (data.kind === "question" && data.requestId === undefined)
+    )
       return { target: { ...destination, kind: "chat" }, decision: null };
     if (data.kind === "routine" && validId(data.routineTaskId))
       return {

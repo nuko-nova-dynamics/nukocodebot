@@ -10755,6 +10755,7 @@
   "94722bcbd8fb621e": "Włącz dostawcę w Ustawieniach, aby wysłać wiadomość",
   "aa043d5d3cbc027c": "Użyj sugerowanego promptu",
   "1729510a38d64340": "Transkrypcja na żywo",
+  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
   "b9e0dc478978cd0e": ["Wiadomość do ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Przełącz na",
@@ -24528,6 +24529,9 @@
       }
     ]
   ],
+  "8023339b50b840a9": ["Question: ", ["question"]],
+  "6efc77ab501456ab": "Something else",
+  "732077f4f9b24b48": "Answered",
   "8b56f8718d0cd534": "Wczoraj",
   "9de84ea935fb0286": [
     [

@@ -359,6 +359,11 @@ import { BotBoardPanel } from "./bot/BotBoardPanel";
 import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
+import {
+  nukoSendAsAnswer,
+  useNukoAnswerByText,
+  useNukoOpenQuestion,
+} from "../nuko/botUi/NukoQuestionCard"; // nuko:
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -3345,7 +3350,27 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(onSend);
+  // nuko: words typed while a Bot's question card is open answer its newest one.
+  const nukoOpenQuestionId = useNukoOpenQuestion(
+    activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing
+      ? environmentId
+      : null,
+    serverThread,
+  );
+  const nukoAnswerByText = useNukoAnswerByText(environmentId, threadId);
+  const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) =>
+    nukoOpenQuestionId === null
+      ? onSend(...args)
+      : nukoSendAsAnswer({
+          questionId: nukoOpenQuestionId,
+          draftTarget: composerDraftTarget,
+          promptRef,
+          composerRef,
+          answer: nukoAnswerByText,
+          send: () => onSend(...args),
+          event: args[0],
+        }),
+  );
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,

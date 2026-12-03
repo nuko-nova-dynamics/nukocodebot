@@ -36,6 +36,23 @@ const Id = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64));
 
 export const NukoMemorySaveId = Id;
 export const NukoInstructionsProposalId = Id;
+export const NukoBotQuestionId = Id;
+
+export const NUKO_BOT_QUESTION_MAX_CHARS = 500;
+const NUKO_BOT_QUESTION_OPTION_LABEL_MAX_CHARS = 80;
+const NUKO_BOT_QUESTION_OPTION_DETAIL_MAX_CHARS = 200;
+export const NUKO_BOT_QUESTION_ANSWER_MAX_CHARS = 4_000;
+
+export const NukoBotQuestionOption = Schema.Struct({
+  label: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(NUKO_BOT_QUESTION_OPTION_LABEL_MAX_CHARS),
+  ),
+  detail: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_OPTION_DETAIL_MAX_CHARS)),
+  ),
+});
+export type NukoBotQuestionOption = typeof NukoBotQuestionOption.Type;
 
 export const NukoBotChatEvent = Schema.Union([
   Schema.Struct({
@@ -72,6 +89,16 @@ export const NukoBotChatEvent = Schema.Union([
     forAllBots: Schema.optional(Schema.Boolean),
     /** A change to Julio's voice profile, which every Bot reads, instead of the Bot's instructions. */
     target: Schema.optional(Schema.Literal("voice")),
+  }),
+  /** A question for Julio with 2 to 4 options; he taps one or types his own answer. */
+  Schema.Struct({
+    kind: Schema.Literal("question"),
+    questionId: NukoBotQuestionId,
+    question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
+    options: Schema.Array(NukoBotQuestionOption).check(
+      Schema.isMinLength(2),
+      Schema.isMaxLength(4),
+    ),
   }),
 ]);
 export type NukoBotChatEvent = typeof NukoBotChatEvent.Type;
@@ -115,6 +142,27 @@ export const NukoMemorySave = Schema.Struct({
 });
 export type NukoMemorySave = typeof NukoMemorySave.Type;
 
+/** Julio's answer to a Bot's question card: an option he tapped (its index), or his own words. */
+export const NukoBotQuestionAnswer = Schema.Union([
+  Schema.Struct({ option: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })) }),
+  Schema.Struct({
+    text: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(NUKO_BOT_QUESTION_ANSWER_MAX_CHARS),
+    ),
+  }),
+]);
+export type NukoBotQuestionAnswer = typeof NukoBotQuestionAnswer.Type;
+
+export const NukoBotQuestion = Schema.Struct({
+  questionId: NukoBotQuestionId,
+  createdAt: IsoDateTime,
+  status: Schema.Literals(["open", "answered"]),
+  answer: Schema.NullOr(NukoBotQuestionAnswer),
+  answeredAt: Schema.NullOr(IsoDateTime),
+});
+export type NukoBotQuestion = typeof NukoBotQuestion.Type;
+
 export const NukoBotChatStateInput = Schema.Struct({ threadId: ThreadId });
 export type NukoBotChatStateInput = typeof NukoBotChatStateInput.Type;
 
@@ -123,8 +171,19 @@ export const NukoBotChatState = Schema.Struct({
   threadId: ThreadId,
   proposals: Schema.Array(NukoInstructionsProposal),
   saves: Schema.Array(NukoMemorySave),
+  /** Every open question card, then the newest answered ones. Absent from older servers. */
+  questions: Schema.optional(Schema.Array(NukoBotQuestion)),
 });
 export type NukoBotChatState = typeof NukoBotChatState.Type;
+
+export const NukoQuestionAnswerInput = Schema.Struct({
+  threadId: ThreadId,
+  questionId: NukoBotQuestionId,
+  answer: NukoBotQuestionAnswer,
+  /** The app Julio answered from; the answer reaches the Bot as his own message from it. */
+  client: Schema.Literals(["desktop", "web", "ios", "android"]),
+});
+export type NukoQuestionAnswerInput = typeof NukoQuestionAnswerInput.Type;
 
 export const NukoProposalDecideInput = Schema.Struct({
   threadId: ThreadId,
@@ -240,6 +299,7 @@ export class NukoBotChatError extends Schema.TaggedError<NukoBotChatError>()("Nu
 export const NUKO_BOT_CHAT_WS_METHODS = {
   subscribe: "nuko.botChat.subscribe",
   decideProposal: "nuko.botChat.decideProposal",
+  answerQuestion: "nuko.botChat.answerQuestion",
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
   recordSeen: "nuko.botChat.recordSeen",
@@ -266,6 +326,11 @@ export const NUKO_BOT_CHAT_RPCS = [
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.decideProposal, {
     payload: NukoProposalDecideInput,
     success: NukoInstructionsProposal,
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.answerQuestion, {
+    payload: NukoQuestionAnswerInput,
+    success: NukoBotQuestion,
     error,
   }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.undoMemory, {
@@ -337,6 +402,7 @@ export const NUKO_BOT_CHAT_RPCS = [
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
   // Anyone who can read the chat can say they saw it.
@@ -361,6 +427,7 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
 export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.subscribe]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: "nukoBotChat",

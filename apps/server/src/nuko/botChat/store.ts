@@ -1,4 +1,10 @@
-import type { NukoInstructionsProposal, NukoMemorySave, ThreadId } from "@t3tools/contracts";
+import type {
+  NukoBotQuestionAnswer,
+  NukoBotQuestionOption,
+  NukoInstructionsProposal,
+  NukoMemorySave,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -52,6 +58,19 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     )
   `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_memory_saves_bot ON nuko_memory_saves (bot_thread_id, created_at)`;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_bot_questions (
+      question_id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      question TEXT NOT NULL,
+      options_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      answer_json TEXT,
+      answered_at TEXT
+    )
+  `;
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_bot ON nuko_bot_questions (bot_thread_id, status, created_at)`;
   yield* ensureMessageSeenTable(sql);
 });
 
@@ -206,4 +225,64 @@ export const listSaves = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<SaveRow>`
     SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot}
     ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
+  `;
+
+export interface QuestionRow {
+  readonly question_id: string;
+  readonly bot_thread_id: string;
+  readonly created_at: string;
+  readonly question: string;
+  readonly options_json: string;
+  readonly status: "open" | "answered";
+  readonly answer_json: string | null;
+  readonly answered_at: string | null;
+}
+
+export const insertQuestion = (
+  sql: SqlClient.SqlClient,
+  row: Pick<QuestionRow, "question_id" | "bot_thread_id" | "created_at" | "question"> & {
+    readonly options: ReadonlyArray<NukoBotQuestionOption>;
+  },
+) =>
+  sql`
+    INSERT INTO nuko_bot_questions (question_id, bot_thread_id, created_at, question, options_json)
+    VALUES (${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
+      ${JSON.stringify(row.options)})
+  `.pipe(Effect.asVoid);
+
+export const findQuestion = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql<QuestionRow>`SELECT * FROM nuko_bot_questions WHERE question_id = ${questionId}`.pipe(
+    Effect.map((rows) => rows[0] ?? null),
+  );
+
+/** Answers an open question once; false when it was already answered. */
+export const answerQuestionRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  answer: NukoBotQuestionAnswer,
+  at: string,
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions
+    SET status = 'answered', answer_json = ${JSON.stringify(answer)}, answered_at = ${at}
+    WHERE question_id = ${questionId} AND status = 'open'
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/** Opens an answered question again, when its answer could not reach the Bot. */
+export const reopenQuestionRow = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql`
+    UPDATE nuko_bot_questions SET status = 'open', answer_json = NULL, answered_at = NULL
+    WHERE question_id = ${questionId}
+  `.pipe(Effect.asVoid);
+
+/** Every open question, which stays answerable however old, then the newest answered ones. */
+export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions WHERE bot_thread_id = ${bot} AND status = 'open'
+    UNION ALL
+    SELECT * FROM (
+      SELECT * FROM nuko_bot_questions WHERE bot_thread_id = ${bot} AND status = 'answered'
+      ORDER BY answered_at DESC LIMIT ${CARD_LIMIT}
+    )
   `;
