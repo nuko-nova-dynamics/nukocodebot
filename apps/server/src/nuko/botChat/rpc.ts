@@ -28,7 +28,7 @@ import { NukoBotToolsService } from "../botTools/tag.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
-import { nukoAnswerQuestion } from "./questions.ts";
+import { nukoAnswerQuestion, nukoSyncOpenQuestions } from "./questions.ts";
 
 /** The other-machines service, which only the routes get, for each connection's handlers. */
 export const captureNukoOtherMachines = Effect.serviceOption(NukoOtherMachines).pipe(
@@ -81,7 +81,22 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
         ? Effect.succeed({ skills: [], mcpServers: [] })
         : botTools.value.projectTools(input.projectId),
     [NUKO_BOT_CHAT_WS_METHODS.subscribe]: (input: NukoBotChatStateInput) =>
-      Option.isNone(service) ? Stream.fail(unavailable) : service.value.subscribe(input.threadId),
+      Option.isNone(service)
+        ? Stream.fail(unavailable)
+        : service.value.subscribe(input.threadId).pipe(
+            // Repairs the Needs you count when a restart kept it from being written.
+            Stream.onStart(
+              Option.isNone(threads)
+                ? Effect.void
+                : nukoSyncOpenQuestions(input.threadId).pipe(
+                    Effect.provideService(NukoBotChat, service.value),
+                    Effect.provideService(
+                      ThreadManagementService.ThreadManagementService,
+                      threads.value,
+                    ),
+                  ),
+            ),
+          ),
     [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: (input: NukoProposalDecideInput) =>
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.decide(input),
     [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: (input: NukoQuestionAnswerInput) =>

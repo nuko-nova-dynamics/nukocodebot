@@ -1,5 +1,6 @@
 import {
   CommandId,
+  nukoIsBot,
   MessageId,
   NukoBotChatError,
   type NukoBotQuestionAnswer,
@@ -44,6 +45,9 @@ export const nukoSyncOpenQuestions = Effect.fn("Nuko.syncOpenQuestions")(
     const chat = yield* NukoBotChat;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const summary = yield* chat.openSummary(botThreadId);
+    const shell = yield* threads.getThreadShell(botThreadId);
+    const saved = nukoIsBot(shell) ? shell.botConfig.questionsOpen : undefined;
+    if (saved?.count === summary?.count && saved?.since === summary?.since) return;
     const at = DateTime.toEpochMillis(yield* DateTime.now);
     yield* threads.dispatch({
       type: "thread.metadata.update",
@@ -70,19 +74,20 @@ export const nukoAnswerQuestion = Effect.fn("Nuko.answerQuestion")(function* (
   if (bot === null || bot.archivedAt != null || bot.deletedAt != null) {
     return yield* new NukoBotChatError({ message: "This Bot can no longer take answers." });
   }
+  const id = CommandId.make(`${NUKO_QUESTION_ANSWER_MESSAGE_PREFIX}${input.questionId}`);
   const { accepted } = yield* chat.answer({
     threadId: input.threadId,
     questionId: input.questionId,
     answer: input.answer,
-    deliver: (question) => {
-      const id = `${NUKO_QUESTION_ANSWER_MESSAGE_PREFIX}${question.questionId}`;
-      return threads
+    delivered: threads.hasReceipt(id),
+    deliver: (question, answer) =>
+      threads
         .sendToThread({
           projectId: bot.projectId,
-          commandId: CommandId.make(id),
+          commandId: id,
           messageId: MessageId.make(id),
           threadId: input.threadId,
-          text: nukoQuestionAnswerText(question.question, question.options, input.answer),
+          text: nukoQuestionAnswerText(question.question, question.options, answer),
           attachments: [],
           mode: "queue",
           createdBy: "user",
@@ -93,10 +98,10 @@ export const nukoAnswerQuestion = Effect.fn("Nuko.answerQuestion")(function* (
             () =>
               new NukoBotChatError({ message: "Your answer could not reach the Bot. Try again." }),
           ),
-        );
-    },
+        ),
   });
-  if (accepted) yield* nukoSyncOpenQuestions(input.threadId);
+  // Also after a refused answer: a restart may have kept the count from being written.
+  yield* nukoSyncOpenQuestions(input.threadId);
   const question = yield* chat.questionState(input.questionId);
   if (question === null) return yield* new NukoBotChatError({ message: "That question is gone." });
   return { accepted, question };

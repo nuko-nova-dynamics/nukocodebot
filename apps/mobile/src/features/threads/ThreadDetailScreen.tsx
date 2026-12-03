@@ -1380,6 +1380,8 @@ function ThreadDetailBody(
     if (
       nukoAnswerTarget !== null &&
       props.composerDraftKey !== null &&
+      // Steer or queue picked from Send's menu is about the running turn, not the card.
+      followUp === undefined &&
       (await nukoAnswerFromComposer(nukoAnswerTarget.questionId, props.composerDraftKey))
     )
       return null;

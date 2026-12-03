@@ -56,6 +56,7 @@ const threadsMock = (sent: Array<Sent>, state = { failSends: false }) =>
         archivedAt: null,
         deletedAt: null,
       } as never),
+    hasReceipt: () => Effect.succeed(false),
     sendToThread: (input) =>
       state.failSends
         ? Effect.fail(
@@ -144,7 +145,7 @@ it.effect("typed words answer the newest open card, and other cards stay open", 
     const rest = after._tag === "Some" ? after.value.questions : [];
     assert.strictEqual(nukoAnswerTarget(rest, undefined)?.questionId, first);
     // Send a message instead: nothing is answered until a newer card arrives.
-    assert.isNull(nukoAnswerTarget(rest, { kind: "detached", from: first }));
+    assert.isNull(nukoAnswerTarget(rest, { kind: "detached", openIds: [first] }));
     assert.deepStrictEqual(rest?.find((q) => q.questionId === second)?.answer, {
       text: "Only after the release.",
     });
@@ -185,11 +186,23 @@ it.effect("refuses an option the card does not have, and another Bot's card", ()
     const questionId = yield* chat.ask({ botThreadId: botId, question, options });
     const deliver = () => Effect.void;
     const missing = yield* chat
-      .answer({ threadId: botId, questionId, answer: { option: 3 }, deliver })
+      .answer({
+        threadId: botId,
+        questionId,
+        answer: { option: 3 },
+        deliver,
+        delivered: Effect.succeed(false),
+      })
       .pipe(Effect.flip);
     assert.include(missing.message, "no such option");
     const other = yield* chat
-      .answer({ threadId: ThreadId.make("bot-other"), questionId, answer: { option: 0 }, deliver })
+      .answer({
+        threadId: ThreadId.make("bot-other"),
+        questionId,
+        answer: { option: 0 },
+        deliver,
+        delivered: Effect.succeed(false),
+      })
       .pipe(Effect.flip);
     assert.include(other.message, "not this Bot's");
     assert.strictEqual((yield* chat.questionState(questionId))?.status, "open");
@@ -215,6 +228,7 @@ it.effect("open cards and answers survive a restart", () =>
           questionId: answered,
           answer: { option: 0 },
           deliver: () => Effect.void,
+          delivered: Effect.succeed(true),
         });
         return [open, answered] as const;
       }),
@@ -240,6 +254,58 @@ it.effect("open cards and answers survive a restart", () =>
       }),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+);
+
+it.effect("a send cut short by a restart finishes with the held answer, not a later one", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const questionId = yield* chat.ask({ botThreadId: botId, question, options });
+    const gotA: Array<unknown> = [];
+    // The send reached the Bot, then failed its read-back: A stays held.
+    yield* chat
+      .answer({
+        threadId: botId,
+        questionId,
+        answer: { option: 0 },
+        deliver: (_question, answer) =>
+          Effect.sync(() => gotA.push(answer)).pipe(Effect.andThen(Effect.fail("read-back"))),
+        delivered: Effect.succeed(true),
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual((yield* chat.questionState(questionId))?.status, "open");
+    const sent: Array<unknown> = [];
+    const later = yield* chat.answer({
+      threadId: botId,
+      questionId,
+      answer: { option: 1 },
+      deliver: (_question, answer) => Effect.sync(() => sent.push(answer)),
+      delivered: Effect.succeed(true),
+    });
+    assert.isFalse(later.accepted);
+    assert.deepStrictEqual(sent, [{ option: 0 }]);
+    assert.deepStrictEqual((yield* chat.questionState(questionId))?.answer, { option: 0 });
+
+    // A send that never reached the Bot drops what it held, so the next answer is its own.
+    const other = yield* chat.ask({ botThreadId: botId, question: "Ship it?", options });
+    yield* chat
+      .answer({
+        threadId: botId,
+        questionId: other,
+        answer: { option: 0 },
+        deliver: () => Effect.fail("offline"),
+        delivered: Effect.succeed(false),
+      })
+      .pipe(Effect.flip);
+    const retried = yield* chat.answer({
+      threadId: botId,
+      questionId: other,
+      answer: { option: 1 },
+      deliver: () => Effect.void,
+      delivered: Effect.succeed(true),
+    });
+    assert.isTrue(retried.accepted);
+    assert.deepStrictEqual((yield* chat.questionState(other))?.answer, { option: 1 });
+  }).pipe(Effect.provide(chatLayer())),
 );
 
 it("refuses an option label that spans lines", () => {

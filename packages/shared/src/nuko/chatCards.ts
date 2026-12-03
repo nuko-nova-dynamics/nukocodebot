@@ -50,27 +50,30 @@ export function nukoKeyedLines(side: string, lines: ReadonlyArray<string>) {
 
 /**
  * Which card typed words answer. `card`: the one whose Something else Julio picked. `detached`:
- * he chose to send a message instead, until a newer card than `from` arrives.
+ * he chose to send a message instead, until a card that was not open then arrives.
  */
 export type NukoAnswerChoice =
   | { readonly kind: "card"; readonly questionId: string }
-  | { readonly kind: "detached"; readonly from: string };
+  | { readonly kind: "detached"; readonly openIds: ReadonlyArray<string> };
 
 /** The card typed words answer: the one Julio picked, else the newest open one; null for none. */
 export function nukoAnswerTarget(
   questions: ReadonlyArray<NukoBotQuestion> | undefined,
   choice: NukoAnswerChoice | undefined,
 ): NukoBotQuestion | null {
-  const open = (questions ?? []).filter((question) => question.status === "open");
+  let open = (questions ?? []).filter((question) => question.status === "open");
   if (choice?.kind === "card") {
     const picked = open.find((question) => question.questionId === choice.questionId);
     if (picked !== undefined) return picked;
+  }
+  if (choice?.kind === "detached") {
+    const before = new Set(choice.openIds);
+    open = open.filter((question) => !before.has(question.questionId));
   }
   let newest: NukoBotQuestion | null = null;
   for (const question of open) {
     if (newest === null || question.createdAt > newest.createdAt) newest = question;
   }
-  if (choice?.kind === "detached" && newest?.questionId === choice.from) return null;
   return newest;
 }
 

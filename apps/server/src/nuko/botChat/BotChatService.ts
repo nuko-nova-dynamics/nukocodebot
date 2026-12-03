@@ -46,6 +46,7 @@ import { configuredSettings, type MemorySettings } from "../memory/config.ts";
 import type { EngineName, ForgetResult } from "../memory/engines.ts";
 import {
   answerQuestionRow,
+  setPendingAnswerRow,
   decideProposalRow,
   ensureBotChatTables,
   findProposal,
@@ -117,15 +118,19 @@ export class NukoBotChat extends Context.Service<
       questionId: string,
     ) => Effect.Effect<NukoAskedQuestion | null, NukoBotChatError>;
     /**
-     * Julio's answer, once per card: `deliver` hands it to the Bot first and the card is marked
-     * answered only after, so a failed send or a restart in between leaves it open to answer again.
-     * `accepted` is false when the card already had an answer, from this device or another.
+     * Julio's answer, once per card: held, sent with `deliver`, then recorded. A send a restart
+     * cut short finishes with the held answer, so the card records what the Bot got; when
+     * `delivered` says it never arrived, the hold is dropped. `accepted`: this answer won.
      */
     readonly answer: <E, R>(input: {
       readonly threadId: ThreadId;
       readonly questionId: string;
       readonly answer: NukoBotQuestionAnswer;
-      readonly deliver: (question: NukoAskedQuestion) => Effect.Effect<void, E, R>;
+      readonly deliver: (
+        question: NukoAskedQuestion,
+        answer: NukoBotQuestionAnswer,
+      ) => Effect.Effect<void, E, R>;
+      readonly delivered: Effect.Effect<boolean, never, R>;
     }) => Effect.Effect<{ readonly accepted: boolean }, NukoBotChatError | E, R>;
     /** How many of the Bot's cards wait for Julio and since when; null when none do. */
     readonly openSummary: (
@@ -260,6 +265,11 @@ const parseAnswer = (json: string | null): NukoBotQuestionAnswer | null => {
     return null;
   }
 };
+
+const sameAnswer = (left: NukoBotQuestionAnswer, right: NukoBotQuestionAnswer) =>
+  "option" in left
+    ? "option" in right && left.option === right.option
+    : "text" in right && left.text === right.text;
 
 const questionOf = (row: QuestionRow): NukoBotQuestion => ({
   questionId: row.question_id,
@@ -548,7 +558,11 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     readonly threadId: ThreadId;
     readonly questionId: string;
     readonly answer: NukoBotQuestionAnswer;
-    readonly deliver: (question: NukoAskedQuestion) => Effect.Effect<void, E, R>;
+    readonly deliver: (
+      question: NukoAskedQuestion,
+      answer: NukoBotQuestionAnswer,
+    ) => Effect.Effect<void, E, R>;
+    readonly delivered: Effect.Effect<boolean, never, R>;
   }) {
     const row = yield* readQuestion(input.questionId);
     if (row === null || row.bot_thread_id !== input.threadId) {
@@ -559,12 +573,29 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if ("option" in input.answer && input.answer.option >= asked.options.length) {
       return yield* failure("That question has no such option.");
     }
-    yield* input.deliver(asked);
-    yield* answerQuestionRow(sql, row.question_id, input.answer, yield* now).pipe(
+    const held = parseAnswer(row.pending_answer_json);
+    const answer = held ?? input.answer;
+    if (held === null) {
+      yield* setPendingAnswerRow(sql, row.question_id, answer).pipe(Effect.mapError(unreadable));
+    }
+    yield* input
+      .deliver(asked, answer)
+      .pipe(
+        Effect.tapError(() =>
+          input.delivered.pipe(
+            Effect.flatMap((reached) =>
+              reached
+                ? Effect.void
+                : setPendingAnswerRow(sql, row.question_id, null).pipe(Effect.ignore),
+            ),
+          ),
+        ),
+      );
+    yield* answerQuestionRow(sql, row.question_id, answer, yield* now).pipe(
       Effect.mapError(unreadable),
     );
     yield* notify(input.threadId);
-    return { accepted: true };
+    return { accepted: sameAnswer(answer, input.answer) };
   });
   const answer: NukoBotChat["Service"]["answer"] = (input) =>
     answerUnlocked(input).pipe(oneAtATime(input.threadId));

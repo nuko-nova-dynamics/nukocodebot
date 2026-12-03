@@ -70,6 +70,11 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
       answered_at TEXT
     )
   `;
+  const questionColumns = new Set(
+    (yield* sql<{ name: string }>`PRAGMA table_info(nuko_bot_questions)`).map(({ name }) => name),
+  );
+  if (!questionColumns.has("pending_answer_json"))
+    yield* sql`ALTER TABLE nuko_bot_questions ADD COLUMN pending_answer_json TEXT`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_bot ON nuko_bot_questions (bot_thread_id, status, created_at)`;
   yield* ensureMessageSeenTable(sql);
 });
@@ -235,6 +240,8 @@ export interface QuestionRow {
   readonly options_json: string;
   readonly status: "open" | "answered";
   readonly answer_json: string | null;
+  /** The answer being handed to the Bot; the one the card records, once it is sent. */
+  readonly pending_answer_json: string | null;
   readonly answered_at: string | null;
 }
 
@@ -268,6 +275,18 @@ export const answerQuestionRow = (
     WHERE question_id = ${questionId} AND status = 'open'
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
+
+/** Holds the answer being sent, or clears it (null) when the send never reached the Bot. */
+export const setPendingAnswerRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  answer: NukoBotQuestionAnswer | null,
+) =>
+  sql`
+    UPDATE nuko_bot_questions
+    SET pending_answer_json = ${answer === null ? null : JSON.stringify(answer)}
+    WHERE question_id = ${questionId} AND status = 'open'
+  `.pipe(Effect.asVoid);
 
 /** Every open question, which stays answerable however old, then the newest answered ones. */
 export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>

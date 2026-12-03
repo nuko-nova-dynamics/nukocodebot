@@ -560,6 +560,7 @@ it.effect("alerts a Bot's question card under its Questions setting, until Julio
       questionId,
       answer: { option: 0 },
       deliver: () => Effect.void,
+      delivered: Effect.succeed(true),
     });
     assert.isNull(yield* item.read);
 

@@ -219,8 +219,14 @@ export function useNukoAnswerTarget(
     : {
         questionId: target.questionId,
         question: target.question,
-        /** Typed words go out as an ordinary message until a newer card arrives. */
-        detach: () => setChoice(key, { kind: "detached", from: target.questionId }),
+        /** Typed words go out as an ordinary message until a card not open now arrives. */
+        detach: () =>
+          setChoice(key, {
+            kind: "detached",
+            openIds: (state?.questions ?? []).flatMap((question) =>
+              question.status === "open" ? [question.questionId] : [],
+            ),
+          }),
       };
 }
 
