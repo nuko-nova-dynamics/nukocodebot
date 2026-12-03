@@ -1029,6 +1029,112 @@ export function nukoBotToolChoices(inventory: NukoToolInventory): {
   return { skills: skills.toSorted(byName), mcpServers: mcpServers.toSorted(byName) };
 }
 
+export interface NukoPlacedBotTools {
+  readonly tools: NukoBotTools;
+  /** Names found only under a source other than the one given, and saved from there. */
+  readonly moved: ReadonlyArray<{
+    readonly kind: "skill" | "mcpServer";
+    readonly name: string;
+    readonly from: NukoBotToolSource;
+    readonly note: string;
+  }>;
+  /** Names under more than one other source, with each candidate; null when none. */
+  readonly ambiguous: string | null;
+}
+
+/**
+ * Each skill or server name that is not under the source it was given, moved to the one other
+ * source on this machine that has it: machine, Nuko's settings, or a project the inventory read.
+ * A name under several other sources stays, and `ambiguous` lists them.
+ */
+export function nukoPlaceBotTools(
+  tools: NukoBotTools,
+  inventory: NukoToolInventory,
+): NukoPlacedBotTools {
+  const moved: Array<NukoPlacedBotTools["moved"][number]> = [];
+  const ambiguous: string[] = [];
+  const projects = [...inventory.projects].flatMap(([key, project]) => {
+    if (project == null) return [];
+    const [environmentId, projectId] = splitKey(key);
+    if (environmentId !== inventory.environmentId) return [];
+    const from = { kind: "project", project: { environmentId, projectId } } as NukoBotToolSource;
+    return [{ from, project }];
+  });
+  const projectOf = (from: NukoBotToolSource) =>
+    from.kind === "project" ? inventory.projects.get(nukoProjectKey(from.project)) : undefined;
+  const labelOf = (from: NukoBotToolSource) => {
+    const project = projectOf(from);
+    return from.kind === "project" && project != null
+      ? `project ${project.title} (projectId ${from.project.projectId})`
+      : sourceLabel(from, project);
+  };
+  const place = (
+    kind: "skill" | "mcpServer",
+    refs: ReadonlyArray<NukoBotToolRef> | undefined,
+  ): ReadonlyArray<NukoBotToolRef> | undefined => {
+    if (refs === undefined) return undefined;
+    const sources = (name: string): NukoBotToolSource[] => {
+      const lower = name.toLowerCase();
+      if (kind === "skill")
+        return [
+          ...([...inventory.machineSkills, ...inventory.otherMachineSkills].some(
+            (skill) => skill.name.toLowerCase() === lower,
+          )
+            ? [{ kind: "machine" } as const]
+            : []),
+          ...projects
+            .filter(({ project }) => project.skills.some((skill) => skill.name === name))
+            .map(({ from }) => from),
+        ];
+      return [
+        ...(inventory.machineServers.includes(name) || inventory.otherMachineServers.has(name)
+          ? [{ kind: "machine" } as const]
+          : []),
+        ...(Object.hasOwn(inventory.nukoServers, name) ? [{ kind: "nuko" } as const] : []),
+        ...projects.filter(({ project }) => project.servers.has(name)).map(({ from }) => from),
+      ];
+    };
+    const out: NukoBotToolRef[] = [];
+    for (const ref of refs) {
+      const found = sources(ref.name);
+      const sameSource = (from: NukoBotToolSource) =>
+        nukoSameToolRef({ name: ref.name, from }, ref);
+      // A project on another machine or one that can't be read here can't be judged here.
+      const unknown = ref.from.kind === "project" && projectOf(ref.from) == null;
+      let placed = ref;
+      if (!unknown && !found.some(sameSource)) {
+        const what = kind === "skill" ? "skill" : "MCP server";
+        if (found.length === 1) {
+          placed = { name: ref.name, from: found[0]! };
+          moved.push({
+            kind,
+            name: ref.name,
+            from: placed.from,
+            note: `It is not in ${labelOf(ref.from)}; it is in ${labelOf(placed.from)}, so it is saved from there.`,
+          });
+        } else if (found.length > 1) {
+          ambiguous.push(
+            `The ${what} ${ref.name} is not in ${labelOf(ref.from)}, and more than one other place has it: ${found.map(labelOf).join("; ")}. Name the one you mean with from (and projectId for a project).`,
+          );
+        }
+      }
+      if (!out.some((listed) => nukoSameToolRef(listed, placed))) out.push(placed);
+    }
+    return out;
+  };
+  const skills = place("skill", tools.skills);
+  const mcpServers = place("mcpServer", tools.mcpServers);
+  return {
+    tools: {
+      ...tools,
+      ...(skills === undefined ? {} : { skills }),
+      ...(mcpServers === undefined ? {} : { mcpServers }),
+    },
+    moved,
+    ambiguous: ambiguous.length === 0 ? null : ambiguous.join("\n"),
+  };
+}
+
 /**
  * The home project's MCP servers the Bot has not picked, offered on its page. A server carries
  * access and usually a secret, so none reaches a session until the user adds it.

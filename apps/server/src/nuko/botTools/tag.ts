@@ -1,6 +1,7 @@
 import type {
   ModelSelection,
   NukoBotChatError,
+  NukoBotProject,
   NukoBotProjectTools,
   NukoBotToolCheck,
   NukoBotTools,
@@ -22,7 +23,7 @@ import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import type * as Stream from "effect/Stream";
 
-import type { NukoResolvedBotTools } from "./resolve.ts";
+import type { NukoPlacedBotTools, NukoResolvedBotTools } from "./resolve.ts";
 
 export interface NukoPreparedBotTools extends NukoResolvedBotTools {
   /** The folder to add to the session so Claude loads the linked skills; absent when none. */
@@ -159,6 +160,19 @@ export class NukoBotToolsService extends Context.Service<
       input: NukoBotToolsInspectInput,
       tools?: NukoBotTools,
     ) => Effect.Effect<NukoBotToolsInspection, NukoBotChatError>;
+    /**
+     * The names with each one missing under its source moved to the one other source here that
+     * has it. `bot`: the Bot they are for, or for a Bot not yet created, its model and home.
+     */
+    readonly placeNames: (
+      tools: NukoBotTools,
+      bot:
+        | { readonly threadId: ThreadId }
+        | {
+            readonly modelSelection: ModelSelection;
+            readonly homeProject?: NukoBotProject | undefined;
+          },
+    ) => Effect.Effect<NukoPlacedBotTools, NukoBotChatError>;
     /** A project's skills and the MCP servers a Bot with it as home is offered. */
     readonly projectTools: (
       projectId: ProjectId,

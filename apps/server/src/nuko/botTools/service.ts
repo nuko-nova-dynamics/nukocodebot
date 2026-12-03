@@ -90,6 +90,7 @@ import {
   nukoHomeServerOffers,
   nukoNeedsYou,
   nukoNewToolNotices,
+  nukoPlaceBotTools,
   nukoProjectServerChoices,
   nukoUnavailableToolsNote,
 } from "./resolve.ts";
@@ -325,6 +326,7 @@ export const layer = Layer.effect(
       modelSelection: ModelSelection,
       tools: NukoBotTools,
       withChoices: boolean,
+      alsoProjects: ReadonlyArray<{ environmentId: string; projectId: string }> = [],
     ) {
       const here = yield* environmentId;
       const provider = yield* providerOf(modelSelection);
@@ -341,6 +343,7 @@ export const layer = Layer.effect(
       // Its home project's skills come along and its servers are offered, picked or not.
       if (botConfig?.homeProject !== undefined) want(botConfig.homeProject);
       if (withChoices) for (const project of botConfig?.projects ?? []) want(project);
+      for (const project of alsoProjects) want(project);
       const inventories = new Map<string, NukoProjectInventory | null>();
       for (const [key, project] of wanted) {
         if (project.environmentId !== here) continue;
@@ -862,6 +865,34 @@ export const layer = Layer.effect(
       },
     );
 
+    const placeNames: NukoBotToolsService["Service"]["placeNames"] = Effect.fn(
+      "Nuko.placeBotToolNames",
+    )(function* (tools, bot) {
+      // Secrets play no part in where a name is, so the vault is not read.
+      const { secrets, ...names } = tools;
+      let inventory: NukoToolInventory;
+      if ("threadId" in bot) {
+        const thread = yield* projections
+          .findThread(bot.threadId)
+          .pipe(
+            Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })),
+          );
+        if (thread === null || !nukoIsBot(thread, true))
+          return yield* new NukoBotChatError({ message: `Thread ${bot.threadId} is not a Bot.` });
+        inventory = yield* inventoryFor(thread, thread.modelSelection, names, true);
+      } else {
+        inventory = yield* inventoryFor(
+          undefined,
+          bot.modelSelection,
+          names,
+          false,
+          bot.homeProject === undefined ? [] : [bot.homeProject],
+        );
+      }
+      const placed = nukoPlaceBotTools(names, inventory);
+      return secrets === undefined ? placed : { ...placed, tools: { ...placed.tools, secrets } };
+    });
+
     const checkNames: NukoBotToolsService["Service"]["checkNames"] = Effect.fn(
       "Nuko.checkBotToolNames",
     )(function* (tools) {
@@ -1256,6 +1287,7 @@ export const layer = Layer.effect(
       toolsNeedYouUpdate,
       loadSkill,
       inspect,
+      placeNames,
       checkNames,
       handToWorker,
       forgetUnlaunchedWorker,

@@ -18,6 +18,8 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { nukoCheckProjectExists } from "./botProjectsTool.ts";
 import {
   NukoBotToolNamesParameters,
+  nukoNoteMovedChecks,
+  nukoPlaceToolNames,
   nukoRefuseHomeSkillClash,
   nukoToolNamesFromParameters,
 } from "./botTools/tool.ts";
@@ -53,7 +55,7 @@ export const NukoBotCreate = Tool.make("t3_bot_create", {
     BotService.BotService,
   ],
   description:
-    "Create a new Bot that reports to you, in a turn Julio's own message started, after he said yes to its job. It starts with your model and these instructions, and with its home project's skills. The result lists its skills and tools with the status its page shows; tell Julio which ones need him. Checks marked homeProject follow the project and need nothing from him, so leave them out of your reply.",
+    "Create a new Bot that reports to you, in a turn Julio's own message started, after he said yes to its job. It starts with your model and these instructions, and with its home project's skills. A name not under the from you gave is saved from the one other place that has it. The result lists its skills and tools with the status its page shows; fix what you can with t3_bot_tools_update and its botThreadId, and tell Julio which ones need him. Checks marked homeProject follow the project and need nothing from him, so leave them out of your reply.",
   parameters: BotCreateParameters,
   success: Schema.Struct({
     threadId: ThreadId,
@@ -110,7 +112,11 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
       ? undefined
       : { environmentId: scope.environmentId, projectId: input.homeProjectId };
   if (homeProject !== undefined) yield* nukoCheckProjectExists(scope, homeProject);
-  const toolNames = yield* nukoToolNamesFromParameters(scope, input, true);
+  const placed = yield* nukoPlaceToolNames(yield* nukoToolNamesFromParameters(scope, input, true), {
+    modelSelection: caller.modelSelection,
+    homeProject,
+  });
+  const toolNames = placed.tools;
   yield* nukoRefuseHomeSkillClash(scope, homeProject, undefined, toolNames);
   const instructions = [
     input.job.trim(),
@@ -141,7 +147,9 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
     : (inspection.value.offered ?? []).map((choice) => choice.name);
   return {
     threadId: created.threadId,
-    ...(Option.isNone(inspection) ? {} : { checks: inspection.value.checks }),
+    ...(Option.isNone(inspection)
+      ? {}
+      : { checks: nukoNoteMovedChecks(inspection.value.checks, placed.moved) }),
     ...(offered.length === 0 ? {} : { offered }),
   };
 });

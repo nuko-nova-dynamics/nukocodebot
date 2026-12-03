@@ -22,6 +22,7 @@ import {
   nukoHomeServerOffers,
   nukoHomeSkillClash,
   nukoNewToolNotices,
+  nukoPlaceBotTools,
   nukoUnavailableToolsNote,
   nukoMergeBotSessionTools,
   nukoProjectKey,
@@ -85,6 +86,76 @@ const everything: NukoBotTools = {
   ],
   secrets: ["LINEAR_TOKEN"],
 };
+
+describe("nukoPlaceBotTools", () => {
+  it("saves a name from the one other source that has it, and says so", () => {
+    const placed = nukoPlaceBotTools(
+      {
+        skills: [{ name: "deploy", from: { kind: "machine" } }],
+        mcpServers: [
+          { name: "github", from: { kind: "machine" } },
+          { name: "firecrawl", from: { kind: "machine" } },
+        ],
+      },
+      inventory(),
+    );
+    expect(placed.ambiguous).toBeNull();
+    expect(placed.tools).toEqual({
+      skills: [{ name: "deploy", from: fromApp }],
+      mcpServers: [
+        { name: "github", from: { kind: "nuko" } },
+        { name: "firecrawl", from: { kind: "machine" } },
+      ],
+    });
+    expect(placed.moved.map(({ kind, name, note }) => [kind, name, note])).toEqual([
+      [
+        "skill",
+        "deploy",
+        "It is not in this machine; it is in project acme/app (projectId app), so it is saved from there.",
+      ],
+      [
+        "mcpServer",
+        "github",
+        "It is not in this machine; it is in Nuko's MCP settings, so it is saved from there.",
+      ],
+    ]);
+    // Saved under the found source, the name resolves as ready.
+    expect(
+      nukoResolveBotTools(placed.tools, inventory()).checks.map((check) => check.status),
+    ).toEqual(["ready", "ready", "ready"]);
+  });
+
+  it("lists the candidates for a name more than one other source has", () => {
+    const placed = nukoPlaceBotTools(
+      { mcpServers: [{ name: "linear", from: { kind: "machine" } }] },
+      inventory({
+        nukoServers: {
+          linear: {
+            enabled: true,
+            transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
+          },
+        },
+      }),
+    );
+    expect(placed.moved).toEqual([]);
+    expect(placed.ambiguous).toBe(
+      "The MCP server linear is not in this machine, and more than one other place has it: Nuko's MCP settings; project acme/app (projectId app). Name the one you mean with from (and projectId for a project).",
+    );
+  });
+
+  it("leaves names that are where they say, found nowhere, or in a project it can't read", () => {
+    const tools: NukoBotTools = {
+      skills: [{ name: "nowhere", from: { kind: "machine" } }],
+      mcpServers: [{ name: "github", from: { kind: "project", project: remote } }],
+    };
+    expect(nukoPlaceBotTools(tools, inventory())).toEqual({ tools, moved: [], ambiguous: null });
+    expect(nukoPlaceBotTools(everything, inventory())).toEqual({
+      tools: everything,
+      moved: [],
+      ambiguous: null,
+    });
+  });
+});
 
 describe("nukoResolveBotTools", () => {
   it("finds each name where it says it lives and builds the session's tools", () => {
