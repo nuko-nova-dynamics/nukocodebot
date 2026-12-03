@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as BotService from "./BotService.ts";
+import { BotWakeBatchWindowMs } from "../nuko/botWakeBatch.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -238,13 +239,20 @@ export const makeOrchestration = () => {
   return { threads, dispatched, sent, launched, addThread, layer, workerRuns, subagents, onSend };
 };
 
-export const botLayer = (orchestration: ReturnType<typeof makeOrchestration>) =>
-  BotService.layer.pipe(Layer.provideMerge(orchestration.layer));
+/** Wakes go out one by one, as they did before batching; batching tests set a window. */
+export const botLayer = (orchestration: ReturnType<typeof makeOrchestration>, wakeWindowMs = 0) =>
+  BotService.layer.pipe(
+    Layer.provideMerge(orchestration.layer),
+    Layer.provide(Layer.succeed(BotWakeBatchWindowMs, wakeWindowMs)),
+  );
 
 /** The Bot service over one fake orchestration and a fresh base directory. */
-export const provideBots = (orchestration: ReturnType<typeof makeOrchestration>) =>
+export const provideBots = (
+  orchestration: ReturnType<typeof makeOrchestration>,
+  wakeWindowMs = 0,
+) =>
   Effect.provide(
-    botLayer(orchestration).pipe(
+    botLayer(orchestration, wakeWindowMs).pipe(
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bots-test-" })),
       Layer.provideMerge(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, SqlitePersistence.layerMemory),

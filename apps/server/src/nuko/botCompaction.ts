@@ -1,5 +1,8 @@
 import { nukoIsBot } from "@t3tools/contracts";
-import type { OrchestrationV2AppThread } from "@t3tools/contracts";
+import type { MessageId, OrchestrationV2AppThread, RunId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+
+import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 
 // Claude Code reads text after `/compact` as instructions for its summary. The stored message
 // stays `/compact`, so every client and query that matches it exactly keeps seeing a compaction;
@@ -46,3 +49,27 @@ export const nukoIdleCompactionMinTokens = (
   thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
   upstreamMinTokens: number,
 ): number => (nukoIsBot(thread, true) ? NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS : upstreamMinTokens);
+
+/**
+ * Whether a run was a Bot's turn on a server wake. Its end keeps the idle-compaction deadline
+ * already set; Julio's turns set a new one.
+ */
+export const nukoBotWakeRun = Effect.fn("Nuko.botWakeRun")(
+  function* (
+    projections: Pick<
+      ProjectionStore.ProjectionStoreV2["Service"],
+      "getThread" | "getThreadRecords"
+    >,
+    threadId: ThreadId,
+    run: { readonly id: RunId; readonly userMessageId: MessageId },
+  ) {
+    if (!nukoIsBot(yield* projections.getThread(threadId), true)) return false;
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: [run.id],
+      messageRoles: ["user"],
+    });
+    const message = messages.find((candidate) => candidate.id === run.userMessageId);
+    return message?.creationSource === "server" && message.notification !== undefined;
+  },
+  Effect.orElseSucceed(() => false),
+);
