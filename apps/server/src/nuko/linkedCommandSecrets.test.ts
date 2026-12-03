@@ -101,6 +101,7 @@ const layerThreads = Layer.mock(ThreadManagementService)({
       id: threadId,
       title: "Bot",
       botConfig: {},
+      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
       deletedAt: null,
       archivedAt: null,
       activeRunId: RunId.make("bot-run"),

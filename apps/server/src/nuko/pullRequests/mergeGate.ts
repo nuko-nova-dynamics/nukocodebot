@@ -291,31 +291,32 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   if (input.openFindings > 0) {
     reasons.push(`${input.openFindings} blocker or should finding(s) are still open.`);
   }
-  // A neutral or skipped check alone shows nothing ran, so it cannot stand in for CI.
-  if (!input.checks.some((check) => check.outcome.toLowerCase() === "success")) {
-    if (input.repositoryHasCi !== false) {
-      reasons.push(
-        input.repositoryHasCi === true
-          ? "The repository runs CI, but no check has passed on this commit yet."
-          : "Whether the repository runs CI could not be read, and no check has reported.",
-      );
-    } else if (input.localChecksPolicy === null) {
+  // A policy's local checks are always required: a passing status can come from a review bot or
+  // a deploy, which runs no tests, and a deploy status on the base can even make it look like CI.
+  if (input.localChecksPolicy !== null) {
+    const passed = new Set(
+      input.proof.checks
+        .filter((check) => check.result === "passed")
+        .map((check) => check.name.trim()),
+    );
+    const missing = input.localChecksPolicy.filter((name) => !passed.has(name.trim()));
+    if (missing.length > 0) {
+      reasons.push(`These required local checks did not pass: ${missing.join(", ")}.`);
+    }
+  }
+  if (input.repositoryHasCi === false) {
+    if (input.localChecksPolicy === null) {
       reasons.push(
         "The repository has no CI and no .github/nuko-merge.json naming the local checks that stand in for it.",
       );
-    } else {
-      const passed = new Set(
-        input.proof.checks
-          .filter((check) => check.result === "passed")
-          .map((check) => check.name.trim()),
-      );
-      const missing = input.localChecksPolicy.filter((name) => !passed.has(name.trim()));
-      if (missing.length > 0) {
-        reasons.push(
-          `The repository has no CI, and these required local checks did not pass: ${missing.join(", ")}.`,
-        );
-      }
     }
+  } else if (!input.checks.some((check) => check.outcome.toLowerCase() === "success")) {
+    // A neutral or skipped check alone shows nothing ran, so it cannot stand in for CI.
+    reasons.push(
+      input.repositoryHasCi === true
+        ? "The repository runs CI, but no check has passed on this commit yet."
+        : "Whether the repository runs CI could not be read, and no check has reported.",
+    );
   }
   const failing = input.checks.filter((check) => !PASSING.has(check.outcome.toLowerCase()));
   if (failing.length > 0) {
