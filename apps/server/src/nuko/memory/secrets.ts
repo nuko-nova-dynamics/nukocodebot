@@ -22,10 +22,11 @@ const holdsSecretPlain = (text: string): boolean =>
  */
 export const holdsSecret = (text: string): boolean =>
   holdsSecretPlain(text) ||
-  collectAssistantCitations(text).some(({ citation }) =>
-    [citation.text, citation.comment ?? "", citation.prefix, citation.suffix].some(
-      holdsSecretPlain,
-    ),
+  collectAssistantCitations(text).some(
+    ({ citation }) =>
+      // Quoting only a value leaves its name in the prefix, so the three are read as one text.
+      holdsSecretPlain(`${citation.prefix}${citation.text}${citation.suffix}`) ||
+      (citation.comment !== undefined && holdsSecretPlain(citation.comment)),
   );
 
 /**
