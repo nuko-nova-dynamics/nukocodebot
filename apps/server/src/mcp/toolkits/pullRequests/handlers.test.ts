@@ -1156,6 +1156,30 @@ describe("source control tools", () => {
     }),
   );
 
+  it.effect("nuko: keeps a merge GitHub confirmed when reading the PR back fails", () =>
+    Effect.gen(function* () {
+      const readFails = (merged: boolean) =>
+        makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            runAction: () =>
+              Effect.succeed(merged ? ({ state: "merged" } as never) : (undefined as never)),
+            summary: () =>
+              Effect.fail(new PullRequestOperationError({ operation: "summary", detail: "503" })),
+          },
+        });
+      const confirmed = yield* (yield* readFails(true)).call("pull_request_merge", {
+        expectedHeadSha: "abc123",
+      });
+      expect(confirmed).toMatchObject({ number: 42, state: "merged" });
+      // With no answer from the merge itself there is nothing to fall back on.
+      const unknown = yield* (yield* readFails(false))
+        .call("pull_request_merge", { expectedHeadSha: "abc123" })
+        .pipe(Effect.flip);
+      expect(unknown._tag).toBeDefined();
+    }),
+  );
+
   it.effect("a stack merge pins every open layer up to the PR", () =>
     Effect.gen(function* () {
       const actions: Array<PullRequestActionInput> = [];
