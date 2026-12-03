@@ -127,6 +127,8 @@ const world = () => {
   ]);
   /** The run each restart continuation message started, by the run it continues. */
   const continuations = new Map<RunId, RunId>();
+  /** Runs a person or Bot pressed Stop on. */
+  const stops = new Set<RunId>();
   const sent = new Map<string, Array<{ text: string; at: number }>>();
   const replies = new Map<string, Array<{ text: string; at: number }>>();
   const wakes: Array<BotService.BotWake> = [];
@@ -200,7 +202,7 @@ const world = () => {
       const run = runs.get(`${threadId}:${runId}`);
       return Effect.succeed((run === undefined ? undefined : { id: runId, ...run }) as never);
     },
-    hasRunInterruptRequest: () => Effect.succeed(false),
+    hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(stops.has(runId)),
     getMessagesById: (_threadId, ids) =>
       Effect.succeed(
         new Map(
@@ -281,6 +283,7 @@ const world = () => {
     shells,
     runs,
     continuations,
+    stops,
     starts,
     sent,
     replies,
@@ -1036,6 +1039,53 @@ it.effect(
           yield* TestClock.adjust("2 minutes");
           yield* service.sweep;
           assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "interrupted"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect.each([
+  { stopped: false, outcome: "interrupted", why: "never starts" },
+  { stopped: true, outcome: "cancelled", why: "is stopped before it starts" },
+] as const)(
+  "ends a worker's item as $outcome when its continuation's run $why",
+  ({ stopped, outcome }) =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      const continuation = RunId.make("run-worker-continued");
+      yield* TestClock.setTime(START);
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          w.shells.get(worker)!.activeRunId = null;
+          yield* restart.plan(worker, workerRun);
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          // Recovery dispatched the continuation; its provider start stalls.
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "starting",
+            startedAt: null,
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          yield* restart.settle;
+          yield* TestClock.adjust("5 minutes");
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          if (stopped) {
+            w.runs.set(`${worker}:${continuation}`, {
+              ordinal: 2,
+              status: "interrupted",
+              startedAt: null,
+              restartContinuationOfRunId: workerRun,
+            });
+            w.stops.add(continuation);
+          } else yield* TestClock.adjust("11 minutes");
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", outcome]);
         }),
       );
     }).pipe(provideSql),

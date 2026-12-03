@@ -59,6 +59,21 @@ export const makeWorkerHeldEnds = (sql: SqlClient) => ({
         Effect.asVoid,
       );
     }),
+  /** The staged run's work ended at a later run, which staged no end of its own: stage that one. */
+  follow: (threadId: ThreadId, runId: RunId, end: Omit<LiveEnd, "held">) =>
+    Effect.suspend(() => {
+      const live = liveFallbacks.get(sql);
+      if (live?.get(threadId)?.runId === runId) {
+        live.set(threadId, { ...end, held: 0 });
+        return Effect.void;
+      }
+      return sql`
+        UPDATE nuko_worker_held_ends
+        SET run_id = ${end.runId}, ordinal = ${end.ordinal}, completed_at = ${end.completedAt},
+          provider_instance_id = ${end.provider}, held = 0
+        WHERE thread_id = ${threadId} AND run_id = ${runId}
+      `.pipe(Effect.asVoid);
+    }),
   all: sql<{
     threadId: ThreadId;
     completedAt: string;

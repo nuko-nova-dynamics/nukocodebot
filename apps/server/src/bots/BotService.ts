@@ -3,7 +3,7 @@ import {
   makeWorkerHeldEnds,
   openWorkerDeliveryOwners,
 } from "../nuko/workerHeldEnds.ts";
-import { endedOutcome, makeRestartContinuationFate } from "../nuko/restartContinuation.ts"; // nuko:
+import { makeRestartContinuationEnd } from "../nuko/restartContinuation.ts"; // nuko:
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts"; // nuko:
 import { isUndeliveredMailboxSteer } from "../orchestration-v2/NotificationMailbox.ts";
 import { SqlClient } from "effect/sql/SqlClient";
@@ -398,8 +398,8 @@ const make = Effect.gen(function* () {
   const heldEnds = makeWorkerHeldEnds(sql);
   const delegatedEndChecks = new Map<ThreadId, number>();
   const recovering = new Set<ThreadId>();
-  // nuko: whether Nuko continues a run a restart cut; the continuation's end is then the worker's.
-  const continuationFate = yield* makeRestartContinuationFate;
+  // nuko: where the work of a run a restart cut ends: at its own end, or at a continuation's.
+  const continuationEnd = yield* makeRestartContinuationEnd;
   const startedAt = yield* Clock.currentTimeMillis;
   const settlements = (yield* Semaphore.make(1)).withPermits(1);
   const lock = yield* Semaphore.make(1);
@@ -1052,26 +1052,27 @@ const make = Effect.gen(function* () {
       }
       // nuko: a run a restart cut has not ended while Nuko continues it. Its staged end waits for
       // the scans, which tell it as interrupted if the continuation never comes.
-      const fate =
+      let told: Settlement["outcome"] | undefined;
+      if (
         received.type === "thread.run_settled" &&
         received.outcome !== "completed" &&
         received.threadId !== null
-          ? yield* continuationFate(received.threadId, received.runId)
-          : ("none" as const);
-      if (fate === "pending" || fate === "continued") return;
+      ) {
+        const end = yield* continuationEnd(received.threadId, received.runId, received.outcome);
+        // The work goes on, or ended at a continuation whose own end is the one to tell.
+        if (end.state === "waiting" || end.runId !== received.runId) return;
+        told = end.outcome;
+      }
       const event =
-        received.type === "thread.run_settled"
-          ? { ...received, outcome: endedOutcome(fate, received.outcome) }
+        received.type === "thread.run_settled" && told !== undefined
+          ? { ...received, outcome: told }
           : received;
       const leaderId = thread?.groupedUnderThreadId;
       const settledThread = event.type === "thread.run_settled" ? event.threadId : null;
       const staged = settledThread === null ? undefined : yield* heldEnds.get(settledThread);
-      if (
-        event.type === "thread.run_settled" &&
-        event.outcome === "completed" &&
-        staged?.runId !== event.runId
-      )
-        return;
+      // nuko: the staged end owns the notice. A settle that is not the staged one is an earlier
+      // turn's arriving late, or one a scan already told.
+      if (event.type === "thread.run_settled" && staged?.runId !== event.runId) return;
       if (leaderId != null) ends.set(leaderId, []);
       for (const [botThreadId, list] of yield* Ref.get(watchesRef)) {
         for (const watch of list) {
@@ -1171,16 +1172,8 @@ const make = Effect.gen(function* () {
             : {}),
         });
       }
-      if (!working && settledThread !== null && staged !== undefined) {
-        if (event.type === "thread.run_settled" && event.runId === staged.runId)
-          yield* heldEnds.remove(settledThread, staged.runId);
-        else if (event.type === "thread.run_settled" && event.outcome !== "completed") {
-          const run = yield* projectionStore.getRun(settledThread, event.runId);
-          const held = yield* projectionStore.getRun(settledThread, staged.runId);
-          if (run !== undefined && held !== undefined && run.ordinal > held.ordinal)
-            yield* heldEnds.remove(settledThread, staged.runId);
-        }
-      }
+      if (!working && settledThread !== null && staged !== undefined)
+        yield* heldEnds.remove(settledThread, staged.runId);
     },
     settlements,
     Effect.ignoreCause({ log: true }),
@@ -1264,7 +1257,7 @@ const make = Effect.gen(function* () {
 
   const workerEnd = Effect.fn("BotService.workerEnd")(
     function* (threadId: ThreadId) {
-      const staged = yield* heldEnds.get(threadId);
+      let staged = yield* heldEnds.get(threadId);
       if (staged === undefined) return undefined;
       const thread = yield* projectionStore.findThread(threadId);
       if (thread === null || thread.lineage.relationshipToParent === "subagent") {
@@ -1281,26 +1274,45 @@ const make = Effect.gen(function* () {
         }
         const shell = yield* threads.getThreadShell(threadId);
         // nuko: a restart cut the turn or its background work. Read after the shell, so a
-        // continuation that just started is seen.
-        const fate = yield* continuationFate(threadId, staged.runId);
-        if (outcome !== "completed") {
-          if (fate === "pending") return undefined;
-          // A continuation, or a later turn still running, ends the worker with its own end.
-          const activeRunId = shell?.activeRunId ?? null;
-          if (fate === "continued" || (activeRunId !== null && activeRunId !== staged.runId)) {
+        // continuation that just started is seen. The end stays staged while Nuko continues the
+        // work: a continuation can lose its start to the next restart.
+        const end = yield* continuationEnd(threadId, staged.runId, outcome);
+        if (end.state === "waiting") {
+          if (outcome === "completed" && staged.held !== 1)
+            yield* heldEnds.hold(threadId, staged.runId);
+          return undefined;
+        }
+        if (end.runId !== staged.runId) {
+          // The work ended at a continuation whose own end was not staged, for example by a
+          // build from before ends that did not complete were staged.
+          const last = yield* projectionStore.getRun(threadId, end.runId);
+          if (
+            last === undefined ||
+            last.completedAt === null ||
+            // A delegated task's completed turn reports to the task's parent, not to Bots.
+            (last.status === "completed" && last.delegatedTaskId !== undefined)
+          ) {
             yield* heldEnds.remove(threadId, staged.runId);
             return undefined;
           }
-          outcome = endedOutcome(fate, outcome);
-        } else if (
-          fate === "pending" ||
-          fate === "continued" ||
-          (shell !== null &&
-            (workerStillWorking({
-              ...shell,
-              pendingBackgroundTasks: shell.pendingBackgroundTasks ?? [],
-            }) ||
-              (yield* awaitsDelegatedReply(threadId, staged.runId, staged.completedAt))))
+          const followed = {
+            runId: last.id,
+            ordinal: last.ordinal,
+            completedAt: DateTime.formatIso(last.completedAt),
+            provider: last.providerInstanceId,
+          };
+          yield* heldEnds.follow(threadId, staged.runId, followed);
+          staged = { ...followed, held: 0 };
+        }
+        outcome = end.outcome;
+        if (
+          outcome === "completed" &&
+          shell !== null &&
+          (workerStillWorking({
+            ...shell,
+            pendingBackgroundTasks: shell.pendingBackgroundTasks ?? [],
+          }) ||
+            (yield* awaitsDelegatedReply(threadId, staged.runId, staged.completedAt)))
         ) {
           if (staged.held !== 1) yield* heldEnds.hold(threadId, staged.runId);
           return undefined;

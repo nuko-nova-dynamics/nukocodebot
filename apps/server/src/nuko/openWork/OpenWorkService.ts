@@ -33,7 +33,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnByPerson, nukoBotTurnOrigin } from "../botTurnNote.ts";
-import { endedOutcome, makeRestartContinuationFate } from "../restartContinuation.ts";
+import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
 import {
   ensureOpenWorkTable,
@@ -249,19 +249,22 @@ const make = Effect.gen(function* () {
   const newId = random.uuidV4().pipe(Effect.orDie);
   const store = makeOpenWorkStore(sql);
   yield* ensureOpenWorkTable(sql);
-  const continuationFate = yield* makeRestartContinuationFate;
+  const continuationEnd = yield* makeRestartContinuationEnd;
 
   /**
-   * The outcome a settled run ends its item with, or null while Nuko still continues it. A run
-   * Nuko cut to continue and then did not continue was interrupted, not stopped by anyone.
+   * The outcome a settled run ends its item with, or null while Nuko still continues it or its
+   * work ended at another run. A run Nuko cut to continue and then did not continue was
+   * interrupted, not stopped by anyone.
    */
   const finalOutcome = Effect.fn("OpenWork.finalOutcome")(function* (
     threadId: ThreadId,
     runId: RunId,
     outcome: NukoOpenWorkOutcome,
   ) {
-    const fate = yield* continuationFate(threadId, runId);
-    return fate === "pending" || fate === "continued" ? null : endedOutcome(fate, outcome);
+    // An unreadable thread has no run to continue.
+    if (outcome === "unreadable") return outcome;
+    const end = yield* continuationEnd(threadId, runId, outcome);
+    return end.state === "ended" && end.runId === runId ? end.outcome : null;
   });
 
   const nowIso = Clock.currentTimeMillis.pipe(Effect.map(iso));
@@ -386,17 +389,23 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
     // An ended item moves only into a continuation of the run it ended at.
     const start = live ? row.run_id : (row.ended_run_id ?? row.run_id);
+    // The item follows a continuation once it started. One that has not is still to come, and
+    // the run it continues says how long that may take.
     let current = runs.find((run) => run.id === start);
-    for (let hops = 0; current !== undefined && hops < runs.length; hops += 1) {
-      const id: RunId = current.id;
-      const next = runs.find((run) => run.restartContinuationOfRunId === id);
-      if (next === undefined) break;
-      current = next;
+    for (let hops = 0, cursor = current; cursor !== undefined && hops < runs.length; hops += 1) {
+      const id: RunId = cursor.id;
+      cursor = runs.find((run) => run.restartContinuationOfRunId === id);
+      if (cursor !== undefined && cursor.startedAt !== null) current = cursor;
     }
     if (current === undefined || (!live && current.id === start)) return false;
     // A prompt held in the queue waits for a person; it says nothing about the worker's end.
     const latest = runs.reduce(
-      (last, run) => (run.ordinal > last.ordinal && run.queueHeld !== true ? run : last),
+      (last, run) =>
+        run.ordinal > last.ordinal &&
+        run.queueHeld !== true &&
+        (run.startedAt !== null || run.restartContinuationOfRunId === undefined)
+          ? run
+          : last,
       current,
     );
     // The outcome the item ends with now, or null while its worker still works.
