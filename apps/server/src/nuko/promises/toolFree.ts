@@ -13,6 +13,7 @@ const ensureTable = (sql: SqlClient.SqlClient) =>
   sql`
     CREATE TABLE IF NOT EXISTS nuko_tool_free_threads (
       thread_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
       marked_at TEXT NOT NULL
     )
   `.pipe(Effect.asVoid);
@@ -20,26 +21,42 @@ const ensureTable = (sql: SqlClient.SqlClient) =>
 export const markToolFreeThread = Effect.fn("Nuko.markToolFreeThread")(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
+  /** The routine whose prompt alone may still start the thread, as on a restart. */
+  taskId: string,
 ) {
   yield* ensureTable(sql);
   const at = DateTime.formatIso(yield* DateTime.now);
   yield* sql`
-    INSERT OR IGNORE INTO nuko_tool_free_threads (thread_id, marked_at) VALUES (${threadId}, ${at})
+    INSERT OR IGNORE INTO nuko_tool_free_threads (thread_id, task_id, marked_at)
+    VALUES (${threadId}, ${taskId}, ${at})
   `;
 });
 
-export const isToolFreeThread = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+/** The thread's routine task when it read Julio's mail; null for any other thread. */
+const toolFreeTask = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
   ensureTable(sql).pipe(
     Effect.andThen(
-      sql<{ one: number }>`
-        SELECT 1 AS one FROM nuko_tool_free_threads WHERE thread_id = ${threadId} LIMIT 1
+      sql<{ task_id: string }>`
+        SELECT task_id FROM nuko_tool_free_threads WHERE thread_id = ${threadId} LIMIT 1
       `,
     ),
-    Effect.map((rows) => rows.length > 0),
+    Effect.map((rows) => rows[0]?.task_id ?? null),
   );
 
-const REFUSED =
-  "This thread read Julio's mail, so it stays closed: it cannot be continued, sent to another model or forked. Ask the Bot in its own chat instead.";
+export const isToolFreeThread = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  toolFreeTask(sql, threadId).pipe(Effect.map((task) => task !== null));
+
+export const NUKO_TOOL_FREE_REFUSED =
+  "This thread read Julio's mail, so it stays closed: it cannot be continued, sent to another model or machine, or forked. Ask the Bot in its own chat instead.";
+
+/** A move to another machine imports the transcript into a thread with tools. Fails closed. */
+export const nukoToolFreeThreadStays = (threadId: ThreadId) =>
+  Effect.serviceOption(SqlClient.SqlClient).pipe(
+    Effect.flatMap((sql) =>
+      Option.isNone(sql) ? Effect.succeed(false) : isToolFreeThread(sql.value, threadId),
+    ),
+    Effect.orElseSucceed(() => true),
+  );
 
 /**
  * Lets a tool-free thread take only its routine's own prompt (a restart resends it too). A follow-up
@@ -62,18 +79,21 @@ export const guardToolFreeDispatch = Effect.fn("Nuko.guardToolFreeDispatch")(fun
   return (command: OrchestrationV2ServerCommand): Effect.Effect<A, E, R> =>
     Effect.gen(function* () {
       const source =
-        command.type === "message.dispatch" && command.scheduledTaskId === undefined
+        command.type === "message.dispatch"
           ? command.threadId
           : command.type === "thread.fork"
             ? command.sourceThreadId
             : null;
       if (source !== null) {
-        const closed = yield* isToolFreeThread(sql, source).pipe(
+        const task = yield* toolFreeTask(sql, source).pipe(
           Effect.mapError(() =>
             refuse(command, "Whether this thread read Julio's mail could not be checked."),
           ),
         );
-        if (closed) return yield* Effect.fail(refuse(command, REFUSED));
+        const ownPrompt = command.type === "message.dispatch" && command.scheduledTaskId === task;
+        if (task !== null && !ownPrompt) {
+          return yield* Effect.fail(refuse(command, NUKO_TOOL_FREE_REFUSED));
+        }
       }
       return yield* dispatch(command);
     });

@@ -506,11 +506,15 @@ export const morningBriefText = (
     // the brief gives way so the whole still fits one send_to_user message.
     const lower = result.text.toLowerCase();
     const missing = gaps.filter((gap) => !lower.includes(gap.toLowerCase()));
-    if (missing.length === 0) return fit(result.text);
     const lines = (list: ReadonlyArray<string>) => list.map((gap) => `Gap: ${gap}`).join("\n");
-    if (result.text.length + 1 + lines(missing).length <= SEND_TO_USER_MAX_LENGTH) {
+    if (missing.length === 0 && result.text.length <= SEND_TO_USER_MAX_LENGTH) return result.text;
+    if (
+      missing.length > 0 &&
+      result.text.length + 1 + lines(missing).length <= SEND_TO_USER_MAX_LENGTH
+    ) {
       return `${result.text}\n${lines(missing)}`;
     }
+    if (gaps.length === 0) return fit(result.text);
     // Clipping can cut a Gap line the brief already had, so every server gap goes after the clip.
     const all = lines(gaps);
     const room = SEND_TO_USER_MAX_LENGTH - all.length - 1;

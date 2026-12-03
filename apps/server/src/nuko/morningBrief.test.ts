@@ -488,3 +488,11 @@ it("keeps the calendar in a brief whose mail could not be read", () => {
   assert.include(text, "Julio's sent mail: could not be read (Behest could not be read");
   assert.include(text, "- 2026-12-01T15:00:00Z: Lease signing with Ana");
 });
+
+it("keeps a server gap the brief wrote at its end when the brief is clipped", () => {
+  const prompt = "Julio's sent mail: could not be read (Behest answered 503.).";
+  const long = `${"x".repeat(4_100)}\nGap: sent mail could not be read (Behest answered 503.).`;
+  const text = morningBriefText({ kind: "attention", text: long }, prompt);
+  assert.isAtMost(text.length, 4_000);
+  assert.isTrue(text.endsWith("Gap: sent mail could not be read (Behest answered 503.)."));
+});

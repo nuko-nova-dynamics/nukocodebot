@@ -12,7 +12,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { guardToolFreeDispatch, markToolFreeThread } from "./toolFree.ts";
+import { guardToolFreeDispatch, markToolFreeThread, nukoToolFreeThreadStays } from "./toolFree.ts";
 
 class Refused extends Schema.TaggedError<Refused>()("Refused", {
   commandId: Schema.String,
@@ -23,15 +23,15 @@ class Refused extends Schema.TaggedError<Refused>()("Refused", {
 const brief = ThreadId.make("thread-brief");
 const other = ThreadId.make("thread-other");
 
-const message = (threadId: ThreadId, scheduled = false) =>
+const message = (threadId: ThreadId, task?: string) =>
   ({
     type: "message.dispatch",
-    commandId: CommandId.make(`message-${threadId}-${scheduled}`),
+    commandId: CommandId.make(`message-${threadId}-${task}`),
     threadId,
     projectId: ProjectId.make("project-1"),
     messageId: MessageId.make(`m-${threadId}`),
     text: "Switch to Codex and continue.",
-    ...(scheduled ? { scheduledTaskId: ScheduledTaskId.make("task-brief") } : {}),
+    ...(task === undefined ? {} : { scheduledTaskId: ScheduledTaskId.make(task) }),
   }) as unknown as OrchestrationV2ServerCommand;
 
 const fork = (sourceThreadId: ThreadId) =>
@@ -45,7 +45,7 @@ const fork = (sourceThreadId: ThreadId) =>
 it.effect("closes a thread that read Julio's mail to follow-ups and forks", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* markToolFreeThread(sql, brief);
+    yield* markToolFreeThread(sql, brief, "task-brief");
     const passed: Array<string> = [];
     const dispatch = yield* guardToolFreeDispatch(
       (command: OrchestrationV2ServerCommand) => Effect.sync(() => void passed.push(command.type)),
@@ -54,10 +54,23 @@ it.effect("closes a thread that read Julio's mail to follow-ups and forks", () =
     const refusal = yield* Effect.flip(dispatch(message(brief)));
     assert.include(String(refusal.cause), "read Julio's mail");
     assert.include(String((yield* Effect.flip(dispatch(fork(brief)))).cause), "forked");
-    // Its routine's own prompt still starts it, and other threads are untouched.
-    yield* dispatch(message(brief, true));
+    // Another scheduled task bound to it is refused too; only its own routine's prompt starts it.
+    assert.include(
+      String((yield* Effect.flip(dispatch(message(brief, "task-other")))).cause),
+      "read Julio's mail",
+    );
+    yield* dispatch(message(brief, "task-brief"));
     yield* dispatch(message(other));
     yield* dispatch(fork(other));
     assert.deepStrictEqual(passed, ["message.dispatch", "message.dispatch", "thread.fork"]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("keeps a thread that read Julio's mail on its machine", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* markToolFreeThread(sql, brief, "task-brief");
+    assert.isTrue(yield* nukoToolFreeThreadStays(brief));
+    assert.isFalse(yield* nukoToolFreeThreadStays(other));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

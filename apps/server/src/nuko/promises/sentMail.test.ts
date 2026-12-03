@@ -165,11 +165,14 @@ it.effect("keeps what Behest answered by the deadline, so other scheduled runs a
     const fiber = yield* readSentMail(access).pipe(Effect.forkChild);
     yield* TestClock.adjust("60 seconds");
     const mail = yield* Fiber.join(fiber);
-    // The search answers at 14 s and two rounds of four reads by 42 s; the rest is cut off.
+    // The search answers at 14 s and two rounds of four reads by 42 s; the rest is cut off. The
+    // calendar is read alongside, so the slow mail does not cost it.
     assert.strictEqual(mail.threads.length, 8);
     assert.isNull(mail.gap);
+    assert.deepStrictEqual(mail.events, [{ title: "Call", start: "2026-12-01" }]);
     assert.deepStrictEqual(mail.notes, [
       "12 sent thread(s) were not read in time.",
+      "A calendar has more than 50 events in these two weeks; only 50 were read.",
       "Behest did not finish within 45 seconds.",
     ]);
   }).pipe(

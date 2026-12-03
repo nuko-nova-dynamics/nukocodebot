@@ -138,3 +138,27 @@ it.effect("keeps one promise per person when one message promises two people the
     assert.deepStrictEqual(promises.map(({ who }) => who).sort(), ["Ana", "Marco"]);
   }).pipe(provide);
 });
+
+it.effect("finds a promise past the first 30 by its words", () => {
+  const { asBot, provide } = world(julio);
+  return Effect.gen(function* () {
+    for (let index = 0; index < 31; index++) {
+      yield* asBot(
+        nukoBotPromisesAction({
+          action: "add",
+          text: `Send report ${index}`,
+          who: index === 30 ? "Marco Ruiz" : "Ana",
+          due: `2026-12-${String(1 + (index % 28)).padStart(2, "0")}`,
+        }),
+      );
+    }
+    const first = yield* asBot(nukoBotPromisesAction({ action: "list" }));
+    assert.lengthOf(first.promises, 30);
+    assert.include(first.next ?? "", "1 more open promises are not listed");
+    const found = yield* asBot(nukoBotPromisesAction({ action: "list", query: "Marco" }));
+    assert.deepStrictEqual(
+      found.promises.map(({ who }) => who),
+      ["Marco Ruiz"],
+    );
+  }).pipe(provide);
+});

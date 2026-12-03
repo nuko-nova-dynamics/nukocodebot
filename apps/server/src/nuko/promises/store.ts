@@ -47,6 +47,16 @@ export const listOpenPromises = (sql: SqlClient.SqlClient) =>
     ORDER BY COALESCE(due, made_at) LIMIT ${OPEN_PROMISES_LIMIT}
   `;
 
+/** Open promises whose text or person holds `query`, for one past the first page. */
+export const searchOpenPromises = (sql: SqlClient.SqlClient, query: string) => {
+  const like = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+  return sql<PromiseRow>`
+    SELECT * FROM nuko_julio_promises
+    WHERE state = 'open' AND (text LIKE ${like} ESCAPE '\\' OR who LIKE ${like} ESCAPE '\\')
+    ORDER BY COALESCE(due, made_at) LIMIT ${OPEN_PROMISES_LIMIT}
+  `;
+};
+
 /** How many are open, for the brief to say how many it was not shown. */
 export const countOpenPromises = (sql: SqlClient.SqlClient) =>
   sql<{ open: number }>`

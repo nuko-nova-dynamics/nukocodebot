@@ -832,7 +832,7 @@ it.effect("keeps a brief run tool-free after its routine is gone", () =>
       yield* ensureRoutineTables(sql);
       yield* ensureMorningBriefTable(sql);
       // No routine row is left, only the mark the launch wrote: the mail is still in the thread.
-      yield* markToolFreeThread(sql, "thread-old-brief" as ThreadId);
+      yield* markToolFreeThread(sql, "thread-old-brief" as ThreadId, "task-brief");
       const tools = yield* service.sessionTools(
         "thread-old-brief" as ThreadId,
         EMPTY_MCP_PROVIDER_SESSION_TOOLS,

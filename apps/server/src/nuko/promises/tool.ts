@@ -14,9 +14,11 @@ import { nukoClip } from "../botChat/clip.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
 import {
   ensurePromisesTable,
+  countOpenPromises,
   findOpenPromise,
   insertPromise,
   listOpenPromises,
+  searchOpenPromises,
   type PromiseRow,
   settlePromise,
 } from "./store.ts";
@@ -38,6 +40,11 @@ const Parameters = Schema.Struct({
     }),
   ),
   promiseId: Schema.optional(Schema.String.annotate({ description: "done: an id from list." })),
+  query: Schema.optional(
+    Line.annotate({
+      description: "list: words from a promise or its person, to find one past the first 30.",
+    }),
+  ),
   note: Schema.optional(
     Line.annotate({ description: "done: how it was done, or that Julio said it is." }),
   ),
@@ -107,7 +114,20 @@ export const nukoBotPromisesAction = Effect.fn("Nuko.botPromises")(function* (
     Effect.map((rows) => rows.map(view)),
     Effect.mapError(unreadable),
   );
-  if (input.action === "list") return { promises: yield* list };
+  if (input.action === "list") {
+    if (input.query !== undefined) {
+      const found = yield* searchOpenPromises(sql, input.query).pipe(Effect.mapError(unreadable));
+      return { promises: found.map(view) };
+    }
+    const promises = yield* list;
+    const open = yield* countOpenPromises(sql).pipe(Effect.mapError(unreadable));
+    return open > promises.length
+      ? {
+          promises,
+          next: `${open - promises.length} more open promises are not listed: pass query with words from the one you need.`,
+        }
+      : { promises };
+  }
 
   // Text from a worker, a web page or mail must not put words in Julio's mouth, so only his own
   // message records or settles a promise. A brief that read mail is such text too.

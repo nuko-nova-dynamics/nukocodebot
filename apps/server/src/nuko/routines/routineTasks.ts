@@ -273,7 +273,7 @@ export const routineLaunches = Layer.effect(
           (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
         // Marked before the run starts and kept after the routine is gone: the mail stays with it.
         if (brief) {
-          yield* markToolFreeThread(sql, threadId).pipe(
+          yield* markToolFreeThread(sql, threadId, taskId).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not mark the morning brief's run as tool-free.", { cause }),
             ),
