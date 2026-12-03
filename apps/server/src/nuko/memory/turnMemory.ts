@@ -9,7 +9,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { withBotInstructions } from "../../bots/botInstructions.ts";
-import { isSlashCommandMessage } from "../../orchestration-v2/ContextHandoffDelivery.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
@@ -214,14 +213,8 @@ export function makeSteerObserver(
     threadId: ThreadId,
     message: TurnMessage,
   ) {
-    if (
-      observers.length === 0 ||
-      !typedByJulio(message) ||
-      message.text.trim() === "" ||
-      isSlashCommandMessage(message)
-    ) {
-      return;
-    }
+    // A command is never steered: CommandPolicy queues it after the running turn.
+    if (observers.length === 0 || !typedByJulio(message) || message.text.trim() === "") return;
     // Off the steer's path: the Bot lookup and the engines' secret check take time.
     yield* background(
       Effect.gen(function* () {

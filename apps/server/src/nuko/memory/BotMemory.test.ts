@@ -946,11 +946,10 @@ it.live("teaches Honcho what Julio steers into a running turn, never a wake or a
         ),
     };
     const steered = julioSays("Also make the icon blue.", "run-1");
-    const path = julioSays("/home/julio/logo.svg is the icon I meant", "run-1");
+    const path = julioSays("/v1.0 is the route we need to keep", "run-1");
 
     yield* observeSteered(projections, threadId, steered);
     yield* observeSteered(projections, threadId, path);
-    yield* observeSteered(projections, threadId, julioSays("/compact", "run-1"));
     yield* observeSteered(projections, threadId, {
       ...julioSays("Watch update"),
       createdBy: "system" as const,
@@ -977,7 +976,7 @@ it.live("teaches Honcho what Julio steers into a running turn, never a wake or a
           messages: [
             {
               peer_id: "julio",
-              content: "/home/julio/logo.svg is the icon I meant",
+              content: "/v1.0 is the route we need to keep",
               metadata: { nuko_message_id: path.id },
             },
           ],
