@@ -110,6 +110,8 @@ const merged =
       readonly merged?: boolean;
       readonly head?: string;
       readonly compareFails?: boolean;
+      readonly commitFails?: boolean;
+      readonly compareStatus?: string;
     } = {},
   ) =>
   (args: ReadonlyArray<string>) => {
@@ -125,11 +127,16 @@ const merged =
     }
     const commit = /\/commits\/([0-9a-f]{40})$/.exec(endpoint)?.[1];
     if (commit !== undefined) {
+      if (pull.commitFails === true) throw new Error("HTTP 502");
       return JSON.stringify({ parents: (parents[commit] ?? []).map((sha) => ({ sha })) });
     }
     if (endpoint.includes("/compare/")) {
       if (pull.compareFails === true) throw new Error("HTTP 502");
+      if (pull.compareStatus !== undefined) {
+        return JSON.stringify({ status: pull.compareStatus, ahead_by: 0, commits: [] });
+      }
       return JSON.stringify({
+        status: "ahead",
         ahead_by: 1,
         commits: [{ sha: LANDED, commit: { message: "fix: other change\n\nbody" } }],
       });
@@ -227,6 +234,31 @@ it.effect("says the landed list is unavailable when GitHub's compare fails", () 
     assert.isNull(result.landedCount);
     assert.deepStrictEqual(result.landedBetween, []);
     assert.include(result.next, "that list is unavailable");
+    assert.notInclude(result.next, "these commits landed");
+  }),
+);
+
+it.effect("keeps a confirmed newer head when the merge commit cannot be read", () =>
+  Effect.gen(function* () {
+    const newer = "f".repeat(40);
+    const result = yield* run(merged({}, { head: newer, commitFails: true }));
+    assert.isTrue(result.merged);
+    assert.isNull(result.baseMoved);
+    assert.strictEqual(result.mergedHead, newer);
+    assert.include(result.next, "the head the check approved");
+    assert.notInclude(result.next, "neither the merge nor its base is confirmed");
+    // The approved head with an unreadable merge commit: merged, base unknown, to Julio.
+    const unknownBase = yield* run(merged({}, { commitFails: true }));
+    assert.include(unknownBase.next, "could not be worked out");
+  }),
+);
+
+it.effect("flags a base force-pushed back between the check and the merge", () =>
+  Effect.gen(function* () {
+    const result = yield* run(merged({ [MERGE]: [LANDED, HEAD] }, { compareStatus: "behind" }));
+    assert.isTrue(result.baseMoved);
+    assert.isNull(result.landedCount);
+    assert.include(result.next, "force-pushed after the check");
     assert.notInclude(result.next, "these commits landed");
   }),
 );

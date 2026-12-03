@@ -28,6 +28,8 @@ export interface MergeRecheck {
   readonly landedBetween: ReadonlyArray<{ readonly sha: string; readonly title: string }>;
   /** Null when the base moved but GitHub could not list what landed. */
   readonly landedCount: number | null;
+  /** The base was force-pushed since the check: the checked commit is no longer under it. */
+  readonly baseRewritten: boolean;
 }
 
 /**
@@ -76,6 +78,7 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
       headIsApproved: null,
       landedBetween: [],
       landedCount: 0,
+      baseRewritten: false,
     } satisfies MergeRecheck;
   }
   // Retargeted after the check, even to a branch since made the default: outside the approval.
@@ -91,10 +94,15 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
       mergedHead === null ? null : mergedHead.toLowerCase() === input.headSha.toLowerCase(),
     landedBetween: [],
     landedCount: 0,
+    baseRewritten: false,
   } satisfies MergeRecheck;
 
-  const commit = yield* json(["api", `repos/${owner}/${repo}/commits/${mergeCommit}`]);
-  const parents = (Array.isArray(commit.parents) ? commit.parents : [])
+  // The merge and its head are confirmed; a failed read here leaves only the base unknown.
+  const commit = yield* json(["api", `repos/${owner}/${repo}/commits/${mergeCommit}`]).pipe(
+    Effect.option,
+  );
+  if (commit._tag === "None") return result;
+  const parents = (Array.isArray(commit.value.parents) ? commit.value.parents : [])
     .map(record)
     .map((parent) => text(parent.sha));
   const onto = parents[0] ?? "";
@@ -115,6 +123,15 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   // The first parent alone proves the base moved; a failed compare only loses the list.
   if (compare._tag === "None" || !Array.isArray(compare.value.commits)) {
     return { ...result, baseMoved: true, landedCount: null } satisfies MergeRecheck;
+  }
+  // "behind" or "diverged": the base was rewound or rewritten, so nothing simply landed on it.
+  if (compare.value.status === "behind" || compare.value.status === "diverged") {
+    return {
+      ...result,
+      baseMoved: true,
+      landedCount: null,
+      baseRewritten: true,
+    } satisfies MergeRecheck;
   }
   const landed = compare.value.commits.map(record);
   return {

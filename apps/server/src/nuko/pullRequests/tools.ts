@@ -224,7 +224,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
       next: `GitHub could not be read (${read.failure.message}), so neither the merge nor its base is confirmed. Try again shortly; if it still fails, tell Julio that, and do not report it merged or verified.`,
     };
   }
-  const { intoCheckedBranch, headIsApproved, ...shown } = read.success;
+  const { intoCheckedBranch, headIsApproved, baseRewritten, ...shown } = read.success;
   if (!shown.merged) {
     return {
       ...shown,
@@ -256,10 +256,12 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
     ...shown,
     next:
       shown.baseMoved === true
-        ? shown.landedCount === null
-          ? `It merged onto a base that changed after the check; GitHub could not list the commits that landed in between, so that list is unavailable. ${ASK_JULIO}`
-          : `It merged onto a base that changed after the check; these commits landed in between. ${ASK_JULIO}`
-        : `Whether the base moved could not be worked out (a rebase of several commits, or a history that does not fit). ${ASK_JULIO}`,
+        ? baseRewritten
+          ? `It merged onto a base that was force-pushed after the check (rewound or rewritten), so the commit the check saw is no longer under it. ${ASK_JULIO}`
+          : shown.landedCount === null
+            ? `It merged onto a base that changed after the check; GitHub could not list the commits that landed in between, so that list is unavailable. ${ASK_JULIO}`
+            : `It merged onto a base that changed after the check; these commits landed in between. ${ASK_JULIO}`
+        : `Whether the base moved could not be worked out (GitHub did not return the merge commit, a rebase of several commits, or a history that does not fit). ${ASK_JULIO}`,
   };
 });
 
