@@ -97,12 +97,21 @@ it.effect("sends a pull request GitHub cannot show to Julio, with the proof", ()
 
 /** GitHub after the merge: `parents` of each commit, by sha. */
 const merged =
-  (parents: Record<string, ReadonlyArray<string>>, commits = 1) =>
+  (
+    parents: Record<string, ReadonlyArray<string>>,
+    pull: { readonly commits?: number; readonly into?: string; readonly merged?: boolean } = {},
+  ) =>
   (args: ReadonlyArray<string>) => {
     const endpoint = args[1] ?? "";
     if (endpoint === "repos/acme/web/pulls/88") {
-      return JSON.stringify({ merged: true, merge_commit_sha: MERGE, commits });
+      return JSON.stringify({
+        merged: pull.merged ?? true,
+        merge_commit_sha: pull.merged === false ? null : MERGE,
+        commits: pull.commits ?? 1,
+        base: { ref: pull.into ?? "main" },
+      });
     }
+    if (endpoint === "repos/acme/web") return JSON.stringify({ default_branch: "main" });
     const commit = /\/commits\/([0-9a-f]{40})$/.exec(endpoint)?.[1];
     if (commit !== undefined) {
       return JSON.stringify({ parents: (parents[commit] ?? []).map((sha) => ({ sha })) });
@@ -117,54 +126,60 @@ const merged =
   };
 
 const recheck = { pullRequestUrl: input.pullRequestUrl, baseSha: BASE };
+const run = (answer: (args: ReadonlyArray<string>) => string) =>
+  nukoBotMergeRecheckAction(recheck).pipe(withGh(answer).provide);
 
-it.effect("finds a merge onto the base the check saw, for a merge commit and a squash", () =>
+it.effect("finds a merge or squash commit sitting on the base the check saw", () =>
   Effect.gen(function* () {
-    const mergeCommit = withGh(merged({ [MERGE]: [BASE, HEAD] }));
-    const asMerged = yield* nukoBotMergeRecheckAction({ ...recheck, method: "merge" }).pipe(
-      mergeCommit.provide,
-    );
+    const asMerged = yield* run(merged({ [MERGE]: [BASE, HEAD] }));
     assert.isFalse(asMerged.baseMoved);
     assert.include(asMerged.next, "Report it merged");
-
-    const squash = withGh(merged({ [MERGE]: [BASE] }, 3));
-    const asSquash = yield* nukoBotMergeRecheckAction({ ...recheck, method: "squash" }).pipe(
-      squash.provide,
-    );
+    const asSquash = yield* run(merged({ [MERGE]: [BASE] }, { commits: 3 }));
     assert.isFalse(asSquash.baseMoved);
   }),
 );
 
 it.effect("flags a merge onto a base that moved after the check, with what landed", () =>
   Effect.gen(function* () {
-    const moved = withGh(merged({ [MERGE]: [LANDED, HEAD] }));
-    const result = yield* nukoBotMergeRecheckAction({ ...recheck, method: "merge" }).pipe(
-      moved.provide,
-    );
+    const result = yield* run(merged({ [MERGE]: [LANDED, HEAD] }));
     assert.isTrue(result.baseMoved);
     assert.strictEqual(result.landedCount, 1);
     assert.deepStrictEqual(result.landedBetween, [
       { sha: LANDED.slice(0, 12), title: "fix: other change" },
     ]);
     assert.include(result.next, "Do not revert it yourself");
+    // A one-commit pull request squashed onto a moved base is no doubt either.
+    assert.isTrue((yield* run(merged({ [MERGE]: [LANDED] }))).baseMoved);
   }),
 );
 
-it.effect("walks a rebase back past each of its commits, and flags a shape it cannot read", () =>
+it.effect("never calls a rebase of several commits clean, and flags a retargeted merge", () =>
   Effect.gen(function* () {
     const second = "e".repeat(40);
-    const rebase = withGh(merged({ [MERGE]: [second], [second]: [BASE] }, 2));
-    const rebased = yield* nukoBotMergeRecheckAction({ ...recheck, method: "rebase" }).pipe(
-      rebase.provide,
-    );
-    assert.isFalse(rebased.baseMoved);
+    const rebased = yield* run(merged({ [MERGE]: [second], [second]: [BASE] }, { commits: 2 }));
+    assert.isNull(rebased.baseMoved);
+    assert.include(rebased.next, "could not be worked out");
 
-    // Called a squash, but GitHub made a merge commit: not something to guess about.
-    const wrong = withGh(merged({ [MERGE]: [BASE, HEAD] }));
-    const unknown = yield* nukoBotMergeRecheckAction({ ...recheck, method: "squash" }).pipe(
-      wrong.provide,
-    );
-    assert.isNull(unknown.baseMoved);
-    assert.include(unknown.next, "could not be worked out");
+    const retargeted = yield* run(merged({ [MERGE]: [BASE, HEAD] }, { into: "release" }));
+    assert.include(retargeted.next, "not the default branch");
   }),
+);
+
+it.effect(
+  "asks to check again once a queued merge lands, and claims nothing GitHub did not say",
+  () =>
+    Effect.gen(function* () {
+      const queued = yield* run(merged({}, { merged: false }));
+      assert.isFalse(queued.merged);
+      assert.include(queued.next, "run t3_bot_merge_recheck again with the same baseSha");
+
+      const down = yield* nukoBotMergeRecheckAction(recheck).pipe(
+        Effect.provideService(NukoGh, {
+          run: () => Effect.fail(new NukoGhError({ message: "gh failed: HTTP 503" })),
+        }),
+      );
+      assert.isNull(down.merged);
+      assert.notInclude(down.next, "changed after the check");
+      assert.include(down.next, "neither the merge nor its base is confirmed");
+    }),
 );

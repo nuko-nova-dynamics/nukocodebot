@@ -147,6 +147,21 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
       }),
     ),
   );
+  // Read first, and the base's checks and merge policy at this commit: anything that lands on the
+  // base after it, a new policy included, shows as a moved base after the merge.
+  const baseSha = yield* gh
+    .run([
+      "api",
+      `repos/${owner}/${repo}/branches/${encodeURIComponent(view.baseRef)}`,
+      "--jq",
+      ".commit.sha",
+    ])
+    .pipe(
+      Effect.map((stdout) => stdout.trim()),
+      Effect.map((sha) => (/^[0-9a-f]{40}$/i.test(sha) ? sha : "")),
+      Effect.orElseSucceed(() => ""),
+    );
+  const baseAt = baseSha === "" ? encodeURIComponent(view.baseRef) : baseSha;
   const files = yield* gh
     .run([
       "api",
@@ -176,18 +191,8 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
     .pipe(Effect.map((stdout) => Number(stdout.trim())));
   // CI outside Actions reports as checks or statuses; a base branch with none has never had any.
   const baseReports = Effect.all([
-    gh.run([
-      "api",
-      `repos/${owner}/${repo}/commits/${encodeURIComponent(view.baseRef)}/check-runs`,
-      "--jq",
-      ".total_count",
-    ]),
-    gh.run([
-      "api",
-      `repos/${owner}/${repo}/commits/${encodeURIComponent(view.baseRef)}/status`,
-      "--jq",
-      ".total_count",
-    ]),
+    gh.run(["api", `repos/${owner}/${repo}/commits/${baseAt}/check-runs`, "--jq", ".total_count"]),
+    gh.run(["api", `repos/${owner}/${repo}/commits/${baseAt}/status`, "--jq", ".total_count"]),
   ]).pipe(Effect.map((counts) => counts.map((count) => Number(count.trim()))));
   const repositoryHasCi = yield* Effect.all([
     actionsEnabled.pipe(
@@ -214,7 +219,7 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   const localChecksPolicy = yield* gh
     .run([
       "api",
-      `repos/${owner}/${repo}/git/trees/${encodeURIComponent(`refs/heads/${view.baseRef}:.github`)}`,
+      `repos/${owner}/${repo}/git/trees/${encodeURIComponent(`${baseSha === "" ? `refs/heads/${view.baseRef}` : baseSha}:.github`)}`,
       "--jq",
       `.tree[] | select(.path == "${MERGE_POLICY_NAME}" and .type == "blob" and .mode == "100644") | .sha`,
     ])
@@ -253,18 +258,6 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
         stdout.trim() === "true" ? true : stdout.trim() === "false" ? false : null,
       ),
       Effect.orElseSucceed(() => null),
-    );
-  // Read last, so a commit that lands during this check still shows as a moved base afterwards.
-  const baseSha = yield* gh
-    .run([
-      "api",
-      `repos/${owner}/${repo}/branches/${encodeURIComponent(view.baseRef)}`,
-      "--jq",
-      ".commit.sha",
-    ])
-    .pipe(
-      Effect.map((stdout) => stdout.trim()),
-      Effect.orElseSucceed(() => ""),
     );
   return {
     ...view,
