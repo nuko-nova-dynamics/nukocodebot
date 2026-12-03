@@ -8,6 +8,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 
 import { interactionModeRank, runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
@@ -16,6 +17,7 @@ import type * as ThreadManagementService from "../../orchestration-v2/ThreadMana
 const REPLY_TEXT_MAX = 20_000;
 /** How far back startup looks for a Bot's finished turn whose answer a restart may have cut off. */
 const RECOVER_WITHIN_MS = 15 * 60_000;
+const RECOVER_RUNS = 5;
 
 type Threads = Pick<
   ThreadManagementService.ThreadManagementService["Service"],
@@ -46,8 +48,8 @@ const sentTo = (input: unknown): string | undefined =>
 
 /**
  * When a Bot's turn ends that other Bots' messages started or joined, tells each of them: the
- * answer itself when a Bot's message started the turn and the person wrote nothing in it, otherwise
- * that the turn ended. A Bot it already wrote to with t3_thread_send in that turn is skipped.
+ * answer itself to the Bot whose messages alone made up the turn, otherwise that the turn ended. A
+ * Bot it already wrote to with t3_thread_send in that turn is skipped.
  */
 export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
   threads: Threads,
@@ -76,40 +78,50 @@ export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
   ];
   if (recipients.length === 0) return;
   const starter = messages.find((message) => message.id === run.userMessageId);
-  const ownAnswer =
+  const asked = messages.filter((message) => message.role === "user");
+  // The whole answer is the asker's only when its messages alone made up the turn.
+  const ownedBy =
     starter !== undefined &&
     isHandoff(bot.id, starter) &&
-    !messages.some((message) => message.role === "user" && message.createdBy === "user");
+    asked.every(
+      (message) => isHandoff(bot.id, message) && message.senderThreadId === starter.senderThreadId,
+    )
+      ? starter.senderThreadId
+      : undefined;
   const reply = messages
     .filter((message) => message.role === "assistant" && message.text.trim() !== "")
     .at(-1)?.text;
   if (reply === undefined) return;
+  // Only a send that went through counts; some providers mark a refused call completed.
   const written = new Set(
     turnItems.flatMap((item) =>
-      item.type === "dynamic_tool" && resolveT3McpToolId(item.toolName) === "t3_thread_send"
+      item.type === "dynamic_tool" &&
+      resolveT3McpToolId(item.toolName) === "t3_thread_send" &&
+      compactDynamicToolOutput(item.output)?.isError !== true
         ? [sentTo(item.input)]
         : [],
     ),
   );
   const read = `read it with t3_thread_read, threadId ${bot.id}`;
-  const text = !ownAnswer
-    ? `${bot.title} finished the turn your message joined. It also answered other requests in it, so ${read}.`
-    : reply.length <= REPLY_TEXT_MAX
+  const joined = `${bot.title} finished the turn your message joined. It also answered other requests in it, so ${read}.`;
+  const full =
+    reply.length <= REPLY_TEXT_MAX
       ? `${bot.title}'s answer to your message:\n\n${reply}`
       : `${bot.title}'s answer to your message, cut at ${REPLY_TEXT_MAX} characters (${read} for the rest):\n\n${reply.slice(0, REPLY_TEXT_MAX)}`;
-  for (const recipientId of recipients) {
-    if (written.has(recipientId)) continue;
+  const deliver = Effect.fn("Nuko.replyToSender")(function* (recipientId: ThreadId) {
+    if (written.has(recipientId)) return;
     const recipient = yield* threads
       .getThreadShell(recipientId)
       .pipe(Effect.orElseSucceed(() => null));
     if (!nukoIsBot(recipient) || recipient.deletedAt !== null || recipient.archivedAt !== null)
-      continue;
+      return;
     // One id per run and recipient, so a repeated settle or a startup catch-up sends it once.
-    const id = `nuko-bot-reply:${runId}:${recipientId}`;
+    const id = MessageId.make(`nuko-bot-reply:${runId}:${recipientId}`);
     const { messages: delivered } = yield* threads.getThreadRecords(recipientId, ["messages"], {
-      messageIds: [MessageId.make(id)],
+      messageIds: [id],
     });
-    if (delivered.length > 0) continue;
+    if (delivered.length > 0) return;
+    const text = ownedBy === recipientId ? full : joined;
     // As t3_thread_send would: a message from a thread with narrower modes cannot drive a broader
     // one, so its answer arrives as data, like a worker's reply in a watch update.
     const withinLimits =
@@ -118,7 +130,7 @@ export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
     yield* threads.sendToThread({
       projectId: recipient.projectId,
       commandId: CommandId.make(id),
-      messageId: MessageId.make(id),
+      messageId: id,
       threadId: recipientId,
       attachments: [],
       createdBy: "agent",
@@ -135,7 +147,16 @@ export const nukoReplyToSenders = Effect.fn("Nuko.replyToSenders")(function* (
             mode: "queue" as const,
           }),
     });
-  }
+  });
+  for (const recipientId of recipients)
+    yield* deliver(recipientId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("A Bot's answer did not reach a Bot that asked.", {
+          recipientId,
+          cause,
+        }),
+      ),
+    );
 });
 
 /** The milestone hook: a Bot's turn that completed. */
@@ -154,14 +175,18 @@ export const nukoRecoverReplies = Effect.fn("Nuko.recoverReplies")(function* (
   nowMs: number,
 ) {
   for (const botThreadId of bots) {
-    const shell = yield* threads.getThreadShell(botThreadId).pipe(Effect.orElseSucceed(() => null));
-    const completedAt = shell?.latestRunCompletedAt;
-    if (shell?.latestRunId == null || completedAt == null) continue;
-    if (nowMs - completedAt.epochMilliseconds > RECOVER_WITHIN_MS) continue;
-    yield* nukoReplyToSenders(threads, botThreadId, shell.latestRunId).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("A Bot's answer was not sent again after a restart.", { cause }),
-      ),
-    );
+    // The latest run may be a queued one; the answer a restart cut off sits just before it.
+    const { runs } = yield* threads
+      .getThreadRecords(botThreadId, ["runs"], { latestRunLimit: RECOVER_RUNS })
+      .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+    for (const run of runs) {
+      if (run.status !== "completed" || run.completedAt == null) continue;
+      if (nowMs - run.completedAt.epochMilliseconds > RECOVER_WITHIN_MS) continue;
+      yield* nukoReplyToSenders(threads, botThreadId, run.id).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("A Bot's answer was not sent again after a restart.", { cause }),
+        ),
+      );
+    }
   }
 });

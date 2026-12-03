@@ -15,10 +15,12 @@ import type * as ThreadManagementService from "../../orchestration-v2/ThreadMana
 import { nukoRecoverReplies, nukoReplyToSenders } from "./replyToSender.ts";
 
 const chief = ThreadId.make("bot-nico");
+const peer = ThreadId.make("bot-peer");
 const report = ThreadId.make("bot-ahf");
 const worker = ThreadId.make("thread-worker");
 const runId = RunId.make("run-ahf-1");
 const ask = MessageId.make("message-ask");
+const answeredAt = DateTime.makeUnsafe(1_000_000);
 
 type Send = Parameters<ThreadManagementService.ThreadManagementServiceShape["sendToThread"]>[0];
 
@@ -37,8 +39,6 @@ const shell = (
   interactionMode: "default",
   archivedAt: null,
   deletedAt: null,
-  latestRunId: runId,
-  latestRunCompletedAt: DateTime.makeUnsafe(1_000_000),
 });
 
 /** `report`'s run `runId` held these messages and tool calls; sends land in `sent`. */
@@ -47,12 +47,19 @@ const world = (input: {
   readonly status?: string;
   readonly toolCalls?: ReadonlyArray<Record<string, unknown>>;
   readonly reportMode?: RuntimeMode;
+  readonly runs?: ReadonlyArray<Record<string, unknown>>;
+  /** A send to this thread fails, as one can after committing. */
+  readonly failFor?: ThreadId;
 }) => {
   const shells = new Map([
     [chief, shell(chief, "Nico")],
+    [peer, shell(peer, "Peer")],
     [report, shell(report, "SH AHF", { runtimeMode: input.reportMode ?? "full-access" })],
     [worker, shell(worker, "A worker", { bot: false })],
   ]);
+  const runs = input.runs ?? [
+    { id: runId, status: input.status ?? "completed", userMessageId: ask, completedAt: answeredAt },
+  ];
   const sent: Array<Send> = [];
   const threads = {
     getThreadShell: (threadId: ThreadId) => Effect.succeed((shells.get(threadId) ?? null) as never),
@@ -67,12 +74,15 @@ const world = (input: {
       Effect.succeed(
         (threadId !== report
           ? {
-              messages: sent
-                .filter((send) => send.threadId === threadId)
-                .filter((send) => filter.messageIds?.includes(send.messageId) ?? true),
+              runs: [],
+              messages: sent.filter(
+                (send) =>
+                  send.threadId === threadId &&
+                  (filter.messageIds?.includes(send.messageId) ?? true),
+              ),
             }
           : {
-              runs: [{ id: runId, status: input.status ?? "completed", userMessageId: ask }],
+              runs,
               messages: input.messages,
               turnItems: (input.toolCalls ?? [])
                 .map((call) => ({ type: "dynamic_tool", status: "completed", ...call }))
@@ -84,10 +94,12 @@ const world = (input: {
             }) as never,
       ),
     sendToThread: (send: Send) =>
-      Effect.sync(() => {
-        sent.push(send);
-        return {} as never;
-      }),
+      send.threadId === input.failFor
+        ? Effect.die("The send committed but its turn item was not found.")
+        : Effect.sync(() => {
+            sent.push(send);
+            return {} as never;
+          }),
   } as unknown as Parameters<typeof nukoReplyToSenders>[0];
   return { threads, sent };
 };
@@ -126,15 +138,37 @@ describe("nukoReplyToSenders", () => {
     });
   });
 
-  it.effect("tells a Bot only that the turn ended when Julio also wrote in it", () => {
-    const { threads, sent } = world({
+  it.effect("tells a Bot only that the turn ended when its message joined someone else's", () => {
+    const julio = world({
       messages: [fromJulio, fromBot(chief, { id: "message-steer" }), answer("Filed, Julio.")],
+    });
+    const byWorker = world({
+      messages: [fromBot(worker), fromBot(chief, { id: "message-steer" }), answer("Built it.")],
+    });
+    return Effect.gen(function* () {
+      yield* reply(julio.threads);
+      yield* reply(byWorker.threads);
+      for (const sent of [julio.sent, byWorker.sent]) {
+        assert.strictEqual(sent.length, 1);
+        assert.strictEqual(sent[0]?.threadId, chief);
+        assert.include(sent[0]!.text, "SH AHF finished the turn your message joined.");
+      }
+      assert.notInclude(julio.sent[0]!.text, "Filed, Julio.");
+      assert.notInclude(byWorker.sent[0]!.text, "Built it.");
+    });
+  });
+
+  it.effect("still tells the next Bot when a send to one of them fails", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief), fromBot(peer, { id: "message-peer" }), answer("Done.")],
+      failFor: chief,
     });
     return Effect.gen(function* () {
       yield* reply(threads);
-      assert.strictEqual(sent.length, 1);
-      assert.notInclude(sent[0]!.text, "Filed, Julio.");
-      assert.include(sent[0]!.text, "SH AHF finished the turn your message joined.");
+      assert.deepStrictEqual(
+        sent.map((send) => send.threadId),
+        [peer],
+      );
     });
   });
 
@@ -174,6 +208,7 @@ describe("nukoReplyToSenders", () => {
       });
       const fromWorker = world({ messages: [fromBot(worker), answer("Done.")] });
       const failed = world({ messages: [fromBot(chief), answer("Partway.")], status: "failed" });
+      // One provider marks the refused call failed, another completed with an error result.
       const refused = world({
         messages: [fromBot(chief), answer("Done.")],
         toolCalls: [
@@ -181,6 +216,11 @@ describe("nukoReplyToSenders", () => {
             toolName: "t3_thread_send",
             status: "failed",
             input: { threadId: chief, message: "x" },
+          },
+          {
+            toolName: "t3_thread_send",
+            input: { threadId: chief, message: "x" },
+            output: { isError: true, content: [{ type: "text", text: "Steer refused: idle." }] },
           },
         ],
       });
@@ -196,7 +236,14 @@ describe("nukoReplyToSenders", () => {
   );
 
   it.effect("sends again at startup an answer a restart cut off, and only a recent one", () => {
-    const recent = world({ messages: [fromBot(chief), answer("Done.")] });
+    // A newer turn was already queued, so the answered one is not the latest run.
+    const recent = world({
+      messages: [fromBot(chief), answer("Done.")],
+      runs: [
+        { id: RunId.make("run-ahf-2"), status: "queued", userMessageId: null, completedAt: null },
+        { id: runId, status: "completed", userMessageId: ask, completedAt: answeredAt },
+      ],
+    });
     const old = world({ messages: [fromBot(chief), answer("Done.")] });
     return Effect.gen(function* () {
       yield* nukoRecoverReplies(recent.threads, [report, chief], 1_000_000 + 60_000);
