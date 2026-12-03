@@ -2908,11 +2908,13 @@ it.effect(
           "t3_bot_goals_update", // nuko: a Bot's standing goals
           "t3_bot_instructions", // nuko: Bots can manage their instructions
           "t3_bot_memory_read",
+          "t3_bot_merge_check", // nuko: a worker's pull request before it merges
           "t3_bot_note_delete",
           "t3_bot_note_read",
           "t3_bot_note_search",
           "t3_bot_note_write",
           "t3_bot_notifications", // nuko: Bots can change notification settings
+          "t3_bot_open_prs", // nuko: Julio's open pull requests
           "t3_bot_open_work_close", // nuko: a Bot's open work
           "t3_bot_open_work_reported", // nuko: a Bot's open work
           "t3_bot_preferences_append",
