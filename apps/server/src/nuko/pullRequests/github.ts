@@ -74,8 +74,6 @@ const MERGE_POLICY_NAME = "nuko-merge.json";
 // A regular file (git mode 100644); the policy is never read through a symlink.
 const REGULAR_FILE_MODE = 0o100644;
 const CHECKS_PAGE = 100;
-// A pull request with more checks than this many pages counts as not passed.
-const CHECKS_MAX_PAGES = 20;
 const CHECK_FIELDS = `pageInfo { hasNextPage endCursor }
         nodes {
           __typename
@@ -294,7 +292,7 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   ) {
     const checks = [...first.checks];
     let after = first.checksAfter;
-    for (let page = 1; after !== null && headSha !== "" && page < CHECKS_MAX_PAGES; page++) {
+    while (after !== null && headSha !== "") {
       const next = yield* gh
         .run([
           "api",
@@ -319,22 +317,13 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
           ),
         );
       checks.push(...next.checks);
+      // A cursor that does not move would loop for ever: stop, and count the rest as unlisted.
+      if (next.checksAfter === after) break;
       after = next.checksAfter;
     }
     if (after !== null) checks.push({ name: "checks GitHub did not list", outcome: "unlisted" });
     return checks;
   });
-  const withPolicy = query.pipe(
-    Effect.flatMap(({ checksAfter, ...facts }) =>
-      Effect.all(
-        [
-          localChecksPolicy(facts.baseSha),
-          allChecks(facts.headSha, { checks: facts.checks, checksAfter }),
-        ],
-        { concurrency: "unbounded" },
-      ).pipe(Effect.map(([policy, checks]) => ({ ...facts, checks, localChecksPolicy: policy }))),
-    ),
-  );
   const files = gh
     .run([
       "api",
@@ -350,6 +339,27 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
         }),
       ),
     );
+  // The file list is read after the base, as before: a pull request retargeted in between then
+  // shows the new base with its files, or the old base, which the gate refuses.
+  const withPolicy = query.pipe(
+    Effect.flatMap(({ checksAfter, ...facts }) =>
+      Effect.all(
+        [
+          localChecksPolicy(facts.baseSha),
+          allChecks(facts.headSha, { checks: facts.checks, checksAfter }),
+          files,
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(
+        Effect.map(([policy, checks, changed]) => ({
+          ...facts,
+          checks,
+          files: changed,
+          localChecksPolicy: policy,
+        })),
+      ),
+    ),
+  );
   // A repository with Actions turned off has workflow files that never run (Nuko's own repository).
   const activeWorkflows = gh
     .run(["api", `repos/${owner}/${repo}/actions/permissions`, "--jq", ".enabled"])
@@ -367,14 +377,14 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
       Effect.map((stdout) => Number(stdout.trim())),
       Effect.orElseSucceed(() => Number.NaN),
     );
-  const [facts, changed, workflows] = yield* Effect.all([withPolicy, files, activeWorkflows], {
+  const [facts, workflows] = yield* Effect.all([withPolicy, activeWorkflows], {
     concurrency: "unbounded",
   });
   const { baseReports, ...view } = facts;
   // A base branch with no check or status has never had CI outside Actions.
   const repositoryHasCi =
     baseReports === null || !Number.isFinite(workflows) ? null : workflows > 0 || baseReports > 0;
-  return { ...view, files: changed, repositoryHasCi } satisfies PullRequestFacts;
+  return { ...view, repositoryHasCi } satisfies PullRequestFacts;
 });
 
 export type OpenPullRequestState = "working" | "ready" | "blocked";

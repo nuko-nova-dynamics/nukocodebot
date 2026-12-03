@@ -177,6 +177,37 @@ it.effect("reads checks past the first page at the head commit, as gh pr view di
   }),
 );
 
+it.effect(
+  "asks for the file list only once the base is read, so a retarget cannot split them",
+  () =>
+    Effect.gen(function* () {
+      let baseRead = false;
+      let filesAskedFirst = false;
+      const answer = answers("apps/web/src/components/Footer.tsx");
+      yield* nukoBotMergeCheckAction(input).pipe(
+        Effect.provideService(NukoGh, {
+          // Like gh, nothing happens until the effect runs; the answer arrives a tick later.
+          run: (args) =>
+            Effect.suspend(() => {
+              const facts =
+                args[1] === "graphql" && !args.some((arg) => arg.startsWith("expression="));
+              if (args.some((arg) => arg.includes("/files")) && !baseRead) filesAskedFirst = true;
+              return Effect.yieldNow.pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    if (facts) baseRead = true;
+                    return answer(args);
+                  }),
+                ),
+              );
+            }),
+        }),
+      );
+      assert.isTrue(baseRead);
+      assert.isFalse(filesAskedFirst);
+    }),
+);
+
 it.effect("sends a pull request GitHub cannot show to Julio, with the proof", () =>
   Effect.gen(function* () {
     const result = yield* nukoBotMergeCheckAction(input).pipe(
