@@ -162,6 +162,7 @@ export const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 thread start",
   "t3 thread send",
   "t3 thread show",
+  "t3 thread seen", // nuko:
   "t3 feedback",
   "t3 feedback list",
   "t3 workflow",
@@ -193,6 +194,7 @@ export const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 theme set",
   "t3 theme clear",
   "t3 theme show",
+  "t3 behest-key", // nuko:
   "t3 trace",
   "t3 trace summary",
   "t3 doctor",

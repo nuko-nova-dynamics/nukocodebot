@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -210,6 +212,32 @@ describe("GitHub reads", () => {
     expect(parseMergePolicy('{"localChecks":[]}')).toBeNull();
     expect(parseMergePolicy('{"localChecks":["vp run check:changed", 7]}')).toBeNull();
     expect(parseMergePolicy("not json")).toBeNull();
+  });
+
+  it("reads this repository's merge policy, and the gate passes only when every check in it passed", () => {
+    const policy = parseMergePolicy(
+      NodeFS.readFileSync(
+        new URL("../../../../../.github/nuko-merge.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    expect(policy).toEqual([
+      "vp run --filter t3 test",
+      "vp run --filter t3 build",
+      "vp run nuko:startup-check",
+    ]);
+    const noCi = { ...lowRisk, checks: [], repositoryHasCi: false, localChecksPolicy: policy };
+    const proof = (names: ReadonlyArray<string>) => ({
+      ...lowRisk.proof,
+      checks: names.map((name) => ({ name, result: "passed" as const })),
+    });
+    expect(nukoMergeGate({ ...noCi, proof: proof(policy ?? []) }).autoMerge).toBe(true);
+    expect(
+      nukoMergeGate({ ...noCi, proof: proof(["vp run check:changed", "vp run --filter t3 build"]) })
+        .reasons,
+    ).toEqual([
+      "The repository has no CI, and these required local checks did not pass: vp run --filter t3 test, vp run nuko:startup-check.",
+    ]);
   });
 
   it("reads where a renamed file came from, across pages", () => {
