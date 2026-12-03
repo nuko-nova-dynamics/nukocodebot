@@ -6,7 +6,7 @@ The tunnel forwards every route on the host's loopback origin, `/mcp` and its OA
 
 ## Turn it on
 
-Linux and macOS hosts read `~/.nuko/service.env` through `serve.sh`. Windows hosts do not read that file yet.
+Every host reads `~/.nuko/service.env` when its service starts. The commands below are for Linux and macOS hosts.
 
 1. Add upstream's public T3 Connect settings to `~/.nuko/service.env`. They are the values upstream ships in its published `t3` build; none is a secret.
 
@@ -45,7 +45,7 @@ claude mcp add --transport http nuko https://<tunnel-host>/mcp
 claude mcp login nuko
 ```
 
-For Codex, use `codex mcp add nuko --url https://<tunnel-host>/mcp` and `codex mcp login nuko`. For ChatGPT or a claude.ai connector, add a custom MCP server with that URL and OAuth authentication, with no client ID or secret.
+For Codex, use `codex mcp add nuko --url https://<tunnel-host>/mcp` and `codex mcp login nuko`. For ChatGPT or a claude.ai connector, add a custom MCP server with that URL and OAuth authentication, and let the client register itself: in Claude, under **OAuth client**, choose **Register automatically**; in ChatGPT, choose dynamic client registration. Nuko accepts only client IDs it issued at registration, so Claude's default, **Use Claude's published identity**, cannot sign in.
 
 The sign-in opens the host's own approval page on the tunnel address. Approve it with a one-time pairing code from `nuko-cli auth pairing create`. Setting `T3CODE_HOSTED_APP_URL=https://app.t3.codes` sends approvals to upstream's hosted app instead; Nuko has not been tested with it.
 
