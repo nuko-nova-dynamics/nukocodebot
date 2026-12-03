@@ -13046,6 +13046,7 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "b16d1bd12a7fddc5": "Actualizado. Todos los Bots escriben así ahora.",
   "fd6c23be81dcfe37": ["Actualizado. Memoria compartida para todos los Bots: ", ["note"]],
   "6b5592e390c9d66e": "Actualizado y guardado en la memoria compartida para todos los Bots.",
   "06dd7a9f979a2bcf": ["Actualizado. No se guardó en la memoria compartida: ", ["note"]],
@@ -13082,6 +13083,7 @@
     " líneas de sus instrucciones."
   ],
   "73a3aeb080c64c9f": "Lo que dijiste cada vez:",
+  "c18207e0b9dd6f5c": "Un cambio en tu perfil de voz, que todos los Bots siguen cuando escriben por ti.",
   "41b680486d9a3d52": "Una regla para todos los Bots: Actualizar también la guarda en la memoria compartida.",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "No se pudo cambiar el modelo del Bot",

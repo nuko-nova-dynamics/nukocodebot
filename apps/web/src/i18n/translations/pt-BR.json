@@ -22773,6 +22773,7 @@
   "429c76ec46864450": "Saved to memory",
   "f510356291976f4f": "Desfazer",
   "3c943ec748266aaa": "Tentar novamente",
+  "26891a3dc9040d47": "Atualizado. Todos os Bots escrevem assim agora.",
   "c4dbde01688b1be8": [
     "Atualizado. Memória compartilhada para todos os Bots: ",
     {
@@ -22812,6 +22813,7 @@
     " linhas das suas instruções."
   ],
   "73a3aeb080c64c9f": "O que você disse cada vez:",
+  "c18207e0b9dd6f5c": "Uma mudança no seu perfil de voz, que todos os Bots seguem quando escrevem por você.",
   "41b680486d9a3d52": "Uma regra para todos os Bots: Atualizar também a salva na memória compartilhada.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Atualizar",

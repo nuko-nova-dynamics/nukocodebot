@@ -70,6 +70,8 @@ export const NukoBotChatEvent = Schema.Union([
     corrections: Schema.optional(Schema.Array(Line).check(Schema.isMaxLength(3))),
     /** Update also saves the added lines to shared memory, for every Bot. */
     forAllBots: Schema.optional(Schema.Boolean),
+    /** A change to Julio's voice profile, which every Bot reads, instead of the Bot's instructions. */
+    target: Schema.optional(Schema.Literal("voice")),
   }),
 ]);
 export type NukoBotChatEvent = typeof NukoBotChatEvent.Type;
@@ -95,6 +97,7 @@ export const NukoInstructionsProposal = Schema.Struct({
   /** Set when the change drops most of the instructions: `lines` of the `of` non-blank lines. */
   removes: Schema.optional(Schema.Struct({ lines: Schema.Number, of: Schema.Number })),
   forAllBots: Schema.optional(Schema.Boolean),
+  target: Schema.optional(Schema.Literal("voice")),
   /** After Update on a card for every Bot: whether shared memory took the rule, and why not. */
   shared: Schema.optional(Schema.Struct({ saved: Schema.Boolean, note: Schema.optional(Line) })),
 });

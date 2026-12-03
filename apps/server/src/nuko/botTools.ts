@@ -36,6 +36,7 @@ import {
   nukoBotMergeRecheckHandler,
   nukoBotOpenPullRequestsHandler,
 } from "./pullRequests/tools.ts";
+import { NukoBotVoice, nukoBotVoiceHandler } from "./voice/tool.ts";
 import {
   NukoBotOpenWorkClose,
   NukoBotOpenWorkReported,
@@ -75,6 +76,7 @@ export const NukoBotTools = [
   NukoBotMergeRecheck,
   NukoBotOpenPullRequests,
   NukoBotPromises,
+  NukoBotVoice,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -103,4 +105,5 @@ export const nukoBotHandlers = {
   t3_bot_merge_recheck: nukoBotMergeRecheckHandler,
   t3_bot_open_prs: nukoBotOpenPullRequestsHandler,
   t3_bot_promises: nukoBotPromisesHandler,
+  t3_bot_voice: nukoBotVoiceHandler,
 };

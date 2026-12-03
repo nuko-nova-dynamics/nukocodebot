@@ -399,3 +399,169 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
     ...(notes.length === 0 ? {} : { notes }),
   } satisfies SentMail as SentMail;
 });
+
+const PAIR_MAX_CHARS = 1_500;
+// Line breaks and sign-offs are part of how Julio writes, so they stay.
+const keepLines = (value: string) =>
+  value.length <= PAIR_MAX_CHARS ? value.trim() : `${value.slice(0, PAIR_MAX_CHARS - 1).trim()}…`;
+
+/** A Bot's draft and the message Julio sent in its thread after it. */
+export interface DraftReply {
+  readonly bot: string;
+  readonly thread: string;
+  readonly draftAt: string;
+  readonly draft: string;
+  readonly sent: string;
+}
+
+export interface DraftReplies {
+  readonly pairs: ReadonlyArray<DraftReply>;
+  /** Drafts left out: never sent, sent unchanged, or not tied to one message. */
+  readonly skipped: {
+    readonly unsent: number;
+    readonly unchanged: number;
+    readonly ambiguous: number;
+  };
+  readonly gap: string | null;
+}
+
+// Casing and line breaks are part of his style; only trailing spaces and CRLF are noise.
+const same = (a: string, b: string) => {
+  const plain = (value: string) =>
+    value
+      .replaceAll("\r\n", "\n")
+      .replace(/[ \t]+$/gm, "")
+      .trim();
+  return plain(a) === plain(b);
+};
+
+/**
+ * Behest sends a reply with the message it answers quoted under it, as Outlook does. Only the words above the quote are his (Behest's `packages/core/src/quote.ts`).
+ */
+const QUOTE_STARTS = [
+  /(^|\n)[ \t]*_{10,}[ \t]*\r?\n[ \t]*(?:From|De|Von|Da|Van|Från):/,
+  /(^|\n)[ \t]*-{3,}[ \t]*Original Message[ \t]*-{3,}/i,
+  // The same quote in a body Behest read from HTML: its rule becomes `---`.
+  /(^|\n)[ \t]*-{3,}[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*(?:From|De|Von|Da|Van|Från):/,
+];
+const ownWords = (value: string) => {
+  const starts = QUOTE_STARTS.flatMap((re) => {
+    const match = re.exec(value);
+    return match === null ? [] : [match.index + match[1]!.length];
+  });
+  return starts.length === 0 ? value : value.slice(0, Math.min(...starts));
+};
+
+/**
+ * Pairs each draft with the message Julio sent in its thread after it, read here so the voice
+ * check run needs no mail tool. A sent message answers the latest draft before it, and each message
+ * and each draft pairs at most once; a draft whose message also follows a later draft is ambiguous.
+ */
+export const readDraftReplies = Effect.fn("Nuko.readDraftReplies")(function* (
+  access: BehestAccess | null,
+  drafts: ReadonlyArray<{
+    readonly bot: string;
+    readonly at: string;
+    readonly thread: string;
+    readonly text: string;
+  }>,
+) {
+  const none = { unsent: 0, unchanged: 0, ambiguous: 0 };
+  if (access === null) {
+    return {
+      pairs: [],
+      skipped: none,
+      gap: "no Behest server is set up on this server.",
+    } satisfies DraftReplies;
+  }
+  const taskId = `nuko-voice-${DateTime.formatIso(yield* DateTime.now)}`;
+  const threads = [...new Set(drafts.map((draft) => draft.thread))];
+  let unread = 0;
+  const sentByThread = new Map<
+    string,
+    ReadonlyArray<{ readonly at: number; readonly text: string }>
+  >();
+  yield* Effect.forEach(
+    threads,
+    (thread) =>
+      act(access, taskId, { type: "read-thread", threadId: thread }).pipe(
+        Effect.map((read) => {
+          sentByThread.set(
+            thread,
+            (Array.isArray(read.messages) ? read.messages : [])
+              .map(record)
+              .filter((message) => message.isSent === true && message.isDraft !== true)
+              .flatMap((message) =>
+                typeof message.date === "number" && Number.isFinite(message.date)
+                  ? [
+                      {
+                        at: message.date,
+                        text: ownWords(text(record(message.body).content) || text(message.snippet)),
+                      },
+                    ]
+                  : [],
+              )
+              .sort((a, b) => a.at - b.at),
+          );
+        }),
+        Effect.catch(() => Effect.sync(() => void unread++)),
+      ),
+    { concurrency: 4 },
+  );
+  if (unread === threads.length && threads.length > 0) {
+    return { pairs: [], skipped: none, gap: "Behest could not be read." } satisfies DraftReplies;
+  }
+  const skipped = { ...none };
+  const pairs: DraftReply[] = [];
+  for (const thread of threads) {
+    const sent = sentByThread.get(thread);
+    const inThread = drafts
+      .filter((draft) => draft.thread === thread)
+      .map((draft) => ({ draft, at: Date.parse(draft.at) }))
+      .sort((a, b) => a.at - b.at);
+    if (sent === undefined) {
+      skipped.unsent += inThread.length;
+      continue;
+    }
+    // Each sent message answers the latest draft before it; a draft answered twice is ambiguous.
+    const replyOf = new Map<number, number>();
+    const twice = new Set<number>();
+    sent.forEach((message, sentIndex) => {
+      let latest = -1;
+      inThread.forEach((entry, index) => {
+        if (entry.at <= message.at) latest = index;
+      });
+      if (latest === -1) return;
+      if (replyOf.has(latest)) twice.add(latest);
+      else replyOf.set(latest, sentIndex);
+    });
+    inThread.forEach((entry, index) => {
+      const at = replyOf.get(index);
+      if (at === undefined) {
+        skipped.unsent++;
+        return;
+      }
+      if (twice.has(index)) {
+        skipped.ambiguous++;
+        return;
+      }
+      const reply = sent[at]!.text;
+      if (same(reply, entry.draft.text)) {
+        skipped.unchanged++;
+        return;
+      }
+      pairs.push({
+        bot: entry.draft.bot,
+        thread,
+        draftAt: entry.draft.at,
+        draft: keepLines(entry.draft.text),
+        sent: keepLines(reply),
+      });
+    });
+  }
+  return {
+    pairs,
+    skipped,
+    gap: unread > 0 ? `${unread} thread(s) could not be read.` : null,
+  } satisfies DraftReplies;
+});

@@ -8,6 +8,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import { ensureOpenWorkTable } from "./openWork/openWorkStore.ts";
+import { isToolFreeThread } from "./promises/toolFree.ts";
 import {
   ensureMorningBriefTable,
   morningBriefRunText,
@@ -77,9 +78,9 @@ it.effect("gives the chief one morning brief at 8:00, and never remakes one Juli
       world.bot.botConfig = chief;
       yield* routines.reconcile();
       yield* routines.reconcile();
-      // The chief's heartbeat is made at the same time; only the brief counts here.
+      // The chief's heartbeat and voice check are made at the same time; only the brief counts here.
       const listed = (yield* routines.list()).routines.filter(
-        (routine) => routine.kind !== "heartbeat",
+        (routine) => routine.kind !== "heartbeat" && routine.task.title !== "Voice check",
       );
       assert.lengthOf(listed, 1);
       const brief = listed[0]!;
@@ -221,6 +222,35 @@ it.effect("wakes the chief to send the brief with send_to_user, one line on a qu
           .at(-1)!
           .text.endsWith("\n\nNothing new since the last brief, and nothing waits on you."),
         "a quiet day sends one line",
+      );
+    }),
+  );
+});
+
+it.effect("keeps the brief's and the voice check's runs without tools for good", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      world.bot.botConfig = chief;
+      yield* routines.reconcile();
+      const listed = (yield* routines.list()).routines;
+      const marked: Array<Array<string>> = [];
+      for (const title of ["Morning brief", "Voice check"]) {
+        const routine = listed.find((candidate) => candidate.task.title === title)!;
+        yield* scheduled.runNow({ id: routine.task.id });
+        const threadId = world.launched.at(-1)!.threadId!;
+        assert.isTrue(yield* isToolFreeThread(sql, threadId), title);
+        marked.push([threadId, routine.task.id]);
+      }
+      const rows = yield* sql<{ thread_id: string; task_id: string }>`
+        SELECT thread_id, task_id FROM nuko_tool_free_threads ORDER BY marked_at, thread_id
+      `;
+      assert.sameDeepMembers(
+        rows.map((row) => [row.thread_id, row.task_id]),
+        marked,
       );
     }),
   );

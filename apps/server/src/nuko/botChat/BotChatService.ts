@@ -29,6 +29,7 @@ import { nukoStorePreferencesIf } from "../botInstructionsVersions.ts";
 import { nukoInstructionsRemoval, nukoRemovesMost } from "../instructionsChange.ts";
 import { lineDiff, lines } from "../lineDiff.ts";
 import { nukoClip } from "./clip.ts";
+import { NUKO_DEFAULT_VOICE, nukoVoicePath } from "../voice/store.ts";
 import { recordMessageSeen } from "./seen.ts";
 import {
   ensureSidebarLayoutTable,
@@ -49,6 +50,7 @@ import {
   listOpenProposals,
   listProposals,
   listSaves,
+  type NukoProposalTarget,
   type ProposalRow,
   recordProposalShared,
   type SaveRow,
@@ -75,6 +77,8 @@ export class NukoBotChat extends Context.Service<
       readonly proposed: string;
       readonly reason: string;
       readonly forAllBots?: boolean;
+      /** `voice`: a change to Julio's voice profile, which every Bot reads. */
+      readonly target?: NukoProposalTarget;
     }) => Effect.Effect<string, NukoBotChatError>;
     readonly decide: (
       input: NukoProposalDecideInput,
@@ -146,6 +150,7 @@ const proposalOf = (row: ProposalRow): NukoInstructionsProposal => {
     ...(clipped ? { clipped: true } : {}),
     ...(nukoRemovesMost(removal) ? { removes: removal } : {}),
     ...(row.for_all_bots === 1 ? { forAllBots: true } : {}),
+    ...(row.target === "voice" ? { target: "voice" as const } : {}),
     ...(parseShared(row.shared_json) === undefined ? {} : { shared: parseShared(row.shared_json) }),
     status: row.status,
     decidedAt: row.decided_at,
@@ -265,9 +270,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     input: Parameters<NukoBotChat["Service"]["propose"]>[0],
   ) {
     // Under the Bot's lock, so a save and its sweep cannot land between this check and the insert.
-    if ((yield* readPreferences(input.botThreadId)) !== input.base) {
+    const target = input.target ?? "instructions";
+    if ((yield* readTarget(input.botThreadId, target)) !== input.base) {
       return yield* failure(
-        "Your instructions changed while you were proposing. Read them again with t3_bot_memory_read and retry.",
+        target === "voice"
+          ? "Julio's voice profile changed while you were proposing. Read it again with t3_bot_memory_read and retry."
+          : "Your instructions changed while you were proposing. Read them again with t3_bot_memory_read and retry.",
       );
     }
     const proposalId = yield* newId;
@@ -275,7 +283,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const diff = lineDiff(lines(input.base), lines(input.proposed));
     yield* sql
       .withTransaction(
-        supersedeOpenProposals(sql, input.botThreadId, at).pipe(
+        supersedeOpenProposals(sql, input.botThreadId, at, target).pipe(
           Effect.andThen(
             insertProposal(sql, {
               ...diff,
@@ -286,6 +294,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
               base_text: input.base,
               proposed_text: input.proposed,
               forAllBots: input.forAllBots === true,
+              target,
             }),
           ),
         ),
@@ -302,11 +311,17 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       "preferences.md",
     );
 
-  const readPreferences = (botThreadId: ThreadId) =>
-    fileSystem.readFileString(preferencesPath(botThreadId)).pipe(
+  const targetPath = (botThreadId: ThreadId, target: NukoProposalTarget) =>
+    target === "voice" ? nukoVoicePath(path, baseDir) : preferencesPath(botThreadId);
+
+  // A voice profile never saved reads as the starting one, which a first card is built on.
+  const readTarget = (botThreadId: ThreadId, target: NukoProposalTarget) =>
+    fileSystem.readFileString(targetPath(botThreadId, target)).pipe(
       Effect.catchTags({
         PlatformError: (error) =>
-          error.reason._tag === "NotFound" ? Effect.succeed("") : Effect.fail(error),
+          error.reason._tag === "NotFound"
+            ? Effect.succeed(target === "voice" ? NUKO_DEFAULT_VOICE : "")
+            : Effect.fail(error),
       }),
       Effect.mapError(unreadable),
     );
@@ -316,11 +331,14 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   ) {
     const open = yield* listOpenProposals(sql, botThreadId).pipe(Effect.mapError(unreadable));
     if (open.length === 0) return false;
-    const current = yield* readPreferences(botThreadId);
+    const current = {
+      instructions: yield* readTarget(botThreadId, "instructions"),
+      voice: yield* readTarget(botThreadId, "voice"),
+    };
     const at = yield* now;
     let settled = false;
     for (const row of open) {
-      if (row.base_text === current) continue;
+      if (row.base_text === current[row.target]) continue;
       settled =
         (yield* decideProposalRow(sql, row.proposal_id, "outdated", at).pipe(
           Effect.mapError(unreadable),
@@ -357,12 +375,21 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     const at = yield* now;
     let status: Exclude<NukoInstructionsProposal["status"], "open"> = "dismissed";
     if (input.decision === "update") {
+      // A voice profile never saved is written from the starting text its card was built on.
+      const base =
+        row.target === "voice" &&
+        row.base_text === NUKO_DEFAULT_VOICE &&
+        !(yield* fileSystem
+          .exists(nukoVoicePath(path, baseDir))
+          .pipe(Effect.orElseSucceed(() => true)))
+          ? ""
+          : row.base_text;
       const written = yield* nukoStorePreferencesIf(
         { fileSystem, path },
-        preferencesPath(input.threadId),
-        row.base_text,
+        targetPath(input.threadId, row.target),
+        base,
         row.proposed_text,
-      ).pipe(Effect.mapError(() => failure("The instructions could not be saved.")));
+      ).pipe(Effect.mapError(() => failure("The change could not be saved.")));
       status = written ? "applied" : "outdated";
     }
     yield* decideProposalRow(sql, row.proposal_id, status, at).pipe(Effect.mapError(unreadable));

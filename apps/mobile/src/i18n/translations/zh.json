@@ -11950,6 +11950,7 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "b16d1bd12a7fddc5": "已更新。现在所有 Bot 都这样写。",
   "fd6c23be81dcfe37": ["已更新。所有 Bot 的共享记忆：", ["note"]],
   "6b5592e390c9d66e": "已更新，并保存到所有 Bot 的共享记忆中。",
   "06dd7a9f979a2bcf": ["已更新。未保存到共享记忆：", ["note"]],
@@ -11986,6 +11987,7 @@
     " 行。"
   ],
   "73a3aeb080c64c9f": "你每次说的话：",
+  "c18207e0b9dd6f5c": "对你的语气档案的修改，所有 Bot 替你写作时都会遵循。",
   "41b680486d9a3d52": "适用于所有 Bot 的规则：更新时也会保存到共享记忆中。",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "无法切换 Bot 的模型",

@@ -13084,6 +13084,7 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "b16d1bd12a7fddc5": "Aktualisiert. Jeder Bot schreibt jetzt so.",
   "fd6c23be81dcfe37": ["Aktualisiert. Gemeinsames Gedächtnis für jeden Bot: ", ["note"]],
   "6b5592e390c9d66e": "Aktualisiert und für jeden Bot im gemeinsamen Gedächtnis gespeichert.",
   "06dd7a9f979a2bcf": ["Aktualisiert. Nicht im gemeinsamen Gedächtnis gespeichert: ", ["note"]],
@@ -13120,6 +13121,7 @@
     " Zeilen seiner Anweisungen."
   ],
   "73a3aeb080c64c9f": "Was du jedes Mal gesagt hast:",
+  "c18207e0b9dd6f5c": "Eine Änderung an deinem Stilprofil, dem jeder Bot folgt, wenn er für dich schreibt.",
   "41b680486d9a3d52": "Eine Regel für jeden Bot: Aktualisieren speichert sie auch im gemeinsamen Gedächtnis.",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Das Modell des Bots konnte nicht gewechselt werden",

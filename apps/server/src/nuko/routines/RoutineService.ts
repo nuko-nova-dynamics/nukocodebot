@@ -51,6 +51,7 @@ import { forkParked } from "../../serverActivation.ts";
 import { nukoBotRoster } from "../botRoster.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
+import { ensureVoiceCheck, ensureVoiceCheckTable } from "../voice/check.ts";
 import {
   ensureMorningBrief,
   ensureMorningBriefTable,
@@ -236,6 +237,7 @@ const make = Effect.gen(function* () {
 
   yield* ensureRoutineTables(sql);
   yield* ensureMorningBriefTable(sql);
+  yield* ensureVoiceCheckTable(sql);
   yield* pruneRoutineOwners(sql).pipe(
     Effect.catchCause((cause) => Effect.logWarning("Could not prune routine owners", { cause })),
   );
@@ -1214,6 +1216,15 @@ const make = Effect.gen(function* () {
         projections,
         save: (request) => save(request, { kind: "user" }),
       });
+      yield* ensureVoiceCheck({
+        sql,
+        projections,
+        save: (request) => save(request, { kind: "user" }),
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not give the chief its voice check.", { cause }),
+        ),
+      );
     },
     (effect) =>
       effect.pipe(

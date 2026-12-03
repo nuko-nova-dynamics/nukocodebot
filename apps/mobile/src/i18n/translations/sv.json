@@ -12915,6 +12915,7 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "b16d1bd12a7fddc5": "Uppdaterad. Alla Bots skriver så nu.",
   "fd6c23be81dcfe37": ["Uppdaterad. Delat minne för alla Bots: ", ["note"]],
   "6b5592e390c9d66e": "Uppdaterad och sparad i det delade minnet för alla Bots.",
   "06dd7a9f979a2bcf": ["Uppdaterad. Inte sparad i det delade minnet: ", ["note"]],
@@ -12951,6 +12952,7 @@
     " rader i sina instruktioner."
   ],
   "73a3aeb080c64c9f": "Vad du sa varje gång:",
+  "c18207e0b9dd6f5c": "En ändring i din stilprofil, som alla Bots följer när de skriver åt dig.",
   "41b680486d9a3d52": "En regel för alla Bots: Uppdatera sparar den också i det delade minnet.",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Det gick inte att byta Botens modell",

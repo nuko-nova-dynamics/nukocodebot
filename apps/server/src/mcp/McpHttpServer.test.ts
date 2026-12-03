@@ -2925,6 +2925,7 @@ it.effect(
           "t3_bot_run", // nuko: short commands on linked machines
           "t3_bot_skill", // nuko: skills a Bot's provider can't load itself
           "t3_bot_tools_update", // nuko: a Bot's own skills, MCP servers and secrets
+          "t3_bot_voice", // nuko: the voice profile every Bot uses
           "t3_bot_watch_add",
           "t3_bot_watch_remove",
           "t3_bot_worker_move", // nuko:
