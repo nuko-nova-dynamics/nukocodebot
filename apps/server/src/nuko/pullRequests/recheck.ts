@@ -1,3 +1,4 @@
+import type { PullRequestMergeMethod } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -44,7 +45,7 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   readonly baseSha: string;
   readonly baseRef: string;
   /** The method the Bot passed to pull_request_merge; a squash sits right on the base it met. */
-  readonly method?: "merge" | "squash" | "rebase" | undefined;
+  readonly method?: PullRequestMergeMethod | undefined;
 }) {
   const match = PULL_URL.exec(input.pullRequestUrl.trim());
   if (match === null) {
