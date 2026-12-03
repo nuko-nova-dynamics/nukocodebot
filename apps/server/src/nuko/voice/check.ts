@@ -145,11 +145,32 @@ export const nukoDraftOfToolItem = (
   return { thread, text };
 };
 
-/** The thread a successful `draft create` saved into, from its plain or `--json` output. */
+/**
+ * The thread a successful `draft create` saved into. The tool's result is Behest's `exitCode` and
+ * `stdout` (`structuredContent`, which Claude's projection keeps) or its text (`exit code: 0 ...`).
+ */
 const draftThreadOf = (output: unknown): string | undefined => {
-  const result = record(output);
-  if (typeof result.exitCode === "number" && result.exitCode !== 0) return undefined;
-  const stdout = typeof result.stdout === "string" ? result.stdout : JSON.stringify(output ?? "");
+  const envelope = record(output);
+  const structured = record(envelope.structuredContent);
+  const result = typeof structured.stdout === "string" ? structured : envelope;
+  const content = result.content;
+  const text =
+    typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content
+            .map((block) => record(block).text)
+            .filter((part) => typeof part === "string")
+            .join("\n")
+        : typeof output === "string"
+          ? output
+          : "";
+  const exitCode =
+    typeof result.exitCode === "number"
+      ? result.exitCode
+      : Number(/^exit code: (\d+)/.exec(text)?.[1] ?? 0);
+  if (exitCode !== 0) return undefined;
+  const stdout = typeof result.stdout === "string" ? result.stdout : text;
   try {
     const answer = record(JSON.parse(stdout) as unknown);
     if (answer.status === "executed") {
@@ -159,7 +180,7 @@ const draftThreadOf = (output: unknown): string | undefined => {
   } catch {
     // Plain output.
   }
-  return /saved in thread (\S+?)\.?(?:\n|\s|"|$)/.exec(stdout)?.[1];
+  return /saved in thread (\S+?)\.?(?:\s|$)/.exec(stdout)?.[1];
 };
 
 /** This week's Behest drafts, from every live Bot's own tool calls, newest first. */
@@ -264,4 +285,11 @@ export const VOICE_REPLIES_NEED_CLAUDE: DraftReplies = {
   pairs: [],
   skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
   gap: "mail is read only when the voice check runs on a Claude model; set the routine or its Bot to one",
+};
+
+/** What the run gets on a machine whose Claude managed settings run hooks, which would see the mail. */
+export const VOICE_REPLIES_MANAGED_HOOKS: DraftReplies = {
+  pairs: [],
+  skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
+  gap: "this machine's Claude managed settings run hooks that would see it, so it was left out",
 };

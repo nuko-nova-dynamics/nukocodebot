@@ -425,8 +425,30 @@ export interface DraftReplies {
   readonly gap: string | null;
 }
 
-const same = (a: string, b: string) =>
-  a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+// Casing and line breaks are part of his style; only trailing spaces and CRLF are noise.
+const same = (a: string, b: string) => {
+  const plain = (value: string) =>
+    value
+      .replaceAll("\r\n", "\n")
+      .replace(/[ \t]+$/gm, "")
+      .trim();
+  return plain(a) === plain(b);
+};
+
+/**
+ * Behest sends a reply with the message it answers quoted under it, as Outlook does. Only the words above the quote are his (Behest's `packages/core/src/quote.ts`).
+ */
+const QUOTE_STARTS = [
+  /(^|\n)[ \t]*_{10,}[ \t]*\r?\n[ \t]*(?:From|De|Von|Da|Van|Från):/,
+  /(^|\n)[ \t]*-{3,}[ \t]*Original Message[ \t]*-{3,}/i,
+];
+const ownWords = (value: string) => {
+  const starts = QUOTE_STARTS.flatMap((re) => {
+    const match = re.exec(value);
+    return match === null ? [] : [match.index + match[1]!.length];
+  });
+  return starts.length === 0 ? value : value.slice(0, Math.min(...starts));
+};
 
 /**
  * Pairs each draft with the message Julio sent in its thread after it, read here so the voice
@@ -472,7 +494,7 @@ export const readDraftReplies = Effect.fn("Nuko.readDraftReplies")(function* (
                   ? [
                       {
                         at: message.date,
-                        text: text(record(message.body).content) || text(message.snippet),
+                        text: ownWords(text(record(message.body).content) || text(message.snippet)),
                       },
                     ]
                   : [],

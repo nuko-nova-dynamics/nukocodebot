@@ -36,7 +36,7 @@ import {
   readMorningBriefFacts,
 } from "../morningBrief.ts";
 import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
-import { readDraftReplies, readSentMail } from "../promises/sentMail.ts";
+import { type DraftReplies, readDraftReplies, readSentMail } from "../promises/sentMail.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
 import { behestAccess, findBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
@@ -63,6 +63,7 @@ import {
   ensureVoiceCheckTable,
   isVoiceCheck,
   readVoiceDrafts,
+  VOICE_REPLIES_MANAGED_HOOKS,
   VOICE_REPLIES_NEED_CLAUDE,
   voiceCheckRunText,
 } from "../voice/check.ts";
@@ -128,6 +129,22 @@ export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
   // Settings that can't be read (a secret file it names, say) leave mail and calendars unread.
   Effect.orElseSucceed(() => ({ sentMail: BRIEF_MAIL_NO_SETTINGS })),
 );
+
+/** The draft pairs a voice check reads: like the brief's mail, only on Claude and without managed hooks. */
+export const nukoVoiceReplies = <E, R>(
+  drafts: ReadonlyArray<unknown>,
+  onClaude: boolean,
+  /** Whether Claude's managed settings run hooks the run can't turn off. */
+  managedHooks: Effect.Effect<boolean>,
+  read: Effect.Effect<DraftReplies, E, R>,
+): Effect.Effect<DraftReplies, E, R> =>
+  drafts.length === 0
+    ? Effect.succeed({ pairs: [], skipped: { unsent: 0, unchanged: 0, ambiguous: 0 }, gap: null })
+    : !onClaude
+      ? Effect.succeed(VOICE_REPLIES_NEED_CLAUDE)
+      : Effect.flatMap(managedHooks, (hooks) =>
+          hooks ? Effect.succeed(VOICE_REPLIES_MANAGED_HOOKS) : read,
+        );
 
 /** This server's id, for links in the morning brief; left out where it is not available. */
 const briefEnvironmentId = Effect.serviceOption(ServerEnvironment.ServerEnvironment).pipe(
@@ -296,17 +313,19 @@ export const routineLaunches = Layer.effect(
             Option.isNone(providers) ? [] : yield* providers.value.getProviders,
             modelSelection,
           );
-          const replies =
-            drafts.length === 0
-              ? { pairs: [], skipped: { unsent: 0, unchanged: 0, ambiguous: 0 }, gap: null }
-              : !onClaude
-                ? VOICE_REPLIES_NEED_CLAUDE
-                : yield* readDraftReplies(
-                    Option.isNone(models.settings)
-                      ? null
-                      : behestReader(yield* models.settings.value.getSettings).access,
-                    drafts,
-                  ).pipe(Effect.provide(FetchHttpClient.layer));
+          const replies = yield* nukoVoiceReplies(
+            drafts,
+            onClaude,
+            managedHooks,
+            Effect.gen(function* () {
+              return yield* readDraftReplies(
+                Option.isNone(models.settings)
+                  ? null
+                  : behestReader(yield* models.settings.value.getSettings).access,
+                drafts,
+              ).pipe(Effect.provide(FetchHttpClient.layer));
+            }),
+          );
           return `${message.text}\n\n${voiceCheckRunText({ voice: yield* nukoReadVoice(), replies })}`;
         },
         Effect.catchCause((cause) =>

@@ -289,6 +289,9 @@ it.effect("reads only the last 14 days of a thread an old one's reply woke up", 
 );
 
 const at = (iso: string) => Date.parse(iso);
+/** The quote Behest puts under a reply, as Outlook writes it. */
+const quote = (answered: string) =>
+  `________________________________\nFrom: Someone <someone@acme.test>\nSent: Tuesday, December 1, 2026 at 8:00 AM EST\nSubject: Re: hi\n\n${answered}`;
 
 /** Threads with sent messages after Bots' drafts, as Behest's read-thread returns them. */
 const replies = (request: HttpClientRequest.HttpClientRequest): Response => {
@@ -306,13 +309,13 @@ const replies = (request: HttpClientRequest.HttpClientRequest): Response => {
     body: { content },
   });
   const messages: Record<string, unknown[]> = {
-    // Edited: one draft, one reply after it.
+    // Edited: one draft, one reply after it, sent with the message it answers quoted under it.
     thr_ana: [
       { isSent: false, date: at("2026-12-01T09:00:00Z"), body: { content: "Can we meet?" } },
-      sent("2026-12-01T11:00:00Z", "Ana, thanks!\n\nJ"),
+      sent("2026-12-01T11:00:00Z", `Ana, thanks!\n\nJ\n\n${quote("Can we meet?")}`),
     ],
-    // Sent as drafted.
-    thr_ben: [sent("2026-12-01T12:00:00Z", "Ben, see you at 3.")],
+    // Sent as drafted; Behest quoted the message it answers.
+    thr_ben: [sent("2026-12-01T12:00:00Z", `Ben, see you at 3.\n\n${quote("At 3?")}`)],
     // Two sends after one draft: neither is clearly the edit of it.
     thr_cy: [
       sent("2026-12-01T13:00:00Z", "Cy, yes."),

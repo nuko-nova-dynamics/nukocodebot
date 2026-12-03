@@ -101,9 +101,9 @@ export const nukoToolFreeThreadStays = (threadId: ThreadId) =>
   );
 
 /**
- * Lets a tool-free thread take only its routine's own prompt and the server's restart continuation. A follow-up
- * could switch it to a provider that cannot run without tools, and a fork would copy the mail into
- * a thread with them.
+ * Lets a tool-free thread take only its routine's own prompt and the server's restart continuation.
+ * A follow-up (a message, or one a thread update carries) or a provider switch could move it to a
+ * provider that cannot run without tools, and a fork would copy the mail into a thread with them.
  */
 export const guardToolFreeDispatch = Effect.fn("Nuko.guardToolFreeDispatch")(function* <A, E, R>(
   dispatch: (command: OrchestrationV2ServerCommand) => Effect.Effect<A, E, R>,
@@ -121,7 +121,10 @@ export const guardToolFreeDispatch = Effect.fn("Nuko.guardToolFreeDispatch")(fun
   return (command: OrchestrationV2ServerCommand): Effect.Effect<A, E, R> =>
     Effect.gen(function* () {
       const source =
-        command.type === "message.dispatch" || command.type === "thread.model-selection.set"
+        command.type === "message.dispatch" ||
+        command.type === "thread.model-selection.set" ||
+        command.type === "provider.switch" ||
+        (command.type === "thread.metadata.update" && command.continuation !== undefined)
           ? command.threadId
           : command.type === "thread.fork"
             ? command.sourceThreadId

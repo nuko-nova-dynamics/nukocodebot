@@ -61,6 +61,29 @@ describe("nukoDraftOfToolItem", () => {
     ).toBeNull();
   });
 
+  it("reads the thread from Behest's result as Claude records it", () => {
+    const stdout = "Draft d_1 saved in thread thr_ana.\nSend it: behest draft send d_1\n";
+    const text = `exit code: 0 (ok)\n--- stdout\n${stdout.trimEnd()}`;
+    const input = { args: ["draft", "create", "--thread", "thr_ana", "--text", "Friday works."] };
+    for (const output of [
+      { content: text, _meta: {}, structuredContent: { exitCode: 0, stdout, stderr: "" } },
+      { content: text },
+      { content: [{ type: "text", text }] },
+    ]) {
+      expect(nukoDraftOfToolItem({ toolName: "mcp__behest__postmaster", input, output })).toEqual({
+        thread: "thr_ana",
+        text: "Friday works.",
+      });
+    }
+    expect(
+      nukoDraftOfToolItem({
+        toolName: "mcp__behest__postmaster",
+        input,
+        output: { content: "exit code: 3 (held)\n--- stderr\nheld for approval" },
+      }),
+    ).toBeNull();
+  });
+
   it("ignores reads, sends and other tools", () => {
     expect(
       nukoDraftOfToolItem({
