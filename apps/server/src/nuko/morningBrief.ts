@@ -329,6 +329,18 @@ export const nukoBriefReadsMail = (
   providers.find((provider) => provider.instanceId === modelSelection.instanceId)?.driver ===
   "claudeAgent";
 
+export const BRIEF_MAIL_MANAGED_HOOKS: SentMail = {
+  threads: [],
+  events: [],
+  gap: "this machine's Claude managed settings run hooks that would see it, so mail and calendars are left out",
+};
+
+export const BRIEF_MAIL_NO_SETTINGS: SentMail = {
+  threads: [],
+  events: [],
+  gap: "Settings could not be read, so neither mail nor calendars were read",
+};
+
 export const BRIEF_MAIL_NEEDS_CLAUDE: SentMail = {
   threads: [],
   events: [],

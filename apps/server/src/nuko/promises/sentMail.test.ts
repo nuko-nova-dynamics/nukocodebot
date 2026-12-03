@@ -236,3 +236,52 @@ it.effect("says when Behest skipped sent mail in a mailbox that asks Julio first
     );
   }),
 );
+
+it.effect("reads only the last 14 days of a thread an old one's reply woke up", () =>
+  Effect.gen(function* () {
+    yield* TestClock.adjust("30 days");
+    const day = (n: number) => n * 24 * 60 * 60 * 1000;
+    const mail = yield* readSentMail(access).pipe(
+      withBehest((request) => {
+        const { action } = bodyOf(request) as { action?: Record<string, unknown> };
+        if (action?.type === "search") {
+          return executed({
+            threads: [
+              { id: "thr_old", subject: "Lease", lastMessageAt: day(29) },
+              { id: "thr_new", subject: "Deck", lastMessageAt: day(25) },
+            ],
+            nextCursor: null,
+          });
+        }
+        if (action?.type === "read-thread") {
+          const sent = (date: number, content: string) => ({
+            isSent: true,
+            date,
+            body: { content },
+          });
+          const reply = (date: number, content: string) => ({
+            from: { address: "ana@acme.test" },
+            date,
+            body: { content },
+          });
+          return executed({
+            messages:
+              action.threadId === "thr_old"
+                ? [sent(day(1), "I'll send the lease by Friday."), reply(day(29), "Any news?")]
+                : [
+                    sent(day(1), "Old promise."),
+                    sent(day(20), "I'll send the deck."),
+                    reply(day(25), "Thanks!"),
+                  ],
+          });
+        }
+        return busy(0, 0)(request);
+      }),
+    );
+    // The old thread holds no message of Julio's from the window: no promise or ask to list.
+    assert.deepStrictEqual(
+      mail.threads.map((thread) => [thread.id, thread.messages.map((message) => message.text)]),
+      [["thr_new", ["I'll send the deck.", "Thanks!"]]],
+    );
+  }),
+);

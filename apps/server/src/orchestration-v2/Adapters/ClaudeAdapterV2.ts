@@ -2969,7 +2969,9 @@ export function claudeMcpQueryOverrides(input: {
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   // nuko: a run that reads untrusted text gets no built-in tool and no MCP server, T3's included.
-  if (tools.nukoNoTools === true) return { tools: [], strictMcpConfig: true };
+  if (tools.nukoNoTools === true) {
+    return { tools: [], strictMcpConfig: true, sdkSettings: { disableAllHooks: true } };
+  }
   const fresh = input.workspaceMcpJsonServers;
   const blocked = (fresh === undefined ? tools.nukoBlockedProjectServers : fresh) ?? [];
   const strict =

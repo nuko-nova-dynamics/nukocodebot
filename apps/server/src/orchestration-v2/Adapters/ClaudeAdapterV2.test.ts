@@ -2413,6 +2413,9 @@ describe("ClaudeAdapterV2 user tools", () => {
           assert.isUndefined(openedOptions?.mcpServers);
           assert.isTrue(openedOptions?.strictMcpConfig);
           assert.isUndefined(openedOptions?.allowedTools);
+          // Hooks would get the prompt, mail included; managed ones are the brief's own check.
+          const settings = openedOptions?.settings;
+          assert.isTrue(typeof settings === "object" && settings.disableAllHooks === true);
         }).pipe(
           Effect.provide(
             Layer.mergeAll(

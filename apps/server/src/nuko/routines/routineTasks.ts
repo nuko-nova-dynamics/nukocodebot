@@ -30,9 +30,12 @@ import {
   lastBriefAt,
   morningBriefRunText,
   nukoBriefReadsMail,
+  BRIEF_MAIL_MANAGED_HOOKS,
   BRIEF_MAIL_NEEDS_CLAUDE,
+  BRIEF_MAIL_NO_SETTINGS,
   readMorningBriefFacts,
 } from "../morningBrief.ts";
+import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
 import { readSentMail } from "../promises/sentMail.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
 import { behestAccess, findBehestServer } from "../watchers/sources.ts";
@@ -81,7 +84,7 @@ const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =
  * Julio's sent mail for the brief, read here through Behest's API with the token saved for its MCP
  * server, so the brief run itself needs no mail tool and cannot act on what it reads.
  */
-const briefMail = Effect.fn("RoutineLaunch.briefMail")(
+export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
   function* (settings: Option.Option<ServerSettingsService["Service"]>, onClaude: boolean) {
     if (Option.isNone(settings)) return {};
     const current = yield* settings.value.getSettings;
@@ -94,10 +97,18 @@ const briefMail = Effect.fn("RoutineLaunch.briefMail")(
     );
     const access = behestAccess(servers);
     if (access !== null && !onClaude) return { sentMail: BRIEF_MAIL_NEEDS_CLAUDE };
+    // The run turns hooks off, but Claude's managed hooks still run and would see the mail.
+    if (
+      access !== null &&
+      (yield* nukoClaudeManagedHooks().pipe(Effect.orElseSucceed(() => true)))
+    ) {
+      return { sentMail: BRIEF_MAIL_MANAGED_HOOKS };
+    }
     const sentMail = yield* readSentMail(access).pipe(Effect.provide(FetchHttpClient.layer));
     return { sentMail, behestWeb: server === null ? null : server.url.origin };
   },
-  Effect.orElseSucceed(() => ({})),
+  // Settings that can't be read (a secret file it names, say) leave mail and calendars unread.
+  Effect.orElseSucceed(() => ({ sentMail: BRIEF_MAIL_NO_SETTINGS })),
 );
 
 /** This server's id, for links in the morning brief; left out where it is not available. */
@@ -229,7 +240,7 @@ export const routineLaunches = Layer.effect(
             ...(yield* briefEnvironmentId),
             lastNight,
           });
-          const mail = yield* briefMail(
+          const mail = yield* nukoBriefMail(
             models.settings,
             nukoBriefReadsMail(
               Option.isNone(providers) ? [] : yield* providers.value.getProviders,
@@ -273,7 +284,7 @@ export const routineLaunches = Layer.effect(
           (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
         // Marked before the run starts and kept after the routine is gone: the mail stays with it.
         if (brief) {
-          yield* markToolFreeThread(sql, threadId, taskId).pipe(
+          yield* markToolFreeThread(sql, threadId, taskId, modelSelection.instanceId).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not mark the morning brief's run as tool-free.", { cause }),
             ),

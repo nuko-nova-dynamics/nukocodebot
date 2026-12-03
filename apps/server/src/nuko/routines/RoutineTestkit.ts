@@ -63,6 +63,7 @@ interface FakeRun {
   readonly userMessageId: MessageId;
   readonly startedAt: DateTime.Utc | null;
   status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+  restartContinuationOfRunId?: RunId;
 }
 
 interface FakeMessage {

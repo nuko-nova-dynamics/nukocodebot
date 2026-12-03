@@ -941,6 +941,43 @@ it.effect("leaves a turn someone else started in the run to the Bot", () => {
   );
 });
 
+it.effect("takes a run's result from the turn the server resumed after a restart", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "CI", prompt: "Check CI." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const worker = world.launched[0]!.threadId!;
+      const first = world.finishRun(worker, "interrupted", null);
+      // The server queues its continuation of the cut-short turn as it comes back up.
+      const resumed = world.startReportRun(worker, { kind: "system" });
+      resumed.restartContinuationOfRunId = first.id;
+      yield* routines.handleRunSettled({
+        threadId: worker,
+        runId: first.id,
+        outcome: "interrupted",
+      });
+      world.finishRun(worker, "completed", "CI on main is red.");
+      assert.isTrue(
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: resumed.id,
+          outcome: "completed",
+        }),
+      );
+      assert.strictEqual(
+        (yield* routineOf(routine.task.id)).lastResult?.text,
+        "CI on main is red.",
+      );
+    }),
+  );
+});
+
 it.effect("ends a waiting run without a result once the Bot continues it", () => {
   const world = makeRoutineWorld();
   return run(

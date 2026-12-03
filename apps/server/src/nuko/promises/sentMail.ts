@@ -234,32 +234,38 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
         (view) =>
           act(access, taskId, { type: "read-thread", threadId: text(view.id) }).pipe(
             Effect.map((answer) => {
+              // A recent reply can wake an old thread: only messages from the last 14 days count,
+              // and a thread with none of Julio's in them holds no promise or ask to list.
+              const recent = (Array.isArray(answer.messages) ? answer.messages : [])
+                .map(record)
+                .filter((message) => typeof message.date === "number" && message.date >= since);
+              if (!recent.some((message) => message.isSent === true && message.isDraft !== true)) {
+                return;
+              }
               read.set(text(view.id), {
                 id: text(view.id),
                 subject: clip(text(view.subject), 200),
-                messages: (Array.isArray(answer.messages) ? answer.messages : [])
-                  .map(record)
-                  .flatMap((message) =>
-                    message.isDraft === true
-                      ? []
-                      : [
-                          {
-                            from: text(record(message.from).address),
-                            to: clip(
-                              [addresses(message.to), addresses(message.cc), addresses(message.bcc)]
-                                .filter((list) => list !== "")
-                                .join(", "),
-                              RECIPIENTS_MAX_CHARS,
-                            ),
-                            sentByJulio: message.isSent === true,
-                            at: iso(message.date),
-                            text: clip(
-                              text(record(message.body).content) || text(message.snippet),
-                              MESSAGE_MAX_CHARS,
-                            ),
-                          },
-                        ],
-                  ),
+                messages: recent.flatMap((message) =>
+                  message.isDraft === true
+                    ? []
+                    : [
+                        {
+                          from: text(record(message.from).address),
+                          to: clip(
+                            [addresses(message.to), addresses(message.cc), addresses(message.bcc)]
+                              .filter((list) => list !== "")
+                              .join(", "),
+                            RECIPIENTS_MAX_CHARS,
+                          ),
+                          sentByJulio: message.isSent === true,
+                          at: iso(message.date),
+                          text: clip(
+                            text(record(message.body).content) || text(message.snippet),
+                            MESSAGE_MAX_CHARS,
+                          ),
+                        },
+                      ],
+                ),
               });
             }),
             Effect.catch(() => Effect.sync(() => void unread++)),

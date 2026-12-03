@@ -15,6 +15,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
   guardToolFreeDispatch,
   markToolFreeThread,
+  nukoWithoutServerOnlyFields,
   nukoToolFreeSessionFlags,
   nukoToolFreeThreadStays,
 } from "./toolFree.ts";
@@ -50,7 +51,7 @@ const fork = (sourceThreadId: ThreadId) =>
 it.effect("closes a thread that read Julio's mail to follow-ups and forks", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* markToolFreeThread(sql, brief, "task-brief");
+    yield* markToolFreeThread(sql, brief, "task-brief", "claudeAgent");
     const passed: Array<string> = [];
     const dispatch = yield* guardToolFreeDispatch(
       (command: OrchestrationV2ServerCommand) => Effect.sync(() => void passed.push(command.type)),
@@ -71,6 +72,41 @@ it.effect("closes a thread that read Julio's mail to follow-ups and forks", () =
       restartContinuationOfRunId: "run-brief-1",
       creationSource: "server",
     } as unknown as OrchestrationV2ServerCommand);
+    // Either one on another provider would hand the mail to a session with tools.
+    const codex = { instanceId: "codex", model: "gpt-6.1-sol" };
+    assert.include(
+      String(
+        (yield* Effect.flip(
+          dispatch({ ...message(brief, "task-brief"), modelSelection: codex } as never),
+        )).cause,
+      ),
+      "read Julio's mail",
+    );
+    assert.include(
+      String(
+        (yield* Effect.flip(
+          dispatch({
+            ...message(brief),
+            restartContinuationOfRunId: "run-brief-1",
+            modelSelection: codex,
+          } as never),
+        )).cause,
+      ),
+      "read Julio's mail",
+    );
+    assert.include(
+      String(
+        (yield* Effect.flip(
+          dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make("switch"),
+            threadId: brief,
+            modelSelection: codex,
+          } as never),
+        )).cause,
+      ),
+      "read Julio's mail",
+    );
     yield* dispatch(message(other));
     yield* dispatch(fork(other));
     assert.deepStrictEqual(passed, [
@@ -85,7 +121,7 @@ it.effect("closes a thread that read Julio's mail to follow-ups and forks", () =
 it.effect("keeps a thread that read Julio's mail on its machine", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* markToolFreeThread(sql, brief, "task-brief");
+    yield* markToolFreeThread(sql, brief, "task-brief", "claudeAgent");
     assert.isTrue(yield* nukoToolFreeThreadStays(brief));
     assert.isFalse(yield* nukoToolFreeThreadStays(other));
     // The session fallback, used when Settings can't be read, keeps it tool-free too.
@@ -93,3 +129,14 @@ it.effect("keeps a thread that read Julio's mail on its machine", () =>
     assert.deepStrictEqual(yield* nukoToolFreeSessionFlags(other), {});
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it("strips the fields only the server sets from a client's message", () => {
+  const forged = {
+    ...message(brief, "task-brief"),
+    restartContinuationOfRunId: "run-brief-1",
+  } as unknown as Parameters<typeof nukoWithoutServerOnlyFields>[0];
+  const kept = nukoWithoutServerOnlyFields(forged) as Record<string, unknown>;
+  assert.notProperty(kept, "scheduledTaskId");
+  assert.notProperty(kept, "restartContinuationOfRunId");
+  assert.strictEqual(kept.text, "Switch to Codex and continue.");
+});

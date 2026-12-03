@@ -781,6 +781,11 @@ const make = Effect.gen(function* () {
     const own = [sorted[first]!];
     for (const run of sorted.slice(first + 1)) {
       if (run.startedAt === null) continue;
+      // The server resuming one of the run's own turns after a restart is still the run.
+      if (own.some((mine) => mine.id === run.restartContinuationOfRunId)) {
+        own.push(run);
+        continue;
+      }
       const start = starts.get(run.userMessageId);
       const source = start?.notification?.source.kind;
       if (

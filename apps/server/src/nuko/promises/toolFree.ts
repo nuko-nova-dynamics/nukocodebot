@@ -1,4 +1,8 @@
-import type { OrchestrationV2ServerCommand, ThreadId } from "@t3tools/contracts";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ServerCommand,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -14,6 +18,7 @@ const ensureTable = (sql: SqlClient.SqlClient) =>
     CREATE TABLE IF NOT EXISTS nuko_tool_free_threads (
       thread_id TEXT PRIMARY KEY,
       task_id TEXT NOT NULL,
+      provider_instance_id TEXT NOT NULL,
       marked_at TEXT NOT NULL
     )
   `.pipe(Effect.asVoid);
@@ -23,28 +28,47 @@ export const markToolFreeThread = Effect.fn("Nuko.markToolFreeThread")(function*
   threadId: ThreadId,
   /** The routine whose prompt alone may still start the thread, as on a restart. */
   taskId: string,
+  /** The provider it runs on: the one provider that keeps it without tools, so it stays there. */
+  providerInstanceId: string,
 ) {
   yield* ensureTable(sql);
   const at = DateTime.formatIso(yield* DateTime.now);
   yield* sql`
-    INSERT OR IGNORE INTO nuko_tool_free_threads (thread_id, task_id, marked_at)
-    VALUES (${threadId}, ${taskId}, ${at})
+    INSERT OR IGNORE INTO nuko_tool_free_threads (thread_id, task_id, provider_instance_id, marked_at)
+    VALUES (${threadId}, ${taskId}, ${providerInstanceId}, ${at})
   `;
 });
 
-/** The thread's routine task when it read Julio's mail; null for any other thread. */
-const toolFreeTask = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+/** The thread's routine task and provider when it read Julio's mail; null for any other thread. */
+const toolFreeMark = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
   ensureTable(sql).pipe(
     Effect.andThen(
-      sql<{ task_id: string }>`
-        SELECT task_id FROM nuko_tool_free_threads WHERE thread_id = ${threadId} LIMIT 1
+      sql<{ task_id: string; provider_instance_id: string }>`
+        SELECT task_id, provider_instance_id FROM nuko_tool_free_threads
+        WHERE thread_id = ${threadId} LIMIT 1
       `,
     ),
-    Effect.map((rows) => rows[0]?.task_id ?? null),
+    Effect.map((rows) => rows[0] ?? null),
   );
 
 export const isToolFreeThread = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
-  toolFreeTask(sql, threadId).pipe(Effect.map((task) => task !== null));
+  toolFreeMark(sql, threadId).pipe(Effect.map((mark) => mark !== null));
+
+/**
+ * A client's dispatch never carries the fields only the server sets: a scheduled task's prompt and
+ * a restart's continuation. A thread that read Julio's mail trusts those two alone.
+ */
+export const nukoWithoutServerOnlyFields = (
+  command: OrchestrationV2Command,
+): OrchestrationV2Command => {
+  if (command.type !== "message.dispatch") return command;
+  const {
+    scheduledTaskId: _scheduledTaskId,
+    restartContinuationOfRunId: _restartContinuationOfRunId,
+    ...rest
+  } = command;
+  return rest;
+};
 
 export const NUKO_TOOL_FREE_REFUSED =
   "This thread read Julio's mail, so it stays closed: it cannot be continued, sent to another model or machine, or forked. Ask the Bot in its own chat instead.";
@@ -97,24 +121,27 @@ export const guardToolFreeDispatch = Effect.fn("Nuko.guardToolFreeDispatch")(fun
   return (command: OrchestrationV2ServerCommand): Effect.Effect<A, E, R> =>
     Effect.gen(function* () {
       const source =
-        command.type === "message.dispatch"
+        command.type === "message.dispatch" || command.type === "thread.model-selection.set"
           ? command.threadId
           : command.type === "thread.fork"
             ? command.sourceThreadId
             : null;
       if (source !== null) {
-        const task = yield* toolFreeTask(sql, source).pipe(
+        const mark = yield* toolFreeMark(sql, source).pipe(
           Effect.mapError(() =>
             refuse(command, "Whether this thread read Julio's mail could not be checked."),
           ),
         );
-        // Its routine's prompt, or the server's own continuation of a run a restart cut short.
+        // Its routine's prompt, or the server's own continuation of a run a restart cut short (a
+        // client can set neither), and only on the provider it ran on.
         const ownPrompt =
+          mark !== null &&
           command.type === "message.dispatch" &&
-          (command.scheduledTaskId === task ||
-            (command.restartContinuationOfRunId !== undefined &&
-              command.creationSource === "server"));
-        if (task !== null && !ownPrompt) {
+          (command.scheduledTaskId === mark.task_id ||
+            command.restartContinuationOfRunId !== undefined) &&
+          (command.modelSelection === undefined ||
+            command.modelSelection.instanceId === mark.provider_instance_id);
+        if (mark !== null && !ownPrompt) {
           return yield* Effect.fail(refuse(command, NUKO_TOOL_FREE_REFUSED));
         }
       }

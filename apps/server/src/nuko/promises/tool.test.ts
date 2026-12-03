@@ -147,7 +147,7 @@ it.effect("finds a promise past the first 30 by its words", () => {
         nukoBotPromisesAction({
           action: "add",
           text: `Send report ${index}`,
-          who: index === 30 ? "Álvaro Ruiz" : "Ana",
+          who: index === 30 ? "Álvaro Weiß" : "Ana",
           due: `2026-12-${String(1 + (index % 28)).padStart(2, "0")}`,
         }),
       );
@@ -158,7 +158,12 @@ it.effect("finds a promise past the first 30 by its words", () => {
     const found = yield* asBot(nukoBotPromisesAction({ action: "list", query: "álvaro" }));
     assert.deepStrictEqual(
       found.promises.map(({ who }) => who),
-      ["Álvaro Ruiz"],
+      ["Álvaro Weiß"],
+    );
+    const folded = yield* asBot(nukoBotPromisesAction({ action: "list", query: "WEISS" }));
+    assert.deepStrictEqual(
+      folded.promises.map(({ who }) => who),
+      ["Álvaro Weiß"],
     );
   }).pipe(provide);
 });
