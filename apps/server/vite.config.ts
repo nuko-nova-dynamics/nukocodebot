@@ -177,6 +177,7 @@ export default mergeConfig(
       setupFiles: [
         "./src/testUtils/gitConfig.setup.ts",
         "./src/testUtils/managedServiceEnv.setup.ts",
+        "./src/nuko/testing/memoryEnv.setup.ts", // nuko:
       ],
       hookTimeout: 120_000,
       testTimeout: 120_000,
