@@ -78,6 +78,8 @@ import {
 import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
 import { nukoTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1392,6 +1394,9 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || plainCommand
           ? messageText
           : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+      // nuko: calls the last run made finish first, so none straddles this run's start.
+      if (nukoIsBot(projection.thread, true))
+        yield* nukoDrainBotCalls(projection.thread.id, run.id);
       // nuko: a Bot starts without names missing here; its turn says which, and lists the skills
       // Nuko carries.
       const {

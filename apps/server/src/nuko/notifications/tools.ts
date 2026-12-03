@@ -24,7 +24,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoIsJulioMessage } from "../botCreateTool.ts";
+import { nukoCallerTurn } from "../callerTurn.ts";
 
 const NotificationParameters = Schema.Struct({
   botThreadId: Schema.optional(
@@ -139,14 +139,7 @@ export const nukoBotNotificationsHandler = McpToolAccess.actsAsCaller(
       const changes = Object.entries(change).filter(([, value]) => value !== undefined);
       if (changes.length === 0) return settingsOf(targetId, target.title, chief, current, now);
 
-      if (caller.activeRunId === null) return yield* notFromJulio;
-      const { messages } = yield* threads
-        .getThreadRecords(callerId, ["messages"], {
-          messageRunIds: [caller.activeRunId],
-          messageRoles: ["user"],
-        })
-        .pipe(Effect.mapError(unreadable));
-      if (messages.length === 0 || !messages.every(nukoIsJulioMessage)) return yield* notFromJulio;
+      if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio;
       if (change.failedNight !== undefined && !chief)
         return yield* failure("Only the chief reports failed nights.");
 

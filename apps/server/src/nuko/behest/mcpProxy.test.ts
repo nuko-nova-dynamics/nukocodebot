@@ -20,7 +20,12 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
-import { BEHEST_MCP_PROXY_PATH, nukoProxyBehest, routeLayer } from "./mcpProxy.ts";
+import {
+  BEHEST_MCP_PROXY_PATH,
+  nukoForgetBehestAgentIds,
+  nukoProxyBehest,
+  routeLayer,
+} from "./mcpProxy.ts";
 import { OWNER_INSTRUCTION_LIFETIME_MS, ownerInstructionKeyFromSeed } from "./ownerInstruction.ts";
 
 const SEED = new Uint8Array(32).fill(7);
@@ -106,6 +111,7 @@ const behestTools = behestToolsAt("https://atmybehest.com/mcp");
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const dispose of disposers.splice(0)) await dispose();
+  nukoForgetBehestAgentIds();
 });
 
 const fixture = (input: {
@@ -304,6 +310,14 @@ describe("Behest MCP proxy", () => {
       "gateway-key",
       "gateway-key",
     ]);
+  });
+
+  it("looks the agent up once for calls with the same token", async () => {
+    const { call, upstream } = fixture({});
+    await call();
+    await call();
+    const lookups = upstream.filter(({ url }) => url.endsWith("/api/v1/me"));
+    expect(lookups).toHaveLength(1);
   });
 
   it("never sends Julio's words to an entry outside Behest", async () => {

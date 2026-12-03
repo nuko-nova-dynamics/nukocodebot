@@ -21,7 +21,7 @@ import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as Project from "../project/ProjectService.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoCallerTurn } from "./callerTurn.ts";
 import { NukoListedProject, makeProjectDescriber } from "./botProjects.ts";
 
 // Not the linked-environment target: these calls stay here and only name where the project is.
@@ -163,14 +163,8 @@ export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(
       const unreadable = () => failure("The Bots could not be read.");
       const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
       if (caller === null) return yield* unreadable();
-      if (caller.activeRunId === null) return yield* notFromJulio;
-      const { messages } = yield* threads
-        .getThreadRecords(callerId, ["messages"], {
-          messageRunIds: [caller.activeRunId],
-          messageRoles: ["user"],
-        })
-        .pipe(Effect.mapError(unreadable));
-      if (messages.length === 0 || !messages.every(nukoIsJulioMessage)) return yield* notFromJulio;
+      const turn = yield* nukoCallerTurn(threads, callerId);
+      if (!turn.byJulio) return yield* notFromJulio;
 
       const targetId = input.botThreadId ?? callerId;
       if (targetId !== callerId) {
@@ -193,7 +187,7 @@ export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(
       yield* threads
         .dispatch({
           type: "thread.metadata.update",
-          commandId: CommandId.make(`nuko-projects:${caller.activeRunId}:${now}:${input.action}`),
+          commandId: CommandId.make(`nuko-projects:${turn.runId}:${now}:${input.action}`),
           threadId: targetId,
           nukoBotChain:
             input.action === "add" ? { addProject: project } : { removeProject: project },

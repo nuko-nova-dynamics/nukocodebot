@@ -27,7 +27,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCheckProjectExists } from "../botProjectsTool.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
+import { nukoCallerTurn } from "../callerTurn.ts";
 import {
   NukoDeferredBotTools,
   nukoHomeSkillsHere,
@@ -279,14 +279,7 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
   if (input.action !== "check") {
     const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
     if (caller === null || !nukoIsBot(caller)) return yield* unreadable();
-    if (caller.activeRunId === null) return yield* notFromJulio;
-    const { messages } = yield* threads
-      .getThreadRecords(callerId, ["messages"], {
-        messageRunIds: [caller.activeRunId],
-        messageRoles: ["user"],
-      })
-      .pipe(Effect.mapError(unreadable));
-    if (messages.length === 0 || !messages.every(nukoIsJulioMessage)) return yield* notFromJulio;
+    if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio;
     const target =
       targetId === callerId
         ? caller

@@ -27,6 +27,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { holdsSecretValue } from "./memory/secrets.ts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
+import { nukoTrackBotCall } from "./botCallsInFlight.ts";
 
 const jsonLine = (value: unknown): string =>
   JSON.stringify(value).replace(
@@ -60,7 +61,6 @@ function cappedJson(text: string, limit: number, keepEnd = false): string {
 
 const NOT_PERSON = "This Bot's turn was not started by a message from the person.";
 export const UNATTESTED = "The server could not attest which run made this call.";
-const RUN_BOUNDARY_MS = 5000;
 const RECENT_MESSAGE_MS = 5 * 60_000;
 const STEER_CONTEXT = "The person steered this run before the call.";
 const RECENT_CONTEXT =
@@ -127,17 +127,19 @@ export const nukoBotTurn = Effect.fn("Nuko.botTurn")(function* (
   if (!nukoIsBot(caller, true)) return {};
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
   const captured = scope._tag === "Some" ? scope.value.nukoCallerRun : undefined;
+  const facts =
+    captured == null ? undefined : yield* nukoAttestedTurn(threads, caller.id, captured);
   const turn =
-    captured == null
+    facts === undefined
       ? undefined
-      : yield* nukoBotTurnInputs(threads, caller.id, captured.id, captured.enteredAt);
+      : { ...facts, priorBotText: yield* priorBotTextFor(threads, caller.id, facts) };
   const authority =
     worker && nukoIsBot(caller) && caller.botConfig.actsForMe === true
       ? ACTS_FOR_ME_NOTE + " "
       : "";
   const bodyLimit = 1000 - authority.length;
   let note = UNATTESTED;
-  if (turn?.attested === true && captured != null) {
+  if (turn !== undefined && captured != null) {
     if (turn.starter !== undefined) {
       note = nukoBotTurnNote(caller.title, turn.starter, turn.steers, turn.priorBotText, bodyLimit);
     } else if (turn.steers[0] !== undefined) {
@@ -493,12 +495,19 @@ const recentPersonInput = Effect.fn("Nuko.recentPersonInput")(function* (
   return visible === undefined ? undefined : { message, prior: visible.text };
 });
 
-const nukoBotTurnInputs = Effect.fn("Nuko.botTurnInputs")(function* (
+/**
+ * The one attestation for a Bot's call. The call carries the run that was active when it arrived
+ * (nukoCaptureWithThreads); this reads that run only while it is still the active one, so a call
+ * that straddles a turn change gets nothing. Provider MCP clients live for the whole session, so
+ * the arrival stamp is the only link from a call to its run.
+ */
+export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
   threads: BotTurnThreads,
   threadId: ThreadId,
-  runId: RunId,
-  enteredAt: number,
+  call: { readonly id: RunId; readonly enteredAt: number },
 ) {
+  const runId = call.id;
+  const enteredAt = call.enteredAt;
   if ((yield* activeRun(threads, threadId)) !== runId) return undefined;
   const result = yield* threads
     .getThreadRecords(threadId, ["runs", "messages", "turnItems"], {
@@ -511,29 +520,20 @@ const nukoBotTurnInputs = Effect.fn("Nuko.botTurnInputs")(function* (
     .pipe(Effect.orElseSucceed(() => undefined));
   const run = result?.runs.find((candidate) => candidate.id === runId);
   if (run == null || run.startedAt == null || result === undefined) return undefined;
-  const earlier = result.runs.filter((candidate) => candidate.ordinal < run.ordinal);
-  const previous = earlier.findLast(
-    (candidate) => candidate.startedAt !== null || candidate.completedAt !== null,
-  );
-  if (
-    run.ordinal > 1 &&
-    (enteredAt - DateTime.toEpochMillis(run.startedAt) < RUN_BOUNDARY_MS ||
-      previous?.completedAt == null ||
-      enteredAt - DateTime.toEpochMillis(previous.completedAt) < RUN_BOUNDARY_MS)
-  )
-    return { attested: false as const };
+  const previous = result.runs
+    .filter((candidate) => candidate.ordinal < run.ordinal)
+    .findLast((candidate) => candidate.startedAt !== null || candidate.completedAt !== null);
   const inputs = result.turnItems
     .filter((item) => item.type === "user_message")
     .toSorted((left, right) => left.ordinal - right.ordinal);
   const starterId = inputs.find(
     (item) => item.inputIntent === "turn_start" || item.inputIntent === "queued_turn",
   )?.messageId;
-  const sameRun = result.messages.filter(
-    (message) => message.threadId === threadId && message.runId === runId,
+  const userMessages = result.messages.filter(
+    (message) =>
+      message.threadId === threadId && message.runId === runId && message.role === "user",
   );
-  const messages = new Map(
-    sameRun.filter((message) => message.role === "user").map((message) => [message.id, message]),
-  );
+  const messages = new Map(userMessages.map((message) => [message.id, message]));
   const original = starterId === undefined ? undefined : messages.get(starterId);
   const starter =
     original !== undefined && nukoIsJulioMessage(original) && before(original, enteredAt)
@@ -547,21 +547,52 @@ const nukoBotTurnInputs = Effect.fn("Nuko.botTurnInputs")(function* (
       ? [message]
       : [];
   });
-  const priorBotText =
-    starter !== undefined
-      ? previous === undefined
-        ? undefined
-        : yield* nukoPriorBotText(threads, threadId, previous.id, starter)
-      : steers[0] === undefined
-        ? undefined
-        : (yield* visibleBotMessage(threads, steers[0], runId))?.text;
+  const julio = userMessages.filter(nukoIsJulioMessage);
+  const byJulio = userMessages.length > 0 && julio.length === userMessages.length;
   if ((yield* activeRun(threads, threadId)) !== runId) return undefined;
   return {
-    attested: true as const,
+    runId,
+    previousRunId: previous?.id,
+    /** Julio's message that started the run, when he typed it before the call. */
     starter,
+    /** His steers into the run before the call. */
     steers,
-    priorBotText,
+    /** Julio typed every message in the run. */
+    byJulio,
+    someByJulio: julio.length > 0,
+    /** When he typed them all: his latest. */
+    julioMessageId: byJulio ? (julio.at(-1)?.id ?? null) : null,
   };
+});
+
+const priorBotTextFor = Effect.fn("Nuko.priorBotTextFor")(function* (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+  turn: NonNullable<Effect.Success<ReturnType<typeof nukoAttestedTurn>>>,
+) {
+  if (turn.starter !== undefined)
+    return turn.previousRunId === undefined
+      ? undefined
+      : yield* nukoPriorBotText(threads, threadId, turn.previousRunId, turn.starter);
+  return turn.steers[0] === undefined
+    ? undefined
+    : (yield* visibleBotMessage(threads, turn.steers[0], turn.runId))?.text;
+});
+
+/** The run a Bot's own call arrived in, or for another thread (a heartbeat acting for its Bot), its active run now. */
+export const nukoCallerRunFor = Effect.fn("Nuko.callerRunFor")(function* (
+  threads: BotTurnThreads,
+  threadId: ThreadId,
+) {
+  const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+  if (
+    scope._tag === "Some" &&
+    scope.value.thread?.threadId === threadId &&
+    scope.value.nukoCallerRun !== undefined
+  )
+    return scope.value.nukoCallerRun;
+  const runId = yield* activeRun(threads, threadId);
+  return runId == null ? null : { id: runId, enteredAt: yield* Clock.currentTimeMillis };
 });
 
 /** Who started the Bot's run `runId`, by the same attestation; "unknown" when it cannot tell. */
@@ -571,9 +602,9 @@ export const nukoBotTurnOrigin = (
   runId: RunId,
   enteredAt: number,
 ) =>
-  nukoBotTurnInputs(threads, threadId, runId, enteredAt).pipe(
+  nukoAttestedTurn(threads, threadId, { id: runId, enteredAt }).pipe(
     Effect.map((turn) =>
-      turn?.attested !== true ? "unknown" : turn.starter === undefined ? "other" : "julio",
+      turn === undefined ? "unknown" : turn.starter === undefined ? "other" : "julio",
     ),
   );
 
@@ -599,11 +630,9 @@ export const nukoBotTurnOwnerMessage = (
   runId: RunId,
   enteredAt: number,
 ) =>
-  nukoBotTurnInputs(threads, threadId, runId, enteredAt).pipe(
+  nukoAttestedTurn(threads, threadId, { id: runId, enteredAt }).pipe(
     Effect.map((turn) =>
-      turn?.attested !== true || turn.starter === undefined
-        ? undefined
-        : (turn.steers.at(-1) ?? turn.starter),
+      turn?.starter === undefined ? undefined : (turn.steers.at(-1) ?? turn.starter),
     ),
   );
 
@@ -637,36 +666,32 @@ export const nukoCaptureBotTurn = Effect.gen(function* () {
   return nukoCaptureWithThreads(service._tag === "Some" ? service.value : undefined);
 });
 
-// Tools that read the caller's run for quotes, open work or worker watches.
-const CALLER_RUN_TOOLS = new Set([
-  "t3_thread_read",
-  "t3_thread_send",
-  "t3_thread_send_attachments",
-  "t3_thread_launch",
-  "t3_pending_request",
-  "create_threads",
-  "delegate_task",
-  "t3_bot_open_work_reported",
-]);
-
 export const nukoCaptureWithThreads = (threads: BotTurnThreads | undefined) =>
   function <A, E, R>(tool: string, effect: Effect.Effect<A, E, R>) {
     // This hook wraps every tool call, so a Bot's file read also turns an image into image content.
-    if (tool === "t3_bot_file_read")
-      return effect.pipe(Effect.flatMap(nukoImageResult)) as Effect.Effect<A, E, R>;
-    if (threads === undefined || !CALLER_RUN_TOOLS.has(tool)) return effect;
+    const call =
+      tool === "t3_bot_file_read"
+        ? (effect.pipe(Effect.flatMap(nukoImageResult)) as Effect.Effect<A, E, R>)
+        : effect;
+    if (threads === undefined) return call;
     return Effect.gen(function* () {
       const context = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      if (context._tag === "None" || context.value.thread?.bot !== true) return yield* effect;
+      if (context._tag === "None" || context.value.thread?.bot !== true) return yield* call;
       const scope = context.value;
       const threadId = context.value.thread.threadId;
+      // Stamped on arrival: the run active now is the one this call belongs to.
       const enteredAt = yield* Clock.currentTimeMillis;
       const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-      return yield* effect.pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, {
-          ...scope,
-          nukoCallerRun: shell?.activeRunId == null ? null : { id: shell.activeRunId, enteredAt },
-        }),
+      const runId = shell?.activeRunId ?? null;
+      return yield* nukoTrackBotCall(
+        threadId,
+        runId,
+        call.pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            nukoCallerRun: runId === null ? null : { id: runId, enteredAt },
+          }),
+        ),
       );
     });
   };

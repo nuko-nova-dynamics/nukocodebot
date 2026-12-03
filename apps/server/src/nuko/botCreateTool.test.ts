@@ -85,7 +85,19 @@ describe("t3_bot_create", () => {
     const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed((threadId === chiefId ? chief : null) as never),
       getThreadRecords: () =>
-        Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
+        Effect.succeed({
+          messages: [
+            {
+              createdBy: "user",
+              creationSource: "web",
+              threadId: chiefId,
+              runId: RunId.make("run-julio"),
+              role: "user",
+            },
+          ],
+          runs: [{ id: RunId.make("run-julio"), ordinal: 1, startedAt: "started" }],
+          turnItems: [],
+        } as never),
     });
     const projects = Layer.mock(Project.ProjectService)({
       getById: (projectId) =>
@@ -166,7 +178,19 @@ describe("t3_bot_create", () => {
     const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed((threadId === chiefId ? chief : null) as never),
       getThreadRecords: () =>
-        Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
+        Effect.succeed({
+          messages: [
+            {
+              createdBy: "user",
+              creationSource: "web",
+              threadId: chiefId,
+              runId: RunId.make("run-julio"),
+              role: "user",
+            },
+          ],
+          runs: [{ id: RunId.make("run-julio"), ordinal: 1, startedAt: "started" }],
+          turnItems: [],
+        } as never),
     });
     return Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

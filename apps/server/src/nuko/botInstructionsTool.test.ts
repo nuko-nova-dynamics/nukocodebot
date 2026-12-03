@@ -58,7 +58,12 @@ const world = (starter: Starter) => {
         if (shellReads === 1) hooks.afterFirstShellRead?.();
         return shell as never;
       }),
-    getThreadRecords: () => Effect.succeed({ messages: [starter] } as never),
+    getThreadRecords: () =>
+      Effect.succeed({
+        messages: [{ ...starter, threadId: botId, runId, role: "user" }],
+        runs: [{ id: runId, ordinal: 1, startedAt: "started" }],
+        turnItems: [],
+      } as never),
   });
   const asBot = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(

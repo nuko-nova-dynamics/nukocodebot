@@ -343,10 +343,21 @@ it.effect("offers Undo for a save only in a turn Julio started", () =>
             getThreadRecords: () =>
               Effect.succeed({
                 messages: [
-                  byJulio
-                    ? { createdBy: "user", creationSource: "web" }
-                    : { createdBy: "user", creationSource: "server", senderThreadId: "worker-1" },
+                  {
+                    threadId: botId,
+                    runId: "run-1",
+                    role: "user",
+                    ...(byJulio
+                      ? { createdBy: "user", creationSource: "web" }
+                      : {
+                          createdBy: "user",
+                          creationSource: "server",
+                          senderThreadId: "worker-1",
+                        }),
+                  },
                 ],
+                runs: [{ id: "run-1", ordinal: 1, startedAt: "started" }],
+                turnItems: [],
               } as never),
           }),
         ),
