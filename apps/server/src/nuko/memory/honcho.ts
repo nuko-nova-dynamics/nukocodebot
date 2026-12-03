@@ -32,6 +32,14 @@ const MessagePage = Schema.Struct({
   ),
 });
 const isMessagePage = Schema.is(MessagePage);
+const isChatLine = Schema.is(
+  Schema.Struct({
+    id: Schema.String,
+    author: Schema.Literals(["julio", "bot"]),
+    text: Schema.String,
+    at: Schema.optional(Schema.String),
+  }),
+);
 
 const WRITE_TIMEOUT_MS = 10_000;
 // Honcho's default message limit is 25,000 characters.
@@ -158,8 +166,10 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
 
   const send = makeOutboxes({
     engine: "Honcho",
+    destination: `${config.url.href} ${config.workspace}`,
     limit: OUTBOX_LIMIT,
     batchSize: BATCH_SIZE,
+    isItem: isChatLine,
     send: write,
   });
   const observe = (bot: ThreadId, lines: ReadonlyArray<ChatLine>) =>
