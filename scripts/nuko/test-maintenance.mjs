@@ -689,16 +689,21 @@ function busyDatabase(root) {
 }
 
 NodeTest.test(
-  "an update restarts when idle, for Update, or at the quiet time, and else waits",
+  "an update restarts when idle, when every thread continues, or at the quiet time, and else waits",
   async () => {
     const { restartMoment } = await import("./maintenance.ts");
     const now = Date.now();
-    const state = { busy: 2, resumable: true, requested: false, now, quietAt: now + 3_600_000 };
+    const state = { busy: 2, resumable: false, requested: false, now, quietAt: now + 3_600_000 };
     NodeAssert.strict.equal(restartMoment(state), "wait");
     NodeAssert.strict.equal(restartMoment({ ...state, busy: 0 }), "idle");
-    NodeAssert.strict.equal(restartMoment({ ...state, requested: true }), "requested");
+    // No tap needed when the server continues every running thread.
+    NodeAssert.strict.equal(restartMoment({ ...state, resumable: true }), "resumable");
+    NodeAssert.strict.equal(
+      restartMoment({ ...state, resumable: true, requested: true }),
+      "requested",
+    );
     // Update does not cut short a thread the server would not continue; the quiet time does.
-    NodeAssert.strict.equal(restartMoment({ ...state, requested: true, resumable: false }), "wait");
+    NodeAssert.strict.equal(restartMoment({ ...state, requested: true }), "wait");
     NodeAssert.strict.equal(
       restartMoment({ ...state, resumable: false, now: state.quietAt }),
       "quiet time",
@@ -734,14 +739,22 @@ NodeTest.test("the quiet time is the next 04:00 or the time service.env sets", a
   }
 });
 
+function stopContinuing(root) {
+  NodeFS.writeFileSync(
+    NodePath.join(root, "userdata", "settings.json"),
+    JSON.stringify({ continueThreadsAfterServerUpdate: false }),
+  );
+}
+
 NodeTest.test(
-  "a busy server never restarts before the quiet time, and new runs pause until the update ends",
+  "a thread the server would not continue holds the restart until the quiet time without pausing runs",
   async () => {
     const { RESTART_PAUSE_MS, restartPauseFile, resumeLaunches, waitForIdle } =
       await import("./maintenance.ts");
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-busy-"));
     try {
       (await busyDatabase(root)).close();
+      stopContinuing(root);
       const quietAt = new Date(Date.now() + 3_600_000);
       const shown = [];
       let checks = 0;
@@ -750,6 +763,8 @@ NodeTest.test(
           quietAt,
           every: 1,
           poll: () => {
+            // Routines and watchers keep running while the update waits.
+            NodeAssert.strict.equal(NodeFS.existsSync(restartPauseFile(root)), false);
             if (++checks === 50) throw new Error("still waiting");
           },
         }),
@@ -759,16 +774,16 @@ NodeTest.test(
       NodeAssert.strict.deepEqual(shown, [
         `Waiting for 2 running threads to finish (restarting at ${clock} at the latest)`,
       ]);
-      // The update renews the pause while it waits; one it stops renewing ends by itself.
-      const { until } = json(restartPauseFile(root));
-      NodeAssert.ok(until > Date.now() && until <= Date.now() + RESTART_PAUSE_MS);
-      resumeLaunches(root);
-      NodeAssert.strict.equal(NodeFS.existsSync(restartPauseFile(root)), false);
 
       NodeAssert.strict.equal(
         await waitForIdle(root, () => {}, { quietAt: new Date(Date.now() + 20), every: 1 }),
         "quiet time",
       );
+      // Runs pause just before the restart; a pause the job stops renewing ends by itself.
+      const { until } = json(restartPauseFile(root));
+      NodeAssert.ok(until > Date.now() && until <= Date.now() + RESTART_PAUSE_MS);
+      resumeLaunches(root);
+      NodeAssert.strict.equal(NodeFS.existsSync(restartPauseFile(root)), false);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
@@ -783,6 +798,7 @@ NodeTest.test("the update restarts once threads finish, or at once for Update", 
   const later = () => new Date(Date.now() + 3_600_000);
   try {
     const db = await busyDatabase(root);
+    stopContinuing(root);
     NodeFS.writeFileSync(NodePath.join(root, "update", "request"), `${id}\n${"b".repeat(40)}\n`);
     NodeAssert.strict.equal(takeRequest(root, commit, 4242), undefined);
     // Another commit's request stays in the mailbox for the run that installs it.
@@ -800,11 +816,13 @@ NodeTest.test("the update restarts once threads finish, or at once for Update", 
       },
     });
     NodeAssert.strict.equal(moment, "idle");
-    // The pause starts before the first check, so nothing launches between it and the restart.
+    // Idle held for a check with runs paused, so nothing launched between it and the restart.
+    NodeAssert.strict.equal(checks, 3);
     NodeAssert.strict.equal(
       NodeFS.existsSync(NodePath.join(root, "update", "restart-pending.json")),
       true,
     );
+    NodeFS.rmSync(NodePath.join(root, "userdata", "settings.json"));
 
     db.exec(
       "UPDATE orchestration_v2_projection_runs SET status = 'running' WHERE thread_id = 'one'",
@@ -837,6 +855,93 @@ NodeTest.test("the update restarts once threads finish, or at once for Update", 
       NodeFS.existsSync(NodePath.join(root, "update", `${id}.progress.json`)),
       false,
     );
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test(
+  "an update restarts on its own when the server continues every running thread",
+  async () => {
+    const { restartPauseFile, waitForIdle } = await import("./maintenance.ts");
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-resumable-"));
+    try {
+      const db = await busyDatabase(root);
+      const later = new Date(Date.now() + 3_600_000);
+      let checks = 0;
+      NodeAssert.strict.equal(
+        await waitForIdle(root, () => {}, { quietAt: later, every: 1, poll: () => checks++ }),
+        "resumable",
+      );
+      // One more check with runs paused confirms it, as for idle.
+      NodeAssert.strict.equal(checks, 2);
+      NodeAssert.strict.equal(NodeFS.existsSync(restartPauseFile(root)), true);
+
+      // A run that cannot be continued appears during that check: the pause ends and it waits.
+      NodeFS.rmSync(restartPauseFile(root));
+      checks = 0;
+      const shown = [];
+      await NodeAssert.rejects(
+        waitForIdle(root, (name) => shown.push(name), {
+          quietAt: later,
+          every: 1,
+          poll: () => {
+            checks += 1;
+            if (checks === 2) {
+              NodeAssert.strict.equal(NodeFS.existsSync(restartPauseFile(root)), true);
+              db.exec(`INSERT INTO orchestration_v2_projection_runtime_requests VALUES
+                ('two', 'command_approval', 'pending', '{"responseCapability":{"type":"live"}}')`);
+            }
+            if (checks === 3) {
+              NodeAssert.strict.equal(NodeFS.existsSync(restartPauseFile(root)), false);
+              throw new Error("still waiting");
+            }
+          },
+        }),
+        /still waiting/,
+      );
+      NodeAssert.strict.equal(shown.length, 1);
+      db.close();
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test("a waiting update gives way to a tap for a newer commit at once", async () => {
+  const { requestWatch, waitForIdle } = await import("./maintenance.ts");
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-newer-"));
+  try {
+    (await busyDatabase(root)).close();
+    stopContinuing(root);
+    const mailbox = NodePath.join(root, "update", "request");
+    const newer = "b".repeat(40);
+    const notes = [];
+    let checks = 0;
+    const watch = requestWatch(root, "a".repeat(40), 4242, {
+      adopted: false,
+      adopt: () => NodeAssert.fail("adopted another commit's request"),
+      note: (message) => notes.push(message),
+    });
+    await NodeAssert.rejects(
+      waitForIdle(root, () => {}, {
+        ...watch,
+        quietAt: new Date(Date.now() + 3_600_000),
+        every: 1,
+        poll: () => {
+          checks += 1;
+          if (checks === 3)
+            NodeFS.writeFileSync(mailbox, `nuko-00000000-0000-4000-8000-000000000003\n${newer}\n`);
+          watch.poll();
+        },
+      }),
+      /newer Nuko is waiting/,
+    );
+    NodeAssert.strict.equal(checks, 3);
+    NodeAssert.strict.deepEqual(notes, [`Giving way to the update request for ${newer}.`]);
+    // The request stays for the job that installs it.
+    NodeAssert.strict.match(NodeFS.readFileSync(mailbox, "utf8"), new RegExp(newer));
+    NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "claim-4242")), false);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }

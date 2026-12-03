@@ -742,8 +742,9 @@ export function nextQuietTime(from: Date, env = process.env) {
 }
 
 /**
- * When a built update restarts the server: at once when nothing runs, for a tap on Update when
- * the server continues every running thread, and at the quiet time regardless. Otherwise it waits.
+ * When a built update restarts the server: when nothing runs, when the server continues every
+ * running thread (with or without a tap on Update), and at the quiet time regardless. Otherwise
+ * it waits.
  */
 export function restartMoment(state: {
   busy: number;
@@ -753,14 +754,14 @@ export function restartMoment(state: {
   quietAt: number;
 }) {
   if (state.busy === 0) return "idle" as const;
-  if (state.requested && state.resumable) return "requested" as const;
+  if (state.resumable) return state.requested ? ("requested" as const) : ("resumable" as const);
   if (state.now >= state.quietAt) return "quiet time" as const;
   return "wait" as const;
 }
 
-/** Tells the server to start no routine or watcher runs while an update waits to restart. The
- * pause ends by itself after `RESTART_PAUSE_MS` unless the waiting job renews it, so an update
- * that dies cannot hold routines. The server reads it in apps/server/src/nuko/restartPause.ts. */
+/** Tells the server to start no routine or watcher runs while an update is about to restart it.
+ * The pause ends by itself after `RESTART_PAUSE_MS`, so an update that dies cannot hold routines.
+ * The server reads it in apps/server/src/nuko/restartPause.ts. */
 export const restartPauseFile = (root: string) =>
   NodePath.join(root, "update", "restart-pending.json");
 export const RESTART_PAUSE_MS = 2 * 60_000;
@@ -774,10 +775,10 @@ export function resumeLaunches(root: string) {
   NodeFS.rmSync(restartPauseFile(root), { force: true });
 }
 
-/** Waits for a moment `restartMoment` allows, pausing new routine and watcher runs from the
- * first check; idle must hold for two checks, so a run launched as the pause began shows up.
- * Update gives up after `requestLimit` on a thread the server would not continue. The caller
- * ends the pause with `resumeLaunches`. */
+/** Waits for a moment `restartMoment` allows. Runs pause only from a check that finds one, and
+ * the next check must agree, so a run launched as the pause began is seen; otherwise the pause
+ * ends and routines keep running. Update gives up after `requestLimit`. The caller ends the
+ * pause with `resumeLaunches`. */
 export async function waitForIdle(
   root: string,
   step: (name: string) => void,
@@ -796,11 +797,10 @@ export async function waitForIdle(
   } = {},
 ) {
   let shown: string | undefined;
-  let idleBefore = false;
+  let paused = false;
   let requestedAt: number | undefined;
   for (;;) {
     poll();
-    pauseLaunches(root);
     const threads = busyThreads(root);
     const moment = restartMoment({
       busy: threads.length,
@@ -814,19 +814,20 @@ export async function waitForIdle(
       now: Date.now(),
       quietAt: quietAt.getTime(),
     });
-    if (moment === "idle" && idleBefore) return moment;
-    if (moment !== "wait" && moment !== "idle") return moment;
-    idleBefore = moment === "idle";
-    if (requested()) requestedAt ??= Date.now();
-    if (requestedAt !== undefined && Date.now() - requestedAt >= requestLimit)
-      throw new Skip("A thread still had an active or queued run after 2 hours.");
-    if (idleBefore) {
-      await NodeTimersPromises.setTimeout(every);
-      continue;
+    if (moment !== "wait") {
+      if (paused) return moment;
+      pauseLaunches(root);
+      paused = true;
+    } else {
+      if (paused) resumeLaunches(root);
+      paused = false;
+      if (requested()) requestedAt ??= Date.now();
+      if (requestedAt !== undefined && Date.now() - requestedAt >= requestLimit)
+        throw new Skip("A thread still had an active or queued run after 2 hours.");
+      const label = waitingForThreads(threads.length, quietAt);
+      if (label !== shown) step(label);
+      shown = label;
     }
-    const label = waitingForThreads(threads.length, quietAt);
-    if (label !== shown) step(label);
-    shown = label;
     await NodeTimersPromises.setTimeout(every);
   }
 }
@@ -861,6 +862,38 @@ export function waitingRequestTarget(root: string) {
   } catch {
     return undefined;
   }
+}
+
+/** Reads the mailbox while a built update for `commit` waits to restart: it takes over a tap for
+ * the same commit, and gives way to a tap for a newer one, which runs once this job ends. */
+export function requestWatch(
+  root: string,
+  commit: string,
+  launcher: number,
+  {
+    adopted,
+    adopt,
+    note,
+  }: { adopted: boolean; adopt: (request: string) => void; note: (message: string) => void },
+) {
+  let taken = adopted;
+  return {
+    requested: () => taken,
+    poll: () => {
+      if (taken) return;
+      const next = takeRequest(root, commit, launcher);
+      if (next !== undefined) {
+        taken = true;
+        adopt(next);
+        return;
+      }
+      const waiting = waitingRequestTarget(root);
+      if (waiting === undefined || waiting === commit) return;
+      // Removing the build checkout afterwards can take minutes; the log shows why the job ends.
+      note(`Giving way to the update request for ${waiting}.`);
+      throw new Skip("An update request for a newer Nuko is waiting.");
+    },
+  };
 }
 
 /** Puts a claimed request back in the mailbox, unless a newer one is already there. */
