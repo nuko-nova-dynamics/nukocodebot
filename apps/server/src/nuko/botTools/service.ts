@@ -717,11 +717,11 @@ export const layer = Layer.effect(
     const briefRun = (threadId: ThreadId) =>
       Option.isNone(sql)
         ? Effect.succeed(false)
-        : Effect.all([
-            isMorningBriefRun(sql.value, threadId),
-            isToolFreeThread(sql.value, threadId),
-          ]).pipe(
-            Effect.map(([run, marked]) => run || marked),
+        : isToolFreeThread(sql.value, threadId).pipe(
+            // The mark alone decides for a thread that has one, whatever else can be read.
+            Effect.flatMap((marked) =>
+              marked ? Effect.succeed(true) : isMorningBriefRun(sql.value, threadId),
+            ),
             Effect.catch(() =>
               projections.findThread(threadId).pipe(
                 Effect.map((thread) => !nukoIsBot(thread, true)),
