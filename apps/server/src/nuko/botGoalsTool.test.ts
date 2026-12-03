@@ -56,6 +56,36 @@ describe("nukoBotGoalToolEdit", () => {
     });
   });
 
+  it("removes a settled goal, refusing an open one or an unknown id", () => {
+    const done: NukoBotGoal = { ...julioGoal, id: "g2", state: "done", setBy: "bot" };
+    const goals = [julioGoal, done];
+    const remove = (goalId: string) =>
+      nukoBotGoalToolEdit({
+        params: { action: "remove", goalId },
+        goals,
+        byJulio: false,
+        at,
+        newId: "new1",
+      });
+    expect(remove("g2")).toEqual({ removeGoal: "g2" });
+    expect(remove("g1")).toContain("Complete or drop it first");
+    expect(remove("nope")).toContain("No goal nope");
+  });
+
+  it("removes a goal Julio set only in a turn his own message started", () => {
+    const dropped: NukoBotGoal = { ...julioGoal, state: "dropped" };
+    const remove = (byJulio: boolean) =>
+      nukoBotGoalToolEdit({
+        params: { action: "remove", goalId: "g1" },
+        goals: [dropped],
+        byJulio,
+        at,
+        newId: "new1",
+      });
+    expect(remove(false)).toContain("Julio set this goal");
+    expect(remove(true)).toEqual({ removeGoal: "g1" });
+  });
+
   it("refuses an update that names no goal or changes nothing", () => {
     expect(edit({ action: "complete" }, true)).toContain("goalId");
     expect(edit({ action: "complete", goalId: "nope" }, true)).toContain("No goal nope");

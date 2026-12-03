@@ -25,9 +25,9 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { nukoCallerTurn } from "./callerTurn.ts";
 
 const GoalsUpdateParameters = Schema.Struct({
-  action: Schema.Literals(["add", "update", "complete"]),
+  action: Schema.Literals(["add", "update", "complete", "remove"]),
   goalId: Schema.optional(
-    NukoBotGoalId.annotate({ description: "For update and complete: the goal's id." }),
+    NukoBotGoalId.annotate({ description: "For update, complete and remove: the goal's id." }),
   ),
   text: Schema.optional(
     NukoBotGoalText.annotate({ description: "What the goal is, in one line." }),
@@ -54,7 +54,7 @@ export const NukoBotGoalsUpdate = Tool.make("t3_bot_goals_update", {
     BotService.BotService,
   ],
   description:
-    "Add, update or complete one of your standing goals (listed by t3_bot_memory_read). Add a goal when Julio gives you a lasting aim, not for work you are about to do now. Complete it once it is met. A goal Julio set changes or drops only in a turn his own message started.",
+    "Add, update, complete or remove one of your standing goals (listed by t3_bot_memory_read). Add a goal when Julio gives you a lasting aim, not for work you are about to do now. Complete it once it is met. Remove clears a done or dropped goal from the list. A goal Julio set changes, drops or is removed only in a turn his own message started.",
   parameters: GoalsUpdateParameters,
   success: Schema.Struct({ goals: Schema.Array(NukoBotGoalSchema) }),
 })
@@ -70,7 +70,7 @@ const failure = (message: string) =>
 
 /**
  * The chain update one call makes, or why it is refused. A turn Julio's own message did not start
- * may complete a goal he set, but not reword, reschedule, drop or reopen it.
+ * may complete a goal he set, but not reword, reschedule, drop, reopen or remove it.
  */
 export function nukoBotGoalToolEdit(input: {
   readonly params: GoalsUpdateInput;
@@ -103,6 +103,13 @@ export function nukoBotGoalToolEdit(input: {
   if (params.goalId === undefined) return "Give the goalId from t3_bot_memory_read.";
   const goal = input.goals.find((candidate) => candidate.id === params.goalId);
   if (goal === undefined) return `No goal ${params.goalId}. See t3_bot_memory_read.`;
+  if (params.action === "remove") {
+    if (goal.state === "open")
+      return "This goal is still open. Complete or drop it first, then remove it.";
+    if (goal.setBy === "julio" && !input.byJulio)
+      return "Julio set this goal, so only a turn his own message started can remove it.";
+    return { removeGoal: goal.id };
+  }
   const change: NukoBotGoalChange =
     params.action === "complete"
       ? { id: goal.id, state: "done", changedAt: at }

@@ -183,7 +183,7 @@ Replaying three days of upstream history showed conflicts on most nights, so the
 ### Standing goals (issue #68)
 
 - A Bot keeps a short list of standing goals on its config (`goals`): text, priority (high, normal, low), an optional due day, a state (open, done, dropped) and who set it (Julio or the Bot). At most 20 are open; the 5 most recently settled stay for reference.
-- The Bot reads its own goals, and every Bot below it in the chain reads as `reportsGoals`, in `t3_bot_memory_read`. It adds, updates and completes its own with `t3_bot_goals_update`. In a turn Julio's own message did not start, it may complete a goal Julio set but not change, drop or reopen it.
+- The Bot reads its own goals, and every Bot below it in the chain reads as `reportsGoals`, in `t3_bot_memory_read`. It adds, updates and completes its own with `t3_bot_goals_update`, and removes one that is done or dropped. In a turn Julio's own message did not start, it may complete a goal Julio set but not change, drop, reopen or remove it.
 - Julio adds, completes, reopens and removes goals on the Bot's page, on web and mobile.
 
 ### A Bot's own skills, MCP servers and secrets
