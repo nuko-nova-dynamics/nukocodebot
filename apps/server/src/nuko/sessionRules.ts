@@ -11,7 +11,8 @@ const FORK_NOTE =
 /**
  * A Bot's rules travel with every turn input, and each adapter puts them in its session channel
  * (Claude's system prompt, Codex's additional context), so a wake no longer adds a copy to the
- * transcript. A top-level fork gets a note in their place; other threads pass through unchanged.
+ * transcript. Any other thread that may hold a copied conversation (a fork, side chat or native
+ * subagent; a fork's parent is its source) gets a note in their place.
  */
 export const nukoWithSessionRules = <
   I extends {
@@ -22,7 +23,7 @@ export const nukoWithSessionRules = <
 ): I & { readonly nukoSessionInstructions?: string } =>
   nukoIsBot(input.appThread, true)
     ? { ...input, nukoSessionInstructions: botSessionInstructions() }
-    : input.appThread.forkedFrom != null && input.appThread.lineage.parentThreadId === null
+    : input.appThread.forkedFrom != null
       ? { ...input, nukoSessionInstructions: FORK_NOTE }
       : input;
 

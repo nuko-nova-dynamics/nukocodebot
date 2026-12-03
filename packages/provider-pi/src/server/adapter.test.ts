@@ -658,6 +658,7 @@ const startTurn = Effect.fnUntraced(function* (
   runOrdinal = 1,
   threadId = THREAD_ID,
   continuation = false,
+  nukoSessionInstructions?: string,
 ) {
   const appThread = yield* makeAppThread(model, threadId);
   const runId = RunId.make(`run:${threadId}:${runOrdinal}`);
@@ -679,6 +680,7 @@ const startTurn = Effect.fnUntraced(function* (
     },
     modelSelection: selection ?? modelSelection(model),
     runtimePolicy,
+    ...(nukoSessionInstructions === undefined ? {} : { nukoSessionInstructions }),
   });
 });
 
@@ -7200,6 +7202,157 @@ describe("PiAdapterV2", () => {
           1,
         );
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // nuko: compaction drops the copy of a Bot's rules, so the prompt Pi retries after it carries them.
+  it.effect("adds a Bot's rules to a prompt Pi rejected because compaction started first", () =>
+    Effect.gen(function* () {
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      const finishTurn = Effect.fnUntraced(function* () {
+        yield* fake.emit({ type: "agent_start" });
+        yield* fake.emit({ type: "agent_settled" });
+        yield* fake.takeRequest("get_state");
+        yield* takeEvent((event) => event.type === "turn.terminal");
+      });
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Hello pi",
+        undefined,
+        1,
+        THREAD_ID,
+        false,
+        rules,
+      );
+      const first = yield* fake.takeRequest("prompt");
+      assert.equal(first["message"], `Hello pi\n\n${rules}`);
+      yield* fake.emit({ type: "response", command: "prompt", success: true });
+      yield* finishTurn();
+
+      fake.deferNextLifecycle("prompt");
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Raced compaction",
+        undefined,
+        2,
+        THREAD_ID,
+        false,
+        rules,
+      );
+      const raced = yield* fake.takeRequest("prompt");
+      assert.equal(raced["message"], "Raced compaction");
+      yield* fake.emit({ type: "compaction_start", reason: "threshold" });
+      yield* fake.emit({
+        type: "response",
+        command: "prompt",
+        success: false,
+        error: PI_COMPACTING_PROMPT_ERROR,
+      });
+      yield* fake.emit({ type: "compaction_end", result: null, aborted: false });
+      const retried = yield* fake.takeRequest("prompt");
+      assert.equal(retried["message"], `Raced compaction\n\n${rules}`);
+      yield* finishTurn();
+
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Next",
+        undefined,
+        3,
+        THREAD_ID,
+        false,
+        rules,
+      );
+      const next = yield* fake.takeRequest("prompt");
+      assert.equal(next["message"], "Next");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // nuko: a rollback forks to a new session file, which may have lost the prompt with the rules.
+  it.effect("sends a Bot's rules again in the session file a rollback forks to", () =>
+    Effect.gen(function* () {
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(
+        runtime,
+        providerThread,
+        "default",
+        [],
+        "Hello pi",
+        undefined,
+        1,
+        THREAD_ID,
+        false,
+        rules,
+      );
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], `Hello pi\n\n${rules}`);
+      yield* fake.emit({ type: "agent_start" });
+      yield* fake.emit({ type: "agent_settled" });
+      yield* fake.takeRequest("get_state");
+      yield* takeEvent((event) => event.type === "turn.terminal");
+
+      const turn = (ordinal: number, entryId: string): OrchestrationV2ProviderTurn => ({
+        id: ProviderTurnId.make(`turn-${ordinal}`),
+        providerThreadId: providerThread.id,
+        nodeId: NodeId.make(`node-${ordinal}`),
+        runAttemptId: null,
+        nativeTurnRef: { driver: PI_PROVIDER, nativeId: entryId, strength: "strong" },
+        ordinal,
+        status: "completed",
+        startedAt: null,
+        completedAt: null,
+      });
+      const turns = [turn(1, "u1"), turn(2, "u2")];
+      fake.queueState({ sessionFile: "/fake/rolled-back-session.jsonl" });
+      const restored = yield* runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "provider_turn",
+          checkpointId: CheckpointId.make("checkpoint-1"),
+          appRunOrdinal: 1,
+          providerTurn: turns[0]!,
+        },
+        providerThreadTurns: turns,
+      });
+      assert.equal(
+        restored.providerThread.nativeThreadRef?.nativeId,
+        "/fake/rolled-back-session.jsonl",
+      );
+
+      yield* startTurn(
+        runtime,
+        restored.providerThread,
+        "default",
+        [],
+        "Edited",
+        undefined,
+        2,
+        THREAD_ID,
+        false,
+        rules,
+      );
+      assert.equal((yield* fake.takeRequest("prompt"))["message"], `Edited\n\n${rules}`);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect.each([{ restart: false }, { restart: true }])(

@@ -1038,6 +1038,8 @@ interface ActiveCursorTurn {
   readonly prompt: string | undefined;
   readonly message: string | SDKUserMessage;
   readonly runtimeInstructions: string | undefined;
+  /** nuko: this run's message carried a Bot's rules. */
+  readonly nukoRules?: boolean;
   compacted: boolean;
   interrupted: boolean;
   finalized: boolean;
@@ -1156,6 +1158,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           readonly text: string;
           readonly message: string | SDKUserMessage;
           readonly runtimeInstructions: string | undefined;
+          readonly nukoRules?: boolean; // nuko:
         } | null>(null);
         // A native resume's own run may stop before it checkpoints; the request is still in history.
         const resumedAgent = yield* Ref.make<string | null>(null);
@@ -2790,8 +2793,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 : current,
             );
           }
-          // nuko: a prompt Cursor dropped took a Bot's rules with it.
-          if (promptDropped)
+          // nuko: a prompt Cursor dropped took a Bot's rules with it, when it carried them.
+          if (promptDropped && input.context.nukoRules === true)
             yield* Ref.update(told, (current) =>
               current?.agent === input.context.run.agentId
                 ? { ...current, nukoRules: false }
@@ -2806,6 +2809,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               runtimeInstructions: input.context.compacted
                 ? undefined
                 : input.context.runtimeInstructions,
+              ...(input.context.nukoRules === true ? { nukoRules: true } : {}), // nuko:
             });
           }
           yield* Ref.update(activeTurn, (current) =>
@@ -3272,6 +3276,15 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             if (!compacted) {
               yield* Ref.set(resumedAgent, resume === "native" ? agent.nativeThreadId : null);
             }
+            // nuko: a new message carries the rules until told; a replay or wrapped stopped request
+            // carries them when the stopped one did.
+            const nukoRules =
+              !compacted &&
+              resume !== "native" &&
+              ((resume === undefined &&
+                delivered.nukoRules !== true &&
+                turnInput.nukoSessionInstructions !== undefined) ||
+                dropped?.nukoRules === true);
             const startedAt = yield* DateTime.now;
             const completed = yield* Deferred.make<void, never>();
             const providerTurnId = idAllocator.derive.providerTurn({
@@ -3299,6 +3312,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               prompt,
               message,
               runtimeInstructions,
+              nukoRules, // nuko:
               compacted,
               interrupted: false,
               finalized: false,

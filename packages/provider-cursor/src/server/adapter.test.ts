@@ -953,6 +953,137 @@ describe("CursorAdapterV2", () => {
     ),
   );
 
+  // nuko: a dropped prompt takes a Bot's rules with it only when it carried them.
+  it.effect("resends a Bot's rules after a dropped prompt only when that prompt carried them", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "cursor-v2-bot-rules-",
+      });
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const checkpointedRuns = new Set<string>();
+      const sentMessages: Array<string> = [];
+      const instanceId = ProviderInstanceId.make("cursor");
+      const threadId = ThreadId.make("cursor-bot-rules-thread");
+      const modelSelection = { instanceId, model: "composer-2.5" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      const adapter = yield* makeCursorAdapterV2({
+        instanceId,
+        environment: { HOME: workspace },
+      }).pipe(
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+          assertComplete: Effect.void,
+          open: () =>
+            Effect.succeed({
+              agentId: "native-cursor-bot-rules",
+              listMessages: Effect.succeed([]),
+              close: Effect.void,
+              runCheckpointed: (runId) =>
+                Effect.succeed(runId !== undefined && checkpointedRuns.has(runId)),
+              send: (input) =>
+                Effect.sync(() => {
+                  sentMessages.push(
+                    typeof input.message === "string" ? input.message : input.message.text,
+                  );
+                  const runId = `native-cursor-bot-rules-run-${sentMessages.length}`;
+                  return {
+                    agentId: "native-cursor-bot-rules",
+                    runId,
+                    cancel: Effect.void,
+                    wait: Effect.succeed({
+                      id: runId,
+                      status: "error" as const,
+                      error: { message: "Cursor run failed" },
+                    }),
+                  };
+                }),
+            }),
+          textGenerate: () => Effect.die("unused"),
+        }),
+        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+      );
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("cursor-bot-rules-session"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const appThread = {
+        id: threadId,
+        projectId: ProjectId.make("cursor-bot-rules-project"),
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        title: "Cursor Bot rules",
+        providerInstanceId: instanceId,
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: providerThread.id,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      };
+      // Each run fails; Cursor keeps its prompt only when the run checkpointed.
+      const runTurn = (ordinal: number, kept: boolean) =>
+        Effect.gen(function* () {
+          if (kept) checkpointedRuns.add(`native-cursor-bot-rules-run-${ordinal}`);
+          yield* runtime.startTurn({
+            threadId,
+            providerThread,
+            modelSelection,
+            runtimePolicy,
+            runId: RunId.make(`cursor-bot-rules-run-${ordinal}`),
+            runOrdinal: ordinal,
+            providerTurnOrdinal: ordinal,
+            attemptId: RunAttemptId.make(`cursor-bot-rules-attempt-${ordinal}`),
+            rootNodeId: NodeId.make(`cursor-bot-rules-root-${ordinal}`),
+            appThread,
+            message: {
+              messageId: MessageId.make(`cursor-bot-rules-message-${ordinal}`),
+              createdBy: "user",
+              creationSource: "web",
+              text: `Message ${ordinal}`,
+              attachments: [],
+            },
+            nukoSessionInstructions: rules,
+          });
+          yield* runtime.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runDrain,
+          );
+          return sentMessages.at(-1)?.includes(rules) === true;
+        });
+
+      assert.isTrue(yield* runTurn(1, false), "the first message carries the rules");
+      assert.isTrue(yield* runTurn(2, true), "Cursor dropped the first one with the rules");
+      assert.isFalse(yield* runTurn(3, false), "the kept second message holds them");
+      assert.isFalse(yield* runTurn(4, true), "the dropped third message did not carry them");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+      ),
+    ),
+  );
+
   it.effect("sends T3 instructions to each Cursor conversation that lacks them", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

@@ -447,6 +447,9 @@ interface PiPromptSend {
   readonly kind: "turn_start" | "steer";
   readonly record: PiRpcRecord;
   readonly messageId?: MessageId;
+  /** nuko: a Bot's rules, added at send time when the session does not have them yet. */
+  readonly nukoRules?: string;
+  readonly nukoRulesSent?: boolean;
 }
 
 interface PiThreadState {
@@ -454,8 +457,8 @@ interface PiThreadState {
   activeTurn: ActivePiTurn | null;
   /** Files an extension moved this thread off (ctx.newSession); queued turns may still name them. */
   readonly supersededSessionFiles: Set<string>;
-  /** nuko: a Bot's rules went with a prompt since this session started or last compacted. */
-  nukoRulesSent?: boolean;
+  /** nuko: the session file a Bot's rules last went into; compaction clears it. */
+  nukoRulesFile?: string;
 }
 
 const isLiveSessionOf = (state: PiThreadState, nativeId: string | null | undefined) =>
@@ -728,12 +731,28 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           return;
         }
         const id = `t3-prompt-${nextPromptId++}`;
-        yield* connection.send({ ...prompt.record, id });
+        // nuko: decided at send time, so a prompt held or rejected while Pi compacts, or sent
+        // after a switch to another session file, carries a Bot's rules.
+        const rulesFile = threadState?.providerThread.nativeThreadRef?.nativeId ?? "";
+        const nukoRules =
+          prompt.nukoRules !== undefined &&
+          threadState !== null &&
+          threadState.nukoRulesFile !== rulesFile
+            ? prompt.nukoRules
+            : undefined;
+        yield* connection.send({
+          ...prompt.record,
+          ...(nukoRules === undefined
+            ? {}
+            : { message: `${String(prompt.record["message"])}\n\n${nukoRules}` }),
+          id,
+        });
+        if (nukoRules !== undefined && threadState !== null) threadState.nukoRulesFile = rulesFile;
         pendingPromptResponsesDrained ??= yield* Deferred.make<
           void,
           ProviderAdapter.ProviderAdapterProtocolError
         >();
-        pendingPromptResponses.push({ ...prompt, id });
+        pendingPromptResponses.push({ ...prompt, id, nukoRulesSent: nukoRules !== undefined });
       });
       // A just-released prompt has not started its run yet, so a settle probe
       // racing it would see Pi idle. Its ack re-arms the probe instead.
@@ -2231,7 +2250,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           ...state.providerThread,
           nativeThreadRef: providerRef(sessionFile),
         };
-        state.nukoRulesSent = false; // nuko: a new session file starts without the Bot's rules.
         lastNativeThreadId = sessionFile;
       };
 
@@ -2449,7 +2467,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             return;
           case "compaction_start": {
             // nuko: cleared at the start, so a prompt held while Pi compacts carries the rules.
-            if (threadState !== null) threadState.nukoRulesSent = false;
+            if (threadState !== null) delete threadState.nukoRulesFile;
             if (turn === null) return;
             turn.settleProbeGeneration += 1;
             if (turn.activeCompaction !== null) {
@@ -2689,6 +2707,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             const responseTurn =
               pendingPrompt?.providerTurnId === turn?.providerTurn.id ? turn : null;
+            // nuko: a rejected prompt took a Bot's rules with it.
+            if (
+              event["success"] === false &&
+              pendingPrompt?.nukoRulesSent === true &&
+              state !== null
+            )
+              delete state.nukoRulesFile;
             if (
               event["success"] === false &&
               nativeCompacting &&
@@ -3551,18 +3576,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               : parsePiCompactCommand(turnInput.message.text);
             // nuko: Pi has no per-thread system prompt here, so a Bot's rules follow its words on
             // the session's first prompt and after each compaction; a slash command stays intact.
-            const nukoRules =
-              state.nukoRulesSent === true || turnInput.message.text.trimStart().startsWith("/")
-                ? undefined
-                : turnInput.nukoSessionInstructions;
+            const nukoRules = turnInput.message.text.trimStart().startsWith("/")
+              ? undefined
+              : turnInput.nukoSessionInstructions;
             const payload =
               !continuation && compactCommand === null
-                ? yield* resolvePromptPayload(
-                    nukoRules === undefined
-                      ? turnInput.message.text
-                      : `${turnInput.message.text}\n\n${nukoRules}`,
-                    turnInput.message.attachments,
-                  )
+                ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
                 : null;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
@@ -3655,8 +3674,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                       streamingBehavior: "steer",
                       ...(payload.images.length === 0 ? {} : { images: payload.images }),
                     },
+                    ...(nukoRules === undefined ? {} : { nukoRules }), // nuko:
                   });
-                  if (nukoRules !== undefined) state.nukoRulesSent = true; // nuko:
                 }
                 yield* emit({
                   type: "provider_turn.updated",

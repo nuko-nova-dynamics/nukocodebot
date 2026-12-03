@@ -13757,6 +13757,75 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  // nuko: /compact summarizes the live query's messages, not its system prompt, so a Bot's rules
+  // outlast it without a copy in any user message.
+  it.effect("keeps a Bot's rules in the live query's system prompt across /compact", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const turn = (ordinal: number, text: string) => ({
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make(`claude-bot-rules-${ordinal}`),
+          text,
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+        }),
+        nukoSessionInstructions: rules,
+      });
+      const finish = (ordinal: number) =>
+        harness
+          .offerAndWait(
+            makeResultFrame({
+              uuid: `00000000-0000-4000-8000-00000000030${ordinal}`,
+              result: "Done.",
+            }),
+          )
+          .pipe(Effect.andThen(Queue.take(harness.terminalReceipts)));
+      const compact = harness.runtime.compactThread;
+      if (compact === undefined) return assert.fail("Claude must support /compact.");
+
+      yield* harness.runtime.startTurn(turn(1, "Check the inbox."));
+      yield* finish(1);
+      yield* compact(turn(2, "Compact."));
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "system",
+          subtype: "compact_boundary",
+          compact_metadata: { trigger: "manual", pre_tokens: 90_000, post_tokens: 4_000 },
+          uuid: "00000000-0000-4000-8000-000000000310",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* finish(2);
+      yield* harness.runtime.startTurn(turn(3, "And the calendar."));
+      yield* finish(3);
+
+      assert.equal(harness.processQueues.length, 1, "the live query was never reopened");
+      const append = (harness.getOpenedOptions()?.systemPrompt as { readonly append?: string })
+        ?.append;
+      assert.include(append ?? "", rules);
+      assert.lengthOf(harness.offeredMessages, 3);
+      assert.equal(harness.offeredMessages[1]?.message.content, "/compact");
+      for (const offered of harness.offeredMessages)
+        assert.notInclude(JSON.stringify(offered.message.content), "Nuko Bot rules");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("shows automatic compaction before its boundary and completes the same item", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;
