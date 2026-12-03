@@ -157,6 +157,8 @@ interface CloudCliStatus {
   readonly linkMode: CliState.CliDesiredLinkMode;
   /** `null` when no server answered the live check, or none ran because no tunnel is wanted. */
   readonly reachability: EnvironmentConnectReachability | null;
+  /** The `/mcp` endpoint on the tunnel's hostname, once the tunnel is reachable. */
+  readonly mcpUrl: string | null;
 }
 
 function formatRelayClientStatus(executable: RelayClient.RelayClientStatus): ReadonlyArray<string> {
@@ -239,6 +241,7 @@ function formatCloudStatus(
             ? [
                 "",
                 `✓ Other devices can reach this machine · ${formatConnectReachable(status.reachability)}`,
+                ...(status.mcpUrl ? [`  MCP URL for outside agents: ${status.mcpUrl}`] : []),
               ]
             : ["", formatReachabilityFailure(status.reachability)]),
     ...(nextStep ? ["", `Next: ${nextStep}`] : []),
@@ -340,6 +343,21 @@ const checkLiveReachability = Effect.fn("cloud.cli.check_live_reachability")(fun
   if (Option.isNone(runtimeState)) return null;
   return yield* RunningServer.serverClient(runtimeState.value.origin, [AuthRelayReadScope]).pipe(
     Effect.flatMap((client) => client.connect.checkReachability({ headers: {} })),
+    Effect.timeout(CLOUD_CLI_REACHABILITY_TIMEOUT),
+    Effect.scoped,
+    Effect.orElseSucceed(() => null),
+  );
+});
+
+// nuko: the CLI is the only place a Nuko host shows its tunnel address.
+/** The tunnel's public hostname as the running server reports it. `null` when none answers. */
+const readLiveTunnelHostname = Effect.fn("cloud.cli.read_live_tunnel_hostname")(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+  if (Option.isNone(runtimeState)) return null;
+  return yield* RunningServer.serverClient(runtimeState.value.origin, [AuthRelayReadScope]).pipe(
+    Effect.flatMap((client) => client.connect.linkState({ headers: {} })),
+    Effect.map((state) => state.tunnelHostname ?? null),
     Effect.timeout(CLOUD_CLI_REACHABILITY_TIMEOUT),
     Effect.scoped,
     Effect.orElseSucceed(() => null),
@@ -713,6 +731,8 @@ const connectStatusCommand = Command.make("status", {
         // A publish-only link has no tunnel for other devices to reach.
         const reachability =
           desired && linkMode === "managed" ? yield* checkLiveReachability() : null;
+        const tunnelHostname =
+          reachability?.status === "reachable" ? yield* readLiveTunnelHostname() : null;
         const status: CloudCliStatus = {
           desired,
           authenticated,
@@ -726,6 +746,7 @@ const connectStatusCommand = Command.make("status", {
           relayClient: executable,
           linkMode,
           reachability,
+          mcpUrl: tunnelHostname === null ? null : `https://${tunnelHostname}/mcp`,
         };
         const commands = {
           link: yield* resolveHostCliHint("connect link", flags.baseDir),

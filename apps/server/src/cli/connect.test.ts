@@ -111,6 +111,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         readonly linkMode?: "managed" | "publish_only";
         /** Linked from desktop, web, or mobile: no CLI-desired link is stored. */
         readonly linkedByApp?: boolean;
+        /** Body the fake server answers a path with, instead of its generic reply. */
+        readonly responses?: Readonly<Record<string, unknown>>;
       },
     ) =>
       Effect.gen(function* () {
@@ -121,7 +123,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
             const listening = NodeHttp.createServer((request, response) => {
               requests.push(`${request.method} ${request.url}`);
               response.writeHead(200, { "content-type": "application/json" });
-              response.end(JSON.stringify({ ok: true, endpointRuntimeStatus: null }));
+              response.end(
+                JSON.stringify(
+                  options?.responses?.[request.url ?? ""] ?? {
+                    ok: true,
+                    endpointRuntimeStatus: null,
+                  },
+                ),
+              );
             });
             listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
           }),
@@ -252,6 +261,36 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         assert.notInclude(printed, "Exposure: disabled");
         assert.notInclude(printed, "Authorization: missing");
         assert.notInclude(printed, "Next:");
+      }),
+    );
+
+    it.effect("status prints the tunnel's MCP URL once the tunnel is reachable", () =>
+      Effect.gen(function* () {
+        const { requests, printed } = yield* runConnect(process.pid, {
+          command: "status",
+          responses: {
+            "/api/connect/reachability": {
+              status: "reachable",
+              checkedAt: "2026-12-03T00:00:00.000Z",
+              readyConnections: 4,
+              protocol: "quic",
+            },
+            "/api/connect/link-state": {
+              linked: true,
+              cloudUserId: "user_1",
+              relayUrl: "https://relay.example.com",
+              relayIssuer: null,
+              publishAgentActivity: false,
+              tunnelHostname: "prod-abc.t3coderelay.com",
+            },
+          },
+        });
+
+        assert.deepEqual(requests, [
+          "POST /api/connect/reachability",
+          "GET /api/connect/link-state",
+        ]);
+        assert.include(printed, "MCP URL for outside agents: https://prod-abc.t3coderelay.com/mcp");
       }),
     );
 
