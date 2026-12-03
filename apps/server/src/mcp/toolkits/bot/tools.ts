@@ -193,6 +193,30 @@ const WatchRemove = Tool.make("t3_bot_watch_remove", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
+// nuko: one wake for a set of workers instead of one per worker.
+const WatchBatch = Tool.make("t3_bot_watch_batch", {
+  ...shared,
+  description:
+    "Wake once when all of these workers have finished, instead of once per worker. A worker that fails, stops or needs input still wakes you at once. Finished workers wait at most 9 minutes for the rest. An empty list ends your batch watches.",
+  parameters: Schema.Struct({
+    workers: Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        environmentId: Schema.optional(
+          EnvironmentId.annotate({ description: "For a worker on a linked machine." }),
+        ),
+      }),
+    ).check(Schema.isMaxLength(50)),
+  }),
+  success: Schema.Struct({ batchId: Schema.NullOr(Schema.String) }),
+})
+  .annotate(Tool.Title, "Watch workers as a batch")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
 export const BotToolkit = Toolkit.make(
   MemoryRead,
   NoteRead,
@@ -203,5 +227,6 @@ export const BotToolkit = Toolkit.make(
   AvatarSet,
   WatchAdd,
   WatchRemove,
+  WatchBatch, // nuko:
   ...NukoBotTools, // nuko:
 );

@@ -145,6 +145,7 @@ const make = Effect.gen(function* () {
         Effect.sleep("5 seconds").pipe(
           Effect.andThen(bots.recoverWorkerEnds(applyWorkerEnd, "retry")),
           Effect.andThen(bots.flushWorkerReplies()),
+          Effect.andThen(bots.flushWakeBatches()), // nuko:
         ),
       ),
     );
