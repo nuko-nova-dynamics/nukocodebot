@@ -2909,6 +2909,7 @@ it.effect(
           "t3_bot_instructions", // nuko: Bots can manage their instructions
           "t3_bot_memory_read",
           "t3_bot_merge_check", // nuko: a worker's pull request before it merges
+          "t3_bot_merge_recheck", // nuko: the base after an auto-merge
           "t3_bot_note_delete",
           "t3_bot_note_read",
           "t3_bot_note_search",
