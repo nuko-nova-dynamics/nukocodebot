@@ -1,7 +1,10 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+
+const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 const managedDirectory = (platform: string) =>
   platform === "darwin"
@@ -40,14 +43,11 @@ export const nukoClaudeManagedHooksIn = Effect.fn("Nuko.claudeManagedHooks")(fun
     if (!(yield* fs.exists(file).pipe(Effect.orElseSucceed(() => true)))) continue;
     const text = yield* fs.readFileString(file).pipe(Effect.option);
     if (text._tag === "None") return true;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text.value);
-    } catch {
-      return true;
-    }
+    const parsed = yield* decodeJson(text.value).pipe(Effect.option);
+    if (parsed._tag === "None") return true;
+    const value = parsed.value;
     const settings =
-      parsed !== null && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+      value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
     // A managed disableAllHooks stops every hook, managed ones included.
     if (settings.disableAllHooks === true) return false;
     const declared = settings.hooks;

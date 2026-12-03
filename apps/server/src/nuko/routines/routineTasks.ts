@@ -85,7 +85,12 @@ const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =
  * server, so the brief run itself needs no mail tool and cannot act on what it reads.
  */
 export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
-  function* (settings: Option.Option<ServerSettingsService["Service"]>, onClaude: boolean) {
+  function* (
+    settings: Option.Option<ServerSettingsService["Service"]>,
+    onClaude: boolean,
+    /** Whether Claude's managed settings run hooks the run can't turn off. */
+    managedHooks: Effect.Effect<boolean>,
+  ) {
     if (Option.isNone(settings)) return {};
     const current = yield* settings.value.getSettings;
     // A Behest agent of its own with a reader policy, when Julio saved one, keeps these reads off
@@ -98,10 +103,7 @@ export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
     const access = behestAccess(servers);
     if (access !== null && !onClaude) return { sentMail: BRIEF_MAIL_NEEDS_CLAUDE };
     // The run turns hooks off, but Claude's managed hooks still run and would see the mail.
-    if (
-      access !== null &&
-      (yield* nukoClaudeManagedHooks().pipe(Effect.orElseSucceed(() => true)))
-    ) {
+    if (access !== null && (yield* managedHooks)) {
       return { sentMail: BRIEF_MAIL_MANAGED_HOOKS };
     }
     const sentMail = yield* readSentMail(access).pipe(Effect.provide(FetchHttpClient.layer));
@@ -143,6 +145,18 @@ export const routineLaunches = Layer.effect(
     const providers = yield* Effect.serviceOption(ProviderRegistry);
     yield* ensureRoutineTables(sql);
     yield* ensureMorningBriefTable(sql);
+    const files = Option.all({
+      fs: yield* Effect.serviceOption(FileSystem.FileSystem),
+      path: yield* Effect.serviceOption(Path.Path),
+    });
+    // Unknown when files can't be read here: the brief then leaves the mail out.
+    const managedHooks = Option.isNone(files)
+      ? Effect.succeed(true)
+      : nukoClaudeManagedHooks().pipe(
+          Effect.provideService(FileSystem.FileSystem, files.value.fs),
+          Effect.provideService(Path.Path, files.value.path),
+          Effect.orElseSucceed(() => true),
+        );
     const maintenance = Option.all({
       config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
       fs: yield* Effect.serviceOption(FileSystem.FileSystem),
@@ -246,6 +260,7 @@ export const routineLaunches = Layer.effect(
               Option.isNone(providers) ? [] : yield* providers.value.getProviders,
               modelSelection,
             ),
+            managedHooks,
           );
           return `${message.text}\n\n${morningBriefRunText({ ...facts, ...mail })}`;
         },
