@@ -13923,6 +13923,8 @@
   "41b680486d9a3d52": "Правило для всех ботов: «Обновить» также сохранит его в общей памяти.",
   "949d61be19584e51": "Shows the start of the change.",
   "cd42349c1ff887e4": "Something else",
+  "c739303e75078724": ["Answering: ", ["question"]],
+  "bcd27cf395761d62": "Send a message instead",
   "732077f4f9b24b48": "Answered",
   "01eed713ceced2ae": "Не удалось сменить модель бота",
   "f3053df2ecad8b42": "Обдумывает",

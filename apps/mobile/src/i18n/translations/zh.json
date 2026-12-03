@@ -11991,6 +11991,8 @@
   "41b680486d9a3d52": "适用于所有 Bot 的规则：更新时也会保存到共享记忆中。",
   "949d61be19584e51": "Shows the start of the change.",
   "cd42349c1ff887e4": "Something else",
+  "c739303e75078724": ["Answering: ", ["question"]],
+  "bcd27cf395761d62": "Send a message instead",
   "732077f4f9b24b48": "Answered",
   "01eed713ceced2ae": "无法切换 Bot 的模型",
   "f3053df2ecad8b42": "正在思考",

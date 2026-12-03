@@ -43,13 +43,19 @@ const NUKO_BOT_QUESTION_OPTION_LABEL_MAX_CHARS = 80;
 const NUKO_BOT_QUESTION_OPTION_DETAIL_MAX_CHARS = 200;
 export const NUKO_BOT_QUESTION_ANSWER_MAX_CHARS = 4_000;
 
+// One line each: the answer quotes the label, and a line break could pass for Julio's own words.
+const OneLine = Schema.isPattern(/^[^\r\n\u0085\u2028\u2029]*$/u, {
+  message: "Keep it on one line.",
+});
+
 export const NukoBotQuestionOption = Schema.Struct({
   label: Schema.String.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(NUKO_BOT_QUESTION_OPTION_LABEL_MAX_CHARS),
+    OneLine,
   ),
   detail: Schema.optional(
-    Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_OPTION_DETAIL_MAX_CHARS)),
+    Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_OPTION_DETAIL_MAX_CHARS), OneLine),
   ),
 });
 export type NukoBotQuestionOption = typeof NukoBotQuestionOption.Type;
@@ -157,6 +163,8 @@ export type NukoBotQuestionAnswer = typeof NukoBotQuestionAnswer.Type;
 export const NukoBotQuestion = Schema.Struct({
   questionId: NukoBotQuestionId,
   createdAt: IsoDateTime,
+  /** The question, so a client can name the card typed words would answer. */
+  question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
   status: Schema.Literals(["open", "answered"]),
   answer: Schema.NullOr(NukoBotQuestionAnswer),
   answeredAt: Schema.NullOr(IsoDateTime),
@@ -184,6 +192,13 @@ export const NukoQuestionAnswerInput = Schema.Struct({
   client: Schema.Literals(["desktop", "web", "ios", "android"]),
 });
 export type NukoQuestionAnswerInput = typeof NukoQuestionAnswerInput.Type;
+
+/** `accepted`: this answer reached the Bot. False when the card already had another answer. */
+export const NukoQuestionAnswerResult = Schema.Struct({
+  accepted: Schema.Boolean,
+  question: NukoBotQuestion,
+});
+export type NukoQuestionAnswerResult = typeof NukoQuestionAnswerResult.Type;
 
 export const NukoProposalDecideInput = Schema.Struct({
   threadId: ThreadId,
@@ -330,7 +345,7 @@ export const NUKO_BOT_CHAT_RPCS = [
   }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.answerQuestion, {
     payload: NukoQuestionAnswerInput,
-    success: NukoBotQuestion,
+    success: NukoQuestionAnswerResult,
     error,
   }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.undoMemory, {

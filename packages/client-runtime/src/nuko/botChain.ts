@@ -300,6 +300,16 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
     if (own !== null) items.push({ key, bot, worker: null, ...own });
     else if (unread !== null)
       items.push({ key, bot, worker: null, kind: "message", since: unread });
+    const questionsOpen = bot.botConfig?.questionsOpen;
+    // Question cards wait in the Bot's chat; a pending request of its own is listed above.
+    if (questionsOpen !== undefined && own?.kind !== "question")
+      items.push({
+        key: `questions:${key}`,
+        bot,
+        worker: null,
+        kind: "question",
+        since: questionsOpen.since,
+      });
     const toolsNeedYou = bot.botConfig?.toolsNeedYou;
     if (toolsNeedYou !== undefined)
       items.push({

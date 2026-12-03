@@ -552,10 +552,15 @@ it.effect("alerts a Bot's question card under its Questions setting, until Julio
       subtitle: "Has a question for you.",
       body: "Try it once layer 1 lands?",
     });
-    assert.strictEqual(alert.payload.body.kind, "question");
+    assert.strictEqual(alert.payload.body.kind, "message");
     assert.strictEqual(alert.payload.body.threadId, botId);
     assert.isUndefined(alert.payload.body.requestId);
-    yield* chat.claimAnswer({ threadId: botId, questionId, answer: { option: 0 } });
+    yield* chat.answer({
+      threadId: botId,
+      questionId,
+      answer: { option: 0 },
+      deliver: () => Effect.void,
+    });
     assert.isNull(yield* item.read);
 
     yield* setBot(botConfig({ notifications: { question: "list" } }));

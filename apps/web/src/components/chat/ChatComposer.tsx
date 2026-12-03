@@ -99,7 +99,7 @@ import {
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
 import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
-import { nukoQuestionPlaceholder, useNukoOpenQuestion } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
+import { nukoQuestionPlaceholder, useNukoAnswerTarget } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
 import { nukoNotifyComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
@@ -1329,7 +1329,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const isComposerApprovalState = activePendingApproval !== null;
-  const nukoQuestionWaits = useNukoOpenQuestion(environmentId, activeThread) !== null; // nuko:
+  const nukoQuestionWaits = useNukoAnswerTarget(environmentId, activeThread) !== null; // nuko:
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
   const followUpBehavior = pendingApprovals.some(

@@ -15,6 +15,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
+import { nukoSyncOpenQuestions } from "./questions.ts";
 
 const AskOption = NukoBotQuestionOption.annotate({
   description: "label: a short choice, such as Yes, test it. detail: optional, one line on it.",
@@ -79,6 +80,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   const questionId = yield* chat.value
     .ask({ botThreadId: callerId, question: input.question, options })
     .pipe(Effect.mapError((error) => failure(error.message)));
+  yield* nukoSyncOpenQuestions(callerId).pipe(Effect.provideService(NukoBotChat, chat.value));
   return {
     nukoChat: { kind: "question" as const, questionId, question: input.question, options },
     next: "Julio sees the card in your chat; his answer arrives as his message. Do not repeat the question.",

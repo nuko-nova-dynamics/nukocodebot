@@ -269,13 +269,6 @@ export const answerQuestionRow = (
     RETURNING question_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 
-/** Opens an answered question again, when its answer could not reach the Bot. */
-export const reopenQuestionRow = (sql: SqlClient.SqlClient, questionId: string) =>
-  sql`
-    UPDATE nuko_bot_questions SET status = 'open', answer_json = NULL, answered_at = NULL
-    WHERE question_id = ${questionId}
-  `.pipe(Effect.asVoid);
-
 /** Every open question, which stays answerable however old, then the newest answered ones. */
 export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<QuestionRow>`

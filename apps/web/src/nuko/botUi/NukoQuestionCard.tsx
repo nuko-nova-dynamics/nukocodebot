@@ -6,13 +6,17 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import {
-  nukoOpenQuestionId,
+  type NukoAnswerChoice,
+  nukoAnswerTarget,
   nukoOptionLetter,
   nukoQuestionCardView,
 } from "@t3tools/shared/nuko/chatCards";
 import { nukoIsBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { useState, type ReactNode } from "react";
+import { MessageCircleQuestionIcon } from "lucide-react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
+
+import { Button } from "~/components/ui/button";
 
 import type { ComposerHandleRef } from "~/composerHandleContext";
 import {
@@ -27,6 +31,20 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { botChatEnvironment } from "./state";
 
 const CLIENT = isElectron ? "desktop" : "web";
+
+// Per Bot chat: the card Julio picked Something else on, or that he chose to send a message.
+const choices = new Map<string, NukoAnswerChoice>();
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+const choiceKey = (environmentId: EnvironmentId, threadId: ThreadId) =>
+  `${environmentId}:${threadId}`;
+function setChoice(key: string, choice: NukoAnswerChoice) {
+  choices.set(key, choice);
+  for (const listener of listeners) listener();
+}
 
 /** A lettered row: one of the Bot's options, or "Something else". */
 function OptionRow(props: {
@@ -75,9 +93,9 @@ function OptionRow(props: {
   );
 }
 
-/** Puts the caret in this chat's composer, where typed words answer the newest open card. */
-function focusComposer(from: HTMLElement) {
-  const column = from.closest("[data-chat-column]");
+/** Puts the caret in this chat's composer, where typed words answer the card Julio picked. */
+function focusComposer(from: Element | null) {
+  const column = from?.closest("[data-chat-column]");
   const editor = column?.querySelector<HTMLElement>(
     "[data-chat-composer-stack] [contenteditable=true]",
   );
@@ -157,7 +175,21 @@ export function NukoQuestionCard(props: {
           letter={otherLetter}
           muted
           disabled={!canOperate}
-          {...(open ? { onPick: () => focusComposer(document.activeElement as HTMLElement) } : {})}
+          {...(open
+            ? {
+                onPick: () => {
+                  setChoice(choiceKey(props.environmentId, props.botThreadId), {
+                    kind: "card",
+                    questionId: props.event.questionId,
+                  });
+                  focusComposer(
+                    document.querySelector(
+                      `[data-nuko-question-card="${CSS.escape(props.event.questionId)}"]`,
+                    ),
+                  );
+                },
+              }
+            : {})}
         >
           <T context="the last choice on a Bot's question card; it moves to the message box">
             Something else
@@ -173,11 +205,11 @@ export function NukoQuestionCard(props: {
   );
 }
 
-/** The newest open question card of the Bot in this chat, which typed words answer; or null. */
-export function useNukoOpenQuestion(
+/** The card words typed in this Bot's composer answer, with its question; null for none. */
+export function useNukoAnswerTarget(
   environmentId: EnvironmentId | null,
   thread: (Parameters<typeof nukoIsBot>[0] & { readonly id: ThreadId }) | null | undefined,
-): string | null {
+) {
   const m = useMessages();
   const botId = environmentId !== null && nukoIsBot(thread, true) ? thread.id : null;
   const state = useEnvironmentQuery(
@@ -186,7 +218,45 @@ export function useNukoOpenQuestion(
       : null,
     m,
   ).data;
-  return botId === null ? null : nukoOpenQuestionId(state?.questions);
+  const key = environmentId === null || botId === null ? null : choiceKey(environmentId, botId);
+  const choice = useSyncExternalStore(subscribe, () =>
+    key === null ? undefined : choices.get(key),
+  );
+  if (key === null) return null;
+  const target = nukoAnswerTarget(state?.questions, choice);
+  return target === null
+    ? null
+    : {
+        questionId: target.questionId,
+        question: target.question,
+        /** Typed words go out as an ordinary message until a newer card arrives. */
+        detach: () => setChoice(key, { kind: "detached", from: target.questionId }),
+      };
+}
+
+const NUKO_ANSWER_BANNER_ID = "nuko-question-answer";
+
+/** Above the composer while typed words answer a card: which one, and a way to send a message. */
+export function useNukoAnswerBanner(target: ReturnType<typeof useNukoAnswerTarget>) {
+  const gt = useGT();
+  if (target === null) return [];
+  return [
+    {
+      id: NUKO_ANSWER_BANNER_ID,
+      variant: "info" as const,
+      icon: <MessageCircleQuestionIcon />,
+      title: gt({
+        context: "above the message box: typed words answer this question card",
+      })`Answering: ${{ question: target.question }}`,
+      actions: (
+        <Button size="xs" variant="ghost" onClick={target.detach}>
+          {gt({
+            context: "type an ordinary message instead of answering a question card",
+          })`Send a message instead`}
+        </Button>
+      ),
+    },
+  ];
 }
 
 /** The composer's line while a question card waits, as in Grok Bot's chat. */
@@ -196,7 +266,7 @@ export function nukoQuestionPlaceholder(gt: ReturnType<typeof useGT>) {
   })`Type your answer, or talk about something else`;
 }
 
-/** Sends typed words as the answer to a question card; true once the Bot has them. */
+/** Sends typed words as the answer to a question card; true once the Bot has this answer. */
 export function useNukoAnswerByText(environmentId: EnvironmentId | null, threadId: ThreadId) {
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
   return async (questionId: string, text: string) => {
@@ -205,7 +275,8 @@ export function useNukoAnswerByText(environmentId: EnvironmentId | null, threadI
       environmentId,
       input: { threadId, questionId, answer: { text }, client: CLIENT },
     });
-    return result._tag === "Success";
+    // Another device's answer won: the words stay in the composer.
+    return result._tag === "Success" && result.value.accepted;
   };
 }
 
@@ -225,21 +296,24 @@ export async function nukoSendAsAnswer(input: {
   readonly event: { preventDefault: () => void } | undefined;
 }) {
   const store = useComposerDraftStore.getState();
-  const draft = store.getComposerDraft(input.draftTarget);
+  const hasContext = () => {
+    const draft = store.getComposerDraft(input.draftTarget);
+    return composerDraftHasUserContent(draft === null ? null : { ...draft, prompt: "" });
+  };
   const prompt = input.promptRef.current;
   const text = prompt.trim();
   if (
     text === "" ||
     text.startsWith("/") ||
     text.length > NUKO_BOT_QUESTION_ANSWER_MAX_CHARS ||
-    composerDraftHasUserContent(draft === null ? null : { ...draft, prompt: "" })
+    hasContext()
   ) {
     return input.send();
   }
   input.event?.preventDefault();
   if (!(await input.answer(input.questionId, text))) return;
-  // Words typed while the answer was on its way stay for the next message.
-  if (input.promptRef.current !== prompt) return;
+  // Words typed or context added while the answer was on its way stay for the next message.
+  if (input.promptRef.current !== prompt || hasContext()) return;
   store.clearComposerContent(input.draftTarget);
   input.promptRef.current = "";
   input.composerRef.current?.resetCursorState();

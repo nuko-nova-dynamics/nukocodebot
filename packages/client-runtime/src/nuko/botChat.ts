@@ -48,7 +48,9 @@ export function createBotChatEnvironmentAtoms<R, E>(
       scheduler,
       concurrency: {
         mode: "singleFlight",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+        // Only the same answer joins a request in flight; another one gets its own outcome.
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.questionId, input.answer]),
       },
     }),
     undoMemory: createEnvironmentRpcCommand(runtime, {

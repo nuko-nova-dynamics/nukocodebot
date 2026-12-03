@@ -48,16 +48,30 @@ export function nukoKeyedLines(side: string, lines: ReadonlyArray<string>) {
   });
 }
 
-/** The question card that words typed in a Bot's composer answer: its newest open one. */
-export function nukoOpenQuestionId(
+/**
+ * Which card typed words answer. `card`: the one whose Something else Julio picked. `detached`:
+ * he chose to send a message instead, until a newer card than `from` arrives.
+ */
+export type NukoAnswerChoice =
+  | { readonly kind: "card"; readonly questionId: string }
+  | { readonly kind: "detached"; readonly from: string };
+
+/** The card typed words answer: the one Julio picked, else the newest open one; null for none. */
+export function nukoAnswerTarget(
   questions: ReadonlyArray<NukoBotQuestion> | undefined,
-): string | null {
+  choice: NukoAnswerChoice | undefined,
+): NukoBotQuestion | null {
+  const open = (questions ?? []).filter((question) => question.status === "open");
+  if (choice?.kind === "card") {
+    const picked = open.find((question) => question.questionId === choice.questionId);
+    if (picked !== undefined) return picked;
+  }
   let newest: NukoBotQuestion | null = null;
-  for (const question of questions ?? []) {
-    if (question.status !== "open") continue;
+  for (const question of open) {
     if (newest === null || question.createdAt > newest.createdAt) newest = question;
   }
-  return newest?.questionId ?? null;
+  if (choice?.kind === "detached" && newest?.questionId === choice.from) return null;
+  return newest;
 }
 
 /** An option's letter on a question card: A, B, C, D. */

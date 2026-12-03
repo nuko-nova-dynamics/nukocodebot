@@ -361,8 +361,9 @@ import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import {
   nukoSendAsAnswer,
+  useNukoAnswerBanner,
   useNukoAnswerByText,
-  useNukoOpenQuestion,
+  useNukoAnswerTarget,
 } from "../nuko/botUi/NukoQuestionCard"; // nuko:
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
@@ -2892,11 +2893,20 @@ export default function ChatView(props: ChatViewProps) {
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const nukoBackupBanner = useNukoBackupBanner(environmentId, serverProjection);
   const nukoSwitchPreview = useNukoBotSwitchPreview(isBotThread ? activeThreadRef : null);
+  // nuko: the question card typed words answer, if any.
+  const nukoAnswerTarget = useNukoAnswerTarget(
+    activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing
+      ? environmentId
+      : null,
+    serverThread,
+  );
+  const nukoAnswerBanner = useNukoAnswerBanner(nukoAnswerTarget);
   const composerBannerItems = (() => {
     const handoffItems = [
       ...(threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem]),
       ...nukoBackupBanner.items, // nuko: a Bot's backup model or its one-tap switch
       ...nukoSwitchPreview, // nuko: what a provider switch does to a Bot's tools
+      ...nukoAnswerBanner, // nuko: the question card typed words answer
     ];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
@@ -3350,13 +3360,7 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  // nuko: words typed while a Bot's question card is open answer its newest one.
-  const nukoOpenQuestionId = useNukoOpenQuestion(
-    activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing
-      ? environmentId
-      : null,
-    serverThread,
-  );
+  const nukoOpenQuestionId = nukoAnswerTarget?.questionId ?? null;
   const nukoAnswerByText = useNukoAnswerByText(environmentId, threadId);
   const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) =>
     nukoOpenQuestionId === null

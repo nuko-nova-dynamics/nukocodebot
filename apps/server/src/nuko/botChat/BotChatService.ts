@@ -5,6 +5,7 @@ import {
   type NukoBotQuestion,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
+  type NukoBotQuestionsOpen,
   type NukoMessageSeenInput,
   type NukoInstructionsProposal,
   type NukoMemorySave,
@@ -52,7 +53,6 @@ import {
   insertQuestion,
   listQuestions,
   type QuestionRow,
-  reopenQuestionRow,
   findSave,
   insertProposal,
   insertSave,
@@ -117,22 +117,20 @@ export class NukoBotChat extends Context.Service<
       questionId: string,
     ) => Effect.Effect<NukoAskedQuestion | null, NukoBotChatError>;
     /**
-     * Records Julio's answer once. `claimed` is false when the card was already answered, on
-     * this device or another; then nothing more should reach the Bot.
+     * Julio's answer, once per card: `deliver` hands it to the Bot first and the card is marked
+     * answered only after, so a failed send or a restart in between leaves it open to answer again.
+     * `accepted` is false when the card already had an answer, from this device or another.
      */
-    readonly claimAnswer: (input: {
+    readonly answer: <E, R>(input: {
       readonly threadId: ThreadId;
       readonly questionId: string;
       readonly answer: NukoBotQuestionAnswer;
-    }) => Effect.Effect<
-      { readonly question: NukoAskedQuestion; readonly claimed: boolean },
-      NukoBotChatError
-    >;
-    /** Opens a card again after its answer could not reach the Bot. */
-    readonly reopenQuestion: (input: {
-      readonly threadId: ThreadId;
-      readonly questionId: string;
-    }) => Effect.Effect<void, NukoBotChatError>;
+      readonly deliver: (question: NukoAskedQuestion) => Effect.Effect<void, E, R>;
+    }) => Effect.Effect<{ readonly accepted: boolean }, NukoBotChatError | E, R>;
+    /** How many of the Bot's cards wait for Julio and since when; null when none do. */
+    readonly openSummary: (
+      botThreadId: ThreadId,
+    ) => Effect.Effect<NukoBotQuestionsOpen | null, NukoBotChatError>;
     readonly questionState: (
       questionId: string,
     ) => Effect.Effect<NukoBotQuestion | null, NukoBotChatError>;
@@ -266,6 +264,7 @@ const parseAnswer = (json: string | null): NukoBotQuestionAnswer | null => {
 const questionOf = (row: QuestionRow): NukoBotQuestion => ({
   questionId: row.question_id,
   createdAt: row.created_at,
+  question: row.question,
   status: row.status,
   answer: row.status === "answered" ? parseAnswer(row.answer_json) : null,
   answeredAt: row.status === "answered" ? row.answered_at : null,
@@ -545,31 +544,41 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const readQuestion = (questionId: string) =>
     findQuestion(sql, questionId).pipe(Effect.mapError(unreadable));
 
-  const claimAnswerUnlocked = Effect.fn("NukoBotChat.claimAnswer")(function* (
-    input: Parameters<NukoBotChat["Service"]["claimAnswer"]>[0],
-  ) {
+  const answerUnlocked = Effect.fn("NukoBotChat.answer")(function* <E, R>(input: {
+    readonly threadId: ThreadId;
+    readonly questionId: string;
+    readonly answer: NukoBotQuestionAnswer;
+    readonly deliver: (question: NukoAskedQuestion) => Effect.Effect<void, E, R>;
+  }) {
     const row = yield* readQuestion(input.questionId);
     if (row === null || row.bot_thread_id !== input.threadId) {
       return yield* failure("That question is not this Bot's.");
     }
-    if ("option" in input.answer && input.answer.option >= parseList(row.options_json).length) {
+    if (row.status !== "open") return { accepted: false };
+    const asked = askedOf(row);
+    if ("option" in input.answer && input.answer.option >= asked.options.length) {
       return yield* failure("That question has no such option.");
     }
-    const claimed = yield* answerQuestionRow(sql, row.question_id, input.answer, yield* now).pipe(
+    yield* input.deliver(asked);
+    yield* answerQuestionRow(sql, row.question_id, input.answer, yield* now).pipe(
       Effect.mapError(unreadable),
     );
-    if (claimed) yield* notify(input.threadId);
-    return { question: askedOf(row), claimed };
+    yield* notify(input.threadId);
+    return { accepted: true };
   });
-  const claimAnswer: NukoBotChat["Service"]["claimAnswer"] = (input) =>
-    claimAnswerUnlocked(input).pipe(oneAtATime(input.threadId));
+  const answer: NukoBotChat["Service"]["answer"] = (input) =>
+    answerUnlocked(input).pipe(oneAtATime(input.threadId));
 
-  const reopenQuestion: NukoBotChat["Service"]["reopenQuestion"] = (input) =>
-    reopenQuestionRow(sql, input.questionId).pipe(
-      Effect.mapError(unreadable),
-      Effect.andThen(notify(input.threadId)),
-      oneAtATime(input.threadId),
-    );
+  const openSummary = Effect.fn("NukoBotChat.openSummary")(function* (botThreadId: ThreadId) {
+    const rows = yield* sql<{ count: number; since: string | null }>`
+      SELECT COUNT(*) AS count, MIN(created_at) AS since FROM nuko_bot_questions
+      WHERE bot_thread_id = ${botThreadId} AND status = 'open'
+    `.pipe(Effect.mapError(unreadable));
+    const row = rows[0];
+    return row === undefined || row.count === 0 || row.since === null
+      ? null
+      : { count: row.count, since: row.since };
+  });
 
   const recordSave: NukoBotChat["Service"]["recordSave"] = Effect.fn("NukoBotChat.recordSave")(
     function* (input) {
@@ -689,8 +698,8 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       const row = yield* readQuestion(questionId);
       return row === null ? null : askedOf(row);
     }),
-    claimAnswer,
-    reopenQuestion,
+    answer,
+    openSummary,
     questionState: Effect.fn("NukoBotChat.questionState")(function* (questionId: string) {
       const row = yield* readQuestion(questionId);
       return row === null ? null : questionOf(row);

@@ -119,6 +119,11 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     (yield* Effect.serviceOption(NukoAuthorityEditor))._tag === "Some"
   )
     return yield* Effect.fail("Whether a Bot's tools need you is set by the server.");
+  if (
+    update.questionsOpen !== undefined &&
+    (yield* Effect.serviceOption(NukoAuthorityEditor))._tag === "Some"
+  )
+    return yield* Effect.fail("A Bot's open questions are counted by the server.");
   const {
     messagedKind,
     messagedListOnly,
@@ -128,6 +133,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     openWork,
     openWorkHidden,
     toolsNeedYou,
+    questionsOpen,
     ...settings
   } = update;
   // Set only with messagedAt, like the message's kind and preview.
@@ -164,6 +170,18 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
       Object.values(settings).some((value) => value !== undefined))
   ) {
     return yield* Effect.fail("Whether a Bot's tools need you changes on its own.");
+  }
+  if (
+    questionsOpen !== undefined &&
+    (messageMark ||
+      progress !== undefined ||
+      openWork !== undefined ||
+      openWorkHidden !== undefined ||
+      toolsNeedYou !== undefined ||
+      command.botMessagedAt !== undefined ||
+      Object.values(settings).some((value) => value !== undefined))
+  ) {
+    return yield* Effect.fail("A Bot's open questions change on their own.");
   }
   if (
     command.botMuteChildren !== undefined ||
@@ -242,7 +260,8 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
   if (command.botConfig?.actsForMe === true)
     return yield* Effect.fail("Set Acts for me after creating the Bot.");
   if (
-    command.botConfig?.toolsNeedYou !== undefined &&
+    (command.botConfig?.toolsNeedYou !== undefined ||
+      command.botConfig?.questionsOpen !== undefined) &&
     (yield* Effect.serviceOption(NukoAuthorityEditor))._tag === "Some"
   )
     return yield* Effect.fail("Whether a Bot's tools need you is set by the server.");
@@ -277,7 +296,13 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
 });
 
 // A progress line or open work moves nothing in the chain, so it skips the lock chain changes take.
-const SERVER_STATUS_KEYS = new Set(["progress", "openWork", "openWorkHidden", "toolsNeedYou"]);
+const SERVER_STATUS_KEYS = new Set([
+  "progress",
+  "openWork",
+  "openWorkHidden",
+  "toolsNeedYou",
+  "questionsOpen",
+]);
 const progressOnly = (update: NukoBotChainUpdate | undefined) =>
   update !== undefined &&
   Object.entries(update).some(

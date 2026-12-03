@@ -135,6 +135,8 @@ type Bot = OrchestrationV2ThreadShell & { readonly botConfig: ThreadBotConfig };
 interface CurrentItem {
   readonly bot: Bot;
   readonly kind: NukoNotifyKind;
+  /** What the phone opens, when not `kind`'s screen: a question card opens the Bot's chat. */
+  readonly routeKind?: NukoNotifyKind;
   readonly threadId: ThreadId;
   readonly requestId?: RuntimeRequestId;
   readonly routineTaskId?: ScheduledTaskId;
@@ -320,7 +322,7 @@ function deliveryFor(
         environmentId,
         botThreadId: item.bot.id,
         threadId: item.threadId,
-        kind: item.kind,
+        kind: item.routeKind ?? item.kind,
         ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
         ...(item.routineTaskId === undefined ? {} : { routineTaskId: item.routineTaskId }),
         ...(item.canApprove ? { canApprove: true } : {}),
@@ -398,7 +400,13 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         .pipe(Effect.orElseSucceed(() => null));
       if (question?.botThreadId !== thread.id || question.status !== "open") return null;
       // The Bot's Questions setting decides, and opening it opens the Bot's chat.
-      return { bot: thread, threadId: thread.id, kind: "question", text: question.question };
+      return {
+        bot: thread,
+        threadId: thread.id,
+        kind: "question",
+        routeKind: "message",
+        text: question.question,
+      };
     }
     if (candidate.type === "routine") {
       if (!isActiveBot(thread) || !isRecent(Date.parse(candidate.at), startedAt, now)) return null;
