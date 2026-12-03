@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import type * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";
 
 const ACCEPTED_LIMIT = 2_000;
@@ -17,33 +18,48 @@ export interface StoredItem {
   readonly attempted: boolean;
 }
 
-/** Where outboxes keep their items so a restart sends them instead of dropping them. Never fails. */
+/**
+ * Where outboxes keep their items so a restart sends them instead of dropping them. Nothing fails:
+ * `load` answers undefined and `add` and `remove` false when the database did not do it.
+ */
 export interface OutboxStore {
-  readonly load: (engine: string) => Effect.Effect<ReadonlyArray<StoredItem>>;
+  /** The engine's items for `destination`; items queued for any other destination are dropped. */
+  readonly load: (
+    engine: string,
+    destination: string,
+  ) => Effect.Effect<ReadonlyArray<StoredItem> | undefined>;
   readonly add: (
     engine: string,
+    destination: string,
     items: ReadonlyArray<Omit<StoredItem, "attempted">>,
-  ) => Effect.Effect<void>;
+  ) => Effect.Effect<boolean>;
   readonly markAttempted: (
     engine: string,
+    destination: string,
     key: string,
     ids: ReadonlyArray<string>,
   ) => Effect.Effect<void>;
-  readonly remove: (engine: string, key: string, ids: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly remove: (
+    engine: string,
+    destination: string,
+    key: string,
+    ids: ReadonlyArray<string>,
+  ) => Effect.Effect<boolean>;
 }
 
-/** The outbox table in Nuko's database. A failed read or write is logged; the outbox goes on. */
+/** The outbox table in Nuko's database. A failed read or write is logged and reported. */
 export const makeOutboxStore = Effect.fn("NukoMemory.outboxStore")(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     CREATE TABLE IF NOT EXISTS nuko_memory_outbox (
       engine TEXT NOT NULL,
+      destination TEXT NOT NULL,
       key TEXT NOT NULL,
       id TEXT NOT NULL,
       seq INTEGER NOT NULL,
       item_json TEXT NOT NULL,
       attempted INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (engine, key, id)
+      PRIMARY KEY (engine, destination, key, id)
     )
   `;
   const quietly = <A, E>(what: string, effect: Effect.Effect<A, E>, fallback: A) =>
@@ -62,26 +78,42 @@ export const makeOutboxStore = Effect.fn("NukoMemory.outboxStore")(function* () 
     }
   };
   return {
-    load: (engine) =>
+    load: (engine, destination) =>
       quietly(
         "read its queue",
-        sql<{ key: string; id: string; seq: number; itemJson: string; attempted: number }>`
-          SELECT key, id, seq, item_json AS "itemJson", attempted FROM nuko_memory_outbox
-          WHERE engine = ${engine} ORDER BY seq
-        `.pipe(
-          Effect.map((rows) =>
-            rows.map(({ itemJson, attempted, ...row }) => ({
-              ...row,
-              item: parse(itemJson),
-              attempted: attempted !== 0,
-            })),
-          ),
-        ),
-        [],
+        Effect.gen(function* () {
+          const moved = yield* sql<{ id: string }>`
+            DELETE FROM nuko_memory_outbox
+            WHERE engine = ${engine} AND destination != ${destination}
+            RETURNING id
+          `;
+          if (moved.length > 0) {
+            yield* Effect.logWarning(
+              `${engine} moved; dropped ${moved.length} writes queued for where it was.`,
+            );
+          }
+          const rows = yield* sql<{
+            key: string;
+            id: string;
+            seq: number;
+            itemJson: string;
+            attempted: number;
+          }>`
+            SELECT key, id, seq, item_json AS "itemJson", attempted FROM nuko_memory_outbox
+            WHERE engine = ${engine} AND destination = ${destination} ORDER BY seq
+          `;
+          return rows.map(({ itemJson, attempted, ...row }) => ({
+            ...row,
+            item: parse(itemJson),
+            attempted: attempted !== 0,
+          }));
+        }),
+        undefined,
       ),
-    add: (engine, items) => {
+    add: (engine, destination, items) => {
       const rows = items.map(({ key, id, seq, item }): Record<string, unknown> => ({
         engine,
+        destination,
         key,
         id,
         seq,
@@ -91,33 +123,35 @@ export const makeOutboxStore = Effect.fn("NukoMemory.outboxStore")(function* () 
         ? quietly(
             "save a write",
             sql`INSERT INTO nuko_memory_outbox ${sql.insert(rows)} ON CONFLICT DO NOTHING`.pipe(
-              Effect.asVoid,
+              Effect.as(true),
             ),
-            undefined,
+            false,
           )
-        : Effect.void;
+        : Effect.succeed(true);
     },
-    markAttempted: (engine, key, ids) =>
+    markAttempted: (engine, destination, key, ids) =>
       ids.length === 0
         ? Effect.void
         : quietly(
             "mark a write sent",
             sql`
               UPDATE nuko_memory_outbox SET attempted = 1
-              WHERE engine = ${engine} AND key = ${key} AND id IN ${sql.in(ids)}
+              WHERE engine = ${engine} AND destination = ${destination} AND key = ${key}
+                AND id IN ${sql.in(ids)}
             `.pipe(Effect.asVoid),
             undefined,
           ),
-    remove: (engine, key, ids) =>
+    remove: (engine, destination, key, ids) =>
       ids.length === 0
-        ? Effect.void
+        ? Effect.succeed(true)
         : quietly(
             "remove a write",
             sql`
               DELETE FROM nuko_memory_outbox
-              WHERE engine = ${engine} AND key = ${key} AND id IN ${sql.in(ids)}
-            `.pipe(Effect.asVoid),
-            undefined,
+              WHERE engine = ${engine} AND destination = ${destination} AND key = ${key}
+                AND id IN ${sql.in(ids)}
+            `.pipe(Effect.as(true)),
+            false,
           ),
   } satisfies OutboxStore;
 });
@@ -142,6 +176,8 @@ export const attachOutboxStore = Effect.fn("NukoMemory.attachOutboxStore")(funct
  */
 export function makeOutboxes<K extends string, T extends { readonly id: string }, E>(options: {
   readonly engine: string;
+  /** Where the engine is, such as its URL; a write queued for another place is not sent here. */
+  readonly destination: string;
   readonly limit: number;
   readonly batchSize: number;
   readonly send: (key: K, batch: ReadonlyArray<T>) => Effect.Effect<void, E>;
@@ -150,6 +186,7 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
   /** Every key together; defaults to 500. */
   readonly totalLimit?: number;
 }) {
+  const { engine, destination } = options;
   const totalLimit = options.totalLimit ?? TOTAL_LIMIT;
   // Ids the engine already holds, so an item queued twice is sent once.
   const accepted = new Set<string>();
@@ -164,6 +201,8 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
   interface Entry {
     readonly item: T;
     seq: number;
+    /** The store holds it. */
+    saved: boolean;
   }
   interface Outbox {
     entries: Entry[];
@@ -185,11 +224,9 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
   let attaching = false;
   // Before the store's items are read, a cancel cannot find them; they must not be sent later.
   const cancelledEarly = new Set<string>();
-  const persist = (use: (kept: OutboxStore) => Effect.Effect<void>) =>
-    store === undefined ? Effect.void : use(store);
 
-  /** Drops the oldest items past each key's limit and the engine's total. */
-  const trim = Effect.fn("NukoMemory.outboxTrim")(function* (key?: K) {
+  /** Takes the oldest items past each key's limit and the engine's total out of memory. */
+  const evict = (key?: K) => {
     const dropped = new Map<K, Entry[]>();
     const drop = (box: K, entries: Entry[]) =>
       dropped.set(box, [...(dropped.get(box) ?? []), ...entries]);
@@ -212,19 +249,28 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
       drop(oldest[0], oldest[1].entries.splice(0, 1));
       total -= 1;
     }
+    return dropped;
+  };
+
+  /** Brings the store in line with memory: evicted items out, items it lacks in. */
+  const sync = Effect.fn("NukoMemory.outboxSync")(function* (dropped: Map<K, Entry[]>) {
     let count = 0;
     for (const [boxKey, entries] of dropped) {
       count += entries.length;
-      yield* persist((kept) =>
-        kept.remove(
-          options.engine,
-          boxKey,
-          entries.map(({ item }) => item.id),
-        ),
-      );
+      const saved = entries.flatMap(({ item, saved }) => (saved ? [item.id] : []));
+      if (store !== undefined) yield* store.remove(engine, destination, boxKey, saved);
     }
-    if (count > 0) {
-      yield* Effect.logWarning(`${options.engine} is behind; dropped ${count} oldest items.`);
+    if (count > 0) yield* Effect.logWarning(`${engine} is behind; dropped ${count} oldest items.`);
+    if (store === undefined) return;
+    for (const [key, box] of outboxes) {
+      const unsaved = box.entries.filter(({ saved }) => !saved);
+      if (unsaved.length === 0) continue;
+      const added = yield* store.add(
+        engine,
+        destination,
+        unsaved.map(({ item, seq }) => ({ key, id: item.id, seq, item })),
+      );
+      if (added) for (const entry of unsaved) entry.saved = true;
     }
   });
 
@@ -238,13 +284,14 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
           for (const item of batch) inFlight.set(item.id, { key, item });
           const first = batch.filter((item) => !attempted.has(item));
           for (const item of batch) attempted.add(item);
-          yield* persist((kept) =>
-            kept.markAttempted(
-              options.engine,
+          if (store !== undefined) {
+            yield* store.markAttempted(
+              engine,
+              destination,
               key,
               first.map(({ id }) => id),
-            ),
-          );
+            );
+          }
           const sent = yield* Effect.result(options.send(key, batch)).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -256,7 +303,8 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
           const done = new Set(batch.map(({ id }) => id));
           markAccepted(done);
           box.entries = box.entries.filter(({ item }) => !done.has(item.id));
-          yield* persist((kept) => kept.remove(options.engine, key, [...done]));
+          // A row left behind is sent again after a restart, which the engine accepts.
+          if (store !== undefined) yield* store.remove(engine, destination, key, [...done]);
         }
         return true;
       }).pipe(
@@ -268,14 +316,15 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
         Effect.flatMap((emptied) =>
           emptied || box.retrying
             ? Effect.void
-            : Effect.logWarning(`${options.engine} did not take a write; it stays queued.`).pipe(
-                Effect.andThen(scheduleRetry(key, box)),
+            : Effect.logWarning(`${engine} did not take a write; it stays queued.`).pipe(
+                Effect.andThen(retryLater(key, box)),
+                Effect.asVoid,
               ),
         ),
       );
     });
 
-  const scheduleRetry = (key: K, box: Outbox) =>
+  const retryLater = (key: K, box: Outbox) =>
     Effect.sync(() => {
       box.retrying = true;
     }).pipe(
@@ -291,7 +340,6 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
           ),
         ),
       ),
-      Effect.asVoid,
     );
 
   // The batch being sent: too late to take back, maybe not held by the engine yet.
@@ -302,15 +350,25 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
 
   /**
    * Reads what an earlier run left, puts it ahead of anything queued since, and starts sending it.
-   * Returns the sends it started.
+   * Returns the sends it started. A failed read leaves the outbox unattached; the next write tries
+   * again.
    */
   const attach = Effect.fn("NukoMemory.outboxAttach")(function* (next: OutboxStore) {
     if (store !== undefined || attaching) return [];
     attaching = true;
+    const rows = yield* next.load(engine, destination).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          attaching = false;
+        }),
+      ),
+    );
+    if (rows === undefined) return [];
     waiting.delete(attach);
-    const rows = yield* next.load(options.engine);
     const unusable = new Map<string, string[]>();
     const earlier = new Map<K, Entry[]>();
+    // A send cut off by the restart may still land, so it waits as a failed send would.
+    const cutOff = new Set<K>();
     for (const row of rows) {
       const key = row.key as K;
       if (
@@ -323,17 +381,19 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
         unusable.set(row.key, [...(unusable.get(row.key) ?? []), row.id]);
         continue;
       }
-      if (row.attempted) attempted.add(row.item);
-      earlier.set(key, [...(earlier.get(key) ?? []), { item: row.item, seq: row.seq }]);
+      if (row.attempted) {
+        attempted.add(row.item);
+        cutOff.add(key);
+      }
+      earlier.set(key, [
+        ...(earlier.get(key) ?? []),
+        { item: row.item, seq: row.seq, saved: true },
+      ]);
       nextSeq = Math.max(nextSeq, row.seq + 1);
     }
     // Synchronous from here until `store` is set: nothing can enqueue in between.
-    const queuedSince: Array<{ key: K; entry: Entry }> = [];
-    for (const [key, box] of outboxes) {
-      for (const entry of box.entries) {
-        entry.seq = nextSeq++;
-        queuedSince.push({ key, entry });
-      }
+    for (const box of outboxes.values()) {
+      for (const entry of box.entries) entry.seq = nextSeq++;
     }
     for (const [key, entries] of earlier) {
       const box = outboxFor(key);
@@ -341,20 +401,15 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     }
     store = next;
     cancelledEarly.clear();
-    for (const [key, ids] of unusable) yield* next.remove(options.engine, key, ids);
-    yield* next.add(
-      options.engine,
-      queuedSince.map(({ key, entry }) => ({
-        key,
-        id: entry.item.id,
-        seq: entry.seq,
-        item: entry.item,
-      })),
-    );
-    yield* trim();
-    const sends = [];
+    const dropped = evict();
+    for (const [key, ids] of unusable) yield* next.remove(engine, destination, key, ids);
+    yield* sync(dropped);
+    const sends: Array<Fiber.Fiber<void>> = [];
     for (const [key, box] of outboxes) {
-      if (box.entries.length > 0) sends.push(yield* Effect.forkDetach(drain(key, box)));
+      if (box.entries.length === 0) continue;
+      sends.push(
+        cutOff.has(key) ? yield* retryLater(key, box) : yield* Effect.forkDetach(drain(key, box)),
+      );
     }
     return sends;
   });
@@ -363,7 +418,8 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
   /**
    * Takes an item out of the outbox. `queued`: it was never sent, so the engine cannot hold it.
    * `attempted`: a send was tried, so only the engine can say it does not hold it. `sending`: on
-   * its way now. `absent`: sent, or dropped.
+   * its way now. `kept`: Nuko's database did not let it go, so it stays queued. `absent`: sent, or
+   * dropped.
    */
   const cancel = Effect.fn("NukoMemory.outboxCancel")(function* (key: K, id: string) {
     if (inFlight.has(id)) return "sending" as const;
@@ -379,30 +435,31 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
       }
       return "absent" as const;
     }
+    // Out of memory first, so no send can take it while the row is deleted.
     box.entries = box.entries.filter((entry) => entry !== taken);
-    yield* persist((kept) => kept.remove(options.engine, key, [id]));
+    if (taken.saved && store !== undefined) {
+      const removed = yield* store.remove(engine, destination, key, [id]);
+      if (!removed) {
+        const at = box.entries.findIndex(({ seq }) => seq > taken.seq);
+        box.entries.splice(at === -1 ? box.entries.length : at, 0, taken);
+        if (!box.retrying) yield* Effect.forkDetach(drain(key, box));
+        return "kept" as const;
+      }
+    }
     return attempted.has(taken.item) ? ("attempted" as const) : ("queued" as const);
   });
 
   const enqueue = Effect.fn("NukoMemory.outbox")(function* (key: K, items: ReadonlyArray<T>) {
     if (store === undefined && shared !== undefined) yield* attach(shared);
     const outbox = outboxFor(key);
-    const added: Entry[] = [];
+    // Queued and evicted with no yield between, so a send never takes an item being evicted.
     for (const item of items) {
       if (accepted.has(item.id) || outbox.entries.some((entry) => entry.item.id === item.id)) {
         continue;
       }
-      const entry = { item, seq: nextSeq++ };
-      outbox.entries.push(entry);
-      added.push(entry);
+      outbox.entries.push({ item, seq: nextSeq++, saved: false });
     }
-    yield* persist((kept) =>
-      kept.add(
-        options.engine,
-        added.map(({ item, seq }) => ({ key, id: item.id, seq, item })),
-      ),
-    );
-    yield* trim(key);
+    yield* sync(evict(key));
     yield* drain(key, outbox);
   });
   /** What is still waiting to reach the engine under `key`, including what is being sent. */

@@ -166,6 +166,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
 
   const send = makeOutboxes({
     engine: "Honcho",
+    destination: `${config.url.href} ${config.workspace}`,
     limit: OUTBOX_LIMIT,
     batchSize: BATCH_SIZE,
     isItem: isChatLine,

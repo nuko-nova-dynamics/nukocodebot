@@ -102,7 +102,7 @@ export async function trafficReport(
     });
   }
   const lines = [
-    "| Turns started by | n | p50 ms | p95 ms | p99 ms | Hindsight p50 ms | turns with a bank or graph not searched | lines per turn | query chars p50 | memory tokens per turn |",
+    "| Turns started by | n | p50 ms | p95 ms | p99 ms | Hindsight p50 ms | turns with a bank or graph not searched | lines per turn | query chars p50 | memory tokens per turn (chars ÷ 4) |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const [label, chosen] of [

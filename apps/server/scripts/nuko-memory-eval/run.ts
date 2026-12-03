@@ -77,6 +77,12 @@ const settings: MemorySettings = {
   graphiti: chosen.has("graphiti") ? readGraphitiConfig(env, warn) : undefined,
 };
 const suites = new Set(args.suite.split(","));
+if (
+  args.engines !== undefined &&
+  [...suites].some((suite) => suite !== "live" && suite !== "traffic")
+) {
+  throw new Error("--engines applies to the live and traffic suites only.");
+}
 
 const runs = Math.max(1, Number(args.runs) || 3);
 const cases = CASES.filter(
@@ -199,7 +205,7 @@ if (suites.has("live")) {
   say("## Accuracy");
   say();
   say(
-    "| Path | hit@1 | hit@3 | hit@10 | recall | precision | stale leaked | duplicate pairs per answer | lines per answer | tokens per answer |",
+    "| Path | hit@1 | hit@3 | hit@10 | recall | precision | stale leaked | duplicate pairs per answer | lines per answer | memory tokens per answer (chars ÷ 4) |",
   );
   say("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   say(accuracyRows(turn, "pre-turn recall (live budgets)")[0]);

@@ -153,6 +153,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
   /** Graphiti skips an episode id it already holds, so a resend is harmless. */
   const send = makeOutboxes({
     engine: "Graphiti",
+    destination: config.url.href,
     limit: OUTBOX_LIMIT,
     batchSize: 1,
     isItem: Schema.is(Episode),
@@ -225,6 +226,12 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     // Only a save never sent is gone by taking it back; any other needs Graphiti's own answer.
     const queued = yield* send.cancel(group, id);
     if (queued === "queued") return { removed: true } as ForgetResult;
+    if (queued === "kept") {
+      return {
+        removed: false,
+        reason: "Nuko could not take it out of its queue of writes. Try Undo again.",
+      } as ForgetResult;
+    }
     if (queued === "sending") {
       return {
         removed: false,
@@ -260,8 +267,11 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
       const saved = memory === "shared" ? episode.body.replace(SHARED_PREFIX, "") : episode.body;
       if (episode.source !== "text" || !nearDuplicate(saved, text)) continue;
       // Only a save never sent is surely gone; Graphiti may hold one it was sent.
-      if ((yield* send.cancel(group, episode.id)) === "queued") retired.push(saved);
-      else {
+      const cancelled = yield* send.cancel(group, episode.id);
+      if (cancelled === "queued") retired.push(saved);
+      else if (cancelled === "kept") {
+        failure = "Nuko could not take a queued save that repeats it out of its queue.";
+      } else {
         failure =
           "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.";
       }

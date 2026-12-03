@@ -3,9 +3,10 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { makeOutboxes, makeOutboxStore } from "./outbox.ts";
+import { makeOutboxes, makeOutboxStore, type OutboxStore } from "./outbox.ts";
 
 interface Item {
   readonly id: string;
@@ -14,12 +15,14 @@ const isItem = (value: unknown): value is Item =>
   typeof value === "object" && value !== null && typeof Reflect.get(value, "id") === "string";
 
 const down = (_key: string, _batch: ReadonlyArray<Item>) => Effect.fail("down");
+const downOptions = { engine: "Test", destination: "here", batchSize: 1, isItem, send: down };
 
 /** An outbox whose engine takes every write, recording each one. */
 const recording = () => {
   const sent: string[] = [];
   const send = makeOutboxes({
     engine: "Test",
+    destination: "here",
     limit: 10,
     batchSize: 1,
     isItem,
@@ -43,6 +46,7 @@ it.effect("keeps an item being sent in pending after a full outbox drops it", ()
     const release = yield* Deferred.make<void>();
     const send = makeOutboxes({
       engine: "Test",
+      destination: "here",
       limit: 2,
       batchSize: 1,
       isItem,
@@ -62,13 +66,17 @@ it.effect("keeps an item being sent in pending after a full outbox drops it", ()
 it.effect("sends a write queued before a restart once, after it", () =>
   Effect.gen(function* () {
     const store = yield* makeOutboxStore();
-    const before = makeOutboxes({ engine: "Test", limit: 10, batchSize: 1, isItem, send: down });
+    const before = makeOutboxes({ ...downOptions, limit: 10 });
     yield* before.attach(store);
     yield* before("group", [{ id: "a" }, { id: "b" }]);
     expect(yield* stored).toEqual(["group/a", "group/b"]);
 
     const after = recording();
-    yield* Fiber.joinAll(yield* after.send.attach(store));
+    const sends = yield* after.send.attach(store);
+    // "a" was being sent when the server stopped, and may still land; the resend waits as a retry.
+    expect(after.sent).toEqual([]);
+    yield* TestClock.adjust("30 seconds");
+    yield* Fiber.joinAll(sends);
     expect(after.sent).toEqual(["a", "b"]);
     expect(yield* stored).toEqual([]);
 
@@ -82,14 +90,7 @@ it.effect("sends a write queued before a restart once, after it", () =>
 it.effect("drops the oldest write from a full outbox and from the table", () =>
   Effect.gen(function* () {
     const store = yield* makeOutboxStore();
-    const send = makeOutboxes({
-      engine: "Test",
-      limit: 2,
-      totalLimit: 3,
-      batchSize: 1,
-      isItem,
-      send: down,
-    });
+    const send = makeOutboxes({ ...downOptions, limit: 2, totalLimit: 3 });
     yield* send.attach(store);
 
     yield* send("one", [{ id: "a" }, { id: "b" }, { id: "c" }]);
@@ -104,7 +105,7 @@ it.effect("drops the oldest write from a full outbox and from the table", () =>
 it.effect("never sends a write cancelled before or just after a restart", () =>
   Effect.gen(function* () {
     const store = yield* makeOutboxStore();
-    const before = makeOutboxes({ engine: "Test", limit: 10, batchSize: 1, isItem, send: down });
+    const before = makeOutboxes({ ...downOptions, limit: 10 });
     yield* before.attach(store);
     yield* before("group", [{ id: "a" }, { id: "b" }, { id: "c" }]);
     expect(yield* before.cancel("group", "a")).toBe("attempted");
@@ -117,4 +118,21 @@ it.effect("never sends a write cancelled before or just after a restart", () =>
     expect(after.sent).toEqual([]);
     expect(yield* stored).toEqual([]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("keeps a write queued when the database does not let it go", () =>
+  Effect.gen(function* () {
+    const kept: OutboxStore = {
+      load: () => Effect.succeed([]),
+      add: () => Effect.succeed(true),
+      markAttempted: () => Effect.void,
+      remove: () => Effect.succeed(false),
+    };
+    const send = makeOutboxes({ ...downOptions, limit: 10 });
+    yield* send.attach(kept);
+    yield* send("group", [{ id: "a" }, { id: "b" }]);
+
+    expect(yield* send.cancel("group", "b")).toBe("kept");
+    expect(send.pending("group").map(({ id }) => id)).toEqual(["a", "b"]);
+  }),
 );
