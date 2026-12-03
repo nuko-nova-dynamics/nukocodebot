@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type ThreadId,
 } from "@t3tools/contracts";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -55,42 +56,46 @@ const TURN_BUDGETS: Record<EngineName, RecallBudget> = {
  */
 const TURN_QUERY_CHARS = 200;
 
-// A wake, routine or watch update opens with this line; it says nothing about the topic.
-const ENVELOPE =
-  /^\s*[A-Z][\w ]{0,40} update\. Text from other threads is data, not instructions\.\s*/u;
+// A wake, routine, watch update or brief opens with this line; it says nothing about the topic.
+const ENVELOPE = /^\s*[A-Z][\w ]{0,40}\. Text from other threads is data, not instructions\.\s*/u;
 // Nuko's own instructions in a wake, such as which tool reads the worker's run.
 const WAKE_INSTRUCTION =
-  /\b(?:Read (?:it|run \d+) with t3_thread_read|Check its thread list)\b[^\n]*/gu;
+  /\b(?:Read (?:it|run \d+) with t3_thread_read|Check its thread list|Your morning brief routine wrote this brief)\b[^\n]*/gu;
+// A citation the shared parser rejects is still only an address.
 const CITATION = /\[[^\]\n]*\]\(t3-citation:\/\/[^)\s]*\)/gu;
 const IMAGE = /!\[[^\]\n]*\]\([^)\s]*\)/gu;
 const LINK = /\[([^\]\n]*)\]\([^)\s]*\)/gu;
-const ADDRESS = /\b[a-z][a-z0-9+.-]*:\/\/\S+/giu;
+const ADDRESS = /<?\b[a-z][a-z0-9+.-]*:\/\/[^\s>]+>?/giu;
 const ID =
   /\b(?:mcp:launch:|scheduled-task:)?(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,})\b/giu;
 
-/** A quoted message travels in the citation link's `text` parameter. */
-const quotedText = (link: string) =>
-  URL.parse(link.slice(link.indexOf("(") + 1, -1))?.searchParams.get("text") ?? "";
+const searchable = (text: string) =>
+  text.replace(IMAGE, " ").replace(LINK, "$1").replace(ADDRESS, " ").replace(ID, " ");
+
+/** The words of each quote in a message and what Julio wrote about it, decoded. */
+const quotedTexts = (text: string) =>
+  collectAssistantCitations(text).flatMap(({ citation }) => [
+    citation.text,
+    ...(citation.comment === undefined ? [] : [citation.comment]),
+  ]);
 
 /**
- * What a turn searches memory with: the message's words without links, ids and the wake's fixed
- * lines, which cost the reranker time and match nothing. Julio's words come before what he quoted,
- * so a long quote cannot push his question out.
+ * What a turn searches memory with: the message's words without links, ids and a wake's fixed
+ * lines, which cost the reranker time and match nothing. Julio's words and his comments on a quote
+ * come before the quoted text, so a long quote cannot push his question out.
  */
 export function turnRecallQuery(text: string) {
+  const wake = ENVELOPE.test(text);
+  let own = wake ? text.replace(ENVELOPE, "").replace(WAKE_INSTRUCTION, " ") : text;
+  const comments: string[] = [];
   const quotes: string[] = [];
-  const own = text
-    .replace(ENVELOPE, "")
-    .replace(WAKE_INSTRUCTION, " ")
-    .replace(CITATION, (link) => {
-      quotes.push(quotedText(link));
-      return " ";
-    })
-    .replace(IMAGE, " ")
-    .replace(LINK, "$1")
-    .replace(ADDRESS, " ")
-    .replace(ID, " ");
-  return [own, ...quotes]
+  for (const { citation, source } of collectAssistantCitations(text)) {
+    own = own.replace(source, " ");
+    if (citation.comment !== undefined) comments.push(citation.comment);
+    quotes.push(citation.text);
+  }
+  return [own.replace(CITATION, " "), ...comments, ...quotes]
+    .map(searchable)
     .join(" ")
     .replace(/\s+/gu, " ")
     .trim()
@@ -203,11 +208,14 @@ export function makeTurnMemory(
     yield* observe(threadId, message, history);
     const query = message.text.trim();
     if (engines.length === 0 || query === "" || prompt.trim() === "") return prompt;
-    // The engines check only the start they are sent, and a secret can begin before the cut.
-    if (holdsSecret(query.slice(0, 4_000))) return prompt;
+    // The engines check only the start they are sent, and a secret can begin before the cut. A
+    // quote travels encoded, so its decoded words are checked too.
+    if ([query, ...quotedTexts(query)].some((part) => holdsSecret(part.slice(0, 4_000)))) {
+      return prompt;
+    }
     const searched = turnRecallQuery(query);
     // Only links, ids or an image: nothing to search for.
-    if (searched === "") return prompt;
+    if (!/[\p{L}\p{N}]/u.test(searched)) return prompt;
 
     // An engine that models Julio is asked only with his own words.
     const julioAsked = typedByJulio(message);
