@@ -47,14 +47,25 @@ export const listOpenPromises = (sql: SqlClient.SqlClient) =>
     ORDER BY COALESCE(due, made_at) LIMIT ${OPEN_PROMISES_LIMIT}
   `;
 
-/** Open promises whose text or person holds `query`, for one past the first page. */
+/**
+ * Open promises whose text or person holds `query`, for one past the first page. Matched here, not
+ * with SQLite's LIKE, which folds only ASCII case ("álvaro" would miss "Álvaro").
+ */
 export const searchOpenPromises = (sql: SqlClient.SqlClient, query: string) => {
-  const like = `%${query.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+  const needle = query.toLocaleLowerCase();
   return sql<PromiseRow>`
-    SELECT * FROM nuko_julio_promises
-    WHERE state = 'open' AND (text LIKE ${like} ESCAPE '\\' OR who LIKE ${like} ESCAPE '\\')
-    ORDER BY COALESCE(due, made_at) LIMIT ${OPEN_PROMISES_LIMIT}
-  `;
+    SELECT * FROM nuko_julio_promises WHERE state = 'open' ORDER BY COALESCE(due, made_at)
+  `.pipe(
+    Effect.map((rows) =>
+      rows
+        .filter(
+          (row) =>
+            row.text.toLocaleLowerCase().includes(needle) ||
+            row.who.toLocaleLowerCase().includes(needle),
+        )
+        .slice(0, OPEN_PROMISES_LIMIT),
+    ),
+  );
 };
 
 /** How many are open, for the brief to say how many it was not shown. */

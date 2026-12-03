@@ -219,3 +219,20 @@ it.effect(
       assert.isAtMost(replyAll.threads[0]!.messages[0]!.to.length, 300);
     }),
 );
+
+it.effect("says when Behest skipped sent mail in a mailbox that asks Julio first", () =>
+  Effect.gen(function* () {
+    const mail = yield* readSentMail(access).pipe(
+      withBehest((request) => {
+        const { action } = bodyOf(request) as { action?: Record<string, unknown> };
+        return action?.type === "search"
+          ? executed({ threads: [], nextCursor: null, mailboxesNeedingApproval: 2 })
+          : busy(0, 0)(request);
+      }),
+    );
+    assert.include(
+      mail.notes ?? [],
+      "Sent mail in 2 mailbox(es) was skipped: reading it needs Julio's approval.",
+    );
+  }),
+);

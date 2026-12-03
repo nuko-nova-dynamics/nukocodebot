@@ -12,7 +12,12 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { guardToolFreeDispatch, markToolFreeThread, nukoToolFreeThreadStays } from "./toolFree.ts";
+import {
+  guardToolFreeDispatch,
+  markToolFreeThread,
+  nukoToolFreeSessionFlags,
+  nukoToolFreeThreadStays,
+} from "./toolFree.ts";
 
 class Refused extends Schema.TaggedError<Refused>()("Refused", {
   commandId: Schema.String,
@@ -60,9 +65,20 @@ it.effect("closes a thread that read Julio's mail to follow-ups and forks", () =
       "read Julio's mail",
     );
     yield* dispatch(message(brief, "task-brief"));
+    // The server's continuation of a run a restart cut short still reaches it.
+    yield* dispatch({
+      ...message(brief),
+      restartContinuationOfRunId: "run-brief-1",
+      creationSource: "server",
+    } as unknown as OrchestrationV2ServerCommand);
     yield* dispatch(message(other));
     yield* dispatch(fork(other));
-    assert.deepStrictEqual(passed, ["message.dispatch", "message.dispatch", "thread.fork"]);
+    assert.deepStrictEqual(passed, [
+      "message.dispatch",
+      "message.dispatch",
+      "message.dispatch",
+      "thread.fork",
+    ]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -72,5 +88,8 @@ it.effect("keeps a thread that read Julio's mail on its machine", () =>
     yield* markToolFreeThread(sql, brief, "task-brief");
     assert.isTrue(yield* nukoToolFreeThreadStays(brief));
     assert.isFalse(yield* nukoToolFreeThreadStays(other));
+    // The session fallback, used when Settings can't be read, keeps it tool-free too.
+    assert.strictEqual((yield* nukoToolFreeSessionFlags(brief)).nukoNoTools, true);
+    assert.deepStrictEqual(yield* nukoToolFreeSessionFlags(other), {});
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

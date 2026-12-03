@@ -205,6 +205,13 @@ export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: Be
         else mailNotes.push(`Sent mail was read only in part (${found.failure.message})`);
         break;
       }
+      // Behest leaves out mailboxes whose read policy asks Julio first; say so once.
+      const asking = found.success.mailboxesNeedingApproval;
+      if (page === 0 && typeof asking === "number" && asking > 0) {
+        mailNotes.push(
+          `Sent mail in ${asking} mailbox(es) was skipped: reading it needs Julio's approval.`,
+        );
+      }
       const batch = (Array.isArray(found.success.threads) ? found.success.threads : []).map(record);
       const recent = batch.filter(
         (view) => typeof view.lastMessageAt === "number" && view.lastMessageAt >= since,

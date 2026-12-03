@@ -49,6 +49,24 @@ export const isToolFreeThread = (sql: SqlClient.SqlClient, threadId: ThreadId) =
 export const NUKO_TOOL_FREE_REFUSED =
   "This thread read Julio's mail, so it stays closed: it cannot be continued, sent to another model or machine, or forked. Ask the Bot in its own chat instead.";
 
+/**
+ * The session settings a marked thread keeps when the normal lookup fails, as when Settings can't be
+ * read: no tool at all. Fails closed.
+ */
+export const nukoToolFreeSessionFlags = (threadId: ThreadId) =>
+  nukoToolFreeThreadStays(threadId).pipe(
+    Effect.map((stays) =>
+      stays
+        ? {
+            nukoStrictMcpConfig: true as const,
+            nukoBlockWorkspaceMcpJson: true as const,
+            nukoNoFolderServers: true as const,
+            nukoNoTools: true as const,
+          }
+        : {},
+    ),
+  );
+
 /** A move to another machine imports the transcript into a thread with tools. Fails closed. */
 export const nukoToolFreeThreadStays = (threadId: ThreadId) =>
   Effect.serviceOption(SqlClient.SqlClient).pipe(
@@ -59,7 +77,7 @@ export const nukoToolFreeThreadStays = (threadId: ThreadId) =>
   );
 
 /**
- * Lets a tool-free thread take only its routine's own prompt (a restart resends it too). A follow-up
+ * Lets a tool-free thread take only its routine's own prompt and the server's restart continuation. A follow-up
  * could switch it to a provider that cannot run without tools, and a fork would copy the mail into
  * a thread with them.
  */
@@ -90,7 +108,12 @@ export const guardToolFreeDispatch = Effect.fn("Nuko.guardToolFreeDispatch")(fun
             refuse(command, "Whether this thread read Julio's mail could not be checked."),
           ),
         );
-        const ownPrompt = command.type === "message.dispatch" && command.scheduledTaskId === task;
+        // Its routine's prompt, or the server's own continuation of a run a restart cut short.
+        const ownPrompt =
+          command.type === "message.dispatch" &&
+          (command.scheduledTaskId === task ||
+            (command.restartContinuationOfRunId !== undefined &&
+              command.creationSource === "server"));
         if (task !== null && !ownPrompt) {
           return yield* Effect.fail(refuse(command, NUKO_TOOL_FREE_REFUSED));
         }
