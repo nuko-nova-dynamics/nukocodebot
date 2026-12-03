@@ -34,6 +34,7 @@ import { NukoBotToolsService } from "./tag.ts";
 import { NUKO_SERVER_FAILED_STARTS_MAX } from "./resolve.ts";
 
 import { ensureMorningBriefTable } from "../morningBrief.ts";
+import { ensureVoiceCheckTable } from "../voice/check.ts";
 const claudeA = ProviderInstanceId.make("claude-a");
 const claudeB = ProviderInstanceId.make("claude-b");
 const claudeC = ProviderInstanceId.make("claude-c");
@@ -806,6 +807,7 @@ it.effect("gives a morning-brief run no MCP server, even one enabled in Settings
       const sql = yield* SqlClient.SqlClient;
       yield* ensureRoutineTables(sql);
       yield* ensureMorningBriefTable(sql);
+      yield* ensureVoiceCheckTable(sql);
       yield* sql`INSERT INTO nuko_morning_brief (id, task_id, created_at) VALUES (1, 'task-brief', '2026-12-02T00:00:00.000Z')`;
       yield* sql`
         INSERT INTO nuko_routine_runs (occurrence_id, task_id, thread_id, state, started_at)

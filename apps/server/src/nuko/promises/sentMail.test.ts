@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { readSentMail, type SentMail } from "./sentMail.ts";
+import { readDraftReplies, readSentMail, type SentMail } from "./sentMail.ts";
 
 const access = { apiBase: "https://behest.test/api", authorization: "Bearer agent-token" };
 
@@ -286,4 +286,90 @@ it.effect("reads only the last 14 days of a thread an old one's reply woke up", 
       [["thr_new", ["I'll send the deck.", "Thanks!"]]],
     );
   }),
+);
+
+const at = (iso: string) => Date.parse(iso);
+
+/** Threads with sent messages after Bots' drafts, as Behest's read-thread returns them. */
+const replies = (request: HttpClientRequest.HttpClientRequest): Response => {
+  const { action, taskId } = bodyOf(request) as {
+    action: Record<string, unknown>;
+    taskId: string;
+  };
+  if (!String(taskId).startsWith("nuko-voice-") || action.type !== "read-thread") {
+    return new Response("not a read", { status: 400 });
+  }
+  const sent = (date: string, content: string) => ({
+    isSent: true,
+    isDraft: false,
+    date: at(date),
+    body: { content },
+  });
+  const messages: Record<string, unknown[]> = {
+    // Edited: one draft, one reply after it.
+    thr_ana: [
+      { isSent: false, date: at("2026-12-01T09:00:00Z"), body: { content: "Can we meet?" } },
+      sent("2026-12-01T11:00:00Z", "Ana, thanks!\n\nJ"),
+    ],
+    // Sent as drafted.
+    thr_ben: [sent("2026-12-01T12:00:00Z", "Ben, see you at 3.")],
+    // Two sends after one draft: neither is clearly the edit of it.
+    thr_cy: [
+      sent("2026-12-01T13:00:00Z", "Cy, yes."),
+      sent("2026-12-01T14:00:00Z", "Cy, also no."),
+    ],
+    // Two drafts, one send: it answers the later draft only.
+    thr_di: [sent("2026-12-01T16:00:00Z", "Di, short version.")],
+  };
+  return executed({ messages: messages[String(action.threadId)] ?? [] });
+};
+
+it.effect("pairs each draft with what Julio sent after it, once, and skips the rest", () =>
+  Effect.gen(function* () {
+    const result = yield* readDraftReplies(access, [
+      {
+        bot: "Nico",
+        at: "2026-12-01T10:00:00.000Z",
+        thread: "thr_ana",
+        text: "Dear Ana,\nThank you very much.",
+      },
+      {
+        bot: "Nico",
+        at: "2026-12-01T11:30:00.000Z",
+        thread: "thr_ben",
+        text: "Ben, see you at 3.",
+      },
+      {
+        bot: "Nico",
+        at: "2026-12-01T12:30:00.000Z",
+        thread: "thr_cy",
+        text: "Dear Cy, yes indeed.",
+      },
+      {
+        bot: "Nico",
+        at: "2026-12-01T14:30:00.000Z",
+        thread: "thr_di",
+        text: "Di, the long version.",
+      },
+      { bot: "Scout", at: "2026-12-01T15:00:00.000Z", thread: "thr_di", text: "Di, a longer one." },
+      { bot: "Nico", at: "2026-12-01T17:00:00.000Z", thread: "thr_ana", text: "Never sent." },
+    ]);
+    assert.deepStrictEqual(
+      result.pairs.map((pair) => [pair.bot, pair.thread, pair.sent]),
+      [
+        ["Nico", "thr_ana", "Ana, thanks!\n\nJ"],
+        ["Scout", "thr_di", "Di, short version."],
+      ],
+    );
+    assert.deepStrictEqual(result.skipped, { unsent: 2, unchanged: 1, ambiguous: 1 });
+    assert.isNull(result.gap);
+  }).pipe(
+    Effect.provide(
+      Layer.succeed(HttpClient.HttpClient)(
+        HttpClient.make((request) =>
+          Effect.sync(() => HttpClientResponse.fromWeb(request, replies(request))),
+        ),
+      ),
+    ),
+  ),
 );

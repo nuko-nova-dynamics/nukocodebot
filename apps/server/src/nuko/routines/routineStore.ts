@@ -612,7 +612,8 @@ export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>
 export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ bot_thread_id: string; bot_servers: number; occurrence_id: string; brief: number }>`
     SELECT r.bot_thread_id, r.bot_servers, o.occurrence_id,
-      EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id) AS brief
+      (EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id)
+        OR EXISTS (SELECT 1 FROM nuko_voice_check v WHERE v.task_id = o.task_id)) AS brief
     FROM nuko_routine_runs o
     JOIN nuko_routines r ON r.task_id = o.task_id
     WHERE o.thread_id = ${threadId}
@@ -623,7 +624,8 @@ export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
         ? null
         : {
             botThreadId: ThreadId.make(rows[0].bot_thread_id),
-            // The morning brief gets its mail from the server and needs no tool that could act on it.
+            // The morning brief and the voice check get their mail from the server and need no tool
+            // that could act on it.
             servers:
               rows[0].brief !== 1 &&
               (!rows[0].occurrence_id.includes(":webhook:") || rows[0].bot_servers === 1),
@@ -631,13 +633,17 @@ export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
     ),
   );
 
-/** A morning-brief run's worker thread: it gets its mail from the server and no MCP server at all. */
+/**
+ * A morning-brief or voice-check run's worker thread: it gets Julio's mail from the server and no
+ * MCP server at all.
+ */
 export const isMorningBriefRun = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ brief: number }>`
     SELECT 1 AS brief
     FROM nuko_routine_runs o
-    JOIN nuko_morning_brief b ON b.task_id = o.task_id
     WHERE o.thread_id = ${threadId}
+      AND (EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id)
+        OR EXISTS (SELECT 1 FROM nuko_voice_check v WHERE v.task_id = o.task_id))
     LIMIT 1
   `.pipe(Effect.map((rows) => rows.length > 0));
 

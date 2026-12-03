@@ -13087,6 +13087,7 @@
   "aa9b5e99259e9176": "Removed from memory.",
   "1adb68686bb32c4b": ["Removed from ", ["removed"], ". Still saved: ", ["kept"]],
   "1b25a1ad9dcdcea7": ["Not removed. ", ["kept"]],
+  "b16d1bd12a7fddc5": "Mis à jour. Chaque Bot écrit ainsi désormais.",
   "fd6c23be81dcfe37": ["Mis à jour. Mémoire partagée pour chaque Bot : ", ["note"]],
   "6b5592e390c9d66e": "Mis à jour et enregistré dans la mémoire partagée pour chaque Bot.",
   "06dd7a9f979a2bcf": ["Mis à jour. Non enregistré dans la mémoire partagée : ", ["note"]],
@@ -13123,6 +13124,7 @@
     " lignes de ses instructions."
   ],
   "73a3aeb080c64c9f": "Ce que vous avez dit chaque fois :",
+  "c18207e0b9dd6f5c": "Une modification de votre profil de style, que chaque Bot suit quand il écrit pour vous.",
   "41b680486d9a3d52": "Une règle pour chaque Bot : Mettre à jour l’enregistre aussi dans la mémoire partagée.",
   "949d61be19584e51": "Shows the start of the change.",
   "01eed713ceced2ae": "Impossible de changer le modèle du Bot",

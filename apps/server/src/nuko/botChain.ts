@@ -22,6 +22,7 @@ import {
   type ThreadBotConfig,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -39,6 +40,7 @@ import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
 import { nukoHomeSkillClash } from "./botTools/resolve.ts";
+import { nukoReadVoice } from "./voice/store.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
 type ThreadCreate = Extract<OrchestrationV2Command, { readonly type: "thread.create" }>;
@@ -472,6 +474,8 @@ export const NukoMemoryReadFields = {
   ...NukoMemoryReadGoalFields,
   /** Threads you started or handed work to that you still owe Julio a result for. */
   openWork: Schema.optional(Schema.Array(NukoOpenWorkItem)),
+  /** Julio's voice: write anything he sends as his own (mail drafts, messages) this way. */
+  voice: Schema.optional(Schema.String),
   /** Your own skills, MCP servers and secrets by name. A worker gets only those you hand it. */
   tools: Schema.optional(
     Schema.Struct({
@@ -513,7 +517,9 @@ export const nukoMemoryReadChain = Effect.fn("Nuko.memoryReadChain")(function* (
   const manager = nukoReportsTo(me, roster);
   const reports = nukoDirectReports(me, roster);
   const scope = yield* McpInvocationContext.McpInvocationContext;
+  const voice = yield* nukoReadVoice();
   return {
+    voice,
     name: me.name,
     ...(me.botConfig?.named === true ? { named: true as const } : {}),
     ...(me.botConfig?.avatarPicked === true ? { avatarPicked: true as const } : {}),
