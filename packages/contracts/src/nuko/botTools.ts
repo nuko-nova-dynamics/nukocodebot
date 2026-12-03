@@ -74,6 +74,11 @@ export const nukoBotToolsEmpty = (tools: NukoBotTools | undefined): boolean =>
 export const NukoBotToolsChange = Schema.Struct({
   add: Schema.optional(NukoBotTools),
   remove: Schema.optional(NukoBotTools),
+  /**
+   * Only the server sets it: the change left out skills this home project gives, so it is refused
+   * unless the Bot's home project is still this one (null: none).
+   */
+  whenHome: Schema.optional(Schema.NullOr(NukoBotProject)),
 });
 export type NukoBotToolsChange = typeof NukoBotToolsChange.Type;
 

@@ -375,8 +375,8 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
     const chief = deferred.add(id, { add: { mcpServers: [server("behest")] } });
     yield* Effect.all(
       [
-        deferred.save(id, orchestrator.dispatch),
-        deferred.save(id, orchestrator.dispatch),
+        deferred.save(id, orchestrator.dispatch, Effect.succeed(true)),
+        deferred.save(id, orchestrator.dispatch, Effect.succeed(true)),
         t.chain(id, { toolsChange: { remove: { mcpServers: [server("linear")] } } }),
       ],
       { concurrency: "unbounded" },
@@ -403,10 +403,31 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
     const tooMany = deferred.add(id, {
       add: { mcpServers: Array.from({ length: 18 }, (_, index) => server(`extra-${index}`)) },
     });
-    yield* deferred.save(id, orchestrator.dispatch);
+    yield* deferred.save(id, orchestrator.dispatch, Effect.succeed(true));
     assert.strictEqual(tooMany.refused, "A Bot names at most 20 MCP servers.");
     assert.deepEqual(deferred.queued(id), []);
     assert.lengthOf((yield* t.configOf(id))?.tools?.mcpServers ?? [], 3);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("refuses a tools change made for a home project the Bot no longer has", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const id = named("homeless");
+    yield* t.create(id, bot);
+    const app = { environmentId: EnvironmentId.make("env:here"), projectId: ProjectId.make("app") };
+    const linear = { name: "linear", from: { kind: "nuko" as const } };
+    const refusal = yield* Effect.flip(
+      t.chain(id, { toolsChange: { add: { mcpServers: [linear] }, whenHome: app } }),
+    );
+    assert.include(
+      String((refusal as { readonly cause?: unknown }).cause),
+      "The tools change was refused: The Bot's home project changed",
+    );
+    assert.isUndefined((yield* t.configOf(id))?.tools);
+    // Made for no home, which it still has: saved.
+    yield* t.chain(id, { toolsChange: { add: { mcpServers: [linear] }, whenHome: null } });
+    assert.deepEqual((yield* t.configOf(id))?.tools, { mcpServers: [linear] });
   }).pipe(Effect.provide(layerTest)),
 );
 

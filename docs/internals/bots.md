@@ -76,7 +76,8 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   cannot wait for an idle moment, so `t3_bot_tools_update` (for the caller or a Bot that reports to
   it) queues the change in memory and tries it at once;
   [`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts) tries again when the Bot's turn
-  ends. The stored names always match the live session.
+  ends. Everything queued for a Bot saves as one command, so a turn that starts between two saves
+  cannot open with half of them. The stored names always match the live session.
   Every writer sends `toolsChange` (names to add and remove), which the orchestrator applies to the
   set saved at that moment under the thread's command lock. Never write a whole set computed from an
   earlier read: a Bot's own save landing between that read and the write was lost that way, and no

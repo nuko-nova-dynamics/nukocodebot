@@ -12,6 +12,7 @@ import {
   nukoNotificationsRefusal,
   nukoReportsTo,
   nukoRestoreRepair,
+  nukoSameProject,
   NukoOpenWorkItem,
   type NukoBotTools,
   type OrchestrationV2AppThread,
@@ -105,6 +106,18 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
       !nukoSameTools(thread.botConfig.tools, update.toolsBase)
     )
       return yield* Effect.fail("A newer edit saved this Bot's tools.");
+  }
+  const whenHome = update.toolsChange?.whenHome;
+  if (whenHome !== undefined) {
+    const home = thread.botConfig.homeProject;
+    if (
+      whenHome === null
+        ? home !== undefined
+        : home === undefined || !nukoSameProject(home, whenHome)
+    )
+      return yield* refusedForGood(
+        "The Bot's home project changed while its tools were being changed. Check its tools and try again.",
+      );
   }
   // The set this update leaves. `toolsChange` is read against the saved names here, under the
   // thread's command lock, so it never undoes a change saved a moment earlier.

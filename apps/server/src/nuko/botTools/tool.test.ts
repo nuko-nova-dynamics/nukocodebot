@@ -3,6 +3,7 @@ import {
   applyNukoBotChainUpdate,
   EnvironmentId,
   type NukoBotTools,
+  ProjectId,
   ProviderInstanceId,
   RunId,
   type ThreadBotConfig,
@@ -33,6 +34,12 @@ const sentry = { name: "sentry", from: { kind: "nuko" } } as const;
 const bot = (fields: Partial<ThreadBotConfig>) =>
   ({ enabled: true, muteChildren: false, ...fields }) as ThreadBotConfig;
 
+/** The Bot chain updates the orchestrator saved, in order. */
+const sentChanges = (orchestration: ReturnType<typeof makeOrchestration>) =>
+  orchestration.dispatched.map((command) =>
+    command.type === "thread.metadata.update" ? command.nukoBotChain : undefined,
+  );
+
 const WAIT = "Stop the Bot's current turn, then change its skills and tools.";
 type Moment =
   | "before the chief reads the report"
@@ -49,6 +56,9 @@ const chain = (
     /** After a read of the report has taken its copy, so the reader holds the older one. */
     readonly onReportRead?: () => Effect.Effect<void>;
     readonly onRefused?: () => Effect.Effect<void>;
+    /** While the tool looks up where each name is, before it validates and saves. */
+    readonly onPlace?: () => Effect.Effect<void>;
+    readonly placed?: (tools: NukoBotTools) => unknown;
   } = {},
 ) => {
   const orchestration = makeOrchestration();
@@ -66,6 +76,14 @@ const chain = (
       if (command.type !== "thread.metadata.update" || command.nukoBotChain === undefined)
         return Effect.die("Only tool changes are sent here.");
       const thread = orchestration.threads.get(command.threadId)!;
+      if (thread.deletedAt !== null)
+        return Effect.fail(
+          new Orchestrator.OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Thread ${command.threadId} is deleted.`,
+          }),
+        );
       if (thread.activeRunId !== null && nukoHomeSessionsEnd(thread as never, command.nukoBotChain))
         return (hooks.onRefused?.() ?? Effect.void).pipe(
           Effect.andThen(
@@ -97,7 +115,16 @@ const chain = (
     dispatch,
   });
   const service = Layer.mock(NukoBotToolsService)({
-    placeNames: (tools: NukoBotTools) => Effect.succeed({ tools, moved: [], ambiguous: null }),
+    placeNames: (tools: NukoBotTools) =>
+      (hooks.onPlace?.() ?? Effect.void).pipe(
+        Effect.as(
+          (hooks.placed?.(tools) ?? { tools, moved: [], ambiguous: null }) as {
+            tools: NukoBotTools;
+            moved: [];
+            ambiguous: null;
+          },
+        ),
+      ),
     inspect: () =>
       Effect.succeed({
         environmentId: here,
@@ -113,11 +140,14 @@ const chain = (
     botThreadId: ThreadId | undefined,
     action: "add" | "remove" = "add",
     server = "behest",
+    names: Partial<Parameters<typeof nukoBotToolsUpdateAction>[0]> = {
+      mcpServers: [{ name: server, from: "nuko" }],
+    },
   ) =>
     nukoBotToolsUpdateAction({
       action,
       ...(botThreadId === undefined ? {} : { botThreadId }),
-      mcpServers: [{ name: server, from: "nuko" }],
+      ...names,
     }).pipe(
       Effect.provideService(McpInvocationContext.McpInvocationContext, {
         environmentId: here,
@@ -144,7 +174,7 @@ const chain = (
   const settle = (threadId: ThreadId) =>
     Effect.suspend(() => {
       orchestration.threads.get(threadId)!.activeRunId = null;
-      return deferred.save(threadId, dispatch);
+      return deferred.save(threadId, dispatch, Effect.succeed(true));
     });
   return { orchestration, update, provide, deferred, settle };
 };
@@ -227,16 +257,113 @@ describe("t3_bot_tools_update with botThreadId", () => {
           mcpServers: [sentry, behest],
         });
         assert.deepStrictEqual(deferred.queued(reportId), []);
-        // Each change was saved once, as its names alone.
+        // Each change was saved once, as its names alone; a turn end saves all that waited at once.
         assert.deepStrictEqual(
-          orchestration.dispatched.map((command) =>
-            command.type === "thread.metadata.update" ? command.nukoBotChain : undefined,
-          ),
-          [
-            { toolsChange: { add: { mcpServers: [sentry] } } },
-            { toolsChange: { add: { mcpServers: [behest] } } },
-          ],
+          sentChanges(orchestration),
+          moment === "as its save is refused"
+            ? [{ toolsChange: { add: { mcpServers: [sentry, behest] } } }]
+            : [
+                { toolsChange: { add: { mcpServers: [sentry] } } },
+                { toolsChange: { add: { mcpServers: [behest] } } },
+              ],
         );
+      }),
+    );
+  });
+
+  it.effect("saves an add and a later remove that waited as one change, so no turn has it", () => {
+    const { orchestration, update, provide, deferred, settle } = chain();
+    orchestration.threads.get(reportId)!.activeRunId = RunId.make("run-report");
+    return provide(
+      Effect.gen(function* () {
+        const added = yield* update(chiefId, reportId);
+        const removed = yield* update(chiefId, reportId, "remove");
+        assert.isTrue(added.appliesAfterThisTurn);
+        // Together they change nothing, so the one save goes through at once, busy or not.
+        assert.isUndefined(removed.appliesAfterThisTurn);
+        yield* settle(reportId);
+        // One command, which never adds behest, so no turn ever has it.
+        assert.deepStrictEqual(sentChanges(orchestration), [
+          { toolsChange: { remove: { mcpServers: [behest] } } },
+        ]);
+        assert.isUndefined(orchestration.threads.get(reportId)?.botConfig?.tools);
+        assert.deepStrictEqual(deferred.queued(reportId), []);
+      }),
+    );
+  });
+
+  it.effect("checks the limit on the tools and waiting changes it read together", () => {
+    const servers = Array.from({ length: 20 }, (_, index) => ({
+      name: index === 0 ? "sentry" : `server-${index}`,
+      from: { kind: "nuko" as const },
+    }));
+    // The report's own removal of sentry waited; its turn ends while the chief looks behest up.
+    const world: ReturnType<typeof chain> = chain({ onPlace: () => world.settle(reportId) });
+    const { orchestration, update, provide, deferred } = world;
+    const report = orchestration.threads.get(reportId)!;
+    report.botConfig = { ...report.botConfig!, tools: { mcpServers: servers } };
+    report.activeRunId = RunId.make("run-report");
+    return provide(
+      Effect.gen(function* () {
+        // Queued directly, as the report's own call does while its turn runs.
+        deferred.add(reportId, { remove: { mcpServers: [sentry] } });
+        const result = yield* update(chiefId, reportId);
+        assert.isUndefined(result.appliesAfterThisTurn);
+        const saved = orchestration.threads.get(reportId)?.botConfig?.tools?.mcpServers ?? [];
+        assert.lengthOf(saved, 20);
+        assert.deepStrictEqual(saved.at(-1), behest);
+        assert.isFalse(saved.some((server) => server.name === "sentry"));
+      }),
+    );
+  });
+
+  it.effect("saves a skill left to the home project only while that is still its home", () => {
+    const home = { environmentId: here, projectId: ProjectId.make("project:app") };
+    const fromHome = { kind: "project", project: home } as const;
+    const { orchestration, update, provide } = chain({
+      // deploy was named from the machine, and only the home project has it.
+      placed: () => ({
+        tools: { skills: [{ name: "deploy", from: fromHome }] },
+        moved: [
+          {
+            kind: "skill",
+            name: "deploy",
+            from: fromHome,
+            where: "It is not in this machine; it is in project app",
+            note: "It is not in this machine; it is in project app, so it is saved from there.",
+          },
+        ],
+        ambiguous: null,
+      }),
+    });
+    const report = orchestration.threads.get(reportId)!;
+    report.botConfig = { ...report.botConfig!, homeProject: home };
+    return provide(
+      Effect.gen(function* () {
+        yield* update(chiefId, reportId, "add", "unused", {
+          skills: [{ name: "deploy", from: "machine" }],
+        });
+        // No pick is saved, and the save names the home it relied on; the orchestrator refuses it
+        // if the home changed since (botChain.test.ts).
+        assert.deepStrictEqual(sentChanges(orchestration), [{ toolsChange: { whenHome: home } }]);
+        assert.isUndefined(orchestration.threads.get(reportId)?.botConfig?.tools);
+      }),
+    );
+  });
+
+  it.effect("refuses a change to a report deleted while it was being made, and drops it", () => {
+    const world: ReturnType<typeof chain> = chain({
+      onPlace: () =>
+        Effect.sync(() => {
+          world.orchestration.threads.get(reportId)!.deletedAt = "2026-12-03T00:00:00.000Z";
+        }),
+    });
+    const { update, provide, deferred } = world;
+    return provide(
+      Effect.gen(function* () {
+        const refused = yield* Effect.flip(update(chiefId, reportId));
+        assert.strictEqual(refused.message, `Bot ${reportId} no longer exists.`);
+        assert.deepStrictEqual(deferred.queued(reportId), []);
       }),
     );
   });

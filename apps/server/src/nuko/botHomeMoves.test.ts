@@ -29,6 +29,7 @@ const bot = (id: string, projectId?: ProjectId) =>
   ({
     id: ThreadId.make(id),
     lineage: { parentThreadId: null },
+    deletedAt: null,
     botConfig: {
       enabled: true,
       muteChildren: false,

@@ -69,10 +69,17 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
     );
   // A tool change made while a Bot was in a turn is saved once it has none.
   const deferredTools = yield* NukoDeferredBotTools;
+  const present = (threadId: ThreadId) =>
+    projections.findThread(threadId).pipe(
+      Effect.map((thread) => nukoIsBot(thread, true) && thread.deletedAt === null),
+      Effect.orElseSucceed(() => true),
+    );
   const applyTools = (threadId: ThreadId) =>
     deferredTools.queued(threadId).length === 0
       ? Effect.void
-      : deferredTools.save(threadId, dispatch).pipe(Effect.ignoreCause({ log: true }));
+      : deferredTools
+          .save(threadId, dispatch, present(threadId))
+          .pipe(Effect.ignoreCause({ log: true }));
   const onRunSettled = (event: MilestoneEvent) =>
     event.type !== "thread.run_settled" || event.threadId === null
       ? Effect.void
