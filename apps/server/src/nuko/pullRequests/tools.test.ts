@@ -204,6 +204,7 @@ it.effect(
         "run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef",
       );
       assert.include(queued.next, 'watch_pull_request on it with until "merged"');
+      assert.include(queued.next, "already merged, run that recheck right away");
 
       const down = yield* nukoBotMergeRecheckAction(recheck).pipe(
         Effect.provideService(NukoGh, {
@@ -261,5 +262,27 @@ it.effect("flags a base force-pushed back between the check and the merge", () =
     assert.isNull(result.landedCount);
     assert.include(result.next, "force-pushed after the check");
     assert.notInclude(result.next, "these commits landed");
+  }),
+);
+
+it.effect("keeps a merge GitHub confirmed before it named the merge commit", () =>
+  Effect.gen(function* () {
+    const result = yield* run((args) => {
+      if (args[1] === "repos/acme/web/pulls/88") {
+        return JSON.stringify({
+          merged: true,
+          merge_commit_sha: null,
+          commits: 1,
+          base: { ref: "main" },
+          head: { sha: HEAD },
+        });
+      }
+      throw new Error(`unexpected gh ${args.join(" ")}`);
+    });
+    assert.isTrue(result.merged);
+    assert.isNull(result.mergeCommit);
+    assert.isNull(result.baseMoved);
+    assert.include(result.next, "GitHub did not return the merge commit");
+    assert.notInclude(result.next, "watch_pull_request");
   }),
 );

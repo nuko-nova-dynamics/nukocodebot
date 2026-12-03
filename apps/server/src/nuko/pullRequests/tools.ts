@@ -228,7 +228,7 @@ export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(funct
   if (!shown.merged) {
     return {
       ...shown,
-      next: 'It has not merged yet; it may be in a merge queue. Report it not merged, call watch_pull_request on it with until "merged", and when it merges run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef.',
+      next: 'It has not merged yet; it may be in a merge queue. Report it not merged, call watch_pull_request on it with until "merged", and when it merges run t3_bot_merge_recheck again with the same headSha, baseSha and baseRef. If the watch answers that it already merged, run that recheck right away.',
     };
   }
   if (intoCheckedBranch === false) {

@@ -67,7 +67,7 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   const mergeCommit = text(pull.merge_commit_sha);
   const mergedInto = text(record(pull.base).ref) || null;
   const mergedHead = SHA.test(text(record(pull.head).sha)) ? text(record(pull.head).sha) : null;
-  if (pull.merged !== true || !SHA.test(mergeCommit)) {
+  if (pull.merged !== true) {
     return {
       merged: false,
       mergeCommit: null,
@@ -84,7 +84,7 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
   // Retargeted after the check, even to a branch since made the default: outside the approval.
   const result = {
     merged: true,
-    mergeCommit,
+    mergeCommit: SHA.test(mergeCommit) ? mergeCommit : null,
     mergedInto,
     intoCheckedBranch: mergedInto === input.baseRef,
     baseMoved: null,
@@ -97,6 +97,8 @@ export const mergeRecheck = Effect.fn("Nuko.mergeRecheck")(function* (input: {
     baseRewritten: false,
   } satisfies MergeRecheck;
 
+  // GitHub can report a merge before it names the merge commit: merged, base unknown.
+  if (result.mergeCommit === null) return result;
   // The merge and its head are confirmed; a failed read here leaves only the base unknown.
   const commit = yield* json(["api", `repos/${owner}/${repo}/commits/${mergeCommit}`]).pipe(
     Effect.option,
