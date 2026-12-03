@@ -88,6 +88,7 @@ import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { NUKO_BRANCH_NAME_TIMEOUT } from "../nuko/branchNameTimeout.ts"; // nuko:
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -4105,7 +4106,7 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
         }),
       );
       yield* Deferred.await(branchNameStarted);
-      yield* TestClock.adjust("20 seconds");
+      yield* TestClock.adjust(NUKO_BRANCH_NAME_TIMEOUT); // nuko:
       yield* tracker.stream(launched.threadId).pipe(
         Stream.filter((snapshot) => snapshot?.phase === "done"),
         Stream.runHead,
@@ -4115,7 +4116,7 @@ it.effect("starts the agent on the temporary branch when branch naming hangs", (
       const notice = projection.turnItems.find((item) => item.type === "system_notice");
       assert.include(
         notice?.type === "system_notice" ? notice.message : "",
-        `stays ${projection.thread.branch}. Text generation failed in generateBranchName: Timed out after 20 seconds.`,
+        `stays ${projection.thread.branch}. Text generation failed in generateBranchName: Timed out after ${NUKO_BRANCH_NAME_TIMEOUT}.`, // nuko:
       );
     }).pipe(Effect.provide(harness.layer));
   }),
