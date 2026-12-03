@@ -70,32 +70,6 @@ const settings: MemorySettings = {
 };
 const suites = new Set(args.suite.split(","));
 
-/**
- * Searching a Graphiti graph builds its missing indexes, so the live suites run only when every
- * graph they could search (each eval Bot's, the shared one, and the chief's mapped Bots') has them.
- */
-function readOnlySettings(): MemorySettings {
-  if (settings.graphiti === undefined) return settings;
-  const bots = new Set([...Object.values(BOTS), ...(settings.hindsight?.bots.keys() ?? [])]);
-  const groups = [
-    "nuko-shared",
-    ...[...bots].map((bot) => `nuko-bot-${bot.replace(/[^A-Za-z0-9_-]/gu, "-")}`.slice(0, 100)),
-  ];
-  const changed = graphsSearchWouldChange(groups);
-  if (changed === undefined) {
-    say(
-      "Graphiti is left out: its graph store is not on this machine, so the eval cannot check that a search would only read.",
-    );
-    return { ...settings, graphiti: undefined };
-  }
-  if (changed.length > 0) {
-    throw new Error(
-      `A search would build indexes in these Graphiti graphs: ${changed.join(", ")}. Nothing was searched.`,
-    );
-  }
-  return settings;
-}
-const liveSettings = suites.has("live") || suites.has("traffic") ? readOnlySettings() : settings;
 const runs = Math.max(1, Number(args.runs) || 3);
 const cases = CASES.filter(
   ({ id }) => args.case === undefined || args.case.split(",").includes(id),
@@ -163,6 +137,34 @@ function accuracyRows(samples: ReadonlyArray<TurnSample>, label: string) {
     `| ${label} | ${pct(hitAt(1))} | ${pct(hitAt(3))} | ${pct(hitAt(10))} | ${pct(mean(answerable.flat().map((sample) => sample.score.recall ?? 0)))} | ${pct(mean(all.flatMap((sample) => (sample.score.precision === undefined ? [] : [sample.score.precision]))))} | ${staleCases.length} of ${[...byCase.values()].filter((list) => (CASES.find(({ id }) => id === list[0]!.caseId)?.stale ?? []).length > 0).length} | ${mean(all.map((sample) => sample.score.duplicatePairs)).toFixed(2)} | ${mean(all.map((sample) => sample.score.lines)).toFixed(1)} |`,
   ];
 }
+
+/**
+ * Searching a Graphiti graph builds its missing indexes, so the live suites run only when every
+ * graph they could search (each eval Bot's, the shared one, and the chief's mapped Bots') has them.
+ */
+async function readOnlySettings(): Promise<MemorySettings> {
+  if (settings.graphiti === undefined) return settings;
+  const bots = new Set([...Object.values(BOTS), ...(settings.hindsight?.bots.keys() ?? [])]);
+  const groups = [
+    "nuko-shared",
+    ...[...bots].map((bot) => `nuko-bot-${bot.replace(/[^A-Za-z0-9_-]/gu, "-")}`.slice(0, 100)),
+  ];
+  const changed = await graphsSearchWouldChange(groups, settings.graphiti.url);
+  if (changed === undefined) {
+    say(
+      "Graphiti is left out: its graph store is not on this machine, so the eval cannot check that a search would only read.",
+    );
+    return { ...settings, graphiti: undefined };
+  }
+  if (changed.length > 0) {
+    throw new Error(
+      `A search would build indexes in these Graphiti graphs: ${changed.join(", ")}. Nothing was searched.`,
+    );
+  }
+  return settings;
+}
+const liveSettings =
+  suites.has("live") || suites.has("traffic") ? await readOnlySettings() : settings;
 
 if (suites.has("live")) {
   const engines = memoryEngines(liveSettings);

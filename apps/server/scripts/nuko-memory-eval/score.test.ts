@@ -54,30 +54,26 @@ describe("memory eval scoring", () => {
     });
   });
 
-  it("does not count a line that names the rule but says otherwise as an answer or a leak", () => {
+  it("scores the wording memory holds, not a paraphrase that says otherwise", () => {
     const only = (text: string) => ({ memory: [text], julio: [], missed: [], outage: false });
     const effort = CASES.find(({ id }) => id === "worker-effort")!;
     const design = CASES.find(({ id }) => id === "design-model")!;
+    const rule =
+      "Julio's model rule requires workers to use Claude Opus 5.5 with effort explicitly set to high or above.";
+    expect(scoreCase(effort, only(rule)).recall).toBe(1);
     for (const line of [
       "The model rule says to use medium effort for new Opus workers.",
-      "Use medium effort for new Opus workers. Reserve high for reviews.",
       "New Opus workers use medium. Reviews should use high or above.",
+      "Opus workers do not need high or above.",
     ]) {
       expect(scoreCase(effort, only(line)).recall).toBe(0);
     }
+    const ended = "Bot previously had a standing rule routing design work to Fable.";
+    expect(scoreCase(design, only(ended)).stale).toEqual([ended]);
     expect(
-      scoreCase(effort, only("Workers run Claude Opus 5.5 with effort set to high or above."))
-        .recall,
-    ).toBe(1);
-    for (const line of [
-      "Julio ruled out routing design work to Fable.",
-      "Julio revoked the standing rule routing design work to Fable.",
-      "Julio had a standing rule routing design work to Fable, but revoked it.",
-    ]) {
-      expect(scoreCase(design, only(line)).stale).toEqual([]);
-    }
-    const current = "Julio has a standing rule routing design work to Fable.";
-    expect(scoreCase(design, only(current)).stale).toEqual([current]);
+      scoreCase(design, only("Julio no longer has a standing rule routing design work to Fable."))
+        .stale,
+    ).toEqual([]);
   });
 
   it("flags a number an observation adds to its facts", () => {

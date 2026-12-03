@@ -5,6 +5,7 @@
  * query. Paths default to the memory host's layout in scripts/nuko/README.md.
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -42,26 +43,80 @@ export function graphQuery(graph: string, query: string): string[] {
   ).split("\n");
 }
 
-// graphiti-core 0.32.1 builds 9 indexes in each graph, and builds any that are missing when its
-// driver opens the graph, a search included.
-const GRAPHITI_INDEXES = 9;
+// The indexes graphiti-core 0.32.1 builds in each graph; its driver builds any that are missing
+// when it opens the graph, a search included. A different set fails closed.
+const GRAPHITI_INDEXES = [
+  "Community uuid:RANGE name:FULLTEXT group_id:FULLTEXT",
+  "Entity uuid:RANGE group_id:RANGE group_id:FULLTEXT name:RANGE name:FULLTEXT created_at:RANGE summary:FULLTEXT",
+  "Episodic uuid:RANGE group_id:RANGE group_id:FULLTEXT created_at:RANGE valid_at:RANGE content:FULLTEXT source:FULLTEXT source_description:FULLTEXT",
+  "Saga uuid:RANGE group_id:RANGE name:RANGE",
+  "HAS_EPISODE uuid:RANGE group_id:RANGE",
+  "HAS_MEMBER uuid:RANGE",
+  "MENTIONS uuid:RANGE group_id:RANGE",
+  "NEXT_EPISODE uuid:RANGE group_id:RANGE",
+  "RELATES_TO uuid:RANGE group_id:RANGE group_id:FULLTEXT name:RANGE name:FULLTEXT created_at:RANGE expired_at:RANGE valid_at:RANGE invalid_at:RANGE fact:FULLTEXT",
+].map(canonicalIndex);
+
+/** One index row as "Label prop:TYPE ...", sorted, so field order does not matter. */
+function canonicalIndex(row: string) {
+  const [label = "", ...fields] = row.split(" ");
+  return [label, ...fields.toSorted()].join(" ");
+}
+
+function graphIndexes(group: string) {
+  const lines = graphQuery(group, "CALL db.indexes() YIELD label, types RETURN label, types");
+  const rows: string[] = [];
+  for (let index = 2; index + 1 < lines.length; index += 2) {
+    const label = lines[index]!.trim();
+    if (label === "" || label.startsWith("Cached execution")) break;
+    const fields = [...lines[index + 1]!.matchAll(/(\w+): \[([A-Z, ]+)\]/gu)].flatMap(
+      ([, field, types]) => types!.split(", ").map((type) => `${field}:${type}`),
+    );
+    rows.push(canonicalIndex([label, ...fields].join(" ")));
+  }
+  return rows.toSorted();
+}
 
 /**
- * The graphs among `groups` that a search would change: absent, or without all their indexes.
- * Undefined when the graph store is not on this machine and cannot be checked.
+ * The graphs among `groups` that a search would change: absent, or without exactly Graphiti's
+ * indexes. Undefined when this machine's graph store is not the one `graphitiUrl` searches.
  */
-export function graphsSearchWouldChange(groups: ReadonlyArray<string>): string[] | undefined {
+export async function graphsSearchWouldChange(
+  groups: ReadonlyArray<string>,
+  graphitiUrl: URL,
+): Promise<string[] | undefined> {
   if (!NodeFS.existsSync(REDIS_CLI) || !NodeFS.existsSync(FALKOR_SOCKET)) return undefined;
+  // Only this machine's Graphiti service, on this socket, is checked here.
+  const local = new Set(
+    Object.values(NodeOS.networkInterfaces()).flatMap((entries) =>
+      (entries ?? []).map(({ address }) => address),
+    ),
+  );
+  const addresses = await NodeDnsPromises.lookup(graphitiUrl.hostname, { all: true }).catch(
+    () => [],
+  );
+  if (addresses.length === 0 || !addresses.every(({ address }) => local.has(address))) {
+    return undefined;
+  }
+  const serviceEnv = NodePath.join(MEMORY, "graphiti.env");
+  const socketLine = NodeFS.existsSync(serviceEnv)
+    ? NodeFS.readFileSync(serviceEnv, "utf8")
+        .split("\n")
+        .find((line) => line.startsWith("GRAPHITI_FALKORDB_SOCKET="))
+    : undefined;
+  if (
+    socketLine?.slice("GRAPHITI_FALKORDB_SOCKET=".length).replace(/^"|"$/gu, "") !== FALKOR_SOCKET
+  ) {
+    return undefined;
+  }
+  const expected = GRAPHITI_INDEXES.toSorted().join("\n");
   const listed = new Set(
     NodeChildProcess.execFileSync(REDIS_CLI, ["-s", FALKOR_SOCKET, "GRAPH.LIST"], {
       encoding: "utf8",
     }).split("\n"),
   );
   return groups.filter(
-    (group) =>
-      !listed.has(group) ||
-      Number(graphQuery(group, "CALL db.indexes() YIELD label RETURN count(label)")[1] ?? 0) <
-        GRAPHITI_INDEXES,
+    (group) => !listed.has(group) || graphIndexes(group).join("\n") !== expected,
   );
 }
 
