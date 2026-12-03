@@ -47,8 +47,12 @@ export interface MergeGateInput {
   /** The commit the approving Codex round reviewed, and the branch it was compared against. */
   readonly reviewedSha: string;
   readonly reviewedBase: string;
-  /** Blocker and should findings still open after the last review round. */
-  readonly openFindings: number;
+  /** Blocker findings still open after the last review round. */
+  readonly openBlockers: number;
+  /** Should findings still open after the last review round. */
+  readonly openShould: number;
+  /** The last review round: 1 reviews the change, 2 only verifies round 1's fixes. */
+  readonly reviewRound: number;
   readonly proof: MergeProof;
 }
 
@@ -71,11 +75,41 @@ export interface MergeGateResult {
 
 type Area = "auth" | "billing" | "DNS" | "database schema" | "production config";
 
-// Whole words of a path, camelCase split, so "CodexChatGptAuth.ts" holds "auth". A false match
-// only sends the pull request to Julio.
-const AREA_WORDS: ReadonlyArray<{ readonly area: Area; readonly words: ReadonlySet<string> }> = [
+// Explicit files first: CI, env files, unit files, deploy and app build settings, schema files.
+const AREA_FILES: ReadonlyArray<{ readonly area: Area; readonly pattern: RegExp }> = [
+  // CI and build automation run with the repository's secrets and publish its releases.
+  { area: "production config", pattern: /(^|\/)\.(github|circleci|buildkite|gitlab-ci)(\/|\.|$)/ },
+  { area: "production config", pattern: /(^|\/)\.env(\.|$)/ },
+  { area: "production config", pattern: /\.(service|timer|socket)$|(^|\/)render\.ya?ml$/ },
+  // An app's build, signing and update settings ship to every installed copy.
+  {
+    area: "production config",
+    pattern:
+      /(^|\/)(app\.config\.(ts|js|mjs|cjs|json)|app\.json|eas\.json|info\.plist|androidmanifest\.xml|[^/]*\.entitlements|[^/]*\.xcconfig|build\.gradle(\.kts)?)$/,
+  },
+  {
+    area: "production config",
+    pattern:
+      /(^|\/)(dockerfile(\.[^/]*)?|[^/]*\.dockerfile|(docker-)?compose(\.[^/]*)?\.ya?ml|fly\.toml|vercel\.json|netlify\.toml|railway\.(json|toml)|wrangler\.(toml|json|jsonc)|procfile)$|\.tf(vars)?$/,
+  },
+  {
+    area: "database schema",
+    pattern: /\.(sql|prisma)$|(^|\/)convex\/schema\.ts$|(^|\/)drizzle\.config\.[cm]?[jt]s$/,
+  },
+  { area: "DNS", pattern: /\.zone$/ },
+];
+
+// Directory names, and words of a file's own name (camelCase split, so "CodexChatGptAuth.ts"
+// holds "auth"). Only unambiguous words: common ones ("session", "domain", "policy", "env")
+// flagged ordinary code.
+const AREA_NAMES: ReadonlyArray<{
+  readonly area: Area;
+  readonly dirs: ReadonlySet<string>;
+  readonly words: ReadonlySet<string>;
+}> = [
   {
     area: "auth",
+    dirs: new Set(["auth", "oauth", "authentication", "authorization", "login", "sso", "secrets"]),
     words: new Set([
       "auth",
       "oauth",
@@ -89,117 +123,72 @@ const AREA_WORDS: ReadonlyArray<{ readonly area: Area; readonly words: ReadonlyS
       "logout",
       "signin",
       "signup",
-      "session",
-      "sessions",
       "password",
       "passwd",
       "credential",
       "credentials",
       "secret",
       "secrets",
-      "token",
-      "tokens",
-      "permission",
-      "permissions",
-      "access",
-      "acl",
-      "rbac",
+      "keychain",
       "sso",
       "saml",
       "jwt",
-      "clerk",
-      "keychain",
+      "rbac",
+      "acl",
+      // Pairing grants a device access; access files decide who may read or run what.
       "pairing",
-      "guard",
-      "guards",
-      "policy",
-      "policies",
-      "security",
+      "access",
     ]),
   },
   {
     area: "billing",
+    dirs: new Set(["billing", "payment", "payments", "stripe", "revenuecat", "paddle", "storekit"]),
     words: new Set([
       "billing",
       "payment",
       "payments",
-      "checkout",
       "stripe",
       "invoice",
       "invoices",
-      "subscription",
-      "subscriptions",
       "revenuecat",
       "paddle",
-      "pricing",
+      "storekit",
       "entitlement",
       "entitlements",
       "purchase",
       "purchases",
-      "storekit",
     ]),
   },
   {
     area: "DNS",
-    words: new Set([
-      "dns",
-      "cname",
-      "nameserver",
-      "nameservers",
-      "zonefile",
-      "domain",
-      "domains",
-      "route53",
-      "cloudflare",
-    ]),
+    dirs: new Set(["dns"]),
+    words: new Set(["dns", "cname", "nameserver", "nameservers", "zonefile", "route53"]),
   },
   {
     area: "database schema",
-    words: new Set([
-      "migration",
-      "migrations",
-      "migrate",
-      "schema",
-      "schemas",
-      "prisma",
-      "drizzle",
-      "sql",
-    ]),
+    dirs: new Set(["migration", "migrations", "prisma", "drizzle"]),
+    words: new Set(["migration", "migrations"]),
   },
   {
     area: "production config",
-    words: new Set([
+    dirs: new Set([
+      "infra",
       "deploy",
       "deployment",
       "deployments",
-      "infra",
       "terraform",
       "k8s",
       "kubernetes",
       "helm",
-      "dockerfile",
-      "docker",
-      "compose",
-      "fly",
-      "vercel",
-      "netlify",
-      "railway",
-      "wrangler",
-      "procfile",
-      "eas",
       "systemd",
       "launchd",
-      "env",
-      "production",
-      "prod",
-      "release",
-      "releases",
     ]),
+    words: new Set(),
   },
 ];
 
-const pathWords = (path: string) =>
-  path
+const nameWords = (name: string) =>
+  name
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .toLowerCase()
@@ -208,23 +197,17 @@ const pathWords = (path: string) =>
 
 export const nukoSensitiveArea = (path: string): Area | null => {
   const lower = path.toLowerCase();
-  // CI and build automation run with the repository's secrets and publish its releases.
-  if (/(^|\/)\.(github|circleci|buildkite|gitlab-ci)(\/|\.|$)/.test(lower)) {
-    return "production config";
-  }
-  if (/(^|\/)\.env(\.|$)/.test(lower)) return "production config";
-  // Unit files and host configs; their names are too common as words ("service.ts", "renderRow").
-  if (/\.(service|timer|socket)$|(^|\/)render\.ya?ml$/.test(lower)) return "production config";
-  // An app's build, signing and update settings ship to every installed copy.
-  if (
-    /(^|\/)(app\.config\.(ts|js|mjs|cjs|json)|app\.json|eas\.json|info\.plist|androidmanifest\.xml|[^/]*\.entitlements|[^/]*\.xcconfig|build\.gradle(\.kts)?)$/.test(
-      lower,
-    )
-  ) {
-    return "production config";
-  }
-  const words = pathWords(path);
-  return AREA_WORDS.find(({ words: area }) => words.some((word) => area.has(word)))?.area ?? null;
+  const file = AREA_FILES.find(({ pattern }) => pattern.test(lower));
+  if (file !== undefined) return file.area;
+  const segments = path.split("/");
+  const dirs = segments.slice(0, -1).map((dir) => dir.toLowerCase());
+  const words = nameWords(segments.at(-1) ?? "");
+  return (
+    AREA_NAMES.find(
+      (area) =>
+        dirs.some((dir) => area.dirs.has(dir)) || words.some((word) => area.words.has(word)),
+    )?.area ?? null
+  );
 };
 
 const PASSING = new Set(["success", "neutral", "skipped"]);
@@ -295,8 +278,15 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       `Codex reviewed ${input.reviewedSha.slice(0, 12) || "no commit"}, but the pull request is at ${input.headSha.slice(0, 12) || "an unknown commit"}.`,
     );
   }
-  if (input.openFindings > 0) {
-    reasons.push(`${input.openFindings} blocker or should finding(s) are still open.`);
+  if (input.openBlockers > 0) {
+    reasons.push(`${input.openBlockers} blocker finding(s) are still open.`);
+  }
+  // Should findings get one fix round; round 2 only verifies, so what it leaves open never holds a
+  // merge.
+  if (input.openShould > 0 && input.reviewRound < 2) {
+    reasons.push(
+      `${input.openShould} should finding(s) from round ${input.reviewRound} are still open: fix them once, then have round 2 verify the fixes.`,
+    );
   }
   // A policy's local checks are always required: a passing status can come from a review bot or
   // a deploy, which runs no tests, and a deploy status on the base can even make it look like CI.

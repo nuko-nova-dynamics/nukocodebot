@@ -35,7 +35,8 @@ const Proof = Schema.Struct({
 const MergeCheckParameters = Schema.Struct({
   pullRequestUrl: Text,
   codexApproved: Schema.Boolean.annotate({
-    description: "The worker's last Codex review round approved the current code.",
+    description:
+      "The worker's last Codex review round approved the current code. Round 2 approves unless a blocker is unresolved or new.",
   }),
   reviewedSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i)).annotate({
     description: "The full 40-character commit that approving review round looked at.",
@@ -43,8 +44,15 @@ const MergeCheckParameters = Schema.Struct({
   reviewedBase: Text.annotate({
     description: "The branch that review compared it against, such as main.",
   }),
-  openFindings: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-    description: "Blocker and should findings still open after that round.",
+  reviewRound: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+    description:
+      "That round's number: 1 reviews the change, 2 only verifies that round 1's findings were fixed.",
+  }),
+  openBlockers: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: "Blocker findings still open after that round, unresolved or new.",
+  }),
+  openShould: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: "Should findings still open after that round.",
   }),
   proof: Proof,
 });
@@ -53,7 +61,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether Julio's standing approval covers it. It may merge without him only when Codex approved with no blocker or should open, checks passed, it is not a draft and merges cleanly, it changes at most ${NUKO_AUTO_MERGE_MAX_FILES} files and ${NUKO_AUTO_MERGE_MAX_LINES} lines, and it touches no auth, billing, DNS, database schema or production config. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for Julio's Yes / No.`,
+  description: `Before a worker's pull request merges: whether Julio's standing approval covers it. It may merge without him only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, it changes at most ${NUKO_AUTO_MERGE_MAX_FILES} files and ${NUKO_AUTO_MERGE_MAX_LINES} lines, and it touches no auth, billing, DNS, database schema or production config. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for Julio's Yes / No.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -186,7 +194,9 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     codexApproved: input.codexApproved,
     reviewedSha: input.reviewedSha,
     reviewedBase: input.reviewedBase,
-    openFindings: input.openFindings,
+    reviewRound: input.reviewRound,
+    openBlockers: input.openBlockers,
+    openShould: input.openShould,
     proof: input.proof,
   });
   return {
