@@ -272,9 +272,23 @@ it.effect("reads nothing while an update waits to restart, then starts the run i
       assert.strictEqual(commands.length, 1);
       assert.strictEqual(world.launched.length, 0);
 
+      // A pause that begins while a read is under way still holds that read's events.
       state.restartPending = false;
+      const events = state.answer;
+      state.answer = (command) =>
+        Effect.sync(() => {
+          state.restartPending = true;
+        }).pipe(Effect.andThen(events(command)));
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.strictEqual(commands.length, 2);
+      assert.strictEqual(world.launched.length, 0);
+
+      state.answer = events;
+      state.restartPending = false;
+      yield* TestClock.adjust("1 minute");
       yield* pollAndLaunch(world);
-      assert.deepStrictEqual(commands[1]!.args.slice(2, 4), ["--after", "10"]);
+      assert.deepStrictEqual(commands[2]!.args.slice(2, 4), ["--after", "10"]);
       assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_11");
     }),
   );

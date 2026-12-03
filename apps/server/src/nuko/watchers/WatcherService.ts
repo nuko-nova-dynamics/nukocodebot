@@ -545,6 +545,8 @@ const make = Effect.gen(function* () {
       yield* record({ error: "The routine has no webhook to deliver to." });
       return;
     }
+    // A read can take a minute; a pause that began meanwhile leaves these events for later.
+    if (yield* restartPaused) return;
     const request = requestFor(events(), note);
     const result = yield* scheduledTasks
       .triggerWebhook({ ...request, hookId: task.id, token: tokenRow.webhook_token })
