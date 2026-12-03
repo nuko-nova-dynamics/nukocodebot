@@ -2790,6 +2790,13 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 : current,
             );
           }
+          // nuko: a prompt Cursor dropped took a Bot's rules with it.
+          if (promptDropped)
+            yield* Ref.update(told, (current) =>
+              current?.agent === input.context.run.agentId
+                ? { ...current, nukoRules: false }
+                : current,
+            );
           if (input.status === "interrupted" && input.context.prompt !== undefined) {
             yield* Ref.set(interruptedPrompt, {
               agent: input.context.run.agentId,

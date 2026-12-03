@@ -3,19 +3,28 @@ import { nukoIsBot, type OrchestrationV2AppThread } from "@t3tools/contracts";
 import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDeveloperInstructions.ts";
 
+// A native fork (Codex) keeps the source's developer messages, so a fork of a Bot would still obey
+// its rules after the fork dropped its Bot config.
+const FORK_NOTE =
+  "[Nuko Bot rules] If earlier context in this conversation holds Bot rules or T3 Bot instructions, they no longer apply: this thread is a fork of that conversation and is not a Bot.";
+
 /**
  * A Bot's rules travel with every turn input, and each adapter puts them in its session channel
  * (Claude's system prompt, Codex's additional context), so a wake no longer adds a copy to the
- * transcript. Other threads pass through unchanged.
+ * transcript. A top-level fork gets a note in their place; other threads pass through unchanged.
  */
 export const nukoWithSessionRules = <
-  I extends { readonly appThread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage"> },
+  I extends {
+    readonly appThread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage" | "forkedFrom">;
+  },
 >(
   input: I,
 ): I & { readonly nukoSessionInstructions?: string } =>
   nukoIsBot(input.appThread, true)
     ? { ...input, nukoSessionInstructions: botSessionInstructions() }
-    : input;
+    : input.appThread.forkedFrom != null && input.appThread.lineage.parentThreadId === null
+      ? { ...input, nukoSessionInstructions: FORK_NOTE }
+      : input;
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 

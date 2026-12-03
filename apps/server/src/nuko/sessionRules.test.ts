@@ -1,4 +1,4 @@
-import { MessageId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProviderInstanceId, ProviderThreadId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "@effect/vitest";
 
@@ -17,19 +17,31 @@ describe("Bot rules in the session channel", () => {
     const rules = botSessionInstructions();
     expect(rules).toContain("[Nuko Bot rules]");
     expect(
-      nukoWithSessionRules({ appThread: { botConfig: bot, lineage: topLevel } })
+      nukoWithSessionRules({ appThread: { botConfig: bot, lineage: topLevel, forkedFrom: null } })
         .nukoSessionInstructions,
     ).toBe(rules);
     expect(
-      nukoWithSessionRules({ appThread: { botConfig: null, lineage: topLevel } }),
+      nukoWithSessionRules({ appThread: { botConfig: null, lineage: topLevel, forkedFrom: null } }),
     ).not.toHaveProperty("nukoSessionInstructions");
+    // A fork keeps a native provider's history of the Bot's rules, so it is told they are void.
+    const fork = nukoWithSessionRules({
+      appThread: {
+        botConfig: null,
+        lineage: topLevel,
+        forkedFrom: {
+          type: "provider_thread",
+          providerThreadId: ProviderThreadId.make("bot-provider-thread"),
+        },
+      },
+    });
+    expect(fork.nukoSessionInstructions).toContain("no longer apply");
     const child = {
       rootThreadId: botId,
       parentThreadId: botId,
       relationshipToParent: "subagent",
     } as const;
     expect(
-      nukoWithSessionRules({ appThread: { botConfig: bot, lineage: child } }),
+      nukoWithSessionRules({ appThread: { botConfig: bot, lineage: child, forkedFrom: null } }),
     ).not.toHaveProperty("nukoSessionInstructions");
   });
 
