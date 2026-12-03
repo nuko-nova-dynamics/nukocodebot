@@ -26,7 +26,19 @@ export interface WorkerReply {
   readonly ordinal: number;
   readonly completedAt: string;
   readonly origin: WorkerReplyOrigin;
+  /** Whether the reply asks something; unknown for a peer that does not say. */
+  readonly asks?: boolean | undefined;
 }
+
+/** A question mark that ends a sentence, so not one inside a URL's query. */
+const replyAsksQuestion = (text: string) => /\?(?=$|[\s"'”’)\]*_`])/mu.test(text);
+
+/**
+ * A worker's first reply to the Bot that launched it is its "started, still working" note. The
+ * Bot reads it with the end instead of being woken for it, unless it asks something.
+ */
+export const isQuietProgressReply = (reply: WorkerReply) =>
+  reply.origin === "watcher" && reply.ordinal === 1 && reply.asks === false;
 
 function replyFrom(
   trigger: OrchestrationV2ConversationMessage | undefined,
@@ -37,8 +49,8 @@ function replyFrom(
   return fromWatcher(trigger) ? "watcher" : nukoIsJulioMessage(trigger) ? "julio" : undefined;
 }
 
-const hasWrittenReply = (messages: ReadonlyArray<OrchestrationV2ConversationMessage>) =>
-  messages.some(
+const writtenReplies = (messages: ReadonlyArray<OrchestrationV2ConversationMessage>) =>
+  messages.filter(
     (message) => message.role === "assistant" && !message.streaming && message.text.trim() !== "",
   );
 
@@ -51,9 +63,10 @@ const unreadableReplies = () =>
   });
 
 // The home cursor can be pinned behind an active older run. Cache the current window per watcher.
+type PeerReply = { readonly origin: WorkerReplyOrigin; readonly asks: boolean };
 const peerClassifications = new WeakMap<
   SqlClient,
-  Map<string, ReadonlyMap<string, WorkerReplyOrigin | null>>
+  Map<string, ReadonlyMap<string, PeerReply | null>>
 >();
 
 export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
@@ -117,18 +130,31 @@ export const nukoWorkerReplyFields = Effect.fn("Nuko.workerReplies")(function* (
         ORDER BY run.ordinal DESC
         LIMIT 1
       `.pipe(Effect.mapError(unreadableReplies));
-    for (const runId of unseen) known.set(runId, reply?.runId === runId ? reply.origin : null);
+    const answers =
+      reply === undefined
+        ? []
+        : yield* sql<{ readonly text: string | null }>`
+            SELECT json_extract(payload_json, '$.text') AS text
+            FROM orchestration_v2_projection_messages
+            WHERE run_id = ${reply.runId} AND thread_id = ${input.threadId}
+              AND role = 'assistant' AND streaming = 0
+          `.pipe(Effect.mapError(unreadableReplies));
+    const asks = answers.some((answer) => replyAsksQuestion(answer.text ?? ""));
+    for (const runId of unseen)
+      known.set(runId, reply?.runId === runId ? { origin: reply.origin, asks } : null);
   }
   classified.delete(key);
   classified.set(key, known);
   if (classified.size > 256) classified.delete(classified.keys().next().value!);
   const newest = candidates.find(({ runId }) => known.get(runId) != null);
-  const origin = newest === undefined ? undefined : known.get(newest.runId);
-  return newest === undefined || origin == null
+  const found = newest === undefined ? undefined : known.get(newest.runId);
+  return newest === undefined || found == null
     ? {}
     : {
         recentRuns: recentRuns.map((run) =>
-          run.runId === newest.runId ? { ...run, nukoReplyOrigin: origin } : run,
+          run.runId === newest.runId
+            ? { ...run, nukoReplyOrigin: found.origin, nukoReplyAsks: found.asks }
+            : run,
         ),
       };
 });
@@ -154,14 +180,29 @@ export const localWorkerReply = Effect.fn("Nuko.localWorkerReply")(function* (
     messageRunIds: [runId],
     messageRoles: ["assistant"],
   });
-  if (!hasWrittenReply(answer.messages)) return undefined;
+  const written = writtenReplies(answer.messages);
+  if (written.length === 0) return undefined;
   return {
     runId,
     ordinal: run.ordinal,
     completedAt: DateTime.formatIso(run.completedAt),
     origin,
+    asks: written.some((message) => replyAsksQuestion(message.text)),
     sender,
   };
+});
+
+/** Whether a finished run's written reply asks something. */
+export const nukoRunAsks = Effect.fn("Nuko.runAsks")(function* (
+  threads: Pick<ThreadManagementService["Service"], "getThreadRecords">,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+    messageRunIds: [runId],
+    messageRoles: ["assistant"],
+  });
+  return writtenReplies(messages).some((message) => replyAsksQuestion(message.text));
 });
 
 export const replyOriginText = (origin: WorkerReplyOrigin) =>

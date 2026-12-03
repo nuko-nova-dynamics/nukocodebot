@@ -41,6 +41,7 @@ export interface TrafficSample {
   readonly missed: number;
   readonly lines: number;
   readonly queryChars: number;
+  readonly injectedChars: number;
 }
 
 /** The newest messages that each started a Bot turn, oldest first. */
@@ -97,11 +98,12 @@ export async function trafficReport(
       missed: result.engines.filter((entry) => entry.missed > 0 || entry.down).length,
       lines: result.injected.memory.length + result.injected.julio.length,
       queryChars: result.query.length,
+      injectedChars: result.injectedChars,
     });
   }
   const lines = [
-    "| Turns started by | n | p50 ms | p95 ms | p99 ms | Hindsight p50 ms | turns with a bank or graph not searched | lines per turn | query chars p50 |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| Turns started by | n | p50 ms | p95 ms | p99 ms | Hindsight p50 ms | turns with a bank or graph not searched | lines per turn | query chars p50 | memory tokens per turn (chars ÷ 4) |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const [label, chosen] of [
     ["Julio", samples.filter(({ julio }) => julio)],
@@ -121,7 +123,7 @@ export async function trafficReport(
           chosen.map(({ queryChars }) => queryChars),
           50,
         ),
-      )} |`,
+      )} | ${Math.round(chosen.reduce((sum, { injectedChars }) => sum + injectedChars, 0) / chosen.length / 4)} |`,
     );
   }
   return { lines, data: samples };

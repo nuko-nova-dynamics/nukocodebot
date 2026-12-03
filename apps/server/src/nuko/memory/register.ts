@@ -6,9 +6,11 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { nukoMemorySaved } from "../botChat/chatEvents.ts";
 import * as BotMemory from "./BotMemory.ts";
+import { memoryEngines } from "./BotMemory.ts";
 import type { BankDenied } from "./banks.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import type { MemoryUnavailable } from "./hindsight.ts";
+import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
 import { BotMemoryToolkit } from "./tools.ts";
 
 const caller = Effect.gen(function* () {
@@ -77,3 +79,12 @@ export function registerBotMemoryTools(
     ? Layer.empty
     : register(BotMemoryToolkit, handlers).pipe(Layer.provide(BotMemory.layer(settings)));
 }
+
+/** Keeps the learning engines' queued writes in Nuko's database and sends what a restart left. */
+export const memoryOutboxLayer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    // The engines' outboxes must exist before the store is handed out.
+    memoryEngines(configuredSettings);
+    yield* attachOutboxStore(yield* makeOutboxStore());
+  }),
+);

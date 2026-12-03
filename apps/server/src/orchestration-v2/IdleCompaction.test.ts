@@ -3,6 +3,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EventId,
   MessageId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
   NodeId,
   ProjectId,
@@ -18,6 +19,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -443,6 +445,102 @@ describe("IdleCompactionService", () => {
         yield* TestClock.adjust(9 * MINUTE_MS);
       }).pipe(Effect.provide(dependencies));
       expect(dispatched).toEqual(["server:idle-compact:idle-thread:run-2"]);
+    }),
+  );
+});
+
+describe("IdleCompactionService on a Bot", () => {
+  it.effect("keeps the deadline Julio's turn set while wake turns refresh the cache", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const base = records({ cacheExpiresInMs: 60 * MINUTE_MS });
+      const julioRun = base.runs[0]!;
+      const wakeMessageId = MessageId.make("wake-message");
+      const wakeRun = {
+        ...julioRun,
+        id: RunId.make("wake-run"),
+        ordinal: 2,
+        userMessageId: wakeMessageId,
+        completedAt: at(30 * MINUTE_MS),
+      };
+      const wakeMessage = {
+        ...base.messages[0]!,
+        id: wakeMessageId,
+        runId: wakeRun.id,
+        text: "Watch update.",
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        notification: {
+          source: { kind: "system" as const },
+          outcome: "completed" as const,
+          summary: "Done",
+        },
+      };
+      const thread = { ...base.thread, botConfig: { enabled: true, muteChildren: false } };
+      let data = { ...base, thread } as unknown as OrchestrationV2ThreadProjection;
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const completed = (run: typeof julioRun) =>
+        ({
+          id: EventId.make(`completed-${run.id}`),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: run.completedAt!,
+          payload: run,
+        }) as OrchestrationV2DomainEvent;
+      const dispatched: Array<string> = [];
+      const dependencies = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.fromQueue(events),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command.commandId);
+              return { sequence: 1, storedEvents: [] };
+            }),
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThread: () => Effect.succeed(data.thread),
+          getThreadRecords: (_threadId, _keys, options) =>
+            Effect.succeed({
+              ...data,
+              messages: data.messages.filter(
+                (message) =>
+                  options?.messageRunIds === undefined ||
+                  (message.runId !== null && options.messageRunIds.includes(message.runId)),
+              ),
+            }),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            idleCompaction: "beforeCacheExpires",
+          }),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* IdleCompactionService.make;
+        yield* service.start();
+        yield* Queue.offer(events, completed(julioRun));
+        yield* TestClock.adjust(30 * MINUTE_MS);
+        // A wake turn ends with the cache refreshed for another hour.
+        data = {
+          ...data,
+          runs: [julioRun, wakeRun],
+          messages: [...data.messages, wakeMessage],
+          providerTurns: [
+            {
+              ...base.providerTurns[0]!,
+              tokenUsage: {
+                ...base.providerTurns[0]!.tokenUsage!,
+                promptCacheExpiresAt: DateTime.formatIso(at(90 * MINUTE_MS)),
+              },
+            },
+          ],
+        };
+        yield* Queue.offer(events, completed(wakeRun));
+        yield* TestClock.adjust(29 * MINUTE_MS);
+      }).pipe(Effect.provide(dependencies));
+      expect(dispatched).toEqual(["server:idle-compact:idle-thread:wake-run"]);
     }),
   );
 });
