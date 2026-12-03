@@ -846,7 +846,13 @@ const make = Effect.gen(function* () {
       (yield* isMorningBrief(sql, occurrence.taskId).pipe(Effect.orElseSucceed(() => false)));
     // Julio gets a brief every day, even a run that found nothing.
     const result: RoutineRunOutcome = brief
-      ? { kind: "attention", text: morningBriefText(classified) }
+      ? {
+          kind: "attention",
+          text: morningBriefText(
+            classified,
+            prompts.find((message) => message.scheduledTaskId !== undefined)?.text,
+          ),
+        }
       : classified;
     const title = shell?.title ?? "A routine";
     const owner =

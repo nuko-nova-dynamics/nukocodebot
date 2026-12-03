@@ -610,8 +610,9 @@ export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>
  * command carries `:webhook:`) only with its routine's switch on, any other run always.
  */
 export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
-  sql<{ bot_thread_id: string; bot_servers: number; occurrence_id: string }>`
-    SELECT r.bot_thread_id, r.bot_servers, o.occurrence_id
+  sql<{ bot_thread_id: string; bot_servers: number; occurrence_id: string; brief: number }>`
+    SELECT r.bot_thread_id, r.bot_servers, o.occurrence_id,
+      EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id) AS brief
     FROM nuko_routine_runs o
     JOIN nuko_routines r ON r.task_id = o.task_id
     WHERE o.thread_id = ${threadId}
@@ -622,10 +623,23 @@ export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
         ? null
         : {
             botThreadId: ThreadId.make(rows[0].bot_thread_id),
-            servers: !rows[0].occurrence_id.includes(":webhook:") || rows[0].bot_servers === 1,
+            // The morning brief gets its mail from the server and needs no tool that could act on it.
+            servers:
+              rows[0].brief !== 1 &&
+              (!rows[0].occurrence_id.includes(":webhook:") || rows[0].bot_servers === 1),
           },
     ),
   );
+
+/** A morning-brief run's worker thread: it gets its mail from the server and no MCP server at all. */
+export const isMorningBriefRun = (sql: SqlClient.SqlClient, threadId: string) =>
+  sql<{ brief: number }>`
+    SELECT 1 AS brief
+    FROM nuko_routine_runs o
+    JOIN nuko_morning_brief b ON b.task_id = o.task_id
+    WHERE o.thread_id = ${threadId}
+    LIMIT 1
+  `.pipe(Effect.map((rows) => rows.length > 0));
 
 /** The Bot whose heartbeat a run's worker thread runs; null for every other thread. */
 export const heartbeatRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>

@@ -456,6 +456,18 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     });
     assert.isUndefined(bare.plugins);
     assert.isNull(bare.extraArgs?.["plugin-dir"]);
+    // nuko: a strict session drops a config the instance names on its command line.
+    const withConfig = (strictMcpConfig?: true) =>
+      ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-mcp-config",
+        resume: false,
+        cwd: "/workspace",
+        settings: { ...AUTO_COMPACT_CLAUDE_SETTINGS, launchArgs: "--mcp-config ./mail.json" },
+        ...(strictMcpConfig === undefined ? {} : { strictMcpConfig }),
+      });
+    assert.strictEqual(withConfig().extraArgs?.["mcp-config"], "./mail.json");
+    assert.isUndefined(withConfig(true).extraArgs?.["mcp-config"]);
   });
 
   it("gives delegated children Claude's subagent prompt cache TTL", () => {
@@ -801,6 +813,26 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       readOnlySandbox: false,
     });
     assert.isTrue(unread.strictMcpConfig);
+    // A `.mcp.json` read again at start replaces the unreadable verdict...
+    const reread = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession: {
+        ...mcpSession,
+        tools: { ...mcpSession.tools, nukoBlockedProjectServers: [], nukoStrictMcpConfig: true },
+      },
+      readOnlySandbox: false,
+      workspaceMcpJsonServers: ["sentry"],
+    });
+    assert.isUndefined(reread.strictMcpConfig);
+    // ...but a morning-brief run starts no folder server whatever it finds.
+    const brief = ClaudeAdapterV2.claudeMcpQueryOverrides({
+      mcpSession: {
+        ...mcpSession,
+        tools: { ...mcpSession.tools, nukoBlockedProjectServers: [], nukoNoFolderServers: true },
+      },
+      readOnlySandbox: false,
+      workspaceMcpJsonServers: ["sentry"],
+    });
+    assert.isTrue(brief.strictMcpConfig);
   });
 
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {

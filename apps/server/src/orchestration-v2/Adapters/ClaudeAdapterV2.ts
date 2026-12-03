@@ -2676,6 +2676,8 @@ export function makeClaudeQueryOptions(input: {
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
+  // nuko: Claude still loads a config named on its command line in strict mode.
+  if (input.strictMcpConfig === true) delete extraArgs["mcp-config"];
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
@@ -2963,7 +2965,9 @@ export function claudeMcpQueryOverrides(input: {
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   const fresh = input.workspaceMcpJsonServers;
   const blocked = (fresh === undefined ? tools.nukoBlockedProjectServers : fresh) ?? [];
-  const strict = fresh === undefined ? tools.nukoStrictMcpConfig === true : fresh === null;
+  const strict =
+    tools.nukoNoFolderServers === true || // nuko: a morning-brief run starts no folder server.
+    (fresh === undefined ? tools.nukoStrictMcpConfig === true : fresh === null);
   // Flag settings outrank the user's and project's files. "In claude -p runs, Agent SDK sessions
   // [...] Claude Code can't show that prompt: it loads project-scoped servers without asking."
   // (https://code.claude.com/docs/en/mcp). This key stops only those `.mcp.json` servers.

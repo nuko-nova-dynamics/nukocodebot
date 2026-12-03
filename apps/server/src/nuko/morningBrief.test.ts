@@ -8,7 +8,14 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import { ensureOpenWorkTable } from "./openWork/openWorkStore.ts";
-import { ensureMorningBriefTable, morningBriefRunText, withNewBuild } from "./morningBrief.ts";
+import {
+  ensureMorningBriefTable,
+  morningBriefRunText,
+  morningBriefText,
+  nukoBriefReadsMail,
+  BRIEF_MAIL_NEEDS_CLAUDE,
+  withNewBuild,
+} from "./morningBrief.ts";
 import * as RoutineService from "./routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "./routines/RoutineTestkit.ts";
 
@@ -299,3 +306,145 @@ it.effect("calls an update news only when it installed a build the last brief ha
     );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it("lists Julio's open promises and the ones he settled, and says how to read sent mail", () => {
+  const text = morningBriefRunText({
+    now: "2026-12-02T13:00:00.000Z",
+    since: null,
+    bots: [],
+    routines: [],
+    promises: {
+      open: [
+        {
+          id: "p1",
+          bot: "Nico",
+          link: "[Nico](t3://thread/env-1/bot-nico)",
+          text: "Send Ana the pricing deck",
+          who: "Ana",
+          due: "2026-12-04",
+          madeAt: "2026-12-01T15:00:00.000Z",
+        },
+      ],
+      done: [{ text: "Reply to Marco about the lease", note: "Julio said it is done." }],
+    },
+    lastNight: null,
+  });
+  assert.include(
+    text,
+    '- Promise p1 to Ana: "Send Ana the pricing deck", due 2026-12-04 (said to Nico at 2026-12-01T15:00:00.000Z, [Nico](t3://thread/env-1/bot-nico))',
+  );
+  assert.include(text, '- "Reply to Marco about the lease": Julio said it is done.');
+  assert.include(text, "you need no mail tool");
+});
+
+it("gives the brief the mail the server read, with links, and the gap when it could not", () => {
+  const base = {
+    now: "2026-12-02T13:00:00.000Z",
+    since: null,
+    bots: [],
+    routines: [],
+    lastNight: null,
+  };
+  const text = morningBriefRunText({
+    ...base,
+    behestWeb: "https://atmybehest.com",
+    sentMail: {
+      threads: [
+        {
+          id: "thr_ana",
+          subject: "Pricing",
+          messages: [
+            {
+              from: "julio@example.com",
+              to: "Ana Ruiz <ana@ruiz.test>",
+              sentByJulio: true,
+              at: "2026-11-30T10:00:00.000Z",
+              text: "I'll send the deck by Friday.",
+            },
+          ],
+        },
+      ],
+      events: [{ start: "2026-12-01T15:00:00Z", title: "Call with Dana" }],
+      gap: null,
+    },
+  });
+  assert.include(text, '- "Pricing" ([mail](https://atmybehest.com/threads/thr_ana)):');
+  assert.include(
+    text,
+    "    Julio to Ana Ruiz <ana@ruiz.test> at 2026-11-30T10:00:00.000Z: I'll send the deck by Friday.",
+  );
+  assert.include(text, "- 2026-12-01T15:00:00Z: Call with Dana");
+  const gap = morningBriefRunText({
+    ...base,
+    sentMail: { threads: [], events: [], gap: "no Behest server is set up on this server." },
+  });
+  assert.include(
+    gap,
+    "Julio's sent mail: could not be read (no Behest server is set up on this server.).",
+  );
+});
+
+it("reads sent mail only for a brief that runs on Claude, and says so otherwise", () => {
+  const providers = [
+    { instanceId: "claude-a", driver: "claudeAgent" },
+    { instanceId: "codex", driver: "codex" },
+  ];
+  assert.isTrue(nukoBriefReadsMail(providers, { instanceId: "claude-a" }));
+  assert.isFalse(nukoBriefReadsMail(providers, { instanceId: "codex" }));
+  assert.isFalse(nukoBriefReadsMail(providers, { instanceId: "gone" }));
+  const prompt = morningBriefRunText({
+    now: "2026-12-02T13:00:00.000Z",
+    since: null,
+    bots: [],
+    routines: [],
+    lastNight: null,
+    sentMail: BRIEF_MAIL_NEEDS_CLAUDE,
+  });
+  // Even a brief with nothing new tells Julio why his mail was left out.
+  assert.include(
+    morningBriefText({ kind: "nothing", text: "" }, prompt),
+    "sent mail could not be read (it is read only when the morning brief runs on a Claude model",
+  );
+  // So does a long brief whose own Gap line was clipped off.
+  const clipped = morningBriefText({ kind: "attention", text: "Needs you: a lot…" }, prompt);
+  assert.include(clipped, "Needs you: a lot…\nGap: sent mail could not be read (it is read only");
+  const kept = `Needs you: a lot.\nGap: ${morningBriefText({ kind: "nothing", text: "" }, prompt).split("Gap: ")[1]}`;
+  assert.strictEqual(morningBriefText({ kind: "attention", text: kept }, prompt), kept);
+  // Written with a capital, it is still there; a full-length brief gives way to fit one message.
+  const capital = kept.replace("Gap: sent", "Gap: Sent");
+  assert.strictEqual(morningBriefText({ kind: "attention", text: capital }, prompt), capital);
+  const full = morningBriefText({ kind: "attention", text: "x".repeat(4_000) }, prompt);
+  assert.isAtMost(full.length, 4_000);
+  assert.include(full, "…\nGap: sent mail could not be read");
+  // A clipped brief keeps every server gap, also one it had written near its end.
+  const twoGaps = `${prompt}\nRead only in part (say so on a Gap line):\n- A calendar could not be read (timeout)`;
+  const ending = `${"y".repeat(3_900)}\nGap: sent mail could not be read (it is read only`;
+  const both = morningBriefText({ kind: "attention", text: ending }, twoGaps);
+  assert.isAtMost(both.length, 4_000);
+  assert.include(both, "Gap: sent mail could not be read (it is read only when");
+  assert.include(both, "Gap: A calendar could not be read (timeout)");
+});
+
+it("keeps what the server could not read in a brief that otherwise found nothing", () => {
+  const prompt = morningBriefRunText({
+    now: "2026-12-02T13:00:00.000Z",
+    since: null,
+    bots: [],
+    routines: [],
+    lastNight: null,
+    sentMail: {
+      threads: [],
+      events: [],
+      gap: null,
+      notes: ["1 sent thread(s) could not be read."],
+    },
+  });
+  assert.strictEqual(
+    morningBriefText({ kind: "nothing", text: "" }, prompt),
+    "Nothing new since the last brief, and nothing waits on you.\nGap: 1 sent thread(s) could not be read.",
+  );
+  assert.strictEqual(
+    morningBriefText({ kind: "nothing", text: "" }, "no facts"),
+    "Nothing new since the last brief, and nothing waits on you.",
+  );
+});

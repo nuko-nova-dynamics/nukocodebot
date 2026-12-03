@@ -39,6 +39,7 @@ workers stay out of the thread list.
 - When you correct a Bot on the same point a second time, it suggests a lasting rule on that card
   and quotes what you said each time. A rule every Bot should follow says so on the card, and
   **Update** also saves it to the shared memory every Bot reads.
+- Tell a Bot when you promise someone something ("I'll send Ana the deck Friday"). Your morning brief lists it, along with promises and unanswered questions it finds in your sent mail, until it is done. Tell the Bot when you have done it. Sent mail is read only when the morning brief runs on a Claude model.
 - Hover a working Bot in the sidebar to see what it is doing now, and how many of its threads it
   is waiting on.
 - Every thread a Bot starts or hands work to, on this machine or a linked one, is open work until
