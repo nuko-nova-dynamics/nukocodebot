@@ -260,7 +260,7 @@ This is Codex's and Devin's shape (review recent sessions after they go idle) wi
 
 Each step is small enough to ship by itself, and nothing writes memory until step 3.
 
-1. **The prompt and the snapshot, with a replay script.** Built as the memory eval's `replay` suite (`vp run nuko:memory-eval -- --suite replay --state-db <copy>`), which runs experiments 1 to 3; [its first runs](memory-eval-2026-12.md#dreaming) are ready for Julio's keep, wrong or noise marks. Still to do: eval cases for experiment 7 in `evals/mcp-tool-use/cases/nuko.ndjson`.
+1. **The prompt and the snapshot, with a replay script.** Built as the memory eval's `replay` suite (`vp run nuko:memory-eval --suite replay --state-db <copy>`), which runs experiments 1 to 3; [its first runs](memory-eval-2026-12.md#dreaming) are ready for Julio's keep, wrong or noise marks. Still to do: eval cases for experiment 7 in `evals/mcp-tool-use/cases/nuko.ndjson`.
 2. **The `dream` routine kind, off by default.** One per Bot, nightly, with the activity gate, using the routine service's existing run, skip and `NOTHING TO REPORT` handling. Turn it on for the chief only.
 3. **The apply rules.** Wake text that tells the Bot how to apply each kind, the cap, the quarter-loss guard, and "never share". The report line to Julio.
 4. **Visibility.** A row on the Bot's page: last dream, what it changed, undo, and the routine's pause switch. This reuses the "memory saved, shown inline" follow-up already listed in `grok-bot-notes.md`.

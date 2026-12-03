@@ -27,6 +27,8 @@ import { mean, percentile } from "./score.ts";
 import { trafficReport } from "./traffic.ts";
 
 const { values: args } = NodeUtil.parseArgs({
+  // `vp run nuko:memory-eval -- --suite ...` forwards the separator too.
+  args: process.argv.slice(2).filter((arg, index) => index !== 0 || arg !== "--"),
   options: {
     suite: { type: "string", default: "live,reliability,dreaming" },
     runs: { type: "string", default: "3" },
@@ -93,7 +95,8 @@ function latencyRows(samples: ReadonlyArray<TurnSample>, label: string) {
     row(
       `end to end (${pass})`,
       chosen.map((sample) => sample.ms),
-      chosen.filter((sample) => sample.missed.length > 0).length,
+      chosen.filter((sample) => sample.engines.some((entry) => entry.missed > 0 || entry.down))
+        .length,
       chosen.length,
     );
     for (const engine of ["hindsight", "graphiti", "honcho"] as const) {
@@ -104,7 +107,7 @@ function latencyRows(samples: ReadonlyArray<TurnSample>, label: string) {
       row(
         `${engine} (${pass})`,
         engineSamples.map((entry) => entry.ms),
-        engineSamples.filter((entry) => entry.missed > 0).length,
+        engineSamples.filter((entry) => entry.missed > 0 || entry.down).length,
         engineSamples.length,
       );
     }
@@ -162,7 +165,7 @@ if (suites.has("live")) {
   say();
   say("## Speed (ms)");
   say();
-  say("| Path | Step | n | p50 | p95 | p99 | missed the budget |");
+  say("| Path | Step | n | p50 | p95 | p99 | not searched (late or failed) |");
   say("| --- | --- | --- | --- | --- | --- | --- |");
   for (const row of latencyRows(turn, "pre-turn recall")) say(row);
   for (const row of latencyRows(uncapped, "no deadline")) say(row);
@@ -170,12 +173,12 @@ if (suites.has("live")) {
   say();
   say("## Per case (pre-turn recall, live budgets)");
   say();
-  say("| Case | Kind | first hit | recall | stale | missed | p50 ms |");
+  say("| Case | Kind | first hit | recall | stale | not searched | p50 ms |");
   say("| --- | --- | --- | --- | --- | --- | --- |");
   for (const evalCase of cases) {
     const list = turn.filter(({ caseId }) => caseId === evalCase.id);
     say(
-      `| ${evalCase.id} | ${evalCase.kind} | ${list.map(({ score }) => score.firstHit ?? "–").join(",")} | ${list.map(({ score }) => (score.recall === undefined ? "–" : pct(score.recall))).join(",")} | ${list.reduce((sum, { score }) => sum + score.stale.length, 0)} | ${list.filter(({ missed }) => missed.length > 0).length}/${list.length} | ${ms(
+      `| ${evalCase.id} | ${evalCase.kind} | ${list.map(({ score }) => score.firstHit ?? "–").join(",")} | ${list.map(({ score }) => (score.recall === undefined ? "–" : pct(score.recall))).join(",")} | ${list.reduce((sum, { score }) => sum + score.stale.length, 0)} | ${list.filter(({ engines }) => engines.some((entry) => entry.missed > 0 || entry.down)).length}/${list.length} | ${ms(
         percentile(
           list.map((sample) => sample.ms),
           50,

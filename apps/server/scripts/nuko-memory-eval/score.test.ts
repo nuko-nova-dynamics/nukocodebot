@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import type { EvalCase } from "./cases.ts";
+import { CASES, type EvalCase } from "./cases.ts";
 import { unsupportedNumbers } from "./dreaming.ts";
 import { parseInjected, scoreCase } from "./score.ts";
 
@@ -52,6 +52,19 @@ describe("memory eval scoring", () => {
       stale: ["Hindsight used GPT 6.1 Sol."],
       duplicatePairs: 1,
     });
+  });
+
+  it("does not count a line that names the rule but says otherwise as an answer or a leak", () => {
+    const only = (text: string) => ({ memory: [text], julio: [], missed: [], outage: false });
+    const effort = CASES.find(({ id }) => id === "worker-effort")!;
+    const design = CASES.find(({ id }) => id === "design-model")!;
+    expect(
+      scoreCase(effort, only("The model rule says to use medium effort for new Opus workers."))
+        .recall,
+    ).toBe(0);
+    expect(scoreCase(design, only("Julio ruled out routing design work to Fable.")).stale).toEqual(
+      [],
+    );
   });
 
   it("flags a number an observation adds to its facts", () => {

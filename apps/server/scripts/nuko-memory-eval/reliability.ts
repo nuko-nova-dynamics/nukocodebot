@@ -151,10 +151,10 @@ function settingsFor(urls: Record<Engine, string>): MemorySettings {
 }
 
 let messages = 0;
-const julioSays = (text: string) => {
+const julioSays = (text: string, tag = "turn") => {
   messages += 1;
   return {
-    id: MessageId.make(`reliability-${process.pid}-${messages}`),
+    id: MessageId.make(`reliability-${tag}-${messages}`),
     role: "user" as const,
     text,
     runId: RunId.make(`reliability-run-${messages}`),
@@ -270,58 +270,64 @@ async function restartMidWrite(
 ): Promise<ReliabilityRow> {
   servers.graphiti.mode.rejectWrites = true;
   servers.honcho.mode.rejectWrites = true;
-  const config = JSON.stringify({ urls, count: WRITES });
-  const writer = NodeChildProcess.spawn(process.execPath, [entry, "--writer", config], {
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  await new Promise<void>((resolve, reject) => {
-    writer.stdout.on("data", (chunk: Buffer) => {
-      if (chunk.toString().includes("queued")) resolve();
-    });
-    writer.on("exit", () => reject(new Error("The writer exited before queueing.")));
-  });
+  const writer = NodeChildProcess.spawn(
+    process.execPath,
+    [entry, "--writer", JSON.stringify({ urls, count: WRITES, tag: "before" })],
+    { stdio: ["ignore", "ignore", "inherit"] },
+  );
+  const killed = new Promise((resolve) => writer.once("exit", resolve));
   // Kill it once each engine has refused a send, so both outboxes hold writes.
-  for (let waited = 0; waited < 10_000; waited += 100) {
+  for (let waited = 0; waited < 20_000; waited += 100) {
     if (servers.graphiti.refused > 0 && servers.honcho.refused > 0) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  const bothRefused = servers.graphiti.refused > 0 && servers.honcho.refused > 0;
   writer.kill("SIGKILL");
-  await new Promise((resolve) => writer.once("exit", resolve));
-  const refusedBeforeRestart = servers.graphiti.refused + servers.honcho.refused;
+  await killed;
   servers.graphiti.mode.rejectWrites = false;
   servers.honcho.mode.rejectWrites = false;
-  // A new Nuko process starts against the recovered engines and runs one turn.
-  const restarted = NodeChildProcess.spawnSync(
+  // A new Nuko process starts against the recovered engines and teaches them one new message.
+  const restarted = NodeChildProcess.spawn(
     process.execPath,
-    [entry, "--writer", JSON.stringify({ urls, count: 0 })],
-    { stdio: ["ignore", "ignore", "inherit"], timeout: 60_000 },
+    [entry, "--writer", JSON.stringify({ urls, count: 1, tag: "after" })],
+    { stdio: ["ignore", "ignore", "inherit"] },
   );
-  const delivered = servers.graphiti.accepted.size + servers.honcho.accepted.size;
+  const code = await new Promise<number | null>((resolve) => restarted.once("exit", resolve));
+  const held = (tag: string) =>
+    [servers.graphiti, servers.honcho].reduce(
+      (sum, server) => sum + [...server.accepted].filter((id) => id.includes(`-${tag}-`)).length,
+      0,
+    );
+  const working = bothRefused && code === 0 && held("after") === 2;
   return {
     scenario: `Nuko restarts while ${WRITES} writes wait in the outbox`,
     ms: Number.NaN,
     lines: 0,
     missed: "–",
     notice: "–",
-    result: `${refusedBeforeRestart} sends refused before the restart; ${delivered} of ${WRITES * 2} writes reached Graphiti and Honcho after it${restarted.status === 0 ? "" : " (restarted writer failed)"}`,
+    result: working
+      ? `${held("before")} of ${WRITES * 2} queued writes reached Graphiti and Honcho after the restart; the new process's own write reached both`
+      : "the stand-ins did not behave as set up; no result",
   };
 }
 
-/** The writer process for the restart scenario: queue `count` exchanges, report, wait. */
+/** The writer process for the restart scenario: teach `count` messages, then wait to be killed. */
 export async function runWriter(raw: string) {
-  const { urls, count } = JSON.parse(raw) as { urls: Record<Engine, string>; count: number };
-  const settings = settingsFor(urls);
-  const withMemory = makeTurnMemory(settings);
+  const { urls, count, tag } = JSON.parse(raw) as {
+    urls: Record<Engine, string>;
+    count: number;
+    tag: string;
+  };
+  const withMemory = makeTurnMemory(settingsFor(urls));
   for (let index = 0; index < count; index++) {
-    await Effect.runPromise(withMemory(BOT, julioSays(`message ${index} to remember`), [], PROMPT));
+    await Effect.runPromise(
+      withMemory(BOT, julioSays(`message ${index} to remember`, tag), [], PROMPT),
+    );
   }
-  if (count === 0) {
-    // Long enough for anything a new process sends at startup.
+  if (tag === "after") {
+    // Long enough for the outbox to send to healthy stand-ins.
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     return;
   }
-  // The first send has been tried and refused once the outbox is waiting to retry.
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
-  console.log("queued");
   await new Promise(() => {});
 }

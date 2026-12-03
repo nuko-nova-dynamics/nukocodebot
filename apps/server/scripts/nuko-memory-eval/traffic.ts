@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 
 import type { MemorySettings } from "../../src/nuko/memory/config.ts";
 import type { MemoryEngine } from "../../src/nuko/memory/engines.ts";
+import { isSlashCommandMessage } from "../../src/orchestration-v2/ContextHandoffDelivery.ts";
 import { BOTS } from "./cases.ts";
 import { type EngineSample, recallTurn } from "./live.ts";
 import { percentile } from "./score.ts";
@@ -62,7 +63,8 @@ function recentTurns(stateDb: string, limit: number) {
     .map((row) => ({ ...row, payload: JSON.parse(row.payload) as Payload }))
     .filter(
       ({ payload }) =>
-        (payload.text ?? "").trim() !== "" && !payload.text!.trimStart().startsWith("/"),
+        (payload.text ?? "").trim() !== "" &&
+        !isSlashCommandMessage({ role: "user", text: payload.text! }),
     )
     .reverse();
 }
@@ -91,13 +93,13 @@ export async function trafficReport(
       julio,
       ms: result.ms,
       hindsightMs: hindsight?.ms,
-      missed: result.injected.missed.length,
+      missed: result.engines.filter((entry) => entry.missed > 0 || entry.down).length,
       lines: result.injected.memory.length + result.injected.julio.length,
       queryChars: result.query.length,
     });
   }
   const lines = [
-    "| Turns started by | n | p50 ms | p95 ms | p99 ms | Hindsight p50 ms | turns with a missed bank or graph | lines per turn | query chars p50 |",
+    "| Turns started by | n | p50 ms | p95 ms | p99 ms | Hindsight p50 ms | turns with a bank or graph not searched | lines per turn | query chars p50 |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   for (const [label, chosen] of [

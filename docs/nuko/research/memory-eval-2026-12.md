@@ -13,7 +13,7 @@ Measured on hermes-home on 2026-12-03 against the live Hindsight, Honcho and Gra
 
 ## How to run it
 
-`vp run nuko:memory-eval` runs the `live`, `reliability` and `dreaming` suites against the engines named in `~/.nuko/service.env` (or the `NUKO_*` variables already set). The `traffic`, `coverage` and `replay` suites also read Nuko's database: copy it with `sqlite3 "file:$HOME/.nuko/userdata/statev2.sqlite?mode=ro" ".backup /tmp/statev2.sqlite"` and pass `-- --suite traffic,coverage --state-db /tmp/statev2.sqlite`. Reports land in `evals/runs/memory/`.
+`vp run nuko:memory-eval` runs the `live`, `reliability` and `dreaming` suites against the engines named in `~/.nuko/service.env` (or the `NUKO_*` variables already set). The `traffic`, `coverage` and `replay` suites also read Nuko's database: copy it with `sqlite3 "file:$HOME/.nuko/userdata/statev2.sqlite?mode=ro" ".backup /tmp/statev2.sqlite"` and pass `--suite traffic,coverage --state-db /tmp/statev2.sqlite`. Reports land in `evals/runs/memory/`.
 
 | Suite         | What it measures                                          | How                                                                                                                                                                                                                                                                                                                                           |
 | ------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -31,7 +31,7 @@ Scores:
 - **precision:** the share of lines that answer or relate to the question by pattern. A line can be useful without matching a pattern, so read it as a lower bound.
 - **stale leaked:** questions where a line that changed or was forgotten reached the turn.
 - **duplicate pairs:** line pairs that share at least 60% of their words.
-- **missed the budget:** turns where a Hindsight bank or Graphiti graph did not answer in time, so the turn said "Not searched this turn".
+- **not searched:** turns where a Hindsight bank or Graphiti graph did not answer in time or failed, counted from each engine's result.
 
 ## Baseline
 
@@ -49,17 +49,17 @@ The misses are the four messages that are not plain questions: the quoted Behest
 
 **Speed (ms):**
 
-| Path                    | Step       | p50   | p95    | p99    | missed the budget |
-| ----------------------- | ---------- | ----- | ------ | ------ | ----------------- |
-| Pre-turn recall, cold   | end to end | 2,052 | 3,005  | 3,007  | 24%               |
-| Pre-turn recall, warm   | end to end | 1,947 | 3,004  | 3,005  | 17%               |
-|                         | Hindsight  | 1,946 | 3,003  | 3,004  | 17%               |
-|                         | Graphiti   | 474   | 836    | 1,584  | 2%                |
-|                         | Honcho     | 104   | 493    | 726    | 0%                |
-| No deadline             | Hindsight  | 1,926 | 4,946  | 6,575  |                   |
-|                         | Graphiti   | 489   | 2,422  | 3,032  |                   |
-| `t3_bot_recall` (chief) | end to end | 3,376 | 10,015 | 10,017 | 14%               |
-| Real traffic, 77 turns  | end to end | 2,663 | 3,005  | 3,006  | 40%               |
+| Path                    | Step       | p50   | p95    | p99    | not searched |
+| ----------------------- | ---------- | ----- | ------ | ------ | ------------ |
+| Pre-turn recall, cold   | end to end | 2,052 | 3,005  | 3,007  | 24%          |
+| Pre-turn recall, warm   | end to end | 1,947 | 3,004  | 3,005  | 17%          |
+|                         | Hindsight  | 1,946 | 3,003  | 3,004  | 17%          |
+|                         | Graphiti   | 474   | 836    | 1,584  | 2%           |
+|                         | Honcho     | 104   | 493    | 726    | 0%           |
+| No deadline             | Hindsight  | 1,926 | 4,946  | 6,575  |              |
+|                         | Graphiti   | 489   | 2,422  | 3,032  |              |
+| `t3_bot_recall` (chief) | end to end | 3,376 | 10,015 | 10,017 | 14%          |
+| Real traffic, 77 turns  | end to end | 2,663 | 3,005  | 3,006  | 40%          |
 
 Cold and warm differ by about 100 ms, so there is no cold start worth chasing at the query level. Service restarts were not measured, since that would mean restarting the live services.
 
@@ -169,7 +169,7 @@ Ordered by expected gain for cost. "Moves" names the eval number each item shoul
 
 ## Settings for Nico to apply
 
-None of these were changed during the eval. After each, run `vp run nuko:memory-eval -- --suite live,traffic --state-db <fresh copy>` and compare with the baseline above.
+None of these were changed during the eval. After each, run `vp run nuko:memory-eval --suite live,traffic --state-db <fresh copy>` and compare with the baseline above.
 
 1. In `~/.nuko/memory/hindsight.env`, set `HINDSIGHT_API_RERANKER_MAX_CANDIDATES_LOW="20"` (now 60) and restart `nuko-hindsight`. If hit@3 drops below 85%, use 30.
 2. In `/opt/data/memory-embed/server.py`, have identical inputs in flight share one embedding, keep a small cache of recent single-text embeddings, and serve single-text requests before batch slices. It is outside this repo and also serves Hermes's memory stack.

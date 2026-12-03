@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import { hindsightEngine } from "../../src/nuko/memory/hindsight.ts";
 import type { MemoryConfig } from "../../src/nuko/memory/config.ts";
 import { holdsSecret } from "../../src/nuko/memory/secrets.ts";
+import { isSlashCommandMessage } from "../../src/orchestration-v2/ContextHandoffDelivery.ts";
 import { BOTS, type BotAlias } from "./cases.ts";
 import { wordOverlap } from "./score.ts";
 
@@ -72,7 +73,11 @@ function dreamInput(stateDb: string, bot: string, days: number): Line[] {
     const payload = JSON.parse(row.payload) as Payload;
     const text = (payload.text ?? "").trim();
     if (text === "" || holdsSecret(text)) return;
-    if (row.role === "user" && typedByJulio(payload) && !text.startsWith("/")) {
+    if (
+      row.role === "user" &&
+      typedByJulio(payload) &&
+      !isSlashCommandMessage({ role: "user", text })
+    ) {
       lines.push({ id: row.id, at: row.at, author: "Julio", text });
     } else if (row.role === "assistant" && row.run !== null && lastReply.get(row.run) === index) {
       lines.push({ id: row.id, at: row.at, author: "Bot", text: text.slice(0, BOT_REPLY_CHARS) });
@@ -111,8 +116,6 @@ interface Proposal {
   readonly quote: string;
 }
 
-const normalize = (text: string) => text.toLowerCase().replace(/\s+/gu, " ").trim();
-
 function readEnvFile(path: string) {
   const env: Record<string, string> = {};
   if (!NodeFS.existsSync(path)) return env;
@@ -139,13 +142,19 @@ export async function replayReport(options: {
   const key = process.env.NUKO_REPLAY_LLM_KEY ?? llm.HINDSIGHT_API_LLM_API_KEY;
   if (base === "/" || key === undefined)
     throw new Error("No model endpoint: set NUKO_REPLAY_LLM_URL and NUKO_REPLAY_LLM_KEY.");
+  if (URL.parse(base) === null) throw new Error("The model endpoint's address is not a URL.");
   const headers = { "content-type": "application/json", authorization: `Bearer ${key}` };
-  const served =
-    (
-      (await (await fetch(new URL("models", base), { headers })).json()) as {
-        data?: Array<{ id: string }>;
-      }
-    ).data?.map(({ id }) => id) ?? [];
+  // Errors leave out their cause, which can hold the address or the key.
+  const call = async (path: string, init: RequestInit = {}): Promise<unknown> => {
+    const response = await fetch(new URL(path, base), { ...init, headers }).catch(() => {
+      throw new Error(`The model endpoint did not answer ${path}.`);
+    });
+    if (!response.ok)
+      throw new Error(`The model endpoint answered ${path} with ${response.status}.`);
+    return response.json();
+  };
+  const listed = (await call("models")) as { data?: Array<{ id: string }> };
+  const served = listed.data?.map(({ id }) => id) ?? [];
   const model = options.model ?? llm.HINDSIGHT_API_LLM_MODEL;
   if (model === undefined || !served.includes(model)) {
     throw new Error(`Pass --model with one of the endpoint's models: ${served.join(", ")}`);
@@ -157,34 +166,38 @@ export async function replayReport(options: {
     .map((line) => `[${line.id}] (${line.at.slice(0, 16)}) ${line.author}: ${line.text}`)
     .join("\n");
   const started = performance.now();
-  const response = (await (
-    await fetch(new URL("chat/completions", base), {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: PROMPT },
-          { role: "user", content: transcript },
-        ],
-      }),
-    })
-  ).json()) as {
+  const response = (await call("chat/completions", {
+    method: "POST",
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: "system", content: PROMPT },
+        { role: "user", content: transcript },
+      ],
+    }),
+  })) as {
     choices?: Array<{ message?: { content?: string } }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
   const seconds = (performance.now() - started) / 1000;
   const content = response.choices?.[0]?.message?.content ?? "";
-  const json = /\{[\s\S]*\}/u.exec(content)?.[0] ?? '{"proposals": []}';
-  const proposals = ((JSON.parse(json) as { proposals?: Proposal[] }).proposals ?? []).slice(0, 10);
+  let parsed: { proposals?: unknown } = {};
+  try {
+    parsed = JSON.parse(/\{[\s\S]*\}/u.exec(content)?.[0] ?? "") as { proposals?: unknown };
+  } catch {
+    // Reported below: a run that returned no proposals list.
+  }
+  if (!Array.isArray(parsed.proposals))
+    throw new Error("The model did not return a proposals list.");
+  const proposals = (parsed.proposals as Proposal[]).slice(0, 10);
 
   const engine = options.hindsight === undefined ? undefined : hindsightEngine(options.hindsight);
   const bot = ThreadId.make(BOTS[options.bot]);
   const rows = [];
   for (const proposal of proposals) {
     const source = byId.get(proposal.source);
-    const quoted =
-      source !== undefined && normalize(source.text).includes(normalize(proposal.quote));
+    const quote = (proposal.quote ?? "").trim();
+    const quoted = source !== undefined && quote !== "" && source.text.includes(quote);
     const julioOnly = proposal.kind !== "instruction" || source?.author === "Julio";
     let closest = "–";
     if (engine !== undefined && proposal.kind === "remember") {
