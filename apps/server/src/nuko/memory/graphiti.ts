@@ -59,15 +59,16 @@ const SHARED_SAYS = "shared this with every bot: ";
 // The name may hold quotes of its own, so the prefix ends at the first closing quote before it.
 const SHARED_PREFIX = /^(?:A Nuko bot|The Nuko bot “.*?”) shared this with every bot: /su;
 
-interface Episode {
-  readonly id: string;
-  readonly body: string;
-  readonly source: "message" | "text";
-  readonly description: string;
+const Episode = Schema.Struct({
+  id: Schema.String,
+  body: Schema.String,
+  source: Schema.Literals(["message", "text"]),
+  description: Schema.String,
   /** The Bot that wrote or saved it; recall names it for shared facts. */
-  readonly author: ThreadId;
-  readonly at: string;
-}
+  author: ThreadId,
+  at: Schema.String,
+});
+type Episode = typeof Episode.Type;
 
 /** The day, and the UTC time when Graphiti knows more than the day. */
 const when = (iso: string) => {
@@ -154,6 +155,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     engine: "Graphiti",
     limit: OUTBOX_LIMIT,
     batchSize: 1,
+    isItem: Schema.is(Episode),
     send: (group: string, [episode]: ReadonlyArray<Episode>) =>
       episode === undefined
         ? Effect.void
@@ -221,7 +223,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     const group = saveGroup(saved.bot, saved.memory);
     const id = savedEpisodeId(saved.bot, saved.saveId);
     // Only a save never sent is gone by taking it back; any other needs Graphiti's own answer.
-    const queued = send.cancel(group, id);
+    const queued = yield* send.cancel(group, id);
     if (queued === "queued") return { removed: true } as ForgetResult;
     if (queued === "sending") {
       return {
@@ -258,7 +260,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
       const saved = memory === "shared" ? episode.body.replace(SHARED_PREFIX, "") : episode.body;
       if (episode.source !== "text" || !nearDuplicate(saved, text)) continue;
       // Only a save never sent is surely gone; Graphiti may hold one it was sent.
-      if (send.cancel(group, episode.id) === "queued") retired.push(saved);
+      if ((yield* send.cancel(group, episode.id)) === "queued") retired.push(saved);
       else {
         failure =
           "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.";

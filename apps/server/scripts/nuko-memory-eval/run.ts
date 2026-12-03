@@ -42,6 +42,8 @@ const { values: args } = NodeUtil.parseArgs({
     days: { type: "string", default: "14" },
     model: { type: "string" },
     writer: { type: "string" },
+    /** Comma-separated subset of hindsight,honcho,graphiti; the others are left out. */
+    engines: { type: "string" },
   },
 });
 
@@ -63,10 +65,16 @@ function readEnv(path: string): NodeJS.ProcessEnv {
 
 const env = readEnv(args.env);
 const warn = (message: string) => console.warn(message);
+const chosen = new Set((args.engines ?? "hindsight,honcho,graphiti").split(","));
+for (const name of chosen) {
+  if (!["hindsight", "honcho", "graphiti"].includes(name)) {
+    throw new Error(`--engines takes hindsight, honcho and graphiti, not ${name}.`);
+  }
+}
 const settings: MemorySettings = {
-  hindsight: readMemoryConfig(env, warn),
-  honcho: readHonchoConfig(env, warn),
-  graphiti: readGraphitiConfig(env, warn),
+  hindsight: chosen.has("hindsight") ? readMemoryConfig(env, warn) : undefined,
+  honcho: chosen.has("honcho") ? readHonchoConfig(env, warn) : undefined,
+  graphiti: chosen.has("graphiti") ? readGraphitiConfig(env, warn) : undefined,
 };
 const suites = new Set(args.suite.split(","));
 
@@ -74,7 +82,11 @@ const runs = Math.max(1, Number(args.runs) || 3);
 const cases = CASES.filter(
   ({ id }) => args.case === undefined || args.case.split(",").includes(id),
 );
-const report: Record<string, unknown> = { startedAt: new Date().toISOString(), runs };
+const report: Record<string, unknown> = {
+  startedAt: new Date().toISOString(),
+  runs,
+  engines: [...chosen],
+};
 const lines: string[] = [];
 const say = (line = "") => {
   lines.push(line);
@@ -134,7 +146,7 @@ function accuracyRows(samples: ReadonlyArray<TurnSample>, label: string) {
     list.some((sample) => sample.score.stale.length > 0),
   );
   return [
-    `| ${label} | ${pct(hitAt(1))} | ${pct(hitAt(3))} | ${pct(hitAt(10))} | ${pct(mean(answerable.flat().map((sample) => sample.score.recall ?? 0)))} | ${pct(mean(all.flatMap((sample) => (sample.score.precision === undefined ? [] : [sample.score.precision]))))} | ${staleCases.length} of ${[...byCase.values()].filter((list) => (CASES.find(({ id }) => id === list[0]!.caseId)?.stale ?? []).length > 0).length} | ${mean(all.map((sample) => sample.score.duplicatePairs)).toFixed(2)} | ${mean(all.map((sample) => sample.score.lines)).toFixed(1)} |`,
+    `| ${label} | ${pct(hitAt(1))} | ${pct(hitAt(3))} | ${pct(hitAt(10))} | ${pct(mean(answerable.flat().map((sample) => sample.score.recall ?? 0)))} | ${pct(mean(all.flatMap((sample) => (sample.score.precision === undefined ? [] : [sample.score.precision]))))} | ${staleCases.length} of ${[...byCase.values()].filter((list) => (CASES.find(({ id }) => id === list[0]!.caseId)?.stale ?? []).length > 0).length} | ${mean(all.map((sample) => sample.score.duplicatePairs)).toFixed(2)} | ${mean(all.map((sample) => sample.score.lines)).toFixed(1)} | ${Math.round(mean(all.map((sample) => sample.injectedChars)) / 4)} |`,
   ];
 }
 
@@ -187,9 +199,9 @@ if (suites.has("live")) {
   say("## Accuracy");
   say();
   say(
-    "| Path | hit@1 | hit@3 | hit@10 | recall | precision | stale leaked | duplicate pairs per answer | lines per answer |",
+    "| Path | hit@1 | hit@3 | hit@10 | recall | precision | stale leaked | duplicate pairs per answer | lines per answer | tokens per answer |",
   );
-  say("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  say("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   say(accuracyRows(turn, "pre-turn recall (live budgets)")[0]);
   say(accuracyRows(uncapped, "pre-turn recall (no deadline)")[0]);
   say(accuracyRows(tool, "t3_bot_recall")[0]);
