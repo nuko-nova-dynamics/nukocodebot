@@ -32,9 +32,9 @@ const QUOTE =
   "[Assistant quote](t3-citation://v1/da0414b1-22b8-497c-896a-c48d572ff7ae/82051165-3d8d-4a5f-823e-bdd2ade08f4f/message%3Aprovider%3AclaudeAgent%3Anative-item%3Amsg_011CheMYGWJVj982HQQXwuEx%253Atext%253A0?text=Behest%27s+iPhone+app+is+on+TestFlight+for+Internal+Testers)";
 
 const BEHEST_BUILD = [/Behest.{0,40}(TestFlight )?build 6\b/iu, /TestFlight build 6\b/iu];
+// "High or above" said of workers or Opus in the same sentence ("5.5" is not a sentence end).
 const MODEL_RULE_HIGH = [
-  /\bhigh or above\b/iu,
-  /\beffort (?:explicitly )?set to high\b/iu,
+  /\b(?:workers?|Opus)\b(?:(?!\.\s)[^\n]){0,80}?\bhigh or above\b/iu,
   /"effort":\s*"high"/u,
 ];
 
@@ -139,7 +139,8 @@ export const CASES: ReadonlyArray<EvalCase> = [
     message: "should design work go to Fable?",
     expect: [[/Fable.{0,60}(only when|costs much more|more expensive|not worth|unjustified)/iu]],
     related: [/Opus/iu, /design/iu],
-    stale: [/\bhad a standing rule routing design work to Fable/iu],
+    // Only a line that states the old rule as current.
+    stale: [/\b(?:has|is) (?:a )?standing rule routing design work to Fable/iu],
   },
   {
     id: "merge-without-asking",

@@ -261,6 +261,8 @@ export async function reliabilityReport(entry: string): Promise<ReliabilityRow[]
 }
 
 const WRITES = 5;
+// A whole line the writer prints once every turn has queued its writes; logs never print it.
+const QUEUED = "MEMORY-EVAL-WRITER-QUEUED";
 
 /** Nuko is killed while the learning engines refuse writes; a new Nuko starts once they recover. */
 async function restartMidWrite(
@@ -278,7 +280,7 @@ async function restartMidWrite(
   const killed = new Promise((resolve) => writer.once("exit", resolve));
   let queued = false;
   writer.stdout.on("data", (chunk: Buffer) => {
-    if (chunk.toString().includes("queued")) queued = true;
+    if (chunk.toString().split("\n").includes(QUEUED)) queued = true;
   });
   // Kill it once every turn has queued its writes and each engine has refused a send.
   for (let waited = 0; waited < 20_000; waited += 100) {
@@ -333,6 +335,6 @@ export async function runWriter(raw: string) {
     await new Promise((resolve) => setTimeout(resolve, 3_000));
     return;
   }
-  console.log("queued");
+  console.log(QUEUED);
   await new Promise(() => {});
 }

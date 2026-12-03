@@ -28,6 +28,7 @@ interface Line {
 
 interface Payload {
   readonly text?: string;
+  readonly attachments?: ReadonlyArray<unknown>;
   readonly createdBy?: string;
   readonly creationSource?: string;
   readonly scheduledTaskId?: string;
@@ -74,7 +75,11 @@ function dreamInput(stateDb: string, bot: string, days: number): Line[] {
     const payload = JSON.parse(row.payload) as Payload;
     const text = (payload.text ?? "").trim();
     if (text === "" || holdsSecret(text)) return;
-    if (row.role === "user" && typedByJulio(payload) && !isProviderCommand({ text })) {
+    if (
+      row.role === "user" &&
+      typedByJulio(payload) &&
+      !isProviderCommand({ text, attachments: payload.attachments })
+    ) {
       lines.push({ id: row.id, at: row.at, author: "Julio", text });
     } else if (row.role === "assistant" && row.run !== null && lastReply.get(row.run) === index) {
       lines.push({ id: row.id, at: row.at, author: "Bot", text: text.slice(0, BOT_REPLY_CHARS) });
@@ -108,7 +113,7 @@ Rules:
 
 const isProposal = Schema.is(
   Schema.Struct({
-    kind: Schema.String,
+    kind: Schema.Literals(["remember", "forget", "note", "instruction"]),
     text: Schema.String,
     source: Schema.String,
     quote: Schema.String,

@@ -42,6 +42,29 @@ export function graphQuery(graph: string, query: string): string[] {
   ).split("\n");
 }
 
+// graphiti-core 0.32.1 builds 9 indexes in each graph, and builds any that are missing when its
+// driver opens the graph, a search included.
+const GRAPHITI_INDEXES = 9;
+
+/**
+ * The graphs among `groups` that a search would change: absent, or without all their indexes.
+ * Undefined when the graph store is not on this machine and cannot be checked.
+ */
+export function graphsSearchWouldChange(groups: ReadonlyArray<string>): string[] | undefined {
+  if (!NodeFS.existsSync(REDIS_CLI) || !NodeFS.existsSync(FALKOR_SOCKET)) return undefined;
+  const listed = new Set(
+    NodeChildProcess.execFileSync(REDIS_CLI, ["-s", FALKOR_SOCKET, "GRAPH.LIST"], {
+      encoding: "utf8",
+    }).split("\n"),
+  );
+  return groups.filter(
+    (group) =>
+      !listed.has(group) ||
+      Number(graphQuery(group, "CALL db.indexes() YIELD label RETURN count(label)")[1] ?? 0) <
+        GRAPHITI_INDEXES,
+  );
+}
+
 const NUMBER = /\d+(?:[.,:]\d+)*/gu;
 // Consolidation dates an observation from its facts' timestamps, so a date is not a made-up detail.
 const DATE =

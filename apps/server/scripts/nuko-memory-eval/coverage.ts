@@ -12,6 +12,7 @@ import { graphQuery, sql } from "./dreaming.ts";
 
 interface Payload {
   readonly text?: string;
+  readonly attachments?: ReadonlyArray<unknown>;
   readonly createdBy?: string;
   readonly creationSource?: string;
   readonly scheduledTaskId?: string;
@@ -60,7 +61,10 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
     for (const row of rows) {
       const payload = JSON.parse(row.payload) as Payload;
       if (!typedByJulio(payload) || (payload.text ?? "").trim() === "") continue;
-      const kind: Kind = isProviderCommand({ text: payload.text! })
+      const kind: Kind = isProviderCommand({
+        text: payload.text!,
+        attachments: payload.attachments,
+      })
         ? "plain command"
         : row.starter === row.id
           ? "started its own turn"

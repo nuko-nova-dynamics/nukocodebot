@@ -19,7 +19,7 @@ import {
 } from "../../src/nuko/memory/config.ts";
 import { type BotAlias, BOTS, CASES } from "./cases.ts";
 import { coverageReport } from "./coverage.ts";
-import { dreamingReport } from "./dreaming.ts";
+import { dreamingReport, graphsSearchWouldChange } from "./dreaming.ts";
 import { type TurnSample, toolSample, turnSample } from "./live.ts";
 import { reliabilityReport, runWriter } from "./reliability.ts";
 import { replayReport } from "./replay.ts";
@@ -69,6 +69,33 @@ const settings: MemorySettings = {
   graphiti: readGraphitiConfig(env, warn),
 };
 const suites = new Set(args.suite.split(","));
+
+/**
+ * Searching a Graphiti graph builds its missing indexes, so the live suites run only when every
+ * graph they could search (each eval Bot's, the shared one, and the chief's mapped Bots') has them.
+ */
+function readOnlySettings(): MemorySettings {
+  if (settings.graphiti === undefined) return settings;
+  const bots = new Set([...Object.values(BOTS), ...(settings.hindsight?.bots.keys() ?? [])]);
+  const groups = [
+    "nuko-shared",
+    ...[...bots].map((bot) => `nuko-bot-${bot.replace(/[^A-Za-z0-9_-]/gu, "-")}`.slice(0, 100)),
+  ];
+  const changed = graphsSearchWouldChange(groups);
+  if (changed === undefined) {
+    say(
+      "Graphiti is left out: its graph store is not on this machine, so the eval cannot check that a search would only read.",
+    );
+    return { ...settings, graphiti: undefined };
+  }
+  if (changed.length > 0) {
+    throw new Error(
+      `A search would build indexes in these Graphiti graphs: ${changed.join(", ")}. Nothing was searched.`,
+    );
+  }
+  return settings;
+}
+const liveSettings = suites.has("live") || suites.has("traffic") ? readOnlySettings() : settings;
 const runs = Math.max(1, Number(args.runs) || 3);
 const cases = CASES.filter(
   ({ id }) => args.case === undefined || args.case.split(",").includes(id),
@@ -138,17 +165,19 @@ function accuracyRows(samples: ReadonlyArray<TurnSample>, label: string) {
 }
 
 if (suites.has("live")) {
-  const engines = memoryEngines(settings);
+  const engines = memoryEngines(liveSettings);
   if (engines.length === 0) throw new Error("No memory engine is configured; check --env.");
   const samples: TurnSample[] = [];
   for (let pass = 1; pass <= runs; pass++) {
     for (const evalCase of cases) {
-      samples.push(await Effect.runPromise(turnSample(settings, engines, evalCase, pass, false)));
+      samples.push(
+        await Effect.runPromise(turnSample(liveSettings, engines, evalCase, pass, false)),
+      );
     }
   }
   for (const evalCase of cases) {
-    samples.push(await Effect.runPromise(turnSample(settings, engines, evalCase, 1, true)));
-    samples.push(await Effect.runPromise(toolSample(settings, engines, evalCase, 1)));
+    samples.push(await Effect.runPromise(turnSample(liveSettings, engines, evalCase, 1, true)));
+    samples.push(await Effect.runPromise(toolSample(liveSettings, engines, evalCase, 1)));
   }
   const turn = samples.filter(({ path }) => path === "turn");
   const uncapped = samples.filter(({ path }) => path === "turn-uncapped");
@@ -192,8 +221,8 @@ if (suites.has("live")) {
 if (suites.has("traffic")) {
   if (args["state-db"] === undefined) throw new Error("--suite traffic needs --state-db <copy>.");
   const traffic = await trafficReport(
-    settings,
-    memoryEngines(settings),
+    liveSettings,
+    memoryEngines(liveSettings),
     args["state-db"],
     Math.max(1, Number(args.limit) || 80),
   );

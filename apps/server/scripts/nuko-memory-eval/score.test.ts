@@ -61,15 +61,23 @@ describe("memory eval scoring", () => {
     for (const line of [
       "The model rule says to use medium effort for new Opus workers.",
       "Use medium effort for new Opus workers. Reserve high for reviews.",
+      "New Opus workers use medium. Reviews should use high or above.",
     ]) {
       expect(scoreCase(effort, only(line)).recall).toBe(0);
     }
+    expect(
+      scoreCase(effort, only("Workers run Claude Opus 5.5 with effort set to high or above."))
+        .recall,
+    ).toBe(1);
     for (const line of [
       "Julio ruled out routing design work to Fable.",
       "Julio revoked the standing rule routing design work to Fable.",
+      "Julio had a standing rule routing design work to Fable, but revoked it.",
     ]) {
       expect(scoreCase(design, only(line)).stale).toEqual([]);
     }
+    const current = "Julio has a standing rule routing design work to Fable.";
+    expect(scoreCase(design, only(current)).stale).toEqual([current]);
   });
 
   it("flags a number an observation adds to its facts", () => {

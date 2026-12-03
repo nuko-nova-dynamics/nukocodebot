@@ -16,6 +16,7 @@ import { percentile } from "./score.ts";
 
 interface Payload {
   readonly text?: string;
+  readonly attachments?: ReadonlyArray<unknown>;
   readonly createdBy?: string;
   readonly creationSource?: string;
   readonly scheduledTaskId?: string;
@@ -63,7 +64,8 @@ function recentTurns(stateDb: string, limit: number) {
     .map((row) => ({ ...row, payload: JSON.parse(row.payload) as Payload }))
     .filter(
       ({ payload }) =>
-        (payload.text ?? "").trim() !== "" && !isProviderCommand({ text: payload.text! }),
+        (payload.text ?? "").trim() !== "" &&
+        !isProviderCommand({ text: payload.text!, attachments: payload.attachments }),
     )
     .reverse();
 }
