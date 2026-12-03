@@ -17,6 +17,7 @@ const lowRisk: MergeGateInput = {
   mergeable: "MERGEABLE",
   headSha: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
   baseRef: "main",
+  baseSha: "a".repeat(40),
   changedFiles: 2,
   files: [
     { path: "apps/web/src/components/Footer.tsx", additions: 12, deletions: 4 },
@@ -352,4 +353,10 @@ describe("GitHub reads", () => {
       },
     ]);
   });
+});
+
+it("sends a pull request whose base commit could not be read to Julio", () => {
+  expect(nukoMergeGate({ ...lowRisk, baseSha: "" }).reasons).toEqual([
+    "Its base branch's current commit could not be read, so the merge could not be checked afterwards.",
+  ]);
 });

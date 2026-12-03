@@ -7,6 +7,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
+import { mergeRecheck } from "./recheck.ts";
 import {
   NUKO_AUTO_MERGE_MAX_FILES,
   NUKO_AUTO_MERGE_MAX_LINES,
@@ -59,6 +60,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
       url: Schema.String,
       title: Schema.String,
       headSha: Schema.String,
+      baseSha: Schema.String,
     }),
     autoMerge: Schema.Boolean,
     reasons: Schema.Array(Schema.String),
@@ -67,6 +69,39 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   }),
 })
   .annotate(Tool.Title, "Check a pull request before merging")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+const MergeRecheckParameters = Schema.Struct({
+  pullRequestUrl: Text,
+  baseSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i)).annotate({
+    description: "pullRequest.baseSha from the t3_bot_merge_check that allowed the merge.",
+  }),
+  method: Schema.Literals(["merge", "squash", "rebase"]).annotate({
+    description: "The method pull_request_merge used.",
+  }),
+});
+
+export const NukoBotMergeRecheck = Tool.make("t3_bot_merge_recheck", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+  description:
+    "Right after merging a pull request t3_bot_merge_check allowed: whether its base branch moved between that check and the merge. GitHub pins the head commit, not the base, so a commit that landed in between merged without anyone reviewing the two together.",
+  parameters: MergeRecheckParameters,
+  success: Schema.Struct({
+    merged: Schema.Boolean,
+    mergeCommit: Schema.NullOr(Schema.String),
+    baseMoved: Schema.NullOr(Schema.Boolean),
+    landedBetween: Schema.Array(Schema.Struct({ sha: Schema.String, title: Schema.String })),
+    landedCount: Schema.Number,
+    next: Schema.String,
+  }),
+})
+  .annotate(Tool.Title, "Check a merge after it landed")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
@@ -124,7 +159,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   // A pull request Nuko cannot read is not low risk: it goes to Julio with the proof.
   if (read._tag === "Failure") {
     return {
-      pullRequest: { url: input.pullRequestUrl, title: "", headSha: "" },
+      pullRequest: { url: input.pullRequestUrl, title: "", headSha: "", baseSha: "" },
       autoMerge: false,
       reasons: [`It could not be read from GitHub: ${read.failure.message}`],
       proof: input.proof,
@@ -145,12 +180,13 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
       url: facts.url || input.pullRequestUrl,
       title: facts.title,
       headSha: facts.headSha,
+      baseSha: facts.baseSha,
     },
     autoMerge: gate.autoMerge,
     reasons: gate.reasons,
     proof: input.proof,
     next: gate.autoMerge
-      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then report merged, installed and verified as separate states, with the proof."
+      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with baseSha and the merge method before you report it merged. Report merged, installed and verified as separate states, with the proof."
       : WAITS_FOR_JULIO,
   };
 });
@@ -162,4 +198,46 @@ export const nukoBotMergeCheckHandler = McpToolAccess.readsAsCaller(
 
 export const nukoBotOpenPullRequestsHandler = McpToolAccess.readsAsCaller(() =>
   callerIsBot.pipe(Effect.andThen(openPullRequests.pipe(Effect.mapError(ghFailure)))),
+);
+
+const FLAG_TO_JULIO =
+  "Tell Julio now, as a Needs you item: the pull request, that it merged onto a base that changed after the check, and the commits that landed in between. Ask whether to keep it or revert it. Do not revert it yourself, and do not report it verified until he answers.";
+
+export const nukoBotMergeRecheckAction = Effect.fn("Nuko.botMergeRecheck")(function* (
+  input: typeof MergeRecheckParameters.Type,
+) {
+  const read = yield* mergeRecheck(input).pipe(Effect.result);
+  if (read._tag === "Failure") {
+    return {
+      merged: false,
+      mergeCommit: null,
+      baseMoved: null,
+      landedBetween: [],
+      landedCount: 0,
+      next: `The merge could not be checked (${read.failure.message}). ${FLAG_TO_JULIO}`,
+    };
+  }
+  const result = read.success;
+  const { mergedOnto: _mergedOnto, ...shown } = result;
+  if (!result.merged) {
+    return { ...shown, next: "It has not merged. Nothing to check yet." };
+  }
+  if (result.baseMoved === false) {
+    return {
+      ...shown,
+      next: "The base did not move: what merged is what was reviewed. Report it merged.",
+    };
+  }
+  return {
+    ...shown,
+    next:
+      result.baseMoved === null
+        ? `Whether the base moved could not be worked out. ${FLAG_TO_JULIO}`
+        : FLAG_TO_JULIO,
+  };
+});
+
+export const nukoBotMergeRecheckHandler = McpToolAccess.readsAsCaller(
+  (input: typeof MergeRecheckParameters.Type) =>
+    callerIsBot.pipe(Effect.andThen(nukoBotMergeRecheckAction(input))),
 );

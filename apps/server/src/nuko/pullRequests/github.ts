@@ -55,6 +55,7 @@ export interface PullRequestFacts {
   readonly mergeable: string;
   readonly headSha: string;
   readonly baseRef: string;
+  readonly baseSha: string;
   readonly changedFiles: number;
   readonly files: ReadonlyArray<MergeGateFile>;
   readonly checks: ReadonlyArray<{ readonly name: string; readonly outcome: string }>;
@@ -253,8 +254,21 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
       ),
       Effect.orElseSucceed(() => null),
     );
+  // Read last, so a commit that lands during this check still shows as a moved base afterwards.
+  const baseSha = yield* gh
+    .run([
+      "api",
+      `repos/${owner}/${repo}/branches/${encodeURIComponent(view.baseRef)}`,
+      "--jq",
+      ".commit.sha",
+    ])
+    .pipe(
+      Effect.map((stdout) => stdout.trim()),
+      Effect.orElseSucceed(() => ""),
+    );
   return {
     ...view,
+    baseSha,
     files,
     repositoryHasCi,
     defaultBranch,

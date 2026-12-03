@@ -22,6 +22,8 @@ export interface MergeGateInput {
   readonly headSha: string;
   /** The branch the pull request merges into now. */
   readonly baseRef: string;
+  /** That branch's commit now, which the check after the merge compares against; "" if unread. */
+  readonly baseSha: string;
   /** Every file the pull request changes, as GitHub lists them. */
   readonly files: ReadonlyArray<MergeGateFile>;
   /** GitHub's count; more than `files` holds means some files were not listed. */
@@ -276,6 +278,11 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
       input.mergeQueue === true
         ? "Its base branch merges through a merge queue, which merges later, past this check."
         : "Whether its base branch uses a merge queue could not be read.",
+    );
+  }
+  if (!/^[0-9a-f]{40}$/i.test(input.baseSha)) {
+    reasons.push(
+      "Its base branch's current commit could not be read, so the merge could not be checked afterwards.",
     );
   }
   if (input.reviewedBase !== input.baseRef) {
