@@ -1,18 +1,25 @@
 import {
   CommandId,
+  type EnvironmentId,
+  type NukoBotProject,
   type NukoBotTools,
   type NukoBotToolsChange,
   nukoBotToolsAfter,
+  nukoBotToolsRefusal,
+  nukoSameProject,
   nukoSameToolRef,
   type OrchestrationV2Command,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
-import { NUKO_TOOLS_CHANGE_REFUSED } from "../botHome.ts";
+import { NUKO_TOOLS_CHANGE_REFUSED, NUKO_TOOLS_HOME_CHANGED } from "../botHome.ts";
+import { nukoHomeSkillClash } from "./resolve.ts";
+import { NukoBotToolsService } from "./tag.ts";
 
 /** Names to add to or remove from a Bot's tools, waiting to be saved. */
 export interface NukoQueuedToolChange {
@@ -92,7 +99,60 @@ export const nukoCombineToolChanges = (
   return { ...side("add"), ...side("remove"), ...(whenHome === undefined ? {} : { whenHome }) };
 };
 
-type Outcome = "saved" | "waits" | "gone" | { readonly refused: string };
+/** The Bot as saved now: its tools and home project. */
+export interface NukoToolsSaveBot {
+  readonly tools: NukoBotTools | undefined;
+  readonly home: NukoBotProject | undefined;
+}
+
+/** What a save needs from its caller. */
+export interface NukoToolsSaveTarget<E> {
+  readonly dispatch: Dispatch<E>;
+  /** The Bot now; null when it is gone, undefined when it can't be read. */
+  readonly read: Effect.Effect<NukoToolsSaveBot | null | undefined>;
+  /** The skills a home project gives the Bot by itself; none when they can't be read here. */
+  readonly homeSkills: (home: NukoBotProject) => Effect.Effect<ReadonlyArray<string>>;
+}
+
+/**
+ * The skills a home project on this server gives its Bot, read through the tools service when
+ * this server has one. Without it, the orchestrator's own check still refuses a clash.
+ */
+export const nukoHomeSkillsHere = Effect.fn("Nuko.homeSkillsHere")(function* (
+  environmentId: EnvironmentId | undefined,
+) {
+  const service = yield* Effect.serviceOption(NukoBotToolsService);
+  return (home: NukoBotProject): Effect.Effect<ReadonlyArray<string>> =>
+    Option.isNone(service) || (environmentId !== undefined && home.environmentId !== environmentId)
+      ? Effect.succeed([])
+      : service.value.projectTools(home.projectId).pipe(
+          Effect.map((tools) => tools.skills),
+          Effect.orElseSucceed(() => []),
+        );
+});
+
+/** Why `change` can't apply on top of `current`, with the same checks the orchestrator makes. */
+const changeRefusal = (
+  change: NukoBotToolsChange,
+  current: NukoBotTools | undefined,
+  bot: NukoToolsSaveBot,
+  homeSkills: ReadonlyArray<string>,
+) => {
+  const { whenHome } = change;
+  if (
+    whenHome !== undefined &&
+    (whenHome === null
+      ? bot.home !== undefined
+      : bot.home === undefined || !nukoSameProject(bot.home, whenHome))
+  )
+    return NUKO_TOOLS_HOME_CHANGED;
+  const after = nukoBotToolsAfter(current, change);
+  return nukoBotToolsRefusal(after) ?? nukoHomeSkillClash(homeSkills, bot.tools, after);
+};
+
+const GONE = (threadId: string) => `Bot ${threadId} no longer exists.`;
+/** Tries of one batch the orchestrator refuses although it passed here: the Bot kept changing. */
+const SAVE_TRIES = 3;
 
 const make = () => {
   const queues = new Map<string, Array<NukoQueuedToolChange>>();
@@ -108,7 +168,8 @@ const make = () => {
   };
   const queued = (threadId: string): ReadonlyArray<NukoQueuedToolChange> =>
     queues.get(threadId) ?? [];
-  const done = (threadId: string, items: ReadonlyArray<NukoQueuedToolChange>) => {
+  const done = (threadId: string, items: ReadonlyArray<NukoQueuedToolChange>, refused?: string) => {
+    for (const item of items) if (refused !== undefined) item.refused = refused;
     const left = queued(threadId).filter((other) => !items.includes(other));
     if (left.length === 0) queues.delete(threadId);
     else queues.set(threadId, left);
@@ -122,64 +183,72 @@ const make = () => {
       return item;
     },
     /**
-     * Saves every waiting change in one command of names the orchestrator applies to the set
-     * saved at that moment. A change stays queued until it is saved or refused for good, so a turn
-     * that ends between a caller's queueing and its save still finds it. `present` tells a Bot
-     * that is gone from one that is busy.
+     * Checks each waiting change against the Bot as saved now and sends those that pass as one
+     * command, so no turn opens with half of them. A change stays queued until saved or refused,
+     * so a turn that ends between a caller's queueing and its save still finds it.
      */
     save: Effect.fn("Nuko.saveQueuedTools")(function* <E>(
       threadId: ThreadId,
-      dispatch: Dispatch<E>,
-      present: Effect.Effect<boolean>,
+      target: NukoToolsSaveTarget<E>,
     ) {
       const send = Effect.fn("Nuko.sendToolChange")(function* (change: NukoBotToolsChange) {
         // A refused command id stays refused, so each try gets its own.
         const unique = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
           Effect.provide(SecureRandom.layerWebCrypto),
         );
-        const error = yield* dispatch({
-          type: "thread.metadata.update",
-          commandId: CommandId.make(`nuko-tools:${threadId}:${unique}`),
-          threadId,
-          nukoBotChain: { toolsChange: change },
-        }).pipe(
-          Effect.as(undefined),
-          Effect.catch((cause) => Effect.succeed({ cause })),
-        );
-        if (error === undefined) return "saved" as Outcome;
-        const refused = refusedForGood(error.cause);
+        const error = yield* target
+          .dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`nuko-tools:${threadId}:${unique}`),
+            threadId,
+            nukoBotChain: { toolsChange: change },
+          })
+          .pipe(
+            Effect.as(undefined),
+            Effect.catch((cause) => Effect.succeed({ cause })),
+          );
+        if (error === undefined) return undefined;
         yield* Effect.logInfo("A Bot's tool change was not saved.", {
           threadId,
-          refused,
           error: error.cause,
         });
-        if (refused !== undefined) return { refused } as Outcome;
-        // Busy, or a failure another try may pass: it waits for the Bot's next turn end.
-        return ((yield* present) ? "waits" : "gone") as Outcome;
+        return refusedForGood(error.cause) ?? null;
       });
       yield* lockOf(threadId).withPermits(1)(
         Effect.gen(function* () {
+          let tries = 0;
           for (let items = queued(threadId); items.length > 0; items = queued(threadId)) {
-            const outcome = yield* send(nukoCombineToolChanges(items.map((item) => item.change)));
-            if (outcome === "waits") return;
-            if (outcome === "saved") {
-              done(threadId, items);
-              continue;
+            const bot = yield* target.read;
+            // Unreadable now: the next turn end tries again.
+            if (bot === undefined) return;
+            if (bot === null) return done(threadId, items, GONE(threadId));
+            const homeSkills = bot.home === undefined ? [] : yield* target.homeSkills(bot.home);
+            let current = bot.tools;
+            const accepted: Array<NukoQueuedToolChange> = [];
+            for (const item of items) {
+              const refusal = changeRefusal(item.change, current, bot, homeSkills);
+              if (refusal !== null) {
+                done(threadId, [item], refusal);
+                continue;
+              }
+              current = nukoBotToolsAfter(current, item.change);
+              accepted.push(item);
             }
-            if (outcome === "gone") {
-              for (const item of items) item.refused = `Bot ${threadId} no longer exists.`;
-              done(threadId, items);
+            if (accepted.length === 0) continue;
+            const combined = nukoCombineToolChanges(accepted.map((item) => item.change));
+            // Each accepted whenHome matched the home read here, so the one it carries does too.
+            const failed = yield* send(combined);
+            if (failed === undefined) {
+              done(threadId, accepted);
+              tries = 0;
+            } else if (failed === null) {
+              // Busy, or a failure another try may pass: it waits for the Bot's next turn end.
+              if ((yield* target.read) === null) done(threadId, queued(threadId), GONE(threadId));
               return;
+            } else if ((tries += 1) >= SAVE_TRIES) {
+              done(threadId, accepted, failed);
+              tries = 0;
             }
-            // One change's names are refused: save the oldest alone, so the rest are not blamed.
-            const [oldest] = items;
-            const alone = items.length === 1 ? outcome : yield* send(oldest!.change);
-            if (alone === "waits") return;
-            if (alone !== "saved") {
-              oldest!.refused =
-                alone === "gone" ? `Bot ${threadId} no longer exists.` : alone.refused;
-            }
-            done(threadId, [oldest!]);
           }
         }).pipe(Effect.uninterruptible),
       );

@@ -18,7 +18,7 @@ import { makeOrchestration, provideBots } from "../../bots/BotTestkit.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoHomeSessionsEnd } from "../botHome.ts";
+import { NUKO_TOOLS_HOME_CHANGED, nukoHomeSessionsEnd } from "../botHome.ts";
 import { makeNukoDeferredBotTools, NukoDeferredBotTools } from "./deferred.ts";
 import { NukoBotToolsService } from "./tag.ts";
 import { nukoBotToolsUpdateAction } from "./tool.ts";
@@ -28,6 +28,7 @@ const chiefId = ThreadId.make("bot-chief");
 const reportId = ThreadId.make("bot-report");
 const deepId = ThreadId.make("bot-deep");
 const peerId = ThreadId.make("bot-peer");
+const server = (name: string) => ({ name, from: { kind: "nuko" as const } });
 const behest = { name: "behest", from: { kind: "nuko" } } as const;
 const sentry = { name: "sentry", from: { kind: "nuko" } } as const;
 
@@ -58,6 +59,8 @@ const chain = (
     readonly onRefused?: () => Effect.Effect<void>;
     /** While the tool looks up where each name is, before it validates and saves. */
     readonly onPlace?: () => Effect.Effect<void>;
+    /** Before a read of the report takes its copy. */
+    readonly beforeReportRead?: () => Effect.Effect<void>;
     readonly placed?: (tools: NukoBotTools) => unknown;
   } = {},
 ) => {
@@ -102,14 +105,20 @@ const chain = (
     });
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: (threadId) =>
-      Effect.suspend(() => {
-        const thread = orchestration.threads.get(threadId);
-        // A copy, as a read of the projection is: a later save does not change it.
-        const copy = (thread === undefined ? null : { ...thread }) as never;
-        return (threadId === reportId ? (hooks.onReportRead?.() ?? Effect.void) : Effect.void).pipe(
-          Effect.as(copy),
-        );
-      }),
+      Effect.suspend(() =>
+        threadId === reportId ? (hooks.beforeReportRead?.() ?? Effect.void) : Effect.void,
+      ).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            const thread = orchestration.threads.get(threadId);
+            // A copy, as a read of the projection is: a later save does not change it.
+            const copy = (thread === undefined ? null : { ...thread }) as never;
+            return (
+              threadId === reportId ? (hooks.onReportRead?.() ?? Effect.void) : Effect.void
+            ).pipe(Effect.as(copy));
+          }),
+        ),
+      ),
     getThreadRecords: () =>
       Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
     dispatch,
@@ -125,6 +134,7 @@ const chain = (
           },
         ),
       ),
+    projectTools: () => Effect.succeed({ skills: [], mcpServers: [] }),
     inspect: () =>
       Effect.succeed({
         environmentId: here,
@@ -174,7 +184,16 @@ const chain = (
   const settle = (threadId: ThreadId) =>
     Effect.suspend(() => {
       orchestration.threads.get(threadId)!.activeRunId = null;
-      return deferred.save(threadId, dispatch, Effect.succeed(true));
+      return deferred.save(threadId, {
+        dispatch,
+        read: Effect.sync(() => {
+          const thread = orchestration.threads.get(threadId);
+          return thread === undefined || thread.deletedAt !== null
+            ? null
+            : { tools: thread.botConfig?.tools, home: thread.botConfig?.homeProject };
+        }),
+        homeSkills: () => Effect.succeed([]),
+      });
     });
   return { orchestration, update, provide, deferred, settle };
 };
@@ -364,6 +383,92 @@ describe("t3_bot_tools_update with botThreadId", () => {
         const refused = yield* Effect.flip(update(chiefId, reportId));
         assert.strictEqual(refused.message, `Bot ${reportId} no longer exists.`);
         assert.deepStrictEqual(deferred.queued(reportId), []);
+      }),
+    );
+  });
+
+  it.effect("refuses only a waiting change that fails, and saves the rest as one", () => {
+    const { orchestration, provide, deferred, settle } = chain();
+    orchestration.threads.get(reportId)!.activeRunId = RunId.make("run-report");
+    const extra = Array.from({ length: 20 }, (_, index) => server(`extra-${index}`));
+    return provide(
+      Effect.gen(function* () {
+        deferred.add(reportId, { add: { mcpServers: [behest, sentry] } });
+        deferred.add(reportId, { remove: { mcpServers: [sentry] } });
+        // Valid when it was asked for, over the limit by the time the Bot's turn ends.
+        const late = deferred.add(reportId, { add: { mcpServers: extra } });
+        yield* settle(reportId);
+        assert.strictEqual(late.refused, "A Bot names at most 20 MCP servers.");
+        // sentry was never saved, so no turn could open with it.
+        assert.deepStrictEqual(sentChanges(orchestration), [
+          { toolsChange: { add: { mcpServers: [behest] }, remove: { mcpServers: [sentry] } } },
+        ]);
+        assert.deepStrictEqual(orchestration.threads.get(reportId)?.botConfig?.tools, {
+          mcpServers: [behest],
+        });
+        assert.deepStrictEqual(deferred.queued(reportId), []);
+      }),
+    );
+  });
+
+  it.effect(
+    "refuses a waiting change made for the Bot's old home, and saves one for its new",
+    () => {
+      const { orchestration, provide, deferred, settle } = chain();
+      const home = (id: string) => ({ environmentId: here, projectId: ProjectId.make(id) });
+      const report = orchestration.threads.get(reportId)!;
+      report.botConfig = { ...report.botConfig!, homeProject: home("new") };
+      report.activeRunId = RunId.make("run-report");
+      return provide(
+        Effect.gen(function* () {
+          const current = deferred.add(reportId, {
+            add: { mcpServers: [behest] },
+            whenHome: home("new"),
+          });
+          const old = deferred.add(reportId, {
+            add: { mcpServers: [sentry] },
+            whenHome: home("old"),
+          });
+          yield* settle(reportId);
+          assert.isUndefined(current.refused);
+          assert.strictEqual(old.refused, NUKO_TOOLS_HOME_CHANGED);
+          assert.deepStrictEqual(sentChanges(orchestration), [
+            { toolsChange: { add: { mcpServers: [behest] }, whenHome: home("new") } },
+          ]);
+        }),
+      );
+    },
+  );
+
+  it.effect("checks an add at the limit against the Bot as saved when it saves", () => {
+    const servers = Array.from({ length: 19 }, (_, index) => server(`server-${index}`));
+    let reads = 0;
+    // The report's twentieth waited; it is saved, then removed on its page, just before the
+    // chief reads the report it changes.
+    const world: ReturnType<typeof chain> = chain({
+      beforeReportRead: () =>
+        (reads += 1) !== 2
+          ? Effect.void
+          : world.settle(reportId).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  const report = world.orchestration.threads.get(reportId)!;
+                  report.botConfig = { ...report.botConfig!, tools: { mcpServers: servers } };
+                }),
+              ),
+            ),
+    });
+    const { orchestration, update, provide, deferred } = world;
+    const report = orchestration.threads.get(reportId)!;
+    report.botConfig = { ...report.botConfig!, tools: { mcpServers: servers } };
+    return provide(
+      Effect.gen(function* () {
+        deferred.add(reportId, { add: { mcpServers: [server("server-20")] } });
+        const result = yield* update(chiefId, reportId);
+        assert.isUndefined(result.appliesAfterThisTurn);
+        const saved = orchestration.threads.get(reportId)?.botConfig?.tools?.mcpServers ?? [];
+        assert.lengthOf(saved, 20);
+        assert.deepStrictEqual(saved.at(-1), behest);
       }),
     );
   });

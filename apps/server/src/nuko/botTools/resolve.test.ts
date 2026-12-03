@@ -154,6 +154,16 @@ describe("nukoPlaceBotTools", () => {
       moved: [],
       ambiguous: null,
     });
+    // An unreadable .mcp.json may name the server, so the machine's copy does not replace it.
+    const firecrawl = { mcpServers: [{ name: "firecrawl", from: fromApp }] };
+    const unreadable = inventory({
+      projects: new Map([[nukoProjectKey(app), { ...appInventory, mcpJsonServers: null }]]),
+    });
+    expect(nukoPlaceBotTools(firecrawl, unreadable)).toEqual({
+      tools: firecrawl,
+      moved: [],
+      ambiguous: null,
+    });
   });
 });
 

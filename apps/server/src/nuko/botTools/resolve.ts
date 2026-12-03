@@ -1101,8 +1101,12 @@ export function nukoPlaceBotTools(
       const found = sources(ref.name);
       const sameSource = (from: NukoBotToolSource) =>
         nukoSameToolRef({ name: ref.name, from }, ref);
-      // A project on another machine or one that can't be read here can't be judged here.
-      const unknown = ref.from.kind === "project" && projectOf(ref.from) == null;
+      // A project on another machine or one that can't be read here can't be judged here, nor can
+      // a server named from a project whose .mcp.json is there but unreadable.
+      const named = projectOf(ref.from);
+      const unknown =
+        ref.from.kind === "project" &&
+        (named == null || (kind === "mcpServer" && named.mcpJsonServers === null));
       let placed = ref;
       if (!unknown && !found.some(sameSource)) {
         const what = kind === "skill" ? "skill" : "MCP server";

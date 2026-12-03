@@ -371,12 +371,20 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
     yield* t.chain(id, { tools: { mcpServers: [server("linear")] } });
     // The Bot's own change, its chief's and a removal, each made on the same saved set.
     const deferred = makeNukoDeferredBotTools();
+    const saveTarget = {
+      dispatch: orchestrator.dispatch,
+      read: t.configOf(id).pipe(
+        Effect.map((config) => ({ tools: config?.tools, home: config?.homeProject })),
+        Effect.orElseSucceed(() => undefined),
+      ),
+      homeSkills: () => Effect.succeed([]),
+    };
     deferred.add(id, { add: { mcpServers: [server("sentry")] } });
     const chief = deferred.add(id, { add: { mcpServers: [server("behest")] } });
     yield* Effect.all(
       [
-        deferred.save(id, orchestrator.dispatch, Effect.succeed(true)),
-        deferred.save(id, orchestrator.dispatch, Effect.succeed(true)),
+        deferred.save(id, saveTarget),
+        deferred.save(id, saveTarget),
         t.chain(id, { toolsChange: { remove: { mcpServers: [server("linear")] } } }),
       ],
       { concurrency: "unbounded" },
@@ -403,7 +411,7 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
     const tooMany = deferred.add(id, {
       add: { mcpServers: Array.from({ length: 18 }, (_, index) => server(`extra-${index}`)) },
     });
-    yield* deferred.save(id, orchestrator.dispatch, Effect.succeed(true));
+    yield* deferred.save(id, saveTarget);
     assert.strictEqual(tooMany.refused, "A Bot names at most 20 MCP servers.");
     assert.deepEqual(deferred.queued(id), []);
     assert.lengthOf((yield* t.configOf(id))?.tools?.mcpServers ?? [], 3);

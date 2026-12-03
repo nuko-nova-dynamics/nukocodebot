@@ -55,6 +55,10 @@ export const nukoToolsAfterUpdate = (
  */
 export const NUKO_TOOLS_CHANGE_REFUSED = "The tools change was refused: ";
 
+/** Why a change that left skills to a home project is refused once that is no longer the home. */
+export const NUKO_TOOLS_HOME_CHANGED =
+  "The Bot's home project changed while its tools were being changed. Check its tools and try again.";
+
 /** Whether `next` gives a Bot other skills, MCP servers or secret names than it has. */
 const nukoBotToolsChange = (thread: HomeCandidate, next: NukoBotTools | null | undefined) =>
   next !== undefined &&
