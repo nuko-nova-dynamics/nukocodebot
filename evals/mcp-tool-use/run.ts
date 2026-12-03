@@ -62,6 +62,7 @@ import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment
 import { BotToolkit } from "../../apps/server/src/mcp/toolkits/bot/tools.ts";
 import { NukoMaintenanceToolkit } from "../../apps/server/src/nuko/maintenanceStatus.ts";
 import { botMemoryEvalToolkits } from "../nuko/memory/fixtures.ts";
+import { appendRecall } from "../../apps/server/src/nuko/memory/turnMemory.ts"; // nuko:
 import {
   handBackContext,
   handBackEntries,
@@ -510,6 +511,8 @@ export const McpToolUseCase = Schema.Struct({
       }),
     ),
   ), // nuko:
+  /** Lines a Bot's own memory recalled for this turn, added after its rules as Nuko adds them. */
+  nukoRecalled: Schema.optional(Schema.Array(Schema.String)), // nuko:
   /** Records for the context chips `prompt` links, projected as T3 sends them. */
   promptContext: Schema.optional(Schema.Struct({ records: Schema.Array(ComposerContextRecord) })),
   expect: McpToolUseExpect,
@@ -1467,7 +1470,16 @@ export const buildMessages = (sample: Sample) => {
       ? undefined
       : handBackContext([...handBackEntries(testCase.nukoHandBack)]); // nuko:
   const inlineHistory = sideChatContext ?? standbyContext;
-  const prompt = inlineHistory === undefined ? botText : withInlineContext(inlineHistory, botText);
+  const recalled =
+    testCase.nukoRecalled === undefined
+      ? botText
+      : appendRecall(
+          botText,
+          testCase.nukoRecalled.map((text) => ({ engine: "hindsight", memory: "own", text })),
+          [],
+        ); // nuko:
+  const prompt =
+    inlineHistory === undefined ? recalled : withInlineContext(inlineHistory, recalled);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "") {
     const message = role === "delegated-child" ? childPrompt() : prompt;
