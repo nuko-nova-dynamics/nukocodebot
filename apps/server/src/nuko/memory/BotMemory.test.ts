@@ -484,9 +484,9 @@ it.live("searches a turn with the start of a long message and skips one that hol
     const quote = (text: string, comment?: string) =>
       serializeAssistantCitation({
         version: 1,
-        environmentId: "env",
-        threadId: "bot",
-        messageId: "message-1",
+        environmentId: EnvironmentId.make("env"),
+        threadId: ThreadId.make("bot"),
+        messageId: MessageId.make("message-1"),
         text,
         start: 0,
         end: text.length,
@@ -541,9 +541,9 @@ it.live("searches a turn with the start of a long message and skips one that hol
     hindsight.calls.length = 0;
     const value = serializeAssistantCitation({
       version: 1,
-      environmentId: "env",
-      threadId: "bot",
-      messageId: "message-1",
+      environmentId: EnvironmentId.make("env"),
+      threadId: ThreadId.make("bot"),
+      messageId: MessageId.make("message-1"),
       text: `hunter22secret ${"x".repeat(4_500)}`,
       start: 12,
       end: 4_527,
@@ -1128,9 +1128,9 @@ it.live("keeps a message that holds a secret out of Honcho, as a lesson and as a
       // A quote's words travel percent-encoded in its link.
       `${serializeAssistantCitation({
         version: 1,
-        environmentId: "env",
-        threadId: "bot",
-        messageId: "message-1",
+        environmentId: EnvironmentId.make("env"),
+        threadId: ThreadId.make("bot"),
+        messageId: MessageId.make("message-1"),
         text: "The proxy is https://user:hunter2@proxy.example:8080",
         start: 0,
         end: 52,
@@ -1140,9 +1140,9 @@ it.live("keeps a message that holds a secret out of Honcho, as a lesson and as a
       // Quoting only a value leaves its name in the text around the quote.
       `${serializeAssistantCitation({
         version: 1,
-        environmentId: "env",
-        threadId: "bot",
-        messageId: "message-1",
+        environmentId: EnvironmentId.make("env"),
+        threadId: ThreadId.make("bot"),
+        messageId: MessageId.make("message-1"),
         text: "hunter22secret",
         start: 12,
         end: 26,
@@ -1152,9 +1152,9 @@ it.live("keeps a message that holds a secret out of Honcho, as a lesson and as a
       // The text around a quote travels in its link too.
       `${serializeAssistantCitation({
         version: 1,
-        environmentId: "env",
-        threadId: "bot",
-        messageId: "message-1",
+        environmentId: EnvironmentId.make("env"),
+        threadId: ThreadId.make("bot"),
+        messageId: MessageId.make("message-1"),
         text: "Use the staging proxy.",
         start: 0,
         end: 22,
