@@ -1,3 +1,5 @@
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
+
 import { credentialFloorMatch } from "../credentialFloor.ts";
 
 // Values shaped like secrets: provider tokens, JWTs, URLs with credentials, private keys, and
@@ -10,12 +12,21 @@ const SECRET_SHAPES = [
   /\b[\w-]*(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?[^\s"']{6,}/iu,
 ];
 
+const holdsSecretPlain = (text: string): boolean =>
+  holdsSecretValue(text) || credentialFloorMatch([text]) !== undefined;
+
 /**
  * Text a memory engine must not learn from or be queried with: a secret value, or a command or
- * path the credential check flags.
+ * path the credential check flags. A quote carries its words percent-encoded in its citation link,
+ * so they are checked decoded too.
  */
 export const holdsSecret = (text: string): boolean =>
-  holdsSecretValue(text) || credentialFloorMatch([text]) !== undefined;
+  holdsSecretPlain(text) ||
+  collectAssistantCitations(text).some(
+    ({ citation }) =>
+      holdsSecretPlain(citation.text) ||
+      (citation.comment !== undefined && holdsSecretPlain(citation.comment)),
+  );
 
 /**
  * Text that shows a secret's value. Text that only names a credential file or command holds
