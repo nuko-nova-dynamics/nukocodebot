@@ -28,7 +28,7 @@ import { NukoBotToolsService } from "../botTools/tag.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
-import { nukoAnswerQuestion, nukoSyncOpenQuestions } from "./questions.ts";
+import { nukoAnswerQuestion, nukoRepairOpenQuestions, nukoSyncOpenQuestions } from "./questions.ts";
 
 /** The other-machines service, which only the routes get, for each connection's handlers. */
 export const captureNukoOtherMachines = Effect.serviceOption(NukoOtherMachines).pipe(
@@ -52,6 +52,13 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
   const otherMachines = yield* Effect.serviceOption(NukoOtherMachines);
   const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
   const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
+  if (Option.isSome(service) && Option.isSome(threads)) {
+    yield* nukoRepairOpenQuestions().pipe(
+      Effect.provideService(NukoBotChat, service.value),
+      Effect.provideService(ThreadManagementService.ThreadManagementService, threads.value),
+      Effect.forkDetach,
+    );
+  }
   return {
     [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: (input: NukoBotToolsInspectInput) =>
       Option.isNone(botTools)

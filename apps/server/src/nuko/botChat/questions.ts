@@ -79,7 +79,16 @@ export const nukoAnswerQuestion = Effect.fn("Nuko.answerQuestion")(function* (
     threadId: input.threadId,
     questionId: input.questionId,
     answer: input.answer,
-    delivered: threads.hasReceipt(id),
+    // Read from the thread, not the receipt check, which reads a lookup error as "not sent".
+    delivered: threads
+      .getThreadRecords(input.threadId, ["messages"], { messageIds: [MessageId.make(id)] })
+      .pipe(
+        Effect.map(({ messages }) => messages.length > 0),
+        Effect.mapError(
+          () =>
+            new NukoBotChatError({ message: "Could not check your earlier answer. Try again." }),
+        ),
+      ),
     deliver: (question, answer) =>
       threads
         .sendToThread({
@@ -106,3 +115,20 @@ export const nukoAnswerQuestion = Effect.fn("Nuko.answerQuestion")(function* (
   if (question === null) return yield* new NukoBotChatError({ message: "That question is gone." });
   return { accepted, question };
 });
+
+let repaired = false;
+
+/**
+ * Once per server run, when the first client connects: rewrites each Bot's open question count, so
+ * a restart between storing a card and writing its count cannot leave Needs you without it.
+ */
+export const nukoRepairOpenQuestions = Effect.fn("Nuko.repairOpenQuestions")(
+  function* () {
+    if (repaired) return;
+    repaired = true;
+    const chat = yield* NukoBotChat;
+    const bots = yield* chat.botsWithQuestions;
+    yield* Effect.forEach(bots, nukoSyncOpenQuestions, { discard: true });
+  },
+  Effect.ignoreCause({ log: true }),
+);

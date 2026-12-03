@@ -130,8 +130,11 @@ export class NukoBotChat extends Context.Service<
         question: NukoAskedQuestion,
         answer: NukoBotQuestionAnswer,
       ) => Effect.Effect<void, E, R>;
-      readonly delivered: Effect.Effect<boolean, never, R>;
+      /** Whether Julio's message for this card is in the Bot's thread; fails when unknown. */
+      readonly delivered: Effect.Effect<boolean, E, R>;
     }) => Effect.Effect<{ readonly accepted: boolean }, NukoBotChatError | E, R>;
+    /** Every Bot with a question card, open or answered, for the startup repair. */
+    readonly botsWithQuestions: Effect.Effect<ReadonlyArray<ThreadId>, NukoBotChatError>;
     /** How many of the Bot's cards wait for Julio and since when; null when none do. */
     readonly openSummary: (
       botThreadId: ThreadId,
@@ -562,7 +565,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       question: NukoAskedQuestion,
       answer: NukoBotQuestionAnswer,
     ) => Effect.Effect<void, E, R>;
-    readonly delivered: Effect.Effect<boolean, never, R>;
+    readonly delivered: Effect.Effect<boolean, E, R>;
   }) {
     const row = yield* readQuestion(input.questionId);
     if (row === null || row.bot_thread_id !== input.threadId) {
@@ -574,23 +577,24 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       return yield* failure("That question has no such option.");
     }
     const held = parseAnswer(row.pending_answer_json);
-    const answer = held ?? input.answer;
-    if (held === null) {
+    // A held answer that reached the Bot is the card's answer; one that never did is replaced.
+    const answer = held !== null && (yield* input.delivered) ? held : input.answer;
+    if (held === null || !sameAnswer(held, answer)) {
       yield* setPendingAnswerRow(sql, row.question_id, answer).pipe(Effect.mapError(unreadable));
     }
-    yield* input
-      .deliver(asked, answer)
-      .pipe(
-        Effect.tapError(() =>
-          input.delivered.pipe(
-            Effect.flatMap((reached) =>
-              reached
-                ? Effect.void
-                : setPendingAnswerRow(sql, row.question_id, null).pipe(Effect.ignore),
-            ),
+    yield* input.deliver(asked, answer).pipe(
+      Effect.tapError(() =>
+        input.delivered.pipe(
+          Effect.flatMap((reached) =>
+            reached
+              ? Effect.void
+              : setPendingAnswerRow(sql, row.question_id, null).pipe(Effect.ignore),
           ),
+          // Unknown: keep the hold, so a retry cannot record another answer than the Bot's.
+          Effect.ignore,
         ),
-      );
+      ),
+    );
     yield* answerQuestionRow(sql, row.question_id, answer, yield* now).pipe(
       Effect.mapError(unreadable),
     );
@@ -731,6 +735,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     }),
     answer,
     openSummary,
+    botsWithQuestions: sql<{ bot_thread_id: string }>`
+      SELECT DISTINCT bot_thread_id FROM nuko_bot_questions
+    `.pipe(
+      Effect.map((rows) => rows.map((row) => ThreadId.make(row.bot_thread_id))),
+      Effect.mapError(unreadable),
+    ),
     questionState: Effect.fn("NukoBotChat.questionState")(function* (questionId: string) {
       const row = yield* readQuestion(questionId);
       return row === null ? null : questionOf(row);

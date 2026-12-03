@@ -56,7 +56,10 @@ const threadsMock = (sent: Array<Sent>, state = { failSends: false }) =>
         archivedAt: null,
         deletedAt: null,
       } as never),
-    hasReceipt: () => Effect.succeed(false),
+    getThreadRecords: (_threadId, _records, options) =>
+      Effect.succeed({
+        messages: sent.filter((message) => options?.messageIds?.includes(message.messageId)),
+      } as never),
     sendToThread: (input) =>
       state.failSends
         ? Effect.fail(
@@ -284,6 +287,38 @@ it.effect("a send cut short by a restart finishes with the held answer, not a la
     assert.isFalse(later.accepted);
     assert.deepStrictEqual(sent, [{ option: 0 }]);
     assert.deepStrictEqual((yield* chat.questionState(questionId))?.answer, { option: 0 });
+
+    // A hold whose send is unknown stays; once known never sent, the next answer replaces it.
+    const third = yield* chat.ask({ botThreadId: botId, question: "Pause it?", options });
+    yield* chat
+      .answer({
+        threadId: botId,
+        questionId: third,
+        answer: { option: 0 },
+        deliver: () => Effect.fail("offline"),
+        delivered: Effect.fail("lookup failed"),
+      })
+      .pipe(Effect.flip);
+    const unknown = yield* chat
+      .answer({
+        threadId: botId,
+        questionId: third,
+        answer: { option: 1 },
+        deliver: () => Effect.void,
+        delivered: Effect.fail("lookup failed"),
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(unknown, "lookup failed");
+    const replaced: Array<unknown> = [];
+    const known = yield* chat.answer({
+      threadId: botId,
+      questionId: third,
+      answer: { option: 1 },
+      deliver: (_question, answer) => Effect.sync(() => replaced.push(answer)),
+      delivered: Effect.succeed(false),
+    });
+    assert.isTrue(known.accepted);
+    assert.deepStrictEqual(replaced, [{ option: 1 }]);
 
     // A send that never reached the Bot drops what it held, so the next answer is its own.
     const other = yield* chat.ask({ botThreadId: botId, question: "Ship it?", options });
