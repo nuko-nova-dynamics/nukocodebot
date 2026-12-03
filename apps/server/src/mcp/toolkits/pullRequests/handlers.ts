@@ -1404,7 +1404,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const { target, ref } = yield* locate(input);
         const stack = input.stack === true ? yield* stackMergeScope(ref, input) : {};
-        yield* pullRequests
+        const acted = yield* pullRequests
           .runAction({
             ...ref,
             action: input.auto === true ? "enable-auto-merge" : "merge",
@@ -1413,9 +1413,13 @@ const make = Effect.gen(function* () {
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));
-        const after = yield* pullRequests
-          .summary({ ...ref, allowStale: false })
-          .pipe(Effect.mapError(forgeFailure));
+        const after = yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(
+          Effect.mapError(forgeFailure),
+          // nuko: the merge already landed; a failed read-back must not turn that into an error.
+          Effect.catch((error) =>
+            acted === undefined ? Effect.fail(error) : Effect.succeed(acted),
+          ),
+        );
         return { ...identityOf(target), state: after.state };
       }),
     ),

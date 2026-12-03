@@ -2,7 +2,10 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { NukoGh, NukoGhError } from "./github.ts";
-import { alreadyEndedWatchNext } from "../../mcp/toolkits/pullRequests/tools.ts";
+import {
+  alreadyEndedWatchNext,
+  PullRequestsToolkit,
+} from "../../mcp/toolkits/pullRequests/tools.ts";
 import { nukoBotMergeCheckAction, nukoBotMergeRecheckAction } from "./tools.ts";
 
 const BASE = "b".repeat(40);
@@ -338,4 +341,10 @@ it("has a watch on a pull request that already merged finish its recheck first",
   const next = alreadyEndedWatchNext("merged");
   assert.include(next, "First do what you were going to do when it merged");
   assert.include(next, "recheck after a merge");
+});
+
+it("lets the watch answer's next come before ending the turn", () => {
+  const watch = PullRequestsToolkit.tools.watch_pull_request;
+  assert.include(watch.description ?? "", "do what its next says when it has one");
+  assert.notInclude(watch.description ?? "", "After this call, end your turn.");
 });
