@@ -112,10 +112,11 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
       ? undefined
       : { environmentId: scope.environmentId, projectId: input.homeProjectId };
   if (homeProject !== undefined) yield* nukoCheckProjectExists(scope, homeProject);
-  const placed = yield* nukoPlaceToolNames(yield* nukoToolNamesFromParameters(scope, input, true), {
-    modelSelection: caller.modelSelection,
+  const placed = yield* nukoPlaceToolNames(
+    yield* nukoToolNamesFromParameters(scope, input, true),
+    { modelSelection: caller.modelSelection, homeProject },
     homeProject,
-  });
+  );
   const toolNames = placed.tools;
   yield* nukoRefuseHomeSkillClash(scope, homeProject, undefined, toolNames);
   const instructions = [

@@ -41,12 +41,25 @@ describe("t3_bot_tools_update with botThreadId", () => {
       getThreadRecords: () =>
         Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
       // Applies the tools as the orchestrator would, so the result reads the saved set.
+      // Applies the tools as the orchestrator would, and like it, ignores a repeated command id.
       dispatch: (command) =>
         Effect.sync(() => {
-          orchestration.dispatched.push(command as never);
-          if (command.type === "thread.metadata.update" && command.nukoBotChain?.tools != null) {
+          const repeated = orchestration.dispatched.some(
+            (earlier) => earlier.commandId === command.commandId,
+          );
+          if (!repeated) orchestration.dispatched.push(command as never);
+          if (
+            !repeated &&
+            command.type === "thread.metadata.update" &&
+            command.nukoBotChain?.tools !== undefined
+          ) {
             const thread = orchestration.threads.get(command.threadId)!;
-            thread.botConfig = { ...thread.botConfig!, tools: command.nukoBotChain.tools };
+            const { tools: _tools, ...rest } = thread.botConfig!;
+            thread.botConfig = (
+              command.nukoBotChain.tools === null
+                ? rest
+                : { ...rest, tools: command.nukoBotChain.tools }
+            ) as ThreadBotConfig;
           }
           return { sequence: orchestration.dispatched.length, storedEvents: [] };
         }),
@@ -63,9 +76,9 @@ describe("t3_bot_tools_update with botThreadId", () => {
           choices: { skills: [], mcpServers: [] },
         } as never),
     });
-    const update = (callerId: ThreadId, botThreadId: ThreadId) =>
+    const update = (callerId: ThreadId, botThreadId: ThreadId, action: "add" | "remove" = "add") =>
       nukoBotToolsUpdateAction({
-        action: "add",
+        action,
         botThreadId,
         mcpServers: [{ name: "behest", from: "nuko" }],
       }).pipe(
@@ -88,6 +101,14 @@ describe("t3_bot_tools_update with botThreadId", () => {
       // A direct report with no turn running takes the change at once.
       const direct = yield* update(chiefId, reportId);
       assert.isUndefined(direct.appliesAfterThisTurn);
+      assert.deepStrictEqual(
+        orchestration.threads.get(reportId)?.botConfig?.tools?.mcpServers,
+        behest,
+      );
+      // Removing it and adding it again in the same turn leaves it added.
+      yield* update(chiefId, reportId, "remove");
+      assert.isUndefined(orchestration.threads.get(reportId)?.botConfig?.tools);
+      yield* update(chiefId, reportId);
       assert.deepStrictEqual(
         orchestration.threads.get(reportId)?.botConfig?.tools?.mcpServers,
         behest,

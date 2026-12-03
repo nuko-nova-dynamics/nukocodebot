@@ -14,6 +14,7 @@ import {
   nukoBotToolsRefusal,
   nukoIsBot,
   nukoReportsTo,
+  nukoSameProject,
   nukoSameToolRef,
   OrchestratorMcpFailure,
   ProjectId,
@@ -21,7 +22,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Hash from "effect/Hash";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
@@ -144,13 +145,29 @@ export const nukoRefuseHomeSkillClash = Effect.fn("Nuko.refuseHomeSkillClash")(f
 export const nukoPlaceToolNames = Effect.fn("Nuko.placeToolNames")(function* (
   names: NukoBotTools,
   bot: Parameters<(typeof NukoBotToolsService.Service)["placeNames"]>[1],
+  home: NukoBotProject | undefined,
 ) {
   const service = yield* Effect.serviceOption(NukoBotToolsService);
   if (Option.isNone(service)) return { tools: names, moved: [] };
   const placed = yield* service.value.placeNames(names, bot).pipe(Effect.option);
   if (Option.isNone(placed)) return { tools: names, moved: [] };
   if (placed.value.ambiguous !== null) return yield* failure(placed.value.ambiguous);
-  return { tools: placed.value.tools, moved: placed.value.moved };
+  // A skill found only in the home project comes along by itself, so it is not saved as a pick.
+  const fromHome = (from: NukoBotToolRef["from"]) =>
+    home !== undefined && from.kind === "project" && nukoSameProject(from.project, home);
+  const toHome = placed.value.moved.filter((one) => one.kind === "skill" && fromHome(one.from));
+  const skills = (placed.value.tools.skills ?? []).filter(
+    (ref) => !(fromHome(ref.from) && toHome.some((one) => one.name === ref.name)),
+  );
+  const { skills: _skills, ...rest } = placed.value.tools;
+  return {
+    tools: skills.length === 0 ? rest : { ...rest, skills },
+    moved: placed.value.moved.map((one) =>
+      toHome.includes(one)
+        ? { ...one, note: `${one.note} Its home project gives it to the Bot already.` }
+        : one,
+    ),
+  };
 });
 
 /** Checks for moved names, each saying where it was found. */
@@ -222,8 +239,6 @@ export const NukoBotToolsUpdate = Tool.make("t3_bot_tools_update", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
-
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const notFromJulio = failure(
   "Only a turn Julio's own message started can change a Bot's skills and tools. Ask Julio, and change them when he says so.",
@@ -299,7 +314,11 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
     const given = yield* nukoToolNamesFromParameters(scope, input, input.action === "add");
     let names: NukoBotTools = given;
     if (input.action === "add") {
-      const placed = yield* nukoPlaceToolNames(given, { threadId: targetId });
+      const placed = yield* nukoPlaceToolNames(
+        given,
+        { threadId: targetId },
+        target.botConfig.homeProject,
+      );
       names = placed.tools;
       moved = placed.moved;
     }
@@ -326,15 +345,14 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
     };
     // Another Bot with no turn running takes the change now, like a save on its page; one that
     // started a turn since refuses it, so it waits like any other.
-    const applied =
-      targetId !== callerId &&
-      target.activeRunId === null &&
-      (yield* threads
+    const saveNow = Effect.gen(function* () {
+      const unique = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
+        Effect.provide(SecureRandom.layerWebCrypto),
+      );
+      return yield* threads
         .dispatch({
           type: "thread.metadata.update",
-          commandId: CommandId.make(
-            `nuko-tools:${targetId}:by:${callerId}:${caller.activeRunId}:${Hash.string(encodeJson(change))}`,
-          ),
+          commandId: CommandId.make(`nuko-tools:${targetId}:by:${callerId}:${unique}`),
           threadId: targetId,
           nukoBotChain: { tools: change.next, toolsBase: change.base },
         })
@@ -346,11 +364,21 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
               error: error.message,
             }).pipe(Effect.as(false)),
           ),
-        ));
-    if (applied) {
-      if (deferred.get(targetId) === pending) deferred.delete(targetId);
-    } else {
+        );
+    });
+    let applied = targetId !== callerId && target.activeRunId === null && (yield* saveNow);
+    if (!applied) {
       deferred.set(targetId, change);
+      // A turn that settled after the first read has already gone past the queue, so look again.
+      if (targetId !== callerId) {
+        const now = yield* threads.getThreadShell(targetId).pipe(Effect.orElseSucceed(() => null));
+        applied = now !== null && now.activeRunId === null && (yield* saveNow);
+      }
+    }
+    if (applied) {
+      if (deferred.get(targetId) === change || deferred.get(targetId) === pending)
+        deferred.delete(targetId);
+    } else {
       draft = tools;
     }
   } else {

@@ -262,8 +262,14 @@ describe("t3_bot_create", () => {
           mustNot: "Change files itself.",
           tools: "Linear.",
           homeProjectId: appId,
+          skills: [{ name: "deploy", from: "machine" }],
           mcpServers: [{ name: "linear", from: "machine" }],
         });
+        // deploy is only in its home project, which gives it to the Bot without a pick.
+        assert.isUndefined(orchestration.threads.get(created.threadId)?.botConfig?.tools?.skills);
+        const deploy = created.checks?.find((check) => check.name === "deploy");
+        assert.strictEqual(deploy?.homeProject, true);
+        assert.include(deploy?.detail, "Its home project gives it to the Bot already.");
         const fromApp = {
           kind: "project",
           project: { environmentId: here, projectId: appId },
