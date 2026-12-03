@@ -12,6 +12,13 @@ source "$config"
 if [[ -n ${ASC_PROFILE:-} ]]; then export ASC_PROFILE; fi
 # Only once the App ID has the Time Sensitive Notifications capability and the profile includes it.
 if [[ ${NUKO_IOS_TIME_SENSITIVE:-} == 1 ]]; then export NUKO_IOS_TIME_SENSITIVE; fi
+# Only once the App ID has Communication Notifications and the extension App ID has its profile.
+extension_args=()
+if [[ ${NUKO_IOS_BOT_AVATARS:-} == 1 ]]; then
+  : "${NUKO_IOS_APP_STORE_EXTENSION_PROFILE:?Set the App Store profile path for the notification extension}"
+  export NUKO_IOS_BOT_AVATARS
+  extension_args=(--extension-profile "$NUKO_IOS_APP_STORE_EXTENSION_PROFILE")
+fi
 export PATH="$HOME/.local/bin:$HOME/.local/share/vite-plus/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 # launchd starts jobs without a locale, and CocoaPods fails without UTF-8.
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
@@ -179,7 +186,8 @@ fi
 echo "Building Nuko for TestFlight, build $build_number, from $commit."
 if ! scripts/nuko/build-ios.sh --profile "$NUKO_IOS_APP_STORE_PROFILE" \
   --identity "$NUKO_IOS_DISTRIBUTION_KEY" --certificate "$NUKO_IOS_DISTRIBUTION_CERTIFICATE" \
-  --build-number "$build_number" --output "$work/out" 2>&1 | log_details; then
+  --build-number "$build_number" --output "$work/out" ${extension_args[@]+"${extension_args[@]}"} \
+  2>&1 | log_details; then
   echo 'The iOS build failed.' >&2
   exit 1
 fi

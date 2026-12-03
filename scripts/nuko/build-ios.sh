@@ -6,12 +6,15 @@ usage() {
 Usage:
   scripts/nuko/build-ios.sh --prepare-only
   scripts/nuko/build-ios.sh --profile PATH --identity KEY --certificate CER [--device UDID]
-    [--build-number N] [--output DIR]
+    [--build-number N] [--output DIR] [--extension-profile PATH]
 
 Use an existing production profile and Apple Distribution private key and certificate.
 An ad hoc profile exports an IPA for its registered iPhones and prints an install command
 for each, or for the one passed with --device. An App Store profile exports an IPA for
 TestFlight. --build-number sets the app's build number (CFBundleVersion).
+With NUKO_IOS_BOT_AVATARS=1 the app also embeds the notification service extension that shows
+each Bot's avatar; --extension-profile is then its profile, of the same kind, for
+com.nukonova.nuko.notifications.
 USAGE
 }
 
@@ -22,13 +25,19 @@ fail() {
 
 archive_and_export() {
   set -euo pipefail
-  local output=$1 team=$2 profile_id=$3 fingerprint=$4 method=$5
+  local output=$1 team=$2 profile_id=$3 fingerprint=$4 method=$5 extension_profile_id=${6:-}
   local archive="$output/Nuko.xcarchive" options="$output/ExportOptions.plist"
   xcodebuild archive -workspace ios/Nuko.xcworkspace -scheme Nuko -configuration Release \
     -destination 'generic/platform=iOS' -archivePath "$archive"
   asc xcode export-options generate --archive-path "$archive" \
     --method "$method" --signing-style manual --team-id "$team" --output-path "$options"
   /usr/libexec/PlistBuddy -c "Set :provisioningProfiles:com.nukonova.nuko $profile_id" "$options"
+  if [[ -n "$extension_profile_id" ]]; then
+    /usr/libexec/PlistBuddy -c "Delete :provisioningProfiles:com.nukonova.nuko.notifications" \
+      "$options" 2>/dev/null || true
+    /usr/libexec/PlistBuddy -c \
+      "Add :provisioningProfiles:com.nukonova.nuko.notifications string $extension_profile_id" "$options"
+  fi
   /usr/libexec/PlistBuddy -c "Set :signingCertificate $fingerprint" "$options"
   if [[ "$method" == app-store-connect ]]; then
     # Keep the caller's build number; Xcode would otherwise renumber the export.
@@ -38,13 +47,13 @@ archive_and_export() {
     -exportOptionsPlist "$options"
 }
 
-profile="" identity="" certificate="" device="" output="" build_number=""
+profile="" identity="" certificate="" device="" output="" build_number="" extension_profile=""
 prepare_only=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --prepare-only) prepare_only=1; shift ;;
-    --profile|--identity|--certificate|--device|--output|--build-number)
+    --profile|--identity|--certificate|--device|--output|--build-number|--extension-profile)
       [[ $# -ge 2 && -n "$2" ]] || fail "$1 needs a value."
       case "$1" in
         --profile) profile=$2 ;;
@@ -53,6 +62,7 @@ while [[ $# -gt 0 ]]; do
         --device) device=$2 ;;
         --output) output=$2 ;;
         --build-number) build_number=$2 ;;
+        --extension-profile) extension_profile=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; fail "Unknown argument: $1" ;;
@@ -72,7 +82,7 @@ else
 fi
 
 signing_dir="$(cd -- "$(mktemp -d "${TMPDIR:-/tmp}/nuko-ios-signing.XXXXXX")" && pwd -P)"
-keychain="$signing_dir/signing.keychain-db" keychain_listed=0 installed_profile="" child=""
+keychain="$signing_dir/signing.keychain-db" keychain_listed=0 installed_profiles=() child=""
 
 # Edit the user's keychain search list in place so other entries, including another
 # build's keychain, stay as they are now.
@@ -92,7 +102,8 @@ remove_keychain_from_search_list() {
 cleanup_signing() {
   if [[ $keychain_listed == 1 ]]; then remove_keychain_from_search_list || true; fi
   if [[ -f "$keychain" ]]; then security delete-keychain "$keychain" 2>/dev/null || true; fi
-  if [[ -n "$installed_profile" ]]; then rm -f -- "$installed_profile"; fi
+  local installed
+  for installed in ${installed_profiles[@]+"${installed_profiles[@]}"}; do rm -f -- "$installed"; done
   rm -rf -- "$signing_dir"
 }
 # Bash runs a trap only after a foreground child exits, and launchd kills the job soon
@@ -110,18 +121,19 @@ trap 'stop_on_signal 143' TERM
 trap 'stop_on_signal 130' INT
 trap 'stop_on_signal 129' HUP
 
-# `asc signing run` handles ad hoc profiles only, so App Store exports get the same
-# temporary keychain and profile install here, removed again on exit. The lock keeps
-# App Store builds from changing the keychain search list or profiles at the same time.
-run_with_app_store_signing() {
+# `asc signing run` handles one ad hoc profile only, so App Store exports and builds with the
+# notification extension get the same temporary keychain and profile install here, removed
+# again on exit. The lock keeps these builds from changing the keychain search list or
+# profiles at the same time.
+run_with_signing() {
   local keychain_secret entry status=0 search_list=()
   local profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
   mkdir -p "$HOME/Library/Caches"
   exec 8>>"$HOME/Library/Caches/nuko-ios-signing.lock"
   if ! /usr/bin/perl -e 'use Fcntl qw(:flock); flock(STDIN, LOCK_EX | LOCK_NB) or exit 1' <&8; then
-    echo 'Waiting for another App Store build to finish signing.'
+    echo 'Waiting for another iOS build to finish signing.'
     /usr/bin/perl -e 'use Fcntl qw(:flock); flock(STDIN, LOCK_EX) or exit 1' <&8 ||
-      fail "Could not lock App Store signing."
+      fail "Could not lock iOS signing."
   fi
   keychain_secret="$(openssl rand -hex 32)"
   security create-keychain -p "$keychain_secret" "$keychain"
@@ -138,10 +150,15 @@ run_with_app_store_signing() {
   keychain_listed=1
   security list-keychains -d user -s "$keychain" ${search_list[@]+"${search_list[@]}"}
   mkdir -p "$profiles"
-  if [[ ! -e "$profiles/$profile_id.mobileprovision" ]]; then
-    installed_profile="$profiles/$profile_id.mobileprovision"
-    cp "$profile" "$installed_profile"
-  fi
+  local source id
+  for source in "$profile" ${extension_profile:+"$extension_profile"}; do
+    id="$profile_id"
+    [[ "$source" == "$profile" ]] || id="$extension_profile_id"
+    if [[ ! -e "$profiles/$id.mobileprovision" ]]; then
+      installed_profiles+=("$profiles/$id.mobileprovision")
+      cp "$source" "$profiles/$id.mobileprovision"
+    fi
+  done
   set -m
   "$@" < /dev/null 8<&- &
   child=$!
@@ -155,7 +172,16 @@ absolute_path() {
   printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd -P)" "$(basename -- "$1")"
 }
 
+bot_avatars=0
+[[ "${NUKO_IOS_BOT_AVATARS:-}" == 1 ]] && bot_avatars=1
+extension_profile_id=""
 if [[ "$prepare_only" == 0 ]]; then
+  if [[ "$bot_avatars" == 1 ]]; then
+    [[ -f "$extension_profile" ]] ||
+      fail "NUKO_IOS_BOT_AVATARS=1 needs --extension-profile for com.nukonova.nuko.notifications."
+  else
+    [[ -z "$extension_profile" ]] || fail "--extension-profile needs NUKO_IOS_BOT_AVATARS=1."
+  fi
   [[ -f "$profile" && -f "$identity" && -f "$certificate" ]] || {
     usage >&2
     fail "Supply the profile, private key and distribution certificate."
@@ -179,6 +205,28 @@ if [[ "$prepare_only" == 0 ]]; then
   [[ -n "$team" && "$(read_profile Entitlements.application-identifier)" == "$prefix.com.nukonova.nuko" ]] ||
     fail "The profile is for a different app."
   profile_id="$(read_profile UUID)"
+  if [[ "$bot_avatars" == 1 ]]; then
+    /usr/libexec/PlistBuddy -c \
+      'Print :Entitlements:com.apple.developer.usernotifications.communication' "$profile_plist" |
+      rg -qx true || fail "The profile must allow Communication Notifications."
+    extension_profile="$(absolute_path "$extension_profile")"
+    extension_plist="$signing_dir/extension-profile.plist"
+    security cms -D -i "$extension_profile" > "$extension_plist"
+    read_extension() { /usr/bin/plutil -extract "$1" raw -o - "$extension_plist"; }
+    [[ "$(read_extension TeamIdentifier.0)" == "$team" &&
+       "$(read_extension Entitlements.application-identifier)" == "$prefix.com.nukonova.nuko.notifications" ]] ||
+      fail "The extension profile is for a different App ID or team."
+    [[ "$(read_extension Entitlements.get-task-allow)" == false ]] ||
+      fail "Use a distribution profile for the extension."
+    if /usr/bin/plutil -extract ProvisionedDevices raw -o - "$profile_plist" >/dev/null 2>&1; then
+      /usr/bin/plutil -extract ProvisionedDevices raw -o - "$extension_plist" >/dev/null 2>&1 ||
+        fail "Use an ad hoc extension profile with an ad hoc app profile."
+    else
+      [[ "$(read_extension Entitlements.beta-reports-active 2>/dev/null)" == true ]] ||
+        fail "Use an App Store extension profile with an App Store app profile."
+    fi
+    extension_profile_id="$(read_extension UUID)"
+  fi
   : > "$signing_dir/install-devices"
   if /usr/bin/plutil -extract ProvisionedDevices json -o "$signing_dir/devices.json" "$profile_plist" 2>/dev/null; then
     method=release-testing
@@ -205,9 +253,10 @@ if [[ "$prepare_only" == 0 ]]; then
   asc certificates export --certificate "$certificate" --private-key "$identity" \
     --password-file "$signing_dir/password" --p12-out "$signing_dir/identity.p12" >/dev/null
   export NUKO_APPLE_TEAM_ID="$team" NUKO_IOS_PROFILE_UUID="$profile_id"
-  export NUKO_IOS_SIGNING_IDENTITY="$fingerprint"
+  export NUKO_IOS_SIGNING_IDENTITY="$fingerprint" NUKO_IOS_EXTENSION_PROFILE_UUID="$extension_profile_id"
 else
   unset NUKO_APPLE_TEAM_ID NUKO_IOS_PROFILE_UUID NUKO_IOS_SIGNING_IDENTITY
+  unset NUKO_IOS_EXTENSION_PROFILE_UUID
 fi
 if [[ -n "$build_number" ]]; then
   [[ "$build_number" =~ ^[1-9][0-9]{0,8}$ ]] || fail "--build-number must be a positive integer."
@@ -243,9 +292,9 @@ fi
   declare -f archive_and_export
   printf '%s\n' 'archive_and_export "$@"'
 } > "$signing_dir/build-stage.sh"
-if [[ "$method" == app-store-connect ]]; then
-  run_with_app_store_signing \
-    /bin/bash "$signing_dir/build-stage.sh" "$output" "$team" "$profile_id" "$fingerprint" "$method"
+if [[ "$method" == app-store-connect || "$bot_avatars" == 1 ]]; then
+  run_with_signing /bin/bash "$signing_dir/build-stage.sh" \
+    "$output" "$team" "$profile_id" "$fingerprint" "$method" "$extension_profile_id"
 else
   asc signing run --identity "$signing_dir/identity.p12" \
     --identity-password-file "$signing_dir/password" --profile "$profile" -- \
@@ -260,7 +309,20 @@ codesign --verify --deep --strict "$app"
   fail "The exported app has the wrong bundle ID."
 [[ -z "$build_number" || "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" == "$build_number" ]] ||
   fail "The exported app has the wrong build number."
-[[ ! -d "$app/PlugIns" ]] || fail "The exported app contains extensions."
+if [[ "$bot_avatars" == 1 ]]; then
+  appex="$app/PlugIns/NukoNotificationService.appex"
+  [[ "$(ls "$app/PlugIns")" == NukoNotificationService.appex ]] ||
+    fail "The exported app must contain only the notification extension."
+  [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$appex/Info.plist")" == com.nukonova.nuko.notifications ]] ||
+    fail "The notification extension has the wrong bundle ID."
+  [[ "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$appex/Info.plist")" == "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$app/Info.plist")" ]] ||
+    fail "The notification extension and the app have different build numbers."
+  security cms -D -i "$appex/embedded.mobileprovision" > "$signing_dir/extension-embedded.plist"
+  [[ "$(/usr/bin/plutil -extract UUID raw -o - "$signing_dir/extension-embedded.plist")" == "$extension_profile_id" ]] ||
+    fail "The notification extension has a different provisioning profile."
+else
+  [[ ! -d "$app/PlugIns" ]] || fail "The exported app contains extensions."
+fi
 security cms -D -i "$app/embedded.mobileprovision" > "$signing_dir/embedded.plist"
 [[ "$(/usr/bin/plutil -extract UUID raw -o - "$signing_dir/embedded.plist")" == "$profile_id" ]] ||
   fail "The exported app has a different provisioning profile."
@@ -269,6 +331,11 @@ codesign -d --entitlements :- "$app" > "$signing_dir/entitlements.plist" 2>/dev/
   fail "The exported app does not have the production push entitlement."
 /usr/bin/plutil -extract UIBackgroundModes json -o - "$app/Info.plist" | rg -Fq '"remote-notification"' ||
   fail "The exported app does not have background push enabled."
+if [[ "$bot_avatars" == 1 ]]; then
+  /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.usernotifications.communication' \
+    "$signing_dir/entitlements.plist" | rg -qx true ||
+    fail "The exported app does not have the Communication Notifications entitlement."
+fi
 printf 'IPA: %s\n' "$ipa"
 while IFS= read -r registered_device; do
   printf 'Install: xcrun devicectl device install app --device %q %q\n' "$registered_device" "$app"
