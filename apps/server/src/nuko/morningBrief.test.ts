@@ -471,3 +471,20 @@ it("fits a brief one message, keeps the gaps of a failed run, and says how many 
   );
   assert.include(failed, "Gap: 3 more open promise(s) are not in this brief");
 });
+
+it("keeps the calendar in a brief whose mail could not be read", () => {
+  const text = morningBriefRunText({
+    now: "2026-12-02T13:00:00.000Z",
+    since: null,
+    bots: [],
+    routines: [],
+    lastNight: null,
+    sentMail: {
+      threads: [],
+      events: [{ title: "Lease signing with Ana", start: "2026-12-01T15:00:00Z" }],
+      gap: "Behest could not be read (Behest answered 503.)",
+    },
+  });
+  assert.include(text, "Julio's sent mail: could not be read (Behest could not be read");
+  assert.include(text, "- 2026-12-01T15:00:00Z: Lease signing with Ana");
+});

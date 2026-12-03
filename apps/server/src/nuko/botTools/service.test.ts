@@ -20,6 +20,7 @@ import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { markToolFreeThread } from "../promises/toolFree.ts";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -820,6 +821,24 @@ it.effect("gives a morning-brief run no MCP server, even one enabled in Settings
       assert.strictEqual(brief.nukoStrictMcpConfig, true);
       assert.strictEqual(brief.nukoNoFolderServers, true);
       assert.strictEqual(brief.nukoNoTools, true);
+    }),
+  ),
+);
+
+it.effect("keeps a brief run tool-free after its routine is gone", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureRoutineTables(sql);
+      yield* ensureMorningBriefTable(sql);
+      // No routine row is left, only the mark the launch wrote: the mail is still in the thread.
+      yield* markToolFreeThread(sql, "thread-old-brief" as ThreadId);
+      const tools = yield* service.sessionTools(
+        "thread-old-brief" as ThreadId,
+        EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+        claudeA,
+      );
+      assert.strictEqual(tools.nukoNoTools, true);
     }),
   ),
 );

@@ -34,6 +34,7 @@ import {
   readMorningBriefFacts,
 } from "../morningBrief.ts";
 import { readSentMail } from "../promises/sentMail.ts";
+import { markToolFreeThread } from "../promises/toolFree.ts";
 import { behestAccess, findBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
@@ -270,6 +271,14 @@ export const routineLaunches = Layer.effect(
           parts?.modelSelection ??
           fallback?.modelSelection ??
           (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
+        // Marked before the run starts and kept after the routine is gone: the mail stays with it.
+        if (brief) {
+          yield* markToolFreeThread(sql, threadId).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not mark the morning brief's run as tool-free.", { cause }),
+            ),
+          );
+        }
         const text = brief ? yield* briefText(modelSelection) : catchUpRunText(message.text);
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },

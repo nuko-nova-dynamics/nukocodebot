@@ -145,40 +145,74 @@ const busy =
 it.effect("caps the mail text a brief reads, and says what it left out", () =>
   Effect.gen(function* () {
     const mail = yield* readSentMail(access);
-    // Each thread keeps its newest 12 messages; 40,000 characters hold six such threads.
+    // Each thread keeps its newest 12 messages; 40,000 characters, sender and date included,
+    // hold five such threads.
     assert.deepStrictEqual(
       mail.threads.map((thread) => thread.messages.length),
-      [12, 12, 12, 12, 12, 12],
+      [12, 12, 12, 12, 12],
     );
     assert.isTrue(mail.threads[0]?.messages[0]?.text.startsWith("8 "));
     assert.deepStrictEqual(mail.notes, [
-      "14 older sent thread(s) were left out to keep the brief short.",
-      "6 long thread(s) were read from their newest 12 messages.",
+      "15 older sent thread(s) were left out to keep the brief short.",
+      "5 long thread(s) were read from their newest 12 messages.",
       "A calendar has more than 50 events in these two weeks; only 50 were read.",
     ]);
   }).pipe(withBehest(busy(20, 20))),
 );
 
-it.effect("gives up on a slow Behest at the deadline, so other scheduled runs are not held", () =>
+it.effect("keeps what Behest answered by the deadline, so other scheduled runs are not held", () =>
   Effect.gen(function* () {
     const fiber = yield* readSentMail(access).pipe(Effect.forkChild);
-    yield* TestClock.adjust("46 seconds");
+    yield* TestClock.adjust("60 seconds");
     const mail = yield* Fiber.join(fiber);
-    assert.deepStrictEqual(mail, {
-      threads: [],
-      events: [],
-      gap: "Behest did not finish within 45 seconds",
-    });
+    // The search answers at 14 s and two rounds of four reads by 42 s; the rest is cut off.
+    assert.strictEqual(mail.threads.length, 8);
+    assert.isNull(mail.gap);
+    assert.deepStrictEqual(mail.notes, [
+      "12 sent thread(s) were not read in time.",
+      "Behest did not finish within 45 seconds.",
+    ]);
   }).pipe(
     Effect.provide(
       Layer.succeed(HttpClient.HttpClient)(
         HttpClient.make((request) =>
           // Each answer comes under the per-request limit; together they would take minutes.
-          Effect.sleep("15 seconds").pipe(
+          Effect.sleep("14 seconds").pipe(
             Effect.as(HttpClientResponse.fromWeb(request, busy(20, 1)(request))),
           ),
         ),
       ),
     ),
   ),
+);
+
+it.effect(
+  "reads the calendars when the sent-mail search fails, and caps long recipient lists",
+  () =>
+    Effect.gen(function* () {
+      const mail = yield* readSentMail(access).pipe(
+        withBehest((request) => {
+          const { action } = bodyOf(request) as { action?: Record<string, unknown> };
+          return action?.type === "search"
+            ? new Response("down", { status: 503 })
+            : busy(1, 1)(request);
+        }),
+      );
+      assert.strictEqual(mail.gap, "Behest could not be read (Behest answered 503.)");
+      assert.deepStrictEqual(mail.events, [{ title: "Call", start: "2026-12-01" }]);
+
+      const crowd = Array.from({ length: 100 }, (_, index) => ({
+        address: `person${index}@acme.test`,
+      }));
+      const replyAll = yield* readSentMail(access).pipe(
+        withBehest((request) => {
+          const { action } = bodyOf(request) as { action?: Record<string, unknown> };
+          if (action?.type !== "read-thread") return busy(1, 1)(request);
+          return executed({
+            messages: [{ isSent: true, date: 1, cc: crowd, body: { content: "Thanks all" } }],
+          });
+        }),
+      );
+      assert.isAtMost(replyAll.threads[0]!.messages[0]!.to.length, 300);
+    }),
 );

@@ -1,5 +1,7 @@
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
@@ -20,7 +22,9 @@ const THREAD_MAX_MESSAGES = 12;
 const MAIL_MAX_CHARS = 40_000;
 const MAX_EVENTS = 50;
 /** The scheduler launches runs one at a time, so a slow Behest may hold the others this long at most. */
-const SENT_MAIL_DEADLINE = "45 seconds";
+const DEADLINE_SECONDS = 45;
+/** Names on one message; a long reply-all list adds little to who a promise was made to. */
+const RECIPIENTS_MAX_CHARS = 300;
 
 export interface SentMailMessage {
   readonly from: string;
@@ -143,56 +147,57 @@ const act = (access: BehestAccess, taskId: string, action: ReadAction) =>
     ),
   );
 
-/** Julio's sent mail of the last two weeks and his calendars over it, read through Behest's API. */
-export const readSentMail = (access: BehestAccess | null) =>
-  readSentMailUnbounded(access).pipe(
-    Effect.map((mail): SentMail => mail),
-    Effect.timeoutOrElse({
-      duration: SENT_MAIL_DEADLINE,
-      orElse: (): Effect.Effect<SentMail> =>
-        Effect.succeed({
-          threads: [],
-          events: [],
-          gap: `Behest did not finish within ${SENT_MAIL_DEADLINE}`,
-        }),
-    }),
-  );
-
-const readSentMailUnbounded = Effect.fn("Nuko.readSentMail")(function* (
-  access: BehestAccess | null,
-) {
+/**
+ * Julio's sent mail of the last two weeks and his calendars over it, read through Behest's API.
+ * Every read shares one deadline: what finished by then is kept, and the rest is a gap note.
+ */
+export const readSentMail = Effect.fn("Nuko.readSentMail")(function* (access: BehestAccess | null) {
   if (access === null) {
     return {
       threads: [],
       events: [],
       gap: "no Behest server is set up on this server.",
-    } satisfies SentMail;
+    } satisfies SentMail as SentMail;
   }
   const now = yield* DateTime.now;
+  const deadline = DateTime.toEpochMillis(now) + DEADLINE_SECONDS * 1_000;
+  /** None once the deadline passes; the reads it cut short are dropped, the finished ones kept. */
+  const inTime = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((at) =>
+        at >= deadline
+          ? Effect.succeed(Option.none<A>())
+          : effect.pipe(Effect.timeoutOption(`${deadline - at} millis`)),
+      ),
+    );
+  let late = false;
   // Its own task, so Behest never counts these reads against the agent's other work.
   const taskId = `nuko-brief-${DateTime.formatIso(now)}`;
   const since = DateTime.toEpochMillis(DateTime.subtract(now, { days: LOOKBACK_DAYS }));
   const notes: string[] = [];
+  let gap: string | null = null;
 
   const views: Array<Record<string, unknown>> = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_PAGES; page++) {
-    const found = yield* act(access, taskId, {
-      type: "search",
-      in: "SENT",
-      query: "",
-      limit: PAGE,
-      ...(cursor === undefined ? {} : { cursor }),
-    }).pipe(Effect.result);
+    const read = yield* inTime(
+      act(access, taskId, {
+        type: "search",
+        in: "SENT",
+        query: "",
+        limit: PAGE,
+        ...(cursor === undefined ? {} : { cursor }),
+      }).pipe(Effect.result),
+    );
+    if (Option.isNone(read)) {
+      late = true;
+      if (page === 0) gap = `Behest did not answer within ${DEADLINE_SECONDS} seconds`;
+      break;
+    }
+    const found = read.value;
     if (found._tag === "Failure") {
-      if (page === 0) {
-        return {
-          threads: [],
-          events: [],
-          gap: `Behest could not be read (${found.failure.message})`,
-        } satisfies SentMail;
-      }
-      notes.push(`Sent mail was read only in part (${found.failure.message})`);
+      if (page === 0) gap = `Behest could not be read (${found.failure.message})`;
+      else notes.push(`Sent mail was read only in part (${found.failure.message})`);
       break;
     }
     const batch = (Array.isArray(found.success.threads) ? found.success.threads : []).map(record);
@@ -210,115 +215,155 @@ const readSentMailUnbounded = Effect.fn("Nuko.readSentMail")(function* (
   }
 
   let unread = 0;
-  const threads = yield* Effect.forEach(
-    views,
-    (view) =>
-      act(access, taskId, { type: "read-thread", threadId: text(view.id) }).pipe(
-        Effect.map((read): SentMailThread[] => [
-          {
-            id: text(view.id),
-            subject: clip(text(view.subject), 200),
-            messages: (Array.isArray(read.messages) ? read.messages : [])
-              .map(record)
-              .flatMap((message) =>
-                message.isDraft === true
-                  ? []
-                  : [
-                      {
-                        from: text(record(message.from).address),
-                        to: [addresses(message.to), addresses(message.cc), addresses(message.bcc)]
-                          .filter((list) => list !== "")
-                          .join(", "),
-                        sentByJulio: message.isSent === true,
-                        at: iso(message.date),
-                        text: clip(
-                          text(record(message.body).content) || text(message.snippet),
-                          MESSAGE_MAX_CHARS,
-                        ),
-                      },
-                    ],
-              ),
-          },
-        ]),
-        Effect.catch(() => Effect.sync((): SentMailThread[] => (unread++, []))),
-      ),
-    { concurrency: 4 },
+  const read = new Map<string, SentMailThread>();
+  const finished = yield* inTime(
+    Effect.forEach(
+      views,
+      (view) =>
+        act(access, taskId, { type: "read-thread", threadId: text(view.id) }).pipe(
+          Effect.map((answer) => {
+            read.set(text(view.id), {
+              id: text(view.id),
+              subject: clip(text(view.subject), 200),
+              messages: (Array.isArray(answer.messages) ? answer.messages : [])
+                .map(record)
+                .flatMap((message) =>
+                  message.isDraft === true
+                    ? []
+                    : [
+                        {
+                          from: text(record(message.from).address),
+                          to: clip(
+                            [addresses(message.to), addresses(message.cc), addresses(message.bcc)]
+                              .filter((list) => list !== "")
+                              .join(", "),
+                            RECIPIENTS_MAX_CHARS,
+                          ),
+                          sentByJulio: message.isSent === true,
+                          at: iso(message.date),
+                          text: clip(
+                            text(record(message.body).content) || text(message.snippet),
+                            MESSAGE_MAX_CHARS,
+                          ),
+                        },
+                      ],
+                ),
+            });
+          }),
+          Effect.catch(() => Effect.sync(() => void unread++)),
+        ),
+      { concurrency: 4, discard: true },
+    ),
   );
+  if (Option.isNone(finished)) late = true;
   if (unread > 0) notes.push(`${unread} sent thread(s) could not be read.`);
-  // Newest thread first, each with its newest messages, until the budget is spent.
+  const notReached = views.length - read.size - unread;
+  if (notReached > 0) notes.push(`${notReached} sent thread(s) were not read in time.`);
+  // Newest thread first, each with its newest messages, until the budget is spent. The budget
+  // counts everything the brief shows for a message, recipients included.
   let budget = MAIL_MAX_CHARS;
   let trimmed = 0;
+  let left = 0;
   const kept: SentMailThread[] = [];
-  for (const thread of threads.flat()) {
+  for (const view of views) {
+    const thread = read.get(text(view.id));
+    if (thread === undefined) continue;
     const messages = thread.messages.slice(-THREAD_MAX_MESSAGES);
     const size =
-      thread.subject.length + messages.reduce((sum, message) => sum + message.text.length, 0);
-    if (size > budget) break;
+      thread.subject.length +
+      messages.reduce(
+        (sum, message) =>
+          sum + message.text.length + message.to.length + message.from.length + message.at.length,
+        0,
+      );
+    if (left > 0 || size > budget) {
+      left++;
+      continue;
+    }
     budget -= size;
     if (messages.length < thread.messages.length) trimmed++;
     kept.push({ ...thread, messages });
   }
-  const left = threads.flat().length - kept.length;
   if (left > 0) notes.push(`${left} older sent thread(s) were left out to keep the brief short.`);
   if (trimmed > 0)
     notes.push(
       `${trimmed} long thread(s) were read from their newest ${THREAD_MAX_MESSAGES} messages.`,
     );
 
-  // Every mailbox the agent sees, so a calendar with no recent sent mail is still checked.
-  const mailboxes = yield* request(
-    access,
-    HttpClientRequest.get(`${access.apiBase}/v1/mailboxes`),
-  ).pipe(
-    Effect.map((answer) => {
-      const all = (Array.isArray(answer.mailboxes) ? answer.mailboxes : []).map(record);
-      // A mailbox whose read policy asks would queue an approval every morning; it is skipped.
-      const readable = all.filter(
-        (mailbox) =>
-          record(record(mailbox.policy).levels).read === "allow" || mailbox.policy === undefined,
-      );
-      if (readable.length < all.length) {
-        notes.push(
-          `${all.length - readable.length} calendar(s) were skipped: reading them needs Julio's approval.`,
+  // Calendars are read even when mail could not be: a meeting can still settle a promise.
+  const mailboxes = yield* inTime(
+    request(access, HttpClientRequest.get(`${access.apiBase}/v1/mailboxes`)).pipe(
+      Effect.map((answer) => {
+        const all = (Array.isArray(answer.mailboxes) ? answer.mailboxes : []).map(record);
+        // A mailbox whose read policy asks would queue an approval every morning; it is skipped.
+        const readable = all.filter(
+          (mailbox) =>
+            record(record(mailbox.policy).levels).read === "allow" || mailbox.policy === undefined,
         );
-      }
-      return readable.map((mailbox) => text(mailbox.id)).filter((id) => id !== "");
-    }),
-    Effect.catch((error) =>
-      Effect.sync(() => (notes.push(`Calendars could not be listed (${error.message})`), [])),
+        if (readable.length < all.length) {
+          notes.push(
+            `${all.length - readable.length} calendar(s) were skipped: reading them needs Julio's approval.`,
+          );
+        }
+        return readable.map((mailbox) => text(mailbox.id)).filter((id) => id !== "");
+      }),
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          notes.push(`Calendars could not be listed (${error.message})`);
+          return [] as string[];
+        }),
+      ),
     ),
   );
-  const events = yield* Effect.forEach(
-    mailboxes,
-    (mailboxId) =>
-      act(access, taskId, {
-        type: "list-events",
-        mailboxId,
-        from: DateTime.formatIso(DateTime.makeUnsafe(since)),
-        to: DateTime.formatIso(now),
-        limit: MAX_EVENTS,
-      }).pipe(
-        Effect.map((result) => {
-          if (result.more === true) {
-            notes.push(
-              `A calendar has more than ${MAX_EVENTS} events in these two weeks; only ${MAX_EVENTS} were read.`,
-            );
-          }
-          return (Array.isArray(result.events) ? result.events : []).map(record).map((event) => ({
-            title: clip(text(record(event.details).content), 200),
-            start: text(event.start),
-          }));
-        }),
-        Effect.catch((error) =>
-          Effect.sync(() => (notes.push(`A calendar could not be read (${error.message})`), [])),
-        ),
+  const events: Array<{ readonly title: string; readonly start: string }> = [];
+  let calendarsRead = 0;
+  if (Option.isNone(mailboxes)) late = true;
+  else {
+    const done = yield* inTime(
+      Effect.forEach(
+        mailboxes.value,
+        (mailboxId) =>
+          act(access, taskId, {
+            type: "list-events",
+            mailboxId,
+            from: DateTime.formatIso(DateTime.makeUnsafe(since)),
+            to: DateTime.formatIso(now),
+            limit: MAX_EVENTS,
+          }).pipe(
+            Effect.map((result) => {
+              calendarsRead++;
+              if (result.more === true) {
+                notes.push(
+                  `A calendar has more than ${MAX_EVENTS} events in these two weeks; only ${MAX_EVENTS} were read.`,
+                );
+              }
+              for (const event of (Array.isArray(result.events) ? result.events : []).map(record)) {
+                events.push({
+                  title: clip(text(record(event.details).content), 200),
+                  start: text(event.start),
+                });
+              }
+            }),
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                calendarsRead++;
+                notes.push(`A calendar could not be read (${error.message})`);
+              }),
+            ),
+          ),
+        { concurrency: 2, discard: true },
       ),
-    { concurrency: 2 },
-  );
+    );
+    if (Option.isNone(done)) {
+      late = true;
+      notes.push(`${mailboxes.value.length - calendarsRead} calendar(s) were not read in time.`);
+    }
+  }
+  if (late && gap === null) notes.push(`Behest did not finish within ${DEADLINE_SECONDS} seconds.`);
   return {
     threads: kept,
-    events: events.flat(),
-    gap: null,
+    events,
+    gap,
     ...(notes.length === 0 ? {} : { notes }),
-  } satisfies SentMail;
+  } satisfies SentMail as SentMail;
 });

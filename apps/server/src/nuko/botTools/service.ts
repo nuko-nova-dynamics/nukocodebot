@@ -51,6 +51,7 @@ import {
   writeOnePasswordItem,
 } from "../linkedCommandOp.ts";
 import { nukoLoginPath } from "../loginPath.ts";
+import { isToolFreeThread } from "../promises/toolFree.ts";
 import { isMorningBriefRun, routineRunOwner } from "../routines/routineStore.ts";
 import {
   ensureWorkerToolsTable,
@@ -716,7 +717,11 @@ export const layer = Layer.effect(
     const briefRun = (threadId: ThreadId) =>
       Option.isNone(sql)
         ? Effect.succeed(false)
-        : isMorningBriefRun(sql.value, threadId).pipe(
+        : Effect.all([
+            isMorningBriefRun(sql.value, threadId),
+            isToolFreeThread(sql.value, threadId),
+          ]).pipe(
+            Effect.map(([run, marked]) => run || marked),
             Effect.catch(() =>
               projections.findThread(threadId).pipe(
                 Effect.map((thread) => !nukoIsBot(thread, true)),
