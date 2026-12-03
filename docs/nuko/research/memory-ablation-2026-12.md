@@ -4,7 +4,7 @@ What each of Nuko's three memory engines (Hindsight, Graphiti, Honcho) adds to r
 
 ## Short answer
 
-- **Hindsight carries recall.** Alone it matches all three engines on pre-turn recall (92% recall, 83% hit@3), and it is 0.05 to 0.15 s faster at the median with 12% fewer memory tokens per turn.
+- **Hindsight carries recall.** Alone it matches all three engines on pre-turn recall (92% recall, 83% hit@3), and it is 50 to 200 ms faster at the median (traffic, cold and warm passes) with 12% fewer memory tokens per turn.
 - **Graphiti added no answer** on these 18 answerable questions that Hindsight did not already give, on either path. Alone it finds 56%.
 - **Honcho added one answer,** on the chief's `t3_bot_recall` search: Julio's instruction about a routine, which only Honcho holds. That is the gap between 94% and 100% tool recall. Alone, Honcho finds 22%, and it is the cheapest engine (0.1 to 0.2 s, about 160 memory tokens per turn Julio started).
 - **Recommendation:** keep Hindsight. Graphiti is the first candidate to cut, but only after a few cases that ask what changed and when, which is what Graphiti is built for and what this case set barely tests. Keep Honcho for now: it is the cheapest engine and the only one that answered the routine question.
@@ -45,7 +45,7 @@ No configuration leaked a changed or forgotten fact (0 of 5 in every run), so Gr
 
 - Token counts are the characters of memory added to the prompt divided by four, an estimate of what each turn pays to read memory. They do not include what the engines spend on their own models: Hindsight's extraction and consolidation used about 480,000 tokens in 24 hours ([memory-eval-2026-12.md](memory-eval-2026-12.md)). Graphiti and Honcho also call a model for each write; this eval did not measure that.
 - Honcho's traffic p50 of 1 ms is real: Honcho is not asked on turns a wake, routine or watch update started, which are 45 of the 78, so those turns wait for no engine.
-- Each configuration ran once. Latency moved by a few hundred ms between runs that searched the same Hindsight banks (for example 983 ms alone against 1,429 ms with Graphiti), more than Graphiti's own 300 ms; the engines share one embedding server, which queues ([memory-eval-2026-12.md](memory-eval-2026-12.md#where-the-time-goes)), but one run each cannot separate that from noise. The Hindsight + Graphiti recall of 86% against 92% is one question that missed the deadline in one pass.
+- Each configuration ran once. Latency moved by a few hundred ms between runs that searched the same Hindsight banks (for example 983 ms alone against 1,429 ms with Graphiti), more than Graphiti's own 300 ms; the engines share one embedding server, which queues ([memory-eval-2026-12.md](memory-eval-2026-12.md#where-the-time-goes)), but one run each cannot separate that from noise. The Hindsight + Graphiti recall of 86% against 92% is one question, "which model do Hindsight and Honcho use now?", missed in every pass, including the one with no deadline. Hindsight alone ranked its answer 9th of 13 lines; merged with Graphiti's lines it never reached the turn, while all three engines together did include it. The eval does not record why.
 - 18 answerable questions is a small set. A difference of one question is about 6 points of recall.
 
 ## How it was run

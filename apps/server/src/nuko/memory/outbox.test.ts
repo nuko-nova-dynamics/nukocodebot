@@ -73,11 +73,13 @@ it.effect("sends a write queued before a restart once, after it", () =>
 
     const after = recording();
     const sends = yield* after.send.attach(store);
-    // "a" was being sent when the server stopped, and may still land; the resend waits as a retry.
+    // "a" was being sent when the server stopped, and may still land; the resend waits as a retry,
+    // and so does a new write to the same key.
+    yield* after.send("group", [{ id: "c" }]);
     expect(after.sent).toEqual([]);
     yield* TestClock.adjust("30 seconds");
     yield* Fiber.joinAll(sends);
-    expect(after.sent).toEqual(["a", "b"]);
+    expect(after.sent).toEqual(["a", "b", "c"]);
     expect(yield* stored).toEqual([]);
 
     const again = recording();
@@ -134,5 +136,34 @@ it.effect("keeps a write queued when the database does not let it go", () =>
 
     expect(yield* send.cancel("group", "b")).toBe("kept");
     expect(send.pending("group").map(({ id }) => id)).toEqual(["a", "b"]);
+  }),
+);
+
+it.effect("never keeps the row of a write cancelled while it was being saved", () =>
+  Effect.gen(function* () {
+    const saving = yield* Deferred.make<void>();
+    const saved = yield* Deferred.make<void>();
+    const rows = new Set<string>();
+    const slow: OutboxStore = {
+      load: () => Effect.succeed([]),
+      add: (_engine, _destination, items) =>
+        Deferred.succeed(saving, undefined).pipe(
+          Effect.andThen(Deferred.await(saved)),
+          Effect.andThen(Effect.sync(() => items.forEach(({ id }) => rows.add(id)))),
+          Effect.as(true),
+        ),
+      markAttempted: () => Effect.void,
+      remove: (_engine, _destination, _key, ids) =>
+        Effect.sync(() => ids.forEach((id) => rows.delete(id))).pipe(Effect.as(true)),
+    };
+    const send = makeOutboxes({ ...downOptions, limit: 10 });
+    yield* send.attach(slow);
+    const queueing = yield* Effect.forkChild(send("group", [{ id: "a" }]));
+    yield* Deferred.await(saving);
+
+    expect(yield* send.cancel("group", "a")).toBe("queued");
+    yield* Deferred.succeed(saved, undefined);
+    yield* Fiber.join(queueing);
+    expect([...rows]).toEqual([]);
   }),
 );

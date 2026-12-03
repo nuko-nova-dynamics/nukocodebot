@@ -208,12 +208,14 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     entries: Entry[];
     sending: boolean;
     retrying: boolean;
+    /** A send cut off by the last restart may still land; nothing goes out until the retry. */
+    holding: boolean;
   }
   const outboxes = new Map<K, Outbox>();
   const outboxFor = (key: K) => {
     let box = outboxes.get(key);
     if (box === undefined) {
-      box = { entries: [], sending: false, retrying: false };
+      box = { entries: [], sending: false, retrying: false, holding: false };
       outboxes.set(key, box);
     }
     return box;
@@ -257,8 +259,15 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     let count = 0;
     for (const [boxKey, entries] of dropped) {
       count += entries.length;
-      const saved = entries.flatMap(({ item, saved }) => (saved ? [item.id] : []));
-      if (store !== undefined) yield* store.remove(engine, destination, boxKey, saved);
+      // An unsaved row may still be on its way in; the check after each insert removes it.
+      if (store !== undefined) {
+        yield* store.remove(
+          engine,
+          destination,
+          boxKey,
+          entries.map(({ item }) => item.id),
+        );
+      }
     }
     if (count > 0) yield* Effect.logWarning(`${engine} is behind; dropped ${count} oldest items.`);
     if (store === undefined) return;
@@ -270,7 +279,16 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
         destination,
         unsaved.map(({ item, seq }) => ({ key, id: item.id, seq, item })),
       );
-      if (added) for (const entry of unsaved) entry.saved = true;
+      if (!added) continue;
+      // Cancelled, evicted or sent while the insert ran: its row must not outlive it.
+      const left = unsaved.filter((entry) => !outboxFor(key).entries.includes(entry));
+      for (const entry of unsaved) entry.saved = true;
+      yield* store.remove(
+        engine,
+        destination,
+        key,
+        left.map(({ item }) => item.id),
+      );
     }
   });
 
@@ -334,6 +352,7 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
             Effect.andThen(
               Effect.sync(() => {
                 box.retrying = false;
+                box.holding = false;
               }),
             ),
             Effect.andThen(drain(key, box)),
@@ -407,8 +426,9 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     const sends: Array<Fiber.Fiber<void>> = [];
     for (const [key, box] of outboxes) {
       if (box.entries.length === 0) continue;
+      if (cutOff.has(key)) box.holding = true;
       sends.push(
-        cutOff.has(key) ? yield* retryLater(key, box) : yield* Effect.forkDetach(drain(key, box)),
+        box.holding ? yield* retryLater(key, box) : yield* Effect.forkDetach(drain(key, box)),
       );
     }
     return sends;
@@ -437,12 +457,13 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
     }
     // Out of memory first, so no send can take it while the row is deleted.
     box.entries = box.entries.filter((entry) => entry !== taken);
-    if (taken.saved && store !== undefined) {
+    // Also when unsaved: an insert may have landed; one still running is cleaned up after it.
+    if (store !== undefined) {
       const removed = yield* store.remove(engine, destination, key, [id]);
       if (!removed) {
         const at = box.entries.findIndex(({ seq }) => seq > taken.seq);
         box.entries.splice(at === -1 ? box.entries.length : at, 0, taken);
-        if (!box.retrying) yield* Effect.forkDetach(drain(key, box));
+        if (!box.holding) yield* Effect.forkDetach(drain(key, box));
         return "kept" as const;
       }
     }
@@ -460,7 +481,7 @@ export function makeOutboxes<K extends string, T extends { readonly id: string }
       outbox.entries.push({ item, seq: nextSeq++, saved: false });
     }
     yield* sync(evict(key));
-    yield* drain(key, outbox);
+    if (!outbox.holding) yield* drain(key, outbox);
   });
   /** What is still waiting to reach the engine under `key`, including what is being sent. */
   const pending = (key: K): ReadonlyArray<T> => {
