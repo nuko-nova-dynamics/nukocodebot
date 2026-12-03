@@ -160,16 +160,45 @@ export const NukoBotQuestionAnswer = Schema.Union([
 ]);
 export type NukoBotQuestionAnswer = typeof NukoBotQuestionAnswer.Type;
 
+/**
+ * Whether Julio's answer reached the Bot. `pending`: recorded, his message not in the Bot's thread
+ * yet. `sent`: the message waits there. `delivered`: the Bot's provider took the turn that carries
+ * it. `failed`: it did not arrive, and the card offers to send it again.
+ */
+export const NukoBotQuestionDelivery = Schema.Literals(["pending", "sent", "delivered", "failed"]);
+export type NukoBotQuestionDelivery = typeof NukoBotQuestionDelivery.Type;
+
 export const NukoBotQuestion = Schema.Struct({
   questionId: NukoBotQuestionId,
   createdAt: IsoDateTime,
-  /** The question, so a client can name the card typed words would answer. */
   question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
+  /** The card is drawn from these, so it shows whether or not the chat holds its tool result. */
+  options: Schema.Array(NukoBotQuestionOption),
   status: Schema.Literals(["open", "answered"]),
   answer: Schema.NullOr(NukoBotQuestionAnswer),
   answeredAt: Schema.NullOr(IsoDateTime),
+  /** Null while the card is open. */
+  delivery: Schema.NullOr(NukoBotQuestionDelivery),
+  /** True when the chat holds no tool result for the card: clients draw it above the composer. */
+  unanchored: Schema.Boolean,
 });
 export type NukoBotQuestion = typeof NukoBotQuestion.Type;
+
+/** A Bot whose question cards wait on Julio: open ones, and answers that did not reach it. */
+export const NukoQuestionsWaiting = Schema.Struct({
+  threadId: ThreadId,
+  count: Schema.Int.check(Schema.isGreaterThan(0)),
+  since: IsoDateTime,
+  /** The Bot's newest open card, so a client can announce one it has not seen; null for none. */
+  newest: Schema.NullOr(
+    Schema.Struct({
+      questionId: NukoBotQuestionId,
+      question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
+      createdAt: IsoDateTime,
+    }),
+  ),
+});
+export type NukoQuestionsWaiting = typeof NukoQuestionsWaiting.Type;
 
 export const NukoBotChatStateInput = Schema.Struct({ threadId: ThreadId });
 export type NukoBotChatStateInput = typeof NukoBotChatStateInput.Type;
@@ -193,7 +222,14 @@ export const NukoQuestionAnswerInput = Schema.Struct({
 });
 export type NukoQuestionAnswerInput = typeof NukoQuestionAnswerInput.Type;
 
-/** `accepted`: this answer reached the Bot. False when the card already had another answer. */
+/** Send again on a card whose answer did not reach the Bot. The stored answer goes out. */
+export const NukoQuestionRetryInput = Schema.Struct({
+  threadId: ThreadId,
+  questionId: NukoBotQuestionId,
+});
+export type NukoQuestionRetryInput = typeof NukoQuestionRetryInput.Type;
+
+/** `accepted`: this answer is the card's. False when the card already had another answer. */
 export const NukoQuestionAnswerResult = Schema.Struct({
   accepted: Schema.Boolean,
   question: NukoBotQuestion,
@@ -315,6 +351,8 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   subscribe: "nuko.botChat.subscribe",
   decideProposal: "nuko.botChat.decideProposal",
   answerQuestion: "nuko.botChat.answerQuestion",
+  retryAnswer: "nuko.botChat.retryAnswer",
+  questionsWaiting: "nuko.botChat.questionsWaiting",
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
   recordSeen: "nuko.botChat.recordSeen",
@@ -347,6 +385,17 @@ export const NUKO_BOT_CHAT_RPCS = [
     payload: NukoQuestionAnswerInput,
     success: NukoQuestionAnswerResult,
     error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.retryAnswer, {
+    payload: NukoQuestionRetryInput,
+    success: NukoBotQuestion,
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.questionsWaiting, {
+    payload: Schema.Struct({}),
+    success: Schema.Array(NukoQuestionsWaiting),
+    error,
+    stream: true,
   }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.undoMemory, {
     payload: NukoMemoryUndoInput,
@@ -418,6 +467,7 @@ export const NUKO_BOT_CHAT_RPCS = [
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
   // Anyone who can read the chat can say they saw it.
@@ -431,6 +481,7 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
 export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.subscribe]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: AuthOrchestrationReadScope,
@@ -443,10 +494,12 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.subscribe]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: "nukoBotChat",

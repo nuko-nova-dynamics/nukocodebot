@@ -538,11 +538,14 @@ it.effect("alerts a Bot's question card under its Questions setting, until Julio
     const chat = yield* NukoBotChat.NukoBotChat;
     yield* Effect.yieldNow;
     const ask = (question: string) =>
-      chat.ask({
-        botThreadId: botId,
-        question,
-        options: [{ label: "Yes, test it" }, { label: "No, hold off" }],
-      });
+      chat
+        .ask({
+          botThreadId: botId,
+          question,
+          options: [{ label: "Yes, test it" }, { label: "No, hold off" }],
+          runId: null,
+        })
+        .pipe(Effect.map(({ questionId }) => questionId));
     const questionId = yield* ask("Try it once layer 1 lands?");
     const item = yield* next;
     const alert = yield* item.read;
@@ -555,13 +558,7 @@ it.effect("alerts a Bot's question card under its Questions setting, until Julio
     assert.strictEqual(alert.payload.body.kind, "message");
     assert.strictEqual(alert.payload.body.threadId, botId);
     assert.isUndefined(alert.payload.body.requestId);
-    yield* chat.answer({
-      threadId: botId,
-      questionId,
-      answer: { option: 0 },
-      deliver: () => Effect.void,
-      delivered: Effect.succeed(true),
-    });
+    yield* chat.recordAnswer({ threadId: botId, questionId, answer: { option: 0 }, source: "web" });
     assert.isNull(yield* item.read);
 
     yield* setBot(botConfig({ notifications: { question: "list" } }));

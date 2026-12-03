@@ -50,11 +50,23 @@ export function nukoKeyedLines(side: string, lines: ReadonlyArray<string>) {
 
 /**
  * Which card typed words answer. `card`: the one whose Something else Julio picked. `detached`:
- * he chose to send a message instead, until a card that was not open then arrives.
+ * he chose to send a message instead. Both keep the cards open at that moment: once the picked
+ * card closes (answered on another device), or after Send a message instead, only a card that
+ * arrives later takes typed words, so a draft meant for one card never answers another.
  */
 export type NukoAnswerChoice =
-  | { readonly kind: "card"; readonly questionId: string }
+  | {
+      readonly kind: "card";
+      readonly questionId: string;
+      readonly openIds: ReadonlyArray<string>;
+    }
   | { readonly kind: "detached"; readonly openIds: ReadonlyArray<string> };
+
+/** The cards open now, for a choice to remember. */
+export const nukoOpenQuestionIds = (questions: ReadonlyArray<NukoBotQuestion> | undefined) =>
+  (questions ?? []).flatMap((question) =>
+    question.status === "open" ? [question.questionId] : [],
+  );
 
 /** The card typed words answer: the one Julio picked, else the newest open one; null for none. */
 export function nukoAnswerTarget(
@@ -66,8 +78,9 @@ export function nukoAnswerTarget(
     const picked = open.find((question) => question.questionId === choice.questionId);
     if (picked !== undefined) return picked;
   }
-  if (choice?.kind === "detached") {
+  if (choice !== undefined) {
     const before = new Set(choice.openIds);
+    if (choice.kind === "card") before.add(choice.questionId);
     open = open.filter((question) => !before.has(question.questionId));
   }
   let newest: NukoBotQuestion | null = null;
@@ -82,13 +95,18 @@ export const nukoOptionLetter = (index: number) => String.fromCharCode(65 + inde
 
 /**
  * How a question card shows: open with its options, or answered with the option Julio picked or
- * his own words. `unknown` while the chat's state has not loaded or an older server sent none.
+ * his own words, and whether the Bot has his answer: `waiting` (it has not read it yet),
+ * `delivered`, or `failed` (it did not arrive; the card offers Send again). `unknown` while the
+ * chat's state has not loaded or an older server sent none.
  */
-export function nukoQuestionCardView(
-  question: NukoBotQuestion | undefined,
-):
+export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
   | { readonly status: "unknown" | "open" }
-  | { readonly status: "answered"; readonly option: number | null; readonly text: string | null } {
+  | {
+      readonly status: "answered";
+      readonly option: number | null;
+      readonly text: string | null;
+      readonly delivery: "waiting" | "delivered" | "failed";
+    } {
   if (question === undefined) return { status: "unknown" };
   if (question.status === "open") return { status: "open" };
   const answer = question.answer;
@@ -96,5 +114,23 @@ export function nukoQuestionCardView(
     status: "answered",
     option: answer !== null && "option" in answer ? answer.option : null,
     text: answer !== null && "text" in answer ? answer.text : null,
+    delivery:
+      question.delivery === "failed"
+        ? "failed"
+        : question.delivery === "pending" || question.delivery === "sent"
+          ? "waiting"
+          : "delivered",
   };
 }
+
+/**
+ * The cards the chat cannot draw at the Bot's tool result, because the result was never saved:
+ * clients show them above the composer while they still need Julio or wait for the Bot.
+ */
+export const nukoComposerQuestions = (questions: ReadonlyArray<NukoBotQuestion> | undefined) =>
+  (questions ?? [])
+    .filter(
+      (question) =>
+        question.unanchored && (question.status === "open" || question.delivery !== "delivered"),
+    )
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt));

@@ -15,7 +15,6 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
-import { nukoSyncOpenQuestions } from "./questions.ts";
 
 const AskOption = NukoBotQuestionOption.annotate({
   description: "label: a short choice, such as Yes, test it. detail: optional, one line on it.",
@@ -77,10 +76,17 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   }
   const labels = new Set(options.map((option) => option.label.toLowerCase()));
   if (labels.size !== options.length) return yield* failure("Give each option its own label.");
-  const questionId = yield* chat.value
-    .ask({ botThreadId: callerId, question: input.question, options })
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  // The card draws at this turn's tool result; the turn is stored so a lost result is noticed.
+  const shell = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
+  const { questionId } = yield* chat.value
+    .ask({
+      botThreadId: callerId,
+      question: input.question,
+      options,
+      runId: shell?.activeRunId ?? null,
+    })
     .pipe(Effect.mapError((error) => failure(error.message)));
-  yield* nukoSyncOpenQuestions(callerId).pipe(Effect.provideService(NukoBotChat, chat.value));
   return {
     nukoChat: { kind: "question" as const, questionId, question: input.question, options },
     next: "Julio sees the card in your chat; his answer arrives as his message. Do not repeat the question.",

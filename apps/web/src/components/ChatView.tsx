@@ -360,6 +360,7 @@ import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko
 import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import {
+  NukoComposerQuestionCards,
   nukoSendAsAnswer,
   useNukoAnswerBanner,
   useNukoAnswerByText,
@@ -3363,7 +3364,8 @@ export default function ChatView(props: ChatViewProps) {
   const nukoOpenQuestionId = nukoAnswerTarget?.questionId ?? null;
   const nukoAnswerByText = useNukoAnswerByText(environmentId, threadId);
   const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) =>
-    nukoOpenQuestionId === null
+    // Steer and Restart are about the running turn, so they go out as ordinary messages.
+    nukoOpenQuestionId === null || args[1] === "steer" || args[1] === "restart"
       ? onSend(...args)
       : nukoSendAsAnswer({
           questionId: nukoOpenQuestionId,
@@ -4011,6 +4013,15 @@ export default function ChatView(props: ChatViewProps) {
                       // nuko: what the standby answered while home was away.
                       isBotThread && activeThreadRef ? (
                         <NukoImportedExchanges threadRef={activeThreadRef} />
+                      ) : null
+                    }
+                    {
+                      // nuko: question cards whose place in the chat was never saved.
+                      isBotThread ? (
+                        <NukoComposerQuestionCards
+                          environmentId={environmentId}
+                          botThreadId={threadId}
+                        />
                       ) : null
                     }
                     <div className="relative">

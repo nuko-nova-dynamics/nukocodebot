@@ -9852,7 +9852,7 @@
   "94722bcbd8fb621e": "Ative um provedor nas Configurações para enviar uma mensagem",
   "aa043d5d3cbc027c": "Usar prompt sugerido",
   "1729510a38d64340": "Transcrição ao vivo",
-  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
+  "5dbdcb1e63baefb5": "Digite sua resposta ou fale sobre outra coisa",
   "b9e0dc478978cd0e": ["Mensagem para ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Mudar para",
@@ -22929,11 +22929,14 @@
       }
     ]
   ],
-  "8023339b50b840a9": ["Question: ", ["question"]],
-  "c739303e75078724": ["Answering: ", ["question"]],
-  "bcd27cf395761d62": "Send a message instead",
-  "6efc77ab501456ab": "Something else",
-  "732077f4f9b24b48": "Answered",
+  "8023339b50b840a9": ["Pergunta: ", ["question"]],
+  "c739303e75078724": ["Respondendo: ", ["question"]],
+  "bcd27cf395761d62": "Enviar uma mensagem em vez disso",
+  "6efc77ab501456ab": "Outra coisa",
+  "732077f4f9b24b48": "Respondida",
+  "fa45766ed880242e": "Respondida. O Bot ainda não leu.",
+  "f2a9fc05a66ca6e7": "Sua resposta não chegou ao Bot.",
+  "91f8a74d70d324f5": "Enviar novamente",
   "8b56f8718d0cd534": "Ontem",
   "9de84ea935fb0286": [
     [
@@ -22988,6 +22991,7 @@
   "9e4a9b1b6907630f": "Quiet hours",
   "4b8a19b9bcc099d1": "to",
   "38a4f08cb439f04d": "Routine waits for your OK",
+  "2fdd5ce45936fe75": "Uma pergunta para você",
   "e9c2003216e4dd4d": "Abrir Bot",
   "0eccf792f6d53bf7": ["Erro de push da Apple: ", ["code"]],
   "107f9802c3283885": ["Última aceitação pela Apple: ", ["time"]],

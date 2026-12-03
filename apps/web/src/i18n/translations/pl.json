@@ -10755,7 +10755,7 @@
   "94722bcbd8fb621e": "Włącz dostawcę w Ustawieniach, aby wysłać wiadomość",
   "aa043d5d3cbc027c": "Użyj sugerowanego promptu",
   "1729510a38d64340": "Transkrypcja na żywo",
-  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
+  "5dbdcb1e63baefb5": "Wpisz odpowiedź albo porozmawiaj o czymś innym",
   "b9e0dc478978cd0e": ["Wiadomość do ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Przełącz na",
@@ -24529,11 +24529,14 @@
       }
     ]
   ],
-  "8023339b50b840a9": ["Question: ", ["question"]],
-  "c739303e75078724": ["Answering: ", ["question"]],
-  "bcd27cf395761d62": "Send a message instead",
-  "6efc77ab501456ab": "Something else",
-  "732077f4f9b24b48": "Answered",
+  "8023339b50b840a9": ["Pytanie: ", ["question"]],
+  "c739303e75078724": ["Odpowiedź na: ", ["question"]],
+  "bcd27cf395761d62": "Zamiast tego wyślij wiadomość",
+  "6efc77ab501456ab": "Coś innego",
+  "732077f4f9b24b48": "Odpowiedziano",
+  "fa45766ed880242e": "Odpowiedziano. Bot jeszcze tego nie przeczytał.",
+  "f2a9fc05a66ca6e7": "Twoja odpowiedź nie dotarła do Bota.",
+  "91f8a74d70d324f5": "Wyślij ponownie",
   "8b56f8718d0cd534": "Wczoraj",
   "9de84ea935fb0286": [
     [
@@ -24588,6 +24591,7 @@
   "9e4a9b1b6907630f": "Quiet hours",
   "4b8a19b9bcc099d1": "to",
   "38a4f08cb439f04d": "Routine waits for your OK",
+  "2fdd5ce45936fe75": "Pytanie do Ciebie",
   "e9c2003216e4dd4d": "Otwórz Bota",
   "0eccf792f6d53bf7": ["Błąd powiadomień push Apple: ", ["code"]],
   "107f9802c3283885": ["Ostatnio przyjęte przez Apple: ", ["time"]],

@@ -5,12 +5,17 @@ import {
 } from "@t3tools/client-runtime/nuko/bot-chain";
 import { type NukoRoutineApproval, routineApprovals } from "@t3tools/client-runtime/nuko/routines";
 import { groupBots } from "@t3tools/client-runtime/state/thread-grouping";
-import { type EnvironmentId, nukoNotifyDecision, type RoutineListResult } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  nukoNotifyDecision,
+  type NukoQuestionsWaiting,
+  type RoutineListResult,
+} from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-react";
-import { CalendarClockIcon, ShieldQuestionIcon } from "lucide-react";
+import { CalendarClockIcon, MessageCircleQuestionIcon, ShieldQuestionIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { toastManager } from "~/components/ui/toast";
@@ -24,6 +29,7 @@ import {
   hasNotificationSound,
   playNotificationSound,
 } from "~/threadNotifications";
+import { botChatEnvironment } from "../botUi/state";
 import { isQuietRoutineRun } from "../routines/routineNotifications";
 import { routineEnvironment } from "../routines/state";
 import { nukoApprovalRowsToAnnounce } from "./needsYouNotifications.logic";
@@ -32,8 +38,9 @@ const approvalKey = (approval: NukoRoutineApproval) => `${approval.taskId}:${app
 
 /**
  * Notifies about needs-you rows that no thread status announces: a routine change waiting for
- * Julio, and a worker's approval once it is his (its Bot asked him, it is meant for a person, or
- * the Bot's grace period ran out). Each follows its Bot's setting. App-lifetime.
+ * Julio, a Bot's new question card, and a worker's approval once it is his (its Bot asked him, it
+ * is meant for a person, or the Bot's grace period ran out). Each follows its Bot's setting.
+ * App-lifetime.
  */
 export function startNukoNeedsYouNotifications(
   registry: AtomRegistry.AtomRegistry,
@@ -157,8 +164,42 @@ function watchEnvironment(
         });
     }
   };
+  // Cards already open when the list first arrives were there before this app started.
+  let knownCards: Set<string> | null = null;
+  const onQuestions = (
+    result: AsyncResult.AsyncResult<ReadonlyArray<NukoQuestionsWaiting>, unknown>,
+  ) => {
+    const data = AsyncResult.getOrElse(result, () => null);
+    if (data === null) return;
+    const newest = data.flatMap((bot) => (bot.newest === null ? [] : [{ bot, card: bot.newest }]));
+    if (knownCards === null) {
+      knownCards = new Set(newest.map(({ card }) => card.questionId));
+      return;
+    }
+    for (const { bot: waiting, card } of newest) {
+      if (knownCards.has(card.questionId)) continue;
+      knownCards.add(card.questionId);
+      const bot = botOf(waiting.threadId);
+      if (!nukoIsBot(bot)) continue;
+      const level = nukoNotifyDecision({
+        settings: bot.botConfig.notifications,
+        kind: "question",
+        now: Date.now(),
+      });
+      if (level === "notify")
+        present(router, environmentId, bot, {
+          title: m(msg("Question for you")),
+          body: `${bot.title}: ${card.question}`,
+          tag: `nuko-question:${card.questionId}`,
+          icon: (
+            <MessageCircleQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
+          ),
+        });
+    }
+  };
   let stopRoutines: (() => void) | null = null;
-  // Routines belong to Bots, so an environment is asked for them once it has a Bot.
+  let stopQuestions: (() => void) | null = null;
+  // Routines and question cards belong to Bots, so an environment is asked once it has a Bot.
   const unsubscribeShell = registry.subscribe(
     shellAtom,
     (shell) => {
@@ -169,12 +210,18 @@ function watchEnvironment(
         onRoutines,
         { immediate: true },
       );
+      stopQuestions = registry.subscribe(
+        botChatEnvironment.questionsWaiting({ environmentId, input: {} }),
+        onQuestions,
+        { immediate: true },
+      );
     },
     { immediate: true },
   );
   return () => {
     unsubscribeShell();
     stopRoutines?.();
+    stopQuestions?.();
   };
 }
 

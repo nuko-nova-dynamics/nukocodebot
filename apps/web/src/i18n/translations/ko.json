@@ -9216,7 +9216,7 @@
   "94722bcbd8fb621e": "메시지를 보내려면 설정에서 제공자를 사용하도록 설정하세요",
   "aa043d5d3cbc027c": "제안된 프롬프트 사용",
   "1729510a38d64340": "실시간 받아쓰기",
-  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
+  "5dbdcb1e63baefb5": "답변을 입력하거나 다른 이야기를 하세요",
   "b9e0dc478978cd0e": [["name"], "에게 메시지"],
   "f8f53a7be3e36bb7": [
     {
@@ -21807,11 +21807,14 @@
       }
     ]
   ],
-  "8023339b50b840a9": ["Question: ", ["question"]],
-  "c739303e75078724": ["Answering: ", ["question"]],
-  "bcd27cf395761d62": "Send a message instead",
-  "6efc77ab501456ab": "Something else",
-  "732077f4f9b24b48": "Answered",
+  "8023339b50b840a9": ["질문: ", ["question"]],
+  "c739303e75078724": ["답변 중: ", ["question"]],
+  "bcd27cf395761d62": "대신 메시지 보내기",
+  "6efc77ab501456ab": "기타",
+  "732077f4f9b24b48": "답변함",
+  "fa45766ed880242e": "답변함. Bot이 아직 읽지 않았습니다.",
+  "f2a9fc05a66ca6e7": "답변이 Bot에 전달되지 않았습니다.",
+  "91f8a74d70d324f5": "다시 보내기",
   "8b56f8718d0cd534": "어제",
   "9de84ea935fb0286": [
     [
@@ -21866,6 +21869,7 @@
   "9e4a9b1b6907630f": "Quiet hours",
   "4b8a19b9bcc099d1": "to",
   "38a4f08cb439f04d": "Routine waits for your OK",
+  "2fdd5ce45936fe75": "질문이 있습니다",
   "e9c2003216e4dd4d": "Bot 열기",
   "0eccf792f6d53bf7": ["Apple 푸시 오류: ", ["code"]],
   "107f9802c3283885": ["Apple 마지막 수락: ", ["time"]],

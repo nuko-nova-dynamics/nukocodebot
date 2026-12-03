@@ -2,6 +2,7 @@ import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // 
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -3708,7 +3709,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const { messages } = projection;
     const unattended = new Set(
       messages
-        .filter((message) => message.createdBy !== "user" || message.scheduledTaskId !== undefined)
+        .filter(
+          (message) =>
+            message.createdBy !== "user" ||
+            message.scheduledTaskId !== undefined ||
+            nukoIsQuestionAnswerMessage(message.id), // nuko: Julio already answered on the card
+        )
         .map((message) => message.id),
     );
     const now = yield* DateTime.now;
@@ -13490,6 +13496,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: "Automatic completion deliveries cannot be edited.",
+      });
+    }
+    // nuko: the card stores Julio's answer; an edit would send the Bot other words under it.
+    if (nukoIsQuestionAnswerMessage(queuedMessage.id)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "An answer to a question card cannot be edited. Cancel it instead.",
       });
     }
     // The agent text and the shown text of a guest message must stay the guest's words.

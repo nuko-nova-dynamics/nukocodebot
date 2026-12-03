@@ -3,11 +3,14 @@ import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   type NukoBotChatEvent,
+  type NukoBotQuestionOption,
   type ThreadId,
 } from "@t3tools/contracts";
 import {
   type NukoAnswerChoice,
   nukoAnswerTarget,
+  nukoComposerQuestions,
+  nukoOpenQuestionIds,
   nukoOptionLetter,
   nukoQuestionCardView,
 } from "@t3tools/shared/nuko/chatCards";
@@ -105,12 +108,30 @@ function focusComposer(from: Element | null) {
 /**
  * A Bot's question in its chat: the question, its lettered options, and "Something else", which
  * moves to the composer. Every card stays answerable until Julio answers it; then it shows his
- * choice or his words.
+ * choice or his words, and whether the Bot has them yet.
  */
 export function NukoQuestionCard(props: {
   environmentId: EnvironmentId;
   botThreadId: ThreadId;
   event: Extract<NukoBotChatEvent, { kind: "question" }>;
+}) {
+  return (
+    <QuestionCard
+      environmentId={props.environmentId}
+      botThreadId={props.botThreadId}
+      questionId={props.event.questionId}
+      question={props.event.question}
+      options={props.event.options}
+    />
+  );
+}
+
+function QuestionCard(props: {
+  environmentId: EnvironmentId;
+  botThreadId: ThreadId;
+  questionId: string;
+  question: string;
+  options: ReadonlyArray<NukoBotQuestionOption>;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -122,11 +143,12 @@ export function NukoQuestionCard(props: {
     m,
   ).data;
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
+  const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "question answer retry" });
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
   const [busy, setBusy] = useState(false);
-  const question = state?.questions?.find((q) => q.questionId === props.event.questionId);
+  const question = state?.questions?.find((q) => q.questionId === props.questionId);
   const view = nukoQuestionCardView(question);
   const open = view.status === "open";
   const pick = (option: number) => {
@@ -135,24 +157,31 @@ export function NukoQuestionCard(props: {
       environmentId: props.environmentId,
       input: {
         threadId: props.botThreadId,
-        questionId: props.event.questionId,
+        questionId: props.questionId,
         answer: { option },
         client: CLIENT,
       },
     }).finally(() => setBusy(false));
   };
-  const otherLetter = nukoOptionLetter(props.event.options.length);
+  const sendAgain = () => {
+    setBusy(true);
+    void retry({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId: props.questionId },
+    }).finally(() => setBusy(false));
+  };
+  const otherLetter = nukoOptionLetter(props.options.length);
   return (
     <div
       role="group"
-      aria-label={gt`Question: ${{ question: props.event.question }}`}
-      data-nuko-question-card={props.event.questionId}
+      aria-label={gt`Question: ${{ question: props.question }}`}
+      data-nuko-question-card={props.questionId}
       className="flex w-full max-w-xl min-w-0 flex-col gap-1 rounded-2xl border border-border/70 bg-card px-2 pt-3 pb-2 shadow-xs/5"
     >
       <p className="px-2 pb-1 text-sm font-semibold whitespace-pre-line text-foreground">
-        {props.event.question}
+        {props.question}
       </p>
-      {props.event.options.map((option, index) => (
+      {props.options.map((option, index) => (
         <OptionRow
           key={option.label}
           letter={nukoOptionLetter(index)}
@@ -180,11 +209,12 @@ export function NukoQuestionCard(props: {
                 onPick: () => {
                   setChoice(choiceKey(props.environmentId, props.botThreadId), {
                     kind: "card",
-                    questionId: props.event.questionId,
+                    questionId: props.questionId,
+                    openIds: nukoOpenQuestionIds(state?.questions),
                   });
                   focusComposer(
                     document.querySelector(
-                      `[data-nuko-question-card="${CSS.escape(props.event.questionId)}"]`,
+                      `[data-nuko-question-card="${CSS.escape(props.questionId)}"]`,
                     ),
                   );
                 },
@@ -197,10 +227,68 @@ export function NukoQuestionCard(props: {
         </OptionRow>
       )}
       {view.status === "answered" ? (
-        <p className="px-2 pt-0.5 text-2xs text-muted-foreground">
-          <T context="a Bot's question card that Julio answered">Answered</T>
-        </p>
+        <div className="flex min-h-6 items-center gap-2 px-2 pt-0.5 text-2xs text-muted-foreground">
+          {view.delivery === "delivered" ? (
+            <T context="a Bot's question card that Julio answered">Answered</T>
+          ) : view.delivery === "waiting" ? (
+            <T context="a Bot's question card: Julio answered, and the Bot has not read his answer yet">
+              Answered. The Bot has not read it yet.
+            </T>
+          ) : (
+            <>
+              <span className="text-warning-foreground">
+                <T context="a Bot's question card: Julio's answer did not reach the Bot">
+                  Your answer did not reach the Bot.
+                </T>
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canOperate || busy}
+                onClick={sendAgain}
+              >
+                <T context="button on a Bot's question card: send Julio's same answer to the Bot again">
+                  Send again
+                </T>
+              </Button>
+            </>
+          )}
+        </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Cards the chat cannot draw at the Bot's tool result, because the server stopped before saving
+ * it: shown above the composer while they wait on Julio or on the Bot.
+ */
+export function NukoComposerQuestionCards(props: {
+  environmentId: EnvironmentId;
+  botThreadId: ThreadId;
+}) {
+  const m = useMessages();
+  const state = useEnvironmentQuery(
+    botChatEnvironment.live({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId },
+    }),
+    m,
+  ).data;
+  const cards = nukoComposerQuestions(state?.questions);
+  if (cards.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2 border-t border-border p-4">
+      {cards.map((card) => (
+        <QuestionCard
+          key={card.questionId}
+          environmentId={props.environmentId}
+          botThreadId={props.botThreadId}
+          questionId={card.questionId}
+          question={card.question}
+          options={card.options}
+        />
+      ))}
     </div>
   );
 }
@@ -231,12 +319,7 @@ export function useNukoAnswerTarget(
         question: target.question,
         /** Typed words go out as an ordinary message until a card not open now arrives. */
         detach: () =>
-          setChoice(key, {
-            kind: "detached",
-            openIds: (state?.questions ?? []).flatMap((question) =>
-              question.status === "open" ? [question.questionId] : [],
-            ),
-          }),
+          setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) }),
       };
 }
 

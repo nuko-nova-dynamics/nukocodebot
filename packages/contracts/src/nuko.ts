@@ -84,13 +84,6 @@ export const NukoBotTitle = TrimmedNonEmptyString.check(
   Schema.isMaxLength(NUKO_BOT_TITLE_MAX_CHARS),
 );
 
-/** How many question cards in a Bot's chat wait for Julio, and since when the oldest has. */
-export const NukoBotQuestionsOpen = Schema.Struct({
-  count: Schema.Int.check(Schema.isGreaterThan(0)),
-  since: IsoDateTime,
-});
-export type NukoBotQuestionsOpen = typeof NukoBotQuestionsOpen.Type;
-
 /**
  * Nuko's reporting chain, kept on a Bot's config. Every field is optional, so an upstream Bot has
  * none of them and reads the same. Reporting is its own relation, apart from worker grouping.
@@ -139,8 +132,6 @@ export const NukoBotChainFields = {
   onBackup: Schema.optional(NukoBotOnBackup),
   /** Only the server sets it: some of its own skills or tools need the user. */
   toolsNeedYou: Schema.optional(NukoBotToolsNeedYou),
-  /** Only the server sets it: question cards in the Bot's chat that wait for Julio. */
-  questionsOpen: Schema.optional(NukoBotQuestionsOpen),
 };
 
 /**
@@ -191,8 +182,6 @@ export const NukoBotChainUpdate = Schema.Struct({
   onBackup: Schema.optional(Schema.NullOr(NukoBotOnBackup)),
   /** Only the server sets it, on its own; null clears it. */
   toolsNeedYou: Schema.optional(Schema.NullOr(NukoBotToolsNeedYou)),
-  /** Only the server sets it, on its own; null clears it. */
-  questionsOpen: Schema.optional(Schema.NullOr(NukoBotQuestionsOpen)),
 });
 export type NukoBotChainUpdate = typeof NukoBotChainUpdate.Type;
 
@@ -218,7 +207,6 @@ export interface NukoChainConfig {
   readonly backupModel?: ModelSelection | undefined;
   readonly onBackup?: NukoBotOnBackup | undefined;
   readonly toolsNeedYou?: NukoBotToolsNeedYou | undefined;
-  readonly questionsOpen?: NukoBotQuestionsOpen | undefined;
 }
 
 export interface NukoBotCandidate<C extends object = object> {
@@ -339,7 +327,6 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     backupModel: oldBackupModel,
     onBackup: oldOnBackup,
     toolsNeedYou: oldToolsNeedYou,
-    questionsOpen: oldQuestionsOpen,
     ...rest
   } = config;
   const chief = update.chief === undefined ? oldChief : update.chief ? true : undefined;
@@ -360,8 +347,6 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const openWorkHidden =
     update.openWorkHidden === undefined ? oldOpenWorkHidden : update.openWorkHidden;
   const toolsNeedYou = update.toolsNeedYou === undefined ? oldToolsNeedYou : update.toolsNeedYou;
-  const questionsOpen =
-    update.questionsOpen === undefined ? oldQuestionsOpen : update.questionsOpen;
   const homeProject = update.homeProject === undefined ? oldHomeProject : update.homeProject;
   const tools = update.tools === undefined ? oldTools : update.tools;
   const backupModel = update.backupModel === undefined ? oldBackupModel : update.backupModel;
@@ -396,7 +381,6 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(backupModel == null ? {} : { backupModel }),
     ...(onBackup == null ? {} : { onBackup }),
     ...(toolsNeedYou == null ? {} : { toolsNeedYou }),
-    ...(questionsOpen == null ? {} : { questionsOpen }),
   } as unknown as C;
 }
 

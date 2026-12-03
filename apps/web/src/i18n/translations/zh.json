@@ -9007,7 +9007,7 @@
   "94722bcbd8fb621e": "请在设置中启用一个提供方后再发送消息",
   "aa043d5d3cbc027c": "使用建议的提示词",
   "1729510a38d64340": "实时转写",
-  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
+  "5dbdcb1e63baefb5": "输入你的回答，或者聊点别的",
   "b9e0dc478978cd0e": ["给 ", ["name"], " 发消息"],
   "f8f53a7be3e36bb7": [
     "切换到",
@@ -21414,11 +21414,14 @@
       }
     ]
   ],
-  "8023339b50b840a9": ["Question: ", ["question"]],
-  "c739303e75078724": ["Answering: ", ["question"]],
-  "bcd27cf395761d62": "Send a message instead",
-  "6efc77ab501456ab": "Something else",
-  "732077f4f9b24b48": "Answered",
+  "8023339b50b840a9": ["问题：", ["question"]],
+  "c739303e75078724": ["正在回答：", ["question"]],
+  "bcd27cf395761d62": "改为发送消息",
+  "6efc77ab501456ab": "其他",
+  "732077f4f9b24b48": "已回答",
+  "fa45766ed880242e": "已回答。Bot 还没有读到。",
+  "f2a9fc05a66ca6e7": "你的回答没有送达 Bot。",
+  "91f8a74d70d324f5": "重新发送",
   "8b56f8718d0cd534": "昨天",
   "9de84ea935fb0286": [
     [
@@ -21473,6 +21476,7 @@
   "9e4a9b1b6907630f": "Quiet hours",
   "4b8a19b9bcc099d1": "to",
   "38a4f08cb439f04d": "Routine waits for your OK",
+  "2fdd5ce45936fe75": "有个问题要问你",
   "e9c2003216e4dd4d": "打开 Bot",
   "0eccf792f6d53bf7": ["Apple 推送错误：", ["code"]],
   "107f9802c3283885": ["Apple 上次接收时间：", ["time"]],

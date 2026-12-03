@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
+import * as NukoQuestions from "../botChat/questions.ts";
 import * as OpenWork from "../openWork/OpenWorkService.ts";
 import { restartPauseLayer } from "../restartPause.ts";
 import * as Watchers from "../watchers/WatcherService.ts";
@@ -50,6 +51,7 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
     Layer.provideMerge(
       decorateBots(bots).pipe(
         Layer.provideMerge(RoutineService.layer),
+        Layer.provideMerge(NukoQuestions.layer),
         Layer.provideMerge(NukoBotChat.layer),
         Layer.provideMerge(
           Watchers.daemon.pipe(

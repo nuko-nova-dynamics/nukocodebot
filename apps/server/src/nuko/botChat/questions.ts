@@ -1,22 +1,55 @@
 import {
   CommandId,
-  nukoIsBot,
-  MessageId,
+  isDeliveredProviderTurn,
   NukoBotChatError,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type NukoQuestionAnswerInput,
+  type NukoQuestionRetryInput,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { nukoOptionLetter } from "@t3tools/shared/nuko/chatCards";
-import * as DateTime from "effect/DateTime";
+import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { NukoBotChat } from "./BotChatService.ts";
+import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import { NukoBotChat, type NukoStoredQuestion } from "./BotChatService.ts";
 
-/** Starts the id of the message that carries Julio's answer to a question card. */
-const NUKO_QUESTION_ANSWER_MESSAGE_PREFIX = "nuko-question-answer:";
+/**
+ * How long an answer may wait for something no stored event ends (its send to commit, or a held
+ * message on an idle Bot to start) before its card says it did not arrive.
+ */
+export const NUKO_ANSWER_DELIVERY_WAIT_MS = 15 * 60_000;
+/** How often stored answers are looked at again; an event of their Bot's thread looks sooner. */
+const SCAN_EVERY_MS = 30_000;
+/** Bursts of events from one running turn become one look. */
+const LOOK_SPACING_MS = 250;
+/** A card whose asking turn is unknown is drawn above the composer after this long. */
+const PLACE_WITHOUT_RUN_AFTER_MS = 2 * 60_000;
+
+const ACTIVE: ReadonlyArray<OrchestrationV2Run["status"]> = [
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+];
 
 const quote = (text: string) =>
   text
@@ -39,96 +72,339 @@ export function nukoQuestionAnswerText(
   return `${quote(question)}\n>\n${quote(`${letter}. ${label}`)}\n\n${letter}`;
 }
 
-/** Writes how many of the Bot's cards wait for Julio onto its config, for his Needs you list. */
-export const nukoSyncOpenQuestions = Effect.fn("Nuko.syncOpenQuestions")(
-  function* (botThreadId: ThreadId) {
-    const chat = yield* NukoBotChat;
-    const threads = yield* ThreadManagementService.ThreadManagementService;
-    const summary = yield* chat.openSummary(botThreadId);
-    const shell = yield* threads.getThreadShell(botThreadId);
-    const saved = nukoIsBot(shell) ? shell.botConfig.questionsOpen : undefined;
-    if (saved?.count === summary?.count && saved?.since === summary?.since) return;
-    const at = DateTime.toEpochMillis(yield* DateTime.now);
-    yield* threads.dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make(`nuko-questions-open:${botThreadId}:${at}:${summary?.count ?? 0}`),
-      threadId: botThreadId,
-      nukoBotChain: { questionsOpen: summary },
-    });
-  },
-  Effect.ignoreCause({ log: true }),
-);
+type Projections = Pick<
+  ProjectionStore.ProjectionStoreV2["Service"],
+  "findThread" | "getMessagesById" | "getRun" | "getThreadRecords" | "hasRunInterruptRequest"
+>;
+
+interface Deps {
+  readonly chat: NukoBotChat["Service"];
+  readonly projections: Projections;
+  readonly dispatch: ThreadManagementService.ThreadManagementServiceShape["dispatch"];
+  /** Restart recovery still plans to continue this run, so nothing else should start first. */
+  readonly continuationPending: (runId: RunId) => Effect.Effect<boolean>;
+}
+
+/** What the Bot's thread holds of one attempt to deliver an answer. */
+type Seen =
+  | { readonly kind: "missing" }
+  | { readonly kind: "queued"; readonly run: OrchestrationV2Run }
+  | { readonly kind: "starting" }
+  | { readonly kind: "delivered" }
+  | { readonly kind: "dead" };
+
+const gone = (thread: OrchestrationV2AppThread | null): thread is null =>
+  thread === null || thread.deletedAt !== null || thread.archivedAt !== null;
+
+const cannotAnswer = () =>
+  new NukoBotChatError({ message: "This Bot can no longer take answers." });
 
 /**
- * Hands Julio's answer to the Bot as his own message from the app he used, so the Bot's rules
- * treat it like anything he types, then marks the card answered. A second answer, from another
- * device or a retry, changes nothing. The message id is fixed per card, so a send repeated after a
- * restart is the same command and reaches the Bot once.
+ * Delivers Julio's answers to question cards. Each look reads the card's row and the Bot's thread
+ * and acts on what is stored, never on what a send returned, so a look after a restart continues
+ * where the last one stopped. See docs/internals/bots.md for when it looks.
  */
-export const nukoAnswerQuestion = Effect.fn("Nuko.answerQuestion")(function* (
-  input: NukoQuestionAnswerInput,
-) {
-  const chat = yield* NukoBotChat;
-  const threads = yield* ThreadManagementService.ThreadManagementService;
-  const bot = yield* threads.getThreadShell(input.threadId).pipe(Effect.orElseSucceed(() => null));
-  if (bot === null || bot.archivedAt != null || bot.deletedAt != null) {
-    return yield* new NukoBotChatError({ message: "This Bot can no longer take answers." });
-  }
-  const id = CommandId.make(`${NUKO_QUESTION_ANSWER_MESSAGE_PREFIX}${input.questionId}`);
-  const { accepted } = yield* chat.answer({
-    threadId: input.threadId,
-    questionId: input.questionId,
-    answer: input.answer,
-    // Read from the thread, not the receipt check, which reads a lookup error as "not sent".
-    delivered: threads
-      .getThreadRecords(input.threadId, ["messages"], { messageIds: [MessageId.make(id)] })
-      .pipe(
-        Effect.map(({ messages }) => messages.length > 0),
-        Effect.mapError(
-          () =>
-            new NukoBotChatError({ message: "Could not check your earlier answer. Try again." }),
-        ),
-      ),
-    deliver: (question, answer) =>
-      threads
-        .sendToThread({
-          projectId: bot.projectId,
-          commandId: id,
-          messageId: MessageId.make(id),
-          threadId: input.threadId,
-          text: nukoQuestionAnswerText(question.question, question.options, answer),
-          attachments: [],
-          mode: "queue",
-          createdBy: "user",
-          creationSource: input.client === "ios" || input.client === "android" ? "mobile" : "web",
-        })
-        .pipe(
-          Effect.mapError(
-            () =>
-              new NukoBotChatError({ message: "Your answer could not reach the Bot. Try again." }),
-          ),
-        ),
+export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(function* (deps: Deps) {
+  const { chat, projections, dispatch } = deps;
+  // What was due while the server was down gets its time again from this start.
+  const since = yield* Clock.currentTimeMillis;
+  const lock = yield* Semaphore.make(1);
+  const looks = yield* Queue.sliding<void>(1);
+  // Threads with an undelivered answer or an unplaced card; their events look sooner.
+  let watched: ReadonlySet<ThreadId> = new Set();
+
+  const see = Effect.fn("Nuko.questionDelivery.see")(function* (question: NukoStoredQuestion) {
+    const threadId = question.botThreadId;
+    const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
+    const message = (yield* projections.getMessagesById(threadId, [messageId])).get(messageId);
+    if (message === undefined) return { kind: "missing" } satisfies Seen;
+    const run =
+      message.runId === null ? undefined : yield* projections.getRun(threadId, message.runId);
+    if (run === undefined) return { kind: "starting" } satisfies Seen;
+    const { turnItems, providerTurns } = yield* projections.getThreadRecords(
+      threadId,
+      ["turnItems", "providerTurns"],
+      {
+        turnItemTypes: ["user_message"],
+        turnItemRunIds: [run.id],
+        providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
+      },
+    );
+    const item = turnItems.find(
+      (candidate) => candidate.type === "user_message" && candidate.messageId === messageId,
+    );
+    // Promoted to steer a running turn: the provider marks a steer it read completed.
+    if (
+      item?.type === "user_message" &&
+      (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
+    ) {
+      if (item.status === "completed") return { kind: "delivered" } satisfies Seen;
+      return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
+    }
+    if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
+    const taken = providerTurns.some(
+      (turn) => turn.runAttemptId === run.activeAttemptId && isDeliveredProviderTurn(turn),
+    );
+    if (taken || run.status === "completed") return { kind: "delivered" } satisfies Seen;
+    return { kind: ACTIVE.includes(run.status) ? "starting" : "dead" } satisfies Seen;
   });
-  // Also after a refused answer: a restart may have kept the count from being written.
-  yield* nukoSyncOpenQuestions(input.threadId);
-  const question = yield* chat.questionState(input.questionId);
-  if (question === null) return yield* new NukoBotChatError({ message: "That question is gone." });
-  return { accepted, question };
+
+  const send = (question: NukoStoredQuestion, answer: NukoBotQuestionAnswer) => {
+    const messageId = nukoQuestionAnswerMessageId(question.questionId, question.attempt);
+    return dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(messageId),
+      threadId: question.botThreadId,
+      messageId,
+      text: nukoQuestionAnswerText(question.question, question.options, answer),
+      attachments: [],
+      // Behind a running turn; an idle Bot starts it at once.
+      dispatchMode: { type: "queue_after_active" },
+      explicitQueue: true,
+      // His own message from the app he used, so the Bot's rules read it as his words.
+      createdBy: "user",
+      creationSource: question.answerSource,
+    });
+  };
+
+  /** A held message on an idle Bot starts, unless something else is about to run or Julio stopped it. */
+  const mayStart = Effect.fn("Nuko.questionDelivery.mayStart")(function* (
+    threadId: ThreadId,
+    latest: OrchestrationV2Run | null,
+  ) {
+    if (latest === null) return true;
+    // A failed turn holds the queue for the Bot's backup model or for Julio.
+    if (latest.status === "failed") return false;
+    if (yield* projections.hasRunInterruptRequest(threadId, latest.id)) return false;
+    return !(yield* deps.continuationPending(latest.id));
+  });
+
+  const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (
+    question: NukoStoredQuestion,
+    /** Julio pressed Send again. */
+    asked = false,
+  ) {
+    if (question.delivery === null || question.delivery === "delivered") return;
+    const live = question.delivery !== "failed";
+    const now = yield* Clock.currentTimeMillis;
+    const overdue = now - Math.max(question.deliverySince, since) >= NUKO_ANSWER_DELIVERY_WAIT_MS;
+    const fail = chat.delivery.move(question, ["pending", "sent"], "failed");
+    const thread = yield* projections.findThread(question.botThreadId);
+    if (gone(thread)) return live && overdue ? yield* fail : undefined;
+    let seen = yield* see(question);
+    if (seen.kind === "missing" && question.delivery === "pending") {
+      if (question.answer === null) return yield* fail;
+      const sent = yield* Effect.exit(send(question, question.answer));
+      seen = yield* see(question);
+      // Refused: the same command would be refused again. Unknown (the send died): the next look
+      // repeats it, until the wait is over.
+      if (seen.kind === "missing") {
+        if (overdue || (Exit.isFailure(sent) && Cause.hasFails(sent.cause))) yield* fail;
+        return;
+      }
+    }
+    switch (seen.kind) {
+      case "missing":
+        // The message was there and is gone, for example rolled back with its turn.
+        return yield* fail;
+      case "delivered":
+        return yield* chat.delivery.move(question, ["pending", "sent", "failed"], "delivered");
+      case "dead":
+        return yield* fail;
+      case "starting":
+        // A failed card's message runs after all, for example once Julio resumed the queue.
+        return yield* chat.delivery.move(question, ["pending", "failed"], "sent");
+      case "queued": {
+        if (!live) return;
+        yield* chat.delivery.move(question, ["pending"], "sent");
+        const { runs } = yield* projections.getThreadRecords(question.botThreadId, ["runs"], {
+          runStatuses: ACTIVE,
+          includeLatestExecutedRun: true,
+        });
+        // Behind a running turn: that turn's end, or the restart that cuts it, is the next look.
+        if (runs.some((run) => ACTIVE.includes(run.status))) return;
+        const start =
+          asked ||
+          (seen.run.queueHeld === true &&
+            (yield* mayStart(question.botThreadId, latestExecutedRun(runs))));
+        if (!start) return overdue ? yield* fail : undefined;
+        const started = yield* Effect.exit(
+          dispatch({
+            type: "queued-run.start",
+            // A refused start is kept by its id, so each try is its own command.
+            commandId: CommandId.make(`nuko-question-start:${seen.run.id}:${now}`),
+            threadId: question.botThreadId,
+            runId: seen.run.id,
+          }),
+        );
+        if (Exit.isSuccess(started)) return;
+        yield* Effect.logWarning("Could not start a question card's held answer.", {
+          questionId: question.questionId,
+          cause: started.cause,
+        });
+        if (overdue) yield* fail;
+      }
+    }
+  });
+
+  /** Where the card draws: at its asking turn's tool result, or above the composer without one. */
+  const place = Effect.fn("Nuko.questionDelivery.place")(function* (question: NukoStoredQuestion) {
+    const threadId = question.botThreadId;
+    if ((yield* projections.findThread(threadId)) === null) {
+      return yield* chat.delivery.place(question, "composer");
+    }
+    if (question.askedRunId === null) {
+      const age = (yield* Clock.currentTimeMillis) - Date.parse(question.createdAt);
+      if (age >= PLACE_WITHOUT_RUN_AFTER_MS) yield* chat.delivery.place(question, "composer");
+      return;
+    }
+    const runId = RunId.make(question.askedRunId);
+    // The run first: once it ended, a result it saved is already there to find.
+    const run = yield* projections.getRun(threadId, runId);
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunId: runId,
+      turnItemTypes: ["dynamic_tool"],
+      turnItemStatuses: ["completed"],
+    });
+    const drawn = turnItems.some((item) => {
+      if (item.type !== "dynamic_tool") return false;
+      const event = nukoChatEventFromToolItem(item);
+      return event?.kind === "question" && event.questionId === question.questionId;
+    });
+    if (drawn) return yield* chat.delivery.place(question, "timeline");
+    if (run === undefined || (run.status !== "queued" && !ACTIVE.includes(run.status))) {
+      yield* chat.delivery.place(question, "composer");
+    }
+  });
+
+  const quietly = <A, E>(effect: Effect.Effect<A, E>, questionId: string) =>
+    effect.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not look at a question card.", { questionId, cause }),
+      ),
+    );
+
+  /** One look at every stored answer that has not arrived and every card without a place. */
+  const reconcile = Effect.gen(function* () {
+    const work = yield* chat.delivery.work;
+    watched = new Set([...work.answers, ...work.unplaced].map((question) => question.botThreadId));
+    for (const question of work.answers) yield* quietly(deliver(question), question.questionId);
+    for (const question of work.unplaced) yield* quietly(place(question), question.questionId);
+  }).pipe(
+    lock.withPermits(1),
+    Effect.catchCause((cause) => Effect.logWarning("Could not look at question cards.", { cause })),
+  );
+
+  const lookSoon = Queue.offer(looks, undefined).pipe(Effect.asVoid);
+
+  const answer = Effect.fn("Nuko.questionDelivery.answer")(function* (
+    input: NukoQuestionAnswerInput,
+  ) {
+    const thread = yield* projections
+      .findThread(input.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (gone(thread)) return yield* cannotAnswer();
+    const recorded = yield* chat.recordAnswer({
+      threadId: input.threadId,
+      questionId: input.questionId,
+      answer: input.answer,
+      source: input.client === "ios" || input.client === "android" ? "mobile" : "web",
+    });
+    // The row now owns the delivery; this only makes the next look happen now.
+    yield* lookSoon;
+    return recorded;
+  });
+
+  /** Send again on a card whose answer did not arrive: the stored answer, never a new one. */
+  const retry = Effect.fn("Nuko.questionDelivery.retry")(
+    function* (input: NukoQuestionRetryInput) {
+      const question = yield* chat.delivery.find(input.questionId);
+      if (question === null || question.botThreadId !== input.threadId) {
+        return yield* new NukoBotChatError({ message: "That question is not this Bot's." });
+      }
+      if (question.delivery === "failed") {
+        const thread = yield* projections
+          .findThread(input.threadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (gone(thread)) return yield* cannotAnswer();
+        const seen = yield* see(question).pipe(
+          Effect.mapError(
+            () => new NukoBotChatError({ message: "Could not check your answer. Try again." }),
+          ),
+        );
+        // A message still in the Bot's thread is sent, not copied; one that is gone gets a new one.
+        const next =
+          seen.kind === "missing" || seen.kind === "dead" ? question.attempt + 1 : question.attempt;
+        yield* chat.delivery.rearm(question, next);
+        const armed = yield* chat.delivery.find(input.questionId);
+        if (armed !== null) yield* quietly(deliver(armed, true), armed.questionId);
+        watched = new Set([...watched, input.threadId]);
+      }
+      const state = yield* chat.questionState(input.questionId);
+      if (state === null) return yield* new NukoBotChatError({ message: "That question is gone." });
+      return state;
+    },
+    lock.withPermits(1),
+    Effect.uninterruptible,
+  );
+
+  // Untraced: runs for every domain event, and nearly all return at the type check.
+  const onDomainEvent = (event: OrchestrationV2DomainEvent) =>
+    (event.type === "run.updated" ||
+      event.type === "run.created" ||
+      event.type === "provider-turn.updated") &&
+    watched.has(event.threadId)
+      ? lookSoon
+      : Effect.void;
+
+  /** Startup's look, then one per change or timer tick, for as long as the server runs. */
+  const follow = Effect.gen(function* () {
+    yield* Effect.forkScoped(
+      Stream.runForEach(chat.asked, (asked) => {
+        watched = new Set([...watched, asked.botThreadId]);
+        return Effect.void;
+      }),
+    );
+    return yield* Effect.forever(
+      reconcile.pipe(
+        Effect.andThen(Effect.sleep(LOOK_SPACING_MS)),
+        Effect.andThen(Queue.take(looks).pipe(Effect.timeoutOption(SCAN_EVERY_MS))),
+      ),
+    );
+  }).pipe(Effect.scoped);
+
+  return { answer, retry, reconcile, onDomainEvent, follow };
 });
 
-let repaired = false;
+/** Julio's answers to question cards, and their delivery to the Bots that asked. */
+export class NukoQuestionDelivery extends Context.Service<
+  NukoQuestionDelivery,
+  Effect.Success<ReturnType<typeof makeNukoQuestionDelivery>>
+>()("t3/nuko/botChat/questions/NukoQuestionDelivery") {}
 
-/**
- * Once per server run, when the first client connects: rewrites each Bot's open question count, so
- * a restart between storing a card and writing its count cannot leave Needs you without it.
- */
-export const nukoRepairOpenQuestions = Effect.fn("Nuko.repairOpenQuestions")(
-  function* () {
-    if (repaired) return;
-    repaired = true;
-    const chat = yield* NukoBotChat;
-    const bots = yield* chat.botsWithQuestions;
-    yield* Effect.forEach(bots, nukoSyncOpenQuestions, { discard: true });
-  },
-  Effect.ignoreCause({ log: true }),
-);
+/** Whether restart recovery still plans to continue a run, read from its stored effect. */
+export const nukoContinuationPending =
+  (outbox: Pick<EffectOutbox.EffectOutboxV2Shape, "get">) => (runId: RunId) =>
+    outbox.get(`effect:restart-continuation:${runId}`).pipe(
+      Effect.map(
+        Option.match({
+          onNone: () => false,
+          onSome: ({ status }) => status === "pending" || status === "running",
+        }),
+      ),
+      // Unknown: wait, and read again at the next look.
+      Effect.orElseSucceed(() => true),
+    );
+
+export const layer = Layer.effect(
+  NukoQuestionDelivery,
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    return yield* makeNukoQuestionDelivery({
+      chat: yield* NukoBotChat,
+      projections: yield* ProjectionStore.ProjectionStoreV2,
+      dispatch: threads.dispatch,
+      continuationPending: nukoContinuationPending(yield* EffectOutbox.EffectOutboxV2),
+    });
+  }),
+).pipe(Layer.provide(EffectOutbox.layer));

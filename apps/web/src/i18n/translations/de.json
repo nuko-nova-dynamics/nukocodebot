@@ -9905,7 +9905,7 @@
   "94722bcbd8fb621e": "Aktiviere einen Anbieter in den Einstellungen, um eine Nachricht zu senden",
   "aa043d5d3cbc027c": "Vorgeschlagenen Prompt verwenden",
   "1729510a38d64340": "Live-Transkription",
-  "5dbdcb1e63baefb5": "Type your answer, or talk about something else",
+  "5dbdcb1e63baefb5": "Gib deine Antwort ein oder sprich über etwas anderes",
   "b9e0dc478978cd0e": ["Nachricht an ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Wechseln zu",
@@ -22993,11 +22993,14 @@
       }
     ]
   ],
-  "8023339b50b840a9": ["Question: ", ["question"]],
-  "c739303e75078724": ["Answering: ", ["question"]],
-  "bcd27cf395761d62": "Send a message instead",
-  "6efc77ab501456ab": "Something else",
-  "732077f4f9b24b48": "Answered",
+  "8023339b50b840a9": ["Frage: ", ["question"]],
+  "c739303e75078724": ["Antwort auf: ", ["question"]],
+  "bcd27cf395761d62": "Stattdessen eine Nachricht senden",
+  "6efc77ab501456ab": "Etwas anderes",
+  "732077f4f9b24b48": "Beantwortet",
+  "fa45766ed880242e": "Beantwortet. Der Bot hat es noch nicht gelesen.",
+  "f2a9fc05a66ca6e7": "Deine Antwort hat den Bot nicht erreicht.",
+  "91f8a74d70d324f5": "Erneut senden",
   "8b56f8718d0cd534": "Gestern",
   "9de84ea935fb0286": [
     [
@@ -23052,6 +23055,7 @@
   "9e4a9b1b6907630f": "Quiet hours",
   "4b8a19b9bcc099d1": "to",
   "38a4f08cb439f04d": "Routine waits for your OK",
+  "2fdd5ce45936fe75": "Eine Frage an dich",
   "e9c2003216e4dd4d": "Bot öffnen",
   "0eccf792f6d53bf7": ["Apple-Push-Fehler: ", ["code"]],
   "107f9802c3283885": ["Zuletzt von Apple angenommen: ", ["time"]],

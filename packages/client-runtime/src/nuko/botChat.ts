@@ -53,6 +53,21 @@ export function createBotChatEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.questionId, input.answer]),
       },
     }),
+    /** Send again, on a card whose answer did not reach the Bot: the stored answer goes out. */
+    retryAnswer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:retry-answer",
+      tag: NUKO_BOT_CHAT_WS_METHODS.retryAnswer,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    /** Per Bot, its question cards that wait on the user, for Needs you. */
+    questionsWaiting: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:questions-waiting",
+      tag: NUKO_BOT_CHAT_WS_METHODS.questionsWaiting,
+    }),
     undoMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:undo-memory",
       tag: NUKO_BOT_CHAT_WS_METHODS.undoMemory,

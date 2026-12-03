@@ -239,9 +239,11 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { nukoComposerPlaceholder, nukoQuestionPlaceholder } from "../nuko/chat/nukoComposer"; // nuko:
 import {
   NukoAnswerLine,
+  NukoComposerQuestionCards,
   useNukoAnswerFromComposer,
   useNukoAnswerTarget,
 } from "../nuko/botChat/NukoQuestionCard"; // nuko:
@@ -2040,6 +2042,13 @@ function ThreadDetailBody(
                     </View>
                   ) : (
                     <>
+                      {nukoIsBot(props.selectedThread, true) ? (
+                        // nuko: question cards whose place in the chat was never saved
+                        <NukoComposerQuestionCards
+                          environmentId={props.environmentId}
+                          botThreadId={props.selectedThread.id}
+                        />
+                      ) : null}
                       {nukoAnswerTarget === null ? null : (
                         // nuko: which card typed words answer
                         <NukoAnswerLine target={nukoAnswerTarget} />

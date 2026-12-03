@@ -30,6 +30,7 @@ import {
   threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { questionsWaitingAtom } from "./botChat/botChatState";
 import { routineApprovalsAtom } from "./routines/routinesState";
 
 type Pane = "screen" | "sidebar";
@@ -216,6 +217,7 @@ export function NukoNeedsYou(props: {
   // Only machines with a Bot can hold a routine; sorted so the key is stable.
   const environmentIds = [...new Set(groups.bots.map((bot) => bot.environmentId))].sort();
   const approvals = useAtomValue(routineApprovalsAtom(JSON.stringify(environmentIds)));
+  const questionsWaiting = useAtomValue(questionsWaitingAtom(JSON.stringify(environmentIds)));
   const workerRequests = useAtomValue(botsWorkerRequestsAtom(groups.bots));
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
   const now = useNow(nextChangeAt);
@@ -226,10 +228,12 @@ export function NukoNeedsYou(props: {
   );
   const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
   if (deadline !== nextChangeAt) setNextChangeAt(deadline);
-  const items = nukoNeedsYou(groups, approvals, [
-    ...workerApprovals.items,
-    ...linkedApprovals.items,
-  ]).filter((item) => !props.omitMessages || item.kind !== "message");
+  const items = nukoNeedsYou(
+    groups,
+    approvals,
+    [...workerApprovals.items, ...linkedApprovals.items],
+    questionsWaiting,
+  ).filter((item) => !props.omitMessages || item.kind !== "message");
   if (items.length === 0) return null;
   return (
     <View>

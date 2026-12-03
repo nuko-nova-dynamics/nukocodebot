@@ -19,6 +19,7 @@ import {
   nukoBotTreeOf,
   nukoMachineToolsState,
   nukoNeedsYou,
+  nukoQuestionsWaitingOn,
   nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "./botChain.ts";
@@ -223,6 +224,26 @@ describe("a Bot whose own tools need the user", () => {
       ["tools", 2],
       ["question", null],
     ]);
+  });
+});
+
+describe("a Bot's question cards", () => {
+  it("are one item per Bot, read from the cards that wait on its own machine", () => {
+    const nico = shell("nico", { bot: {} });
+    const waiting = {
+      threadId: nico.id,
+      count: 2,
+      since: "2026-12-03T10:00:00.000Z",
+      newest: null,
+    };
+    const groups = groupBots([nico]);
+    expect(
+      nukoNeedsYou(groups, [], [], nukoQuestionsWaitingOn(nico.environmentId, [waiting])).map(
+        (item) => [item.bot.id, item.kind, item.since],
+      ),
+    ).toEqual([["nico", "question", "2026-12-03T10:00:00.000Z"]]);
+    const elsewhere = nukoQuestionsWaitingOn(EnvironmentId.make("environment-other"), [waiting]);
+    expect(nukoNeedsYou(groups, [], [], elsewhere)).toEqual([]);
   });
 });
 

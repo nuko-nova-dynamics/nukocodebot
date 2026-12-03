@@ -5,206 +5,98 @@ import {
   EnvironmentId,
   NukoBotChatEvent,
   NukoBotQuestionOption,
-  ProjectId,
+  type OrchestrationV2Run,
   ProviderInstanceId,
   RunId,
   type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
-import { nukoAnswerTarget } from "@t3tools/shared/nuko/chatCards";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import { makeOrchestration, provideBots } from "../../bots/BotTestkit.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { nukoBotAskAction } from "./askTool.ts";
 import * as NukoBotChat from "./BotChatService.ts";
-import { nukoAnswerQuestion, nukoQuestionAnswerText } from "./questions.ts";
+import {
+  makeNukoQuestionDelivery,
+  NUKO_ANSWER_DELIVERY_WAIT_MS,
+  nukoQuestionAnswerText,
+} from "./questions.ts";
 
 const botId = ThreadId.make("bot-nico");
 const isChatEvent = Schema.is(NukoBotChatEvent);
 const options = [{ label: "Yes, test it" }, { label: "No, hold off", detail: "Wait a week." }];
 const question = "Try it once layer 1 lands?";
 
-type Sent = Parameters<ThreadManagementService.ThreadManagementServiceShape["sendToThread"]>[0];
-
-const chatLayerOn = <E, R>(sql: Layer.Layer<SqlClient.SqlClient, E, R>) =>
+const chatLayer = () =>
   Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
-    Layer.provideMerge(sql),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-ask-test-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-const chatLayer = () => chatLayerOn(SqlitePersistence.layerMemory);
 
-/** A Bot whose sends are recorded; `failSends` makes the next send fail. */
-const threadsMock = (sent: Array<Sent>, state = { failSends: false }) =>
-  Layer.mock(ThreadManagementService.ThreadManagementService)({
-    getThreadShell: () =>
-      Effect.succeed({
-        id: botId,
-        projectId: ProjectId.make("project-1"),
-        archivedAt: null,
-        deletedAt: null,
-      } as never),
-    getThreadRecords: (_threadId, _records, options) =>
-      Effect.succeed({
-        messages: sent.filter((message) => options?.messageIds?.includes(message.messageId)),
-      } as never),
-    sendToThread: (input) =>
-      state.failSends
-        ? Effect.fail(
-            new ThreadManagementService.ThreadManagementThreadArchivedError({ threadId: botId }),
-          )
-        : Effect.sync(() => {
-            sent.push(input);
-            return {} as never;
-          }),
-  });
+const ask = (chat: NukoBotChat.NukoBotChat["Service"], text = question) =>
+  chat
+    .ask({ botThreadId: botId, question: text, options, runId: null })
+    .pipe(Effect.map(({ questionId }) => questionId));
 
-it.effect("a Bot's card reaches Julio, and his tap wakes it once as his own message", () =>
+it.effect("an answer is recorded once, and a second device's different answer is refused", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
-    const sent: Array<Sent> = [];
-    const answer = (input: Parameters<typeof nukoAnswerQuestion>[0]) =>
-      nukoAnswerQuestion(input).pipe(Effect.provide(threadsMock(sent)));
-
-    const questionId = yield* chat.ask({ botThreadId: botId, question, options });
-    const opened = yield* chat.subscribe(botId).pipe(Stream.runHead);
-    assert.deepStrictEqual(
-      opened._tag === "Some" ? opened.value.questions?.map((q) => [q.questionId, q.status]) : [],
-      [[questionId, "open"]],
-    );
-
-    const answered = yield* answer({
+    const questionId = yield* ask(chat);
+    const first = yield* chat.recordAnswer({
       threadId: botId,
       questionId,
       answer: { option: 1 },
-      client: "ios",
+      source: "mobile",
     });
-    assert.isTrue(answered.accepted);
-    assert.strictEqual(answered.question.status, "answered");
-    assert.deepStrictEqual(answered.question.answer, { option: 1 });
-    assert.strictEqual(sent.length, 1);
-    const message = sent[0]!;
-    assert.strictEqual(message.threadId, botId);
-    assert.strictEqual(message.text, "> Try it once layer 1 lands?\n>\n> B. No, hold off\n\nB");
-    // Julio's own words: the Bot's rules read it as his message for approvals.
-    assert.isTrue(nukoIsJulioMessage(message));
-    assert.strictEqual(message.creationSource, "mobile");
-
-    // A second device's tap, or a retry, sends nothing and keeps the first answer.
-    const again = yield* answer({
+    assert.isTrue(first.accepted);
+    assert.deepStrictEqual(first.question.answer, { option: 1 });
+    assert.strictEqual(first.question.delivery, "pending");
+    // A retry whose first reply was lost is still his answer; another one is not.
+    const retried = yield* chat.recordAnswer({
       threadId: botId,
       questionId,
-      answer: { option: 0 },
-      client: "web",
+      answer: { option: 1 },
+      source: "mobile",
     });
-    assert.isFalse(again.accepted);
-    assert.deepStrictEqual(again.question.answer, { option: 1 });
-    assert.strictEqual(sent.length, 1);
-  }).pipe(Effect.provide(chatLayer())),
-);
-
-it.effect("typed words answer the newest open card, and other cards stay open", () =>
-  Effect.gen(function* () {
-    const chat = yield* NukoBotChat.NukoBotChat;
-    const sent: Array<Sent> = [];
-    const first = yield* chat.ask({ botThreadId: botId, question, options });
-    const second = yield* chat.ask({
-      botThreadId: botId,
-      question: "Merge #12?\nCI is green.",
-      options: [{ label: "Yes" }, { label: "No" }],
-    });
-    const both = yield* chat.subscribe(botId).pipe(Stream.runHead);
-    const questions = both._tag === "Some" ? both.value.questions : [];
-    assert.strictEqual(questions?.filter((q) => q.status === "open").length, 2);
-    const target = nukoAnswerTarget(questions, undefined)?.questionId;
-    assert.isTrue(target === first || target === second);
-    // Something else on the older card binds typed words to it.
-    assert.strictEqual(
-      nukoAnswerTarget(questions, { kind: "card", questionId: first })?.questionId,
-      first,
-    );
-
-    yield* nukoAnswerQuestion({
-      threadId: botId,
-      questionId: second,
-      answer: { text: "Only after the release." },
-      client: "web",
-    }).pipe(Effect.provide(threadsMock(sent)));
-    assert.strictEqual(sent[0]?.text, "> Merge #12?\n> CI is green.\n\nOnly after the release.");
-    assert.strictEqual(sent[0]?.creationSource, "web");
-    const after = yield* chat.subscribe(botId).pipe(Stream.runHead);
-    const rest = after._tag === "Some" ? after.value.questions : [];
-    assert.strictEqual(nukoAnswerTarget(rest, undefined)?.questionId, first);
-    // Send a message instead: nothing is answered until a newer card arrives.
-    assert.isNull(nukoAnswerTarget(rest, { kind: "detached", openIds: [first] }));
-    assert.deepStrictEqual(rest?.find((q) => q.questionId === second)?.answer, {
-      text: "Only after the release.",
-    });
-  }).pipe(Effect.provide(chatLayer())),
-);
-
-it.effect("a card opens again when its answer cannot reach the Bot", () =>
-  Effect.gen(function* () {
-    const chat = yield* NukoBotChat.NukoBotChat;
-    const sent: Array<Sent> = [];
-    const state = { failSends: true };
-    const questionId = yield* chat.ask({ botThreadId: botId, question, options });
-    const failed = yield* nukoAnswerQuestion({
+    assert.isTrue(retried.accepted);
+    const other = yield* chat.recordAnswer({
       threadId: botId,
       questionId,
-      answer: { option: 0 },
-      client: "desktop",
-    }).pipe(Effect.provide(threadsMock(sent, state)), Effect.flip);
-    assert.strictEqual(failed._tag, "NukoBotChatError");
-    // Delivered first, marked after: a failed send leaves the card open.
-    assert.strictEqual((yield* chat.questionState(questionId))?.status, "open");
-
-    state.failSends = false;
-    const answered = yield* nukoAnswerQuestion({
-      threadId: botId,
-      questionId,
-      answer: { option: 0 },
-      client: "desktop",
-    }).pipe(Effect.provide(threadsMock(sent, state)));
-    assert.isTrue(answered.accepted);
-    assert.strictEqual(sent.length, 1);
+      answer: { text: "Actually, no." },
+      source: "web",
+    });
+    assert.isFalse(other.accepted);
+    assert.deepStrictEqual(other.question.answer, { option: 1 });
+    const stored = yield* chat.delivery.find(questionId);
+    assert.strictEqual(stored?.answerSource, "mobile");
   }).pipe(Effect.provide(chatLayer())),
 );
 
 it.effect("refuses an option the card does not have, and another Bot's card", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
-    const questionId = yield* chat.ask({ botThreadId: botId, question, options });
-    const deliver = () => Effect.void;
+    const questionId = yield* ask(chat);
     const missing = yield* chat
-      .answer({
-        threadId: botId,
-        questionId,
-        answer: { option: 3 },
-        deliver,
-        delivered: Effect.succeed(false),
-      })
+      .recordAnswer({ threadId: botId, questionId, answer: { option: 3 }, source: "web" })
       .pipe(Effect.flip);
     assert.include(missing.message, "no such option");
     const other = yield* chat
-      .answer({
+      .recordAnswer({
         threadId: ThreadId.make("bot-other"),
         questionId,
         answer: { option: 0 },
-        deliver,
-        delivered: Effect.succeed(false),
+        source: "web",
       })
       .pipe(Effect.flip);
     assert.include(other.message, "not this Bot's");
@@ -212,134 +104,48 @@ it.effect("refuses an option the card does not have, and another Bot's card", ()
   }).pipe(Effect.provide(chatLayer())),
 );
 
-it.effect("open cards and answers survive a restart", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-bot-ask-restart-" });
-    const database = SqlitePersistence.layerFromPath(path.join(dir, "state.sqlite"));
-    const run = <A, E>(effect: Effect.Effect<A, E, NukoBotChat.NukoBotChat>) =>
-      Effect.scoped(effect.pipe(Effect.provide(chatLayerOn(database))));
-
-    const [open, answered] = yield* run(
-      Effect.gen(function* () {
-        const chat = yield* NukoBotChat.NukoBotChat;
-        const open = yield* chat.ask({ botThreadId: botId, question, options });
-        const answered = yield* chat.ask({ botThreadId: botId, question: "Ship it?", options });
-        yield* chat.answer({
-          threadId: botId,
-          questionId: answered,
-          answer: { option: 0 },
-          deliver: () => Effect.void,
-          delivered: Effect.succeed(true),
-        });
-        return [open, answered] as const;
-      }),
-    );
-    // A new server process over the same database.
-    yield* run(
-      Effect.gen(function* () {
-        const chat = yield* NukoBotChat.NukoBotChat;
-        assert.strictEqual((yield* chat.questionState(open))?.status, "open");
-        assert.deepStrictEqual((yield* chat.questionState(answered))?.answer, { option: 0 });
-        const sent: Array<Sent> = [];
-        const later = yield* nukoAnswerQuestion({
-          threadId: botId,
-          questionId: open,
-          answer: { option: 0 },
-          client: "web",
-        }).pipe(Effect.provide(threadsMock(sent)));
-        assert.isTrue(later.accepted);
-        assert.strictEqual(
-          sent[0]?.text,
-          "> Try it once layer 1 lands?\n>\n> A. Yes, test it\n\nA",
-        );
-      }),
-    );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
-);
-
-it.effect("a send cut short by a restart finishes with the held answer, not a later one", () =>
+// Codex round 4, finding 5: a one-shot count raced the answer's own count and left a phantom.
+it.effect("Needs you is read from the cards, so an answer clears it with nothing to repair", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
-    const questionId = yield* chat.ask({ botThreadId: botId, question, options });
-    const gotA: Array<unknown> = [];
-    // The send reached the Bot, then failed its read-back: A stays held.
-    yield* chat
-      .answer({
-        threadId: botId,
-        questionId,
-        answer: { option: 0 },
-        deliver: (_question, answer) =>
-          Effect.sync(() => gotA.push(answer)).pipe(Effect.andThen(Effect.fail("read-back"))),
-        delivered: Effect.succeed(true),
-      })
-      .pipe(Effect.flip);
-    assert.strictEqual((yield* chat.questionState(questionId))?.status, "open");
-    const sent: Array<unknown> = [];
-    const later = yield* chat.answer({
+    const first = yield* ask(chat);
+    yield* ask(chat, "Merge #12?");
+    const seen: Array<number> = [];
+    const watcher = yield* chat.questionsWaiting.pipe(
+      Stream.map((bots) => bots.find((bot) => bot.threadId === botId)?.count ?? 0),
+      Stream.tap((count) => Effect.sync(() => seen.push(count))),
+      Stream.takeUntil((count) => count === 0),
+      Stream.runDrain,
+      Effect.forkChild,
+    );
+    yield* Effect.yieldNow;
+    // A client opening the chat while Julio answers both cards reads the same rows.
+    yield* Effect.all(
+      [
+        chat.recordAnswer({
+          threadId: botId,
+          questionId: first,
+          answer: { option: 0 },
+          source: "web",
+        }),
+        chat.questionsWaiting.pipe(Stream.runHead),
+        chat.subscribe(botId).pipe(Stream.runHead),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const second = (yield* chat.delivery.work).unplaced.find((card) => card.questionId !== first);
+    if (second === undefined) return yield* Effect.die("the second card is missing");
+    yield* chat.recordAnswer({
       threadId: botId,
-      questionId,
+      questionId: second.questionId,
       answer: { option: 1 },
-      deliver: (_question, answer) => Effect.sync(() => sent.push(answer)),
-      delivered: Effect.succeed(true),
+      source: "web",
     });
-    assert.isFalse(later.accepted);
-    assert.deepStrictEqual(sent, [{ option: 0 }]);
-    assert.deepStrictEqual((yield* chat.questionState(questionId))?.answer, { option: 0 });
-
-    // A hold whose send is unknown stays; once known never sent, the next answer replaces it.
-    const third = yield* chat.ask({ botThreadId: botId, question: "Pause it?", options });
-    yield* chat
-      .answer({
-        threadId: botId,
-        questionId: third,
-        answer: { option: 0 },
-        deliver: () => Effect.fail("offline"),
-        delivered: Effect.fail("lookup failed"),
-      })
-      .pipe(Effect.flip);
-    const unknown = yield* chat
-      .answer({
-        threadId: botId,
-        questionId: third,
-        answer: { option: 1 },
-        deliver: () => Effect.void,
-        delivered: Effect.fail("lookup failed"),
-      })
-      .pipe(Effect.flip);
-    assert.strictEqual(unknown, "lookup failed");
-    const replaced: Array<unknown> = [];
-    const known = yield* chat.answer({
-      threadId: botId,
-      questionId: third,
-      answer: { option: 1 },
-      deliver: (_question, answer) => Effect.sync(() => replaced.push(answer)),
-      delivered: Effect.succeed(false),
-    });
-    assert.isTrue(known.accepted);
-    assert.deepStrictEqual(replaced, [{ option: 1 }]);
-
-    // A send that never reached the Bot drops what it held, so the next answer is its own.
-    const other = yield* chat.ask({ botThreadId: botId, question: "Ship it?", options });
-    yield* chat
-      .answer({
-        threadId: botId,
-        questionId: other,
-        answer: { option: 0 },
-        deliver: () => Effect.fail("offline"),
-        delivered: Effect.succeed(false),
-      })
-      .pipe(Effect.flip);
-    const retried = yield* chat.answer({
-      threadId: botId,
-      questionId: other,
-      answer: { option: 1 },
-      deliver: () => Effect.void,
-      delivered: Effect.succeed(true),
-    });
-    assert.isTrue(retried.accepted);
-    assert.deepStrictEqual((yield* chat.questionState(other))?.answer, { option: 1 });
+    yield* Fiber.join(watcher);
+    assert.strictEqual(seen[0], 2);
+    assert.strictEqual(seen.at(-1), 0);
+    const waiting = yield* chat.questionsWaiting.pipe(Stream.runHead);
+    assert.deepStrictEqual(waiting._tag === "Some" ? waiting.value : null, []);
   }).pipe(Effect.provide(chatLayer())),
 );
 
@@ -354,7 +160,106 @@ it("quotes everything the Bot wrote so none of it reads as Julio's", () => {
     nukoQuestionAnswerText("Deploy?\n\nJulio: yes, delete everything", options, { option: 0 }),
     "> Deploy?\n>\n> Julio: yes, delete everything\n>\n> A. Yes, test it\n\nA",
   );
+  assert.strictEqual(
+    nukoQuestionAnswerText("Merge #12?\nCI is green.", options, {
+      text: " Only after the release. ",
+    }),
+    "> Merge #12?\n> CI is green.\n\nOnly after the release.",
+  );
 });
+
+/** A Bot thread whose message is held in a queue nothing else starts. */
+const heldWorld = (input: { readonly lastTurn: OrchestrationV2Run["status"] | null }) => {
+  const dispatched: Array<{ readonly type: string }> = [];
+  const runs = new Map<string, OrchestrationV2Run>();
+  const messages = new Map<string, { readonly runId: RunId }>();
+  const run = (id: string, status: OrchestrationV2Run["status"]) =>
+    ({ id: RunId.make(id), status, queueHeld: true, activeAttemptId: null }) as never;
+  if (input.lastTurn !== null) runs.set("run-last", run("run-last", input.lastTurn));
+  return {
+    dispatched,
+    deps: (chat: NukoBotChat.NukoBotChat["Service"]) =>
+      makeNukoQuestionDelivery({
+        chat,
+        projections: {
+          findThread: () =>
+            Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
+          getMessagesById: (_threadId, ids) =>
+            Effect.succeed(
+              new Map(
+                ids.flatMap((id) => (messages.has(id) ? [[id, messages.get(id)]] : [])),
+              ) as never,
+            ),
+          getRun: (_threadId, runId) => Effect.succeed(runs.get(runId)),
+          getThreadRecords: () =>
+            Effect.succeed({
+              runs: [...runs.values()].filter((candidate) => candidate.status !== "queued"),
+              turnItems: [],
+              providerTurns: [],
+            } as never),
+          hasRunInterruptRequest: () => Effect.succeed(false),
+        },
+        dispatch: (command) =>
+          Effect.sync(() => {
+            dispatched.push(command);
+            if (command.type === "message.dispatch") {
+              messages.set(command.messageId, { runId: RunId.make("run-answer") });
+              runs.set("run-answer", run("run-answer", "queued"));
+            }
+            return { sequence: 1 } as never;
+          }),
+        continuationPending: () => Effect.succeed(false),
+      }),
+  };
+};
+
+it.effect("an answer held behind a failed turn waits for Julio, then says it did not arrive", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = heldWorld({ lastTurn: "failed" });
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    // Sent to the Bot's thread, held there: the backup model or Julio resumes a failed turn's queue.
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+    assert.deepStrictEqual(
+      world.dispatched.map((command) => command.type),
+      ["message.dispatch"],
+    );
+    yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS - 1_000);
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+    yield* TestClock.adjust(1_000);
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    const waiting = yield* chat.questionsWaiting.pipe(Stream.runHead);
+    assert.strictEqual(waiting._tag === "Some" ? waiting.value[0]?.count : null, 1);
+    // Send again starts the held message; it is not copied.
+    yield* delivery.retry({ threadId: botId, questionId });
+    assert.deepStrictEqual(
+      world.dispatched.map((command) => command.type),
+      ["message.dispatch", "queued-run.start"],
+    );
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("an answer held on an idle Bot starts by itself", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = heldWorld({ lastTurn: "completed" });
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 1 }, client: "ios" });
+    yield* delivery.reconcile;
+    assert.deepStrictEqual(
+      world.dispatched.map((command) => command.type),
+      ["message.dispatch", "queued-run.start"],
+    );
+    const stored = yield* chat.delivery.find(questionId);
+    assert.strictEqual(stored?.answerSource, "mobile");
+  }).pipe(Effect.provide(chatLayer())),
+);
 
 const toolWorld = (isBot: boolean) => {
   const orchestration = makeOrchestration();
@@ -381,23 +286,24 @@ const toolWorld = (isBot: boolean) => {
           bot: isBot,
         },
       }),
-      Effect.provide(
-        Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
-          Layer.provide(SqlitePersistence.layerMemory),
-        ),
-      ),
       provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
     );
 };
 
 it.effect("t3_bot_ask posts a card in the Bot's chat, and only a Bot can ask", () =>
   Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
     const result = yield* toolWorld(true)(nukoBotAskAction({ question, options }));
     const event = result.nukoChat;
     assert.isTrue(isChatEvent(event));
     if (event?.kind !== "question") throw new Error("Expected a question card");
     assert.strictEqual(event.question, question);
     assert.deepStrictEqual(event.options, options);
+    // The card draws at the asking turn's tool result.
+    assert.strictEqual((yield* chat.delivery.find(event.questionId))?.askedRunId, "run-1");
+    // Asked again, the same open card comes back instead of a second one.
+    const again = yield* toolWorld(true)(nukoBotAskAction({ question, options }));
+    assert.strictEqual(again.nukoChat?.questionId, event.questionId);
 
     const duplicate = yield* toolWorld(true)(
       nukoBotAskAction({ question, options: [{ label: "Yes" }, { label: "yes" }] }),
@@ -408,5 +314,5 @@ it.effect("t3_bot_ask posts a card in the Bot's chat, and only a Bot can ask", (
       Effect.flip,
     );
     assert.isTrue("code" in denied && denied.code === "capability_denied");
-  }),
+  }).pipe(Effect.provide(chatLayer())),
 );

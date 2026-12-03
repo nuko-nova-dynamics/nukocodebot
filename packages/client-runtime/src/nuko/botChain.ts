@@ -12,6 +12,7 @@ import {
   type EnvironmentId,
   type NukoBotToolCheck,
   type NukoBotToolsMachineInspection,
+  type NukoQuestionsWaiting,
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -174,6 +175,18 @@ export function nukoBotTreeOf<T extends ChainThread>(
   return entries;
 }
 
+/** A Bot's question cards that wait on the user, on one environment. */
+export interface NukoBotQuestionsWaiting extends NukoQuestionsWaiting {
+  readonly environmentId: EnvironmentId;
+}
+
+/** Each environment's waiting cards, tagged with it, for `nukoNeedsYou`. */
+export const nukoQuestionsWaitingOn = (
+  environmentId: EnvironmentId,
+  waiting: ReadonlyArray<NukoQuestionsWaiting> | null | undefined,
+): ReadonlyArray<NukoBotQuestionsWaiting> =>
+  (waiting ?? []).map((bot) => ({ ...bot, environmentId }));
+
 export interface NukoNeedsYouItem<T> {
   readonly key: string;
   readonly bot: T;
@@ -276,6 +289,7 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
   groups: BotGroups<T>,
   routineApprovals: ReadonlyArray<NukoRoutineApproval> = [],
   workerApprovals: ReadonlyArray<NukoNeedsYouItem<T>> = [],
+  questionsWaiting: ReadonlyArray<NukoBotQuestionsWaiting> = [],
 ): ReadonlyArray<NukoNeedsYouItem<T>> {
   const items: Array<NukoNeedsYouItem<T>> = [];
   for (const approval of routineApprovals) {
@@ -300,15 +314,17 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
     if (own !== null) items.push({ key, bot, worker: null, ...own });
     else if (unread !== null)
       items.push({ key, bot, worker: null, kind: "message", since: unread });
-    const questionsOpen = bot.botConfig?.questionsOpen;
+    const cards = questionsWaiting.find(
+      (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
+    );
     // Question cards wait in the Bot's chat; a pending request of its own is listed above.
-    if (questionsOpen !== undefined && own?.kind !== "question")
+    if (cards !== undefined && own?.kind !== "question")
       items.push({
         key: `questions:${key}`,
         bot,
         worker: null,
         kind: "question",
-        since: questionsOpen.since,
+        since: cards.since,
       });
     const toolsNeedYou = bot.botConfig?.toolsNeedYou;
     if (toolsNeedYou !== undefined)

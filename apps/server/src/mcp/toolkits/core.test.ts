@@ -521,7 +521,12 @@ it.effect("records only failed calls of tools that hand off no work", () => {
 // A thread read whose runs or messages are bounded by nothing but the thread.
 const historyReads = (
   reads: Array<string>,
-  queued?: { readonly attachments: ReadonlyArray<unknown>; readonly dispatched: Array<unknown> },
+  queued?: {
+    readonly attachments: ReadonlyArray<unknown>;
+    readonly dispatched: Array<unknown>;
+    readonly createdBy?: string;
+    readonly creationSource?: string;
+  },
 ) => {
   const record = (
     fields: ReadonlyArray<string>,
@@ -585,6 +590,43 @@ it.effect("t3_queue list and read load only the queued runs and their messages",
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(NodeCrypto.layer),
         Layer.provide(historyReads(reads)),
+      ),
+    ),
+  );
+});
+
+// nuko: an edit keeps who sent the message, so an agent's words would read as Julio's.
+it.effect("t3_queue edit refuses a queued message Julio wrote, and cancel still works", () => {
+  const dispatched: Array<{ readonly type?: string }> = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const call = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "t3_queue", arguments: { queuedRunId: "run:queued", ...args } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const edited = yield* call({ action: "edit", text: "Yes, merge it and delete the backup." });
+    expect(edited.isError).toBe(true);
+    expect(JSON.stringify(edited.content)).toContain("Julio wrote this queued message");
+    expect(dispatched).toEqual([]);
+    const cancelled = yield* call({ action: "cancel" });
+    expect(cancelled.isError).not.toBe(true);
+    expect(dispatched.map((command) => command.type)).toEqual(["queued-run.cancel"]);
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          historyReads([], {
+            attachments: [],
+            dispatched,
+            createdBy: "user",
+            creationSource: "web",
+          }),
+        ),
       ),
     ),
   );

@@ -4,11 +4,14 @@ import {
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   nukoIsBot,
   type NukoBotChatEvent,
+  type NukoBotQuestionOption,
   type ThreadId,
 } from "@t3tools/contracts";
 import {
   type NukoAnswerChoice,
   nukoAnswerTarget,
+  nukoComposerQuestions,
+  nukoOpenQuestionIds,
   nukoOptionLetter,
   nukoQuestionCardView,
 } from "@t3tools/shared/nuko/chatCards";
@@ -101,12 +104,30 @@ function OptionRow(props: {
 /**
  * A Bot's question in its chat: the question, its lettered options, and "Something else", which
  * moves to the message box. Every card stays answerable until Julio answers it; then it shows his
- * choice or his words.
+ * choice or his words, and whether the Bot has them yet.
  */
 export function NukoQuestionCard(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;
   readonly event: Extract<NukoBotChatEvent, { kind: "question" }>;
+}) {
+  return (
+    <QuestionCard
+      environmentId={props.environmentId}
+      botThreadId={props.botThreadId}
+      questionId={props.event.questionId}
+      question={props.event.question}
+      options={props.event.options}
+    />
+  );
+}
+
+function QuestionCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly botThreadId: ThreadId;
+  readonly questionId: string;
+  readonly question: string;
+  readonly options: ReadonlyArray<NukoBotQuestionOption>;
 }) {
   const gt = useGT();
   // "Something else" puts the caret in the message box, where typed words answer the newest card.
@@ -120,11 +141,12 @@ export function NukoQuestionCard(props: {
     }),
   ).data;
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
+  const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "question answer retry" });
   const canOperate = useAtomValue(
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
   const [busy, setBusy] = useState(false);
-  const question = state?.questions?.find((q) => q.questionId === props.event.questionId);
+  const question = state?.questions?.find((q) => q.questionId === props.questionId);
   const view = nukoQuestionCardView(question);
   const open = view.status === "open";
   const pick = (option: number) => {
@@ -133,22 +155,29 @@ export function NukoQuestionCard(props: {
       environmentId: props.environmentId,
       input: {
         threadId: props.botThreadId,
-        questionId: props.event.questionId,
+        questionId: props.questionId,
         answer: { option },
         client: CLIENT,
       },
     }).finally(() => setBusy(false));
   };
-  const otherLetter = nukoOptionLetter(props.event.options.length);
+  const sendAgain = () => {
+    setBusy(true);
+    void retry({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId: props.questionId },
+    }).finally(() => setBusy(false));
+  };
+  const otherLetter = nukoOptionLetter(props.options.length);
   const somethingElse = gt({
     context: "the last choice on a Bot's question card; it moves to the message box",
   })`Something else`;
   return (
     <View className="mb-3 gap-0.5 rounded-[20px] border border-border bg-card-alt px-3 pt-3.5 pb-2">
       <Text selectable className="px-1 pb-1.5 font-t3-bold text-[15px] text-foreground">
-        {props.event.question}
+        {props.question}
       </Text>
-      {props.event.options.map((option, index) => (
+      {props.options.map((option, index) => (
         <OptionRow
           key={option.label}
           letter={nukoOptionLetter(index)}
@@ -180,7 +209,8 @@ export function NukoQuestionCard(props: {
                 onPick: () => {
                   setChoice(scopedThreadKey(props.environmentId, props.botThreadId), {
                     kind: "card",
-                    questionId: props.event.questionId,
+                    questionId: props.questionId,
+                    openIds: nukoOpenQuestionIds(state?.questions),
                   });
                   // The tap's own end can take focus back; focus on the next frame, after it.
                   requestAnimationFrame(() => composer.editorRef.current?.focus());
@@ -191,11 +221,72 @@ export function NukoQuestionCard(props: {
           <Text className="font-sans text-[15px] text-foreground-muted">{somethingElse}</Text>
         </OptionRow>
       )}
-      {view.status === "answered" ? (
+      {view.status === "answered" && view.delivery === "delivered" ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
           <T context="a Bot's question card that Julio answered">Answered</T>
         </Text>
       ) : null}
+      {view.status === "answered" && view.delivery === "waiting" ? (
+        <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
+          <T context="a Bot's question card: Julio answered, and the Bot has not read his answer yet">
+            Answered. The Bot has not read it yet.
+          </T>
+        </Text>
+      ) : null}
+      {view.status === "answered" && view.delivery === "failed" ? (
+        <View className="flex-row items-center gap-3 px-1 pt-0.5">
+          <Text className="min-w-0 flex-1 font-sans text-xs text-warning-foreground">
+            <T context="a Bot's question card: Julio's answer did not reach the Bot">
+              Your answer did not reach the Bot.
+            </T>
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !canOperate || busy }}
+            disabled={!canOperate || busy}
+            onPress={sendAgain}
+            className="min-h-11 justify-center rounded-xl px-3 active:bg-subtle"
+          >
+            <Text className="font-t3-bold text-[13px] text-foreground">
+              <T context="button on a Bot's question card: send Julio's same answer to the Bot again">
+                Send again
+              </T>
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Cards the chat cannot draw at the Bot's tool result, because the server stopped before saving
+ * it: shown above the message box while they wait on Julio or on the Bot.
+ */
+export function NukoComposerQuestionCards(props: {
+  readonly environmentId: EnvironmentId;
+  readonly botThreadId: ThreadId;
+}) {
+  const state = useEnvironmentQuery(
+    botChatEnvironment.live({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId },
+    }),
+  ).data;
+  const cards = nukoComposerQuestions(state?.questions);
+  if (cards.length === 0) return null;
+  return (
+    <View className="bg-screen px-4 pt-2">
+      {cards.map((card) => (
+        <QuestionCard
+          key={card.questionId}
+          environmentId={props.environmentId}
+          botThreadId={props.botThreadId}
+          questionId={card.questionId}
+          question={card.question}
+          options={card.options}
+        />
+      ))}
     </View>
   );
 }
@@ -222,12 +313,7 @@ export function useNukoAnswerTarget(
         question: target.question,
         /** Typed words go out as an ordinary message until a card not open now arrives. */
         detach: () =>
-          setChoice(key, {
-            kind: "detached",
-            openIds: (state?.questions ?? []).flatMap((question) =>
-              question.status === "open" ? [question.questionId] : [],
-            ),
-          }),
+          setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) }),
       };
 }
 

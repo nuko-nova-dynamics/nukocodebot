@@ -5,6 +5,7 @@ import {
   nukoNeedsYou,
   nukoLinkedWorkerApprovalItems,
   type NukoNeedsYouItem,
+  nukoQuestionsWaitingOn,
   nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
@@ -293,6 +294,10 @@ function useNow(nextChangeAt: number | null) {
 const routineListsAtom = environmentAtomList("web-nuko-routines-needs-you", (environmentId) =>
   routineEnvironment.live({ environmentId, input: {} }),
 );
+// nuko: each machine's question cards that wait on Julio, read from the cards themselves.
+const questionsWaitingAtom = environmentAtomList("web-nuko-questions-needs-you", (environmentId) =>
+  botChatEnvironment.questionsWaiting({ environmentId, input: {} }),
+);
 
 /** Everything that waits on Julio across all Bots, newest first. Opening a row opens its Bot. */
 export function NukoNeedsYou(props: {
@@ -311,6 +316,13 @@ export function NukoNeedsYou(props: {
       AsyncResult.getOrElse(routineLists[index]!, () => null),
     ),
   );
+  const waitingLists = useAtomValue(questionsWaitingAtom(environmentIdsKey(environmentIds)));
+  const questionsWaiting = environmentIds.flatMap((environmentId, index) =>
+    nukoQuestionsWaitingOn(
+      environmentId,
+      AsyncResult.getOrElse(waitingLists[index]!, () => null),
+    ),
+  );
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const workerRequests = useAtomValue(botsWorkerRequestsAtom(props.botGroups.bots));
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
@@ -323,10 +335,12 @@ export function NukoNeedsYou(props: {
   const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
   if (deadline !== nextChangeAt) setNextChangeAt(deadline);
   const items = [
-    ...nukoNeedsYou(props.botGroups, approvals, [
-      ...workerApprovals.items,
-      ...linkedApprovals.items,
-    ]),
+    ...nukoNeedsYou(
+      props.botGroups,
+      approvals,
+      [...workerApprovals.items, ...linkedApprovals.items],
+      questionsWaiting,
+    ),
     ...nukoUnreportedWork(props.botGroups),
   ].toSorted((left, right) => right.since.localeCompare(left.since));
   if (items.length === 0) return null;

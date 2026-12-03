@@ -18,6 +18,7 @@ import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
 import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts"; // nuko:
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
+import { NukoQuestionDelivery } from "../nuko/botChat/questions.ts"; // nuko:
 import * as BotService from "./BotService.ts";
 
 /**
@@ -81,6 +82,9 @@ const make = Effect.gen(function* () {
     run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });
 
+  // nuko: Julio's answers to question cards reach their Bots. Optional, for the same tests.
+  const nukoQuestions = yield* Effect.serviceOption(NukoQuestionDelivery);
+
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
   const nukoBackup = yield* makeNukoBackupModel(projections, engine.dispatch);
 
@@ -113,6 +117,9 @@ const make = Effect.gen(function* () {
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onDomainEvent(event)), // nuko:
           Effect.andThen(nukoBackup.onDomainEvent(event)), // nuko:
+          Effect.andThen(
+            Option.isSome(nukoQuestions) ? nukoQuestions.value.onDomainEvent(event) : Effect.void,
+          ), // nuko:
           Effect.andThen(bots.settledAfterBackgroundWork(event)),
           Effect.flatMap((settled) =>
             settled === undefined ? Effect.void : applyWorkerEnd(settled),
@@ -122,6 +129,7 @@ const make = Effect.gen(function* () {
     );
     yield* forkParked(nukoHomeMoves.follow); // nuko:
     yield* forkParked(nukoBackup.follow); // nuko:
+    if (Option.isSome(nukoQuestions)) yield* forkParked(nukoQuestions.value.follow); // nuko:
     // nuko: a Bot whose own tools need Julio gets one Needs you item, list only.
     if (Option.isSome(nukoBotTools)) {
       // nuko: a tool tried again starts in the Bot's next session, after any turn it is in.
