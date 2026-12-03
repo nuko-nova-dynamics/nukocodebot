@@ -2086,7 +2086,7 @@ it.effect("reports a stack merge the host confirmed even when no read follows it
           ...base,
           capabilities: { ...base.capabilities, stackActions: true },
           getChangeRequest: () =>
-            Effect.succeed({ ...changeRequest(3, "2026-07-01T00:00:00Z"), headSha: "ccc" }),
+            Effect.succeed({ ...hostedChangeRequest("Body"), number: 3, headSha: "ccc" }),
           getChangeRequestSummary: () => Effect.fail(requestFailed),
           runAction: () => Effect.succeed("merged" as const),
         },
