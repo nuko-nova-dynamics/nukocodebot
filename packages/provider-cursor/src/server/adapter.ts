@@ -1145,6 +1145,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           readonly device: boolean;
           readonly backgroundWait: boolean;
           readonly runtime: string | undefined;
+          readonly nukoRules?: boolean; // nuko:
         } | null>(null);
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
         const blockedMcpServers = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -2977,6 +2978,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             readonly device: boolean;
             readonly backgroundWait: boolean;
             readonly runtime: string | undefined;
+            readonly nukoRules?: boolean; // nuko:
           },
           interrupted: string | undefined,
         ) {
@@ -3000,7 +3002,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             deviceInstructionsDelivered: delivered.device,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
-            nukoSessionInstructions: turnInput.nukoSessionInstructions, // nuko:
+            // nuko: a Bot's rules, tracked apart from the orchestration text.
+            nukoSessionInstructions: turnInput.nukoSessionInstructions,
+            nukoSessionInstructionsDelivered: delivered.nukoRules === true,
           });
           const userText =
             interrupted === undefined
@@ -3092,6 +3096,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     device: false,
                     backgroundWait: false,
                     runtime: undefined,
+                    nukoRules: false, // nuko: told again, once per process
                   };
             const interrupted = yield* Ref.get(interruptedPrompt);
             const runCheckpointed = (runId?: string) =>
@@ -3248,6 +3253,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
                 runtime: compacted ? undefined : delivered.runtime,
+                // nuko: a conversation this process has not told yet gets the Bot's rules once more.
+                nukoRules:
+                  !compacted &&
+                  (delivered.nukoRules === true || turnInput.nukoSessionInstructions !== undefined),
               });
             }
             if (!compacted && resume !== "native") {

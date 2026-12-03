@@ -2231,6 +2231,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           ...state.providerThread,
           nativeThreadRef: providerRef(sessionFile),
         };
+        state.nukoRulesSent = false; // nuko: a new session file starts without the Bot's rules.
         lastNativeThreadId = sessionFile;
       };
 
@@ -2447,6 +2448,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (turn !== null) yield* emitToolItem(turn, event, "end");
             return;
           case "compaction_start": {
+            // nuko: cleared at the start, so a prompt held while Pi compacts carries the rules.
+            if (threadState !== null) threadState.nukoRulesSent = false;
             if (turn === null) return;
             turn.settleProbeGeneration += 1;
             if (turn.activeCompaction !== null) {
@@ -2507,7 +2510,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
               ...(afterTokenCount === undefined ? {} : { afterTokenCount }),
             });
-            if (threadState !== null) threadState.nukoRulesSent = false; // nuko:
             if (
               (turn.settleWhenIdle || !turn.sawAgentActivity) &&
               releasedPromptTurnId !== turn.providerTurn.id

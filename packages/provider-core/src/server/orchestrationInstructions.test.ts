@@ -141,5 +141,27 @@ describe("T3 device instructions", () => {
       t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
       "Again.",
     );
+    // A mode switch resends the mode text, not another copy of the rules.
+    const planned = t3AcpPromptWithInstructions({
+      prompt: "Plan it.",
+      state: { ...state, interactionMode: "plan" },
+      previousState: state,
+    });
+    assert.include(planned, "interaction mode: Plan");
+    assert.notInclude(planned, rules);
+
+    // Cursor tracks the rules apart from its orchestration text.
+    const told = (orchestrationDelivered: boolean, nukoSessionInstructionsDelivered: boolean) =>
+      t3OrchestrationPrompt({
+        prompt: "Check the inbox.",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        orchestrationDelivered,
+        deviceInstructionsDelivered: false,
+        nukoSessionInstructions: rules,
+        nukoSessionInstructionsDelivered,
+      });
+    assert.include(told(true, false), rules);
+    assert.notInclude(told(false, true), rules);
   });
 });

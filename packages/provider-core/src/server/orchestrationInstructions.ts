@@ -118,9 +118,11 @@ export function t3AcpPromptWithInstructions(input: {
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
-    ...(input.state.nukoSessionInstructions === undefined
+    // nuko: a mode or tool change resends the rest, but the rules only when they are new.
+    ...(input.state.nukoSessionInstructions === undefined ||
+    input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions
       ? []
-      : [input.state.nukoSessionInstructions]), // nuko:
+      : [input.state.nukoSessionInstructions]),
   ];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
@@ -144,10 +146,14 @@ export function t3OrchestrationPrompt(input: {
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
-  /** nuko: a Bot's rules, sent with the orchestration instructions. */
+  /** nuko: a Bot's rules, sent until the conversation has them. */
   readonly nukoSessionInstructions?: string | undefined;
+  readonly nukoSessionInstructionsDelivered?: boolean;
 }): string {
-  const nukoRules = input.orchestrationDelivered ? undefined : input.nukoSessionInstructions; // nuko:
+  const nukoRules =
+    (input.nukoSessionInstructionsDelivered ?? input.orchestrationDelivered)
+      ? undefined
+      : input.nukoSessionInstructions; // nuko:
   if (!input.hasT3Mcp)
     return nukoRules === undefined
       ? input.prompt
