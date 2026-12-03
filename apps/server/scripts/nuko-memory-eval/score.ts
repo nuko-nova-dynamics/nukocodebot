@@ -42,15 +42,19 @@ export function parseInjected(prompt: string, base: string): Injected {
 const matchesAny = (text: string, patterns: ReadonlyArray<RegExp>) =>
   patterns.some((pattern) => pattern.test(text));
 
-/** Two lines share most of their words: a repeat the turn's stricter check let through. */
-export function overlapping(a: string, b: string, threshold = 0.6) {
+/** The share of two lines' distinct words they have in common. */
+export function wordOverlap(a: string, b: string) {
   const left = new Set(factWords(a));
   const right = new Set(factWords(b));
-  if (left.size === 0 || right.size === 0) return false;
+  if (left.size === 0 || right.size === 0) return 0;
   let shared = 0;
   for (const word of left) if (right.has(word)) shared += 1;
-  return shared / (left.size + right.size - shared) >= threshold;
+  return shared / (left.size + right.size - shared);
 }
+
+/** Two lines share most of their words: a repeat the turn's stricter check let through. */
+export const overlapping = (a: string, b: string, threshold = 0.6) =>
+  wordOverlap(a, b) >= threshold;
 
 export interface CaseScore {
   readonly lines: number;

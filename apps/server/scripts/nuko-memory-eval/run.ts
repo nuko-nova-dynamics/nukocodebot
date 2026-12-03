@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off -- A command-line eval prints and writes a report.
 /**
  * Nuko's memory eval; docs/nuko/research/memory-eval-2026-12.md explains each suite and number.
- * Every live call is a read. `--suite coverage` and `--suite traffic` need a copy of Nuko's database.
+ * Every live call is a read. `coverage`, `traffic` and `replay` need a copy of Nuko's database.
  */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -17,11 +17,12 @@ import {
   readHonchoConfig,
   readMemoryConfig,
 } from "../../src/nuko/memory/config.ts";
-import { CASES } from "./cases.ts";
+import { type BotAlias, BOTS, CASES } from "./cases.ts";
 import { coverageReport } from "./coverage.ts";
 import { dreamingReport } from "./dreaming.ts";
 import { type TurnSample, toolSample, turnSample } from "./live.ts";
 import { reliabilityReport, runWriter } from "./reliability.ts";
+import { replayReport } from "./replay.ts";
 import { mean, percentile } from "./score.ts";
 import { trafficReport } from "./traffic.ts";
 
@@ -35,6 +36,9 @@ const { values: args } = NodeUtil.parseArgs({
     "state-db": { type: "string" },
     since: { type: "string" },
     limit: { type: "string", default: "80" },
+    bot: { type: "string", default: "nico" },
+    days: { type: "string", default: "14" },
+    model: { type: "string" },
     writer: { type: "string" },
   },
 });
@@ -229,6 +233,23 @@ if (suites.has("coverage")) {
   say();
   for (const line of coverage.lines) say(line);
   report.coverage = coverage.data;
+}
+
+if (suites.has("replay")) {
+  if (args["state-db"] === undefined) throw new Error("--suite replay needs --state-db <copy>.");
+  if (!(args.bot in BOTS)) throw new Error(`--bot is one of ${Object.keys(BOTS).join(", ")}.`);
+  const replay = await replayReport({
+    stateDb: args["state-db"],
+    bot: args.bot as BotAlias,
+    days: Math.max(1, Number(args.days) || 14),
+    model: args.model,
+    hindsight: settings.hindsight,
+  });
+  say();
+  say("## Replay: one dream over recent chat, nothing written");
+  say();
+  for (const line of replay.lines) say(line);
+  report.replay = replay.data;
 }
 
 const out =
