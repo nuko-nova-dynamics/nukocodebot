@@ -94,44 +94,57 @@ function entries(section) {
   return Object.entries(section ?? {}).filter(([key]) => !key.endsWith("_comment"));
 }
 
+function addExtensionTarget(project, { app, bundleIdentifier }) {
+  const objects = project.hash.project.objects;
+  const target = project.addTarget(TARGET_NAME, "app_extension", TARGET_NAME, bundleIdentifier);
+  const avatars = avatarFiles();
+  const group = project.addPbxGroup([SOURCE, INFO_PLIST, ...avatars], TARGET_NAME, TARGET_NAME);
+  project.addToPbxGroup(group.uuid, project.getFirstProject().firstProject.mainGroup);
+  project.addBuildPhase([SOURCE], "PBXSourcesBuildPhase", "Sources", target.uuid);
+  project.addBuildPhase(avatars, "PBXResourcesBuildPhase", "Resources", target.uuid);
+  project.addBuildPhase([], "PBXFrameworksBuildPhase", "Frameworks", target.uuid);
+  // The app embeds the extension, so Xcode must build it first. The library skips the
+  // dependency when the project has no dependency sections yet, as Expo's template does not.
+  objects.PBXTargetDependency ??= {};
+  objects.PBXContainerItemProxy ??= {};
+  project.addTargetDependency(app.uuid, [target.uuid]);
+  for (const [, file] of entries(objects.PBXFileReference)) {
+    if (avatars.includes(unquote(file.path))) file.lastKnownFileType = "image.png";
+  }
+  return target.pbxNativeTarget;
+}
+
+const buildConfigurations = (objects, target) =>
+  objects.XCConfigurationList[target.buildConfigurationList].buildConfigurations.map(
+    ({ value }) => objects.XCBuildConfiguration[value],
+  );
+
 function withExtensionTarget(config, { bundleIdentifier, signing }) {
   return withXcodeProject(config, (modConfig) => {
     const project = modConfig.modResults;
     const objects = project.hash.project.objects;
-    if (entries(objects.PBXNativeTarget).some(([, target]) => unquote(target.name) === TARGET_NAME))
-      return modConfig;
-
     const app = project.getFirstTarget();
-    const appConfigurations = objects.XCConfigurationList[
-      app.firstTarget.buildConfigurationList
-    ].buildConfigurations.map(({ value }) => objects.XCBuildConfiguration[value]);
     const deploymentTarget =
-      appConfigurations.find((entry) => entry.buildSettings.IPHONEOS_DEPLOYMENT_TARGET)
-        ?.buildSettings.IPHONEOS_DEPLOYMENT_TARGET ?? "18.0";
+      buildConfigurations(objects, app.firstTarget).find(
+        (entry) => entry.buildSettings.IPHONEOS_DEPLOYMENT_TARGET,
+      )?.buildSettings.IPHONEOS_DEPLOYMENT_TARGET ?? "18.0";
+    // A prebuild without --clean keeps the target; its settings still follow this build's.
+    const target =
+      entries(objects.PBXNativeTarget).find(
+        ([, entry]) => unquote(entry.name) === TARGET_NAME,
+      )?.[1] ?? addExtensionTarget(project, { app, bundleIdentifier });
 
-    const target = project.addTarget(TARGET_NAME, "app_extension", TARGET_NAME, bundleIdentifier);
-    const avatars = avatarFiles();
-    const group = project.addPbxGroup([SOURCE, INFO_PLIST, ...avatars], TARGET_NAME, TARGET_NAME);
-    const mainGroup = project.getFirstProject().firstProject.mainGroup;
-    project.addToPbxGroup(group.uuid, mainGroup);
-    project.addBuildPhase([SOURCE], "PBXSourcesBuildPhase", "Sources", target.uuid);
-    project.addBuildPhase(avatars, "PBXResourcesBuildPhase", "Resources", target.uuid);
-    project.addBuildPhase([], "PBXFrameworksBuildPhase", "Frameworks", target.uuid);
-    // The app embeds the extension, so Xcode must build it first. The library skips the
-    // dependency when the project has no dependency sections yet, as Expo's template does not.
-    objects.PBXTargetDependency ??= {};
-    objects.PBXContainerItemProxy ??= {};
-    project.addTargetDependency(app.uuid, [target.uuid]);
-    for (const [, file] of entries(objects.PBXFileReference)) {
-      if (avatars.includes(unquote(file.path))) file.lastKnownFileType = "image.png";
-    }
-
-    const configurations = objects.XCConfigurationList[
-      target.pbxNativeTarget.buildConfigurationList
-    ].buildConfigurations.map(({ value }) => objects.XCBuildConfiguration[value]);
-    for (const configuration of configurations) {
-      Object.assign(configuration.buildSettings, {
+    for (const configuration of buildConfigurations(objects, target)) {
+      const settings = configuration.buildSettings;
+      for (const key of [
+        "CODE_SIGN_IDENTITY",
+        "PROVISIONING_PROFILE_SPECIFIER",
+        "DEVELOPMENT_TEAM",
+      ])
+        delete settings[key];
+      Object.assign(settings, {
         CODE_SIGN_STYLE: "Automatic",
+        PRODUCT_BUNDLE_IDENTIFIER: `"${bundleIdentifier}"`,
         IPHONEOS_DEPLOYMENT_TARGET: deploymentTarget,
         SDKROOT: "iphoneos",
         SWIFT_VERSION: "5.0",
@@ -139,9 +152,8 @@ function withExtensionTarget(config, { bundleIdentifier, signing }) {
         GENERATE_INFOPLIST_FILE: "NO",
         ...(modConfig.ios?.appleTeamId ? { DEVELOPMENT_TEAM: modConfig.ios.appleTeamId } : {}),
       });
-      const name = unquote(configuration.name);
-      if (name === "Release" && signing?.team) {
-        Object.assign(configuration.buildSettings, {
+      if (unquote(configuration.name) === "Release" && signing?.team) {
+        Object.assign(settings, {
           CODE_SIGN_STYLE: "Manual",
           DEVELOPMENT_TEAM: signing.team,
           CODE_SIGN_IDENTITY: signing.identity,

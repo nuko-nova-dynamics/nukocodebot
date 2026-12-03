@@ -68,6 +68,9 @@ fetch=(git -C "$repo" fetch --no-tags origin "refs/heads/$branch:refs/remotes/or
 printf '$ %s\n' "${fetch[*]}" | log_details
 "${fetch[@]}" 2>&1 | log_details || { sleep $((2 + RANDOM % 4)); "${fetch[@]}" 2>&1 | log_details; }
 commit=$(git -C "$repo" rev-parse "origin/$branch^{commit}")
+# Turning on Bot avatars changes the build, so the same commit uploads again.
+build_identity=$commit
+if [[ ${NUKO_IOS_BOT_AVATARS:-} == 1 ]]; then build_identity="$commit+bot-avatars"; fi
 if ! git -C "$repo" cat-file -e "$commit:scripts/nuko/update-ios-testflight.sh" 2>/dev/null; then
   echo "TestFlight publishing is waiting for its support on origin/$branch."
   exit 0
@@ -145,7 +148,7 @@ if [[ -f $pending ]]; then
     *) echo 'Could not check the unfinished TestFlight upload.' >&2; exit 1 ;;
   esac
 fi
-if [[ -f $record && $(cat "$record") == "$commit" ]] &&
+if [[ -f $record && $(cat "$record") == "$build_identity" ]] &&
    [[ -n $(find "$record" -mtime -"$refresh_days" 2>/dev/null) ]]; then
   echo "TestFlight build already uploaded for $commit."
   exit 0
@@ -192,7 +195,7 @@ if ! scripts/nuko/build-ios.sh --profile "$NUKO_IOS_APP_STORE_PROFILE" \
   exit 1
 fi
 printf '%s\n' "$build_number" > "$highest"
-printf '%s %s\n' "$commit" "$build_number" > "$pending"
+printf '%s %s\n' "$build_identity" "$build_number" > "$pending"
 
 notes="Nuko $branch at ${commit:0:12}: $(git -C "$repo" log -1 --format=%s "$commit")"
 if ! asc builds upload --app "$NUKO_IOS_APP_ID" --ipa "$work/out/export/Nuko.ipa" \

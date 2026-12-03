@@ -230,15 +230,28 @@ if [[ "$prepare_only" == 0 ]]; then
   : > "$signing_dir/install-devices"
   if /usr/bin/plutil -extract ProvisionedDevices json -o "$signing_dir/devices.json" "$profile_plist" 2>/dev/null; then
     method=release-testing
+    # With the extension, an iPhone can install only if both profiles list it.
+    extension_devices=""
+    if [[ "$bot_avatars" == 1 ]]; then
+      extension_devices="$signing_dir/extension-devices.json"
+      /usr/bin/plutil -extract ProvisionedDevices json -o "$extension_devices" "$extension_plist"
+    fi
     mise exec "node@$node_version" -- node -e '
       const fs = require("node:fs");
-      const [path, requested] = process.argv.slice(1);
+      const [path, requested, extensionPath] = process.argv.slice(1);
       const devices = JSON.parse(fs.readFileSync(path, "utf8"));
-      const allowed = devices.filter((udid) => !requested || udid.toLowerCase() === requested.toLowerCase());
+      const extension = extensionPath
+        ? new Set(JSON.parse(fs.readFileSync(extensionPath, "utf8")).map((udid) => udid.toLowerCase()))
+        : null;
+      const allowed = devices.filter(
+        (udid) =>
+          (!requested || udid.toLowerCase() === requested.toLowerCase()) &&
+          (!extension || extension.has(udid.toLowerCase())),
+      );
       if (!allowed.length) process.exit(1);
       process.stdout.write(allowed.join("\n") + "\n");
-    ' "$signing_dir/devices.json" "$device" > "$signing_dir/install-devices" ||
-      fail "The profile does not include an eligible device."
+    ' "$signing_dir/devices.json" "$device" "$extension_devices" > "$signing_dir/install-devices" ||
+      fail "The profiles do not include an eligible device."
   elif [[ "$(read_profile Entitlements.beta-reports-active 2>/dev/null)" == true ]]; then
     method=app-store-connect
     [[ -z "$device" ]] || fail "--device needs an ad hoc profile."

@@ -177,7 +177,7 @@ Alerts show each Bot's avatar only in a build made with `NUKO_IOS_BOT_AVATARS=1`
 3. Regenerate the app's profiles, because the capability invalidates them, and create profiles of the same kinds for the extension's App ID with the same Apple Distribution certificate.
 4. Set `NUKO_IOS_BOT_AVATARS=1` and `NUKO_IOS_APP_STORE_EXTENSION_PROFILE` in the publisher configuration. An ad hoc build passes the extension's ad hoc profile with `--extension-profile`.
 
-Without the flag the build stays one app target. Servers send the extra alert fields either way, and an app without the extension ignores them.
+Communication notifications reach the phone past Scheduled Summary by default, so with the flag a Bot's ordinary messages arrive when sent even when the phone summarizes Nuko. Without the flag the build stays one app target. Servers send the extra alert fields either way, and an app without the extension ignores them.
 
 ### Moving the iPhone from the ad hoc build
 
