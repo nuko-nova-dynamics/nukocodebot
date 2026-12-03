@@ -1,0 +1,164 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool } from "effect/ai";
+
+import * as BotService from "../../bots/BotService.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import { openPullRequests, pullRequestFacts } from "./github.ts";
+import {
+  NUKO_AUTO_MERGE_MAX_FILES,
+  NUKO_AUTO_MERGE_MAX_LINES,
+  nukoMergeGate,
+} from "./mergeGate.ts";
+
+const dependencies = [McpInvocationContext.McpInvocationContext, BotService.BotService];
+
+const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(500));
+
+const Proof = Schema.Struct({
+  checks: Schema.Array(Schema.Struct({ name: Text, result: Schema.Literals(["passed", "failed"]) }))
+    .check(Schema.isMaxLength(20))
+    .annotate({
+      description:
+        "Each test, eval or check the worker ran (such as vp run check:changed), with its result.",
+    }),
+  screenshots: Schema.Array(Text).check(Schema.isMaxLength(10)).annotate({
+    description:
+      "Links or paths of its before and after screenshots or recordings of the real app.",
+  }),
+  urlChecked: Schema.optional(Text),
+});
+
+const MergeCheckParameters = Schema.Struct({
+  pullRequestUrl: Text,
+  codexApproved: Schema.Boolean.annotate({
+    description: "The worker's last Codex review round approved the current code.",
+  }),
+  reviewedSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/i)).annotate({
+    description: "The full 40-character commit that approving review round looked at.",
+  }),
+  reviewedBase: Text.annotate({
+    description: "The branch that review compared it against, such as main.",
+  }),
+  openFindings: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+    description: "Blocker and should findings still open after that round.",
+  }),
+  proof: Proof,
+});
+
+export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+  description: `Before a worker's pull request merges: whether Julio's standing approval covers it. It may merge without him only when Codex approved with no blocker or should open, checks passed, it is not a draft and merges cleanly, it changes at most ${NUKO_AUTO_MERGE_MAX_FILES} files and ${NUKO_AUTO_MERGE_MAX_LINES} lines, and it touches no auth, billing, DNS, database schema or production config. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for Julio's Yes / No.`,
+  parameters: MergeCheckParameters,
+  success: Schema.Struct({
+    pullRequest: Schema.Struct({
+      url: Schema.String,
+      title: Schema.String,
+      headSha: Schema.String,
+    }),
+    autoMerge: Schema.Boolean,
+    reasons: Schema.Array(Schema.String),
+    proof: Proof,
+    next: Schema.String,
+  }),
+})
+  .annotate(Tool.Title, "Check a pull request before merging")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+const OpenPullRequest = Schema.Struct({
+  url: Schema.String,
+  title: Schema.String,
+  repo: Schema.String,
+  state: Schema.Literals(["working", "ready", "blocked"]),
+  why: Schema.String,
+  updatedAt: Schema.String,
+});
+
+export const NukoBotOpenPullRequests = Tool.make("t3_bot_open_prs", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+  description:
+    "Julio's open pull requests across his repositories, newest change first, each marked working (draft or checks running), ready (waits only for review or merge) or blocked (conflicts, failing checks or changes requested).",
+  parameters: Schema.Struct({}),
+  success: Schema.Struct({ pullRequests: Schema.Array(OpenPullRequest), total: Schema.Number }),
+})
+  .annotate(Tool.Title, "Julio's open pull requests")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
+
+const callerIsBot = Effect.gen(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const bots = yield* BotService.BotService;
+  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
+  if (callerId === undefined || !(yield* bots.isBot(callerId))) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only a Bot checks pull requests here.",
+    });
+  }
+});
+
+const WAITS_FOR_JULIO =
+  "It waits for Julio. Ask him one Yes / No question: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until he says yes.";
+
+const ghFailure = (error: { readonly message: string }) =>
+  new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
+
+export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function* (
+  input: typeof MergeCheckParameters.Type,
+) {
+  const read = yield* pullRequestFacts(input.pullRequestUrl).pipe(Effect.result);
+  // A pull request Nuko cannot read is not low risk: it goes to Julio with the proof.
+  if (read._tag === "Failure") {
+    return {
+      pullRequest: { url: input.pullRequestUrl, title: "", headSha: "" },
+      autoMerge: false,
+      reasons: [`It could not be read from GitHub: ${read.failure.message}`],
+      proof: input.proof,
+      next: WAITS_FOR_JULIO,
+    };
+  }
+  const facts = read.success;
+  const gate = nukoMergeGate({
+    ...facts,
+    codexApproved: input.codexApproved,
+    reviewedSha: input.reviewedSha,
+    reviewedBase: input.reviewedBase,
+    openFindings: input.openFindings,
+    proof: input.proof,
+  });
+  return {
+    pullRequest: {
+      url: facts.url || input.pullRequestUrl,
+      title: facts.title,
+      headSha: facts.headSha,
+    },
+    autoMerge: gate.autoMerge,
+    reasons: gate.reasons,
+    proof: input.proof,
+    next: gate.autoMerge
+      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then report merged, installed and verified as separate states, with the proof."
+      : WAITS_FOR_JULIO,
+  };
+});
+
+export const nukoBotMergeCheckHandler = McpToolAccess.readsAsCaller(
+  (input: typeof MergeCheckParameters.Type) =>
+    callerIsBot.pipe(Effect.andThen(nukoBotMergeCheckAction(input))),
+);
+
+export const nukoBotOpenPullRequestsHandler = McpToolAccess.readsAsCaller(() =>
+  callerIsBot.pipe(Effect.andThen(openPullRequests.pipe(Effect.mapError(ghFailure)))),
+);

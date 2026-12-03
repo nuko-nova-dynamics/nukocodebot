@@ -1,0 +1,343 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Runs the gh CLI the person is signed in to.
+import * as NodeChildProcess from "node:child_process";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import { nukoLoginPath } from "../loginPath.ts";
+import type { MergeGateFile } from "./mergeGate.ts";
+
+export class NukoGhError extends Schema.TaggedError<NukoGhError>()("NukoGhError", {
+  message: Schema.String,
+}) {}
+
+const RUN_TIMEOUT_MS = 60_000;
+
+const execGh = (args: ReadonlyArray<string>, path: string) =>
+  Effect.callback<string, NukoGhError>((resume) => {
+    NodeChildProcess.execFile(
+      "gh",
+      [...args],
+      { timeout: RUN_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PATH: path } },
+      (error, stdout, stderr) => {
+        if (error === null) return resume(Effect.succeed(stdout));
+        const detail = String(stderr).trim().split("\n").at(-1) ?? "";
+        resume(Effect.fail(new NukoGhError({ message: `gh failed: ${detail || error.message}` })));
+      },
+    );
+  });
+
+/** Runs `gh` on the login PATH. Tests replace it. */
+export const NukoGh = Context.Reference<{
+  readonly run: (args: ReadonlyArray<string>) => Effect.Effect<string, NukoGhError>;
+}>("t3/nuko/pullRequests/NukoGh", {
+  defaultValue: () => ({
+    run: (args) =>
+      nukoLoginPath().pipe(
+        Effect.orElseSucceed(() => process.env.PATH ?? ""),
+        Effect.flatMap((path) => execGh(args, path)),
+      ),
+  }),
+});
+
+const record = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+
+export interface PullRequestFacts {
+  readonly url: string;
+  readonly title: string;
+  readonly state: string;
+  readonly isDraft: boolean;
+  readonly mergeable: string;
+  readonly headSha: string;
+  readonly baseRef: string;
+  readonly changedFiles: number;
+  readonly files: ReadonlyArray<MergeGateFile>;
+  readonly checks: ReadonlyArray<{ readonly name: string; readonly outcome: string }>;
+  readonly repositoryHasCi: boolean | null;
+  readonly defaultBranch: string;
+  readonly mergeQueue: boolean | null;
+  /** Local checks the base branch's `.github/nuko-merge.json` requires; null when it has none. */
+  readonly localChecksPolicy: ReadonlyArray<string> | null;
+}
+
+const MERGE_POLICY_NAME = "nuko-merge.json";
+
+/** `{ "localChecks": ["vp run check:changed"] }`; anything else counts as no policy. */
+export const parseMergePolicy = (content: string): ReadonlyArray<string> | null => {
+  try {
+    const checks = record(JSON.parse(content) as unknown).localChecks;
+    if (!Array.isArray(checks)) return null;
+    // One malformed entry voids the policy, so a half-read file never authorizes a merge.
+    if (checks.length === 0) return null;
+    if (!checks.every((name) => typeof name === "string" && name.trim() !== "")) return null;
+    return checks as ReadonlyArray<string>;
+  } catch {
+    return null;
+  }
+};
+
+const PR_VIEW_FIELDS =
+  "url,title,state,isDraft,mergeable,headRefOid,baseRefName,changedFiles,statusCheckRollup";
+
+/** A check run's conclusion once it completed, else its status; a commit status's state. */
+const checkOutcome = (check: Record<string, unknown>) => {
+  if (check.__typename === "StatusContext" || "context" in check)
+    return text(check.state) || "pending";
+  const status = text(check.status).toUpperCase();
+  return status === "COMPLETED" ? text(check.conclusion) || "unknown" : status || "pending";
+};
+
+export const parsePullRequestView = (stdout: string) => {
+  const view = record(JSON.parse(stdout) as unknown);
+  const checks = Array.isArray(view.statusCheckRollup) ? view.statusCheckRollup.map(record) : [];
+  return {
+    url: text(view.url),
+    title: text(view.title),
+    state: text(view.state) || "unknown",
+    isDraft: view.isDraft === true,
+    mergeable: text(view.mergeable) || "UNKNOWN",
+    headSha: text(view.headRefOid),
+    baseRef: text(view.baseRefName),
+    changedFiles: count(view.changedFiles),
+    checks: checks.map((check) => ({
+      name: text(check.name) || text(check.context) || "check",
+      outcome: checkOutcome(check),
+    })),
+  };
+};
+
+/** The REST file list, pages slurped: it names where a renamed file came from. */
+export const parsePullRequestFiles = (stdout: string): ReadonlyArray<MergeGateFile> => {
+  const pages = JSON.parse(stdout) as unknown;
+  const items = (Array.isArray(pages) ? pages : []).flatMap((page) =>
+    Array.isArray(page) ? page : [page],
+  );
+  return items.map(record).map((file) => ({
+    path: text(file.filename),
+    ...(text(file.previous_filename) === "" ? {} : { previousPath: text(file.previous_filename) }),
+    additions: count(file.additions),
+    deletions: count(file.deletions),
+  }));
+};
+
+const PULL_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/;
+
+const readFailed = (message: string) => () => new NukoGhError({ message });
+
+export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (url: string) {
+  const match = PULL_URL.exec(url.trim());
+  if (match === null) {
+    return yield* new NukoGhError({
+      message: "Give the pull request as https://github.com/owner/repo/pull/N.",
+    });
+  }
+  const [, owner, repo, number] = match;
+  const gh = yield* NukoGh;
+  const view = yield* gh.run(["pr", "view", url, "--json", PR_VIEW_FIELDS]).pipe(
+    Effect.flatMap((stdout) =>
+      Effect.try({
+        try: () => parsePullRequestView(stdout),
+        catch: readFailed("gh returned a pull request Nuko could not read."),
+      }),
+    ),
+  );
+  const files = yield* gh
+    .run([
+      "api",
+      "--paginate",
+      "--slurp",
+      `repos/${owner}/${repo}/pulls/${number}/files?per_page=100`,
+    ])
+    .pipe(
+      Effect.flatMap((stdout) =>
+        Effect.try({
+          try: () => parsePullRequestFiles(stdout),
+          catch: readFailed("gh returned a file list Nuko could not read."),
+        }),
+      ),
+    );
+  // A repository with Actions turned off has workflow files that never run (Nuko's own repository).
+  const actionsEnabled = gh
+    .run(["api", `repos/${owner}/${repo}/actions/permissions`, "--jq", ".enabled"])
+    .pipe(Effect.map((stdout) => stdout.trim() === "true"));
+  const activeWorkflows = gh
+    .run([
+      "api",
+      `repos/${owner}/${repo}/actions/workflows?per_page=100`,
+      "--jq",
+      '[.workflows[] | select(.state == "active")] | length',
+    ])
+    .pipe(Effect.map((stdout) => Number(stdout.trim())));
+  // CI outside Actions reports as checks or statuses; a base branch with none has never had any.
+  const baseReports = Effect.all([
+    gh.run([
+      "api",
+      `repos/${owner}/${repo}/commits/${encodeURIComponent(view.baseRef)}/check-runs`,
+      "--jq",
+      ".total_count",
+    ]),
+    gh.run([
+      "api",
+      `repos/${owner}/${repo}/commits/${encodeURIComponent(view.baseRef)}/status`,
+      "--jq",
+      ".total_count",
+    ]),
+  ]).pipe(Effect.map((counts) => counts.map((count) => Number(count.trim()))));
+  const repositoryHasCi = yield* Effect.all([
+    actionsEnabled.pipe(
+      Effect.flatMap((enabled) => (enabled ? activeWorkflows : Effect.succeed(0))),
+    ),
+    baseReports,
+  ]).pipe(
+    Effect.map(([workflows, reports]): boolean | null => {
+      const counts = [workflows, ...reports];
+      if (counts.some((count) => !Number.isFinite(count))) return null;
+      return counts.some((count) => count > 0);
+    }),
+    Effect.orElseSucceed(() => null),
+  );
+  const defaultBranch = yield* gh
+    .run(["api", `repos/${owner}/${repo}`, "--jq", ".default_branch"])
+    .pipe(
+      Effect.map((stdout) => stdout.trim()),
+      Effect.orElseSucceed(() => ""),
+    );
+  // Read from the base branch, so the pull request under review cannot write its own policy.
+  // Read from the base branch's tree as a regular file: the contents API follows a symlink, which a
+  // pull request could point at a file outside .github/.
+  const localChecksPolicy = yield* gh
+    .run([
+      "api",
+      `repos/${owner}/${repo}/git/trees/${encodeURIComponent(`refs/heads/${view.baseRef}:.github`)}`,
+      "--jq",
+      `.tree[] | select(.path == "${MERGE_POLICY_NAME}" and .type == "blob" and .mode == "100644") | .sha`,
+    ])
+    .pipe(
+      Effect.map((stdout) => stdout.trim()),
+      Effect.flatMap((sha) =>
+        /^[0-9a-f]{40}$/.test(sha)
+          ? gh.run([
+              "api",
+              `repos/${owner}/${repo}/git/blobs/${sha}`,
+              "-H",
+              "Accept: application/vnd.github.raw+json",
+            ])
+          : Effect.succeed(""),
+      ),
+      Effect.map(parseMergePolicy),
+      Effect.orElseSucceed(() => null),
+    );
+  const mergeQueue = yield* gh
+    .run([
+      "api",
+      "graphql",
+      "-f",
+      `query=query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { mergeQueue(branch: $branch) { id } } }`,
+      "-F",
+      `owner=${owner}`,
+      "-F",
+      `repo=${repo}`,
+      "-F",
+      `branch=${view.baseRef}`,
+      "--jq",
+      ".data.repository.mergeQueue != null",
+    ])
+    .pipe(
+      Effect.map((stdout): boolean | null =>
+        stdout.trim() === "true" ? true : stdout.trim() === "false" ? false : null,
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+  return {
+    ...view,
+    files,
+    repositoryHasCi,
+    defaultBranch,
+    mergeQueue,
+    localChecksPolicy,
+  } satisfies PullRequestFacts;
+});
+
+export type OpenPullRequestState = "working" | "ready" | "blocked";
+
+export interface OpenPullRequest {
+  readonly url: string;
+  readonly title: string;
+  readonly repo: string;
+  readonly state: OpenPullRequestState;
+  readonly why: string;
+  readonly updatedAt: string;
+}
+
+const OPEN_PRS_LIMIT = 50;
+
+const OPEN_PRS_QUERY = `query { search(query: "is:pr is:open author:@me archived:false sort:updated-desc", type: ISSUE, first: ${OPEN_PRS_LIMIT}) { issueCount nodes { ... on PullRequest { url title isDraft mergeable reviewDecision updatedAt repository { nameWithOwner } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } } }`;
+
+/** Blocked needs a person or a fix; working is still moving; ready waits only for review or merge. */
+export const classifyOpenPullRequest = (input: {
+  readonly isDraft: boolean;
+  readonly mergeable: string;
+  readonly reviewDecision: string;
+  readonly checks: string;
+}): { readonly state: OpenPullRequestState; readonly why: string } => {
+  const checks = input.checks.toUpperCase();
+  if (input.mergeable.toUpperCase() === "CONFLICTING")
+    return { state: "blocked", why: "merge conflicts" };
+  if (checks === "FAILURE" || checks === "ERROR")
+    return { state: "blocked", why: "checks failing" };
+  if (input.reviewDecision.toUpperCase() === "CHANGES_REQUESTED") {
+    return { state: "blocked", why: "changes requested" };
+  }
+  if (input.isDraft) return { state: "working", why: "draft" };
+  if (checks === "PENDING" || checks === "EXPECTED")
+    return { state: "working", why: "checks running" };
+  return { state: "ready", why: checks === "SUCCESS" ? "checks passed" : "no checks" };
+};
+
+export const parseOpenPullRequests = (stdout: string) => {
+  const search = record(record(record(JSON.parse(stdout) as unknown).data).search);
+  const nodes = Array.isArray(search.nodes) ? search.nodes.map(record) : [];
+  const pullRequests = nodes
+    .filter((node) => text(node.url) !== "")
+    .map((node): OpenPullRequest => {
+      const commit = record(
+        record(
+          (Array.isArray(record(node.commits).nodes)
+            ? (record(node.commits).nodes as unknown[])
+            : []
+          )[0],
+        ).commit,
+      );
+      const { state, why } = classifyOpenPullRequest({
+        isDraft: node.isDraft === true,
+        mergeable: text(node.mergeable),
+        reviewDecision: text(node.reviewDecision),
+        checks: text(record(commit.statusCheckRollup).state),
+      });
+      return {
+        url: text(node.url),
+        title: text(node.title),
+        repo: text(record(node.repository).nameWithOwner),
+        state,
+        why,
+        updatedAt: text(node.updatedAt),
+      };
+    });
+  return { pullRequests, total: count(search.issueCount) };
+};
+
+/** Julio's open pull requests across his repositories, newest change first. */
+export const openPullRequests = Effect.gen(function* () {
+  const gh = yield* NukoGh;
+  const stdout = yield* gh.run(["api", "graphql", "-f", `query=${OPEN_PRS_QUERY}`]);
+  return yield* Effect.try({
+    try: () => parseOpenPullRequests(stdout),
+    catch: () =>
+      new NukoGhError({ message: "gh returned a pull request list Nuko could not read." }),
+  });
+});

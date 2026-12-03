@@ -20,10 +20,12 @@ import type * as ProjectService from "../../project/ProjectService.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { heartbeatMaintenanceResults, type NukoMaintenanceResult } from "../maintenanceStatus.ts";
+import { openPullRequests, type OpenPullRequest } from "../pullRequests/github.ts";
 
 // Each line of the snapshot is cut here, so one long title cannot crowd out the rest.
 const LINE_MAX_CHARS = 200;
 const OPEN_WORK_MAX_LINES = 15;
+const PULL_REQUEST_MAX_LINES = 10;
 
 const oneLine = (text: string) => {
   const line = text.replace(/\s+/g, " ").trim();
@@ -46,7 +48,42 @@ export interface HeartbeatSnapshot {
   } | null;
   /** Null when this Bot does not see Nuko's nightly jobs, or nothing could be read. */
   readonly nuko: ReadonlyArray<string> | null;
+  /** The chief's view of Julio's open pull requests; null for other Bots. */
+  readonly pullRequests?:
+    | { readonly open: ReadonlyArray<OpenPullRequest>; readonly total: number }
+    | { readonly error: string }
+    | null;
 }
+
+const PULL_REQUEST_ORDER = { blocked: 0, ready: 1, working: 2 } as const;
+
+const pullRequestLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
+  const prs = snapshot.pullRequests;
+  if (prs === undefined || prs === null) return [];
+  if ("error" in prs) return [`- Open pull requests: could not be read (${oneLine(prs.error)}).`];
+  if (prs.open.length === 0) return ["- Open pull requests: none."];
+  const counts = (["blocked", "ready", "working"] as const)
+    .map((state) => `${prs.open.filter((pr) => pr.state === state).length} ${state}`)
+    .join(", ");
+  // Each state keeps a share of the lines, so ten blocked ones cannot hide every ready one.
+  const share = Math.floor(PULL_REQUEST_MAX_LINES / 3);
+  const byState = (state: OpenPullRequest["state"]) => prs.open.filter((pr) => pr.state === state);
+  const picked = (["blocked", "ready", "working"] as const).flatMap((state) =>
+    byState(state).slice(0, share),
+  );
+  const rest = prs.open.filter((pr) => !picked.includes(pr));
+  const shown = [...picked, ...rest.slice(0, PULL_REQUEST_MAX_LINES - picked.length)].sort(
+    (a, b) => PULL_REQUEST_ORDER[a.state] - PULL_REQUEST_ORDER[b.state],
+  );
+  const hidden = prs.total - shown.length;
+  return [
+    [
+      `- Julio's open pull requests in every repository, not only the Bot's projects (${counts}):`,
+      ...shown.map((pr) => `  - ${pr.state}, ${pr.why}: "${oneLine(pr.title)}" ${pr.url}`),
+      ...(hidden > 0 ? [`  - and ${hidden} more`] : []),
+    ].join("\n"),
+  ];
+};
 
 const openWorkLine = (item: NukoOpenWorkItem) => {
   const flags = [
@@ -104,6 +141,7 @@ export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
     ...(snapshot.nuko === null || snapshot.nuko.length === 0
       ? []
       : [`- Nuko: ${snapshot.nuko.join("; ")}.`]),
+    ...pullRequestLines(snapshot),
     snapshot.lastHeartbeat === null
       ? "- Last heartbeat: none, this is the first."
       : `- Last heartbeat: ${resultLine(snapshot.lastHeartbeat)}`,
@@ -212,6 +250,14 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
       .map((row) => ({ title: row.title, result: result(row) })),
     lastHeartbeat: own === undefined ? null : result(own),
     nuko: maintenance?.lines ?? null,
+    // The chief watches every repository Julio works in, so only its heartbeat reads them.
+    pullRequests:
+      config?.chief === true
+        ? yield* openPullRequests.pipe(
+            Effect.map(({ pullRequests, total }) => ({ open: pullRequests, total })),
+            Effect.catch((error) => Effect.succeed({ error: error.message })),
+          )
+        : null,
   };
   return snapshot;
 });
