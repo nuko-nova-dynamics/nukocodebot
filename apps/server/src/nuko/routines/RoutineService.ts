@@ -225,6 +225,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const engine = yield* Orchestrator.OrchestratorV2;
+  const serviceScope = yield* Effect.scope;
   const events = yield* RoutineEvents.RoutineEvents;
   const random = yield* SecureRandom.SecureRandom;
   const maintenance = Option.all({
@@ -781,6 +782,11 @@ const make = Effect.gen(function* () {
     const own = [sorted[first]!];
     for (const run of sorted.slice(first + 1)) {
       if (run.startedAt === null) continue;
+      // The server resuming one of the run's own turns after a restart is still the run.
+      if (own.some((mine) => mine.id === run.restartContinuationOfRunId)) {
+        own.push(run);
+        continue;
+      }
       const start = starts.get(run.userMessageId);
       const source = start?.notification?.source.kind;
       if (
@@ -799,6 +805,11 @@ const make = Effect.gen(function* () {
       Effect.andThen(notify),
     );
 
+  let settleAfterRestart: (
+    occurrence: Occurrence,
+    run: OrchestrationV2Run,
+    outcome: "completed" | "failed" | "interrupted" | "cancelled",
+  ) => Effect.Effect<void> = () => Effect.void;
   const finish = Effect.fn("RoutineService.finish")(function* (
     occurrence: Occurrence,
     run: OrchestrationV2Run,
@@ -808,6 +819,18 @@ const make = Effect.gen(function* () {
   ) {
     const threadId = occurrence.threadId;
     if (threadId === null) return;
+    // A restart's continuation of this run may still be coming: settle once it starts (its own
+    // end then settles the run) or is declined, so a restart never sends two results.
+    if (awaitLaterTurns && (yield* engine.restartContinuationPending(run))) {
+      yield* engine
+        .awaitRestartContinuation(run)
+        .pipe(
+          Effect.andThen(Effect.suspend(() => settleAfterRestart(occurrence, run, outcome))),
+          Effect.ignoreCause({ log: true }),
+          Effect.forkIn(serviceScope),
+        );
+      return;
+    }
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     // Work the run left running reports back in a later turn, and that turn brings the result.
     if (
@@ -841,12 +864,18 @@ const make = Effect.gen(function* () {
       classifyRoutineRun({ outcome, finalReply }),
       prompts.find((message) => message.scheduledTaskId !== undefined)?.text ?? "",
     );
-    const brief =
-      classified.kind !== "failed" &&
-      (yield* isMorningBrief(sql, occurrence.taskId).pipe(Effect.orElseSucceed(() => false)));
-    // Julio gets a brief every day, even a run that found nothing.
+    const brief = yield* isMorningBrief(sql, occurrence.taskId).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    // Julio gets a brief every day, even a run that found nothing; a failed one keeps the gaps.
     const result: RoutineRunOutcome = brief
-      ? { kind: "attention", text: morningBriefText(classified) }
+      ? {
+          kind: classified.kind === "failed" ? "failed" : "attention",
+          text: morningBriefText(
+            classified,
+            prompts.find((message) => message.scheduledTaskId !== undefined)?.text,
+          ),
+        }
       : classified;
     const title = shell?.title ?? "A routine";
     const owner =
@@ -928,6 +957,22 @@ const make = Effect.gen(function* () {
     yield* notify;
     yield* deliverWake(occurrence.occurrenceId);
   });
+
+  /** After a restart's continuation was declined, or started: settle unless a later run took over. */
+  settleAfterRestart = Effect.fn("RoutineService.settleAfterRestart")(
+    function* (
+      occurrence: Occurrence,
+      run: OrchestrationV2Run,
+      outcome: "completed" | "failed" | "interrupted" | "cancelled",
+    ) {
+      const fresh = yield* findOccurrence(sql, occurrence.occurrenceId);
+      if (fresh === null || fresh.state !== "running") return;
+      const { own } = yield* ownRuns(fresh);
+      if (own.at(-1)?.id !== run.id) return;
+      yield* finish(fresh, run, outcome);
+    },
+    Effect.ignoreCause({ log: true }),
+  );
 
   const handleRunSettled: RoutineService["Service"]["handleRunSettled"] = Effect.fn(
     "RoutineService.handleRunSettled",

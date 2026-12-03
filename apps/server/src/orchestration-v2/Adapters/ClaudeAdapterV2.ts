@@ -2676,6 +2676,12 @@ export function makeClaudeQueryOptions(input: {
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
+  // nuko: Claude still loads a config named on its command line in strict mode.
+  if (input.strictMcpConfig === true) delete extraArgs["mcp-config"];
+  // nuko: a run given no tools (the morning brief) keeps none, whatever launch arguments add.
+  if (Array.isArray(input.tools) && input.tools.length === 0) {
+    for (const flag of ["tools", "allowedTools", "allowed-tools"]) delete extraArgs[flag];
+  }
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
@@ -2955,15 +2961,22 @@ export function claudeMcpQueryOverrides(input: {
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly sdkSettings?: ClaudeSdkSettings;
   readonly strictMcpConfig?: true;
+  readonly tools?: ClaudeAgentSdkQueryToolList;
 } {
   const session = input.mcpSession;
   if (session === undefined) {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  // nuko: a run that reads untrusted text gets no built-in tool and no MCP server, T3's included.
+  if (tools.nukoNoTools === true) {
+    return { tools: [], strictMcpConfig: true, sdkSettings: { disableAllHooks: true } };
+  }
   const fresh = input.workspaceMcpJsonServers;
   const blocked = (fresh === undefined ? tools.nukoBlockedProjectServers : fresh) ?? [];
-  const strict = fresh === undefined ? tools.nukoStrictMcpConfig === true : fresh === null;
+  const strict =
+    tools.nukoNoFolderServers === true || // nuko: a morning-brief run starts no folder server.
+    (fresh === undefined ? tools.nukoStrictMcpConfig === true : fresh === null);
   // Flag settings outrank the user's and project's files. "In claude -p runs, Agent SDK sessions
   // [...] Claude Code can't show that prompt: it loads project-scoped servers without asking."
   // (https://code.claude.com/docs/en/mcp). This key stops only those `.mcp.json` servers.
@@ -4286,6 +4299,7 @@ export function claudeEffectiveQueryPolicyKey(
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly sdkSettings?: ClaudeSdkSettings;
     readonly strictMcpConfig?: true;
+    readonly tools?: ClaudeAgentSdkQueryToolList;
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
@@ -4302,6 +4316,7 @@ export function claudeEffectiveQueryPolicyKey(
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
     strictMcpConfig: mcpOverrides.strictMcpConfig,
+    tools: mcpOverrides.tools,
   });
 }
 
@@ -14688,7 +14703,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : undefined,
               shouldResume,
             ),
-            tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
+            tools: mcpOverrides.tools ?? queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS, // nuko: none for a brief run
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),

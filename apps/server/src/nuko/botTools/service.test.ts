@@ -20,6 +20,7 @@ import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { markToolFreeThread } from "../promises/toolFree.ts";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -32,6 +33,7 @@ import * as NukoBotTools from "./service.ts";
 import { NukoBotToolsService } from "./tag.ts";
 import { NUKO_SERVER_FAILED_STARTS_MAX } from "./resolve.ts";
 
+import { ensureMorningBriefTable } from "../morningBrief.ts";
 const claudeA = ProviderInstanceId.make("claude-a");
 const claudeB = ProviderInstanceId.make("claude-b");
 const claudeC = ProviderInstanceId.make("claude-c");
@@ -795,5 +797,48 @@ it.effect("reads a Bot's turn from a fresh lookup, not the set its open session 
         assert.notInclude(note, "- skill land:");
       }),
     ),
+  ),
+);
+
+it.effect("gives a morning-brief run no MCP server, even one enabled in Settings", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureRoutineTables(sql);
+      yield* ensureMorningBriefTable(sql);
+      yield* sql`INSERT INTO nuko_morning_brief (id, task_id, created_at) VALUES (1, 'task-brief', '2026-12-02T00:00:00.000Z')`;
+      yield* sql`
+        INSERT INTO nuko_routine_runs (occurrence_id, task_id, thread_id, state, started_at)
+        VALUES ('occ-1', 'task-brief', 'thread-brief-run', 'running', '2026-12-02T08:00:00.000Z')
+      `;
+      const behest = {
+        ...EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+        servers: [{ name: "behest" } as never],
+      };
+      const brief = yield* service.sessionTools("thread-brief-run" as ThreadId, behest, claudeA);
+      assert.deepStrictEqual(brief.servers, []);
+      // Claude starts no server, T3's included, whatever a folder's `.mcp.json` lists.
+      assert.strictEqual(brief.nukoStrictMcpConfig, true);
+      assert.strictEqual(brief.nukoNoFolderServers, true);
+      assert.strictEqual(brief.nukoNoTools, true);
+    }),
+  ),
+);
+
+it.effect("keeps a brief run tool-free after its routine is gone", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureRoutineTables(sql);
+      yield* ensureMorningBriefTable(sql);
+      // No routine row is left, only the mark the launch wrote: the mail is still in the thread.
+      yield* markToolFreeThread(sql, "thread-old-brief" as ThreadId, "task-brief", "claudeAgent");
+      const tools = yield* service.sessionTools(
+        "thread-old-brief" as ThreadId,
+        EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+        claudeA,
+      );
+      assert.strictEqual(tools.nukoNoTools, true);
+    }),
   ),
 );

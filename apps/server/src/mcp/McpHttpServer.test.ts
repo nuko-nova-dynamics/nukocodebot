@@ -2921,6 +2921,7 @@ it.effect(
           "t3_bot_preferences_append",
           "t3_bot_project_lookup", // nuko: P9 adds a Bot's projects
           "t3_bot_projects_update", // nuko: P9 adds a Bot's projects
+          "t3_bot_promises", // nuko: Julio's promises for the morning brief
           "t3_bot_run", // nuko: short commands on linked machines
           "t3_bot_skill", // nuko: skills a Bot's provider can't load itself
           "t3_bot_tools_update", // nuko: a Bot's own skills, MCP servers and secrets

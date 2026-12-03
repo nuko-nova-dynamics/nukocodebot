@@ -1,5 +1,6 @@
 import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // nuko:
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
+import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import type {
   OrchestrationV2ThreadLinkMetadata,
@@ -18553,7 +18554,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: yield* guardWorkerMoveDispatch(
-      nukoWithChainLock(dispatchWithReceipt, projectionStore, mapDispatchError),
+      yield* guardToolFreeDispatch(
+        nukoWithChainLock(dispatchWithReceipt, projectionStore, mapDispatchError),
+        OrchestratorDispatchError,
+      ),
       commandThreadId,
       OrchestratorDispatchError,
     ), // nuko:

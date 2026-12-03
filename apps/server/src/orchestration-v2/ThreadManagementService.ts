@@ -1,4 +1,5 @@
 import { nukoCopyBotTurn, nukoWithoutBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoWithoutServerOnlyFields } from "../nuko/promises/toolFree.ts"; // nuko:
 import type {
   OrchestrationV2Notification,
   OrchestrationV2SearchThreadInput,
@@ -109,7 +110,7 @@ export function withCreationProvenance(
     case "thread.fork":
     case "thread.merge_back":
     case "delegated_task.request":
-      return { ...nukoWithoutBotTurn(command), ...provenance }; // nuko:
+      return { ...nukoWithoutBotTurn(nukoWithoutServerOnlyFields(command)), ...provenance }; // nuko:
     default:
       return command;
   }

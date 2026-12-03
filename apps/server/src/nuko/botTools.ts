@@ -27,6 +27,7 @@ import {
 import { NukoBotSkill, nukoBotSkillHandler } from "./botTools/skillTool.ts";
 import { NukoBotToolsUpdate, nukoBotToolsUpdateHandler } from "./botTools/tool.ts";
 import { NukoBotNotificationsTool, nukoBotNotificationsHandler } from "./notifications/tools.ts";
+import { NukoBotPromises, nukoBotPromisesHandler } from "./promises/tool.ts";
 import {
   NukoBotMergeCheck,
   NukoBotMergeRecheck,
@@ -73,6 +74,7 @@ export const NukoBotTools = [
   NukoBotMergeCheck,
   NukoBotMergeRecheck,
   NukoBotOpenPullRequests,
+  NukoBotPromises,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -100,4 +102,5 @@ export const nukoBotHandlers = {
   t3_bot_merge_check: nukoBotMergeCheckHandler,
   t3_bot_merge_recheck: nukoBotMergeRecheckHandler,
   t3_bot_open_prs: nukoBotOpenPullRequestsHandler,
+  t3_bot_promises: nukoBotPromisesHandler,
 };

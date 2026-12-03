@@ -1,4 +1,4 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import { type ModelSelection, nukoIsBot } from "@t3tools/contracts";
 import {
   ROUTINE_UNAPPROVED_MIN_INTERVAL_MS,
   ScheduledTaskError,
@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
+import { FetchHttpClient } from "effect/http";
 
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
@@ -21,14 +22,23 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerConfig from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { readMaintenanceResults } from "../maintenanceStatus.ts";
 import {
   ensureMorningBriefTable,
   isMorningBrief,
   lastBriefAt,
   morningBriefRunText,
+  nukoBriefReadsMail,
+  BRIEF_MAIL_MANAGED_HOOKS,
+  BRIEF_MAIL_NEEDS_CLAUDE,
+  BRIEF_MAIL_NO_SETTINGS,
   readMorningBriefFacts,
 } from "../morningBrief.ts";
+import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
+import { readSentMail } from "../promises/sentMail.ts";
+import { markToolFreeThread } from "../promises/toolFree.ts";
+import { behestAccess, findBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
@@ -69,6 +79,54 @@ const refused = (input: ThreadLaunchService.ThreadLaunchInput, reason: string) =
  * and only the routine service may change it. Every other scheduled task passes through.
  */
 /** Launches through `ThreadLaunchService`, deciding for each routine run whether and where it runs. */
+
+/**
+ * Julio's sent mail for the brief, read here through Behest's API with the token saved for its MCP
+ * server, so the brief run itself needs no mail tool and cannot act on what it reads.
+ */
+export const nukoBriefMail = Effect.fn("RoutineLaunch.briefMail")(
+  function* (
+    settings: Option.Option<ServerSettingsService["Service"]>,
+    onClaude: boolean,
+    /** Whether Claude's managed settings run hooks the run can't turn off. */
+    managedHooks: Effect.Effect<boolean>,
+  ) {
+    if (Option.isNone(settings)) return {};
+    const current = yield* settings.value.getSettings;
+    // A Behest agent of its own with a reader policy, when Julio saved one, keeps these reads off
+    // the chief's agent; otherwise the chief's token reads. Links point at the server that was read.
+    const reader = current.mcpServers["behest-reader"];
+    const servers = reader === undefined ? current.mcpServers : { behest: reader };
+    const server = findBehestServer(
+      Object.entries(servers).map(([name, config]) => ({ name, transport: config.transport })),
+    );
+    const access = behestAccess(servers);
+    if (access !== null && !onClaude) return { sentMail: BRIEF_MAIL_NEEDS_CLAUDE };
+    // The run turns hooks off, but Claude's managed hooks still run and would see the mail.
+    if (access !== null && (yield* managedHooks)) {
+      return { sentMail: BRIEF_MAIL_MANAGED_HOOKS };
+    }
+    const sentMail = yield* readSentMail(access).pipe(Effect.provide(FetchHttpClient.layer));
+    return { sentMail, behestWeb: server === null ? null : server.url.origin };
+  },
+  // Settings that can't be read (a secret file it names, say) leave mail and calendars unread.
+  Effect.orElseSucceed(() => ({ sentMail: BRIEF_MAIL_NO_SETTINGS })),
+);
+
+/** This server's id, for links in the morning brief; left out where it is not available. */
+const briefEnvironmentId = Effect.serviceOption(ServerEnvironment.ServerEnvironment).pipe(
+  Effect.flatMap(
+    Option.match({
+      onNone: () => Effect.succeed({}),
+      onSome: (environment) =>
+        environment.getEnvironmentId.pipe(
+          Effect.map((environmentId) => ({ environmentId })),
+          Effect.orElseSucceed(() => ({})),
+        ),
+    }),
+  ),
+);
+
 export const routineLaunches = Layer.effect(
   ThreadLaunchService.ThreadLaunchService,
   Effect.gen(function* () {
@@ -87,6 +145,18 @@ export const routineLaunches = Layer.effect(
     const providers = yield* Effect.serviceOption(ProviderRegistry);
     yield* ensureRoutineTables(sql);
     yield* ensureMorningBriefTable(sql);
+    const files = Option.all({
+      fs: yield* Effect.serviceOption(FileSystem.FileSystem),
+      path: yield* Effect.serviceOption(Path.Path),
+    });
+    // Unknown when files can't be read here: the brief then leaves the mail out.
+    const managedHooks = Option.isNone(files)
+      ? Effect.succeed(true)
+      : nukoClaudeManagedHooks().pipe(
+          Effect.provideService(FileSystem.FileSystem, files.value.fs),
+          Effect.provideService(Path.Path, files.value.path),
+          Effect.orElseSucceed(() => true),
+        );
     const maintenance = Option.all({
       config: yield* Effect.serviceOption(ServerConfig.ServerConfig),
       fs: yield* Effect.serviceOption(FileSystem.FileSystem),
@@ -171,23 +241,35 @@ export const routineLaunches = Layer.effect(
       const bot = yield* projections
         .findThread(owner.botThreadId)
         .pipe(Effect.orElseSucceed(() => null));
-      const text = (yield* isMorningBrief(sql, taskId).pipe(Effect.orElseSucceed(() => false)))
-        ? yield* readMorningBriefFacts({
+      const brief = yield* isMorningBrief(sql, taskId).pipe(Effect.orElseSucceed(() => false));
+      // Sent mail is untrusted text: only a Claude run, which gets no tool at all, reads it.
+      const briefText = Effect.fn("RoutineLaunch.briefText")(
+        function* (modelSelection: ModelSelection) {
+          const facts = yield* readMorningBriefFacts({
             sql,
             projections,
             threads,
             briefTaskId: taskId,
             since: yield* lastBriefAt(sql, taskId),
+            ...(yield* briefEnvironmentId),
             lastNight,
-          }).pipe(
-            Effect.map((facts) => `${message.text}\n\n${morningBriefRunText(facts)}`),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Could not read the morning brief's facts.", { cause }).pipe(
-                Effect.as(message.text),
-              ),
+          });
+          const mail = yield* nukoBriefMail(
+            models.settings,
+            nukoBriefReadsMail(
+              Option.isNone(providers) ? [] : yield* providers.value.getProviders,
+              modelSelection,
             ),
-          )
-        : catchUpRunText(message.text);
+            managedHooks,
+          );
+          return `${message.text}\n\n${morningBriefRunText({ ...facts, ...mail })}`;
+        },
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not read the morning brief's facts.", { cause }).pipe(
+            Effect.as(message.text),
+          ),
+        ),
+      );
       // A heartbeat runs on the model Settings name now, and sees the Bot's area as it is now.
       const routine = Effect.fn("RoutineLaunch.routine")(function* (threadId: ThreadId) {
         const parts =
@@ -211,6 +293,19 @@ export const routineLaunches = Layer.effect(
                 bot.modelSelection,
               )
             : null;
+        const modelSelection =
+          parts?.modelSelection ??
+          fallback?.modelSelection ??
+          (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
+        // Marked before the run starts and kept after the routine is gone: the mail stays with it.
+        if (brief) {
+          yield* markToolFreeThread(sql, threadId, taskId, modelSelection.instanceId).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not mark the morning brief's run as tool-free.", { cause }),
+            ),
+          );
+        }
+        const text = brief ? yield* briefText(modelSelection) : catchUpRunText(message.text);
         const launch = routineLaunchInput(
           { ...input, initialMessage: { ...message, text } },
           {

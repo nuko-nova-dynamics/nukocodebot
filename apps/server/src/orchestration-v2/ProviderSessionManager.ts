@@ -66,6 +66,7 @@ import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { NukoBotToolsService, nukoBotSessionTools } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
 import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nuko:
+import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -637,7 +638,10 @@ export const layerWithOptions = (
                 return {
                   browser: false,
                   device: false,
-                  tools: agentTools([], [...lastKnown, ...threadOff]),
+                  tools: {
+                    ...agentTools([], [...lastKnown, ...threadOff]),
+                    ...(yield* nukoToolFreeSessionFlags(threadId)), // nuko: a thread that read mail
+                  },
                 };
               }),
             ),

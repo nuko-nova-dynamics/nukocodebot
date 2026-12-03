@@ -51,7 +51,8 @@ import {
   writeOnePasswordItem,
 } from "../linkedCommandOp.ts";
 import { nukoLoginPath } from "../loginPath.ts";
-import { routineRunOwner } from "../routines/routineStore.ts";
+import { isToolFreeThread } from "../promises/toolFree.ts";
+import { isMorningBriefRun, routineRunOwner } from "../routines/routineStore.ts";
 import {
   ensureWorkerToolsTable,
   forgetWorkerTools,
@@ -709,10 +710,41 @@ export const layer = Layer.effect(
         ),
     );
 
+    /**
+     * A morning-brief run. When the lookup fails, any thread but a Bot counts as one, so a brief
+     * is never given servers by mistake.
+     */
+    const briefRun = (threadId: ThreadId) =>
+      Option.isNone(sql)
+        ? Effect.succeed(false)
+        : Effect.all([
+            isMorningBriefRun(sql.value, threadId),
+            isToolFreeThread(sql.value, threadId),
+          ]).pipe(
+            Effect.map(([run, marked]) => run || marked),
+            Effect.catch(() =>
+              projections.findThread(threadId).pipe(
+                Effect.map((thread) => !nukoIsBot(thread, true)),
+                Effect.orElseSucceed(() => true),
+              ),
+            ),
+          );
+
     const sessionTools: NukoBotToolsService["Service"]["sessionTools"] = Effect.fn(
       "Nuko.botSessionTools",
     )(
       function* (threadId, base, providerInstanceId) {
+        // The brief reads mail Nuko already fetched, and only on Claude, whose strict config keeps
+        // out every server but T3's: Settings, a project, `.mcp.json` and Claude's own config.
+        if (yield* briefRun(threadId)) {
+          return {
+            ...agentTools([], base.disabledSkills),
+            nukoStrictMcpConfig: true as const,
+            nukoBlockWorkspaceMcpJson: true as const,
+            nukoNoFolderServers: true as const,
+            nukoNoTools: true as const,
+          };
+        }
         const thread = yield* projections.findThread(threadId);
         if (thread === null) return base;
         // The session's own provider, which a run can set apart from the thread's default.
