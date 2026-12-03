@@ -12,6 +12,7 @@ import {
   RunId,
   ScheduledTaskId,
   type ThreadBotConfig,
+  type ThreadPullRequestLink,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -55,6 +56,7 @@ interface FakeThread {
   runtimeMode: "full-access";
   activeRunId: RunId | null;
   pendingBackgroundTasks: Array<OrchestrationV2PendingBackgroundTask>;
+  pullRequests?: ReadonlyArray<ThreadPullRequestLink>;
 }
 
 interface FakeRun {

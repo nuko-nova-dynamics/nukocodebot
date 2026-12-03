@@ -179,9 +179,14 @@ export class BotService extends Context.Service<
       threadId: ThreadId,
     ) => Effect.Effect<{ readonly ordinal: number; readonly pending: boolean }>;
     readonly flushWorkerReplies: (botThreadId?: ThreadId) => Effect.Effect<void>;
+    /**
+     * Delivers held worker ends. `all` (startup) takes every one, `retry` only those due a timed
+     * recheck, and `stale` those older than {@link WORKER_END_RETRY_AFTER_MS}, such as an end
+     * whose wake failed.
+     */
     readonly recoverWorkerEnds: (
       settle: (event: MilestoneEvent) => Effect.Effect<void>,
-      retryOnly?: boolean,
+      mode?: "all" | "retry" | "stale",
     ) => Effect.Effect<void>;
     readonly watches: (botThreadId: ThreadId) => Effect.Effect<ReadonlyArray<BotWatch>>;
     /** The user's other live Bots on this server. */
@@ -236,6 +241,9 @@ const WatchesFile = Schema.fromJsonString(
 );
 const decodeWatchesFile = Schema.decodeEffect(WatchesFile);
 const encodeWatchesFile = Schema.encodeEffect(WatchesFile);
+
+/** A held end this old missed its live delivery, for example a wake that failed; scans retry it. */
+export const WORKER_END_RETRY_AFTER_MS = 30_000;
 
 export const BOT_WAKING_MILESTONES = [
   "thread.run_settled",
@@ -385,6 +393,7 @@ const make = Effect.gen(function* () {
   yield* ensureWorkerHeldEnds(sql).pipe(Effect.orDie);
   const heldEnds = makeWorkerHeldEnds(sql);
   const delegatedEndChecks = new Map<ThreadId, number>();
+  const recovering = new Set<ThreadId>();
   const startedAt = yield* Clock.currentTimeMillis;
   const settlements = (yield* Semaphore.make(1)).withPermits(1);
   const lock = yield* Semaphore.make(1);
@@ -1281,15 +1290,28 @@ const make = Effect.gen(function* () {
   const recoverWorkerEnds: BotService["Service"]["recoverWorkerEnds"] = Effect.fn(
     "BotService.recoverWorkerEnds",
   )(
-    function* (settle, retryOnly = false) {
+    function* (settle, mode = "all") {
       const now = yield* Clock.currentTimeMillis;
-      const ids = retryOnly
-        ? [...delegatedEndChecks].flatMap(([id, at]) => (at <= now ? [id] : []))
-        : (yield* heldEnds.all).map(({ threadId }) => threadId);
+      const ids =
+        mode === "retry"
+          ? [...delegatedEndChecks].flatMap(([id, at]) => (at <= now ? [id] : []))
+          : (yield* heldEnds.all).flatMap(({ threadId, completedAt }) =>
+              // A stale scan leaves fresh ends to the live path and timed rechecks to "retry".
+              mode === "stale" &&
+              (delegatedEndChecks.has(threadId) ||
+                !(Date.parse(completedAt) <= now - WORKER_END_RETRY_AFTER_MS))
+                ? []
+                : [threadId],
+            );
       for (const threadId of ids) {
-        delegatedEndChecks.delete(threadId);
-        const event = yield* workerEnd(threadId);
-        if (event !== undefined) yield* settle(event);
+        // Startup and the stale scan can overlap; one of them takes each end.
+        if (recovering.has(threadId)) continue;
+        recovering.add(threadId);
+        yield* Effect.gen(function* () {
+          delegatedEndChecks.delete(threadId);
+          const event = yield* workerEnd(threadId);
+          if (event !== undefined) yield* settle(event);
+        }).pipe(Effect.ensuring(Effect.sync(() => recovering.delete(threadId))));
       }
     },
     Effect.ignoreCause({ log: true }),

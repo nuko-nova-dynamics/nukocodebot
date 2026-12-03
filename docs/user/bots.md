@@ -61,7 +61,8 @@ workers stay out of the thread list.
 - Each routine on the Bot's page lists its last runs with their time and result. A failed or
   skipped run says why; click a run to open its thread.
 - The chief sends you a **Morning brief** every day at 8:00 AM, server time: what needs you, what
-  finished and what is still running, across all your Bots, plus last night's catch-up and update.
+  finished and what is still running, across all your Bots, your open pull requests as GitHub shows
+  them when it runs, plus last night's catch-up and update.
   A day with nothing new gets one line. It is a routine on the chief's page, so change its time
   or pause it there; a brief you delete is not made again.
 - A routine can start from outside events: ask the Bot to watch pull requests and issues in a

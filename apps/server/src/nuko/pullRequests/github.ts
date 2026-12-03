@@ -15,7 +15,7 @@ const RUN_TIMEOUT_MS = 60_000;
 
 const execGh = (args: ReadonlyArray<string>, path: string) =>
   Effect.callback<string, NukoGhError>((resume) => {
-    NodeChildProcess.execFile(
+    const child = NodeChildProcess.execFile(
       "gh",
       [...args],
       { timeout: RUN_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PATH: path } },
@@ -25,6 +25,10 @@ const execGh = (args: ReadonlyArray<string>, path: string) =>
         resume(Effect.fail(new NukoGhError({ message: `gh failed: ${detail || error.message}` })));
       },
     );
+    // A caller that gives up (a timeout) stops gh too.
+    return Effect.sync(() => {
+      if (child.exitCode === null) child.kill();
+    });
   });
 
 /** Runs `gh` on the login PATH. Tests replace it. */

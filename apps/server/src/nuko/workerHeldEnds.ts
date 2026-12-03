@@ -56,7 +56,10 @@ export const makeWorkerHeldEnds = (sql: SqlClient) => ({
         Effect.asVoid,
       );
     }),
-  all: sql<{ threadId: ThreadId }>`SELECT thread_id AS threadId FROM nuko_worker_held_ends`,
+  all: sql<{
+    threadId: ThreadId;
+    completedAt: string;
+  }>`SELECT thread_id AS threadId, completed_at AS completedAt FROM nuko_worker_held_ends`,
   remove: (threadId: ThreadId, runId: RunId) =>
     Effect.suspend(() => {
       const live = liveFallbacks.get(sql);
