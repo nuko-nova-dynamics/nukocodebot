@@ -68,7 +68,8 @@ export const makeOrchestration = () => {
   const threads = new Map<ThreadId, FakeThread>();
   const dispatched: Array<OrchestrationV2ServerCommand & { readonly threadId?: ThreadId }> = [];
   const sent: Array<SentMessage> = [];
-  const onSend = { notify: Effect.void };
+  /** `failures`: how many sends fail before any is recorded, like a wake lost to a write error. */
+  const onSend = { notify: Effect.void, failures: 0 };
   const launched: Array<LaunchedThread> = [];
   const subagents = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
   const workerRuns = new Map<
@@ -159,9 +160,13 @@ export const makeOrchestration = () => {
           return { sequence: dispatched.length, storedEvents: [] };
         }),
       sendToThread: (input) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
+          if (onSend.failures > 0) {
+            onSend.failures -= 1;
+            return Effect.die(new Error("send failed"));
+          }
           sent.push({ threadId: input.threadId, commandId: input.commandId, text: input.text });
-          return {} as ThreadManagementService.ThreadManagementSendResult;
+          return Effect.succeed({} as ThreadManagementService.ThreadManagementSendResult);
         }).pipe(Effect.tap(() => onSend.notify)),
     }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
