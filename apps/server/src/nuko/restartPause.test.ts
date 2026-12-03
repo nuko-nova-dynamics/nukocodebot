@@ -109,12 +109,13 @@ it.effect("a routine run due while an update waits to restart starts once the wa
 
       yield* TestClock.adjust("61 seconds");
       yield* Effect.flatten(Ref.get(runDueWork));
-      // A clock-time run held past its grace would be lost, so it still starts.
-      expect(yield* runCount("scheduled-task:clock")).toBe(1);
+      expect(yield* runCount("scheduled-task:clock")).toBe(0);
       expect(yield* runCount("scheduled-task:hourly")).toBe(0);
 
-      yield* TestClock.adjust("10 minutes");
+      // A clock-time run starts before it would count as missed; the hourly one waits on.
+      yield* TestClock.adjust("8 minutes");
       yield* Effect.flatten(Ref.get(runDueWork));
+      expect(yield* runCount("scheduled-task:clock")).toBe(1);
       expect(yield* runCount("scheduled-task:hourly")).toBe(0);
 
       yield* Ref.set(paused, false);

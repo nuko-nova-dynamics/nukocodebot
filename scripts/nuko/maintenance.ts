@@ -649,10 +649,16 @@ export function databasePath(root: string) {
 
 // Work a restart would cut short: active or queued runs (a delegated worker is a thread with its
 // own run), and background commands, monitors and subagents still open after their turn ended.
-// The last two match the server's restart recovery in ProjectionStore.
+// A queue Stop held waits for Julio, and a restart keeps it. The background predicates match the
+// server's restart recovery in ProjectionStore.
 const busyWork = `WITH busy(thread_id) AS (
       SELECT thread_id FROM orchestration_v2_projection_runs
-      WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+      WHERE status IN ('preparing', 'starting', 'running', 'waiting')
+        OR (status = 'queued' AND CASE WHEN json_valid(payload_json)
+          THEN json_extract(payload_json, '$.queueHeld') IS NOT 1 ELSE 1 END)
+      UNION
+      SELECT thread_id FROM orchestration_v2_projection_subagents
+      WHERE origin = 'provider_native' AND status IN ('pending', 'running', 'waiting')
       UNION
       SELECT thread_id FROM orchestration_v2_projection_provider_threads
       WHERE CASE WHEN json_valid(payload_json)
@@ -727,10 +733,12 @@ export function waitingForThreads(threads: number, quietAt: Date) {
  */
 export function nextQuietTime(from: Date, env = process.env) {
   const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(env.NUKO_UPDATE_QUIET_TIME?.trim() ?? "");
-  const at = new Date(from);
-  at.setHours(match ? Number(match[1]) : 4, match ? Number(match[2]) : 0, 0, 0);
-  if (at < from) at.setDate(at.getDate() + 1);
-  return at;
+  const [hour, minute] = match ? [Number(match[1]), Number(match[2])] : [4, 0];
+  // Built from the date each time: a time a clock change skips moves an hour on that day only.
+  const on = (day: number) =>
+    new Date(from.getFullYear(), from.getMonth(), from.getDate() + day, hour, minute);
+  const today = on(0);
+  return today < from ? on(1) : today;
 }
 
 /**
@@ -766,11 +774,10 @@ export function resumeLaunches(root: string) {
   NodeFS.rmSync(restartPauseFile(root), { force: true });
 }
 
-/**
- * Waits for a moment `restartMoment` allows, showing why it waits, and pauses new routine and
- * watcher runs meanwhile so they cannot keep the server busy. `poll` runs before each check.
- * The caller ends the pause with `resumeLaunches` once the restart is done or abandoned.
- */
+/** Waits for a moment `restartMoment` allows, pausing new routine and watcher runs from the
+ * first check; idle must hold for two checks, so a run launched as the pause began shows up.
+ * Update gives up after `requestLimit` on a thread the server would not continue. The caller
+ * ends the pause with `resumeLaunches`. */
 export async function waitForIdle(
   root: string,
   step: (name: string) => void,
@@ -779,16 +786,21 @@ export async function waitForIdle(
     quietAt = nextQuietTime(new Date()),
     poll = () => {},
     every = 5_000,
+    requestLimit = 2 * 3_600_000,
   }: {
     requested?: () => boolean;
     quietAt?: Date;
     poll?: () => void;
     every?: number;
+    requestLimit?: number;
   } = {},
 ) {
   let shown: string | undefined;
+  let idleBefore = false;
+  let requestedAt: number | undefined;
   for (;;) {
     poll();
+    pauseLaunches(root);
     const threads = busyThreads(root);
     const moment = restartMoment({
       busy: threads.length,
@@ -802,8 +814,16 @@ export async function waitForIdle(
       now: Date.now(),
       quietAt: quietAt.getTime(),
     });
-    if (moment !== "wait") return moment;
-    pauseLaunches(root);
+    if (moment === "idle" && idleBefore) return moment;
+    if (moment !== "wait" && moment !== "idle") return moment;
+    idleBefore = moment === "idle";
+    if (requested()) requestedAt ??= Date.now();
+    if (requestedAt !== undefined && Date.now() - requestedAt >= requestLimit)
+      throw new Skip("A thread still had an active or queued run after 2 hours.");
+    if (idleBefore) {
+      await NodeTimersPromises.setTimeout(every);
+      continue;
+    }
     const label = waitingForThreads(threads.length, quietAt);
     if (label !== shown) step(label);
     shown = label;

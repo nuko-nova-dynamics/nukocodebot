@@ -672,7 +672,8 @@ function busyDatabase(root) {
     const db = new DatabaseSync(NodePath.join(root, "userdata", "statev2.sqlite"));
     db.exec(`CREATE TABLE orchestration_v2_projection_threads
         (thread_id TEXT, project_id TEXT, deleted_at TEXT);
-      CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, status TEXT);
+      CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, status TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_subagents (thread_id TEXT, origin TEXT, status TEXT);
       CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT);
       CREATE TABLE orchestration_v2_projection_runtime_requests
         (thread_id TEXT, kind TEXT, status TEXT, payload_json TEXT);
@@ -681,7 +682,8 @@ function busyDatabase(root) {
       INSERT INTO orchestration_v2_projection_threads VALUES
         ('one', 'p1', NULL), ('two', 'p2', NULL), ('three', 'p1', NULL);
       INSERT INTO orchestration_v2_projection_runs VALUES
-        ('one', 'running'), ('one', 'queued'), ('two', 'waiting'), ('three', 'completed');`);
+        ('one', 'running', '{}'), ('one', 'queued', '{}'), ('two', 'waiting', '{}'),
+        ('three', 'completed', '{}');`);
     return db;
   });
 }
@@ -718,6 +720,18 @@ NodeTest.test("the quiet time is the next 04:00 or the time service.env sets", a
     nextQuietTime(at(3, 15), { NUKO_UPDATE_QUIET_TIME: "4am" }),
     at(4, 4),
   );
+  // 02:30 does not exist on a spring-forward day; the next day's 02:30 still does.
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    NodeAssert.strict.deepEqual(
+      nextQuietTime(new Date(2026, 2, 8, 3, 45), { NUKO_UPDATE_QUIET_TIME: "02:30" }),
+      new Date(2026, 2, 9, 2, 30),
+    );
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
 });
 
 NodeTest.test(
@@ -786,6 +800,11 @@ NodeTest.test("the update restarts once threads finish, or at once for Update", 
       },
     });
     NodeAssert.strict.equal(moment, "idle");
+    // The pause starts before the first check, so nothing launches between it and the restart.
+    NodeAssert.strict.equal(
+      NodeFS.existsSync(NodePath.join(root, "update", "restart-pending.json")),
+      true,
+    );
 
     db.exec(
       "UPDATE orchestration_v2_projection_runs SET status = 'running' WHERE thread_id = 'one'",
@@ -847,6 +866,15 @@ NodeTest.test("Update waits for a thread the server would not continue", async (
       }),
       "quiet time",
     );
+    await NodeAssert.rejects(
+      waitForIdle(root, () => {}, {
+        requested: () => true,
+        quietAt: new Date(Date.now() + 3_600_000),
+        every: 1,
+        requestLimit: 20,
+      }),
+      /after 2 hours/,
+    );
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
@@ -884,6 +912,17 @@ NodeTest.test("the idle check counts open background work and approvals", async 
     NodeAssert.strict.deepEqual(
       busyThreads(root).map((thread) => thread.project),
       ["p1", "p1"],
+    );
+    db.exec(`DELETE FROM orchestration_v2_projection_provider_threads;
+      DELETE FROM orchestration_v2_projection_turn_items;
+      INSERT INTO orchestration_v2_projection_runs VALUES ('two', 'queued', '{"queueHeld":true}');`);
+    // A queue Stop held waits for Julio, and a restart keeps it.
+    NodeAssert.strict.deepEqual(busyThreads(root), []);
+    db.exec(`INSERT INTO orchestration_v2_projection_subagents VALUES
+      ('two', 'provider_native', 'running'), ('one', 'provider_native', 'completed');`);
+    NodeAssert.strict.deepEqual(
+      busyThreads(root).map((thread) => thread.project),
+      ["p2"],
     );
     db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = 'now'");
     NodeAssert.strict.deepEqual(busyThreads(root), []);

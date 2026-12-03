@@ -52,16 +52,23 @@ export class NukoRestartPause extends Context.Reference<Effect.Effect<boolean>>(
 
 export const restartPauseLayer = Layer.effect(NukoRestartPause, restartPauseCheck);
 
+// Schedule.isMissedFixedTimeRun drops a clock-time run more than 10 minutes late.
+const FIXED_TIME_HOLD_MS = 8 * 60_000;
+
 /**
  * The due scheduled tasks that may start now. While an update waits to restart, the rest stay
- * due and start once the pause ends. A clock-time routine still starts: held past its grace it
- * would count as missed and lose the day's run.
+ * due and start once the pause ends. A clock-time routine is held only until shortly before it
+ * would count as missed, so a restart at the quiet time does not cut it short or lose its run.
  */
-export const nukoReleasedTasks = <T extends Pick<ScheduledTask, "schedule">>(
-  tasks: ReadonlyArray<T>,
-) =>
-  Effect.flatten(NukoRestartPause).pipe(
-    Effect.map((paused) =>
-      paused ? tasks.filter((task) => task.schedule.type === "fixed_time") : tasks,
-    ),
+export const nukoReleasedTasks = Effect.fn("NukoRestartPause.releasedTasks")(function* <
+  T extends Pick<ScheduledTask, "schedule" | "nextRunAt">,
+>(tasks: ReadonlyArray<T>) {
+  if (!(yield* Effect.flatten(NukoRestartPause))) return tasks;
+  const now = yield* Clock.currentTimeMillis;
+  return tasks.filter(
+    (task) =>
+      task.schedule.type === "fixed_time" &&
+      task.nextRunAt !== null &&
+      now - Date.parse(task.nextRunAt) >= FIXED_TIME_HOLD_MS,
   );
+});
