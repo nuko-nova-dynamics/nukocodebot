@@ -25,6 +25,7 @@ import { renderWebhookPrompt } from "../../scheduledTasks/webhookTemplate.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { nukoLoginPath } from "../loginPath.ts";
+import { NukoRestartPause } from "../restartPause.ts";
 import {
   activeOccurrences,
   findOccurrence,
@@ -296,6 +297,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const runner = yield* WatchRunner;
+  const restartPaused = yield* NukoRestartPause;
   yield* ensureWatcherTable(sql);
   // A save during a poll would have its cursor overwritten by the poll's older one.
   const lock = yield* Semaphore.make(1);
@@ -608,6 +610,8 @@ const make = Effect.gen(function* () {
 
   const pollDue: WatcherService["Service"]["pollDue"] = Effect.fn("WatcherService.pollDue")(
     function* () {
+      // While an update waits to restart, events stay unread and start runs after it.
+      if (yield* restartPaused) return;
       const now = yield* nowIso;
       const nowMs = Date.parse(now);
       const watchers = yield* listWatchers(sql);

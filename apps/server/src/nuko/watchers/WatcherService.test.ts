@@ -11,6 +11,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
+import { NukoRestartPause } from "../restartPause.ts";
 import { botId, makeRoutineWorld } from "../routines/RoutineTestkit.ts";
 import { behestCommand, type WatchCommand } from "./sources.ts";
 import * as WatcherService from "./WatcherService.ts";
@@ -21,8 +22,10 @@ const setup = () => {
   const commands: Array<WatchCommand> = [];
   const state: {
     answer: (command: WatchCommand) => Effect.Effect<string, WatcherService.WatchRunError>;
+    restartPending: boolean;
   } = {
     answer: () => Effect.succeed("[]"),
+    restartPending: false,
   };
   const answer = (command: WatchCommand) =>
     Effect.suspend(() => (commands.push(command), state.answer(command)));
@@ -39,7 +42,11 @@ const setup = () => {
   ) =>
     body.pipe(
       Effect.provide(
-        WatcherService.layer.pipe(Layer.provide(runner), Layer.provideMerge(world.layer)),
+        WatcherService.layer.pipe(
+          Layer.provide(runner),
+          Layer.provide(Layer.succeed(NukoRestartPause)(Effect.sync(() => state.restartPending))),
+          Layer.provideMerge(world.layer),
+        ),
       ),
       Effect.provideService(ServerActivation, Effect.never),
       Effect.provide(SqlitePersistence.layerMemory),
@@ -231,6 +238,47 @@ it.effect(
     );
   },
 );
+
+it.effect("reads nothing while an update waits to restart, then starts the run it held", () => {
+  const { world, commands, state, run } = setup();
+  return run(
+    Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const routine = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Mail",
+          prompt: "Sort the new mail:\n{{body}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "user" },
+      );
+      state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 10 }));
+      yield* watchers.save({
+        taskId: routine.task.id,
+        botThreadId: botId,
+        source: { type: "behest" },
+      });
+      state.answer = () =>
+        Effect.succeed(
+          JSON.stringify({ events: [behestEvent(11, "mail.arrived", "Invoice")], cursor: 11 }),
+        );
+
+      state.restartPending = true;
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.strictEqual(commands.length, 1);
+      assert.strictEqual(world.launched.length, 0);
+
+      state.restartPending = false;
+      yield* pollAndLaunch(world);
+      assert.deepStrictEqual(commands[1]!.args.slice(2, 4), ["--after", "10"]);
+      assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_11");
+    }),
+  );
+});
 
 it.effect("runs a burst of mail as one run, no sooner than the allowed rate, up to the cap", () => {
   const { world, commands, state, run } = setup();

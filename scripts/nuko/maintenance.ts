@@ -647,28 +647,42 @@ export function databasePath(root: string) {
   return NodePath.join(root, "userdata", "statev2.sqlite");
 }
 
-const busyRuns = `FROM orchestration_v2_projection_runs r
-    JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
-    WHERE r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
-      AND r.thread_id IS NOT ?`;
+// Work a restart would cut short: active or queued runs (a delegated worker is a thread with its
+// own run), and background commands, monitors and subagents still open after their turn ended.
+// The last two match the server's restart recovery in ProjectionStore.
+const busyWork = `WITH busy(thread_id) AS (
+      SELECT thread_id FROM orchestration_v2_projection_runs
+      WHERE status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+      UNION
+      SELECT thread_id FROM orchestration_v2_projection_provider_threads
+      WHERE CASE WHEN json_valid(payload_json)
+        THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+        ELSE 0 END
+      UNION
+      SELECT thread_id FROM orchestration_v2_projection_turn_items
+      WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
+        AND status IN ('pending', 'running', 'waiting')
+    )`;
 
 // A restart cancels these instead of continuing them (RestartContinuation.restartContinuationBlocked).
 const awaitsPerson = `EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q
-      WHERE q.thread_id = r.thread_id AND q.status = 'pending'
+      WHERE q.thread_id = b.thread_id AND q.status = 'pending'
         AND q.kind NOT IN ('dynamic_tool_call', 'auth_refresh')
         AND json_extract(q.payload_json, '$.responseCapability.type') IS NOT 'message')
     OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
-      WHERE i.thread_id = r.thread_id AND i.type = 'secret_request'
+      WHERE i.thread_id = b.thread_id AND i.type = 'secret_request'
         AND json_extract(i.payload_json, '$.secretStatus') = 'pending')`;
 
-/** Threads that have an active or queued run, apart from `routineThread`, with their project
+/** Threads with work a restart would cut short, apart from `routineThread`, with their project
  * and whether one waits on an approval or secret that a restart would cancel. */
 export function busyThreads(root: string, routineThread?: string) {
   using db = new NodeSqlite.DatabaseSync(databasePath(root), { readOnly: true, timeout: 2_000 });
   return db
     .prepare(
-      `SELECT r.thread_id AS thread, t.project_id AS project, MAX(${awaitsPerson}) AS waiting
-      ${busyRuns} GROUP BY r.thread_id`,
+      `${busyWork}
+      SELECT t.project_id AS project, ${awaitsPerson} AS waiting
+      FROM busy b JOIN orchestration_v2_projection_threads t ON t.thread_id = b.thread_id
+      WHERE t.deleted_at IS NULL AND b.thread_id IS NOT ?`,
     )
     .all(routineThread ?? null)
     .map((row) => ({ project: String(row.project), waiting: Number(row.waiting) === 1 }));
@@ -699,61 +713,98 @@ export function continuesAfterRestart(root: string, projects: readonly string[])
   );
 }
 
-export function waitingForThreads(threads: number, minutes?: number) {
-  const count = threads === 1 ? "1 running thread" : `${threads} running threads`;
-  if (minutes === undefined) return `Waiting for ${count} to finish`;
-  return minutes <= 1
-    ? `Waiting for ${count} (switching in under a minute)`
-    : `Waiting for ${count} (switching in ~${minutes} min)`;
-}
+const clock = (at: Date) =>
+  `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 
-/** Restart minutes from NUKO_UPDATE_RESTART_AFTER_MINUTES, 20 by default. */
-export function restartAfterMs(env = process.env) {
-  const minutes = Number(env.NUKO_UPDATE_RESTART_AFTER_MINUTES ?? 20);
-  return Number.isFinite(minutes) && minutes >= 0 ? minutes * 60_000 : 20 * 60_000;
+export function waitingForThreads(threads: number, quietAt: Date) {
+  const count = threads === 1 ? "1 running thread" : `${threads} running threads`;
+  return `Waiting for ${count} to finish (restarting at ${clock(quietAt)} at the latest)`;
 }
 
 /**
- * Waits for a quiet moment to switch builds, showing why it waits. Once `restartAt()` passes,
- * it returns while threads still run if the server continues them after the restart. Threads
- * it would not continue keep the switch waiting; after `limit` the update is skipped.
- * `poll` runs before each check.
+ * The first NUKO_UPDATE_QUIET_TIME (HH:MM, host local time, 04:00 by default) at or after `from`.
+ * A built update that is still waiting then restarts even while threads run.
+ */
+export function nextQuietTime(from: Date, env = process.env) {
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(env.NUKO_UPDATE_QUIET_TIME?.trim() ?? "");
+  const at = new Date(from);
+  at.setHours(match ? Number(match[1]) : 4, match ? Number(match[2]) : 0, 0, 0);
+  if (at < from) at.setDate(at.getDate() + 1);
+  return at;
+}
+
+/**
+ * When a built update restarts the server: at once when nothing runs, for a tap on Update when
+ * the server continues every running thread, and at the quiet time regardless. Otherwise it waits.
+ */
+export function restartMoment(state: {
+  busy: number;
+  resumable: boolean;
+  requested: boolean;
+  now: number;
+  quietAt: number;
+}) {
+  if (state.busy === 0) return "idle" as const;
+  if (state.requested && state.resumable) return "requested" as const;
+  if (state.now >= state.quietAt) return "quiet time" as const;
+  return "wait" as const;
+}
+
+/** Tells the server to start no routine or watcher runs while an update waits to restart. The
+ * pause ends by itself after `RESTART_PAUSE_MS` unless the waiting job renews it, so an update
+ * that dies cannot hold routines. The server reads it in apps/server/src/nuko/restartPause.ts. */
+export const restartPauseFile = (root: string) =>
+  NodePath.join(root, "update", "restart-pending.json");
+export const RESTART_PAUSE_MS = 2 * 60_000;
+
+export function pauseLaunches(root: string, now = Date.now()) {
+  NodeFS.mkdirSync(NodePath.dirname(restartPauseFile(root)), { recursive: true, mode: 0o700 });
+  atomicJson(restartPauseFile(root), { until: now + RESTART_PAUSE_MS });
+}
+
+export function resumeLaunches(root: string) {
+  NodeFS.rmSync(restartPauseFile(root), { force: true });
+}
+
+/**
+ * Waits for a moment `restartMoment` allows, showing why it waits, and pauses new routine and
+ * watcher runs meanwhile so they cannot keep the server busy. `poll` runs before each check.
+ * The caller ends the pause with `resumeLaunches` once the restart is done or abandoned.
  */
 export async function waitForIdle(
   root: string,
   step: (name: string) => void,
   {
-    restartAt = () => Date.now() + restartAfterMs(),
+    requested = () => false,
+    quietAt = nextQuietTime(new Date()),
     poll = () => {},
     every = 5_000,
-    limit = 2 * 3_600_000,
   }: {
-    restartAt?: () => number;
+    requested?: () => boolean;
+    quietAt?: Date;
     poll?: () => void;
     every?: number;
-    limit?: number;
   } = {},
 ) {
-  const deadline = Date.now() + limit;
   let shown: string | undefined;
   for (;;) {
     poll();
     const threads = busyThreads(root);
-    if (threads.length === 0) return "idle" as const;
-    const resumable =
-      threads.every((thread) => !thread.waiting) &&
-      continuesAfterRestart(
-        root,
-        threads.map((thread) => thread.project),
-      );
-    const left = restartAt() - Date.now();
-    if (resumable && left <= 0) return "restart" as const;
-    if (!resumable && Date.now() >= deadline)
-      throw new Skip("A thread still had an active or queued run after 2 hours.");
-    const label = waitingForThreads(
-      threads.length,
-      resumable ? Math.ceil(left / 60_000) : undefined,
-    );
+    const moment = restartMoment({
+      busy: threads.length,
+      resumable:
+        threads.every((thread) => !thread.waiting) &&
+        continuesAfterRestart(
+          root,
+          threads.map((thread) => thread.project),
+        ),
+      requested: requested(),
+      now: Date.now(),
+      quietAt: quietAt.getTime(),
+    });
+    if (moment !== "wait") return moment;
+    pauseLaunches(root);
+    const label = waitingForThreads(threads.length, quietAt);
     if (label !== shown) step(label);
     shown = label;
     await NodeTimersPromises.setTimeout(every);
@@ -781,6 +832,15 @@ export function takeRequest(root: string, commit: string, launcher: number) {
   // Another commit's request waits for the run that installs it.
   returnRequest(root, launcher);
   return undefined;
+}
+
+/** The commit a button request still in the mailbox asks for, if there is one. */
+export function waitingRequestTarget(root: string) {
+  try {
+    return NodeFS.readFileSync(NodePath.join(root, "update", "request"), "utf8").split(/\r?\n/)[1];
+  } catch {
+    return undefined;
+  }
 }
 
 /** Puts a claimed request back in the mailbox, unless a newer one is already there. */

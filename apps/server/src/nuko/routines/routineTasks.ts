@@ -24,6 +24,7 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { readMaintenanceResults } from "../maintenanceStatus.ts";
+import { restartPauseLayer } from "../restartPause.ts";
 import {
   ensureMorningBriefTable,
   isMorningBrief,
@@ -536,7 +537,7 @@ export const routineScheduledTasks = <E, R, E2, R2>(
   );
 
   return tasks.pipe(
-    Layer.provide(inner.pipe(Layer.provide(routineLaunches))),
+    Layer.provide(inner.pipe(Layer.provide(routineLaunches), Layer.provide(restartPauseLayer))),
     Layer.provideMerge(Layer.merge(RoutineEvents.layer, projectionStore)),
   );
 };

@@ -30,13 +30,14 @@ import {
   refspec,
   refreshMaintenance,
   removeWorktree,
-  restartAfterMs,
+  resumeLaunches,
   returnRequest,
   run,
   takeRequest,
   worktree,
   upgradeProbe,
   waitForIdle,
+  waitingRequestTarget,
 } from "./maintenance.ts";
 
 const [action] = process.argv.splice(2, 1);
@@ -300,21 +301,29 @@ await job(
         return;
       }
       if (action === "update") {
-        // The tested build waits here for a quiet moment. A tap on Update, or a wait past the
-        // restart time, restarts anyway and the server continues the runs it cut short.
-        let restartAt = request === undefined ? Date.now() + restartAfterMs() : Date.now();
+        // The tested build waits for every thread to finish. A tap on Update restarts at once
+        // when the server continues every running thread; the quiet time restarts regardless.
         let adopted = request !== undefined;
         const moment = await waitForIdle(root, step, {
-          restartAt: () => restartAt,
+          requested: () => adopted,
           poll: () => {
-            const next = adopted ? undefined : takeRequest(root, commit, process.ppid);
-            if (next === undefined) return;
-            adopted = true;
-            restartAt = Math.min(restartAt, Date.now());
-            adopt(next);
+            if (adopted) return;
+            const next = takeRequest(root, commit, process.ppid);
+            if (next !== undefined) {
+              adopted = true;
+              adopt(next);
+              return;
+            }
+            // A tap for a newer commit runs once this job ends, so this one gives way.
+            const waiting = waitingRequestTarget(root);
+            if (waiting !== undefined && waiting !== commit)
+              throw new Skip("An update request for a newer Nuko is waiting.");
           },
         });
-        if (moment === "restart") note("Restarting while threads run; the server continues them.");
+        if (moment === "requested")
+          note("Restarting for Update while threads run; the server continues them.");
+        if (moment === "quiet time")
+          note("Restarting at the quiet time while threads run; the server continues what it can.");
       }
       step("Restarting Nuko on the new build");
       const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
@@ -355,6 +364,7 @@ await job(
       }
       note(`Active build ${commit}`);
     } finally {
+      if (action === "update") resumeLaunches(root);
       if (!keep) removeWorktree(repo, candidate);
     }
   },

@@ -670,14 +670,16 @@ function busyDatabase(root) {
     NodeFS.mkdirSync(NodePath.join(root, "userdata"), { recursive: true });
     NodeFS.mkdirSync(NodePath.join(root, "update"), { recursive: true });
     const db = new DatabaseSync(NodePath.join(root, "userdata", "statev2.sqlite"));
-    db.exec(`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT);
+    db.exec(`CREATE TABLE orchestration_v2_projection_threads
+        (thread_id TEXT, project_id TEXT, deleted_at TEXT);
       CREATE TABLE orchestration_v2_projection_runs (thread_id TEXT, status TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads (thread_id TEXT, payload_json TEXT);
       CREATE TABLE orchestration_v2_projection_runtime_requests
         (thread_id TEXT, kind TEXT, status TEXT, payload_json TEXT);
       CREATE TABLE orchestration_v2_projection_turn_items
         (thread_id TEXT, type TEXT, status TEXT, payload_json TEXT);
       INSERT INTO orchestration_v2_projection_threads VALUES
-        ('one', 'p1'), ('two', 'p2'), ('three', 'p1');
+        ('one', 'p1', NULL), ('two', 'p2', NULL), ('three', 'p1', NULL);
       INSERT INTO orchestration_v2_projection_runs VALUES
         ('one', 'running'), ('one', 'queued'), ('two', 'waiting'), ('three', 'completed');`);
     return db;
@@ -685,74 +687,73 @@ function busyDatabase(root) {
 }
 
 NodeTest.test(
-  "the switch waits for threads to finish and counts down to a restart that continues them",
+  "an update restarts when idle, for Update, or at the quiet time, and else waits",
   async () => {
-    const { job, takeRequest, waitForIdle } = await import("./maintenance.ts");
-    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-wait-"));
-    const commit = "a".repeat(40);
-    const id = "nuko-00000000-0000-4000-8000-000000000002";
-    try {
-      const db = await busyDatabase(root);
-      NodeFS.writeFileSync(NodePath.join(root, "update", "request"), `${id}\n${"b".repeat(40)}\n`);
-      NodeAssert.strict.equal(takeRequest(root, commit, 4242), undefined);
-      // Another commit's request stays in the mailbox for the run that installs it.
-      NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "request")), true);
-      NodeAssert.strict.equal(
-        NodeFS.existsSync(NodePath.join(root, "update", "claim-4242")),
-        false,
-      );
+    const { restartMoment } = await import("./maintenance.ts");
+    const now = Date.now();
+    const state = { busy: 2, resumable: true, requested: false, now, quietAt: now + 3_600_000 };
+    NodeAssert.strict.equal(restartMoment(state), "wait");
+    NodeAssert.strict.equal(restartMoment({ ...state, busy: 0 }), "idle");
+    NodeAssert.strict.equal(restartMoment({ ...state, requested: true }), "requested");
+    // Update does not cut short a thread the server would not continue; the quiet time does.
+    NodeAssert.strict.equal(restartMoment({ ...state, requested: true, resumable: false }), "wait");
+    NodeAssert.strict.equal(
+      restartMoment({ ...state, resumable: false, now: state.quietAt }),
+      "quiet time",
+    );
+  },
+);
 
+NodeTest.test("the quiet time is the next 04:00 or the time service.env sets", async () => {
+  const { nextQuietTime } = await import("./maintenance.ts");
+  const at = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute);
+  NodeAssert.strict.deepEqual(nextQuietTime(at(3, 15), {}), at(4, 4));
+  NodeAssert.strict.deepEqual(nextQuietTime(at(3, 3, 59), {}), at(3, 4));
+  NodeAssert.strict.deepEqual(nextQuietTime(at(3, 4), {}), at(3, 4));
+  NodeAssert.strict.deepEqual(
+    nextQuietTime(at(3, 15), { NUKO_UPDATE_QUIET_TIME: "23:30" }),
+    at(3, 23, 30),
+  );
+  NodeAssert.strict.deepEqual(
+    nextQuietTime(at(3, 15), { NUKO_UPDATE_QUIET_TIME: "4am" }),
+    at(4, 4),
+  );
+});
+
+NodeTest.test(
+  "a busy server never restarts before the quiet time, and new runs pause until the update ends",
+  async () => {
+    const { RESTART_PAUSE_MS, restartPauseFile, resumeLaunches, waitForIdle } =
+      await import("./maintenance.ts");
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-busy-"));
+    try {
+      (await busyDatabase(root)).close();
+      const quietAt = new Date(Date.now() + 3_600_000);
       const shown = [];
       let checks = 0;
-      const moment = await waitForIdle(root, (name) => shown.push(name), {
-        restartAt: () => Date.now() + 10 * 60_000,
-        every: 1,
-        poll: () => {
-          checks += 1;
-          if (checks === 2) {
-            db.exec(
-              "UPDATE orchestration_v2_projection_runs SET status = 'completed' WHERE thread_id = 'two'",
-            );
-          }
-          if (checks === 3)
-            db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed'");
-        },
-      });
-      NodeAssert.strict.equal(moment, "idle");
-      NodeAssert.strict.deepEqual(shown, [
-        "Waiting for 2 running threads (switching in ~10 min)",
-        "Waiting for 1 running thread (switching in ~10 min)",
-      ]);
-
-      db.exec(
-        "UPDATE orchestration_v2_projection_runs SET status = 'running' WHERE thread_id = 'one'",
+      await NodeAssert.rejects(
+        waitForIdle(root, (name) => shown.push(name), {
+          quietAt,
+          every: 1,
+          poll: () => {
+            if (++checks === 50) throw new Error("still waiting");
+          },
+        }),
+        /still waiting/,
       );
-      NodeFS.writeFileSync(NodePath.join(root, "update", "request"), `${id}\n${commit}\n`);
-      let restartAt = Date.now() + 10 * 60_000;
-      await job(root, "update", async ({ step, adopt }) => {
-        step("Test migration on a copy of the database");
-        NodeAssert.strict.equal(
-          await waitForIdle(root, step, {
-            restartAt: () => restartAt,
-            every: 1,
-            poll: () => {
-              const next = takeRequest(root, commit, 4242);
-              if (next === undefined) return;
-              restartAt = Date.now();
-              adopt(next);
-            },
-          }),
-          "restart",
-        );
-        step("Restarting Nuko on the new build");
-      });
-      db.close();
-      NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "request")), false);
-      NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "claim-4242")), true);
-      NodeAssert.strict.equal(json(NodePath.join(root, "update", `${id}.json`)).status, "ok");
+      const clock = `${String(quietAt.getHours()).padStart(2, "0")}:${String(quietAt.getMinutes()).padStart(2, "0")}`;
+      NodeAssert.strict.deepEqual(shown, [
+        `Waiting for 2 running threads to finish (restarting at ${clock} at the latest)`,
+      ]);
+      // The update renews the pause while it waits; one it stops renewing ends by itself.
+      const { until } = json(restartPauseFile(root));
+      NodeAssert.ok(until > Date.now() && until <= Date.now() + RESTART_PAUSE_MS);
+      resumeLaunches(root);
+      NodeAssert.strict.equal(NodeFS.existsSync(restartPauseFile(root)), false);
+
       NodeAssert.strict.equal(
-        NodeFS.existsSync(NodePath.join(root, "update", `${id}.progress.json`)),
-        false,
+        await waitForIdle(root, () => {}, { quietAt: new Date(Date.now() + 20), every: 1 }),
+        "quiet time",
       );
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
@@ -760,7 +761,69 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("a thread the server would not continue keeps the switch waiting", async () => {
+NodeTest.test("the update restarts once threads finish, or at once for Update", async () => {
+  const { job, takeRequest, waitForIdle } = await import("./maintenance.ts");
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-wait-"));
+  const commit = "a".repeat(40);
+  const id = "nuko-00000000-0000-4000-8000-000000000002";
+  const later = () => new Date(Date.now() + 3_600_000);
+  try {
+    const db = await busyDatabase(root);
+    NodeFS.writeFileSync(NodePath.join(root, "update", "request"), `${id}\n${"b".repeat(40)}\n`);
+    NodeAssert.strict.equal(takeRequest(root, commit, 4242), undefined);
+    // Another commit's request stays in the mailbox for the run that installs it.
+    NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "request")), true);
+    NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "claim-4242")), false);
+
+    let checks = 0;
+    const moment = await waitForIdle(root, () => {}, {
+      quietAt: later(),
+      every: 1,
+      poll: () => {
+        checks += 1;
+        if (checks === 2)
+          db.exec("UPDATE orchestration_v2_projection_runs SET status = 'completed'");
+      },
+    });
+    NodeAssert.strict.equal(moment, "idle");
+
+    db.exec(
+      "UPDATE orchestration_v2_projection_runs SET status = 'running' WHERE thread_id = 'one'",
+    );
+    NodeFS.writeFileSync(NodePath.join(root, "update", "request"), `${id}\n${commit}\n`);
+    let adopted = false;
+    await job(root, "update", async ({ step, adopt }) => {
+      step("Test migration on a copy of the database");
+      NodeAssert.strict.equal(
+        await waitForIdle(root, step, {
+          quietAt: later(),
+          requested: () => adopted,
+          every: 1,
+          poll: () => {
+            const next = takeRequest(root, commit, 4242);
+            if (next === undefined) return;
+            adopted = true;
+            adopt(next);
+          },
+        }),
+        "requested",
+      );
+      step("Restarting Nuko on the new build");
+    });
+    db.close();
+    NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "request")), false);
+    NodeAssert.strict.equal(NodeFS.existsSync(NodePath.join(root, "update", "claim-4242")), true);
+    NodeAssert.strict.equal(json(NodePath.join(root, "update", `${id}.json`)).status, "ok");
+    NodeAssert.strict.equal(
+      NodeFS.existsSync(NodePath.join(root, "update", `${id}.progress.json`)),
+      false,
+    );
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test("Update waits for a thread the server would not continue", async () => {
   const { continuesAfterRestart, waitForIdle } = await import("./maintenance.ts");
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-optout-"));
   try {
@@ -776,20 +839,21 @@ NodeTest.test("a thread the server would not continue keeps the switch waiting",
     );
     NodeAssert.strict.equal(continuesAfterRestart(root, ["p1"]), true);
     NodeAssert.strict.equal(continuesAfterRestart(root, ["p1", "p2"]), false);
-
-    const shown = [];
-    await NodeAssert.rejects(
-      waitForIdle(root, (name) => shown.push(name), { restartAt: () => 0, every: 1, limit: 5 }),
-      /after 2 hours/,
+    NodeAssert.strict.equal(
+      await waitForIdle(root, () => {}, {
+        requested: () => true,
+        quietAt: new Date(Date.now() + 20),
+        every: 1,
+      }),
+      "quiet time",
     );
-    NodeAssert.strict.deepEqual([...new Set(shown)], ["Waiting for 2 running threads to finish"]);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
 
-NodeTest.test("a thread waiting on an approval or a secret keeps the switch waiting", async () => {
-  const { busyThreads, waitForIdle } = await import("./maintenance.ts");
+NodeTest.test("the idle check counts open background work and approvals", async () => {
+  const { busyThreads } = await import("./maintenance.ts");
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-approval-"));
   try {
     const db = await busyDatabase(root);
@@ -808,11 +872,22 @@ NodeTest.test("a thread waiting on an approval or a secret keeps the switch wait
       busyThreads(root).map((thread) => thread.waiting),
       [false, true],
     );
-    db.close();
-    await NodeAssert.rejects(
-      waitForIdle(root, () => {}, { restartAt: () => 0, every: 1, limit: 5 }),
-      /after 2 hours/,
+
+    db.exec(`UPDATE orchestration_v2_projection_runs SET status = 'completed';
+      DELETE FROM orchestration_v2_projection_turn_items;`);
+    NodeAssert.strict.deepEqual(busyThreads(root), []);
+    // A background command, monitor or subagent outlives its turn; a restart would end it.
+    db.exec(`INSERT INTO orchestration_v2_projection_provider_threads VALUES
+        ('one', '{"pendingBackgroundTasks":[{"taskId":"t1"}]}'), ('two', '{"pendingBackgroundTasks":[]}');
+      INSERT INTO orchestration_v2_projection_turn_items VALUES
+        ('three', 'subagent', 'running', '{}'), ('two', 'command_execution', 'completed', '{}');`);
+    NodeAssert.strict.deepEqual(
+      busyThreads(root).map((thread) => thread.project),
+      ["p1", "p1"],
     );
+    db.exec("UPDATE orchestration_v2_projection_threads SET deleted_at = 'now'");
+    NodeAssert.strict.deepEqual(busyThreads(root), []);
+    db.close();
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
