@@ -9,7 +9,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as TestClock from "effect/testing/TestClock";
-import { expect, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
@@ -19,6 +19,7 @@ import {
   followLinkedWorker,
   linkedReadEnded,
   makeLinkedRepairState,
+  makeLinkedWatchCursors,
   repairLinkedItems,
 } from "./linkedWorkerWatches.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
@@ -557,6 +558,45 @@ it.effect("catch-up keeps only the newest reply and folds it into a single end w
     expect(yield* bots.watches(leader.id)).toEqual([]);
   }).pipe(provideBots(orchestration));
 });
+
+it.effect("keeps a linked watch's read position when the Bot service replaces the watch", () =>
+  Effect.gen(function* () {
+    const positions: Array<number | undefined> = [];
+    const forwarding = {
+      readThread: (
+        _scope: unknown,
+        _peer: unknown,
+        input: { readonly afterPosition?: number | undefined },
+      ) => {
+        positions.push(input.afterPosition);
+        return Effect.succeed({ ...snapshot("running"), nextPosition: 42 });
+      },
+    };
+    const cursors = makeLinkedWatchCursors();
+    const follow = (watch: typeof target) =>
+      followLinkedWorker(
+        forwarding,
+        { wakeLinkedWorker: () => Effect.void },
+        scope,
+        botThreadId,
+        watch,
+        cursors.position(botThreadId, watch),
+      ).pipe(
+        Effect.tap((position) =>
+          Effect.sync(() => cursors.setPosition(botThreadId, watch, position)),
+        ),
+      );
+    const watch = { ...target, addedAt: "2026-12-03T10:00:00.000Z" };
+    yield* follow(watch);
+    // A reachability note saves the watch list again, with a new object for this watch.
+    const replaced = { ...watch, unreachableSince: 1 };
+    cursors.keepOnly([[botThreadId, replaced]]);
+    yield* follow(replaced);
+    assert.deepStrictEqual(positions, [0, 42]);
+    cursors.keepOnly([]);
+    assert.isUndefined(cursors.position(botThreadId, replaced), "a removed watch drops its cursor");
+  }),
+);
 
 it.effect("an old peer gets one cursor probe per hour across its watches", () =>
   Effect.gen(function* () {

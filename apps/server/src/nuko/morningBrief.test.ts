@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -9,16 +9,20 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import { ServerActivation } from "../serverActivation.ts";
 import { ensureOpenWorkTable } from "./openWork/openWorkStore.ts";
 import { isToolFreeThread } from "./promises/toolFree.ts";
+import { NukoGh, NukoGhError } from "./pullRequests/github.ts";
 import {
   ensureMorningBriefTable,
   morningBriefRunText,
   morningBriefText,
   nukoBriefReadsMail,
+  threadWorkLinks,
   BRIEF_MAIL_NEEDS_CLAUDE,
   withNewBuild,
 } from "./morningBrief.ts";
 import * as RoutineService from "./routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "./routines/RoutineTestkit.ts";
+
+const noPullRequests = '{"data":{"search":{"issueCount":0,"nodes":[]}}}';
 
 const run = <A, E>(
   world: ReturnType<typeof makeRoutineWorld>,
@@ -27,11 +31,14 @@ const run = <A, E>(
     E,
     RoutineService.RoutineService | ScheduledTaskService.ScheduledTaskService | SqlClient.SqlClient
   >,
+  gh: (args: ReadonlyArray<string>) => Effect.Effect<string, NukoGhError> = () =>
+    Effect.succeed(noPullRequests),
 ) =>
   body.pipe(
     Effect.provide(world.layer),
     Effect.provideService(ServerActivation, Effect.never),
     Effect.provide(SqlitePersistence.layerMemory),
+    Effect.provideService(NukoGh, { run: gh }),
   );
 
 const services = Effect.all({
@@ -199,6 +206,197 @@ it.effect("gives the run what waits on Julio, open work and each routine's last 
       yield* TestClock.adjust("1 day");
       assert.include(yield* runBrief(world, "Nothing new."), `Previous brief: ${sent}.`);
     }),
+  );
+});
+
+const mergedPr = "https://github.com/acme/app/pull/7";
+const openPr = "https://github.com/acme/app/pull/9";
+
+/** A Bot whose one running item's thread links `mergedPr`, last synced as still open. */
+const withLinkedPullRequest = (world: ReturnType<typeof makeRoutineWorld>) => {
+  const at = "2026-12-02T20:00:00.000Z";
+  const workerId = ThreadId.make("thread:w1");
+  world.addThread(workerId, {
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "acme/app",
+        number: 7,
+        url: mergedPr,
+        source: "created",
+        linkedAt: at,
+        snapshot: {
+          state: "open",
+          title: "Fix login",
+          headBranch: "fix-login",
+          baseBranch: "main",
+          isDraft: false,
+          updatedAt: at,
+          syncedAt: at,
+        },
+        stack: null,
+      },
+    ],
+  });
+  world.bot.botConfig = {
+    ...chief,
+    openWork: [
+      {
+        id: "w1",
+        title: "Fix login",
+        threadId: workerId,
+        state: "running",
+        startedAt: at,
+        changedAt: at,
+      },
+    ],
+  };
+};
+
+it.effect("shows work whose pull request merged as merged, beside the PRs open right now", () => {
+  const world = makeRoutineWorld();
+  const calls: Array<ReadonlyArray<string>> = [];
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      withLinkedPullRequest(world);
+      yield* routines.reconcile();
+      const text = yield* runBrief(world, "Done: Fix login merged.");
+      assert.include(
+        text,
+        `- Scout: "Fix login", running since 2026-12-02T20:00:00.000Z; its pull request ${mergedPr} is merged at 2026-12-03T07:45:00Z, so it is not pending`,
+      );
+      assert.include(text, "Open PRs right now (Julio's, read from GitHub at");
+      assert.include(text, `- ${openPr}, ready (checks passed)`);
+      assert.notInclude(text, "Add search", "titles others can edit stay out of the prompt");
+      assert.notInclude(text, `${mergedPr} is open`);
+      assert.include(text, "Work whose pull request is merged or closed is not pending.");
+      assert.deepStrictEqual(calls.at(-1), [
+        "pr",
+        "view",
+        mergedPr,
+        "--json",
+        "state,mergedAt,closedAt",
+      ]);
+    }),
+    (args) => {
+      calls.push(args);
+      return Effect.succeed(
+        args[0] === "pr"
+          ? '{"state":"MERGED","mergedAt":"2026-12-03T07:45:00Z","closedAt":"2026-12-03T07:45:00Z"}'
+          : JSON.stringify({
+              data: {
+                search: {
+                  issueCount: 1,
+                  nodes: [
+                    {
+                      url: openPr,
+                      title: "Add search",
+                      isDraft: false,
+                      mergeable: "MERGEABLE",
+                      reviewDecision: "",
+                      updatedAt: "2026-12-03T07:00:00Z",
+                      repository: { nameWithOwner: "acme/app" },
+                      commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+                    },
+                  ],
+                },
+              },
+            }),
+      );
+    },
+  );
+});
+
+it("checks the pull requests a thread shows, never one it unlinked", () => {
+  const ref = (number: number) => ({
+    projectId: ProjectId.make("project:acme"),
+    repository: "acme/app",
+    number,
+    url: `https://github.com/acme/app/pull/${number}`,
+  });
+  const link = (number: number, source: "created" | "stack-dismissed") => ({
+    host: "github.com",
+    repository: "acme/app",
+    number,
+    // An unlink keeps the URL it was linked through.
+    url: `https://github.com/acme/app/pull/${number}${source === "stack-dismissed" ? "/files" : ""}`,
+    source,
+    linkedAt: "2026-12-02T20:00:00.000Z",
+    snapshot: null,
+    stack: null,
+  });
+  const urls = (thread: Parameters<typeof threadWorkLinks>[0]) =>
+    threadWorkLinks(thread).map((pr) => pr.url);
+  assert.deepStrictEqual(
+    urls({ pullRequests: [link(7, "stack-dismissed")], branchPullRequest: ref(7) }),
+    [],
+    "an unlinked branch pull request stays unlinked",
+  );
+  assert.deepStrictEqual(urls({ pullRequests: [], branchPullRequest: ref(8) }), [ref(8).url]);
+  assert.deepStrictEqual(urls({ pullRequests: [link(9, "created")], branchPullRequest: ref(8) }), [
+    link(9, "created").url,
+  ]);
+  assert.deepStrictEqual(urls({ linkedPullRequest: ref(5) }), [ref(5).url]);
+});
+
+it.effect("says on a Gap line that open pull requests could not be read when gh fails", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      withLinkedPullRequest(world);
+      yield* routines.reconcile();
+      const text = yield* runBrief(world, "");
+      assert.include(text, "Open PRs right now: could not be read (gh failed: not logged in).");
+      assert.include(
+        text,
+        `its pull request ${mergedPr} is open (GitHub could not be read; this is the thread's last sync)`,
+      );
+      assert.include(
+        morningBriefText({ kind: "nothing", text: "" }, text),
+        "Gap: open pull requests could not be read (gh failed: not logged in)",
+      );
+    }),
+    () => Effect.fail(new NukoGhError({ message: "gh failed: not logged in" })),
+  );
+});
+
+it("labels each routine result with its age and leaves out heartbeat status the previous brief had", () => {
+  const routine = (title: string, at: string, heartbeat = true) => ({
+    bot: "Nico",
+    title,
+    paused: false,
+    note: null,
+    lastResult: { kind: "attention" as const, text: "PR #240 is still pending.", at },
+    waitsSince: null,
+    heartbeat,
+  });
+  const text = morningBriefRunText({
+    now: "2026-12-03T08:00:00.000Z",
+    since: "2026-12-02T08:00:00.000Z",
+    bots: [],
+    routines: [
+      routine("Heartbeat", "2026-12-02T07:00:00.000Z"),
+      routine("PR queue", "2026-12-03T05:00:00.000Z"),
+      routine("Backups", "2026-12-01T08:00:00.000Z", false),
+    ],
+    lastNight: null,
+  });
+  assert.include(
+    text,
+    '- Nico: "Heartbeat", last result at 2026-12-02T07:00:00.000Z (25 h old): attention, text left out: the previous brief already had it',
+  );
+  assert.include(
+    text,
+    '- Nico: "PR queue", last result at 2026-12-03T05:00:00.000Z (3 h old): attention, "PR #240 is still pending."',
+  );
+  assert.include(
+    text,
+    '- Nico: "Backups", last result at 2026-12-01T08:00:00.000Z (2 days old): attention, "PR #240 is still pending."',
+    "only a heartbeat's old status is left out",
   );
 });
 

@@ -659,6 +659,46 @@ it.effect("the reactor delivers the end when the delegated task's turn item comp
   }).pipe(provideBots(orchestration));
 });
 
+it.effect(
+  "the reactor retries a held end whose wake failed and delivers it once, without a restart",
+  () => {
+    const { orchestration, leader, worker, record } = setupWorker();
+    worker.pendingBackgroundTasks = [];
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const reactorLayer = BotWake.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            orchestration.layer,
+            MilestoneHub.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+          ),
+        ),
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* (yield* BotWake.BotWakeReactor).start();
+          yield* TestClock.adjust(0);
+          orchestration.onSend.failures = 1;
+          const ended = yield* record(1, "julio");
+          yield* bots.handleMilestone(ended);
+          assert.lengthOf(orchestration.sent, 0, "the live wake failed");
+          // The 5 s loop rechecks only timed delegated ends; this one waits for the stale scan.
+          yield* TestClock.adjust("10 seconds");
+          assert.lengthOf(orchestration.sent, 0);
+          yield* TestClock.adjust("30 seconds");
+          assert.deepStrictEqual(
+            orchestration.sent.map(({ commandId }) => commandId),
+            [`bot-wake:run:${ended.runId}:${leader.id}`],
+          );
+          yield* TestClock.adjust("2 minutes");
+          assert.lengthOf(orchestration.sent, 1, "delivered once");
+        }).pipe(Effect.provide(reactorLayer)),
+      );
+    }).pipe(provideBots(orchestration));
+  },
+);
+
 const restartTestServices = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-bot-recovery-",
 }).pipe(
@@ -1119,7 +1159,7 @@ it.effect(
         yield* recoverEnds(bots);
         assert.lengthOf(orchestration.sent, 0);
         yield* TestClock.adjust("30 seconds");
-        yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true), true);
+        yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true), "retry");
         yield* recoverEnds(bots);
         assert.lengthOf(orchestration.sent, 1);
       }).pipe(Effect.provide(Layer.fresh(layer)));
@@ -1359,7 +1399,7 @@ it.effect.each(["mailbox steer", "sibling follow-up", "slow live offer"] as cons
 
       if (scenario === "slow live offer") {
         yield* TestClock.adjust("40 seconds");
-        yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true), true);
+        yield* bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true), "retry");
         yield* releaseWorkerEnd(bots, worker.id);
         assert.lengthOf(orchestration.sent, 0, "a live dispatch can still accept the offer");
       }

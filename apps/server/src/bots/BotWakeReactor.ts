@@ -143,8 +143,15 @@ const make = Effect.gen(function* () {
     yield* forkParked(
       Effect.forever(
         Effect.sleep("5 seconds").pipe(
-          Effect.andThen(bots.recoverWorkerEnds(applyWorkerEnd, true)),
+          Effect.andThen(bots.recoverWorkerEnds(applyWorkerEnd, "retry")),
           Effect.andThen(bots.flushWorkerReplies()),
+        ),
+      ),
+    );
+    yield* forkParked(
+      Effect.forever(
+        Effect.sleep(BotService.WORKER_END_RETRY_AFTER_MS).pipe(
+          Effect.andThen(bots.recoverWorkerEnds(applyWorkerEnd, "stale")),
         ),
       ),
     );

@@ -176,7 +176,7 @@ it.effect(
       });
       yield* completeWorker({ ...worker, run: next }, "healthy-stage");
       expect(yield* store.get(threadId)).toMatchObject({ runId: next.id, held: 0 });
-      expect(yield* store.all).toEqual([{ threadId }]);
+      expect((yield* store.all).map((row) => row.threadId)).toEqual([threadId]);
     }).pipe(Effect.provide(runtime)),
 );
 

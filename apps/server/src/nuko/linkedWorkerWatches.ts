@@ -375,6 +375,39 @@ export const repairLinkedItems = Effect.fn("Nuko.repairLinkedItems")(function* (
   );
 });
 
+/**
+ * Read positions per Bot and linked thread. Keyed by ids, not by watch object: the Bot service
+ * replaces a watch object whenever it saves one (a reachability note, for example).
+ */
+export const makeLinkedWatchCursors = () => {
+  const cursors = new Map<string, { position?: number; completed?: { ordinal: number } }>();
+  const key = (botThreadId: ThreadId, watch: ThreadWatch) =>
+    JSON.stringify([botThreadId, watch.environmentId, watch.threadId]);
+  const entry = (botThreadId: ThreadId, watch: ThreadWatch) => {
+    const id = key(botThreadId, watch);
+    const found = cursors.get(id) ?? {};
+    cursors.set(id, found);
+    return found;
+  };
+  return {
+    position: (botThreadId: ThreadId, watch: ThreadWatch) =>
+      cursors.get(key(botThreadId, watch))?.position,
+    setPosition: (botThreadId: ThreadId, watch: ThreadWatch, position: number) => {
+      entry(botThreadId, watch).position = position;
+    },
+    completed: (botThreadId: ThreadId, watch: ThreadWatch) =>
+      cursors.get(key(botThreadId, watch))?.completed,
+    setCompleted: (botThreadId: ThreadId, watch: ThreadWatch, completed: { ordinal: number }) => {
+      entry(botThreadId, watch).completed = completed;
+    },
+    /** Drops the cursors of watches no longer listed. */
+    keepOnly: (watched: ReadonlyArray<readonly [ThreadId, ThreadWatch]>) => {
+      const live = new Set(watched.map(([botThreadId, watch]) => key(botThreadId, watch)));
+      for (const id of cursors.keys()) if (!live.has(id)) cursors.delete(id);
+    },
+  };
+};
+
 const watchRetryKey = (watch: ThreadWatch, botThreadId: ThreadId) =>
   JSON.stringify([watch.environmentId, watch.threadId, botThreadId, watch.runId]);
 const unreadableKey = (watch: ThreadWatch & { readonly addedAt: string }, botThreadId: ThreadId) =>
@@ -403,13 +436,23 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const launches = yield* linkedWorkerLaunches(forwarding, bots, links, openWork);
       const retries = new Map<string, { since: number; delay: number; next: number }>();
       const readWithCursor = makeWorkerReplyCursor();
-      const positions = new WeakMap<ThreadWatch, number>();
-      const completedRuns = new WeakMap<ThreadWatch, { ordinal: number }>();
+      const cursors = makeLinkedWatchCursors();
+      // Watches whose last pass failed: logged once until a pass succeeds, not every 5 s.
+      const failing = new Set<string>();
       const refresh = Effect.gen(function* () {
         const retryKeys = new Set<string>();
         const environmentId = yield* environment.getEnvironmentId;
         yield* launches.refresh(environmentId);
         const watches = yield* bots.linkedWatches;
+        cursors.keepOnly(
+          [...watches].flatMap(([botThreadId, targets]) =>
+            targets.flatMap((target) =>
+              target.environmentId !== undefined && "threadId" in target
+                ? [[botThreadId, { ...target, environmentId: target.environmentId }] as const]
+                : [],
+            ),
+          ),
+        );
         yield* Effect.forEach(
           watches,
           ([botThreadId, targets]) =>
@@ -438,17 +481,20 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       watch.threadId,
                     );
                     const checked = {
-                      ordinal: Math.max(status.ordinal, completedRuns.get(watch)?.ordinal ?? 0),
+                      ordinal: Math.max(
+                        status.ordinal,
+                        cursors.completed(botThreadId, watch)?.ordinal ?? 0,
+                      ),
                       pending: status.pending,
                     };
-                    completedRuns.set(watch, checked);
+                    cursors.setCompleted(botThreadId, watch, checked);
                     yield* followLinkedWorker(
                       forwarding,
                       bots,
                       scope,
                       botThreadId,
                       watch,
-                      positions.get(watch),
+                      cursors.position(botThreadId, watch),
                       openWork,
                       (pendingRequestCount) =>
                         Effect.gen(function* () {
@@ -490,7 +536,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       Effect.tap(
                         Effect.fn("Nuko.recordLinkedWorkerRead")(function* (position) {
                           retries.delete(retryKey);
-                          positions.set(watch, position);
+                          cursors.setPosition(botThreadId, watch, position);
                           if (watch.unreachableSince !== undefined) {
                             yield* bots.noteLinkedReachability(botThreadId, watch, undefined);
                           }
@@ -574,16 +620,31 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       watch.environmentId,
                       watch.threadId,
                     ),
-                    Effect.ignore,
+                    Effect.matchCauseEffect({
+                      onSuccess: () =>
+                        Effect.sync(() => failing.delete(watchRetryKey(watch, botThreadId))),
+                      onFailure: (cause) => {
+                        const key = watchRetryKey(watch, botThreadId);
+                        if (failing.has(key)) return Effect.void;
+                        failing.add(key);
+                        return Effect.logWarning("A linked worker watch pass failed.", {
+                          botThreadId,
+                          environmentId: watch.environmentId,
+                          threadId: watch.threadId,
+                          cause,
+                        });
+                      },
+                    }),
                   ),
                 { concurrency: 4, discard: true },
               );
-            }).pipe(Effect.ignore),
+            }).pipe(Effect.ignoreCause({ log: true })),
           { concurrency: 4, discard: true },
         );
         for (const key of retries.keys()) {
           if (!retryKeys.has(key)) retries.delete(key);
         }
+        for (const key of failing) if (!retryKeys.has(key)) failing.delete(key);
       });
       yield* Effect.forever(
         Effect.andThen(Effect.sleep(LINKED_WORKER_WATCH_INTERVAL), refresh),
