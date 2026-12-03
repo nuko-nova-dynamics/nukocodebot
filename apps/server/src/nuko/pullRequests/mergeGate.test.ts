@@ -6,8 +6,9 @@ import {
   classifyOpenPullRequest,
   parseOpenPullRequests,
   parseMergePolicy,
+  parseMergePolicyTree,
   parsePullRequestFiles,
-  parsePullRequestView,
+  parsePullRequestQuery,
 } from "./github.ts";
 import { type MergeGateInput, nukoMergeGate, nukoSensitiveArea } from "./mergeGate.ts";
 
@@ -31,7 +32,9 @@ const lowRisk: MergeGateInput = {
   codexApproved: true,
   reviewedSha: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
   reviewedBase: "main",
-  openFindings: 0,
+  reviewRound: 1,
+  openBlockers: 0,
+  openShould: 0,
   proof: {
     checks: [{ name: "vp run check:changed", result: "passed" }],
     screenshots: ["https://github.com/user-attachments/assets/footer-before-after.png"],
@@ -53,7 +56,18 @@ describe("nukoMergeGate", () => {
     ["production config", "fly.toml"],
     ["production config", ".env.production"],
     ["auth", "apps/server/src/provider/CodexChatGptAuth.ts"],
-    ["auth", "apps/server/src/threadAccess.ts"],
+    ["auth", "apps/server/src/auth/RpcAuthorization.ts"],
+    ["auth", "apps/desktop/src/linuxSecretStorage.ts"],
+    ["auth", "apps/web/src/components/LoginForm.tsx"],
+    ["database schema", "apps/server/src/persistence/Migrations.ts"],
+    ["database schema", "db/0042_saved_cards.sql"],
+    ["database schema", "prisma/schema.prisma"],
+    ["DNS", "zones/acme.test.zone"],
+    ["production config", "Dockerfile"],
+    ["production config", "deploy/relay.yml"],
+    ["production config", "infra/relay/main.tf"],
+    ["production config", "apps/server/t3.service"],
+    ["production config", ".github/nuko-merge.json"],
     ["production config", ".github/actions/mobile-build/action.yml"],
     ["production config", "apps/mobile/app.config.ts"],
     ["production config", "apps/mobile/app.json"],
@@ -67,8 +81,10 @@ describe("nukoMergeGate", () => {
     expect(result.sensitive).toEqual([{ path, area }]);
   });
 
-  it("waits for Julio on open findings, a missing approval, red checks or a large diff", () => {
-    expect(nukoMergeGate({ ...lowRisk, openFindings: 1 }).autoMerge).toBe(false);
+  it("waits for Julio on an open blocker, a missing approval, red checks or a large diff", () => {
+    expect(nukoMergeGate({ ...lowRisk, openBlockers: 1 }).reasons).toEqual([
+      "1 blocker finding(s) are still open.",
+    ]);
     expect(nukoMergeGate({ ...lowRisk, codexApproved: false }).autoMerge).toBe(false);
     expect(
       nukoMergeGate({ ...lowRisk, checks: [{ name: "Test", outcome: "FAILURE" }] }).reasons,
@@ -195,6 +211,34 @@ describe("nukoMergeGate", () => {
     ]);
   });
 
+  it("gives should findings one fix round, and lets round 2 hold a merge only on a blocker", () => {
+    expect(nukoMergeGate({ ...lowRisk, openShould: 2 }).reasons).toEqual([
+      "2 should finding(s) from round 1 are still open: fix them once, then have round 2 verify the fixes.",
+    ]);
+    expect(nukoMergeGate({ ...lowRisk, reviewRound: 2, openShould: 2 }).autoMerge).toBe(true);
+    expect(nukoMergeGate({ ...lowRisk, reviewRound: 2, openBlockers: 1 }).reasons).toEqual([
+      "1 blocker finding(s) are still open.",
+    ]);
+  });
+
+  it("leaves ordinary code whose names hold common words alone", () => {
+    for (const path of [
+      "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "packages/contracts/src/OrchestrationV2DomainEvent.ts",
+      "packages/effect-acp/src/schema.ts",
+      "apps/web/src/lib/chunkReloadGuard.ts",
+      "apps/server/src/orchestration-v2/restartPolicy.ts",
+      "apps/web/src/env.ts",
+      "apps/server/src/provider/managedRelease.ts",
+      "apps/server/src/git/sharedCheckoutGuard.ts",
+      "apps/mobile/src/lib/designTokens.ts",
+      "apps/server/src/assets/AssetAccess.ts",
+      "apps/web/src/components/settings/SubscriptionList.tsx",
+    ]) {
+      expect(nukoSensitiveArea(path), path).toBeNull();
+    }
+  });
+
   it("leaves ordinary UI and docs paths alone", () => {
     expect(nukoSensitiveArea("apps/web/src/components/chat/Composer.tsx")).toBeNull();
     expect(nukoSensitiveArea("docs/user/bots.md")).toBeNull();
@@ -272,27 +316,120 @@ describe("GitHub reads", () => {
     ]);
   });
 
-  it("reads checks from check runs and commit statuses", () => {
-    const facts = parsePullRequestView(
+  it("reads a pull request, its base commit's checks and the policy from GitHub's answers", () => {
+    const facts = parsePullRequestQuery(
       JSON.stringify({
-        url: "https://github.com/acme/app/pull/7",
-        title: "Fix footer links",
-        state: "OPEN",
-        isDraft: false,
-        mergeable: "MERGEABLE",
-        changedFiles: 1,
-        statusCheckRollup: [
-          { __typename: "CheckRun", name: "Test", status: "COMPLETED", conclusion: "SUCCESS" },
-          { __typename: "CheckRun", name: "Lint", status: "IN_PROGRESS", conclusion: "" },
-          { __typename: "StatusContext", context: "vercel", state: "SUCCESS" },
-        ],
+        data: {
+          repository: {
+            defaultBranchRef: { name: "main" },
+            pullRequest: {
+              url: "https://github.com/acme/app/pull/7",
+              title: "Fix footer links",
+              state: "OPEN",
+              isDraft: false,
+              mergeable: "MERGEABLE",
+              headRefOid: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
+              baseRefName: "main",
+              changedFiles: 1,
+              isMergeQueueEnabled: false,
+              baseRef: {
+                target: {
+                  oid: "a".repeat(40),
+                  checkSuites: { nodes: [{ checkRuns: { totalCount: 0 } }] },
+                  status: { contexts: [{ state: "SUCCESS" }] },
+                },
+              },
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      statusCheckRollup: {
+                        contexts: {
+                          pageInfo: { hasNextPage: false },
+                          nodes: [
+                            {
+                              __typename: "CheckRun",
+                              name: "Test",
+                              status: "COMPLETED",
+                              conclusion: "SUCCESS",
+                            },
+                            {
+                              __typename: "CheckRun",
+                              name: "Lint",
+                              status: "IN_PROGRESS",
+                              conclusion: null,
+                            },
+                            { __typename: "StatusContext", context: "vercel", state: "SUCCESS" },
+                          ],
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
       }),
     );
-    expect(facts.checks).toEqual([
-      { name: "Test", outcome: "SUCCESS" },
-      { name: "Lint", outcome: "IN_PROGRESS" },
-      { name: "vercel", outcome: "SUCCESS" },
-    ]);
+    expect(facts).toEqual({
+      url: "https://github.com/acme/app/pull/7",
+      title: "Fix footer links",
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      headSha: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
+      baseRef: "main",
+      baseSha: "a".repeat(40),
+      changedFiles: 1,
+      checks: [
+        { name: "Test", outcome: "SUCCESS" },
+        { name: "Lint", outcome: "IN_PROGRESS" },
+        { name: "vercel", outcome: "SUCCESS" },
+      ],
+      defaultBranch: "main",
+      mergeQueue: false,
+      baseReports: 1,
+    });
+    // A deleted base and an unread merge queue are unknowns; checks past the first page fail.
+    const sparse = parsePullRequestQuery(
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              baseRef: null,
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      statusCheckRollup: {
+                        contexts: { pageInfo: { hasNextPage: true }, nodes: [] },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      }),
+    );
+    expect(sparse).toMatchObject({ baseSha: "", baseReports: null, mergeQueue: null });
+    expect(sparse.checks).toEqual([{ name: "checks past the first 100", outcome: "unlisted" }]);
+
+    const tree = (entry: Record<string, unknown>) =>
+      JSON.stringify({ data: { repository: { object: { entries: [entry] } } } });
+    const policy = { object: { text: '{"localChecks":["vp run check:changed"]}' } };
+    expect(
+      parseMergePolicyTree(tree({ name: "nuko-merge.json", type: "blob", mode: 33188, ...policy })),
+    ).toEqual(["vp run check:changed"]);
+    // A symlink is a blob with another mode: never followed.
+    expect(
+      parseMergePolicyTree(tree({ name: "nuko-merge.json", type: "blob", mode: 40960, ...policy })),
+    ).toBeNull();
+    expect(parseMergePolicyTree(JSON.stringify({ data: { repository: { object: null } } }))).toBe(
+      null,
+    );
   });
 
   it("sorts open pull requests into working, ready and blocked", () => {

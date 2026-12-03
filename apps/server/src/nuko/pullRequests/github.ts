@@ -71,6 +71,9 @@ export interface PullRequestFacts {
 }
 
 const MERGE_POLICY_NAME = "nuko-merge.json";
+// A regular file (git mode 100644); the policy is never read through a symlink.
+const REGULAR_FILE_MODE = 0o100644;
+const CHECKS_PAGE = 100;
 
 /** `{ "localChecks": ["vp run check:changed"] }`; anything else counts as no policy. */
 export const parseMergePolicy = (content: string): ReadonlyArray<string> | null => {
@@ -86,8 +89,28 @@ export const parseMergePolicy = (content: string): ReadonlyArray<string> | null 
   }
 };
 
-const PR_VIEW_FIELDS =
-  "url,title,state,isDraft,mergeable,headRefOid,baseRefName,changedFiles,statusCheckRollup";
+// One snapshot: the base branch's commit and its checks; the merge policy is read at that commit
+// next, so anything that lands on the base after it, a new policy included, shows as a moved base.
+const FACTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      url title state isDraft mergeable headRefOid baseRefName changedFiles isMergeQueueEnabled
+      baseRef { target { oid ... on Commit {
+        checkSuites(first: 100) { nodes { checkRuns { totalCount } } }
+        status { contexts { state } }
+      } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: ${CHECKS_PAGE}) {
+        pageInfo { hasNextPage }
+        nodes {
+          __typename
+          ... on CheckRun { name status conclusion }
+          ... on StatusContext { context state }
+        }
+      } } } } }
+    }
+  }
+}`;
 
 /** A check run's conclusion once it completed, else its status; a commit status's state. */
 const checkOutcome = (check: Record<string, unknown>) => {
@@ -97,23 +120,66 @@ const checkOutcome = (check: Record<string, unknown>) => {
   return status === "COMPLETED" ? text(check.conclusion) || "unknown" : status || "pending";
 };
 
-export const parsePullRequestView = (stdout: string) => {
-  const view = record(JSON.parse(stdout) as unknown);
-  const checks = Array.isArray(view.statusCheckRollup) ? view.statusCheckRollup.map(record) : [];
+const list = (value: unknown) => (Array.isArray(value) ? value.map(record) : []);
+
+/** Everything the facts need except the file list and Actions settings, from FACTS_QUERY. */
+export const parsePullRequestQuery = (stdout: string) => {
+  const repository = record(record(record(JSON.parse(stdout) as unknown).data).repository);
+  const pull = record(repository.pullRequest);
+  const target = record(record(pull.baseRef).target);
+  const baseSha = /^[0-9a-f]{40}$/i.test(text(target.oid)) ? text(target.oid) : "";
+  const rollup = record(
+    record(record(list(record(pull.commits).nodes)[0]).commit).statusCheckRollup,
+  );
+  const contexts = record(rollup.contexts);
+  const checks = list(contexts.nodes).map((check) => ({
+    name: text(check.name) || text(check.context) || "check",
+    outcome: checkOutcome(check),
+  }));
+  // A check past the first page is unseen, so it counts as not passed rather than as passing.
+  if (record(contexts.pageInfo).hasNextPage === true) {
+    checks.push({ name: `checks past the first ${CHECKS_PAGE}`, outcome: "unlisted" });
+  }
+  // Check runs and commit statuses on the base commit: CI outside Actions reports as these.
+  const baseReports =
+    baseSha === ""
+      ? null
+      : list(record(target.checkSuites).nodes).reduce(
+          (sum, suite) => sum + count(record(suite.checkRuns).totalCount),
+          0,
+        ) + list(record(target.status).contexts).length;
   return {
-    url: text(view.url),
-    title: text(view.title),
-    state: text(view.state) || "unknown",
-    isDraft: view.isDraft === true,
-    mergeable: text(view.mergeable) || "UNKNOWN",
-    headSha: text(view.headRefOid),
-    baseRef: text(view.baseRefName),
-    changedFiles: count(view.changedFiles),
-    checks: checks.map((check) => ({
-      name: text(check.name) || text(check.context) || "check",
-      outcome: checkOutcome(check),
-    })),
+    url: text(pull.url),
+    title: text(pull.title),
+    state: text(pull.state) || "unknown",
+    isDraft: pull.isDraft === true,
+    mergeable: text(pull.mergeable) || "UNKNOWN",
+    headSha: text(pull.headRefOid),
+    baseRef: text(pull.baseRefName),
+    baseSha,
+    changedFiles: count(pull.changedFiles),
+    checks,
+    defaultBranch: text(record(repository.defaultBranchRef).name),
+    mergeQueue: typeof pull.isMergeQueueEnabled === "boolean" ? pull.isMergeQueueEnabled : null,
+    baseReports,
   };
+};
+
+// `object` answers null for a missing path, where `Commit.file` fails the whole query.
+const POLICY_QUERY = `query($owner: String!, $repo: String!, $expression: String!) {
+  repository(owner: $owner, name: $repo) {
+    object(expression: $expression) { ... on Tree { entries { name type mode object { ... on Blob { text } } } } }
+  }
+}`;
+
+/** The local checks in `.github`'s tree, from POLICY_QUERY; null when it has no policy. */
+export const parseMergePolicyTree = (stdout: string): ReadonlyArray<string> | null => {
+  const tree = record(record(record(record(JSON.parse(stdout) as unknown).data).repository).object);
+  const entry = list(tree.entries).find(
+    (item) =>
+      item.name === MERGE_POLICY_NAME && item.type === "blob" && item.mode === REGULAR_FILE_MODE,
+  );
+  return entry === undefined ? null : parseMergePolicy(text(record(entry.object).text));
 };
 
 /** The REST file list, pages slurped: it names where a renamed file came from. */
@@ -143,30 +209,62 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   }
   const [, owner, repo, number] = match;
   const gh = yield* NukoGh;
-  const view = yield* gh.run(["pr", "view", url, "--json", PR_VIEW_FIELDS]).pipe(
-    Effect.flatMap((stdout) =>
-      Effect.try({
-        try: () => parsePullRequestView(stdout),
-        catch: readFailed("gh returned a pull request Nuko could not read."),
-      }),
-    ),
-  );
-  // Read first, and the base's checks and merge policy at this commit: anything that lands on the
-  // base after it, a new policy included, shows as a moved base after the merge.
-  const baseSha = yield* gh
+  const query = gh
     .run([
       "api",
-      `repos/${owner}/${repo}/branches/${encodeURIComponent(view.baseRef)}`,
-      "--jq",
-      ".commit.sha",
+      "graphql",
+      "-f",
+      `query=${FACTS_QUERY}`,
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `repo=${repo}`,
+      "-F",
+      `number=${number}`,
     ])
     .pipe(
-      Effect.map((stdout) => stdout.trim()),
-      Effect.map((sha) => (/^[0-9a-f]{40}$/i.test(sha) ? sha : "")),
-      Effect.orElseSucceed(() => ""),
+      Effect.flatMap((stdout) =>
+        Effect.try({
+          try: () => parsePullRequestQuery(stdout),
+          catch: readFailed("gh returned a pull request Nuko could not read."),
+        }),
+      ),
     );
-  const baseAt = baseSha === "" ? encodeURIComponent(view.baseRef) : baseSha;
-  const files = yield* gh
+  // Read from the base commit's tree, so the pull request under review cannot write its own
+  // policy, and as a regular file, never through a symlink pointing outside .github/.
+  const localChecksPolicy = (baseSha: string) =>
+    baseSha === ""
+      ? Effect.succeed(null)
+      : gh
+          .run([
+            "api",
+            "graphql",
+            "-f",
+            `query=${POLICY_QUERY}`,
+            "-f",
+            `owner=${owner}`,
+            "-f",
+            `repo=${repo}`,
+            "-f",
+            `expression=${baseSha}:.github`,
+          ])
+          .pipe(
+            Effect.flatMap((stdout) =>
+              Effect.try({
+                try: () => parseMergePolicyTree(stdout),
+                catch: readFailed("gh returned a merge policy Nuko could not read."),
+              }),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
+  const withPolicy = query.pipe(
+    Effect.flatMap((facts) =>
+      localChecksPolicy(facts.baseSha).pipe(
+        Effect.map((policy) => ({ ...facts, localChecksPolicy: policy })),
+      ),
+    ),
+  );
+  const files = gh
     .run([
       "api",
       "--paginate",
@@ -182,96 +280,30 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
       ),
     );
   // A repository with Actions turned off has workflow files that never run (Nuko's own repository).
-  const actionsEnabled = gh
-    .run(["api", `repos/${owner}/${repo}/actions/permissions`, "--jq", ".enabled"])
-    .pipe(Effect.map((stdout) => stdout.trim() === "true"));
   const activeWorkflows = gh
-    .run([
-      "api",
-      `repos/${owner}/${repo}/actions/workflows?per_page=100`,
-      "--jq",
-      '[.workflows[] | select(.state == "active")] | length',
-    ])
-    .pipe(Effect.map((stdout) => Number(stdout.trim())));
-  // CI outside Actions reports as checks or statuses; a base branch with none has never had any.
-  const baseReports = Effect.all([
-    gh.run(["api", `repos/${owner}/${repo}/commits/${baseAt}/check-runs`, "--jq", ".total_count"]),
-    gh.run(["api", `repos/${owner}/${repo}/commits/${baseAt}/status`, "--jq", ".total_count"]),
-  ]).pipe(Effect.map((counts) => counts.map((count) => Number(count.trim()))));
-  const repositoryHasCi = yield* Effect.all([
-    actionsEnabled.pipe(
-      Effect.flatMap((enabled) => (enabled ? activeWorkflows : Effect.succeed(0))),
-    ),
-    baseReports,
-  ]).pipe(
-    Effect.map(([workflows, reports]): boolean | null => {
-      const counts = [workflows, ...reports];
-      if (counts.some((count) => !Number.isFinite(count))) return null;
-      return counts.some((count) => count > 0);
-    }),
-    Effect.orElseSucceed(() => null),
-  );
-  const defaultBranch = yield* gh
-    .run(["api", `repos/${owner}/${repo}`, "--jq", ".default_branch"])
+    .run(["api", `repos/${owner}/${repo}/actions/permissions`, "--jq", ".enabled"])
     .pipe(
-      Effect.map((stdout) => stdout.trim()),
-      Effect.orElseSucceed(() => ""),
-    );
-  // Read from the base branch, so the pull request under review cannot write its own policy.
-  // Read from the base branch's tree as a regular file: the contents API follows a symlink, which a
-  // pull request could point at a file outside .github/.
-  const localChecksPolicy = yield* gh
-    .run([
-      "api",
-      `repos/${owner}/${repo}/git/trees/${encodeURIComponent(`${baseSha === "" ? `refs/heads/${view.baseRef}` : baseSha}:.github`)}`,
-      "--jq",
-      `.tree[] | select(.path == "${MERGE_POLICY_NAME}" and .type == "blob" and .mode == "100644") | .sha`,
-    ])
-    .pipe(
-      Effect.map((stdout) => stdout.trim()),
-      Effect.flatMap((sha) =>
-        /^[0-9a-f]{40}$/.test(sha)
+      Effect.flatMap((enabled) =>
+        enabled.trim() === "true"
           ? gh.run([
               "api",
-              `repos/${owner}/${repo}/git/blobs/${sha}`,
-              "-H",
-              "Accept: application/vnd.github.raw+json",
+              `repos/${owner}/${repo}/actions/workflows?per_page=100`,
+              "--jq",
+              '[.workflows[] | select(.state == "active")] | length',
             ])
-          : Effect.succeed(""),
+          : Effect.succeed("0"),
       ),
-      Effect.map(parseMergePolicy),
-      Effect.orElseSucceed(() => null),
+      Effect.map((stdout) => Number(stdout.trim())),
+      Effect.orElseSucceed(() => Number.NaN),
     );
-  const mergeQueue = yield* gh
-    .run([
-      "api",
-      "graphql",
-      "-f",
-      `query=query($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { mergeQueue(branch: $branch) { id } } }`,
-      "-F",
-      `owner=${owner}`,
-      "-F",
-      `repo=${repo}`,
-      "-F",
-      `branch=${view.baseRef}`,
-      "--jq",
-      ".data.repository.mergeQueue != null",
-    ])
-    .pipe(
-      Effect.map((stdout): boolean | null =>
-        stdout.trim() === "true" ? true : stdout.trim() === "false" ? false : null,
-      ),
-      Effect.orElseSucceed(() => null),
-    );
-  return {
-    ...view,
-    baseSha,
-    files,
-    repositoryHasCi,
-    defaultBranch,
-    mergeQueue,
-    localChecksPolicy,
-  } satisfies PullRequestFacts;
+  const [facts, changed, workflows] = yield* Effect.all([withPolicy, files, activeWorkflows], {
+    concurrency: "unbounded",
+  });
+  const { baseReports, ...view } = facts;
+  // A base branch with no check or status has never had CI outside Actions.
+  const repositoryHasCi =
+    baseReports === null || !Number.isFinite(workflows) ? null : workflows > 0 || baseReports > 0;
+  return { ...view, files: changed, repositoryHasCi } satisfies PullRequestFacts;
 });
 
 export type OpenPullRequestState = "working" | "ready" | "blocked";

@@ -13,33 +13,59 @@ const LANDED = "c".repeat(40);
 const MERGE = "d".repeat(40);
 const HEAD = "3f2a9c1d0e4b5a6978877665544332211aabbccd";
 
-const view = JSON.stringify({
-  url: "https://github.com/acme/web/pull/88",
-  title: "Add saved cards",
-  state: "OPEN",
-  isDraft: false,
-  mergeable: "MERGEABLE",
-  headRefOid: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
-  baseRefName: "main",
-  changedFiles: 1,
-  statusCheckRollup: [
-    { __typename: "CheckRun", name: "Test", status: "COMPLETED", conclusion: "SUCCESS" },
-  ],
+const facts = JSON.stringify({
+  data: {
+    repository: {
+      defaultBranchRef: { name: "main" },
+      pullRequest: {
+        url: "https://github.com/acme/web/pull/88",
+        title: "Add saved cards",
+        state: "OPEN",
+        isDraft: false,
+        mergeable: "MERGEABLE",
+        headRefOid: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
+        baseRefName: "main",
+        changedFiles: 1,
+        isMergeQueueEnabled: false,
+        baseRef: { target: { oid: BASE, checkSuites: { nodes: [] }, status: null } },
+        commits: {
+          nodes: [
+            {
+              commit: {
+                statusCheckRollup: {
+                  contexts: {
+                    pageInfo: { hasNextPage: false },
+                    nodes: [
+                      {
+                        __typename: "CheckRun",
+                        name: "Test",
+                        status: "COMPLETED",
+                        conclusion: "SUCCESS",
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  },
 });
 
 /** Answers `gh` like GitHub would for one pull request that changes `path`. */
 const answers = (path: string) => (args: ReadonlyArray<string>) => {
-  if (args[0] === "pr") return view;
-  if (args[1] === "graphql") return "false\n";
+  if (args[1] === "graphql") {
+    return args.some((arg) => arg.startsWith("expression="))
+      ? JSON.stringify({ data: { repository: { object: null } } })
+      : facts;
+  }
   const endpoint = args.find((arg) => arg.startsWith("repos/")) ?? "";
   if (endpoint.includes("/files")) {
     return JSON.stringify([[{ filename: path, additions: 20, deletions: 2 }]]);
   }
-  if (endpoint === "repos/acme/web") return "main\n";
-  if (endpoint.endsWith("/branches/main")) return `${BASE}\n`;
-  if (endpoint.includes("/git/trees/")) return "";
   if (endpoint.endsWith("/permissions")) return "true\n";
-  if (endpoint.endsWith("/check-runs") || endpoint.endsWith("/status")) return "0\n";
   if (endpoint.includes("/workflows")) return "2\n";
   throw new Error(`unexpected gh ${args.join(" ")}`);
 };
@@ -63,7 +89,9 @@ const input = {
   codexApproved: true,
   reviewedSha: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
   reviewedBase: "main",
-  openFindings: 0,
+  reviewRound: 1,
+  openBlockers: 0,
+  openShould: 0,
   proof: {
     checks: [{ name: "vp run check:changed", result: "passed" as const }],
     screenshots: ["https://github.com/user-attachments/assets/before-after.png"],
@@ -78,7 +106,10 @@ it.effect("sends a billing change to Julio with the proof, and lets a footer fix
     assert.match(refused.reasons.join(" "), /billing/);
     assert.deepStrictEqual(refused.proof, input.proof);
     assert.include(refused.next, "Yes / No");
-    assert.deepStrictEqual(billing.calls[0]?.slice(0, 3), ["pr", "view", input.pullRequestUrl]);
+    // One query for the pull request, one for the policy at its base commit, the file list, and
+    // the two Actions reads.
+    assert.strictEqual(billing.calls.length, 5);
+    assert.isTrue(billing.calls.some((args) => args.includes(`expression=${BASE}:.github`)));
 
     const footer = withGh(answers("apps/web/src/components/Footer.tsx"));
     const allowed = yield* nukoBotMergeCheckAction(input).pipe(footer.provide);
