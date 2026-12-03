@@ -188,6 +188,8 @@ export const makeRestartContinuationEnd = Effect.gen(function* () {
     if (fate === "stopped" || (yield* projections.hasRunInterruptRequest(threadId, runId)))
       return "cancelled" as const;
     const run = yield* projections.getRun(threadId, runId);
+    // A prompt cancelled before it started was withdrawn by whoever queued it.
+    if (run?.status === "cancelled" && run.startedAt === null) return "cancelled" as const;
     // Upstream's outcome for a run whose awaited background work a restart cut.
     switch (run === undefined ? ending : runOutcome(run)) {
       case "completed":

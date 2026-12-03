@@ -1313,6 +1313,7 @@ const make = Effect.gen(function* () {
         // or deleted worker's end waits for Nuko's continuation too, which then declines.
         const end = yield* stagedEnd(threadId, staged, outcome, shell);
         if (end === undefined) return undefined;
+        let endedRun = run;
         if (end.runId !== staged.runId) {
           // The work ended at a continuation whose own end was not staged, for example by a
           // build from before ends that did not complete were staged.
@@ -1334,11 +1335,13 @@ const make = Effect.gen(function* () {
           };
           yield* heldEnds.follow(threadId, staged.runId, followed);
           staged = { ...followed, held: 1 };
+          endedRun = last;
         }
         outcome = end.outcome;
+        // A completed turn whose worker still works waits, whatever a Stop on it will make it.
         if (
           live &&
-          outcome === "completed" &&
+          endedRun?.status === "completed" &&
           shell !== null &&
           (workerStillWorking({
             ...shell,

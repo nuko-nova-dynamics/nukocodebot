@@ -352,6 +352,22 @@ const make = Effect.gen(function* () {
     return run === undefined || runOutcome(run.status) === null;
   });
 
+  /** A turn that started after `runId`. Read once per settle, not per Bot tracking the worker. */
+  const overtaken = (threadId: ThreadId, runId: RunId) =>
+    projections.getThreadRecords(threadId, ["runs"]).pipe(
+      Effect.map(({ runs }) => {
+        const ended = runs.find((run) => run.id === runId);
+        return (
+          ended !== undefined &&
+          runs.some(
+            (run) =>
+              run.ordinal > ended.ordinal && run.queueHeld !== true && run.startedAt !== null,
+          )
+        );
+      }),
+      Effect.orElseSucceed(() => false),
+    );
+
   /**
    * Ends a local item whose run settled or whose thread is gone. A run cut short by a server
    * restart and continued afterwards is followed to its continuation. A worker that kept working
@@ -399,16 +415,22 @@ const make = Effect.gen(function* () {
     }
     if (current === undefined || (!live && current.id === start)) return false;
     // The newest turn that ran or is still to run. A prompt held in the queue waits for a
-    // person, and one cancelled before it started never ran: neither says how the work ended.
+    // person, and one cancelled before it started never ran: neither says how the work ended,
+    // even when it is the follow-up the item was opened for.
+    const counts = (run: (typeof runs)[number]) =>
+      run.queueHeld !== true &&
+      (run.startedAt !== null ||
+        (run.restartContinuationOfRunId === undefined && runOutcome(run.status) === null));
+    const neverRan = current.startedAt === null && runOutcome(current.status) !== null;
     const latest = runs.reduce(
-      (last, run) =>
-        run.ordinal > last.ordinal &&
-        run.queueHeld !== true &&
-        (run.startedAt !== null ||
-          (run.restartContinuationOfRunId === undefined && runOutcome(run.status) === null))
-          ? run
-          : last,
-      current,
+      (last, run) => (run.ordinal > last.ordinal && counts(run) ? run : last),
+      neverRan
+        ? (runs.reduce<(typeof runs)[number] | undefined>(
+            (last, run) =>
+              counts(run) && (last === undefined || run.ordinal > last.ordinal) ? run : last,
+            undefined,
+          ) ?? current)
+        : current,
     );
     // The outcome the item ends with now, or null while its worker still works.
     const settled = runOutcome(latest.status);
@@ -444,17 +466,6 @@ const make = Effect.gen(function* () {
   ) {
     if (working) return false;
     if (row.state !== "running" && row.state !== "needsInput") return false;
-    // The newest turn that ran ends the item, as it ends the Bot's wake: a settle a later turn
-    // overtook, for example one handled late, says nothing about the end.
-    const { runs } = yield* projections
-      .getThreadRecords(ThreadId.make(row.thread_id), ["runs"])
-      .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-    const ended = runs.find((run) => run.id === event.runId);
-    if (
-      ended !== undefined &&
-      runs.some((run) => run.ordinal > ended.ordinal && run.startedAt !== null)
-    )
-      return false;
     const outcome = yield* finalOutcome(ThreadId.make(row.thread_id), event.runId, event.outcome);
     if (outcome === null) return false;
     if (row.run_id === event.runId)
@@ -702,19 +713,24 @@ const make = Effect.gen(function* () {
       if (localOpen.has(threadId)) {
         const at = yield* nowIso;
         // A completed turn's worker may still work in the background. A turn that did not
-        // complete is followed by a later one already running, whose end the item ends with.
+        // complete is followed by a later one already running, whose end the item ends with. The
+        // newest turn that ran ends the item, as it ends the Bot's wake: a settle a later turn
+        // overtook, for example one handled late, says nothing about the end.
         const working =
           event.type === "thread.run_settled" &&
-          (yield* threads.getThreadShell(threadId).pipe(
-            Effect.flatMap((shell) =>
-              shell === null
-                ? Effect.succeed(false)
-                : event.outcome === "completed"
-                  ? localStillWorking(threadId, shell, event.runId)
-                  : Effect.succeed(shell.activeRunId !== null && shell.activeRunId !== event.runId),
-            ),
-            Effect.orElseSucceed(() => false),
-          ));
+          ((yield* overtaken(threadId, event.runId)) ||
+            (yield* threads.getThreadShell(threadId).pipe(
+              Effect.flatMap((shell) =>
+                shell === null
+                  ? Effect.succeed(false)
+                  : event.outcome === "completed"
+                    ? localStillWorking(threadId, shell, event.runId)
+                    : Effect.succeed(
+                        shell.activeRunId !== null && shell.activeRunId !== event.runId,
+                      ),
+              ),
+              Effect.orElseSucceed(() => false),
+            )));
         for (const row of yield* store.forThread(HOME, threadId)) {
           const moved =
             event.type === "thread.run_settled"

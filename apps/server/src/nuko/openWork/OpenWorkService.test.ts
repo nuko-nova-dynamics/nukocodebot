@@ -1279,6 +1279,33 @@ it.effect(
     }).pipe(provideSql),
 );
 
+it.effect(
+  "keeps a worker's item running when a follow-up its Bot queued is cancelled before it starts, and ends it with the running turn",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const followUp = RunId.make("run-worker-2");
+      const shell = w.shells.get(worker)!;
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          // The Bot queues a follow-up behind the running turn; someone cancels it before it starts.
+          w.runs.set(`${worker}:${followUp}`, { ordinal: 2, status: "queued", startedAt: null });
+          yield* service.onDomainEvent(sendMessage(bot, worker, followUp, "message-2"));
+          w.runs.set(`${worker}:${followUp}`, { ordinal: 2, status: "cancelled", startedAt: null });
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          shell.activeRunId = null;
+          yield* service.onMilestone(settled(worker, workerRun));
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
 it.effect("keeps a local worker waiting while another of its requests is still open", () =>
   Effect.gen(function* () {
     const w = world();

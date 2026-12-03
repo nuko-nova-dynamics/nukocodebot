@@ -1245,6 +1245,30 @@ it.effect(
   },
 );
 
+it.effect(
+  "a Stop on a completed turn's background work wakes no Bot until that work has stopped",
+  () => {
+    const { orchestration, leader, worker, record } = setupWorker();
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      const scan = bots.recoverWorkerEnds((event) => bots.handleMilestone(event, true));
+      const held = yield* record(1, "monitor");
+      yield* bots.handleMilestone(held);
+      // The Stop is recorded on the completed turn; its subagent has not stopped yet.
+      orchestration.stops.add(held.runId);
+      yield* scan;
+      assert.lengthOf(orchestration.sent, 0);
+      worker.pendingBackgroundTasks = [];
+      yield* scan;
+      assert.deepStrictEqual(
+        orchestration.sent.map(({ commandId }) => commandId),
+        [`bot-wake:run:${held.runId}:${leader.id}`],
+      );
+      assert.include(orchestration.sent[0]!.text, "turn cancelled.");
+    }).pipe(provideBots(orchestration));
+  },
+);
+
 it.effect("a later turn a restart cut replaces a held end, and only that turn's end wakes", () => {
   const { orchestration, leader, worker, record } = setupWorker();
   return Effect.gen(function* () {
