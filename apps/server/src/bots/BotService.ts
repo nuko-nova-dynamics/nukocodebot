@@ -871,15 +871,19 @@ const make = Effect.gen(function* () {
     const ended = input.worker?.phase === "end" ? input.worker : undefined;
     if (ended !== undefined) {
       const group = yield* wakeBatch.groupOf(input.botThreadId, ended);
-      if (group === undefined) return { hold: undefined, urgent: false };
-      const remaining = yield* wakeBatch.markDone(group.groupId, group.members, ended, now);
-      if (remaining > 0 && completed && input.urgent !== true)
-        return { hold: group.groupId, urgent: false };
-      return { hold: undefined, urgent: (yield* wakeBatch.release(group.groupId)) > 0 };
+      if (group !== undefined) {
+        const remaining = yield* wakeBatch.markDone(group.groupId, group.members, ended, now);
+        if (remaining > 0 && completed && input.urgent !== true)
+          return { hold: group.groupId, urgent: false };
+        return { hold: undefined, urgent: (yield* wakeBatch.release(group.groupId)) > 0 };
+      }
     }
-    if (input.subject === undefined || completed || input.notification.outcome === "updated")
+    // A stop or failure of a worker already counted done, such as a later turn of it, still lets
+    // its batch's held ends out.
+    const subject = input.subject ?? ended;
+    if (subject === undefined || completed || input.notification.outcome === "updated")
       return { hold: undefined, urgent: false };
-    const groupId = yield* wakeBatch.groupWith(input.botThreadId, input.subject);
+    const groupId = yield* wakeBatch.groupWith(input.botThreadId, subject);
     if (groupId === undefined) return { hold: undefined, urgent: false };
     return { hold: undefined, urgent: (yield* wakeBatch.release(groupId)) > 0 };
   });
@@ -1688,8 +1692,26 @@ const make = Effect.gen(function* () {
           return { batchId: null };
         }
         const batchId = `watch:${yield* newId}`;
+        // A local worker that runs again is not done, whatever ended before.
+        const home = yield* environment.getEnvironmentId;
+        const running: Array<BatchMember> = [];
+        for (const worker of workers) {
+          if (worker.environmentId !== home) continue;
+          const shell = yield* threads
+            .getThreadShell(worker.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (
+            shell !== null &&
+            (shell.activeRunId != null ||
+              workerStillWorking({
+                ...shell,
+                pendingBackgroundTasks: shell.pendingBackgroundTasks ?? [],
+              }) === true)
+          )
+            running.push(worker);
+        }
         yield* sql.withTransaction(
-          wakeBatch.watch(botThreadId, batchId, workers, yield* Clock.currentTimeMillis),
+          wakeBatch.watch(botThreadId, batchId, workers, yield* Clock.currentTimeMillis, running),
         );
         return { batchId };
       }).pipe(Effect.mapError(ioError(botThreadId)));

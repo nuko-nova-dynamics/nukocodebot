@@ -235,6 +235,8 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
     groupId: string,
     members: ReadonlyArray<BatchMember>,
     at: number,
+    /** Workers known to be running now; an earlier end does not make them done. */
+    running: ReadonlyArray<BatchMember> = [],
   ) {
     const open = yield* sql<{ group_id: string; members_json: string }>`
       SELECT group_id, members_json FROM nuko_bot_wake_groups WHERE bot_thread_id = ${botThreadId}
@@ -254,7 +256,11 @@ export const makeBotWakeBatch = (sql: SqlClient) => ({
           AND queued_at >= ${at - ENDED_BEFORE_WATCH_MS}
       `).map((row) => row.worker_key),
     );
-    const listed = members.map((member) => ({ ...member, done: ended.has(workerKey(member)) }));
+    const isRunning = new Set(running.map(workerKey));
+    const listed = members.map((member) => ({
+      ...member,
+      done: !isRunning.has(workerKey(member)) && ended.has(workerKey(member)),
+    }));
     if (listed.every((member) => member.done)) return;
     yield* sql`
       INSERT INTO nuko_bot_wake_groups (group_id, bot_thread_id, members_json, created_at)

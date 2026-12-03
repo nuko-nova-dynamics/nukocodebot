@@ -1828,3 +1828,50 @@ it.effect("a batch-watched worker that ends its turn on a question wakes the Bot
     assert.lengthOf(orchestration.sent, 1);
   }).pipe(provideBots(orchestration, 15_000));
 });
+
+it.effect("a reused local worker that runs again is not done by its earlier end", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread("thread:reuse-bot", { botConfig: bot });
+  const reused = orchestration.addThread("thread:reuse-a", { groupedUnderThreadId: leader.id });
+  const other = orchestration.addThread("thread:reuse-b", { groupedUnderThreadId: leader.id });
+  const home = EnvironmentId.make("env:here");
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    yield* bots.handleMilestone(yield* completeFixtureMilestone("reuse-a1", reused.id));
+    assert.lengthOf(orchestration.sent, 1);
+    reused.activeRunId = RunId.make("run:reuse-a2");
+    yield* bots.watchBatch(leader.id, [
+      { environmentId: home, threadId: reused.id },
+      { environmentId: home, threadId: other.id },
+    ]);
+    yield* bots.handleMilestone(yield* completeFixtureMilestone("reuse-b", other.id));
+    assert.lengthOf(orchestration.sent, 1, "the other worker's end waits for the reused one");
+    reused.activeRunId = null;
+    yield* bots.handleMilestone(yield* completeFixtureMilestone("reuse-a2", reused.id));
+    assert.lengthOf(orchestration.sent, 2);
+    assert.include(orchestration.sent[1]!.text, "2 updates arrived together");
+  }).pipe(provideBots(orchestration));
+});
+
+it.effect("a later stop of a worker already counted done lets its held end out", () => {
+  const orchestration = makeOrchestration();
+  const leader = orchestration.addThread("thread:redo-bot", { botConfig: bot });
+  const first = orchestration.addThread("thread:redo-a", { groupedUnderThreadId: leader.id });
+  const slow = orchestration.addThread("thread:redo-b", { groupedUnderThreadId: leader.id });
+  const home = EnvironmentId.make("env:here");
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    yield* bots.watchBatch(leader.id, [
+      { environmentId: home, threadId: first.id },
+      { environmentId: home, threadId: slow.id },
+    ]);
+    yield* bots.handleMilestone(yield* completeFixtureMilestone("redo-a1", first.id));
+    assert.lengthOf(orchestration.sent, 0);
+    yield* bots.handleMilestone({
+      ...milestone("redo-a2", { threadId: first.id }),
+      outcome: "cancelled",
+    } as MilestoneEvent);
+    assert.lengthOf(orchestration.sent, 1);
+    assert.include(orchestration.sent[0]!.text, "2 updates arrived together");
+  }).pipe(provideBots(orchestration, 15_000));
+});
