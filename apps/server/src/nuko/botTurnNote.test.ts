@@ -16,6 +16,7 @@ import { expect } from "vite-plus/test";
 
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
+import { nukoDrainBotCalls, nukoRunLive } from "./botCallsInFlight.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
   nukoAgentPrompt,
@@ -260,6 +261,24 @@ it.effect(
         nukoCallerTurn(service, caller.id),
       ).pipe(Effect.provideService(McpInvocationContext, unstamped));
       expect(turn).toMatchObject({ runId: typed.runId, byJulio: true, julioMessageId: typed.id });
+    }),
+);
+
+it.effect(
+  "withholds approval from a late call that arrives before the new run's provider turn",
+  () =>
+    Effect.gen(function* () {
+      const service = threads(typed);
+      const { nukoCallerRun: _run, ...unstamped } = scope;
+      const call = nukoCaptureWithThreads(service)("t3_thread_send", nukoBotTurn(service, caller));
+      yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
+      // Julio's run is active and drained, but its provider has not been sent the turn yet.
+      yield* nukoDrainBotCalls(caller.id, typed.runId!);
+      const late = yield* call.pipe(Effect.provideService(McpInvocationContext, unstamped));
+      expect(render(late)).toContain("The server could not attest which run made this call.");
+      yield* nukoRunLive(caller.id, typed.runId!);
+      const own = yield* call.pipe(Effect.provideService(McpInvocationContext, unstamped));
+      expect(render(own)).toContain(typed.text);
     }),
 );
 

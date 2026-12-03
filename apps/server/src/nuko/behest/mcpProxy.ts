@@ -17,6 +17,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import {
   HttpClient,
   HttpClientRequest,
@@ -34,7 +35,7 @@ import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOwnerMessage } from "../botTurnNote.ts";
-import { nukoTrackBotCall } from "../botCallsInFlight.ts";
+import { nukoBeginBotCall, nukoRunNotLive } from "../botCallsInFlight.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
 import { BEHEST_HOST, findBehestServer } from "../watchers/sources.ts";
 import { loadOwnerInstructionKey } from "./ownerInstruction.ts";
@@ -179,6 +180,9 @@ const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(functio
     return undefined;
   const agent = yield* agentId;
   if (agent === undefined) return undefined;
+  // The lookup can outlast the drain at the next turn's start: sign only if this run still leads.
+  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  if (shell?.activeRunId !== run.id) return undefined;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const key = yield* loadOwnerInstructionKey(secrets).pipe(Effect.option);
   if (Option.isNone(key)) return undefined;
@@ -230,10 +234,14 @@ const handler = Effect.gen(function* () {
   const enteredAt = yield* Clock.currentTimeMillis;
   const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
   const run =
-    shell?.activeRunId == null || shell.botConfig == null
+    shell?.activeRunId == null ||
+    shell.botConfig == null ||
+    nukoRunNotLive(threadId, shell.activeRunId)
       ? null
       : { id: shell.activeRunId, enteredAt };
-  return yield* nukoTrackBotCall(threadId, run?.id ?? null, proxied(request, threadId, run));
+  // In flight until Behest's whole answer has streamed back, not only its headers.
+  const release = yield* nukoBeginBotCall(threadId, run?.id ?? null);
+  return yield* proxied(request, threadId, run, release).pipe(Effect.onError(() => release));
 }).pipe(
   Effect.catchCause(() =>
     Effect.succeed(HttpServerResponse.text("Behest did not answer.", { status: 502 })),
@@ -244,9 +252,11 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
   request: HttpServerRequest.HttpServerRequest,
   threadId: ThreadId,
   run: { readonly id: RunId; readonly enteredAt: number } | null,
+  release: Effect.Effect<void>,
 ) {
   const method = request.method;
-  if (!HttpMethod.isHttpMethod(method)) return HttpServerResponse.empty({ status: 405 });
+  if (!HttpMethod.isHttpMethod(method))
+    return yield* Effect.as(release, HttpServerResponse.empty({ status: 405 }));
   const url = Option.getOrUndefined(requestUrl(request));
   const name = url === undefined ? "" : proxiedName(url.pathname);
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -260,6 +270,7 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
     upstream.name !== name ||
     url?.searchParams.get("rev") !== upstreamRevision(upstream)
   ) {
+    yield* release;
     return HttpServerResponse.text("No Behest MCP server is set up for this session.", {
       status: 404,
     });
@@ -297,7 +308,7 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
   for (const [name, value] of Object.entries(response.headers)) {
     if (!DROPPED_RESPONSE_HEADERS.has(name) && value !== undefined) responseHeaders[name] = value;
   }
-  return HttpServerResponse.stream(response.stream, {
+  return HttpServerResponse.stream(response.stream.pipe(Stream.ensuring(release)), {
     status: response.status,
     headers: responseHeaders,
     ...(responseHeaders["content-type"] ? { contentType: responseHeaders["content-type"] } : {}),

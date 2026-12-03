@@ -27,7 +27,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { holdsSecretValue } from "./memory/secrets.ts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
-import { nukoTrackBotCall } from "./botCallsInFlight.ts";
+import { nukoRunNotLive, nukoTrackBotCall } from "./botCallsInFlight.ts";
 
 const jsonLine = (value: unknown): string =>
   JSON.stringify(value).replace(
@@ -511,7 +511,9 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
   if ((yield* activeRun(threads, threadId)) !== runId) return undefined;
   const result = yield* threads
     .getThreadRecords(threadId, ["runs", "messages", "turnItems"], {
+      // The active run stays in reach behind a deep queue of newer runs.
       latestRunLimit: 16,
+      runStatuses: ["preparing", "starting", "running"],
       messageRunIds: [runId],
       messageRoles: ["user", "assistant"],
       turnItemRunId: runId,
@@ -682,7 +684,9 @@ export const nukoCaptureWithThreads = (threads: BotTurnThreads | undefined) =>
       // Stamped on arrival: the run active now is the one this call belongs to.
       const enteredAt = yield* Clock.currentTimeMillis;
       const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-      const runId = shell?.activeRunId ?? null;
+      const active = shell?.activeRunId ?? null;
+      // A call that arrives before the active run's provider turn is a late one from an earlier run.
+      const runId = active === null || nukoRunNotLive(threadId, active) ? null : active;
       return yield* nukoTrackBotCall(
         threadId,
         runId,

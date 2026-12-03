@@ -68,6 +68,7 @@ import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
 import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nuko:
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
+import { nukoRunLive } from "../nuko/botCallsInFlight.ts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -2741,6 +2742,8 @@ export const layerWithOptions = (
               providerInstanceId: runtime.instanceId,
             }),
           ).pipe(
+            // nuko: from here the provider can be making this run's calls.
+            Effect.tap(() => nukoRunLive(input.threadId, input.runId)),
             // Failed or stopped starts may omit turn.terminal; clear their turns so sessions can idle.
             Effect.andThen(
               holdThreadLoaded({

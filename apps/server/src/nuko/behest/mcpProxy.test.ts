@@ -120,7 +120,10 @@ const fixture = (input: {
   readonly isBot?: boolean;
   readonly subagents?: ReadonlyArray<{ runId: RunId; status: string; startedAt: DateTime.Utc }>;
   readonly upstreamUrl?: string;
+  /** Julio's next run takes over while the agent lookup is under way. */
+  readonly runChangesDuringLookup?: boolean;
 }) => {
+  let activeRunId = runId;
   const starter = input.starter ?? julio;
   const messages = input.steer === undefined ? [starter] : [starter, input.steer];
   const session = nukoProxyBehest(
@@ -133,6 +136,8 @@ const fixture = (input: {
   const client = HttpClient.make((request) =>
     Effect.sync(() => {
       upstream.push({ url: request.url, headers: request.headers });
+      if (input.runChangesDuringLookup === true && request.url.endsWith("/api/v1/me"))
+        activeRunId = RunId.make("next");
       return HttpClientResponse.fromWeb(
         request,
         request.url.endsWith("/api/v1/me")
@@ -161,12 +166,15 @@ const fixture = (input: {
       Layer.provideMerge(
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: () =>
-            Effect.succeed({
-              id: bot,
-              projectId: ProjectId.make("home"),
-              activeRunId: runId,
-              botConfig: {},
-            } as never),
+            Effect.sync(
+              () =>
+                ({
+                  id: bot,
+                  projectId: ProjectId.make("home"),
+                  activeRunId,
+                  botConfig: {},
+                }) as never,
+            ),
           getThreadRecords: () =>
             Effect.succeed({
               messages,
@@ -310,6 +318,12 @@ describe("Behest MCP proxy", () => {
       "gateway-key",
       "gateway-key",
     ]);
+  });
+
+  it("signs nothing when Julio's next run starts during the agent lookup", async () => {
+    const { call, mcpCall } = fixture({ runChangesDuringLookup: true });
+    expect((await call()).status).toBe(200);
+    expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
   });
 
   it("looks the agent up once for calls with the same token", async () => {

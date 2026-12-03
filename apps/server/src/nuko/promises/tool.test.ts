@@ -44,7 +44,12 @@ const world = (starter: Starter) => {
   });
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: () => Effect.succeed({ ...bot } as never),
-    getThreadRecords: () => Effect.succeed({ messages: [starter] } as never),
+    getThreadRecords: () =>
+      Effect.succeed({
+        messages: [{ ...starter, threadId: botId, runId: RunId.make("run-1"), role: "user" }],
+        runs: [{ id: RunId.make("run-1"), ordinal: 1, startedAt: "started" }],
+        turnItems: [],
+      } as never),
   });
   const asBot = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
