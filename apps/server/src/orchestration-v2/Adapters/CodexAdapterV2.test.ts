@@ -1,3 +1,4 @@
+import { nukoCallRun } from "../../nuko/botCallsInFlight.ts"; // nuko:
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
@@ -2429,6 +2430,50 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ["completed"],
         );
       }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  // nuko: a Bot's call counts for its run only with the turn id Codex gave that run's turn/start.
+  it.effect("binds a Bot's run to the turn id Codex answered its turn/start with", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "bot-bound-thread";
+      const nativeTurnId = "bot-bound-turn";
+      const prompt = "Check the inbox.";
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "bot-bound-turn",
+          entries: codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+        }),
+      );
+      const turnInput = makeCodexTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("bot-bound-attempt"),
+        text: prompt,
+      });
+      const runId = turnInput.runId;
+      assert.isNull(nukoCallRun(harness.threadId, 0, runId, nativeTurnId));
+      yield* harness.runtime.startTurn({
+        ...turnInput,
+        appThread: {
+          ...turnInput.appThread,
+          botConfig: { enabled: true, muteChildren: false },
+        },
+      });
+      assert.equal(nukoCallRun(harness.threadId, 0, runId, nativeTurnId), runId);
+      // A turn Codex started for an earlier run, or by itself, carries another id.
+      assert.isNull(nukoCallRun(harness.threadId, 0, runId, "turn-before-the-stop"));
     }).pipe(
       Effect.scoped,
       Effect.provide(

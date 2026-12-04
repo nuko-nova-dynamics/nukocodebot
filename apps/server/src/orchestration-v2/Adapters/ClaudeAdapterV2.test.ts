@@ -1,4 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off -- workflow fixtures use files and the fake Claude CLI uses Node streams
+import {
+  nukoCallArrival,
+  nukoCallRun,
+  nukoOpenSession,
+  nukoProviderEndedTurn,
+  nukoSessionClosed,
+  nukoTurnHanded,
+  nukoTurnTaken,
+} from "../../nuko/botCallsInFlight.ts"; // nuko:
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -15557,6 +15566,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.code, "api_error_503");
       assert.equal(terminal.retry?.attempt, response === "late-retry" ? 2 : 1);
+      // nuko: T3 settled the turn; Claude never ended it, so a Bot's next run may not go live.
+      assert.isUndefined(terminal.nukoProviderEnded);
       assert.lengthOf(harness.terminalEvents(), 1);
       assert.isTrue(yield* Deferred.isDone(closeRequested), "the query must be closed");
     }).pipe(
@@ -15719,6 +15730,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           terminal.failure.code,
           terminalReason === "overloaded_status" ? "api_error_529" : terminalReason,
         );
+        // nuko: Claude's own result ended the turn.
+        assert.isTrue(terminal.nukoProviderEnded);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -21299,6 +21312,242 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         [[userTurn.runId, "Open the release notes"]],
       );
     }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  // nuko: regression: Claude opened a wake turn and folded Julio's next prompt into it, and the
+  // run went live while the wake still worked, so the wake's calls counted as his.
+  it.effect("puts a Bot's run live only when its own message opens Claude's turn", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      // What the session manager does around each turn start, and what a call checks.
+      const session = nukoOpenSession("provider-session-claude-wake");
+      // The gate's state is module-wide: leave nothing behind for the next test.
+      yield* Effect.addFinalizer(() => nukoSessionClosed(session));
+      const take = (runId: RunId, ordinal: number) =>
+        nukoTurnHanded(session, harness.threadId, harness.providerThread.id, ordinal).pipe(
+          Effect.andThen(nukoTurnTaken(harness.threadId, runId, ordinal)),
+        );
+      const credited = (runId: RunId) => nukoCallRun(harness.threadId, nukoCallArrival(), runId);
+
+      const first = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now,
+        attemptId: RunAttemptId.make("attempt-claude-bot-opener-1"),
+        text: "Run the build in the background.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(first);
+      yield* take(first.runId, 1);
+      assert.isNull(credited(first.runId), "before Claude opens the turn");
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000003001",
+            text: "Starting the build.",
+          }),
+          user_message_uuid: harness.promptUuid(0),
+        }),
+      );
+      assert.equal(credited(first.runId), first.runId, "its message opened the turn");
+      yield* Queue.offer(harness.sdkMessages, wakeTaskStarted);
+      yield* Queue.offer(harness.sdkMessages, wakeNotification);
+      yield* Queue.offer(harness.sdkMessages, turnOneResult);
+      yield* harness.awaitTerminal(1);
+      yield* nukoProviderEndedTurn(session, harness.providerThread.id, 1);
+      // Claude opens a wake turn by itself, then folds the next prompt into it.
+      yield* harness.offerAndWait(wakeTurnInit);
+      yield* harness.offerAndWait(wakeAssistant);
+      const second = {
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-bot-opener-2"),
+          text: "Any update on the pull request?",
+          attachments: [],
+          providerTurnOrdinal: 2,
+        }),
+        runOrdinal: 2,
+      };
+      yield* harness.runtime.startTurn(second);
+      yield* take(second.runId, 2);
+      yield* harness.until(() => harness.offeredMessages.length === 2);
+      assert.isNull(credited(second.runId), "the wake still works");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000003002",
+          result: "Checks passed and the pull request is up to date.",
+        }),
+      );
+      yield* harness.awaitTerminal(2);
+      assert.isNull(credited(second.runId), "its message never opened a turn");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  // nuko: a start that failed before its prompt reached Claude ran no turn, so it must not keep
+  // the next run from going live until the session closes.
+  it.effect("lets a Bot's next run go live after a start whose prompt never reached Claude", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const session = nukoOpenSession("provider-session-claude-wake");
+      // The gate's state is module-wide: leave nothing behind for the next test.
+      yield* Effect.addFinalizer(() => nukoSessionClosed(session));
+      const hand = (ordinal: number) =>
+        nukoTurnHanded(session, harness.threadId, harness.providerThread.id, ordinal);
+      const unreadable = ChatImageAttachment.make({
+        type: "image",
+        id: ChatAttachmentId.make("thread-claude-wake-12345678-1234-1234-1234-123456789abc"),
+        name: "missing.png",
+        mimeType: "image/png",
+        sizeBytes: 4,
+      });
+      const first = {
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-bot-undelivered-1"),
+          text: "Look at this.",
+          attachments: [unreadable],
+        }),
+        runOrdinal: 1,
+      };
+      yield* hand(1);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(harness.runtime.startTurn(first))));
+      const second = {
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-bot-undelivered-2"),
+          text: "Try again without it.",
+          attachments: [],
+          providerTurnOrdinal: 2,
+        }),
+        runOrdinal: 2,
+      };
+      yield* hand(2);
+      yield* harness.runtime.startTurn(second);
+      yield* nukoTurnTaken(harness.threadId, second.runId, 2);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000003101",
+            text: "Trying again.",
+          }),
+          user_message_uuid: harness.promptUuid(0),
+        }),
+      );
+      assert.equal(nukoCallRun(harness.threadId, nukoCallArrival(), second.runId), second.runId);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  // nuko: regression: a continuation that settled with no native work of its own stayed tracked,
+  // so no later Bot run on the session could go live until it closed.
+  it.effect("lets a Bot's next run go live after a continuation that ran nothing", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const session = nukoOpenSession("provider-session-claude-wake");
+      // The gate's state is module-wide: leave nothing behind for the next test.
+      yield* Effect.addFinalizer(() => nukoSessionClosed(session));
+      const hand = (ordinal: number) =>
+        nukoTurnHanded(session, harness.threadId, harness.providerThread.id, ordinal);
+      const turn = (
+        ordinal: number,
+        text: string,
+        extra: Partial<Parameters<typeof makeClaudeTestTurnInput>[0]> = {},
+      ) => ({
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make(`attempt-claude-bot-continuation-${ordinal}`),
+          text,
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+          ...extra,
+        }),
+        runOrdinal: ordinal,
+      });
+
+      yield* harness.runtime.startTurn(turn(1, "Run the build in the background."));
+      yield* Queue.offer(harness.sdkMessages, wakeTaskStarted);
+      yield* Queue.offer(harness.sdkMessages, wakeNotification);
+      yield* Queue.offer(harness.sdkMessages, turnOneResult);
+      yield* harness.awaitTerminal(1);
+      yield* harness.offerAndWait(wakeTurnInit);
+      yield* harness.offerAndWait(wakeAssistant);
+      yield* harness.awaitContinuation(1);
+      // Claude folds this prompt into its wake turn, so one result ends both.
+      yield* harness.runtime.startTurn(turn(2, "Any update on the pull request?"));
+      yield* harness.until(() => harness.offeredMessages.length === 2);
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000003201",
+          result: "Checks passed and the pull request is up to date.",
+        }),
+      );
+      yield* harness.awaitTerminal(2);
+      // The wake's continuation finds its work already answered and settles with nothing to run.
+      yield* hand(3);
+      yield* harness.runtime.startTurn(
+        turn(3, "Background task completed.", {
+          messageCreatedBy: "agent",
+          messageCreationSource: "provider",
+        }),
+      );
+      yield* harness.awaitTerminal(3);
+      const next = turn(4, "Open the release notes.");
+      yield* hand(4);
+      yield* harness.runtime.startTurn(next);
+      yield* nukoTurnTaken(harness.threadId, next.runId, 4);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000003202",
+            text: "Opening them.",
+          }),
+          user_message_uuid: harness.promptUuid(2),
+        }),
+      );
+      assert.equal(nukoCallRun(harness.threadId, nukoCallArrival(), next.runId), next.runId);
+    }).pipe(
+      Effect.scoped,
       Effect.provide(
         Layer.mergeAll(
           IdAllocator.layer,

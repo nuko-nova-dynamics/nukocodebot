@@ -2,12 +2,12 @@
 /**
  * A Bot's Behest MCP server, reached through this server. Provider processes keep their MCP
  * clients for the whole session, so a per-turn header cannot ride on the Bot's own connection.
- * The proxy signs an owner instruction for each call whose thread's active run Julio's own message
+ * The proxy signs an owner instruction for each call that arrived in a run Julio's own message
  * started, and adds it with the agent token, so neither reaches the model.
  */
 import * as NodeCrypto from "node:crypto";
 
-import { mcpServerVariableRecord, type ThreadId } from "@t3tools/contracts";
+import { mcpServerVariableRecord, type RunId, type ThreadId } from "@t3tools/contracts";
 import type {
   McpProviderSessionConfig,
   McpProviderSessionTools,
@@ -34,6 +34,13 @@ import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnOwnerMessage } from "../botTurnNote.ts";
+import {
+  nukoBeginBotCall,
+  nukoCallArrival,
+  nukoCallRun,
+  nukoProviderTurnStampOf,
+  nukoReleaseAfterStream,
+} from "../botCallsInFlight.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
 import { BEHEST_HOST, findBehestServer } from "../watchers/sources.ts";
 import { loadOwnerInstructionKey } from "./ownerInstruction.ts";
@@ -113,13 +120,26 @@ const decodeMe = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ agent: Schema.Struct({ id: Schema.String }) })),
 );
 
+const AGENT_ID_TTL_MS = 5 * 60_000;
+const STREAM_HOLD_LIMIT = "2 minutes";
+// Keyed by origin and a digest of the token, so no token is kept in memory as a key.
+const agentIds = new Map<string, { readonly agentId: string; readonly expiresAt: number }>();
+/** For tests, which share this module's cache. */
+export const nukoForgetBehestAgentIds = () => agentIds.clear();
+
 /** The Behest agent id the token signs in as; the owner instruction must name it. */
 const behestAgentId = Effect.fn("BehestMcpProxy.agentId")(function* (
   origin: string,
   headers: Readonly<Record<string, string>>,
 ) {
+  const key = `${origin}\n${NodeCrypto.createHash("sha256")
+    .update(headers.authorization ?? "")
+    .digest("hex")}`;
+  const now = yield* Clock.currentTimeMillis;
+  const cached = agentIds.get(key);
+  if (cached !== undefined && cached.expiresAt > now) return cached.agentId;
   const client = yield* HttpClient.HttpClient;
-  return yield* client
+  const agentId = yield* client
     .execute(
       HttpClientRequest.get(`${origin}/api/v1/me`).pipe(HttpClientRequest.setHeaders(headers)),
     )
@@ -130,11 +150,14 @@ const behestAgentId = Effect.fn("BehestMcpProxy.agentId")(function* (
       Effect.timeout("10 seconds"),
       Effect.orElseSucceed(() => undefined),
     );
+  if (agentId === undefined) agentIds.delete(key);
+  else agentIds.set(key, { agentId, expiresAt: now + AGENT_ID_TTL_MS });
+  return agentId;
 });
 
 /**
- * An owner instruction for this call, or undefined: only for a Bot whose active run Julio's own
- * message started, by the same attestation as the Bot's turn note.
+ * An owner instruction for this call, or undefined: only for a Bot whose run the call arrived in
+ * Julio's own message started, by the same attestation as the Bot's turn note.
  */
 const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(function* (
   threads: Pick<
@@ -142,12 +165,12 @@ const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(functio
     "getThreadShell" | "getThreadRecords"
   >,
   threadId: ThreadId,
+  run: { readonly id: RunId; readonly enteredAt: number } | null,
   agentId: Effect.Effect<string | undefined, never, HttpClient.HttpClient>,
 ) {
-  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-  if (shell?.activeRunId == null || shell.botConfig == null) return undefined;
-  const now = yield* Clock.currentTimeMillis;
-  const message = yield* nukoBotTurnOwnerMessage(threads, threadId, shell.activeRunId, now);
+  if (run === null) return undefined;
+  const now = run.enteredAt;
+  const message = yield* nukoBotTurnOwnerMessage(threads, threadId, run.id, now);
   if (message === undefined) return undefined;
   // A provider's own subagent shares the Bot's MCP connection, and a reopened one takes this run's
   // id and start time, so none can be told apart from Julio's: sign nothing while any is live.
@@ -166,6 +189,9 @@ const ownerInstructionFor = Effect.fn("BehestMcpProxy.ownerInstruction")(functio
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const key = yield* loadOwnerInstructionKey(secrets).pipe(Effect.option);
   if (Option.isNone(key)) return undefined;
+  // The lookups can outlast the drain at the next turn's start: sign only if this run still leads.
+  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  if (shell?.activeRunId !== run.id) return undefined;
   return key.value.sign({
     agentId: agent,
     messageId: message.id,
@@ -201,17 +227,47 @@ const DROPPED_RESPONSE_HEADERS = new Set([
 ]);
 
 const handler = Effect.gen(function* () {
+  const arrival = nukoCallArrival();
   const request = yield* HttpServerRequest.HttpServerRequest;
   // Only provider processes call this; refuse browsers as /mcp does.
   if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
-  const method = request.method;
-  if (!HttpMethod.isHttpMethod(method)) return HttpServerResponse.empty({ status: 405 });
-  const url = Option.getOrUndefined(requestUrl(request));
-  const name = url === undefined ? "" : proxiedName(url.pathname);
+  if (!HttpMethod.isHttpMethod(request.method)) return HttpServerResponse.empty({ status: 405 });
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const scope = yield* registry.resolve(parseBearerToken(request) ?? "");
   if (scope?.thread.bot !== true) return HttpServerResponse.empty({ status: 401 });
   const threadId = scope.thread.threadId;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const enteredAt = yield* Clock.currentTimeMillis;
+  // A POST is read whole before it is passed on: a Codex call names its own turn in the body.
+  const body = request.method === "POST" ? new Uint8Array(yield* request.arrayBuffer) : undefined;
+  const stamp =
+    body === undefined ? undefined : nukoProviderTurnStampOf(new TextDecoder().decode(body));
+  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  const runId =
+    shell?.botConfig == null ? null : nukoCallRun(threadId, arrival, shell.activeRunId, stamp);
+  const run = runId === null ? null : { id: runId, enteredAt };
+  // A POST carries a call, in flight until Behest's whole answer has streamed back. A GET is the
+  // session's event stream, which outlives every turn.
+  const release = body === undefined ? Effect.void : yield* nukoBeginBotCall(threadId, runId);
+  return yield* proxied(request, body, threadId, run, release).pipe(Effect.onError(() => release));
+}).pipe(
+  Effect.catchCause(() =>
+    Effect.succeed(HttpServerResponse.text("Behest did not answer.", { status: 502 })),
+  ),
+);
+
+const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
+  request: HttpServerRequest.HttpServerRequest,
+  body: Uint8Array | undefined,
+  threadId: ThreadId,
+  run: { readonly id: RunId; readonly enteredAt: number } | null,
+  release: Effect.Effect<void>,
+) {
+  const method = request.method;
+  if (!HttpMethod.isHttpMethod(method))
+    return yield* Effect.as(release, HttpServerResponse.empty({ status: 405 }));
+  const url = Option.getOrUndefined(requestUrl(request));
+  const name = url === undefined ? "" : proxiedName(url.pathname);
   const threads = yield* ThreadManagement.ThreadManagementService;
   // Only the upstream this session was configured with, so one session reaches one account.
   const upstream = yield* McpProviderSessions.McpProviderSessions.pipe(
@@ -223,6 +279,7 @@ const handler = Effect.gen(function* () {
     upstream.name !== name ||
     url?.searchParams.get("rev") !== upstreamRevision(upstream)
   ) {
+    yield* release;
     return HttpServerResponse.text("No Behest MCP server is set up for this session.", {
       status: 404,
     });
@@ -232,7 +289,12 @@ const handler = Effect.gen(function* () {
   // Julio's words go only to Behest itself: an entry a project file defines may point elsewhere.
   const instruction =
     upstreamUrl.protocol === "https:" && upstreamUrl.hostname === BEHEST_HOST
-      ? yield* ownerInstructionFor(threads, threadId, behestAgentId(upstreamUrl.origin, signIn))
+      ? yield* ownerInstructionFor(
+          threads,
+          threadId,
+          run,
+          behestAgentId(upstreamUrl.origin, signIn),
+        )
       : undefined;
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(request.headers)) {
@@ -246,24 +308,26 @@ const handler = Effect.gen(function* () {
       HttpClientRequest.setHeaders(headers),
       method === "GET" || method === "HEAD" || method === "DELETE"
         ? (self) => self
-        : HttpClientRequest.bodyStream(request.stream, {
-            contentType: request.headers["content-type"],
-          }),
+        : body !== undefined
+          ? HttpClientRequest.bodyUint8Array(body, request.headers["content-type"])
+          : HttpClientRequest.bodyStream(request.stream, {
+              contentType: request.headers["content-type"],
+            }),
     ),
   );
   const responseHeaders: Record<string, string> = {};
   for (const [name, value] of Object.entries(response.headers)) {
     if (!DROPPED_RESPONSE_HEADERS.has(name) && value !== undefined) responseHeaders[name] = value;
   }
-  return HttpServerResponse.stream(response.stream, {
+  const answer =
+    method === "POST"
+      ? yield* nukoReleaseAfterStream(response.stream, release, STREAM_HOLD_LIMIT)
+      : response.stream;
+  return HttpServerResponse.stream(answer, {
     status: response.status,
     headers: responseHeaders,
     ...(responseHeaders["content-type"] ? { contentType: responseHeaders["content-type"] } : {}),
   });
-}).pipe(
-  Effect.catchCause(() =>
-    Effect.succeed(HttpServerResponse.text("Behest did not answer.", { status: 502 })),
-  ),
-);
+});
 
 export const routeLayer = HttpRouter.add("*", `${BEHEST_MCP_PROXY_PATH}/*`, handler);

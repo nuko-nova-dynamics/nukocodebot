@@ -25,6 +25,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoCaptureWithThreads } from "../botTurnNote.ts";
+import { nukoRunLive } from "../botCallsInFlight.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
 import {
   followLinkedWorker,
@@ -424,6 +425,7 @@ it.effect("checks a mark made in a watch-woken turn against what reached Julio",
               ),
             ),
           ).pipe(Effect.provideService(McpInvocationContext, scope));
+        yield* nukoRunLive(bot, botRun);
         yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
         const id = openWorkOf(w.shells.get(bot))[0]!.id;
         assert.include((yield* mark(bot, id)) as { refused: string }, {
@@ -434,6 +436,7 @@ it.effect("checks a mark made in a watch-woken turn against what reached Julio",
         // The worker's result wakes the Bot as soon as its last turn settled.
         const wakeRun = RunId.make("run-bot-wake");
         w.shells.get(bot)!.activeRunId = wakeRun;
+        yield* nukoRunLive(bot, wakeRun);
         w.runs.set(`${bot}:${botRun}`, { ordinal: 1, status: "completed" });
         w.runs.set(`${bot}:${wakeRun}`, { ordinal: 2, status: "running" });
         yield* TestClock.adjust(1000);

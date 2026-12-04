@@ -1,5 +1,6 @@
 import { layerWorkerMoveRecovery } from "../nuko/workerMove/tool.ts"; // nuko:
 import { nukoCaptureBotTurn, nukoReadPeerTurnHeader } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoCallArrival } from "../nuko/botCallsInFlight.ts"; // nuko:
 // nuko: MCP server display name.
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -433,6 +434,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {
+    // nuko: before authentication and its reads, which a call from a run that just ended can outwait.
+    const nukoArrival = nukoCallArrival();
     const request = yield* HttpServerRequest.HttpServerRequest;
     // The transport allows no browser Origin; refuse it before credentials, as the MCP spec requires.
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
@@ -441,7 +444,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
     return yield* httpEffect.pipe(
-      Effect.provideService(McpInvocationContext.McpInvocationContext, admitted),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...admitted,
+        nukoArrival, // nuko:
+      }),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>

@@ -129,44 +129,46 @@ export function nukoBotGoalToolEdit(input: {
   return { changeGoal: change };
 }
 
-export const nukoBotGoalsUpdateHandler = McpToolAccess.actsAsCaller((params: GoalsUpdateInput) =>
-  Effect.gen(function* () {
-    const scope = yield* McpInvocationContext.McpInvocationContext;
-    const bots = yield* BotService.BotService;
-    const threads = yield* ThreadManagementService.ThreadManagementService;
-    const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
-    if (callerId === undefined || !(yield* bots.isBot(callerId)))
-      return yield* new OrchestratorMcpFailure({
-        code: "capability_denied",
-        message: "Only a Bot has goals.",
-      });
-    const unreadable = () => failure("The Bot could not be read.");
-    const shell = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
-    if (!nukoIsBot(shell)) return yield* unreadable();
-    const turn = yield* nukoCallerTurn(threads, callerId);
-    const at = DateTime.formatIso(yield* DateTime.now);
-    const uuid = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
-      Effect.provide(SecureRandom.layerWebCrypto),
-    );
-    const newId = uuid.slice(0, 8);
-    const edit = nukoBotGoalToolEdit({
-      params,
-      goals: shell.botConfig.goals ?? [],
-      byJulio: turn.byJulio,
-      mixed: turn.someByJulio && !turn.byJulio,
-      at,
-      newId,
+export const nukoBotGoalsUpdateAction = Effect.fn("Nuko.botGoalsUpdate")(function* (
+  params: GoalsUpdateInput,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const bots = yield* BotService.BotService;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
+  if (callerId === undefined || !(yield* bots.isBot(callerId)))
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only a Bot has goals.",
     });
-    if (typeof edit === "string") return yield* failure(edit);
-    yield* threads
-      .dispatch({
-        type: "thread.metadata.update",
-        commandId: CommandId.make(`nuko-goals:${callerId}:${turn.runId ?? "idle"}:${newId}`),
-        threadId: callerId,
-        nukoBotChain: edit,
-      })
-      .pipe(Effect.mapError((error) => failure(error.message)));
-    const after = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
-    return { goals: nukoBotGoalsInOrder(nukoIsBot(after) ? after.botConfig.goals : []) };
-  }),
-);
+  const unreadable = () => failure("The Bot could not be read.");
+  const shell = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
+  if (!nukoIsBot(shell)) return yield* unreadable();
+  const turn = yield* nukoCallerTurn(threads, callerId);
+  const at = DateTime.formatIso(yield* DateTime.now);
+  const uuid = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
+    Effect.provide(SecureRandom.layerWebCrypto),
+  );
+  const newId = uuid.slice(0, 8);
+  const edit = nukoBotGoalToolEdit({
+    params,
+    goals: shell.botConfig.goals ?? [],
+    byJulio: turn.byJulio,
+    mixed: turn.someByJulio && !turn.byJulio,
+    at,
+    newId,
+  });
+  if (typeof edit === "string") return yield* failure(edit);
+  yield* threads
+    .dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`nuko-goals:${callerId}:${turn.runId ?? "idle"}:${newId}`),
+      threadId: callerId,
+      nukoBotChain: edit,
+    })
+    .pipe(Effect.mapError((error) => failure(error.message)));
+  const after = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
+  return { goals: nukoBotGoalsInOrder(nukoIsBot(after) ? after.botConfig.goals : []) };
+});
+
+export const nukoBotGoalsUpdateHandler = McpToolAccess.actsAsCaller(nukoBotGoalsUpdateAction);

@@ -165,6 +165,8 @@ export interface McpInvocationScope {
   readonly issuedAt: number;
   readonly requestNamespace: string;
   readonly nukoCallerRun?: { readonly id: RunId; readonly enteredAt: number } | null; // nuko:
+  /** nuko: where the request reached `/mcp` among Bot runs' live marks (`nukoCallArrival`). */
+  readonly nukoArrival?: number;
   readonly thread: McpThreadCaller | undefined;
   readonly client: McpClientCaller | undefined;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
