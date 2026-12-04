@@ -53,8 +53,10 @@ const mocks = vi.hoisted(() => {
     },
   });
   const answers: Array<NukoQuestionAnswerInput> = [];
+  const keyboard = { isVisible: false, height: 0 };
   return {
     answers,
+    keyboard,
     refresh,
     getLiveState: () => liveState,
     setLiveState: (next: NukoBotChatState | undefined) => {
@@ -81,6 +83,10 @@ const mocks = vi.hoisted(() => {
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  ScrollView: (props: { children?: ReactNode; style?: { maxHeight?: number } }) => (
+    <div data-scroll-max-height={props.style?.maxHeight}>{props.children}</div>
+  ),
+  useWindowDimensions: () => ({ width: 390, height: 800, scale: 3, fontScale: 1 }),
   Pressable: (props: {
     children?: ReactNode;
     accessibilityLabel?: string;
@@ -109,6 +115,25 @@ vi.mock("expo-file-system", () => ({
       return mocks.getDocument();
     }
   },
+}));
+
+// The card's permission atom is a stand-in symbol here; Julio may answer.
+vi.mock("@effect/atom-react", async (importOriginal) => {
+  const atomReact = await importOriginal<typeof import("@effect/atom-react")>();
+  return {
+    ...atomReact,
+    useAtomValue: ((atom: unknown) =>
+      typeof atom === "symbol"
+        ? true
+        : (atomReact.useAtomValue as (atom: unknown) => unknown)(
+            atom,
+          )) as typeof atomReact.useAtomValue,
+  };
+});
+
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: <T,>(select: (state: { isVisible: boolean; height: number }) => T) =>
+    select(mocks.keyboard),
 }));
 
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: vi.fn() }));
@@ -163,6 +188,7 @@ vi.mock("../../../state/use-atom-command", () => ({
 
 import {
   NukoAnswerLine,
+  NukoComposerQuestionCards,
   useNukoAnswerFromComposer,
   useNukoAnswerTarget,
   type NukoAnswerTarget,
@@ -233,6 +259,8 @@ function mountComposer(threadId: ThreadId) {
 
 afterEach(() => {
   mocks.answers.length = 0;
+  mocks.keyboard.isVisible = false;
+  mocks.keyboard.height = 0;
   mocks.setLiveState(undefined);
   mocks.setDocument(JSON.stringify({ schemaVersion: 1, drafts: {} }));
 });
@@ -799,6 +827,42 @@ describe("Bot question card draft targeting on mobile", () => {
         clearComposerDraftContent(draftKey);
       });
       ui.unmount();
+    }
+  });
+});
+
+// PR review: several cards stranded above the message box (a rewind past their questions, or a
+// tool result never saved) pushed the older ones off the screen.
+describe("Bot question cards above the message box on mobile", () => {
+  it("scroll within 40% of the screen above the keyboard, as on web", () => {
+    const threadId = ThreadId.make("bot-mobile-stranded");
+    const stranded = ["card-1", "card-2", "card-3"].map((questionId, index) =>
+      makeCard(questionId, `Question ${index + 1}?`, `2026-12-04T0${index + 1}:00:00.000Z`, {
+        unanchored: true,
+      }),
+    );
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: stranded });
+    mocks.keyboard.isVisible = true;
+    mocks.keyboard.height = 300;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <NukoComposerQuestionCards environmentId={envId} botThreadId={threadId} />
+          </RegistryContext.Provider>,
+        );
+      });
+      const scroll = container.querySelector("[data-scroll-max-height]");
+      expect(scroll?.getAttribute("data-scroll-max-height")).toBe(String((800 - 300) * 0.4));
+      for (const card of stranded) expect(scroll?.textContent).toContain(card.question);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
     }
   });
 });

@@ -18,7 +18,8 @@ import {
 } from "@t3tools/shared/nuko/chatCards";
 import { T, useGT } from "gt-react-native";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { cn } from "../../../lib/cn";
@@ -291,9 +292,19 @@ export function NukoComposerQuestionCards(props: {
     }),
   ).data;
   const cards = nukoComposerQuestions(state?.questions);
+  const { height } = useWindowDimensions();
+  const keyboard = useKeyboardState((keyboardState) =>
+    keyboardState.isVisible ? keyboardState.height : 0,
+  );
   if (cards.length === 0) return null;
+  // As on web (40vh): several cards scroll instead of pushing the older ones off the screen.
   return (
-    <View className="bg-screen px-4 pt-2">
+    <ScrollView
+      className="bg-screen"
+      style={{ maxHeight: Math.max(0, height - keyboard) * 0.4 }}
+      contentContainerClassName="px-4 pt-2"
+      keyboardShouldPersistTaps="handled"
+    >
       {cards.map((card) => (
         <QuestionCard
           key={card.questionId}
@@ -304,7 +315,7 @@ export function NukoComposerQuestionCards(props: {
           options={card.options}
         />
       ))}
-    </View>
+    </ScrollView>
   );
 }
 
