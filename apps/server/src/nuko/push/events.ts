@@ -1,4 +1,4 @@
-import { nukoIsBot } from "@t3tools/contracts";
+import { botAvatarLook, nukoIsBot, type BotAvatarChoice } from "@t3tools/contracts";
 import {
   type EnvironmentId,
   isListedThreadLineage,
@@ -63,6 +63,16 @@ interface NukoPushRouting {
   readonly canApprove?: true;
 }
 
+/**
+ * The Bot an alert is from. The iPhone's notification service extension draws its avatar from the
+ * app's bundled shapes and shows the alert as a message from it, falling back to the app icon.
+ */
+interface NukoPushSender {
+  readonly threadId: ThreadId;
+  readonly name: string;
+  readonly avatar: BotAvatarChoice;
+}
+
 export type NukoPushEventDelivery = {
   readonly expiration: number;
 } & (
@@ -78,9 +88,11 @@ export type NukoPushEventDelivery = {
           readonly sound: "default";
           readonly "interruption-level": NukoInterruptionLevel;
           readonly "relevance-score": number;
+          readonly "mutable-content": 1;
+          readonly "thread-id": ThreadId;
           readonly category?: "NUKO_APPROVAL";
         };
-        readonly body: NukoPushRouting;
+        readonly body: NukoPushRouting & { readonly sender: NukoPushSender };
       };
     }
   | {
@@ -294,15 +306,18 @@ function deliveryFor(
     kind: item.kind,
     urgent: item.priority === "urgent",
   });
+  const name = item.bot.title.slice(0, 120);
   return {
     kind: "alert",
     expiration: alertExpiration(breaksQuiet ? undefined : settings?.quietHours, now, until),
     payload: {
       aps: {
-        alert: { title: item.bot.title.slice(0, 120), ...alertText(item) },
+        alert: { title: name, ...alertText(item) },
         sound: "default",
         "interruption-level": interruption.level,
         "relevance-score": interruption.relevance,
+        "mutable-content": 1,
+        "thread-id": item.bot.id,
         ...(item.canApprove ? { category: "NUKO_APPROVAL" } : {}),
       },
       body: {
@@ -314,6 +329,11 @@ function deliveryFor(
         ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
         ...(item.routineTaskId === undefined ? {} : { routineTaskId: item.routineTaskId }),
         ...(item.canApprove ? { canApprove: true } : {}),
+        sender: {
+          threadId: item.bot.id,
+          name,
+          avatar: botAvatarLook(item.bot.id, item.bot.botConfig.avatar),
+        },
       },
     },
   };

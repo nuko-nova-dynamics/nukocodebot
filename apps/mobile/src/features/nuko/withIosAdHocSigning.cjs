@@ -8,11 +8,17 @@ module.exports = function withIosAdHocSigning(config, { team, identity, profile 
     const targets = Object.entries(objects.PBXNativeTarget).flatMap(([key, target]) =>
       key.endsWith("_comment") ? [] : [target],
     );
-    const [target] = targets;
-    if (
-      targets.length !== 1 ||
-      target.productType.replaceAll('"', "") !== "com.apple.product-type.application"
-    ) {
+    const apps = targets.filter(
+      ({ productType }) => productType.replaceAll('"', "") === "com.apple.product-type.application",
+    );
+    // withNukoBotNotifications signs its own extension.
+    const others = targets.filter(
+      ({ name }) =>
+        !apps.some((app) => app.name === name) &&
+        name.replaceAll('"', "") !== "NukoNotificationService",
+    );
+    const [target] = apps;
+    if (apps.length !== 1 || others.length > 0) {
       throw new Error("Nuko ad hoc prebuild must generate one iOS app target.");
     }
     if (!team && !identity && !profile) return ios;

@@ -52,6 +52,48 @@ export const BotAvatarChoice = Schema.Struct({
 });
 export type BotAvatarChoice = typeof BotAvatarChoice.Type;
 
+/** Each shape's own color, worn when a Bot has not chosen one. */
+export const BOT_AVATAR_DEFAULT_COLORS: Readonly<Record<BotAvatarShape, string>> = {
+  controller: "#ff6a1a",
+  barbell: "#f2384b",
+  mug: "#f4f4f4",
+  lightbulb: "#f8a01c",
+  chat: "#8b5cf6",
+  sprout: "#1fbf68",
+  "watering-can": "#14b3a5",
+  book: "#a8693f",
+  brain: "#ec4899",
+  bull: "#f2384b",
+  bunny: "#ec4899",
+  camera: "#7a7a7a",
+  cat: "#f8a01c",
+  cloud: "#14b3a5",
+  egg: "#f4f4f4",
+  ghost: "#f4f4f4",
+  magnifier: "#1f7cf2",
+  "paint-brush": "#1fbf68",
+  palette: "#a8693f",
+  rocket: "#7a7a7a",
+  shield: "#1f7cf2",
+  star: "#ff6a1a",
+  "witch-hat": "#8b5cf6",
+};
+
+/**
+ * The avatar a Bot wears: the one it chose, else a shape picked from its thread id in its own
+ * color, so every client and the iPhone's notifications draw the same one.
+ */
+export function botAvatarLook(threadId: string, choice?: BotAvatarChoice | null): BotAvatarChoice {
+  if (choice != null && (BOT_AVATAR_SHAPES as ReadonlyArray<string>).includes(choice.shape))
+    return choice;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < threadId.length; index++) {
+    hash = Math.imul(hash ^ threadId.charCodeAt(index), 0x01000193);
+  }
+  const shape = BOT_AVATAR_SHAPES[(hash >>> 0) % BOT_AVATAR_SHAPES.length]!;
+  return { shape, color: BOT_AVATAR_DEFAULT_COLORS[shape] };
+}
+
 /**
  * Set on a linked sender that is a Bot, so a client paired only to the receiving server can show it
  * as that Bot. Its name is the sender's `title`.
