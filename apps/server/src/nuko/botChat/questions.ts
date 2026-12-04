@@ -18,13 +18,13 @@ import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -92,7 +92,27 @@ interface Deps {
   readonly dispatch: ThreadManagementService.ThreadManagementServiceShape["dispatch"];
   /** Restart recovery still plans to continue this run, so nothing else should start first. */
   readonly continuationPending: (runId: RunId) => Effect.Effect<boolean>;
+  readonly stopRequestedSince: ReturnType<typeof nukoStopRequestedSince>;
 }
+
+/**
+ * Whether Julio pressed Stop on any of the Bot's turns since `sinceMs`, including a Stop the
+ * provider has not finished. Not only the latest turn: a wake or check-back can run its own turn
+ * after the Stop without releasing what the Stop held.
+ */
+export const nukoStopRequestedSince =
+  (sql: SqlClient.SqlClient) => (threadId: ThreadId, sinceMs: number) =>
+    // The literal type lets SQLite use the partial stop-request index; a thread has few Stops.
+    sql<{ readonly started_at: string | null }>`
+      SELECT json_extract(payload_json, '$.startedAt') AS started_at
+      FROM orchestration_v2_projection_turn_items
+        INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+      WHERE thread_id = ${threadId} AND type = 'run_interrupt_request' AND status <> 'cancelled'
+    `.pipe(
+      Effect.map((rows) =>
+        rows.some((row) => row.started_at !== null && Date.parse(row.started_at) >= sinceMs),
+      ),
+    );
 
 /** What the Bot's thread holds of one attempt to deliver an answer. */
 type Seen =
@@ -223,27 +243,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return !(yield* projections.hasRunInterruptRequest(threadId, latest.id));
   });
 
-  /**
-   * Julio pressed Stop on the Bot's latest turn after he answered or pressed Send again, including
-   * a Stop the provider has not finished. Stop held what was queued then; this answer waits too.
-   */
-  const stoppedSince = Effect.fn("Nuko.questionDelivery.stoppedSince")(function* (
-    question: NukoStoredQuestion,
-    latest: OrchestrationV2Run | null,
-  ) {
-    if (latest === null) return false;
-    const { turnItems } = yield* projections.getThreadRecords(question.botThreadId, ["turnItems"], {
-      turnItemTypes: ["run_interrupt_request"],
-      turnItemRunIds: [latest.id],
-    });
-    return turnItems.some(
-      (item) =>
-        item.type === "run_interrupt_request" &&
-        item.status !== "cancelled" &&
-        item.startedAt !== null &&
-        DateTime.toEpochMillis(item.startedAt) >= question.deliverySince,
-    );
-  });
+  /** Julio pressed Stop after he answered or pressed Send again: Stop held this answer too. */
+  const stoppedSince = (question: NukoStoredQuestion) =>
+    deps.stopRequestedSince(question.botThreadId, question.deliverySince);
 
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (
     question: NukoStoredQuestion,
@@ -261,7 +263,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       const bot = yield* turns(question.botThreadId);
       if (bot.continuing) return overdue ? yield* fail : undefined;
       // Sent now, it would start on the Bot he stopped; Send again is his to press.
-      if (yield* stoppedSince(question, bot.latest)) return yield* fail;
+      if (yield* stoppedSince(question)) return yield* fail;
       const sent = yield* Effect.exit(send(question, question.answer));
       seen = yield* see(question);
       // Refused: the same command would be refused again. Unknown (the send died): the next look
@@ -291,7 +293,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         if (bot.continuing) return overdue ? yield* fail : undefined;
         const start =
           seen.run.queueHeld === true &&
-          !(yield* stoppedSince(question, bot.latest)) &&
+          !(yield* stoppedSince(question)) &&
           // Send again asks for the held answer whatever ran before it.
           (question.startRequested || (yield* mayStart(question.botThreadId, bot.latest)));
         if (!start) return overdue ? yield* fail : undefined;
@@ -483,6 +485,7 @@ export const layer = Layer.effect(
       projections: yield* ProjectionStore.ProjectionStoreV2,
       dispatch: threads.dispatch,
       continuationPending: nukoContinuationPending(yield* EffectOutbox.EffectOutboxV2),
+      stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
     });
   }),
 ).pipe(Layer.provide(EffectOutbox.layer));

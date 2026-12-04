@@ -42,6 +42,7 @@ import {
   makeNukoQuestionDelivery,
   nukoContinuationPending,
   nukoQuestionAnswerText,
+  nukoStopRequestedSince,
 } from "./questions.ts";
 
 const driver = ProviderDriverKind.make("codex");
@@ -343,6 +344,7 @@ export const withCardServer = <A, E>(
       projections,
       dispatch: orchestrator.dispatch,
       continuationPending: nukoContinuationPending(yield* EffectOutbox.EffectOutboxV2),
+      stopRequestedSince: nukoStopRequestedSince(yield* SqlClient.SqlClient),
     });
     if ((yield* projections.findThread(cardBotId)) === null) {
       yield* orchestrator.dispatch({

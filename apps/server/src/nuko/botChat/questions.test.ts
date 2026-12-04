@@ -222,6 +222,7 @@ const heldWorld = (input: { readonly lastTurn: OrchestrationV2Run["status"] | nu
             return { sequence: 1 } as never;
           }),
         continuationPending: () => Effect.succeed(false),
+        stopRequestedSince: () => Effect.succeed(false),
       }),
   };
 };
@@ -340,6 +341,7 @@ it.effect("a card whose stored tool result exists stays in the chat, not above t
       },
       dispatch: () => Effect.die("nothing to send"),
       continuationPending: () => Effect.succeed(false),
+      stopRequestedSince: () => Effect.succeed(false),
     });
     yield* delivery.reconcile;
     assert.isFalse((yield* chat.questionState(drawn))?.unanchored);
@@ -380,6 +382,7 @@ it.effect("an open card whose asking turn is rewound moves above the composer", 
       },
       dispatch: () => Effect.die("nothing to send"),
       continuationPending: () => Effect.succeed(false),
+      stopRequestedSince: () => Effect.succeed(false),
     });
     yield* delivery.reconcile;
     assert.isFalse((yield* chat.questionState(questionId))?.unanchored);
@@ -412,6 +415,7 @@ it.effect("a failed answer whose asking turn is rewound moves above the composer
       },
       dispatch: () => Effect.die("nothing to send"),
       continuationPending: () => Effect.succeed(false),
+      stopRequestedSince: () => Effect.succeed(false),
     });
     yield* delivery.reconcile;
     const card = yield* chat.questionState(questionId);
@@ -456,20 +460,7 @@ const deliveryWorld = () => {
               runs: [...runs.values()].filter(
                 (run) => filter?.latestRunLimit !== undefined || run.status !== "queued",
               ),
-              turnItems: filter?.turnItemTypes?.includes("run_interrupt_request")
-                ? [...state.stops].flatMap(([runId, at]) =>
-                    filter.turnItemRunIds?.includes(RunId.make(runId)) === true
-                      ? [
-                          {
-                            type: "run_interrupt_request",
-                            status: "completed",
-                            runId,
-                            startedAt: DateTime.makeUnsafe(at),
-                          },
-                        ]
-                      : [],
-                  )
-                : [],
+              turnItems: [],
               providerTurns: state.providerTurns,
               attempts: state.attempts,
             } as never),
@@ -486,6 +477,8 @@ const deliveryWorld = () => {
             return { sequence: 1 } as never;
           }),
         continuationPending: () => Effect.succeed(false),
+        stopRequestedSince: (_threadId, since) =>
+          Effect.succeed([...state.stops.values()].some((at) => at >= since)),
       }),
   };
 };
@@ -596,6 +589,32 @@ it.effect("Julio's Stop after Send again keeps the answer held", () =>
     world.state.stops.set("run-busy", 1_000);
     world.setRun("run-busy", { status: "interrupted", completedAt: DateTime.makeUnsafe(1_200) });
     world.setRun("run-answer", { status: "queued", queueHeld: true });
+    yield* delivery.reconcile;
+    assert.strictEqual(world.state.starts, 0);
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 23: a check-back's turn after the Stop became the latest turn, which had no Stop.
+it.effect("a wake's turn after Julio's Stop does not start the answer the Stop held", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    world.setRun("run-busy", { status: "running" });
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    // Stop on the busy turn holds the answer queued behind it.
+    yield* TestClock.adjust(1_000);
+    world.state.stops.set("run-busy", 1_000);
+    world.setRun("run-busy", { status: "interrupted", completedAt: DateTime.makeUnsafe(1_200) });
+    world.setRun("run-answer", { status: "queued", queueHeld: true });
+    yield* delivery.reconcile;
+    assert.strictEqual(world.state.starts, 0);
+    // A check-back wakes the Bot and its own turn completes; the held queue stays held.
+    world.setRun("run-wake", { status: "completed", completedAt: DateTime.makeUnsafe(2_000) });
+    yield* TestClock.adjust(1_000);
     yield* delivery.reconcile;
     assert.strictEqual(world.state.starts, 0);
     assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
