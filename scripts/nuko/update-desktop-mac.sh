@@ -118,7 +118,7 @@ fi
 verifier="$HOME/.nuko/maintenance/acceptance.ts"
 if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi
 if ! mise exec "node@$node_version" -- node "$verifier" "$repo" "$commit" "$HOME/.nuko" 2>&1 | log_details; then
-  echo 'The desktop release failed the upstream acceptance check.' >&2
+  echo 'The desktop release failed the upstream acceptance check. Run ~/.nuko/maintenance/nightly.sh accept on a Nuko host to verify and accept upstream commits on Nuko main now.' >&2
   exit 1
 fi
 git -C "$repo" worktree add --quiet --detach "$work/source" "$commit" 2>&1 | log_details
