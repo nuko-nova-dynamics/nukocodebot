@@ -19,6 +19,7 @@ import {
   verifyPersistedAttachmentUpload,
   type PersistedAttachmentVerification,
 } from "@t3tools/client-runtime/state/attachments";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { create } from "zustand";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -150,6 +151,7 @@ function uploadBytes(input: {
   readonly mimeType: string;
   readonly signal: AbortSignal;
   readonly onProgress: (progress: number) => void;
+  readonly onTransportFailure: () => void;
 }): Promise<void> {
   const xhr = new XMLHttpRequest();
   return new Promise<void>((resolve, reject) => {
@@ -197,8 +199,15 @@ function uploadBytes(input: {
         fail(new Error(m(msg`Upload rejected (${{ status: xhr.status }})`)));
       }
     });
-    xhr.addEventListener("error", () => fail(new Error(m(msg("Upload failed")))));
-    xhr.addEventListener("abort", () => fail(abortError ?? new Error(m(msg("Upload cancelled")))));
+    xhr.addEventListener("error", () => {
+      input.onTransportFailure();
+      fail(new Error(m(msg("Upload failed"))));
+    });
+    xhr.addEventListener("abort", () => {
+      // A stalled or unconfirmed upload is a connection problem, not a cancel.
+      if (abortError !== undefined) input.onTransportFailure();
+      fail(abortError ?? new Error(m(msg("Upload cancelled"))));
+    });
     input.signal.addEventListener("abort", () => xhr.abort(), { once: true });
     watchForStall();
     xhr.send(input.file);
@@ -290,6 +299,7 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
   }
 
   let lastStep = -1;
+  let transportFailed = false;
   const result = yield* runAttachmentUploadCycle({
     registry: appAtomRegistry,
     createUploadUrl: attachmentEnvironment.createUploadUrl,
@@ -314,6 +324,9 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
             file,
             mimeType,
             signal,
+            onTransportFailure: () => {
+              transportFailed = true;
+            },
             onProgress: (progress) => {
               // Whole percents, matching what the chip shows, so a slow upload visibly moves.
               const step = Math.floor(progress * 100);
@@ -354,6 +367,19 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
           ? msg`${{ reason: errorDisplayMessage(result.error, m) ?? result.error.message }}`
           : msg("Upload failed"),
     result.attachmentId ?? undefined,
+  ).pipe(
+    Effect.tapError(() =>
+      transportFailed
+        ? Effect.sync(() => {
+            void runAtomCommand(
+              appAtomRegistry,
+              environmentCatalog.checkHttpOrigin,
+              job.environmentId,
+              { reportFailure: false, reportDefect: false },
+            );
+          })
+        : Effect.void,
+    ),
   );
 });
 
