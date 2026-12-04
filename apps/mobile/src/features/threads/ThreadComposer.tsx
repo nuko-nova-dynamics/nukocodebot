@@ -26,6 +26,7 @@ import {
   hasProviderUsageLimits,
   isUsageLimitsCommand,
 } from "@t3tools/shared/usageLimits";
+import type { NukoDraftAnswerBinding } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
@@ -169,6 +170,7 @@ export interface ThreadComposerProps {
   readonly environmentId: EnvironmentId;
   readonly projectCwd: string | null;
   readonly sendBlockedReason?: string | null;
+  readonly nukoAnswerOnStart?: NukoDraftAnswerBinding | undefined;
   readonly interactionLocked?: boolean;
   readonly draftKey?: string;
   readonly queuedEdit?: {
@@ -470,7 +472,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     readDraftMessage: () => getComposerDraftSnapshot(composerDraftKey).text,
     selection: composerMenu.selection,
     hidden: props.hidden,
-    onChangeDraftMessage: (text) => setComposerDraftText(composerDraftKey, text),
+    onChangeDraftMessage: (text) =>
+      props.nukoAnswerOnStart === undefined
+        ? setComposerDraftText(composerDraftKey, text)
+        : setComposerDraftText(composerDraftKey, text, {
+            nukoAnswerOnStart: props.nukoAnswerOnStart,
+          }),
     onChangeSelection: composerMenu.onSelectionChange,
   });
   const isSubmissionLocked =

@@ -1,0 +1,594 @@
+import {
+  EnvironmentId,
+  ThreadId,
+  type NukoBotChatState,
+  type NukoBotQuestion,
+  type NukoQuestionAnswerInput,
+  type NukoQuestionAnswerResult,
+} from "@t3tools/contracts";
+import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards";
+import { RegistryContext } from "@effect/atom-react";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { scopedThreadKey } from "../../../lib/scopedEntities";
+import { appAtomRegistry } from "../../../state/atom-registry";
+import {
+  clearComposerDraftContent,
+  composerDraftsLoadedAtom,
+  ensureComposerDraftsLoaded,
+  getComposerDraftSnapshot,
+  resetComposerDraftsLoadState,
+  setComposerDraftNukoAnswer,
+  setComposerDraftText,
+  setFreshSessionPending,
+} from "../../../state/use-composer-drafts";
+
+const mocks = vi.hoisted(() => {
+  let liveState: NukoBotChatState | undefined = undefined;
+  let liveError: string | null = null;
+  const refresh = vi.fn();
+  let document = JSON.stringify({ schemaVersion: 1, drafts: {} });
+  let answerHandler: (
+    input: NukoQuestionAnswerInput,
+  ) => Promise<{ _tag: "Success"; value: NukoQuestionAnswerResult } | { _tag: "Failure" }> = async (
+    input,
+  ) => ({
+    _tag: "Success",
+    value: {
+      accepted: true,
+      question: {
+        questionId: input.questionId,
+        createdAt: "2026-12-04T02:00:00.000Z",
+        question: "Ship tonight?",
+        options: [{ label: "Yes" }, { label: "No" }],
+        status: "answered",
+        answer: input.answer,
+        answeredAt: "2026-12-04T02:01:00.000Z",
+        delivery: "pending",
+        unanchored: false,
+      },
+    },
+  });
+  const answers: Array<NukoQuestionAnswerInput> = [];
+  return {
+    answers,
+    refresh,
+    getLiveState: () => liveState,
+    setLiveState: (next: NukoBotChatState | undefined) => {
+      liveState = next;
+    },
+    getLiveError: () => liveError,
+    setLiveError: (next: string | null) => {
+      liveError = next;
+    },
+    getDocument: () => document,
+    setDocument: (next: string) => {
+      document = next;
+    },
+    setAnswerHandler: (fn: typeof answerHandler) => {
+      answerHandler = fn;
+    },
+    runAnswer: async (input: NukoQuestionAnswerInput) => {
+      answers.push(input);
+      return answerHandler(input);
+    },
+  };
+});
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  Pressable: (props: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      aria-label={props.accessibilityLabel}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+
+vi.mock("expo-file-system", () => ({
+  Paths: { document: "/tmp/t3-mobile-test-docs" },
+  Directory: class {
+    create() {}
+  },
+  File: class {
+    readonly exists = true;
+    async text() {
+      return mocks.getDocument();
+    }
+  },
+}));
+
+vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: vi.fn() }));
+vi.mock("./botChatState", () => ({
+  botChatEnvironment: {
+    live: () => Symbol("live"),
+    answerQuestion: { permissionAtom: () => Symbol("perm") },
+    retryAnswer: Symbol("retry"),
+    questionState: () => Symbol("question-state"),
+  },
+}));
+vi.mock("../../../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "0000" }));
+vi.mock("../../../state/assets", () => ({ assetEnvironment: {} }));
+vi.mock("../../../state/attachments", () => ({ attachmentEnvironment: {} }));
+vi.mock("../../../state/session", () => ({ environmentSession: {} }));
+vi.mock("../../../lib/attachmentUpload", () => ({
+  releasePendingAttachmentUploads: async () => undefined,
+}));
+vi.mock("../../../features/sharing/incoming-share-storage", () => ({
+  loadIncomingShareDrafts: async () => [],
+}));
+vi.mock("../../../lib/atomic-file", () => ({
+  writeFileAtomically: async (_file: unknown, text: string) => {
+    mocks.setDocument(text);
+  },
+}));
+
+vi.mock("../../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+}));
+
+vi.mock("gt-react-native", async (importOriginal) => {
+  const gt = await importOriginal<typeof import("gt-react-native")>();
+  const sourceGT = await gt.getGT();
+  return { ...gt, useGT: () => sourceGT, useMessages: () => gt.mFallback };
+});
+
+vi.mock("../../../state/query", () => ({
+  useEnvironmentQuery: () => ({
+    data: mocks.getLiveState() ?? null,
+    error: mocks.getLiveError(),
+    refresh: mocks.refresh,
+  }),
+}));
+
+vi.mock("../../../state/use-atom-command", () => ({
+  useAtomCommand:
+    () =>
+    async ({ input }: { input: NukoQuestionAnswerInput }) =>
+      mocks.runAnswer(input),
+}));
+
+import {
+  NukoAnswerLine,
+  useNukoAnswerFromComposer,
+  useNukoAnswerTarget,
+  type NukoAnswerTarget,
+} from "./NukoQuestionCard";
+
+const envId = EnvironmentId.make("env-mobile-qcards");
+const makeCard = (
+  questionId: string,
+  question: string,
+  createdAt: string,
+  fields: Partial<NukoBotQuestion> = {},
+): NukoBotQuestion => ({
+  questionId,
+  createdAt,
+  question,
+  options: [{ label: "Yes" }, { label: "No" }],
+  status: "open",
+  answer: null,
+  answeredAt: null,
+  delivery: null,
+  unanchored: false,
+  ...fields,
+});
+
+function mountComposer(threadId: ThreadId) {
+  const thread = {
+    id: threadId,
+    lineage: { parentThreadId: null },
+    botConfig: { enabled: true, muteChildren: false },
+  } as const;
+  let latestTarget: NukoAnswerTarget | null = null;
+  let sendFromComposer: (questionId: string, draftKey: string) => Promise<boolean> = async () =>
+    false;
+
+  function Harness() {
+    latestTarget = useNukoAnswerTarget(envId, thread);
+    sendFromComposer = useNukoAnswerFromComposer(envId, threadId);
+    return latestTarget === null ? null : <NukoAnswerLine target={latestTarget} />;
+  }
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const rerender = () => {
+    act(() => {
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <Harness />
+        </RegistryContext.Provider>,
+      );
+    });
+  };
+  rerender();
+  return {
+    container,
+    rerender,
+    target: () => latestTarget,
+    sendFromComposer: (questionId: string, draftKey: string) =>
+      sendFromComposer(questionId, draftKey),
+    unmount: () => {
+      act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+afterEach(() => {
+  mocks.answers.length = 0;
+  mocks.setLiveState(undefined);
+  mocks.setDocument(JSON.stringify({ schemaVersion: 1, drafts: {} }));
+});
+
+describe("Bot question card draft targeting on mobile", () => {
+  it("holds a draft when card A is answered elsewhere instead of switching the bar to card B", async () => {
+    const threadId = ThreadId.make("bot-mobile-remote");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const cardB = makeCard("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = makeCard("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [cardB, cardA] });
+
+    const ui = mountComposer(threadId);
+    try {
+      expect(ui.container.textContent).toContain("Answering: Ship tonight?");
+      expect(ui.target()?.kind).toBe("answering");
+
+      // Typing locks the draft to card A.
+      act(() => {
+        setComposerDraftText(draftKey, "Only after the release.", {
+          nukoAnswerOnStart: nukoAnswerOnDraftStart(ui.target()),
+        });
+      });
+      ui.rerender();
+      expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-a" });
+
+      // Another device answers card A while card B still waits.
+      mocks.setLiveState({
+        threadId,
+        proposals: [],
+        saves: [],
+        questions: [
+          cardB,
+          {
+            ...cardA,
+            status: "answered",
+            answer: { option: 0 },
+            answeredAt: "2026-12-04T02:01:00.000Z",
+            delivery: "delivered",
+          },
+        ],
+      });
+      ui.rerender();
+
+      expect(ui.target()).toMatchObject({
+        kind: "answered",
+        questionId: "card-a",
+        next: { questionId: "card-b", question: "Use staging?" },
+      });
+      expect(ui.container.textContent).toContain("Already answered: Ship tonight?");
+      expect(ui.container.textContent).not.toContain("Answering: Use staging?");
+
+      // Stale send for card B must neither answer card B nor fall through to an ordinary message.
+      expect(await ui.sendFromComposer("card-b", draftKey)).toBe(true);
+      expect(mocks.answers).toEqual([]);
+
+      // Fixing a typo keeps the draft bound to card A.
+      act(() => {
+        setComposerDraftText(draftKey, "Only after the release.!", {
+          nukoAnswerOnStart: nukoAnswerOnDraftStart(ui.target()),
+        });
+      });
+      ui.rerender();
+      expect(ui.target()).toMatchObject({ kind: "answered", questionId: "card-a" });
+
+      // Tapping "Answer next" visibly switches the bar to card B and lets Send answer card B.
+      const answerNextButton = [...ui.container.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Answer next"),
+      );
+      expect(answerNextButton).toBeDefined();
+      act(() => {
+        answerNextButton!.click();
+      });
+      ui.rerender();
+      expect(ui.container.textContent).toContain("Answering: Use staging?");
+      expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-b" });
+
+      let sent = false;
+      await act(async () => {
+        sent = await ui.sendFromComposer("card-b", draftKey);
+      });
+      expect(sent).toBe(true);
+      expect(mocks.answers).toEqual([
+        expect.objectContaining({
+          questionId: "card-b",
+          answer: { text: "Only after the release.!" },
+        }),
+      ]);
+      expect(getComposerDraftSnapshot(draftKey).text).toBe("");
+      expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toBeUndefined();
+    } finally {
+      act(() => {
+        clearComposerDraftContent(draftKey);
+      });
+      ui.unmount();
+    }
+  });
+
+  it("persists the draft's card binding across an app restart, whether A stays open or closes while away", async () => {
+    const threadId = ThreadId.make("bot-mobile-restart");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const cardB = makeCard("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = makeCard("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+
+    // Seed persisted drafts.json as written before an app restart.
+    mocks.setDocument(
+      JSON.stringify({
+        schemaVersion: 1,
+        drafts: {
+          [draftKey]: {
+            text: "Only after the release.",
+            attachments: [],
+            nukoAnswer: { kind: "question", questionId: "card-a", question: "Ship tonight?" },
+          },
+        },
+      }),
+    );
+    clearComposerDraftContent(draftKey);
+    resetComposerDraftsLoadState();
+    ensureComposerDraftsLoaded();
+    await vi.waitFor(() => expect(appAtomRegistry.get(composerDraftsLoadedAtom)).toBe(true));
+
+    // Before the live stream reconnects (`questions === undefined`), the bar still names card A.
+    const ui = mountComposer(threadId);
+    try {
+      expect(ui.target()).toMatchObject({
+        kind: "answering",
+        questionId: "card-a",
+        question: "Ship tonight?",
+      });
+      expect(ui.container.textContent).toContain("Answering: Ship tonight?");
+
+      // Live stream reconnects showing card A was answered on another device while card B waits.
+      mocks.setLiveState({
+        threadId,
+        proposals: [],
+        saves: [],
+        questions: [
+          cardB,
+          {
+            ...cardA,
+            status: "answered",
+            answer: { option: 1 },
+            answeredAt: "2026-12-04T02:02:00.000Z",
+            delivery: "delivered",
+          },
+        ],
+      });
+      ui.rerender();
+      expect(ui.target()).toMatchObject({ kind: "answered", questionId: "card-a" });
+      expect(ui.container.textContent).toContain("Already answered: Ship tonight?");
+
+      // Tapping "Send a message instead" clears the warning so Send posts an ordinary message.
+      const messageButton = [...ui.container.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("Send a message instead"),
+      );
+      expect(messageButton).toBeDefined();
+      act(() => {
+        messageButton!.click();
+      });
+      ui.rerender();
+      expect(ui.target()).toBeNull();
+      expect(ui.container.textContent).toBe("");
+      expect(await ui.sendFromComposer("card-b", draftKey)).toBe(false);
+    } finally {
+      act(() => {
+        clearComposerDraftContent(draftKey);
+      });
+      ui.unmount();
+    }
+  });
+
+  it("keeps the card binding on transient RPC failure and hides the bar when freshContext is armed", async () => {
+    const threadId = ThreadId.make("bot-mobile-retry-fresh");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const cardA = makeCard("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [cardA] });
+    mocks.setAnswerHandler(async () => ({ _tag: "Failure" }));
+
+    const ui = mountComposer(threadId);
+    try {
+      act(() => {
+        setComposerDraftText(draftKey, "Wait until Monday.", {
+          nukoAnswerOnStart: nukoAnswerOnDraftStart(ui.target()),
+        });
+      });
+      ui.rerender();
+
+      // Failed RPC keeps both text and card-a binding.
+      let handled = false;
+      await act(async () => {
+        handled = await ui.sendFromComposer("card-a", draftKey);
+      });
+      expect(handled).toBe(true);
+      expect(getComposerDraftSnapshot(draftKey).text).toBe("Wait until Monday.");
+      expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual({
+        kind: "question",
+        questionId: "card-a",
+        question: "Ship tonight?",
+      });
+
+      // Arming /clear hides the answer bar so Send and the bar agree on an ordinary message.
+      act(() => {
+        setFreshSessionPending(draftKey, true);
+      });
+      ui.rerender();
+      expect(ui.target()).toBeNull();
+      expect(await ui.sendFromComposer("card-a", draftKey)).toBe(false);
+    } finally {
+      act(() => {
+        setFreshSessionPending(draftKey, false);
+        clearComposerDraftContent(draftKey);
+      });
+      ui.unmount();
+    }
+  });
+
+  // Codex round 1 Blocker 4, Should 2, Should 3:
+  it("preserves a reassigned draft on late ack, clears bar on older servers, and avoids re-rendering on keystrokes", async () => {
+    const threadId = ThreadId.make("bot-mobile-r1-fixes");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const cardA = makeCard("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [cardA] });
+
+    let resolveAnswer!: (value: { _tag: "Success"; value: NukoQuestionAnswerResult }) => void;
+    mocks.setAnswerHandler(
+      () =>
+        new Promise((resolve) => {
+          resolveAnswer = resolve;
+        }),
+    );
+
+    const thread = {
+      id: threadId,
+      lineage: { parentThreadId: null },
+      botConfig: { enabled: true, muteChildren: false },
+    } as const;
+    let renders = 0;
+    let latestTarget: NukoAnswerTarget | null = null;
+    let sendFromComposer: (questionId: string, key: string) => Promise<boolean> = async () => false;
+
+    function CountingHarness() {
+      renders += 1;
+      latestTarget = useNukoAnswerTarget(envId, thread);
+      sendFromComposer = useNukoAnswerFromComposer(envId, threadId);
+      return latestTarget === null ? null : <NukoAnswerLine target={latestTarget} />;
+    }
+
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const renderHarness = () => {
+      act(() => {
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <CountingHarness />
+          </RegistryContext.Provider>,
+        );
+      });
+    };
+
+    try {
+      renderHarness();
+      act(() => {
+        setComposerDraftText(draftKey, "O", {
+          nukoAnswerOnStart: nukoAnswerOnDraftStart(latestTarget),
+        });
+      });
+      const rendersAfterFirstChar = renders;
+
+      // Should 3: typing more characters into an already-bound draft must not re-render.
+      act(() => {
+        setComposerDraftText(draftKey, "Only");
+        setComposerDraftText(draftKey, "Only after");
+        setComposerDraftText(draftKey, "Only after the release.");
+      });
+      expect(renders).toBe(rendersAfterFirstChar);
+
+      // Blocker 4: reassigning to card B while A's answer is in flight keeps B's draft on late ack.
+      const pending = sendFromComposer("card-a", draftKey);
+      act(() => {
+        setComposerDraftNukoAnswer(draftKey, {
+          kind: "question",
+          questionId: "card-b",
+          question: "Use staging?",
+        });
+      });
+      await act(async () => {
+        resolveAnswer({
+          _tag: "Success",
+          value: {
+            accepted: true,
+            question: {
+              ...cardA,
+              status: "answered",
+              answer: { text: "Only after the release." },
+              answeredAt: "2026-12-04T02:01:00.000Z",
+              delivery: "pending",
+            },
+          },
+        });
+        await pending;
+      });
+      expect(getComposerDraftSnapshot(draftKey).text).toBe("Only after the release.");
+      expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual({
+        kind: "question",
+        questionId: "card-b",
+        question: "Use staging?",
+      });
+
+      // Should 2: settled older-server response without `questions` hides the bar.
+      mocks.setLiveState({ threadId, proposals: [], saves: [] });
+      renderHarness();
+      expect(latestTarget).toBeNull();
+
+      // Round 3 Should: a failed first card snapshot on an overlong question-bound draft offers
+      // Try again and Send a message instead rather than wedging Send at Loading….
+      mocks.setLiveState(undefined);
+      mocks.setLiveError("The environment request failed.");
+      mocks.refresh.mockClear();
+      act(() => {
+        setComposerDraftText(draftKey, "x".repeat(4001));
+        setComposerDraftNukoAnswer(draftKey, {
+          kind: "question",
+          questionId: "card-a",
+          question: "Ship tonight?",
+        });
+      });
+      renderHarness();
+      expect(latestTarget).toMatchObject({ kind: "loading" });
+      expect(container.textContent).toContain("The environment request failed.");
+      const retryButton = [...container.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Try again"),
+      );
+      expect(retryButton).toBeDefined();
+      act(() => {
+        retryButton?.click();
+      });
+      expect(mocks.refresh).toHaveBeenCalledTimes(1);
+      const sendInsteadButton = [...container.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Send a message instead"),
+      );
+      expect(sendInsteadButton).toBeDefined();
+      act(() => {
+        sendInsteadButton?.click();
+      });
+      expect(latestTarget).toBeNull();
+      expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual({ kind: "message" });
+      mocks.setLiveError(null);
+    } finally {
+      act(() => {
+        clearComposerDraftContent(draftKey);
+        root.unmount();
+      });
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+});

@@ -9,8 +9,9 @@ import {
 } from "@t3tools/contracts";
 import {
   type NukoAnswerChoice,
-  nukoAnswerTarget,
+  nukoComposerAnswerState,
   nukoComposerQuestions,
+  nukoDraftCanAnswerByText,
   nukoOpenQuestionIds,
   nukoOptionLetter,
   nukoQuestionCardView,
@@ -27,13 +28,16 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import {
   clearComposerDraftContent,
   getComposerDraftSnapshot,
+  setComposerDraftNukoAnswer,
+  useComposerDraftNukoAnswerSummary,
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
 import { botChatEnvironment } from "./botChatState";
 
 const CLIENT = Platform.OS === "android" ? "android" : "ios";
 
-// Per Bot chat: the card Julio picked Something else on, or that he chose to send a message.
+// Per Bot chat: pre-typing choice for an empty message box (picked Something else, or detached).
+// Non-empty drafts store their persisted binding on the draft itself in `use-composer-drafts`.
 const choices = new Map<string, NukoAnswerChoice>();
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
@@ -43,34 +47,6 @@ const subscribe = (listener: () => void) => {
 function setChoice(key: string, choice: NukoAnswerChoice) {
   choices.set(key, choice);
   for (const listener of listeners) listener();
-}
-// Per Bot chat: the card the Answering line named when Julio began the draft, or the card whose
-// Something else he picked since. Send answers a card only if it is that one, so words typed for
-// a card answered elsewhere never answer the next.
-const typedFor = new Map<string, string | null>();
-
-/**
- * After a send: an emptied composer's next draft belongs to the card named when it begins. Words a
- * failed send left in it stay with their card.
- */
-export function nukoForgetAnswerDraft(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  draftLeft: string,
-) {
-  if (draftLeft.trim() === "") typedFor.delete(scopedThreadKey(environmentId, threadId));
-}
-
-/** As the draft changes: a new draft belongs to the card the line names; an empty one to none. */
-export function nukoNoteAnswerTyping(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  draftEmpty: boolean,
-  questionId: string | null,
-) {
-  const key = scopedThreadKey(environmentId, threadId);
-  if (draftEmpty) typedFor.delete(key);
-  else if (!typedFor.has(key)) typedFor.set(key, questionId);
 }
 
 function OptionRow(props: {
@@ -248,7 +224,11 @@ function QuestionCard(props: {
                   const key = scopedThreadKey(props.environmentId, props.botThreadId);
                   setChoice(key, { kind: "card", questionId: props.questionId });
                   // Words already in the message box now answer this card.
-                  typedFor.set(key, props.questionId);
+                  setComposerDraftNukoAnswer(key, {
+                    kind: "question",
+                    questionId: props.questionId,
+                    question: props.question,
+                  });
                   // The tap's own end can take focus back; focus on the next frame, after it.
                   requestAnimationFrame(() => composer.editorRef.current?.focus());
                 },
@@ -328,37 +308,157 @@ export function NukoComposerQuestionCards(props: {
   );
 }
 
-/** The card words typed in this Bot's message box answer, with its question; null for none. */
+export type NukoAnswerTarget =
+  | {
+      readonly kind: "loading";
+      readonly questionId: string;
+      readonly question: string;
+      readonly error: string | null;
+      readonly retry: () => void;
+      readonly sendAsMessage: () => void;
+    }
+  | {
+      readonly kind: "answering";
+      readonly questionId: string;
+      readonly question: string;
+      /** Typed words go out as an ordinary message until a card not open now arrives. */
+      readonly sendAsMessage: () => void;
+    }
+  | {
+      readonly kind: "answered";
+      readonly questionId: string;
+      readonly question: string;
+      readonly next: { readonly questionId: string; readonly question: string } | null;
+      readonly sendAsMessage: () => void;
+      readonly answerNext: (() => void) | null;
+    };
+
+/**
+ * Single source of truth for both the message box's answer line and Send: answering an open card,
+ * holding a draft whose card was answered elsewhere, or null for an ordinary message.
+ */
 export function useNukoAnswerTarget(
   environmentId: EnvironmentId,
   thread: (Parameters<typeof nukoIsBot>[0] & { readonly id: ThreadId }) | null | undefined,
-) {
+): NukoAnswerTarget | null {
   const botId = nukoIsBot(thread, true) ? thread.id : null;
-  const state = useEnvironmentQuery(
-    botId === null ? null : botChatEnvironment.live({ environmentId, input: { threadId: botId } }),
-  ).data;
   const key = botId === null ? null : scopedThreadKey(environmentId, botId);
+  const query = useEnvironmentQuery(
+    botId === null ? null : botChatEnvironment.live({ environmentId, input: { threadId: botId } }),
+  );
+  const state = query.data;
   const choice = useSyncExternalStore(subscribe, () =>
     key === null ? undefined : choices.get(key),
   );
+  const draftSummary = useComposerDraftNukoAnswerSummary(key);
   if (key === null) return null;
-  const target = nukoAnswerTarget(state?.questions, choice);
-  return target === null
-    ? null
-    : {
-        questionId: target.questionId,
-        question: target.question,
-        /** Typed words go out as an ordinary message until a card not open now arrives. */
-        detach: () =>
-          setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) }),
-      };
+  const resolved = nukoComposerAnswerState({
+    questions: state == null ? undefined : (state.questions ?? null),
+    choice,
+    meta: draftSummary,
+    binding: draftSummary.binding,
+  });
+  if (resolved.kind === "none") return null;
+  const sendAsMessage = () => {
+    setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) });
+    setComposerDraftNukoAnswer(key, { kind: "message" });
+  };
+  if (resolved.kind === "loading") {
+    return {
+      kind: "loading",
+      questionId: resolved.questionId,
+      question: resolved.question,
+      error: query.error,
+      retry: query.refresh,
+      sendAsMessage,
+    };
+  }
+  if (resolved.kind === "answering") {
+    return {
+      kind: "answering",
+      questionId: resolved.questionId,
+      question: resolved.question,
+      sendAsMessage,
+    };
+  }
+  const next = resolved.next;
+  return {
+    kind: "answered",
+    questionId: resolved.questionId,
+    question: resolved.question,
+    next,
+    sendAsMessage,
+    answerNext:
+      next === null
+        ? null
+        : () => {
+            setChoice(key, { kind: "card", questionId: next.questionId });
+            setComposerDraftNukoAnswer(key, {
+              kind: "question",
+              questionId: next.questionId,
+              question: next.question,
+            });
+          },
+  };
 }
 
-/** Above the message box while typed words answer a card: which one, and a way out. */
-export function NukoAnswerLine(props: {
-  readonly target: NonNullable<ReturnType<typeof useNukoAnswerTarget>>;
-}) {
+/** Above the message box while typed words target a card or wait for a choice after it closed. */
+export function NukoAnswerLine(props: { readonly target: NukoAnswerTarget }) {
   const gt = useGT();
+  if (props.target.kind === "loading") {
+    if (props.target.error === null) return null;
+    const { retry, sendAsMessage } = props.target;
+    return (
+      <View className="gap-1 bg-screen px-4 py-1.5">
+        <Text className="font-sans text-xs text-warning-foreground" numberOfLines={2}>
+          {props.target.error}
+        </Text>
+        <View className="flex-row flex-wrap items-center gap-4">
+          <Pressable accessibilityRole="button" onPress={retry} className="py-1">
+            <Text className="font-t3-bold text-xs text-foreground">{gt`Try again`}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={sendAsMessage} className="py-1">
+            <Text className="font-sans text-xs text-foreground">
+              {gt({
+                context: "type an ordinary message instead of answering a question card",
+              })`Send a message instead`}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+  if (props.target.kind === "answered") {
+    const { answerNext, sendAsMessage } = props.target;
+    return (
+      <View className="gap-1 bg-screen px-4 py-1.5">
+        <Text className="font-sans text-xs text-warning-foreground" numberOfLines={2}>
+          {gt({
+            context:
+              "above the message box: the question card this draft was typed for is no longer open",
+          })`Already answered: ${{ question: props.target.question }}`}
+        </Text>
+        <View className="flex-row flex-wrap items-center gap-4">
+          {answerNext === null ? null : (
+            <Pressable accessibilityRole="button" onPress={answerNext} className="py-1">
+              <Text className="font-t3-bold text-xs text-foreground">
+                {gt({
+                  context: "switch the message box's draft to answer the next open question card",
+                })`Answer next`}
+              </Text>
+            </Pressable>
+          )}
+          <Pressable accessibilityRole="button" onPress={sendAsMessage} className="py-1">
+            <Text className="font-sans text-xs text-foreground">
+              {gt({
+                context: "type an ordinary message instead of answering a question card",
+              })`Send a message instead`}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
   return (
     <View className="flex-row items-center gap-2 bg-screen px-4 py-1.5">
       <Text className="min-w-0 flex-1 font-sans text-xs text-foreground-muted" numberOfLines={1}>
@@ -366,7 +466,7 @@ export function NukoAnswerLine(props: {
           context: "above the message box: typed words answer this question card",
         })`Answering: ${{ question: props.target.question }}`}
       </Text>
-      <Pressable accessibilityRole="button" onPress={props.target.detach} className="py-1">
+      <Pressable accessibilityRole="button" onPress={props.target.sendAsMessage} className="py-1">
         <Text className="font-sans text-xs text-foreground">
           {gt({
             context: "type an ordinary message instead of answering a question card",
@@ -378,9 +478,9 @@ export function NukoAnswerLine(props: {
 }
 
 /**
- * Sends the message box's words as the answer to a card, as in Grok Bot's chat; true when they
- * went as the answer. A draft with attachments or context, a slash command or a fresh-session
- * draft goes out as an ordinary message. Another device's answer, or a failure, keeps the words.
+ * Sends the message box's words as the answer to a card, as in Grok Bot's chat; true when the send
+ * was handled (answered, or held because the card changed / failed). A draft with attachments or
+ * context, a slash command, a fresh-session draft or a message-bound draft goes out as a message.
  */
 export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId: ThreadId) {
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
@@ -388,23 +488,31 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
     const draft = getComposerDraftSnapshot(draftKey);
     const text = draft.text.trim();
     if (
-      // Typed while the line named another card: the words go out as an ordinary message.
-      typedFor.get(scopedThreadKey(environmentId, threadId)) !== questionId ||
       text === "" ||
-      text.startsWith("/") ||
-      text.length > NUKO_BOT_QUESTION_ANSWER_MAX_CHARS ||
-      draft.attachments.length > 0 ||
-      draft.context !== undefined ||
-      draft.freshContext === true
+      !nukoDraftCanAnswerByText({
+        text: draft.text,
+        hasAttachmentsOrContext: draft.attachments.length > 0 || draft.context !== undefined,
+        freshContext: draft.freshContext === true,
+        maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+      })
     )
       return false;
+    if (draft.nukoAnswer?.kind !== "question") return false;
+    // Stale closure guard: never answer a different card or silently fall through to a message.
+    if (draft.nukoAnswer.questionId !== questionId) return true;
     const result = await answer({
       environmentId,
       input: { threadId, questionId, answer: { text }, client: CLIENT },
     });
     if (result._tag !== "Success" || !result.value.accepted) return true;
     const now = getComposerDraftSnapshot(draftKey);
-    if (now.text === draft.text && now.attachments.length === 0 && now.context === undefined)
+    if (
+      now.text === draft.text &&
+      now.attachments.length === 0 &&
+      now.context === undefined &&
+      now.nukoAnswer?.kind === "question" &&
+      now.nukoAnswer.questionId === questionId
+    )
       clearComposerDraftContent(draftKey);
     return true;
   };

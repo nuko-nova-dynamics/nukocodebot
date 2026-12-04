@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { AsyncResult } from "effect/reactivity";
 import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
@@ -8,8 +10,10 @@ import {
 } from "@t3tools/contracts";
 import {
   type NukoAnswerChoice,
-  nukoAnswerTarget,
+  nukoComposerAnswerState,
   nukoComposerQuestions,
+  nukoDraftAnswerMeta,
+  nukoDraftCanAnswerByText,
   nukoOpenQuestionIds,
   nukoOptionLetter,
   nukoQuestionCardView,
@@ -18,6 +22,7 @@ import { nukoIsBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { MessageCircleQuestionIcon } from "lucide-react";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { Button } from "~/components/ui/button";
 
@@ -29,59 +34,24 @@ import {
 } from "~/composerDraftStore";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { botChatEnvironment } from "./state";
 
 const CLIENT = isElectron ? "desktop" : "web";
 
-// Per Bot chat: the card Julio picked Something else on, or that he chose to send a message.
+// Per Bot chat: pre-typing choice for an empty composer (picked Something else, or detached).
+// Non-empty drafts store their persisted binding on the draft itself in `useComposerDraftStore`.
 const choices = new Map<string, NukoAnswerChoice>();
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
-const choiceKey = (environmentId: EnvironmentId, threadId: ThreadId) =>
-  `${environmentId}:${threadId}`;
 function setChoice(key: string, choice: NukoAnswerChoice) {
   choices.set(key, choice);
   for (const listener of listeners) listener();
-}
-// Per Bot chat: the card the Answering bar named when Julio began the draft, or the card whose
-// Something else he picked since. Send answers a card only if it is that one, so words typed for
-// a card answered elsewhere never answer the next.
-const typedFor = new Map<string, string | null>();
-
-/** Whether the words in this Bot's composer were typed for this card. */
-export const nukoAnswerTypedFor = (
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  questionId: string,
-) => typedFor.get(choiceKey(environmentId, threadId)) === questionId;
-
-/**
- * After a send: an emptied composer's next draft belongs to the card named when it begins. Words a
- * failed send left in it stay with their card.
- */
-export function nukoForgetAnswerDraft(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  draftLeft: string,
-) {
-  if (draftLeft.trim() === "") typedFor.delete(choiceKey(environmentId, threadId));
-}
-
-/** As the draft changes: a new draft belongs to the card the bar names; an empty one to none. */
-export function nukoNoteAnswerTyping(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  draftEmpty: boolean,
-  questionId: string | null,
-) {
-  const key = choiceKey(environmentId, threadId);
-  if (draftEmpty) typedFor.delete(key);
-  else if (!typedFor.has(key)) typedFor.set(key, questionId);
 }
 
 /** A lettered row: one of the Bot's options, or "Something else". */
@@ -253,10 +223,17 @@ function QuestionCard(props: {
           {...(open
             ? {
                 onPick: () => {
-                  const key = choiceKey(props.environmentId, props.botThreadId);
-                  setChoice(key, { kind: "card", questionId: props.questionId });
+                  const threadRef = scopeThreadRef(props.environmentId, props.botThreadId);
+                  setChoice(scopedThreadKey(threadRef), {
+                    kind: "card",
+                    questionId: props.questionId,
+                  });
                   // Words already in the composer now answer this card.
-                  typedFor.set(key, props.questionId);
+                  useComposerDraftStore.getState().setNukoAnswer(threadRef, {
+                    kind: "question",
+                    questionId: props.questionId,
+                    question: props.question,
+                  });
                   focusComposer(
                     document.querySelector(
                       `[data-nuko-question-card="${CSS.escape(props.questionId)}"]`,
@@ -338,42 +315,185 @@ export function NukoComposerQuestionCards(props: {
   );
 }
 
-/** The card words typed in this Bot's composer answer, with its question; null for none. */
+export type NukoAnswerTarget =
+  | {
+      readonly kind: "loading";
+      readonly questionId: string;
+      readonly question: string;
+      readonly error: string | null;
+      readonly retry: () => void;
+      readonly sendAsMessage: () => void;
+    }
+  | {
+      readonly kind: "answering";
+      readonly questionId: string;
+      readonly question: string;
+      /** Typed words go out as an ordinary message until a card not open now arrives. */
+      readonly sendAsMessage: () => void;
+    }
+  | {
+      readonly kind: "answered";
+      readonly questionId: string;
+      readonly question: string;
+      readonly next: { readonly questionId: string; readonly question: string } | null;
+      readonly sendAsMessage: () => void;
+      readonly answerNext: (() => void) | null;
+    };
+
+/**
+ * Single source of truth for both the composer's answer bar and Send: answering an open card,
+ * holding a draft whose card was answered elsewhere, or null for an ordinary message.
+ */
 export function useNukoAnswerTarget(
   environmentId: EnvironmentId | null,
   thread: (Parameters<typeof nukoIsBot>[0] & { readonly id: ThreadId }) | null | undefined,
-) {
+  freshSessionPending = false,
+): NukoAnswerTarget | null {
   const m = useMessages();
-  const botId = environmentId !== null && nukoIsBot(thread, true) ? thread.id : null;
-  const state = useEnvironmentQuery(
-    environmentId !== null && botId !== null
-      ? botChatEnvironment.live({ environmentId, input: { threadId: botId } })
-      : null,
+  const threadRef =
+    environmentId !== null && nukoIsBot(thread, true)
+      ? scopeThreadRef(environmentId, thread.id)
+      : null;
+  const key = threadRef === null ? null : scopedThreadKey(threadRef);
+  const query = useEnvironmentQuery(
+    threadRef === null
+      ? null
+      : botChatEnvironment.live({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId },
+        }),
     m,
-  ).data;
-  const key = environmentId === null || botId === null ? null : choiceKey(environmentId, botId);
+  );
+  const state = query.data;
   const choice = useSyncExternalStore(subscribe, () =>
     key === null ? undefined : choices.get(key),
   );
-  if (key === null) return null;
-  const target = nukoAnswerTarget(state?.questions, choice);
-  return target === null
-    ? null
-    : {
-        questionId: target.questionId,
-        question: target.question,
-        /** Typed words go out as an ordinary message until a card not open now arrives. */
-        detach: () =>
-          setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) }),
+  const draftSummary = useComposerDraftStore(
+    useShallow((store) => {
+      const draft = key === null ? undefined : store.draftsByThreadKey[key];
+      const meta = nukoDraftAnswerMeta({
+        text: draft?.prompt ?? "",
+        hasAttachmentsOrContext: composerDraftHasUserContent(
+          draft === undefined ? null : { ...draft, prompt: "" },
+        ),
+        freshContext: freshSessionPending,
+        maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+      });
+      return {
+        ...meta,
+        binding: draft?.nukoAnswer ?? null,
       };
+    }),
+  );
+  if (threadRef === null || key === null) return null;
+  const resolved = nukoComposerAnswerState({
+    questions: state == null ? undefined : (state.questions ?? null),
+    choice,
+    meta: draftSummary,
+    binding: draftSummary.binding,
+  });
+  if (resolved.kind === "none") return null;
+  const sendAsMessage = () => {
+    setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) });
+    useComposerDraftStore.getState().setNukoAnswer(threadRef, { kind: "message" });
+  };
+  if (resolved.kind === "loading") {
+    return {
+      kind: "loading",
+      questionId: resolved.questionId,
+      question: resolved.question,
+      error: query.error,
+      retry: query.refresh,
+      sendAsMessage,
+    };
+  }
+  if (resolved.kind === "answering") {
+    return {
+      kind: "answering",
+      questionId: resolved.questionId,
+      question: resolved.question,
+      sendAsMessage,
+    };
+  }
+  const next = resolved.next;
+  return {
+    kind: "answered",
+    questionId: resolved.questionId,
+    question: resolved.question,
+    next,
+    sendAsMessage,
+    answerNext:
+      next === null
+        ? null
+        : () => {
+            setChoice(key, { kind: "card", questionId: next.questionId });
+            useComposerDraftStore.getState().setNukoAnswer(threadRef, {
+              kind: "question",
+              questionId: next.questionId,
+              question: next.question,
+            });
+          },
+  };
 }
 
 const NUKO_ANSWER_BANNER_ID = "nuko-question-answer";
 
-/** Above the composer while typed words answer a card: which one, and a way to send a message. */
-export function useNukoAnswerBanner(target: ReturnType<typeof useNukoAnswerTarget>) {
+/** Above the composer while typed words target a card or wait for a choice after it closed. */
+export function useNukoAnswerBanner(target: NukoAnswerTarget | null) {
   const gt = useGT();
   if (target === null) return [];
+  if (target.kind === "loading") {
+    if (target.error === null) return [];
+    return [
+      {
+        id: NUKO_ANSWER_BANNER_ID,
+        variant: "warning" as const,
+        icon: <MessageCircleQuestionIcon />,
+        title: target.error,
+        actions: (
+          <>
+            <Button size="xs" variant="ghost" onClick={target.retry}>
+              {gt`Try again`}
+            </Button>
+            <Button size="xs" variant="ghost" onClick={target.sendAsMessage}>
+              {gt({
+                context: "type an ordinary message instead of answering a question card",
+              })`Send a message instead`}
+            </Button>
+          </>
+        ),
+      },
+    ];
+  }
+  if (target.kind === "answered") {
+    return [
+      {
+        id: NUKO_ANSWER_BANNER_ID,
+        variant: "warning" as const,
+        icon: <MessageCircleQuestionIcon />,
+        title: gt({
+          context:
+            "above the message box: the question card this draft was typed for is no longer open",
+        })`Already answered: ${{ question: target.question }}`,
+        actions: (
+          <>
+            {target.answerNext === null ? null : (
+              <Button size="xs" variant="ghost" onClick={target.answerNext}>
+                {gt({
+                  context: "switch the message box's draft to answer the next open question card",
+                })`Answer next`}
+              </Button>
+            )}
+            <Button size="xs" variant="ghost" onClick={target.sendAsMessage}>
+              {gt({
+                context: "type an ordinary message instead of answering a question card",
+              })`Send a message instead`}
+            </Button>
+          </>
+        ),
+      },
+    ];
+  }
   return [
     {
       id: NUKO_ANSWER_BANNER_ID,
@@ -383,7 +503,7 @@ export function useNukoAnswerBanner(target: ReturnType<typeof useNukoAnswerTarge
         context: "above the message box: typed words answer this question card",
       })`Answering: ${{ question: target.question }}`,
       actions: (
-        <Button size="xs" variant="ghost" onClick={target.detach}>
+        <Button size="xs" variant="ghost" onClick={target.sendAsMessage}>
           {gt({
             context: "type an ordinary message instead of answering a question card",
           })`Send a message instead`}
@@ -425,9 +545,8 @@ export async function nukoSendAsAnswer(input: {
   readonly draftTarget: ComposerThreadTarget;
   readonly promptRef: { current: string };
   readonly composerRef: ComposerHandleRef;
+  readonly freshContext?: boolean;
   readonly answer: (questionId: string, text: string) => Promise<boolean>;
-  /** Whether Julio typed these words while the bar named this card. */
-  readonly typedFor: (questionId: string) => boolean;
   readonly send: () => Promise<void> | void;
   readonly event: { preventDefault: () => void } | undefined;
 }) {
@@ -440,19 +559,93 @@ export async function nukoSendAsAnswer(input: {
   const text = prompt.trim();
   if (
     text === "" ||
-    text.startsWith("/") ||
-    text.length > NUKO_BOT_QUESTION_ANSWER_MAX_CHARS ||
-    hasContext()
+    !nukoDraftCanAnswerByText({
+      text: prompt,
+      hasAttachmentsOrContext: hasContext(),
+      freshContext: input.freshContext === true,
+      maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+    })
   ) {
     return input.send();
   }
-  // Typed while the bar named another card: the words go out as an ordinary message.
-  if (!input.typedFor(input.questionId)) return input.send();
+  const binding = store.getComposerDraft(input.draftTarget)?.nukoAnswer ?? null;
+  if (binding?.kind !== "question") return input.send();
+  // Stale closure guard: never answer a different card or silently send an ordinary message.
+  if (binding.questionId !== input.questionId) {
+    input.event?.preventDefault();
+    return;
+  }
   input.event?.preventDefault();
   if (!(await input.answer(input.questionId, text))) return;
-  // Words typed or context added while the answer was on its way stay for the next message.
-  if (input.promptRef.current !== prompt || hasContext()) return;
+  // Keep the composer intact if the user edited, added context, or reassigned the draft while in flight.
+  const now = store.getComposerDraft(input.draftTarget);
+  if (
+    input.promptRef.current !== prompt ||
+    now?.prompt !== prompt ||
+    hasContext() ||
+    now.nukoAnswer?.kind !== "question" ||
+    now.nukoAnswer.questionId !== input.questionId
+  ) {
+    return;
+  }
   store.clearComposerContent(input.draftTarget);
   input.promptRef.current = "";
   input.composerRef.current?.resetCursorState();
+}
+
+/**
+ * Handles a detached dictation-completed send for a Bot thread after navigation: answers the bound
+ * card if open, holds the draft if that card already closed, and sends a message only when unbound.
+ */
+export async function nukoDetachedSendAsAnswer(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly draftTarget: ComposerThreadTarget;
+  readonly prompt: string;
+  readonly promptRef?: { current: string };
+  readonly composerRef?: ComposerHandleRef;
+  readonly freshContext: boolean;
+  readonly explicitDispatch?: boolean;
+  readonly answer: (questionId: string, text: string) => Promise<boolean>;
+  readonly send: () => Promise<void> | void;
+  readonly event: { preventDefault: () => void } | undefined;
+}) {
+  if (input.prompt.trim() === "") return input.send();
+  const store = useComposerDraftStore.getState();
+  const draft = store.getComposerDraft(input.draftTarget);
+  const liveResult = appAtomRegistry.get(
+    botChatEnvironment.live({
+      environmentId: input.environmentId,
+      input: { threadId: input.threadId },
+    }),
+  );
+  const liveState = AsyncResult.getOrElse(liveResult, () => null);
+  const resolved = nukoComposerAnswerState({
+    questions: liveState === null ? undefined : (liveState.questions ?? null),
+    choice: undefined,
+    meta: nukoDraftAnswerMeta({
+      text: input.prompt,
+      hasAttachmentsOrContext: composerDraftHasUserContent(
+        draft === null ? null : { ...draft, prompt: "" },
+      ),
+      freshContext: input.freshContext,
+      maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+    }),
+    binding: draft?.nukoAnswer ?? null,
+  });
+  if (resolved.kind === "answered" || resolved.kind === "loading") {
+    input.event?.preventDefault();
+    return;
+  }
+  if (input.explicitDispatch || resolved.kind !== "answering") return input.send();
+  return nukoSendAsAnswer({
+    questionId: resolved.questionId,
+    draftTarget: input.draftTarget,
+    promptRef: input.promptRef ?? { current: input.prompt },
+    composerRef: input.composerRef ?? { current: null },
+    freshContext: input.freshContext,
+    answer: input.answer,
+    send: input.send,
+    event: input.event,
+  });
 }

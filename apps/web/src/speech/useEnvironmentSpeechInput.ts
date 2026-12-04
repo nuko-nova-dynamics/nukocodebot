@@ -97,6 +97,10 @@ type HookInput = {
     text: string,
     selection: { readonly start: number; readonly end: number },
   ) => void;
+  /** Runs once when a new recording starts (not on remount adoption), to capture draft intent. */
+  readonly onStartRecording?: (() => void) | undefined;
+  /** Runs when an active recording is cancelled before committing a transcript. */
+  readonly onCancelRecording?: (() => void) | undefined;
   /** Names the draft in the indicator shown while a recording's editor is off screen. */
   readonly label?: string | null | undefined;
   /** False while the editor stays mounted out of sight, so the indicator still shows. */
@@ -393,13 +397,20 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     if (!session || voiceInputBlocksSubmission(session.state)) return;
     const request = ++startRequestRef.current;
     const owner = latestRef.current.input.ownerKey;
+    const startSession = (onSpeechStatus?: (latestStatus: EnvironmentSpeechStatus) => void) => {
+      // Retrying a failed batch recording reuses the original audio and its captured draft intent.
+      if (!session.hasRetryRecording(owner)) {
+        latestRef.current.input.onStartRecording?.();
+      }
+      return session.start(createTarget(), onSpeechStatus);
+    };
     if (onDevice) {
-      await session.start(createTarget());
+      await startSession();
       return;
     }
     if (!prepared) return;
     if (cloudProvider) {
-      await session.start(createTarget());
+      await startSession();
       return;
     }
     setSetup(INITIAL_SETUP);
@@ -412,6 +423,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       if (!stillCurrent()) return;
       setStatus({ prepared, value: latestStatus });
       if (!latestStatus.supported) {
+        latestRef.current.input.onCancelRecording?.();
         session.cancel();
         toastManager.add({
           type: "error",
@@ -419,6 +431,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
           description: latestStatus.reason,
         });
       } else if (latestStatus.state === "missing-model") {
+        latestRef.current.input.onCancelRecording?.();
         session.cancel();
         await loadSetupCatalog(prepared, latestStatus.modelId, latestStatus.benchmarkTier, request);
       }
@@ -442,7 +455,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         return;
     }
 
-    await session.start(createTarget(), (latestStatus) => void handleStatus(latestStatus));
+    await startSession((latestStatus) => void handleStatus(latestStatus));
   });
 
   const downloadSetupModel = useStableCallback(async () => {
@@ -563,6 +576,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     cancel: useStableCallback(() => {
       startRequestRef.current += 1;
       setSetup(INITIAL_SETUP);
+      if (owns) latestRef.current.input.onCancelRecording?.();
       if (owns) session?.cancel();
     }),
     skipPostProcessing: useStableCallback(() => {
