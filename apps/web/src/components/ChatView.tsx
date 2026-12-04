@@ -4163,7 +4163,7 @@ export default function ChatView(props: ChatViewProps) {
                                                   (nukoAnswerTarget?.kind === "answered"
                                                     ? gt`This question was already answered`
                                                     : nukoAnswerTarget?.kind === "loading"
-                                                      ? gt`Loading…`
+                                                      ? (nukoAnswerTarget.error ?? gt`Loading…`)
                                                       : null))))
                                 }
                                 nukoQuestionWaits={nukoAnswerTarget?.kind === "answering"}

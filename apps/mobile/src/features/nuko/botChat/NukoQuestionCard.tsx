@@ -313,6 +313,9 @@ export type NukoAnswerTarget =
       readonly kind: "loading";
       readonly questionId: string;
       readonly question: string;
+      readonly error: string | null;
+      readonly retry: () => void;
+      readonly sendAsMessage: () => void;
     }
   | {
       readonly kind: "answering";
@@ -340,9 +343,10 @@ export function useNukoAnswerTarget(
 ): NukoAnswerTarget | null {
   const botId = nukoIsBot(thread, true) ? thread.id : null;
   const key = botId === null ? null : scopedThreadKey(environmentId, botId);
-  const state = useEnvironmentQuery(
+  const query = useEnvironmentQuery(
     botId === null ? null : botChatEnvironment.live({ environmentId, input: { threadId: botId } }),
-  ).data;
+  );
+  const state = query.data;
   const choice = useSyncExternalStore(subscribe, () =>
     key === null ? undefined : choices.get(key),
   );
@@ -355,11 +359,20 @@ export function useNukoAnswerTarget(
     binding: draftSummary.binding,
   });
   if (resolved.kind === "none") return null;
-  if (resolved.kind === "loading") return resolved;
   const sendAsMessage = () => {
     setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) });
     setComposerDraftNukoAnswer(key, { kind: "message" });
   };
+  if (resolved.kind === "loading") {
+    return {
+      kind: "loading",
+      questionId: resolved.questionId,
+      question: resolved.question,
+      error: query.error,
+      retry: query.refresh,
+      sendAsMessage,
+    };
+  }
   if (resolved.kind === "answering") {
     return {
       kind: "answering",
@@ -392,7 +405,29 @@ export function useNukoAnswerTarget(
 /** Above the message box while typed words target a card or wait for a choice after it closed. */
 export function NukoAnswerLine(props: { readonly target: NukoAnswerTarget }) {
   const gt = useGT();
-  if (props.target.kind === "loading") return null;
+  if (props.target.kind === "loading") {
+    if (props.target.error === null) return null;
+    const { retry, sendAsMessage } = props.target;
+    return (
+      <View className="gap-1 bg-screen px-4 py-1.5">
+        <Text className="font-sans text-xs text-warning-foreground" numberOfLines={2}>
+          {props.target.error}
+        </Text>
+        <View className="flex-row flex-wrap items-center gap-4">
+          <Pressable accessibilityRole="button" onPress={retry} className="py-1">
+            <Text className="font-t3-bold text-xs text-foreground">{gt`Try again`}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={sendAsMessage} className="py-1">
+            <Text className="font-sans text-xs text-foreground">
+              {gt({
+                context: "type an ordinary message instead of answering a question card",
+              })`Send a message instead`}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
   if (props.target.kind === "answered") {
     const { answerNext, sendAsMessage } = props.target;
     return (

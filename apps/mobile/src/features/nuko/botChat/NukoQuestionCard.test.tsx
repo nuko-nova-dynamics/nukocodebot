@@ -27,6 +27,8 @@ import {
 
 const mocks = vi.hoisted(() => {
   let liveState: NukoBotChatState | undefined = undefined;
+  let liveError: string | null = null;
+  const refresh = vi.fn();
   let document = JSON.stringify({ schemaVersion: 1, drafts: {} });
   let answerHandler: (
     input: NukoQuestionAnswerInput,
@@ -52,9 +54,14 @@ const mocks = vi.hoisted(() => {
   const answers: Array<NukoQuestionAnswerInput> = [];
   return {
     answers,
+    refresh,
     getLiveState: () => liveState,
     setLiveState: (next: NukoBotChatState | undefined) => {
       liveState = next;
+    },
+    getLiveError: () => liveError,
+    setLiveError: (next: string | null) => {
+      liveError = next;
     },
     getDocument: () => document,
     setDocument: (next: string) => {
@@ -139,7 +146,11 @@ vi.mock("gt-react-native", async (importOriginal) => {
 });
 
 vi.mock("../../../state/query", () => ({
-  useEnvironmentQuery: () => ({ data: mocks.getLiveState() }),
+  useEnvironmentQuery: () => ({
+    data: mocks.getLiveState() ?? null,
+    error: mocks.getLiveError(),
+    refresh: mocks.refresh,
+  }),
 }));
 
 vi.mock("../../../state/use-atom-command", () => ({
@@ -536,6 +547,41 @@ describe("Bot question card draft targeting on mobile", () => {
       mocks.setLiveState({ threadId, proposals: [], saves: [] });
       renderHarness();
       expect(latestTarget).toBeNull();
+
+      // Round 3 Should: a failed first card snapshot on an overlong question-bound draft offers
+      // Try again and Send a message instead rather than wedging Send at Loading….
+      mocks.setLiveState(undefined);
+      mocks.setLiveError("The environment request failed.");
+      mocks.refresh.mockClear();
+      act(() => {
+        setComposerDraftText(draftKey, "x".repeat(4001));
+        setComposerDraftNukoAnswer(draftKey, {
+          kind: "question",
+          questionId: "card-a",
+          question: "Ship tonight?",
+        });
+      });
+      renderHarness();
+      expect(latestTarget?.kind).toBe("loading");
+      expect(container.textContent).toContain("The environment request failed.");
+      const retryButton = [...container.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Try again"),
+      );
+      expect(retryButton).toBeDefined();
+      act(() => {
+        retryButton?.click();
+      });
+      expect(mocks.refresh).toHaveBeenCalledTimes(1);
+      const sendInsteadButton = [...container.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Send a message instead"),
+      );
+      expect(sendInsteadButton).toBeDefined();
+      act(() => {
+        sendInsteadButton?.click();
+      });
+      expect(latestTarget).toBeNull();
+      expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual({ kind: "message" });
+      mocks.setLiveError(null);
     } finally {
       act(() => {
         clearComposerDraftContent(draftKey);

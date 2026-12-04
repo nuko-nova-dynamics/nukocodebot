@@ -320,6 +320,9 @@ export type NukoAnswerTarget =
       readonly kind: "loading";
       readonly questionId: string;
       readonly question: string;
+      readonly error: string | null;
+      readonly retry: () => void;
+      readonly sendAsMessage: () => void;
     }
   | {
       readonly kind: "answering";
@@ -352,7 +355,7 @@ export function useNukoAnswerTarget(
       ? scopeThreadRef(environmentId, thread.id)
       : null;
   const key = threadRef === null ? null : scopedThreadKey(threadRef);
-  const state = useEnvironmentQuery(
+  const query = useEnvironmentQuery(
     threadRef === null
       ? null
       : botChatEnvironment.live({
@@ -360,7 +363,8 @@ export function useNukoAnswerTarget(
           input: { threadId: threadRef.threadId },
         }),
     m,
-  ).data;
+  );
+  const state = query.data;
   const choice = useSyncExternalStore(subscribe, () =>
     key === null ? undefined : choices.get(key),
   );
@@ -389,11 +393,20 @@ export function useNukoAnswerTarget(
     binding: draftSummary.binding,
   });
   if (resolved.kind === "none") return null;
-  if (resolved.kind === "loading") return resolved;
   const sendAsMessage = () => {
     setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) });
     useComposerDraftStore.getState().setNukoAnswer(threadRef, { kind: "message" });
   };
+  if (resolved.kind === "loading") {
+    return {
+      kind: "loading",
+      questionId: resolved.questionId,
+      question: resolved.question,
+      error: query.error,
+      retry: query.refresh,
+      sendAsMessage,
+    };
+  }
   if (resolved.kind === "answering") {
     return {
       kind: "answering",
@@ -428,7 +441,30 @@ const NUKO_ANSWER_BANNER_ID = "nuko-question-answer";
 /** Above the composer while typed words target a card or wait for a choice after it closed. */
 export function useNukoAnswerBanner(target: NukoAnswerTarget | null) {
   const gt = useGT();
-  if (target === null || target.kind === "loading") return [];
+  if (target === null) return [];
+  if (target.kind === "loading") {
+    if (target.error === null) return [];
+    return [
+      {
+        id: NUKO_ANSWER_BANNER_ID,
+        variant: "warning" as const,
+        icon: <MessageCircleQuestionIcon />,
+        title: target.error,
+        actions: (
+          <>
+            <Button size="xs" variant="ghost" onClick={target.retry}>
+              {gt`Try again`}
+            </Button>
+            <Button size="xs" variant="ghost" onClick={target.sendAsMessage}>
+              {gt({
+                context: "type an ordinary message instead of answering a question card",
+              })`Send a message instead`}
+            </Button>
+          </>
+        ),
+      },
+    ];
+  }
   if (target.kind === "answered") {
     return [
       {

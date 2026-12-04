@@ -2120,7 +2120,7 @@ function ThreadDetailBody(
                                 : nukoAnswerTarget?.kind === "answered"
                                   ? gt`This question was already answered`
                                   : nukoAnswerTarget?.kind === "loading"
-                                    ? gt`Loading…`
+                                    ? (nukoAnswerTarget.error ?? gt`Loading…`)
                                     : null
                         }
                         nukoAnswerOnStart={nukoAnswerOnStart}
