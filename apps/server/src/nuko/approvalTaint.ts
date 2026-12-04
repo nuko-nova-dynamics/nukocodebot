@@ -131,8 +131,10 @@ const CURL_OPTIONS: ProgramOptionSpec = {
   longTarget: new Set([
     "--connect-to",
     "--doh-url",
+    "--ftp-port",
     "--preproxy",
     "--proxy",
+    "--proxy1.0",
     "--resolve",
     "--socks4",
     "--socks4a",
@@ -168,7 +170,7 @@ const CURL_OPTIONS: ProgramOptionSpec = {
 const WGET_OPTIONS: ProgramOptionSpec = {
   shortMetadata: new Set(["U"]),
   shortHeader: EMPTY_FLAGS,
-  shortTarget: new Set(["B", "D"]),
+  shortTarget: new Set(["B", "D", "e"]),
   // Note: `-c` (--continue), `-r` (--recursive), `-H` (--span-hosts), `-x` (--force-directories),
   // `-b` (--background), `-d` (--debug), `-m` (--mirror) are all boolean in GNU Wget.
   shortNonTargetValue: new Set([
@@ -181,7 +183,6 @@ const WGET_OPTIONS: ProgramOptionSpec = {
     "T",
     "X",
     "a",
-    "e",
     "i",
     "l",
     "o",
@@ -190,7 +191,7 @@ const WGET_OPTIONS: ProgramOptionSpec = {
   ]),
   longMetadata: new Set(["--referer", "--user-agent"]),
   longHeader: new Set(["--header"]),
-  longTarget: new Set(["--base", "--domains"]),
+  longTarget: new Set(["--base", "--domains", "--execute"]),
   longNonTargetValue: new Set([
     "--append-output",
     "--ca-certificate",
@@ -199,7 +200,6 @@ const WGET_OPTIONS: ProgramOptionSpec = {
     "--connect-timeout",
     "--directory-prefix",
     "--exclude-directories",
-    "--execute",
     "--include-directories",
     "--input-file",
     "--level",
@@ -223,7 +223,7 @@ const WGET_OPTIONS: ProgramOptionSpec = {
 const SSH_OPTIONS: ProgramOptionSpec = {
   shortMetadata: EMPTY_FLAGS,
   shortHeader: EMPTY_FLAGS,
-  shortTarget: new Set(["D", "J", "L", "R", "W"]),
+  shortTarget: new Set(["D", "J", "L", "R", "W", "o"]),
   shortNonTargetValue: new Set([
     "B",
     "E",
@@ -237,7 +237,6 @@ const SSH_OPTIONS: ProgramOptionSpec = {
     "i",
     "l",
     "m",
-    "o",
     "p",
     "w",
   ]),
@@ -250,8 +249,8 @@ const SSH_OPTIONS: ProgramOptionSpec = {
 const SCP_OPTIONS: ProgramOptionSpec = {
   shortMetadata: EMPTY_FLAGS,
   shortHeader: EMPTY_FLAGS,
-  shortTarget: new Set(["J"]),
-  shortNonTargetValue: new Set(["F", "P", "S", "c", "i", "l", "o"]),
+  shortTarget: new Set(["J", "o"]),
+  shortNonTargetValue: new Set(["F", "P", "S", "c", "i", "l"]),
   longMetadata: EMPTY_FLAGS,
   longHeader: EMPTY_FLAGS,
   longTarget: EMPTY_FLAGS,
@@ -261,8 +260,8 @@ const SCP_OPTIONS: ProgramOptionSpec = {
 const SFTP_OPTIONS: ProgramOptionSpec = {
   shortMetadata: EMPTY_FLAGS,
   shortHeader: EMPTY_FLAGS,
-  shortTarget: new Set(["J"]),
-  shortNonTargetValue: new Set(["B", "F", "P", "R", "S", "b", "c", "i", "l", "o", "s"]),
+  shortTarget: new Set(["J", "o"]),
+  shortNonTargetValue: new Set(["B", "F", "P", "R", "S", "b", "c", "i", "l", "s"]),
   longMetadata: EMPTY_FLAGS,
   longHeader: EMPTY_FLAGS,
   longTarget: EMPTY_FLAGS,
@@ -470,6 +469,25 @@ const extractTargetsFromToken = (
   const candidate =
     token.startsWith("-") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token;
   if (candidate === "") return;
+
+  if (allowBareHost) {
+    const configAssignment = /^([a-zA-Z][a-zA-Z0-9._-]*)\s*=\s*(.+)$/u.exec(candidate);
+    if (configAssignment !== null) {
+      const key = configAssignment[1]!;
+      const value = configAssignment[2]!.trim();
+      if (NO_PROXY_ENV_NAME.test(key)) return;
+      extractTargetsFromToken(value, out, true, allowScpBareHost);
+      return;
+    }
+    if (/\s/u.test(candidate)) {
+      const parts = candidate.split(/\s+/u).filter(Boolean);
+      if (parts.length >= 2 && NO_PROXY_ENV_NAME.test(parts[0]!)) return;
+      for (const piece of parts) {
+        extractTargetsFromToken(piece, out, true, allowScpBareHost);
+      }
+      return;
+    }
+  }
 
   let matchedUrl = false;
   for (const match of candidate.matchAll(URL_PATTERN)) {
