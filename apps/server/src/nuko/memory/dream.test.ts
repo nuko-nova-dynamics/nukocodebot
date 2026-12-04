@@ -1264,9 +1264,13 @@ describe("nightly dream snapshot", () => {
           until: "2026-12-04T02:30:00.000Z",
         })}
       `;
+      // One plan row must seek the index on both ends of the window, not filter after it.
       assert.isTrue(
-        plan.some((row) =>
-          row.detail.includes("orchestration_v2_projection_runs_last_executed_idx"),
+        plan.some(
+          (row) =>
+            row.detail.includes("orchestration_v2_projection_runs_last_executed_idx") &&
+            row.detail.includes("completed_at>?") &&
+            row.detail.includes("completed_at<?"),
         ),
         plan.map((row) => row.detail).join("\n"),
       );
