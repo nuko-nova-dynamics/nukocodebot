@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as BotService from "./BotService.ts";
+import { BotWakeBatchWindowMs } from "../nuko/botWakeBatch.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -72,6 +73,8 @@ export const makeOrchestration = () => {
   const onSend = { notify: Effect.void, failures: 0 };
   const launched: Array<LaunchedThread> = [];
   const subagents = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
+  /** Runs a person or Bot pressed Stop on. */
+  const stops = new Set<RunId>();
   const workerRuns = new Map<
     RunId,
     {
@@ -87,6 +90,8 @@ export const makeOrchestration = () => {
         | "status"
         | "providerInstanceId"
         | "queueHeld"
+        | "restartContinuationOfRunId"
+        | "restartCancelledBackgroundWork"
       >;
       messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
     }
@@ -220,6 +225,7 @@ export const makeOrchestration = () => {
       getRun: (threadId, runId) =>
         Effect.succeed(runsFor(threadId).find(({ run }) => run.id === runId)?.run as never),
       getRunMessage: () => Effect.undefined,
+      hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(stops.has(runId)),
       listBots: () =>
         Effect.succeed(
           [...threads.values()]
@@ -235,16 +241,34 @@ export const makeOrchestration = () => {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("env:here")),
     }),
   );
-  return { threads, dispatched, sent, launched, addThread, layer, workerRuns, subagents, onSend };
+  return {
+    threads,
+    dispatched,
+    sent,
+    launched,
+    addThread,
+    layer,
+    workerRuns,
+    subagents,
+    stops,
+    onSend,
+  };
 };
 
-export const botLayer = (orchestration: ReturnType<typeof makeOrchestration>) =>
-  BotService.layer.pipe(Layer.provideMerge(orchestration.layer));
+/** Wakes go out one by one, as they did before batching; batching tests set a window. */
+export const botLayer = (orchestration: ReturnType<typeof makeOrchestration>, wakeWindowMs = 0) =>
+  BotService.layer.pipe(
+    Layer.provideMerge(orchestration.layer),
+    Layer.provide(Layer.succeed(BotWakeBatchWindowMs, wakeWindowMs)),
+  );
 
 /** The Bot service over one fake orchestration and a fresh base directory. */
-export const provideBots = (orchestration: ReturnType<typeof makeOrchestration>) =>
+export const provideBots = (
+  orchestration: ReturnType<typeof makeOrchestration>,
+  wakeWindowMs = 0,
+) =>
   Effect.provide(
-    botLayer(orchestration).pipe(
+    botLayer(orchestration, wakeWindowMs).pipe(
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-bots-test-" })),
       Layer.provideMerge(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, SqlitePersistence.layerMemory),

@@ -7,4 +7,6 @@ export const nukoWorkerReplyReadFields = {
 
 export const nukoWorkerReplyFields = {
   nukoReplyOrigin: Schema.optional(Schema.Literals(["watcher", "julio"])),
+  /** Whether that reply asks a question; absent from peers that predate it. */
+  nukoReplyAsks: Schema.optional(Schema.Boolean),
 };
