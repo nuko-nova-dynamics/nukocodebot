@@ -207,7 +207,7 @@ const findAll = Effect.fn("Nuko.machineMcpFindAll")(function* (places: NukoMachi
     path.join(env.CODEX_HOME ?? path.join(places.home, ".codex"), "config.toml"),
   );
   if (codex !== undefined)
-    for (const [name, entry] of nukoCodexConfigServers(codex))
+    for (const [name, entry] of nukoCodexConfigServers(codex) ?? [])
       found.push({ name, source: "Codex", entry });
 
   const desktop = parseJson((yield* read(desktopConfig(places, path.join))) ?? "");
