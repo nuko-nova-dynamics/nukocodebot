@@ -15564,11 +15564,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ),
               // nuko: a start that failed before its prompt reached the CLI holds back no later run.
               Effect.onExit((exit) =>
-                Effect.suspend(() =>
-                  Exit.isFailure(exit) && !nukoOfferedAttempts.delete(turnInput.attemptId)
-                    ? nukoNoTurnRan(turnInput)
-                    : Effect.void,
-                ),
+                Effect.suspend(() => {
+                  const offered = nukoOfferedAttempts.delete(turnInput.attemptId);
+                  return Exit.isFailure(exit) && !offered ? nukoNoTurnRan(turnInput) : Effect.void;
+                }),
               ),
               Effect.mapError(
                 (cause) =>

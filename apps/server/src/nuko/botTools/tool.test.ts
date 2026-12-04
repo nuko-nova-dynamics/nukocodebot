@@ -133,8 +133,22 @@ const chain = (
           }),
         ),
       ),
-    getThreadRecords: () =>
-      Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
+    // Julio typed the message that started the thread's active run, as the attestation reads it.
+    getThreadRecords: (threadId) =>
+      Effect.sync(() => {
+        const runId = orchestration.threads.get(threadId)?.activeRunId ?? null;
+        return (
+          runId === null
+            ? { messages: [], runs: [], turnItems: [] }
+            : {
+                messages: [
+                  { createdBy: "user", creationSource: "web", threadId, runId, role: "user" },
+                ],
+                runs: [{ id: runId, ordinal: 1, startedAt: "started" }],
+                turnItems: [],
+              }
+        ) as never;
+      }),
     dispatch,
   };
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)(threadsImpl);
