@@ -248,11 +248,39 @@ function hasWgetOpaqueDestinationOption(words: ReadonlyArray<string>): boolean {
   return false;
 }
 
+function hasCurlOpaqueOrSendLongOption(words: ReadonlyArray<string>): boolean {
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]!;
+    if (word === "--") break;
+    if (!word.startsWith("--")) continue;
+    const eq = word.indexOf("=");
+    const opt = eq === -1 ? word : word.slice(0, eq);
+    if (
+      (opt.startsWith("--conf") && "--config".startsWith(opt)) ||
+      (opt.startsWith("--up") && "--upload-file".startsWith(opt)) ||
+      (opt.startsWith("--da") && ("--data".startsWith(opt) || opt.startsWith("--data-"))) ||
+      (opt.startsWith("--fo") && ("--form".startsWith(opt) || opt.startsWith("--form-"))) ||
+      (opt.startsWith("--js") && "--json".startsWith(opt)) ||
+      (opt.startsWith("--var") && "--variable".startsWith(opt)) ||
+      opt.startsWith("--expa")
+    ) {
+      return true;
+    }
+    if (opt.startsWith("--req") && "--request".startsWith(opt)) {
+      const value = eq === -1 ? (words[index + 1] ?? "") : word.slice(eq + 1);
+      if (/^(?:POST|PUT|PATCH)$/iu.test(value)) return true;
+      if (eq === -1) index += 1;
+    }
+  }
+  return false;
+}
+
 function sendsData(program: string, words: ReadonlyArray<string>) {
   if (SEND_COMMANDS.has(program)) return true;
   if (program === "curl" || program === "wget") {
     return (
       (program === "wget" && hasWgetOpaqueDestinationOption(words)) ||
+      (program === "curl" && hasCurlOpaqueOrSendLongOption(words)) ||
       words.some(
         (word, index) =>
           /^-[A-Za-z]*[TdFK]|^--(?:upload-file|data(?:-[a-z-]+)?|form(?:-string)?|post-(?:file|data)|body-(?:file|data)|config)(?:=|$)/u.test(

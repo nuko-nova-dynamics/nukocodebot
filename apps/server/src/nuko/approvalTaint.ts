@@ -629,16 +629,36 @@ const OPAQUE_URL_FILE_TARGET: ExternalTarget = {
   value: "<uninspected-url-file>",
 };
 
-const resolveWgetLongFlag = (flagName: string): string => {
+const resolveProgramLongFlag = (program: string, flagName: string): string => {
   if (flagName.length < 5 || !flagName.startsWith("--")) return flagName;
-  if (flagName.startsWith("--exe") && "--execute".startsWith(flagName)) return "--execute";
-  if (flagName.startsWith("--dom") && "--domains".startsWith(flagName)) return "--domains";
-  if (flagName.startsWith("--bas") && "--base".startsWith(flagName)) return "--base";
+  if (program === "wget") {
+    if (flagName.startsWith("--exe") && "--execute".startsWith(flagName)) return "--execute";
+    if (flagName.startsWith("--dom") && "--domains".startsWith(flagName)) return "--domains";
+    if (flagName.startsWith("--bas") && "--base".startsWith(flagName)) return "--base";
+    return flagName;
+  }
+  if (program === "curl") {
+    if (flagName.startsWith("--doh-u") && "--doh-url".startsWith(flagName)) return "--doh-url";
+    if (flagName.startsWith("--ftp-po") && "--ftp-port".startsWith(flagName)) return "--ftp-port";
+    if (flagName.startsWith("--pre") && "--preproxy".startsWith(flagName)) return "--preproxy";
+    if (flagName.startsWith("--prox") && "--proxy".startsWith(flagName)) return "--proxy";
+    if (flagName.startsWith("--proxy1") && "--proxy1.0".startsWith(flagName)) return "--proxy1.0";
+    if (flagName.startsWith("--res") && "--resolve".startsWith(flagName)) return "--resolve";
+    if (flagName.startsWith("--socks5-h") && "--socks5-hostname".startsWith(flagName)) {
+      return "--socks5-hostname";
+    }
+  }
   return flagName;
 };
 
 const isOpaqueLongDestinationFlag = (program: string, flagName: string): boolean => {
-  if (program === "curl") return flagName === "--config";
+  if (program === "curl") {
+    return (
+      (flagName.startsWith("--conf") && "--config".startsWith(flagName)) ||
+      (flagName.startsWith("--var") && "--variable".startsWith(flagName)) ||
+      flagName.startsWith("--expa")
+    );
+  }
   if (program === "wget") {
     return (
       (flagName.startsWith("--inp") &&
@@ -885,7 +905,7 @@ export function extractExternalTargets(
           continue;
         }
         const rawFlagName = word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
-        const flagName = program === "wget" ? resolveWgetLongFlag(rawFlagName) : rawFlagName;
+        const flagName = resolveProgramLongFlag(program, rawFlagName);
         if (isOpaqueLongDestinationFlag(program, flagName)) {
           found.set("opaque:url-file", OPAQUE_URL_FILE_TARGET);
           if (!word.includes("=")) nextArgMode = "non_target";

