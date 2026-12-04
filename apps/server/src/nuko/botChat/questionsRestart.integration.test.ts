@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import { CommandId, MessageId } from "@t3tools/contracts";
+import { CommandId, MessageId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -262,20 +262,29 @@ it.live(
       (server, provider, questionId) =>
         Effect.gen(function* () {
           const prompt = answerPrompt(question, { option: 0 });
+          const running = (event: OrchestrationV2DomainEvent) =>
+            event.type === "provider-turn.updated" && event.payload.status === "running";
           const before = provider.received.length;
+          // The continuation and the server's own looks run beside the test.
+          const started = yield* server.mark;
           yield* server.look;
           assert.strictEqual(answersReceived(provider, prompt), 0);
           // The continuation starts first.
-          yield* server.until(
-            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-            Effect.void,
-          );
+          yield* server.until(running, Effect.void, started);
           assert.strictEqual(provider.received.length, before + 1);
           assert.strictEqual(answersReceived(provider, prompt), 0);
+          const continuation = (yield* server.projection).runs.find(
+            (run) => run.restartContinuationOfRunId !== undefined,
+          );
+          const continued = yield* server.mark;
           yield* server.finishTurn;
           yield* server.until(
-            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+            (event) =>
+              running(event) &&
+              event.type === "provider-turn.updated" &&
+              event.payload.runAttemptId !== continuation?.activeAttemptId,
             server.look,
+            continued,
           );
           // Delivered once the Bot's turn with the answer ends.
           yield* server.finishTurn;

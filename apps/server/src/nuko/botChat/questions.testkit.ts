@@ -234,10 +234,16 @@ export interface CardServer {
   readonly startTurnTheProviderNeverTakes: (text: string) => Effect.Effect<void>;
   /** The provider ends the running turn; resolves once its run has completed. */
   readonly finishTurn: Effect.Effect<void>;
-  /** Waits for the next event that matches, starting from before `during` runs. */
+  /** Where the thread's events stand now, for an `until` that must not miss what happens next. */
+  readonly mark: Effect.Effect<number>;
+  /**
+   * Waits for the next event that matches, starting from before `during` runs, or from `after`
+   * when the event can come from the server's own work before this is called.
+   */
   readonly until: (
     matches: (event: OrchestrationV2DomainEvent) => boolean,
     during: Effect.Effect<void>,
+    after?: number,
   ) => Effect.Effect<void>;
   readonly projection: Effect.Effect<OrchestrationV2ThreadProjection>;
   readonly dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"];
@@ -320,13 +326,11 @@ export const withCardServer = <A, E>(
         botConfig: { enabled: true, muteChildren: false },
       });
     }
-    const until: CardServer["until"] = (matches, during) =>
+    const mark = eventSink.latestSequence({ threadId: cardBotId }).pipe(Effect.orDie);
+    const until: CardServer["until"] = (matches, during, after) =>
       Effect.gen(function* () {
         const seen = yield* eventSink
-          .stream({
-            threadId: cardBotId,
-            afterSequence: yield* eventSink.latestSequence({ threadId: cardBotId }),
-          })
+          .stream({ threadId: cardBotId, afterSequence: after ?? (yield* mark) })
           .pipe(
             Stream.filter((stored) => matches(stored.event)),
             Stream.take(1),
@@ -460,6 +464,7 @@ export const withCardServer = <A, E>(
         (event) => event.type === "run.updated" && event.payload.status === "completed",
         finish,
       ),
+      mark,
       until,
       projection: orchestrator.getThreadProjection(cardBotId).pipe(Effect.orDie),
       dispatch: orchestrator.dispatch,
