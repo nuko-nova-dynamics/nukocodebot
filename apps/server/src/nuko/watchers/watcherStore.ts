@@ -4,7 +4,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import { type WatchCursor, WatchSource } from "./sources.ts";
+import { type WatchCursor, type WatchEvent, WatchSource } from "./sources.ts";
 
 /**
  * One watcher per routine: the outside source it reads, its filters, its daily cap, and where it
@@ -43,13 +43,20 @@ interface WatcherRow {
 }
 
 /**
- * A batch the routine accepted whose worker has not been seen to start. Its cursor is committed
- * only once the worker starts, so a skipped or lost launch reads the same events again.
+ * A batch observed or accepted whose worker has not been seen to start. Its cursor is committed
+ * only once the worker starts. Snapshot sources (`http`, `files`) also persist `events` here so a
+ * retry after rejection/skip delivers the already-observed change even if the target reverts.
  */
 export interface WatchPending {
-  readonly deliveryId: string;
+  readonly deliveryId: string | null;
+  /** Stable idempotency key passed as relayDeliveryId for snapshot sources (http/files). */
+  readonly batchKey?: string | undefined;
+  /** False while a snapshot batch has been persisted locally but not yet accepted by the routine. */
+  readonly dispatched?: boolean | undefined;
   readonly cursor: WatchCursor;
   readonly at: string;
+  readonly events?: ReadonlyArray<WatchEvent> | undefined;
+  readonly more?: boolean | undefined;
 }
 
 export interface WatcherRecord {
@@ -152,7 +159,7 @@ export const recordPoll = (
     readonly pending?: WatchPending | null;
     readonly error: string | null;
   },
-) => sql`
+) => sql<{ task_id: string }>`
   UPDATE nuko_watchers SET
     last_poll_at = ${fields.at},
     cursor_json = COALESCE(${fields.cursor === undefined ? null : JSON.stringify(fields.cursor)}, cursor_json),
@@ -163,4 +170,5 @@ export const recordPoll = (
     pending_json = CASE WHEN ${fields.pending === undefined ? 1 : 0} = 1 THEN pending_json
       ELSE ${fields.pending == null ? null : JSON.stringify(fields.pending)} END
   WHERE task_id = ${taskId}
+  RETURNING task_id
 `;

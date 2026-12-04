@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - Runs the source's own CLI (gh, behest) with fixed arguments.
+// @effect-diagnostics nodeBuiltinImport:off - Runs the source's own CLI (gh, behest) with fixed arguments and hashes snapshot batch keys.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 
 import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -20,10 +21,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import * as ServerConfig from "../../config.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { renderWebhookPrompt } from "../../scheduledTasks/webhookTemplate.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { checkSafeFilePath, type FileProbeResult, probeSafeFile } from "../fileProbe.ts";
+import { fetchPublicHttp, type SafeHttpResponse, validatePublicHttpUrl } from "../httpSafety.ts";
 import { nukoLoginPath } from "../loginPath.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import {
@@ -41,10 +45,15 @@ import {
   behestCommand,
   behestEventsUrl,
   eventMatches,
+  fileEntryFromProbe,
+  type FileWatchEntry,
   githubCommand,
   githubStart,
+  httpStartCursor,
   readBehest,
+  readFilesChanges,
   readGithub,
+  readHttpChange,
   sameSource,
   type WatchCommand,
   type WatchCursor,
@@ -84,12 +93,17 @@ export class WatchRunError extends Schema.TaggedError<WatchRunError>()("NukoWatc
   notInstalled: Schema.optional(Schema.Boolean),
 }) {}
 
-/** Reads a source: its CLI's stdout, or Behest's events as `{events, cursor}`. Tests replace it. */
+/** Reads a source: CLI stdout, Behest events, HTTP responses, or file probes. Tests replace it. */
 export class WatchRunner extends Context.Service<
   WatchRunner,
   {
     readonly run: (command: WatchCommand) => Effect.Effect<string, WatchRunError>;
     readonly behestEvents: (after: number | "latest") => Effect.Effect<string, WatchRunError>;
+    readonly httpGet?: (
+      url: string,
+      options?: { readonly etag?: string | null; readonly lastModified?: string | null },
+    ) => Effect.Effect<SafeHttpResponse, WatchRunError>;
+    readonly probeFile?: (path: string) => Effect.Effect<FileProbeResult, WatchRunError>;
   }
 >()("t3/nuko/watchers/WatcherService/WatchRunner") {}
 
@@ -254,11 +268,16 @@ const utcDay = (iso: string) => iso.slice(0, 10);
 const clipError = (message: string) =>
   message.length <= 300 ? message : `${message.slice(0, 300)}…`;
 
-/** Moves a cursor past one consumed event. GitHub keeps one position per repository. */
-const advance = (base: WatchCursor, next: WatchCursor): WatchCursor =>
-  base.type === "github" && next.type === "github"
-    ? { type: "github", repos: { ...base.repos, ...next.repos } }
-    : next;
+/** Moves a cursor past one consumed event. GitHub and files keep one position per item. */
+const advance = (base: WatchCursor, next: WatchCursor): WatchCursor => {
+  if (base.type === "github" && next.type === "github") {
+    return { type: "github", repos: { ...base.repos, ...next.repos } };
+  }
+  if (base.type === "files" && next.type === "files") {
+    return { type: "files", entries: { ...base.entries, ...next.entries } };
+  }
+  return next;
+};
 
 const toWatcher = (record: WatcherRecord, today: string): Watcher => ({
   taskId: record.taskId,
@@ -298,12 +317,44 @@ const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const runner = yield* WatchRunner;
   const restartPaused = yield* NukoRestartPause;
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const extraRefusedFolders = Option.isSome(serverConfig) ? [serverConfig.value.secretsDir] : [];
   yield* ensureWatcherTable(sql);
   // A save during a poll would have its cursor overwritten by the poll's older one.
   const lock = yield* Semaphore.make(1);
+  // Retains observed snapshot batches (`http`/`files`) across transient SQLite write failures.
+  const retainedSnapshots = new Map<ScheduledTaskId, WatchPending>();
 
   const fail = (message: string) => new WatcherError({ message });
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+
+  const runHttpGet = Effect.fn("WatcherService.runHttpGet")(function* (
+    url: string,
+    options?: { readonly etag?: string | null; readonly lastModified?: string | null },
+  ) {
+    const checked = validatePublicHttpUrl(url);
+    if (typeof checked === "string") {
+      return yield* new WatchRunError({ message: checked });
+    }
+    if (runner.httpGet !== undefined) {
+      return yield* runner.httpGet(url, options);
+    }
+    return yield* fetchPublicHttp(url, options).pipe(
+      Effect.mapError((error) => new WatchRunError({ message: error.message })),
+    );
+  });
+
+  const runProbeFile = Effect.fn("WatcherService.runProbeFile")(function* (rawPath: string) {
+    yield* checkSafeFilePath(rawPath, { extraRefusedFolders }).pipe(
+      Effect.mapError((error) => new WatchRunError({ message: error.message })),
+    );
+    if (runner.probeFile !== undefined) {
+      return yield* runner.probeFile(rawPath);
+    }
+    return yield* probeSafeFile(rawPath, { extraRefusedFolders }).pipe(
+      Effect.mapError((error) => new WatchRunError({ message: error.message })),
+    );
+  });
 
   const taskById = (taskId: ScheduledTaskId) =>
     scheduledTasks.list().pipe(
@@ -349,13 +400,24 @@ const make = Effect.gen(function* () {
       );
       // Settle a batch already handed over first, so its run is neither sent again nor uncounted.
       const before = yield* readRecord;
-      if (before?.pending != null) {
-        yield* settlePending({ ...before, pending: before.pending }, yield* nowIso).pipe(
-          Effect.mapError(() => fail("Could not save the watcher.")),
-        );
+      const beforePending = retainedSnapshots.get(input.taskId) ?? before?.pending ?? null;
+      if (before !== undefined && beforePending !== null) {
+        const beforeDispatched =
+          beforePending.dispatched === true ||
+          (beforePending.dispatched === undefined && beforePending.deliveryId !== null);
+        if (beforeDispatched) {
+          yield* settlePending({ ...before, pending: beforePending }, yield* nowIso).pipe(
+            Effect.mapError(() => fail("Could not save the watcher.")),
+          );
+        }
       }
       const settled = yield* readRecord;
-      if (settled?.pending != null && !sameSource(settled.source, input.source)) {
+      const settledPending = retainedSnapshots.get(input.taskId) ?? settled?.pending ?? null;
+      if (
+        settled !== undefined &&
+        settledPending !== null &&
+        !sameSource(settled.source, input.source)
+      ) {
         return yield* fail(
           "Events are still being handed to this routine. Change the source in a minute.",
         );
@@ -385,7 +447,9 @@ const make = Effect.gen(function* () {
       yield* deleteWatcher(sql, input.taskId).pipe(
         Effect.mapError(() => fail("Could not remove the watcher.")),
       );
+      retainedSnapshots.delete(input.taskId);
     },
+    (effect) => lock.withPermits(1)(effect),
   );
 
   /**
@@ -399,6 +463,29 @@ const make = Effect.gen(function* () {
     if (source.type === "behest") {
       if (previous?.type === "behest") return previous;
       return readBehest(yield* runner.behestEvents("latest")).cursor;
+    }
+    if (source.type === "http") {
+      const checked = validatePublicHttpUrl(source.url);
+      if (typeof checked === "string") return yield* new WatchRunError({ message: checked });
+      if (previous?.type === "http" && previous.url === source.url) return previous;
+      const initial = yield* runHttpGet(source.url);
+      return httpStartCursor(source.url, initial);
+    }
+    if (source.type === "files") {
+      const known = previous?.type === "files" ? previous.entries : {};
+      const entries: Record<string, FileWatchEntry> = {};
+      for (const rawPath of source.paths) {
+        yield* checkSafeFilePath(rawPath, { extraRefusedFolders }).pipe(
+          Effect.mapError((error) => new WatchRunError({ message: error.message })),
+        );
+        const existing = known[rawPath];
+        if (existing !== undefined) {
+          entries[rawPath] = existing;
+        } else {
+          entries[rawPath] = fileEntryFromProbe(yield* runProbeFile(rawPath));
+        }
+      }
+      return { type: "files", entries } satisfies WatchCursor;
     }
     const known = previous?.type === "github" ? previous.repos : {};
     const fresh = githubStart(
@@ -418,19 +505,53 @@ const make = Effect.gen(function* () {
 
   /**
    * Reads the source from its cursor. `start` is where reading began; `cursor` is past every
-   * event read. A GitHub repository that fails keeps its place and is named in `errors`.
+   * event read. A GitHub repository or file path that fails keeps its place and is named in `errors`.
    */
   const read = Effect.fn("WatcherService.read")(function* (
     source: WatchSource,
     cursor: WatchCursor | null,
   ) {
+    // Isolate per-path validation/probe failures for `files` polls so one newly refused path
+    // cannot abort healthy paths in the same watcher.
+    if (source.type === "files" && cursor?.type === "files") {
+      const probed: Array<{ readonly rawPath: string; readonly probe: FileProbeResult }> = [];
+      const errors: Array<string> = [];
+      for (const rawPath of source.paths) {
+        const probe = yield* runProbeFile(rawPath).pipe(
+          Effect.catchCause((cause) => {
+            const error = Cause.squash(cause);
+            errors.push(`${rawPath}: ${error instanceof Error ? error.message : String(error)}`);
+            return Effect.succeed(null);
+          }),
+        );
+        if (probe !== null) probed.push({ rawPath, probe });
+      }
+      const answer = readFilesChanges(cursor, probed, yield* nowIso);
+      return { ...answer, start: cursor, errors };
+    }
     const start = yield* startCursor(source, cursor);
     if (start.type === "behest") {
       if (cursor?.type !== "behest") return { events: [], start, cursor: start, errors: [] };
       const answer = readBehest(yield* runner.behestEvents(start.after));
       return { ...answer, start, errors: [] };
     }
-    if (source.type !== "github") return { events: [], start, cursor: start, errors: [] };
+    if (start.type === "http" && source.type === "http") {
+      if (cursor?.type !== "http" || cursor.url !== source.url) {
+        return { events: [], start, cursor: start, errors: [] };
+      }
+      const res = yield* runHttpGet(source.url, {
+        etag: start.etag,
+        lastModified: start.lastModified,
+      });
+      const answer = readHttpChange(start, source.url, res, yield* nowIso);
+      return { ...answer, start, errors: [] };
+    }
+    if (start.type === "files" && source.type === "files") {
+      return { events: [], start, cursor: start, errors: [] };
+    }
+    if (source.type !== "github" || start.type !== "github") {
+      return { events: [], start, cursor: start, errors: [] };
+    }
     let current = start;
     const events: Array<WatchRead["events"][number]> = [];
     const errors: Array<string> = [];
@@ -459,6 +580,124 @@ const make = Effect.gen(function* () {
     return { events, start, cursor: current as WatchCursor, errors };
   });
 
+  const isSnapshotSource = (source: WatchSource) =>
+    source.type === "http" || source.type === "files";
+
+  const makeSnapshotBatchKey = (
+    taskId: ScheduledTaskId,
+    events: ReadonlyArray<WatchEvent>,
+    at: string,
+    nonce = "",
+  ) => {
+    const digest = NodeCrypto.createHash("sha256")
+      .update(`${taskId}\0${at}\0${nonce}\0${events.map((e) => e.id).join(",")}`)
+      .digest("hex")
+      .slice(0, 16);
+    return `watch:${taskId}:${digest}`;
+  };
+
+  const deliverBatch = Effect.fn("WatcherService.deliverBatch")(function* (input: {
+    readonly watcher: WatcherRecord;
+    readonly task: ScheduledTask;
+    readonly now: string;
+    readonly events: ReadonlyArray<WatchEvent>;
+    readonly note: boolean;
+    readonly cursor: WatchCursor;
+    readonly readError: string | null;
+  }) {
+    const { watcher, task, now, events, note, cursor, readError } = input;
+    const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
+      recordPoll(sql, watcher.taskId, { at: now, ...fields });
+    const preserve = isSnapshotSource(watcher.source);
+    const batchKey = preserve
+      ? (watcher.pending?.batchKey ?? makeSnapshotBatchKey(watcher.taskId, events, now))
+      : undefined;
+    const stableDeliveryId = batchKey === undefined ? null : `delivery:relay:${batchKey}`;
+    const queuedPending: WatchPending | undefined = preserve
+      ? {
+          deliveryId: stableDeliveryId,
+          batchKey,
+          dispatched: false,
+          cursor,
+          at: watcher.pending?.at ?? now,
+          events,
+          more: note,
+        }
+      : undefined;
+
+    // Retain in memory AND persist the stable batch identity BEFORE calling triggerWebhook so a
+    // transient SQLite failure or webhook rejection never loses or duplicates an observed change.
+    if (queuedPending !== undefined) {
+      retainedSnapshots.set(watcher.taskId, queuedPending);
+      const saved = yield* record({
+        pending: queuedPending,
+        error: readError,
+      }).pipe(
+        Effect.map((rows) => (rows.length > 0 ? ("saved" as const) : ("missing" as const))),
+        Effect.catchCause(() => Effect.succeed("error" as const)),
+      );
+      if (saved === "missing") {
+        retainedSnapshots.delete(watcher.taskId);
+        return;
+      }
+      if (saved === "error") return;
+      retainedSnapshots.delete(watcher.taskId);
+    }
+
+    const [tokenRow] = yield* sql<{ webhook_token: string | null }>`
+      SELECT webhook_token FROM scheduled_tasks WHERE task_id = ${task.id}
+    `;
+    if (tokenRow?.webhook_token == null) {
+      yield* record({
+        ...(queuedPending === undefined ? {} : { pending: queuedPending }),
+        error: "The routine has no webhook to deliver to.",
+      }).pipe(Effect.ignore);
+      return;
+    }
+    // A read can take a minute; a pause that began meanwhile holds observed snapshot events for later.
+    if (yield* restartPaused) {
+      return;
+    }
+    const request = watchRequest(watcher.source.type, batchBody(watcher.source.type, events, note));
+    const result = yield* scheduledTasks
+      .triggerWebhook({
+        ...request,
+        hookId: task.id,
+        token: tokenRow.webhook_token,
+        ...(batchKey === undefined ? {} : { relayDeliveryId: batchKey }),
+      })
+      .pipe(Effect.orElseSucceed(() => ({ _tag: "error" as const })));
+    const acceptedOrDuplicate =
+      result._tag === "accepted" &&
+      (result.outcome === "accepted" || result.outcome === "duplicate");
+    if (acceptedOrDuplicate) {
+      const dispatchedPending: WatchPending =
+        queuedPending !== undefined
+          ? {
+              ...queuedPending,
+              deliveryId: result.deliveryId,
+              dispatched: true,
+              at: now,
+            }
+          : { deliveryId: result.deliveryId, dispatched: true, cursor, at: now };
+      if (preserve) retainedSnapshots.set(watcher.taskId, dispatchedPending);
+      const committed = yield* record({
+        pending: dispatchedPending,
+        error: readError,
+      }).pipe(
+        Effect.as(true),
+        Effect.catchCause(() => Effect.succeed(false)),
+      );
+      if (committed) retainedSnapshots.delete(watcher.taskId);
+    } else {
+      const outcome = "outcome" in result ? result.outcome : result._tag;
+      yield* record({
+        ...(queuedPending === undefined ? {} : { pending: queuedPending }),
+        error: `The routine did not take the events (${outcome}).`,
+      }).pipe(Effect.ignore);
+    }
+  });
+
   const pollOne = Effect.fn("WatcherService.pollOne")(function* (
     watcher: WatcherRecord,
     task: ScheduledTask,
@@ -467,6 +706,18 @@ const make = Effect.gen(function* () {
     const today = utcDay(now);
     const runsToday = watcher.capDay === today ? watcher.capCount : 0;
     if (runsToday >= watcher.dailyCap) return;
+    if (watcher.pending?.dispatched === false && watcher.pending.events !== undefined) {
+      yield* deliverBatch({
+        watcher,
+        task,
+        now,
+        events: watcher.pending.events,
+        note: watcher.pending.more === true,
+        cursor: watcher.pending.cursor,
+        readError: watcher.lastError,
+      });
+      return;
+    }
     const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
       recordPoll(sql, watcher.taskId, { at: now, ...fields });
 
@@ -525,40 +776,28 @@ const make = Effect.gen(function* () {
       return;
     }
     const note = more && fits(events(), true);
-    const [tokenRow] = yield* sql<{ webhook_token: string | null }>`
-      SELECT webhook_token FROM scheduled_tasks WHERE task_id = ${task.id}
-    `;
-    if (tokenRow?.webhook_token == null) {
-      yield* record({ error: "The routine has no webhook to deliver to." });
-      return;
-    }
-    // A read can take a minute; a pause that began meanwhile leaves these events for later.
-    if (yield* restartPaused) return;
-    const request = requestFor(events(), note);
-    const result = yield* scheduledTasks
-      .triggerWebhook({ ...request, hookId: task.id, token: tokenRow.webhook_token })
-      .pipe(Effect.orElseSucceed(() => ({ _tag: "error" as const })));
-    if (result._tag === "accepted" && result.outcome === "accepted") {
-      yield* record({
-        pending: { deliveryId: result.deliveryId, cursor, at: now },
-        error: readError,
-      });
-    } else {
-      // Not taken: read the same events again next time.
-      const outcome = "outcome" in result ? result.outcome : result._tag;
-      yield* record({ error: `The routine did not take the events (${outcome}).` });
-    }
+    yield* deliverBatch({
+      watcher,
+      task,
+      now,
+      events: events(),
+      note,
+      cursor,
+      readError,
+    });
   });
 
   /**
    * Settles a batch the routine accepted: its cursor and run count are committed once its worker
-   * started; a skipped launch, or none after a while, leaves the events to be read again.
+   * started; a skipped launch, or none after a while, retries the preserved snapshot events (for
+   * http/files) or reads the source again (for cursor-based sources).
    */
   const settlePending = Effect.fn("WatcherService.settlePending")(function* (
     watcher: WatcherRecord & { readonly pending: WatchPending },
     now: string,
   ) {
     const { pending } = watcher;
+    if (pending.deliveryId === null) return;
     const occurrence = yield* findOccurrence(
       sql,
       `scheduled-task:${watcher.taskId}:webhook:${pending.deliveryId}`,
@@ -574,7 +813,7 @@ const make = Effect.gen(function* () {
     if (started) {
       // A run counts on the day it started, even when confirmed after midnight.
       const day = utcDay(occurrence.startedAt);
-      yield* record({
+      const committed = yield* record({
         cursor: pending.cursor,
         capDay: watcher.capDay !== null && watcher.capDay > day ? watcher.capDay : day,
         capCount:
@@ -586,14 +825,37 @@ const make = Effect.gen(function* () {
         deliveredAt: pending.at,
         pending: null,
         error: watcher.lastError,
-      });
+      }).pipe(
+        Effect.as(true),
+        Effect.catchCause(() => Effect.succeed(false)),
+      );
+      if (committed) retainedSnapshots.delete(watcher.taskId);
     } else if (occurrence !== null || Date.parse(now) - Date.parse(pending.at) > WATCH_PENDING_MS) {
-      yield* record({
-        pending: null,
+      const nextBatchKey =
+        pending.events !== undefined
+          ? makeSnapshotBatchKey(watcher.taskId, pending.events, now, pending.batchKey ?? "")
+          : undefined;
+      const nextPending: WatchPending | null =
+        pending.events !== undefined
+          ? {
+              ...pending,
+              deliveryId: nextBatchKey === undefined ? null : `delivery:relay:${nextBatchKey}`,
+              batchKey: nextBatchKey,
+              dispatched: false,
+              at: now,
+            }
+          : null;
+      if (nextPending !== null) retainedSnapshots.set(watcher.taskId, nextPending);
+      const committed = yield* record({
+        pending: nextPending,
         error: `The routine did not start for the last events${
           occurrence?.skipReason == null ? "" : ` (${occurrence.skipReason})`
-        }; they will be read again.`,
-      });
+        }; they will be ${pending.events !== undefined ? "delivered" : "read"} again.`,
+      }).pipe(
+        Effect.as(true),
+        Effect.catchCause(() => Effect.succeed(false)),
+      );
+      if (committed) retainedSnapshots.delete(watcher.taskId);
     }
   });
 
@@ -606,18 +868,29 @@ const make = Effect.gen(function* () {
       const watchers = yield* listWatchers(sql);
       if (watchers.length === 0) return;
       const { tasks } = yield* scheduledTasks.list();
-      for (const watcher of watchers) {
+      for (const rawWatcher of watchers) {
+        const retained = retainedSnapshots.get(rawWatcher.taskId);
+        const watcher = retained === undefined ? rawWatcher : { ...rawWatcher, pending: retained };
         const task = tasks.find((candidate) => candidate.id === watcher.taskId);
         const owner = yield* findRoutineOwner(sql, watcher.taskId);
         if (task === undefined || owner === null) {
+          retainedSnapshots.delete(watcher.taskId);
           yield* deleteWatcher(sql, watcher.taskId);
           continue;
         }
-        if (watcher.pending !== null) {
+        const pendingDispatched =
+          watcher.pending !== null &&
+          (watcher.pending.dispatched === true ||
+            (watcher.pending.dispatched === undefined && watcher.pending.deliveryId !== null));
+        if (pendingDispatched && watcher.pending !== null) {
           yield* settlePending({ ...watcher, pending: watcher.pending }, now);
           continue;
         }
-        if (watcher.lastPollAt !== null && nowMs - Date.parse(watcher.lastPollAt) < WATCH_POLL_MS) {
+        if (
+          retained === undefined &&
+          watcher.lastPollAt !== null &&
+          nowMs - Date.parse(watcher.lastPollAt) < WATCH_POLL_MS
+        ) {
           continue;
         }
         // A paused routine reads nothing; on resume it picks up where it stopped, within its cap.
