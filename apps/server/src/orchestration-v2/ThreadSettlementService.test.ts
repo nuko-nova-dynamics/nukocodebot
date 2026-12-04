@@ -810,6 +810,12 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       number: 42,
       mergedAt: NOW,
     }),
+    publishMergeWithoutTime: PubSub.publish(mergedPullRequests, {
+      projectId: PROJECT_ID,
+      repository: "owner/repository",
+      number: 42,
+      mergedAt: null,
+    }),
     layer: Layer.effect(
       ThreadSettlementService.ThreadSettlementServiceV2,
       ThreadSettlementService.make,
@@ -1690,6 +1696,43 @@ describe("ThreadSettlementServiceV2 worker", () => {
         yield* reactor.drain;
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+
+  it.effect(
+    "reads a merged PR whose merge time is unknown instead of settling from the event",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([
+            makeThread("merged-in-app", {
+              latestUserMessageAt: DateTime.makeUnsafe("2026-08-27T00:00:00.000Z"),
+              linkedPullRequest: {
+                projectId: PROJECT_ID,
+                repository: "Owner/Repository",
+                number: 42,
+                url: "https://example.test/owner/repository/pull/42",
+              },
+            }),
+          ]),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(reactor, fixture.activation, fixture.snapshotReads);
+          yield* reactor.drain;
+          const readsBefore = (yield* Ref.get(fixture.summaryCalls)).length;
+
+          yield* fixture.publishMergeWithoutTime;
+          yield* reactor.drain;
+
+          assert.deepStrictEqual(yield* Ref.get(fixture.commands), []);
+          assert.deepStrictEqual(
+            (yield* Ref.get(fixture.summaryCalls)).slice(readsBefore).map((call) => call.number),
+            [42],
+          );
+        }).pipe(Effect.provide(fixture.layer));
+      }),
   );
 
   it.effect("settles a merged thread when its background work ends, during a slow full sweep", () =>
