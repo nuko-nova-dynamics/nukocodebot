@@ -12,7 +12,6 @@ import {
   nukoIsBot,
   type OrchestrationV2AppThread,
   type ProjectId,
-  type ServerSettings as ServerSettingsShape,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -31,7 +30,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -66,14 +64,12 @@ import {
   saveWorkerTools,
 } from "./workerTools.ts";
 import {
-  NUKO_CONFIG_PROVIDERS,
+  nukoMachineSkillInventory,
   nukoMcpJsonServerNames,
   nukoProjectInventory,
   nukoProviderConfigFile,
   nukoProviderConfigServers,
-  nukoProviderSkillRoots,
   nukoReadSkillFolder,
-  nukoSkillFolders,
 } from "./inventory.ts";
 import { NUKO_NO_BOT_TOOLS, NukoBotToolsService, type NukoPreparedBotTools } from "./tag.ts";
 import {
@@ -197,41 +193,6 @@ const lookupFailedChecks = (tools: NukoBotTools | undefined): ReadonlyArray<Nuko
     detail: LOOKUP_FAILED,
   })),
 ];
-
-type InstanceConfig =
-  ServerSettingsShape["providerInstances"][keyof ServerSettingsShape["providerInstances"]];
-
-/**
- * The environment the Bot's provider instance reads its own config with: an instance can have its
- * own Claude config folder or Codex home, set in its settings or its environment variables.
- */
-function instanceEnvironment(
-  environment: NodeJS.ProcessEnv,
-  osHome: string,
-  driver: string | null,
-  instance: InstanceConfig | undefined,
-): NodeJS.ProcessEnv {
-  const out = { ...environment };
-  for (const variable of instance?.environment ?? []) {
-    if (
-      ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"].includes(variable.name) &&
-      typeof variable.value === "string" &&
-      variable.value.trim() !== ""
-    )
-      out[variable.name] = expandHomePath(variable.value.trim(), osHome);
-  }
-  const config = instance?.config;
-  const homePath =
-    config !== null && typeof config === "object" && "homePath" in config
-      ? (config as { homePath?: unknown }).homePath
-      : undefined;
-  if (typeof homePath === "string" && homePath.trim() !== "") {
-    const resolved = expandHomePath(homePath.trim(), osHome);
-    if (driver === "claudeAgent") out.CLAUDE_CONFIG_DIR = resolved;
-    if (driver === "codex") out.CODEX_HOME = resolved;
-  }
-  return out;
-}
 
 export const layer = Layer.effect(
   NukoBotToolsService,
@@ -427,22 +388,13 @@ export const layer = Layer.effect(
       const environment = { ...(yield* HostProcess.Environment) };
       // Providers resolve `~` against the OS home, set or not in the environment.
       const osHome = yield* HostProcess.HomeDirectory;
-      const providerEnvironment = instanceEnvironment(
-        { ...environment, HOME: environment.HOME ?? osHome },
-        osHome,
-        driver,
-        settings?.providerInstances?.[modelSelection.instanceId],
-      );
+      const baseEnvironment = { ...environment, HOME: environment.HOME ?? osHome };
       const secrets = new Map<string, { value: string } | { error: string }>();
       if ((tools.secrets ?? []).length > 0) {
         const secretEnvironment = { ...environment, PATH: yield* nukoLoginPath() };
         for (const name of tools.secrets ?? [])
           secrets.set(name, yield* readSecret(name, secretEnvironment));
       }
-      const skillsHere = (found: { readonly unreadable: ReadonlyArray<string> }) => {
-        for (const where of found.unreadable)
-          cantRead(["skill"], machine, `${where} on this machine`);
-      };
       const serversHere = (found: unknown, label: string, env: NodeJS.ProcessEnv, of: string) => {
         if (found === null)
           cantRead(
@@ -451,18 +403,20 @@ export const layer = Layer.effect(
             `${label}'s MCP config ${nukoProviderConfigFile(of, env, path.join) ?? ""}`.trim(),
           );
       };
-      // Cursor's docs cover its app, not the SDK sessions Nuko starts: only what its own scan
-      // reports counts as loaded there, and Nuko carries the rest.
-      const nativeSkills =
-        driver === "cursor"
-          ? { skills: [], unreadable: [] }
-          : yield* nukoSkillFolders(
-              nukoProviderSkillRoots(driver, providerEnvironment, path.join),
-              driver === "opencode",
-            ).pipe(Effect.provideContext(context));
-      skillsHere(nativeSkills);
+      const enabledProviderSkills = (provider?.skills ?? []).filter((skill) => skill.enabled);
+      const skillScan = yield* nukoMachineSkillInventory({
+        driver,
+        instanceId: modelSelection.instanceId,
+        baseEnvironment,
+        osHome,
+        settings,
+        enabledProviderSkills,
+      }).pipe(Effect.provideContext(context));
+      for (const where of skillScan.unreadable)
+        cantRead(["skill"], machine, `${where} on this machine`);
+      const { providerEnvironment, others, otherMachineSkills } = skillScan;
       const native = {
-        skills: nativeSkills.skills,
+        skills: skillScan.nativeSkills,
         servers: yield* nukoProviderConfigServers(driver, providerEnvironment).pipe(
           Effect.provideContext(context),
         ),
@@ -470,39 +424,7 @@ export const layer = Layer.effect(
       if (driver !== null)
         serversHere(native.servers, PROVIDER_LABELS[driver] ?? driver, providerEnvironment, driver);
       const nativeServers = native.servers ?? new Map();
-      // Every provider's config and skill folders here, for each instance configured, so a name
-      // picked "from this machine" still resolves after the Bot moves to another provider.
-      const others: Array<{
-        readonly label: string;
-        readonly env: NodeJS.ProcessEnv;
-        readonly driver: string;
-        readonly variables: Readonly<Record<string, string>>;
-      }> = [];
-      const baseEnvironment = { ...environment, HOME: environment.HOME ?? osHome };
-      for (const otherDriver of [...NUKO_CONFIG_PROVIDERS, "opencode"]) {
-        const configured = Object.values(settings?.providerInstances ?? {}).filter(
-          (instance) => instance?.driver === otherDriver,
-        );
-        // Configured instances first: one that reads the default file brings its own variables.
-        for (const instance of [...configured, undefined])
-          others.push({
-            label: PROVIDER_LABELS[otherDriver] ?? otherDriver,
-            driver: otherDriver,
-            env: instanceEnvironment(baseEnvironment, osHome, otherDriver, instance),
-            variables: Object.fromEntries(
-              (instance?.environment ?? []).flatMap((variable) =>
-                typeof variable.value === "string" ? [[variable.name, variable.value]] : [],
-              ),
-            ),
-          });
-      }
       const otherMachineServers = new Map<string, NukoOtherServer>();
-      const otherMachineSkills: Array<NukoToolInventory["otherMachineSkills"][number]> = [];
-      const nativeSkill = (name: string) =>
-        // A skill the provider reports switched off must not hide another provider's copy.
-        [...(provider?.skills ?? []).filter((skill) => skill.enabled), ...native.skills].some(
-          (skill) => skill.name.toLowerCase() === name.toLowerCase(),
-        );
       const carriable = (transport: NukoOtherServer["transport"]) =>
         !("unsupported" in transport) && nukoPlainFieldReferences(transport).length === 0;
       for (const other of others) {
@@ -523,19 +445,6 @@ export const layer = Layer.effect(
               environment: other.variables,
             });
         }
-        const otherSkills = yield* nukoSkillFolders(
-          nukoProviderSkillRoots(other.driver, other.env, path.join),
-          other.driver === "cursor" || other.driver === "opencode",
-        ).pipe(Effect.provideContext(context));
-        skillsHere(otherSkills);
-        for (const skill of otherSkills.skills)
-          if (
-            !nativeSkill(skill.name) &&
-            !otherMachineSkills.some(
-              (listed) => listed.name.toLowerCase() === skill.name.toLowerCase(),
-            )
-          )
-            otherMachineSkills.push({ ...skill, provider: other.label });
       }
       // A `${NAME}` in a Nuko server or one carried from another provider's config falls back
       // to the login shell, as T3 reads it for every session.

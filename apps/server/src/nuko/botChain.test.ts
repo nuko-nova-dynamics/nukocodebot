@@ -21,8 +21,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { makeNukoDeferredBotTools, type NukoToolsNotice } from "./botTools/deferred.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
@@ -691,7 +693,7 @@ it.effect("refuses saving a queued pick whose project is deleted while another a
       acceptedAt: now,
       events: [],
       effects: [],
-      nukoRequireProjects: {
+      nukoCommitGuard: {
         projectIds: [first],
         refusalPrefix: "The tools change was refused: ",
       },
@@ -767,6 +769,30 @@ it.effect(
       assert.strictEqual(notices[0]!.requestedBy, managerA);
       reportManager = managerA;
       assert.isDefined(reportManager);
+
+      // Even if a non-chief manager is archived after planning and without the Bot chain lock,
+      // EventSink rejects the queued save inside its commit transaction.
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      yield* t.archive(managerB);
+      const archivedRejection = yield* eventSink.commitCommand({
+        commandId: CommandId.make("tx-archived-manager"),
+        threadId: report,
+        commandType: "thread.metadata.update",
+        acceptedAt: now,
+        events: [],
+        effects: [],
+        nukoCommitGuard: {
+          managers: [managerB],
+          refusalPrefix: "The tools change was refused: ",
+        },
+      });
+      assert.strictEqual(archivedRejection.receipt.status, "rejected");
+      assert.isFalse(archivedRejection.committed);
+      assert.include(
+        archivedRejection.receipt.error ?? "",
+        `The tools change was refused: Bot ${report} no longer reports to ${managerB}`,
+      );
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -868,6 +894,39 @@ it.effect(
             { ...bot, homeProject, tools: { skills: [{ name: "lint", from: fromLib }] } },
             claudeModelSelection,
           ),
+        );
+        // A machine skill found only in a configured provider instance's HOME override is caught
+        // by the same save guard when its link folder would displace a Claude home skill.
+        const emptyHome = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-chain-empty-" });
+        const cursorHome = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-chain-cursor-",
+        });
+        // Cursor names skills by folder, so "CAFÉ" differs in name from home skill "cafe-home"
+        // while colliding with its normalized link folder "café".
+        yield* writeSkill(`${cursorHome}/.cursor/skills/CAF\u00c9`, "ignored-by-cursor");
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          providerInstances: {
+            [ProviderInstanceId.make("cursor_alt")]: {
+              driver: ProviderDriverKind.make("cursor"),
+              enabled: true,
+              environment: [{ name: "HOME", value: cursorHome, sensitive: false }],
+            },
+          },
+        });
+        const configuredMachineRefusal = yield* Effect.flip(
+          t
+            .chain(id, {
+              tools: { skills: [{ name: "CAF\u00c9", from: { kind: "machine" } }] },
+            })
+            .pipe(
+              Effect.provideService(HostProcess.HomeDirectory, emptyHome),
+              Effect.provideService(HostProcess.Environment, { HOME: emptyHome }),
+            ),
+        );
+        assert.include(
+          String((configuredMachineRefusal as { readonly cause?: unknown }).cause),
+          "stop the home project's skill cafe-home from loading",
         );
       }),
     ).pipe(Effect.provide(Layer.merge(layerTest, NodeFileSystem.layer))),

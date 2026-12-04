@@ -66,10 +66,15 @@ export type NukoHomeSkillClashCheck = (input: {
 /** Whether a local project row still exists and is not deleted. */
 export type NukoProjectExists = (projectId: ProjectId) => Effect.Effect<boolean, string>;
 
-export interface NukoRequiredProjects {
-  readonly projectIds: ReadonlyArray<ProjectId>;
+export interface NukoCommitGuard {
+  readonly projectIds?: ReadonlyArray<ProjectId>;
+  readonly managers?: ReadonlyArray<ThreadId>;
   readonly refusalPrefix?: string;
 }
+
+/** Refusal when a manager loses reporting-line access before its queued tool edit commits. */
+export const nukoLostManagerAccessRefusal = (threadId: string, managerId: string): string =>
+  `Bot ${threadId} no longer reports to ${managerId}, so its tool change was not saved.`;
 
 /** Refusal when a save adds a pick from, or relies on, one or more deleted local projects. */
 export const nukoDeletedProjectsRefusal = (projectIds: ReadonlyArray<ProjectId>): string =>
@@ -167,9 +172,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     const bots = yield* liveRoster(projectionStore);
     for (const managerId of managers) {
       if (!nukoReportsUpTo(command.threadId, managerId, bots)) {
-        return yield* refusedForGood(
-          `Bot ${command.threadId} no longer reports to ${managerId}, so its tool change was not saved.`,
-        );
+        return yield* refusedForGood(nukoLostManagerAccessRefusal(command.threadId, managerId));
       }
     }
   }
@@ -206,7 +209,7 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
         "Only a device that can manage providers and secrets can give a Bot secret names.",
       );
   }
-  let requiredProjects: NukoRequiredProjects | undefined;
+  let requiredProjectIds: ReadonlyArray<ProjectId> | undefined;
   if (tools !== undefined || whenHome != null) {
     if (tools !== undefined) {
       const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
@@ -235,12 +238,17 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     if (projectIds.length > 0) {
       const gone = yield* checkProjectsExist(projectIds, projectExists);
       if (gone.length > 0) return yield* refusedForGood(nukoDeletedProjectsRefusal(gone));
-      requiredProjects = {
-        projectIds,
-        ...(update.toolsChange === undefined ? {} : { refusalPrefix: NUKO_TOOLS_CHANGE_REFUSED }),
-      };
+      requiredProjectIds = projectIds;
     }
   }
+  const commitGuard: NukoCommitGuard | undefined =
+    requiredProjectIds !== undefined || managers.length > 0
+      ? {
+          ...(requiredProjectIds === undefined ? {} : { projectIds: requiredProjectIds }),
+          ...(managers.length === 0 ? {} : { managers }),
+          ...(update.toolsChange === undefined ? {} : { refusalPrefix: NUKO_TOOLS_CHANGE_REFUSED }),
+        }
+      : undefined;
   // Clients carry the editor grant, true or false; only the server's own callers carry none.
   if (
     update.toolsNeedYou !== undefined &&
@@ -330,12 +338,12 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   ) {
     const refusal = nukoNotificationsRefusal(settings.notifications);
     if (refusal !== null) return yield* Effect.fail(refusal);
-    return requiredProjects;
+    return commitGuard;
   }
   const bots = yield* liveRoster(projectionStore);
   const refusal = nukoBotChainRefusal({ botId: command.threadId, update, bots });
   if (refusal !== null) return yield* Effect.fail(refusal);
-  return requiredProjects;
+  return commitGuard;
 });
 
 /**
@@ -394,7 +402,7 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
         "Only a device that can manage providers and secrets can give a Bot secret names.",
       );
   }
-  let requiredProjects: NukoRequiredProjects | undefined;
+  let commitGuard: NukoCommitGuard | undefined;
   if (command.botConfig?.tools !== undefined) {
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "Some" && !editor.value)
@@ -420,11 +428,11 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
     if (projectIds.length > 0) {
       const gone = yield* checkProjectsExist(projectIds, projectExists);
       if (gone.length > 0) return yield* Effect.fail(nukoDeletedProjectsRefusal(gone));
-      requiredProjects = { projectIds };
+      commitGuard = { projectIds };
     }
   }
   const update = command.botConfig === undefined ? null : nukoChainOfConfig(command.botConfig);
-  if (update === null) return requiredProjects;
+  if (update === null) return commitGuard;
   const bots = yield* liveRoster(projectionStore);
   // It joins with no chain fields; the update below is what it asks for.
   const newborn: NukoNamedChainBot = {
@@ -439,7 +447,7 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
     bots: [...bots, newborn],
   });
   if (refusal !== null) return yield* Effect.fail(refusal);
-  return requiredProjects;
+  return commitGuard;
 });
 
 // A progress line or open work moves nothing in the chain, so it skips the lock chain changes take.

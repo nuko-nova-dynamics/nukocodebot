@@ -2,8 +2,10 @@ import type {
   McpServerTransport,
   McpServerVariable,
   ProjectId,
+  ProviderInstanceId,
   ServerSettings,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -426,7 +428,148 @@ export function nukoCodexConfigServers(toml: string): ConfigServers | null {
 }
 
 /** Providers whose own MCP config Nuko reads. */
-export const NUKO_CONFIG_PROVIDERS = ["claudeAgent", "codex", "cursor"] as const;
+const NUKO_CONFIG_PROVIDERS = ["claudeAgent", "codex", "cursor"] as const;
+
+const PROVIDER_LABELS: Record<string, string> = {
+  claudeAgent: "Claude",
+  codex: "Codex",
+  cursor: "Cursor",
+  opencode: "OpenCode",
+};
+
+type InstanceConfig =
+  ServerSettings["providerInstances"][keyof ServerSettings["providerInstances"]];
+
+/**
+ * The environment the Bot's provider instance reads its own config with: an instance can have its
+ * own Claude config folder or Codex home, set in its settings or its environment variables.
+ */
+function nukoInstanceEnvironment(
+  environment: NodeJS.ProcessEnv,
+  osHome: string,
+  driver: string | null,
+  instance: InstanceConfig | undefined,
+): NodeJS.ProcessEnv {
+  const out = { ...environment };
+  for (const variable of instance?.environment ?? []) {
+    if (
+      ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"].includes(variable.name) &&
+      typeof variable.value === "string" &&
+      variable.value.trim() !== ""
+    )
+      out[variable.name] = expandHomePath(variable.value.trim(), osHome);
+  }
+  const config = instance?.config;
+  const homePath =
+    config !== null && typeof config === "object" && "homePath" in config
+      ? (config as { homePath?: unknown }).homePath
+      : undefined;
+  if (typeof homePath === "string" && homePath.trim() !== "") {
+    const resolved = expandHomePath(homePath.trim(), osHome);
+    if (driver === "claudeAgent") out.CLAUDE_CONFIG_DIR = resolved;
+    if (driver === "codex") out.CODEX_HOME = resolved;
+  }
+  return out;
+}
+
+/** Configured provider instances (plus each driver's default) with their resolved config env. */
+function nukoOtherProviderInstances(
+  baseEnvironment: NodeJS.ProcessEnv,
+  osHome: string,
+  settings: ServerSettings | undefined,
+): ReadonlyArray<{
+  readonly label: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly driver: string;
+  readonly variables: Readonly<Record<string, string>>;
+}> {
+  const others: Array<{
+    readonly label: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly driver: string;
+    readonly variables: Readonly<Record<string, string>>;
+  }> = [];
+  for (const otherDriver of [...NUKO_CONFIG_PROVIDERS, "opencode"]) {
+    const configured = Object.values(settings?.providerInstances ?? {}).filter(
+      (instance) => instance?.driver === otherDriver,
+    );
+    // Configured instances first: one that reads the default file brings its own variables.
+    for (const instance of [...configured, undefined])
+      others.push({
+        label: PROVIDER_LABELS[otherDriver] ?? otherDriver,
+        driver: otherDriver,
+        env: nukoInstanceEnvironment(baseEnvironment, osHome, otherDriver, instance),
+        variables: Object.fromEntries(
+          (instance?.environment ?? []).flatMap((variable) =>
+            typeof variable.value === "string" ? [[variable.name, variable.value]] : [],
+          ),
+        ),
+      });
+  }
+  return others;
+}
+
+/**
+ * The machine's native and other-provider skills for one session provider instance, honoring
+ * configured instances and their `HOME` / config overrides. Shared by session preparation and
+ * orchestrator save validation so both see the exact same skill folders.
+ */
+export const nukoMachineSkillInventory = Effect.fn("Nuko.machineSkillInventory")(function* (input: {
+  readonly driver: string | null;
+  readonly instanceId: ProviderInstanceId;
+  readonly baseEnvironment: NodeJS.ProcessEnv;
+  readonly osHome: string;
+  readonly settings: ServerSettings | undefined;
+  readonly enabledProviderSkills?: ReadonlyArray<{
+    readonly name: string;
+    readonly description?: string | undefined;
+  }>;
+}) {
+  const path = yield* Path.Path;
+  const providerEnvironment = nukoInstanceEnvironment(
+    input.baseEnvironment,
+    input.osHome,
+    input.driver,
+    input.settings?.providerInstances?.[input.instanceId],
+  );
+  // Cursor's docs cover its app, not the SDK sessions Nuko starts: only what its own scan
+  // reports counts as loaded there, and Nuko carries the rest.
+  const nativeSkills =
+    input.driver === "cursor"
+      ? { skills: [] as ReadonlyArray<NukoFoundSkill>, unreadable: [] as ReadonlyArray<string> }
+      : yield* nukoSkillFolders(
+          nukoProviderSkillRoots(input.driver, providerEnvironment, path.join),
+          input.driver === "opencode",
+        );
+  const unreadable: string[] = [...nativeSkills.unreadable];
+  const providerSkills = input.enabledProviderSkills ?? [];
+  const isNativeSkill = (name: string) =>
+    [...providerSkills, ...nativeSkills.skills].some(
+      (skill) => skill.name.toLowerCase() === name.toLowerCase(),
+    );
+  const others = nukoOtherProviderInstances(input.baseEnvironment, input.osHome, input.settings);
+  const otherMachineSkills: Array<NukoFoundSkill & { readonly provider: string }> = [];
+  for (const other of others) {
+    const otherSkills = yield* nukoSkillFolders(
+      nukoProviderSkillRoots(other.driver, other.env, path.join),
+      other.driver === "cursor" || other.driver === "opencode",
+    );
+    unreadable.push(...otherSkills.unreadable);
+    for (const skill of otherSkills.skills)
+      if (
+        !isNativeSkill(skill.name) &&
+        !otherMachineSkills.some((listed) => listed.name.toLowerCase() === skill.name.toLowerCase())
+      )
+        otherMachineSkills.push({ ...skill, provider: other.label });
+  }
+  return {
+    providerEnvironment,
+    others,
+    nativeSkills: nativeSkills.skills,
+    otherMachineSkills,
+    unreadable,
+  };
+});
 
 /**
  * The MCP servers one provider's own config gives every session on this machine; null when the
@@ -464,7 +607,7 @@ export function nukoProviderConfigFile(
 }
 
 /** The home skill folders each provider reads by itself. */
-export function nukoProviderSkillRoots(
+function nukoProviderSkillRoots(
   driver: string | null,
   environment: NodeJS.ProcessEnv,
   join: (...parts: ReadonlyArray<string>) => string,

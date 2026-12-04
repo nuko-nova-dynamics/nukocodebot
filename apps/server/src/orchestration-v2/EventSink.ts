@@ -1,6 +1,7 @@
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts"; // nuko:
 import {
   CommandId,
+  nukoReportsUpTo, // nuko:
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -39,7 +40,12 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import { nukoDeletedProjectsRefusal, type NukoRequiredProjects } from "../nuko/botChain.ts"; // nuko:
+import {
+  nukoDeletedProjectsRefusal,
+  nukoLostManagerAccessRefusal,
+  type NukoCommitGuard,
+} from "../nuko/botChain.ts"; // nuko:
+import { nukoBotRoster } from "../nuko/botRoster.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -223,8 +229,8 @@ export interface EventSinkV2Shape {
     };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
-    /** nuko: active local projects that must still exist inside this write transaction. */
-    readonly nukoRequireProjects?: NukoRequiredProjects;
+    /** nuko: active local projects and reporting-line managers verified inside this transaction. */
+    readonly nukoCommitGuard?: NukoCommitGuard;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -855,21 +861,32 @@ const layerBase: Layer.Layer<
             }
           }
 
-          // nuko: Planning does not hold ProjectService's lock, so a project deleted concurrently
-          // must still block saving new Bot tool picks that point at it.
-          if (
-            input.nukoRequireProjects !== undefined &&
-            input.nukoRequireProjects.projectIds.length > 0
-          ) {
-            const active = yield* sql<{ readonly project_id: string }>`
-              SELECT project_id FROM projection_projects
-              WHERE ${sql.in("project_id", input.nukoRequireProjects.projectIds)}
-                AND deleted_at IS NULL
-            `;
-            const live = new Set(active.map((row) => row.project_id));
-            const gone = input.nukoRequireProjects.projectIds.filter((id) => !live.has(id));
-            if (gone.length > 0) {
-              const reason = nukoDeletedProjectsRefusal(gone);
+          // nuko: Planning does not hold ProjectService's lock, and archive/delete do not hold the
+          // Bot chain lock, so deleted local projects or managers who lost access before commit
+          // must still block saving Bot tool changes.
+          if (input.nukoCommitGuard !== undefined) {
+            const { projectIds, managers, refusalPrefix } = input.nukoCommitGuard;
+            let guardRefusal: string | undefined;
+            if (projectIds !== undefined && projectIds.length > 0) {
+              const active = yield* sql<{ readonly project_id: string }>`
+                SELECT project_id FROM projection_projects
+                WHERE ${sql.in("project_id", projectIds)}
+                  AND deleted_at IS NULL
+              `;
+              const live = new Set(active.map((row) => row.project_id));
+              const gone = projectIds.filter((id) => !live.has(id));
+              if (gone.length > 0) guardRefusal = nukoDeletedProjectsRefusal(gone);
+            }
+            if (guardRefusal === undefined && managers !== undefined && managers.length > 0) {
+              const bots = yield* nukoBotRoster(projectionStore);
+              const lost = managers.find(
+                (managerId) => !nukoReportsUpTo(input.threadId, managerId, bots),
+              );
+              if (lost !== undefined) {
+                guardRefusal = nukoLostManagerAccessRefusal(input.threadId, lost);
+              }
+            }
+            if (guardRefusal !== undefined) {
               const receipt: CommandReceiptStore.CommandReceiptV2 = {
                 commandId: input.commandId,
                 threadId: input.threadId,
@@ -878,9 +895,7 @@ const layerBase: Layer.Layer<
                 resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
                 status: "rejected",
                 error:
-                  input.nukoRequireProjects.refusalPrefix === undefined
-                    ? reason
-                    : `${input.nukoRequireProjects.refusalPrefix}${reason}`,
+                  refusalPrefix === undefined ? guardRefusal : `${refusalPrefix}${guardRefusal}`,
               };
               yield* commandReceipts.upsert(receipt);
               return {

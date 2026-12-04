@@ -331,8 +331,8 @@ it.effect("reconciles wrong-case and dangling symlinks when linking Bot skills",
           nukoSkillLinkFolderKey("caf\u00e9"),
         );
         assert.strictEqual(
-          yield* fileSystem.readLink(`${skillsDir}/${entries[0]!}`),
-          `${root}/.agents/skills/caf\u00e9`,
+          (yield* fileSystem.readLink(`${skillsDir}/${entries[0]!}`)).normalize("NFC"),
+          `${root}/.agents/skills/caf\u00e9`.normalize("NFC"),
         );
       }),
     ),
@@ -347,11 +347,6 @@ it.effect(
         const baseFs = yield* FileSystem.FileSystem;
         const home = yield* baseFs.makeTempDirectoryScoped({ prefix: "t3-nuko-vfs-" });
         const root = yield* baseFs.makeTempDirectoryScoped({ prefix: "t3-nuko-vfs-home-" });
-        yield* baseFs.makeDirectory(`${root}/.agents/skills/caf\u00e9`, { recursive: true });
-        yield* baseFs.writeFileString(
-          `${root}/.agents/skills/caf\u00e9/SKILL.md`,
-          "---\nname: caf\u00e9\n---\nBrew.\n",
-        );
         projectRows.set("app", {
           projectId: "app",
           title: "acme/app",
@@ -368,7 +363,9 @@ it.effect(
           },
         } as unknown as OrchestrationV2AppThread;
 
-        const targetPath = `${root}/.agents/skills/caf\u00e9`;
+        const sourceSkillsDir = `${root}/.agents/skills`;
+        const targetPath = `${sourceSkillsDir}/caf\u00e9`;
+        const targetSkillFile = `${targetPath}/SKILL.md`;
         const links = new Map<string, string>([
           ["caf\u00e9", targetPath],
           ["cafe\u0301", targetPath],
@@ -387,7 +384,15 @@ it.effect(
           readDirectory: (p: string, opts?: unknown) =>
             isSkillsPath(p)
               ? Effect.sync(() => [...links.keys()])
-              : baseFs.readDirectory(p, opts as never),
+              : p === sourceSkillsDir
+                ? Effect.succeed(["caf\u00e9"])
+                : baseFs.readDirectory(p, opts as never),
+          realPath: (p: string) =>
+            p === targetPath || p === targetSkillFile ? Effect.succeed(p) : baseFs.realPath(p),
+          readFileString: (p: string, encoding?: string) =>
+            p === targetSkillFile
+              ? Effect.succeed("---\nname: caf\u00e9\n---\nBrew.\n")
+              : baseFs.readFileString(p, encoding),
           readLink: (p: string) =>
             isSkillsPath(p)
               ? Effect.suspend(() => {

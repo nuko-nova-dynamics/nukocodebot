@@ -240,24 +240,20 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as HostProcess from "@t3tools/shared/HostProcess"; // nuko:
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts"; // nuko:
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts"; // nuko:
 import * as ServerSettings from "../serverSettings.ts";
 import { BOT_RELEASED_QUESTION_ANSWER } from "../bots/botInstructions.ts";
 import {
   NUKO_ORGANIZE_ONLY_KEYS,
+  type NukoCommitGuard,
   type NukoHomeSkillClashCheck,
-  type NukoRequiredProjects,
   nukoBotConfigPatch,
   nukoCheckBotCreate,
   nukoCheckUpdate,
   nukoWithChainLock,
 } from "../nuko/botChain.ts"; // nuko:
 import { nukoHomeSessionsEnd } from "../nuko/botHome.ts"; // nuko:
-import {
-  NUKO_CONFIG_PROVIDERS,
-  nukoProjectSkills,
-  nukoProviderSkillRoots,
-  nukoSkillFolders,
-} from "../nuko/botTools/inventory.ts"; // nuko:
+import { nukoMachineSkillInventory, nukoProjectSkills } from "../nuko/botTools/inventory.ts"; // nuko:
 import {
   type NukoFoundSkill,
   nukoHomeSkillLinkClash,
@@ -1840,6 +1836,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const nukoProviderRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const nukoHomeSkillClashCheck: NukoHomeSkillClashCheck = Effect.fn("Nuko.homeSkillClashCheck")(
     function* (input) {
       const here = yield* nukoLocalEnvironmentId;
@@ -1869,31 +1866,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (allSkills.some((ref) => ref.from.kind === "machine")) {
           const environment = { ...(yield* HostProcess.Environment) };
           const osHome = yield* HostProcess.HomeDirectory;
-          const baseEnv = { ...environment, HOME: environment.HOME ?? osHome };
-          const native = yield* nukoSkillFolders(
-            nukoProviderSkillRoots(driver, baseEnv, path.join),
-            false,
-          ).pipe(
-            Effect.provideContext(nukoScanContext),
-            Effect.orElseSucceed(() => ({ skills: [] as ReadonlyArray<NukoFoundSkill> })),
+          const baseEnvironment = { ...environment, HOME: environment.HOME ?? osHome };
+          const settings = yield* serverSettings.getSettings.pipe(
+            Effect.orElseSucceed(() => undefined),
           );
-          nativeMachineSkills = native.skills.map((skill) => skill.name);
-          const others: NukoFoundSkill[] = [];
-          for (const otherDriver of [...NUKO_CONFIG_PROVIDERS, "opencode"]) {
-            if (otherDriver === driver) continue;
-            const scanned = yield* nukoSkillFolders(
-              nukoProviderSkillRoots(otherDriver, baseEnv, path.join),
-              otherDriver === "cursor" || otherDriver === "opencode",
-            ).pipe(
-              Effect.provideContext(nukoScanContext),
-              Effect.orElseSucceed(() => ({ skills: [] as ReadonlyArray<NukoFoundSkill> })),
-            );
-            for (const skill of scanned.skills) {
-              if (!others.some((known) => known.name.toLowerCase() === skill.name.toLowerCase()))
-                others.push(skill);
-            }
-          }
-          otherMachineSkills = others;
+          const provider = Option.isSome(nukoProviderRegistry)
+            ? (yield* nukoProviderRegistry.value.getProviders.pipe(
+                Effect.orElseSucceed(() => []),
+              )).find((entry) => entry.instanceId === input.providerInstanceId)
+            : undefined;
+          const enabledProviderSkills = (provider?.skills ?? []).filter((skill) => skill.enabled);
+          const skillScan = yield* nukoMachineSkillInventory({
+            driver,
+            instanceId: input.providerInstanceId as ProviderInstanceId,
+            baseEnvironment,
+            osHome,
+            settings,
+            enabledProviderSkills,
+          }).pipe(Effect.provideContext(nukoScanContext));
+          nativeMachineSkills = [
+            ...enabledProviderSkills.map((skill) => skill.name),
+            ...skillScan.nativeSkills.map((skill) => skill.name),
+          ];
+          otherMachineSkills = skillScan.otherMachineSkills;
         }
       }
       return nukoHomeSkillLinkClash({
@@ -4437,7 +4432,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
       });
     }
-    const nukoRequireProjects = yield* nukoCheckBotCreate(
+    const nukoCommitGuard = yield* nukoCheckBotCreate(
       command,
       projectionStore,
       nukoHomeSkillClashCheck,
@@ -4542,7 +4537,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
-    return nukoRequireProjects; // nuko:
+    return nukoCommitGuard; // nuko:
   });
 
   const dispatchThreadVisit = Effect.fn("orchestrationV2.dispatch.threadVisit")(function* (
@@ -4944,7 +4939,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} is no longer empty.`,
         });
     }
-    let nukoRequireProjects: NukoRequiredProjects | undefined; // nuko:
+    let nukoCommitGuard: NukoCommitGuard | undefined; // nuko:
     if (command.type === "thread.metadata.update") {
       const refuse = (cause: string) =>
         new OrchestratorDispatchError({
@@ -4960,7 +4955,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* refuse(`Thread ${command.threadId} is not a Bot.`);
       }
-      nukoRequireProjects = yield* nukoCheckUpdate(
+      nukoCommitGuard = yield* nukoCheckUpdate(
         command,
         thread,
         projectionStore,
@@ -6472,7 +6467,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
-    return nukoRequireProjects; // nuko:
+    return nukoCommitGuard; // nuko:
   });
 
   const dispatchProviderSessionDetach = Effect.fn("orchestrationV2.dispatch.providerSessionDetach")(
@@ -17090,7 +17085,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly reason: string;
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
-      readonly nukoRequireProjects?: NukoRequiredProjects; // nuko:
+      readonly nukoCommitGuard?: NukoCommitGuard; // nuko:
     },
     OrchestratorV2Error
   > {
@@ -17109,10 +17104,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
-    let nukoRequireProjects: NukoRequiredProjects | undefined; // nuko:
+    let nukoCommitGuard: NukoCommitGuard | undefined; // nuko:
     switch (command.type) {
       case "thread.create": {
-        nukoRequireProjects = yield* dispatchThreadCreate(command, events); // nuko:
+        nukoCommitGuard = yield* dispatchThreadCreate(command, events); // nuko:
         const initialMessage = threadCreateInitialMessage(command);
         if (initialMessage !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(
@@ -17305,7 +17300,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const thread = yield* refuseNativeSubagentMessage(command);
           yield* refuseMovedThread(command, thread.handoff);
         }
-        nukoRequireProjects = yield* dispatchThreadMutation(command, events, effects); // nuko:
+        nukoCommitGuard = yield* dispatchThreadMutation(command, events, effects); // nuko:
         if (continuation !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(continuation, events, effects);
           yield* recordSubagentFollowup(continuation, events).pipe(mapDispatchError(command));
@@ -17609,7 +17604,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
-      ...(nukoRequireProjects === undefined ? {} : { nukoRequireProjects }), // nuko:
+      ...(nukoCommitGuard === undefined ? {} : { nukoCommitGuard }), // nuko:
     };
   });
 
@@ -17877,9 +17872,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
-        ...(plan.nukoRequireProjects === undefined
-          ? {}
-          : { nukoRequireProjects: plan.nukoRequireProjects }), // nuko:
+        ...(plan.nukoCommitGuard === undefined ? {} : { nukoCommitGuard: plan.nukoCommitGuard }), // nuko:
       })
       .pipe(
         Effect.mapError(
