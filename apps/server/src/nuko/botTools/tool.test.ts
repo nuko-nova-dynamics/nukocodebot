@@ -28,7 +28,7 @@ import {
 import { nukoPlaceAdd } from "./place.ts";
 import { nukoPlaceBotTools, type NukoToolInventory } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
-import { NOTIFICATION, nukoTestBotRun } from "../testing/botRun.ts";
+import { nukoTestBotRun } from "../testing/botRun.ts";
 import { nukoBotToolsUpdateAction } from "./tool.ts";
 
 const here = EnvironmentId.make("env:here");
@@ -73,8 +73,8 @@ const chain = (
   } = {},
 ) => {
   const orchestration = makeOrchestration();
-  /** Bots whose active run a notification started and Julio then steered. */
-  const notified = new Set<ThreadId>();
+  /** Bots whose active run Julio only steered: nothing of his started it. */
+  const onlySteered = new Set<ThreadId>();
   orchestration.addThread(chiefId, {
     botConfig: bot({ chief: true }),
     activeRunId: RunId.make("run-julio"),
@@ -141,8 +141,8 @@ const chain = (
       Effect.sync(() => {
         const runId = orchestration.threads.get(threadId)?.activeRunId ?? null;
         if (runId === null) return { messages: [], runs: [], turnItems: [] } as never;
-        return notified.has(threadId)
-          ? nukoTestBotRun({ threadId, runId, start: NOTIFICATION, steer: {} })
+        return onlySteered.has(threadId)
+          ? nukoTestBotRun({ threadId, runId, start: null, steer: {} })
           : nukoTestBotRun({ threadId, runId });
       }),
     dispatch,
@@ -228,7 +228,7 @@ const chain = (
           ),
       });
     });
-  return { orchestration, update, provide, deferred, settle, sent, notified };
+  return { orchestration, update, provide, deferred, settle, sent, onlySteered };
 };
 
 describe("t3_bot_tools_update with botThreadId", () => {
@@ -258,11 +258,11 @@ describe("t3_bot_tools_update with botThreadId", () => {
     );
   });
 
-  // nuko: regression: every message in the run was Julio's, so his steer into a notification's
-  // run passed as his turn.
-  it.effect("refuses a tools change in a notification's run Julio steered", () => {
-    const { orchestration, update, provide, notified } = chain();
-    notified.add(chiefId);
+  // nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+  // turn though his message did not start it.
+  it.effect("refuses a tools change in a run Julio only steered", () => {
+    const { orchestration, update, provide, onlySteered } = chain();
+    onlySteered.add(chiefId);
     return provide(
       Effect.gen(function* () {
         const refused = yield* Effect.flip(update(chiefId, reportId));

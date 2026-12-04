@@ -6,22 +6,15 @@ const EARLIER = DateTime.makeUnsafe(-60_000);
 /** Fields of a message Julio typed in the Bot's chat. */
 const JULIO = { createdBy: "user", creationSource: "web" } as const;
 
-/** A notification the server wrote into the Bot's thread, which is none of Julio's messages. */
-export const NOTIFICATION = {
-  createdBy: "system",
-  creationSource: "server",
-  role: "system",
-  text: "A worker finished.",
-} as const;
-
 /**
- * A Bot run's records as the turn attestation reads them (`nukoAttestedTurn`): the message that
- * started the run, Julio's by default, and a steer of Julio's into it when `steer` is given.
+ * A Bot run's records as `nukoAttestedTurn` reads them, plus Julio's steer when given. `start`: a
+ * message's fields (Julio's by default); "notification", a server-dispatched wake stored as the
+ * agent's message with a notification item; or null, so his steer is the run's only message.
  */
 export const nukoTestBotRun = (input: {
   readonly threadId: string;
   readonly runId: string;
-  readonly start?: Readonly<Record<string, unknown>>;
+  readonly start?: Readonly<Record<string, unknown>> | "notification" | null;
   readonly steer?: Readonly<Record<string, unknown>>;
 }) => {
   const message = (id: string, fields: Readonly<Record<string, unknown>>) => ({
@@ -36,24 +29,41 @@ export const nukoTestBotRun = (input: {
     createdAt: EARLIER,
     updatedAt: EARLIER,
   });
-  const start = message(`${input.runId}:start`, input.start ?? JULIO);
-  const steer =
-    input.steer === undefined
-      ? undefined
-      : message(`${input.runId}:steer`, { ...JULIO, ...input.steer });
-  const item = (messageId: string, inputIntent: string, ordinal: number) => ({
-    type: "user_message",
+  const item = (type: string, messageId: string, inputIntent: string, ordinal: number) => ({
+    type,
     messageId,
     inputIntent,
     ordinal,
     startedAt: EARLIER,
   });
+  // A message and its timeline item, which names the message by its id.
+  const part = (
+    type: string,
+    inputIntent: string,
+    ordinal: number,
+    fields: Readonly<Record<string, unknown>>,
+  ) => {
+    const sent = message(`${input.runId}:${inputIntent}`, fields);
+    return { message: sent, item: item(type, sent.id as string, inputIntent, ordinal) };
+  };
+  const start =
+    input.start === null
+      ? undefined
+      : input.start === "notification"
+        ? part("notification", "turn_start", 1, {
+            createdBy: "agent",
+            creationSource: "provider",
+            text: "Background task completed.",
+          })
+        : part("user_message", "turn_start", 1, input.start ?? JULIO);
+  const steer =
+    input.steer === undefined
+      ? undefined
+      : part("user_message", "steer", 2, { ...JULIO, ...input.steer });
+  const parts = [start, steer].filter((part) => part !== undefined);
   return {
-    messages: steer === undefined ? [start] : [start, steer],
+    messages: parts.map((part) => part.message),
     runs: [{ id: input.runId, ordinal: 1, startedAt: EARLIER, completedAt: null }],
-    turnItems:
-      steer === undefined
-        ? [item(start.id, "turn_start", 1)]
-        : [item(start.id, "turn_start", 1), item(steer.id, "steer", 2)],
+    turnItems: parts.map((part) => part.item),
   } as never;
 };

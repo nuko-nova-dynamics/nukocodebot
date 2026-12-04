@@ -18,7 +18,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { nukoBotGoalsUpdateAction } from "./botGoalsTool.ts";
 import { nukoBotProjectsUpdateAction } from "./botProjectsTool.ts";
 import { nukoBotNotificationsAction } from "./notifications/tools.ts";
-import { NOTIFICATION, nukoTestBotRun } from "./testing/botRun.ts";
+import { nukoTestBotRun } from "./testing/botRun.ts";
 
 const here = EnvironmentId.make("env-here");
 const botId = ThreadId.make("bot-nico");
@@ -26,10 +26,10 @@ const runId = RunId.make("run-1");
 const at = "2026-12-01T00:00:00.000Z";
 
 /**
- * A chief Bot in a run that Julio's own message started, or (`steered`) one a notification started
- * and Julio then steered. The setting tools act only in the first.
+ * A chief Bot in a run that Julio's own message started, one he only steered (nothing of his
+ * started it), or a wake the server dispatched that he steered. The tools act only in the first.
  */
-const world = (steered: boolean) => {
+const world = (start: "julio" | "onlySteered" | "notification") => {
   const orchestration = makeOrchestration();
   const bot = orchestration.addThread(botId, {
     botConfig: {
@@ -55,9 +55,14 @@ const world = (steered: boolean) => {
     getThreadShell: (threadId) => Effect.succeed((threadId === botId ? { ...bot } : null) as never),
     getThreadRecords: () =>
       Effect.succeed(
-        steered
-          ? nukoTestBotRun({ threadId: botId, runId, start: NOTIFICATION, steer: {} })
-          : nukoTestBotRun({ threadId: botId, runId }),
+        start === "julio"
+          ? nukoTestBotRun({ threadId: botId, runId })
+          : nukoTestBotRun({
+              threadId: botId,
+              runId,
+              start: start === "onlySteered" ? null : "notification",
+              steer: {},
+            }),
       ),
     dispatch: (command) =>
       Effect.sync(() => {
@@ -86,48 +91,63 @@ const world = (steered: boolean) => {
   return { orchestration, run };
 };
 
-// nuko: regression: every message in the run was Julio's, so his steer into a notification's run
-// passed as his turn for the tools that act only in it.
+// nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+// turn for the tools that act only in it, though his message did not start it.
 describe("tools that act only in a turn Julio's own message started", () => {
-  it.effect("goals: Julio's goal changes in his turn, not in a notification's he steered", () =>
+  it.effect("goals: Julio's goal changes in his turn, not in a run he only steered", () =>
     Effect.gen(function* () {
       const reword = nukoBotGoalsUpdateAction({ action: "update", goalId: "g1", text: "Ship v3" });
-      const julio = world(false);
+      const julio = world("julio");
       yield* julio.run(reword);
       assert.lengthOf(julio.orchestration.dispatched, 1);
-      const steered = world(true);
+      const steered = world("onlySteered");
       const refused = yield* Effect.flip(steered.run(reword));
       assert.include(refused.message, "only a turn his own message started");
       assert.lengthOf(steered.orchestration.dispatched, 0);
     }),
   );
 
-  it.effect("projects: changes in Julio's turn, not in a notification's he steered", () =>
+  it.effect("projects: change in Julio's turn, not in a run he only steered", () =>
     Effect.gen(function* () {
       const remove = nukoBotProjectsUpdateAction({
         action: "remove",
         projectId: ProjectId.make("project:web"),
       });
-      const julio = world(false);
+      const julio = world("julio");
       yield* julio.run(remove);
       assert.lengthOf(julio.orchestration.dispatched, 1);
-      const steered = world(true);
+      const steered = world("onlySteered");
       const refused = yield* Effect.flip(steered.run(remove));
       assert.include(refused.message, "Only a turn Julio's own message started");
       assert.lengthOf(steered.orchestration.dispatched, 0);
     }),
   );
 
-  it.effect("notifications: change in Julio's turn, not in a notification's he steered", () =>
+  it.effect("notifications: change in Julio's turn, not in a run he only steered", () =>
     Effect.gen(function* () {
       const quieter = nukoBotNotificationsAction({ message: "list" });
-      const julio = world(false);
+      const julio = world("julio");
       yield* julio.run(quieter);
       assert.lengthOf(julio.orchestration.dispatched, 1);
-      const steered = world(true);
+      const steered = world("onlySteered");
       const refused = yield* Effect.flip(steered.run(quieter));
       assert.include(refused.message, "Only a turn Julio's own message started");
       assert.lengthOf(steered.orchestration.dispatched, 0);
+    }),
+  );
+
+  // A wake the server dispatched is the agent's message, so Julio's steer into it is not his turn.
+  it.effect("refuses each of them in a wake Julio steered", () =>
+    Effect.gen(function* () {
+      for (const change of [
+        nukoBotGoalsUpdateAction({ action: "update", goalId: "g1", text: "Ship v3" }),
+        nukoBotProjectsUpdateAction({ action: "remove", projectId: ProjectId.make("project:web") }),
+        nukoBotNotificationsAction({ message: "list" }),
+      ]) {
+        const steered = world("notification");
+        yield* Effect.flip(steered.run(change));
+        assert.lengthOf(steered.orchestration.dispatched, 0);
+      }
     }),
   );
 });

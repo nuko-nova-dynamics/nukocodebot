@@ -25,7 +25,7 @@ import * as Project from "../project/ProjectService.ts";
 import { nukoBotCreateAction, nukoIsJulioMessage } from "./botCreateTool.ts";
 import * as NukoBotTools from "./botTools/service.ts";
 import { NukoBotToolsService } from "./botTools/tag.ts";
-import { NOTIFICATION, nukoTestBotRun } from "./testing/botRun.ts";
+import { nukoTestBotRun } from "./testing/botRun.ts";
 
 describe("t3_bot_create", () => {
   it("counts only a message Julio typed as one that may create a Bot", () => {
@@ -133,14 +133,14 @@ describe("t3_bot_create", () => {
       provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
     );
   });
-  // nuko: regression: every message in the run was Julio's, so his steer into a notification's
-  // run passed as his turn.
-  it.effect("refuses to create a Bot in a notification's run Julio steered", () => {
+  // nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+  // turn though his message did not start it.
+  it.effect("refuses to create a Bot in a run Julio only steered", () => {
     const chiefId = ThreadId.make("bot-chief");
     const orchestration = makeOrchestration();
     const chief = orchestration.addThread(chiefId, {
       botConfig: { enabled: true, muteChildren: false } as ThreadBotConfig,
-      activeRunId: RunId.make("run-notified"),
+      activeRunId: RunId.make("run-steered"),
     });
     const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed((threadId === chiefId ? chief : null) as never),
@@ -148,8 +148,8 @@ describe("t3_bot_create", () => {
         Effect.succeed(
           nukoTestBotRun({
             threadId: chiefId,
-            runId: "run-notified",
-            start: NOTIFICATION,
+            runId: "run-steered",
+            start: null,
             steer: { text: "Make a Bot for the repos." },
           }),
         ),
