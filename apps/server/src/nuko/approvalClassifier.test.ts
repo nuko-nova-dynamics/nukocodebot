@@ -413,3 +413,61 @@ it("checks every part against the workspace, assigned projects and private folde
     }),
   ).toBe("julio");
 });
+
+it("allows standard HTTP metadata header spacing and RFC punctuation on curl while rejecting custom or expanding headers", () => {
+  expect(
+    verdict(
+      commandFacts(
+        "curl -H 'Referer: https://docs.example.invalid/' https://status.example.invalid/",
+      ),
+    ),
+  ).toBe("bot");
+  expect(
+    verdict(
+      commandFacts(
+        "curl --header='Referer: https://docs.example.invalid/' https://status.example.invalid/",
+      ),
+    ),
+  ).toBe("bot");
+  expect(
+    verdict(
+      commandFacts(
+        "curl -H 'Link: <https://docs.example.invalid/>; rel=next' https://status.example.invalid/",
+      ),
+    ),
+  ).toBe("bot");
+  expect(
+    verdict(
+      commandFacts(
+        "curl -H 'User-Agent: Browser/1.0 (Desktop; DemoOS)' https://status.example.invalid/",
+      ),
+    ),
+  ).toBe("bot");
+  expect(
+    verdict(commandFacts("curl -H 'Authorization: Bearer token' https://status.example.invalid/")),
+  ).toBe("julio");
+  expect(
+    verdict(commandFacts("curl -H 'Referer: $(whoami)' https://status.example.invalid/")),
+  ).toBe("julio");
+  expect(verdict(commandFacts("curl -H X-Trace:demo https://status.example.invalid/"))).toBe(
+    "julio",
+  );
+  expect(verdict(commandFacts("wget --header=X-Trace:demo https://status.example.invalid/"))).toBe(
+    "julio",
+  );
+  expect(
+    verdict(
+      commandFacts(
+        "curl -H Referer:https://docs.example.invalid/* https://status.example.invalid/",
+      ),
+    ),
+  ).toBe("julio");
+  expect(verdict(commandFacts("wget --hea=X-Trace:demo https://status.example.invalid/"))).toBe(
+    "julio",
+  );
+  expect(verdict(commandFacts("wget --he X-Trace:demo https://status.example.invalid/"))).toBe(
+    "julio",
+  );
+  expect(verdict(commandFacts("curl -AHelper https://status.example.invalid/"))).toBe("bot");
+  expect(verdict(commandFacts("curl -A HTTPie https://status.example.invalid/"))).toBe("bot");
+});

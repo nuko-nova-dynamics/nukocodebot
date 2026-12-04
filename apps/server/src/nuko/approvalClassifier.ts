@@ -4,7 +4,13 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 
-import { commandParts, readCommandPart } from "./approvalCommand.ts";
+import {
+  commandParts,
+  parseCurlShortHeaderOption,
+  readCommandPart,
+  SAFE_HTTP_METADATA_HEADER,
+  stripUnquotedShellComments,
+} from "./approvalCommand.ts";
 import { credentialFloorMatch, namesCredentialFile } from "./credentialFloor.ts";
 
 export { commandWords } from "./approvalCommand.ts";
@@ -157,17 +163,145 @@ function runsInlineCode(program: string, words: ReadonlyArray<string>) {
   );
 }
 
+const WGET_SHORT_VALUE_FLAGS = new Set([
+  "A",
+  "B",
+  "D",
+  "I",
+  "O",
+  "P",
+  "Q",
+  "R",
+  "T",
+  "U",
+  "X",
+  "a",
+  "e",
+  "i",
+  "l",
+  "o",
+  "t",
+  "w",
+]);
+
+const OPAQUE_WGETRC_KEYS = new Set([
+  "bodydata",
+  "bodyfile",
+  "config",
+  "header",
+  "input",
+  "inputfile",
+  "inputmetalink",
+  "method",
+  "postdata",
+  "postfile",
+  "useaskpass",
+]);
+
+function isOpaqueWgetExecuteValue(value: string): boolean {
+  const match = /^\s*([a-zA-Z0-9_.-]+)\s*=/u.exec(value);
+  if (match === null) return false;
+  return OPAQUE_WGETRC_KEYS.has(match[1]!.replace(/[_-]/gu, "").toLowerCase());
+}
+
+function hasWgetOpaqueDestinationOption(words: ReadonlyArray<string>): boolean {
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]!;
+    if (word === "--") break;
+    if (!word.startsWith("-")) continue;
+    if (word.startsWith("--")) {
+      const eq = word.indexOf("=");
+      const opt = eq === -1 ? word : word.slice(0, eq);
+      if (
+        (opt.startsWith("--inp") &&
+          ("--input-file".startsWith(opt) || "--input-metalink".startsWith(opt))) ||
+        (opt.startsWith("--conf") && "--config".startsWith(opt)) ||
+        (opt.startsWith("--use-a") && "--use-askpass".startsWith(opt)) ||
+        (opt.startsWith("--post-d") && "--post-data".startsWith(opt)) ||
+        (opt.startsWith("--post-f") && "--post-file".startsWith(opt)) ||
+        (opt.startsWith("--body-d") && "--body-data".startsWith(opt)) ||
+        (opt.startsWith("--body-f") && "--body-file".startsWith(opt))
+      ) {
+        return true;
+      }
+      if (opt.startsWith("--met") && "--method".startsWith(opt)) {
+        const value = eq === -1 ? (words[index + 1] ?? "") : word.slice(eq + 1);
+        if (/^(?:POST|PUT|PATCH)$/iu.test(value)) return true;
+        if (eq === -1) index += 1;
+        continue;
+      }
+      if (opt.startsWith("--exe") && "--execute".startsWith(opt)) {
+        const value = eq === -1 ? (words[index + 1] ?? "") : word.slice(eq + 1);
+        if (isOpaqueWgetExecuteValue(value)) {
+          return true;
+        }
+        if (eq === -1) index += 1;
+      }
+      continue;
+    }
+    for (let j = 1; j < word.length; j += 1) {
+      const ch = word[j]!;
+      const rest = word.slice(j + 1);
+      if (ch === "i") return true;
+      if (ch === "e") {
+        const value = rest === "" ? (words[index + 1] ?? "") : rest;
+        if (isOpaqueWgetExecuteValue(value)) {
+          return true;
+        }
+        if (rest === "") index += 1;
+        break;
+      }
+      if (WGET_SHORT_VALUE_FLAGS.has(ch)) {
+        if (rest === "") index += 1;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+function hasCurlOpaqueOrSendLongOption(words: ReadonlyArray<string>): boolean {
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]!;
+    if (word === "--") break;
+    if (!word.startsWith("--")) continue;
+    const eq = word.indexOf("=");
+    const opt = eq === -1 ? word : word.slice(0, eq);
+    if (
+      (opt.startsWith("--conf") && "--config".startsWith(opt)) ||
+      (opt.startsWith("--up") && "--upload-file".startsWith(opt)) ||
+      (opt.startsWith("--da") && ("--data".startsWith(opt) || opt.startsWith("--data-"))) ||
+      (opt.startsWith("--fo") && ("--form".startsWith(opt) || opt.startsWith("--form-"))) ||
+      (opt.startsWith("--js") && "--json".startsWith(opt)) ||
+      (opt.startsWith("--var") && "--variable".startsWith(opt)) ||
+      opt.startsWith("--expa")
+    ) {
+      return true;
+    }
+    if (opt.startsWith("--req") && "--request".startsWith(opt)) {
+      const value = eq === -1 ? (words[index + 1] ?? "") : word.slice(eq + 1);
+      if (/^(?:POST|PUT|PATCH)$/iu.test(value)) return true;
+      if (eq === -1) index += 1;
+    }
+  }
+  return false;
+}
+
 function sendsData(program: string, words: ReadonlyArray<string>) {
   if (SEND_COMMANDS.has(program)) return true;
   if (program === "curl" || program === "wget") {
-    return words.some(
-      (word, index) =>
-        /^-[A-Za-z]*[TdFK]|^--(?:upload-file|data(?:-[a-z-]+)?|form(?:-string)?|post-(?:file|data)|body-(?:file|data)|config)(?:=|$)/u.test(
-          word,
-        ) ||
-        /^(?:-[A-Za-z]*X|--(?:request|method)=)(?:POST|PUT|PATCH)$/iu.test(word) ||
-        (/^(?:-[A-Za-z]*X|--request|--method)$/u.test(word) &&
-          /^(?:POST|PUT|PATCH)$/iu.test(words[index + 1] ?? "")),
+    return (
+      (program === "wget" && hasWgetOpaqueDestinationOption(words)) ||
+      (program === "curl" && hasCurlOpaqueOrSendLongOption(words)) ||
+      words.some(
+        (word, index) =>
+          /^-[A-Za-z]*[TdFK]|^--(?:upload-file|data(?:-[a-z-]+)?|form(?:-string)?|post-(?:file|data)|body-(?:file|data)|config)(?:=|$)/u.test(
+            word,
+          ) ||
+          /^(?:-[A-Za-z]*X|--(?:request|method)=)(?:POST|PUT|PATCH)$/iu.test(word) ||
+          (/^(?:-[A-Za-z]*X|--request|--method)$/u.test(word) &&
+            /^(?:POST|PUT|PATCH)$/iu.test(words[index + 1] ?? "")),
+      )
     );
   }
   return (
@@ -278,12 +412,14 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       );
     const cwd = cwdLine === undefined ? workspace : resolvePath(cwdLine, workspace, facts.home);
     if (cwd === undefined) return julio("Its working directory cannot be placed.");
-    const shellParts = commandParts(action.input);
+    const strippedInput = stripUnquotedShellComments(action.input);
+    if (strippedInput === undefined) return julio("Its command cannot be read reliably.");
+    const shellParts = commandParts(strippedInput);
     if (shellParts === undefined || shellParts.length === 0)
       return julio("Its command cannot be read reliably.");
     const parts = [];
     for (const shellPart of shellParts) {
-      const part = readCommandPart(action.input, shellPart);
+      const part = readCommandPart(strippedInput, shellPart);
       if (part === undefined) return julio("Its command cannot be read reliably.");
       parts.push(part);
     }
@@ -291,10 +427,10 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
     let cursor = 0;
     const commandChunks = [];
     for (const { start, end } of parts.flatMap((part) => part.text)) {
-      commandChunks.push(action.input.slice(cursor, start), " ".repeat(end - start));
+      commandChunks.push(strippedInput.slice(cursor, start), " ".repeat(end - start));
       cursor = end;
     }
-    commandChunks.push(action.input.slice(cursor));
+    commandChunks.push(strippedInput.slice(cursor));
     const commandText = commandChunks.join("");
     const matched =
       floor([commandText, prompt]) ??
@@ -335,7 +471,8 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       const operands = [];
       const flags = [];
       let options = true;
-      for (const word of args) {
+      for (let i = 0; i < args.length; i += 1) {
+        const word = args[i]!;
         if (options && word === "--") {
           options = false;
           continue;
@@ -343,7 +480,29 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
         let path = word;
         if (options && word.startsWith("-")) {
           flags.push(word);
+          if (program === "curl" || program === "wget") {
+            const shortHeader =
+              program === "curl"
+                ? parseCurlShortHeaderOption(word)
+                : ({ kind: "none", consumesNext: false } as const);
+            const isSeparateHeaderFlag = word === "--header" || shortHeader.kind === "next";
+            if (isSeparateHeaderFlag && SAFE_HTTP_METADATA_HEADER.test(args[i + 1] ?? "")) {
+              i += 1;
+              continue;
+            }
+            const attachedHeader = word.startsWith("--header=")
+              ? word.slice("--header=".length)
+              : shortHeader.kind === "attached"
+                ? shortHeader.value
+                : undefined;
+            if (attachedHeader !== undefined && SAFE_HTTP_METADATA_HEADER.test(attachedHeader)) {
+              continue;
+            }
+          }
           if (!/[/=]/u.test(word)) continue;
+          if (program === "curl" && /^-[A-Za-z]*[eA][a-z][a-z0-9+.-]*:\/\/.+$/iu.test(word)) {
+            continue;
+          }
           const value = optionPath(program, word);
           if (value === undefined)
             return julio("It has an option whose path the server cannot place.");

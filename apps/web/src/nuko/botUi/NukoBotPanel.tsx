@@ -17,6 +17,7 @@ import { NukoBotToolsSection } from "../NukoBotToolsSection";
 import { BotNotificationsSection } from "../notifications/BotNotificationsSection";
 import { BotRoutinesSection } from "../routines/BotRoutinesSection";
 import { NukoBotStandby } from "../standby/NukoBotStandby";
+import { NukoPendingProactiveProposals } from "./NukoBotActions";
 import { NukoBotAvatarPicker } from "./NukoBotAvatarPicker";
 import { NukoBotGoals } from "./NukoBotGoals";
 import { NukoBotLibrary } from "./NukoBotLibrary";
@@ -91,6 +92,11 @@ export function NukoBotPanel(props: {
           ))}
         </Tabs.List>
         <Tabs.Panel value="activity" keepMounted>
+          <NukoPendingProactiveProposals
+            environmentId={props.threadRef.environmentId}
+            botThreadId={props.threadRef.threadId}
+            botName={bot.title}
+          />
           <NukoBotGoals threadRef={props.threadRef} />
           <BotRoutinesSection threadRef={props.threadRef} />
           <ThreadDetailsSection headingId="bot-board-computer" title={gt`Computer`}>

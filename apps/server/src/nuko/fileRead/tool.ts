@@ -20,7 +20,9 @@ import { linkedEnvironmentsOff, PeerForwarding, remoteTarget } from "../../peer/
 import { PeerLinks } from "../../peer/PeerLinks.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { LINKED_FILE_READ, linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
+import { readOpenedDirectoryPage, verifyOpenedFdPath } from "../fileProbe.ts";
 import { refusedPathReason } from "./refusedPaths.ts";
+import { resolveServerProtectedFolders } from "./serverProtectedFolders.ts";
 
 /**
  * One call's text: the cut a worker's thread items already get, about 5,000 tokens, so a Bot's
@@ -291,72 +293,45 @@ const readFilePart = Effect.fn("Nuko.botFileReadPart")(function* (
   };
 });
 
-const readFolderPart = Effect.fn("Nuko.botFolderReadPart")(function* (
+const readFolderPartFromFd = Effect.fn("Nuko.botFolderReadPartFromFd")(function* (
+  fd: number,
   path: string,
   offset: number,
   refuse: Refuse,
 ) {
-  const scanned = yield* fs(path, async () => {
-    const folder = await NodeFSP.opendir(path);
-    const entries: Array<NodeFS.Dirent> = [];
-    let truncated = false;
-    try {
-      for await (const entry of folder) {
-        if (entries.length === FOLDER_SCAN_MAX_ENTRIES) {
-          truncated = true;
-          break;
-        }
-        entries.push(entry);
-      }
-    } finally {
-      await folder.close().catch(() => undefined);
-    }
-    return { entries, truncated };
-  });
-  const all = scanned.entries.toSorted((left, right) =>
-    left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+  const page = yield* readOpenedDirectoryPage(
+    fd,
+    FOLDER_SCAN_MAX_ENTRIES,
+    offset,
+    FOLDER_READ_MAX_ENTRIES,
+  ).pipe(
+    Effect.mapError((error) =>
+      failure(
+        error.message,
+        error.unavailable === true ? "orchestration_error" : "invalid_request",
+      ),
+    ),
   );
-  const page = all.slice(offset, offset + FOLDER_READ_MAX_ENTRIES);
   type ListedEntry = typeof Entry.Type;
-  const entries = yield* Effect.forEach(
-    page,
-    (entry): Effect.Effect<ListedEntry> => {
-      const entryPath = NodePath.join(path, entry.name);
-      const refused = refuse(entryPath) === undefined ? {} : { refused: true as const };
-      return entry.isFile()
-        ? Effect.tryPromise({
-            try: () => NodeFSP.lstat(entryPath),
-            catch: fsFailure(entry.name),
-          }).pipe(
-            Effect.map((stat): ListedEntry => ({
-              name: entry.name,
-              kind: "file",
-              size: stat.size,
-              ...refused,
-            })),
-            Effect.orElseSucceed((): ListedEntry => ({
-              name: entry.name,
-              kind: "file",
-              ...refused,
-            })),
-          )
-        : Effect.succeed({
-            name: entry.name,
-            kind: entry.isDirectory() ? "folder" : entry.isSymbolicLink() ? "link" : "other",
-            ...refused,
-          });
-    },
-    { concurrency: 16 },
-  );
-  const next = offset + page.length;
+  const entries: ReadonlyArray<ListedEntry> = page.entries.map((entry) => {
+    const entryPath = NodePath.join(path, entry.name);
+    const refused = refuse(entryPath) === undefined ? {} : { refused: true as const };
+    return {
+      name: entry.name,
+      kind: entry.kind,
+      ...(entry.size === undefined ? {} : { size: entry.size }),
+      ...refused,
+    };
+  });
+  const next = offset + entries.length;
   return {
     kind: "folder" as const,
     path,
-    entryCount: all.length,
+    entryCount: page.entryCount,
     offset,
     entries,
-    ...(next < all.length ? { nextOffset: next } : {}),
-    ...(scanned.truncated ? { truncated: true as const } : {}),
+    ...(next < page.entryCount ? { nextOffset: next } : {}),
+    ...(page.truncated ? { truncated: true as const } : {}),
   };
 });
 
@@ -366,7 +341,7 @@ const realOrSelf = (path: string) =>
 /** Reads on this machine, for a Bot here or for a linked server's Bot. */
 const readHere = Effect.fn("Nuko.botFileReadHere")(function* (input: Parameters) {
   const home = yield* HostProcess.HomeDirectory;
-  const { secretsDir } = yield* ServerConfig.ServerConfig;
+  const config = yield* ServerConfig.ServerConfig;
   const written =
     input.path === "~"
       ? home
@@ -377,7 +352,7 @@ const readHere = Effect.fn("Nuko.botFileReadHere")(function* (input: Parameters)
     return yield* failure("Give an absolute path, or one that starts with ~.");
   const requested = NodePath.resolve(written);
   const homes = [home, yield* realOrSelf(home)];
-  const secrets = [secretsDir, yield* realOrSelf(secretsDir)];
+  const secrets = yield* Effect.promise(() => resolveServerProtectedFolders(config));
   const refuse: Refuse = (path) => {
     for (const candidate of homes) {
       const reason = refusedPathReason(path, candidate, secrets);
@@ -396,23 +371,61 @@ const readHere = Effect.fn("Nuko.botFileReadHere")(function* (input: Parameters)
   const resolved = refuse(real);
   if (resolved !== undefined) return yield* resolved;
   const offset = input.offset ?? 0;
-  // Opened before it is checked, without blocking, so what is read is what was checked, and a
-  // path that became a pipe cannot hang the call.
+  // Open with O_NOFOLLOW + O_NONBLOCK, then verify the kernel-authoritative path of the opened
+  // descriptor before reading a single byte so a concurrent symlink/rename swap cannot escape.
   const opened = yield* fs(input.path, () =>
-    NodeFSP.open(real, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK),
+    NodeFSP.open(
+      real,
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | (NodeFS.constants.O_NOFOLLOW ?? 0),
+    ),
   ).pipe(Effect.result);
   if (opened._tag === "Failure") {
-    // Windows cannot open a folder; any other failure is the open's own.
-    const stat = yield* fs(input.path, () => NodeFSP.stat(real));
-    if (stat.isDirectory()) return yield* readFolderPart(real, offset, refuse);
+    // Fail closed if the OS cannot open a verifiable descriptor (e.g. ELOOP after a symlink swap,
+    // or directory listing on Windows where Node cannot open a directory fd for verification).
+    const platform = yield* HostProcess.Platform;
+    if (platform === "win32") {
+      const stat = yield* fs(input.path, () => NodeFSP.lstat(real)).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (stat?.isDirectory() === true) {
+        return yield* failure(
+          `${input.path} is not read: descriptor-safe folder listing is unsupported on win32.`,
+          "orchestration_error",
+        );
+      }
+    }
     return yield* opened.failure;
   }
   const handle = opened.success;
   return yield* Effect.gen(function* () {
+    const verified = yield* verifyOpenedFdPath(handle, real);
+    if (!verified.ok) {
+      if (verified.reason === "missing_python") {
+        return yield* failure(
+          "Reading files on macOS requires Python 3 for descriptor-safe path checks (install python3 via Homebrew or run `xcode-select --install`).",
+          "orchestration_error",
+        );
+      }
+      return yield* failure(
+        `${input.path} is not read: the opened file path could not be verified.`,
+        "capability_denied",
+      );
+    }
+    const fdPath = verified.path;
+    const openedRefusal = refuse(fdPath);
+    if (openedRefusal !== undefined) return yield* openedRefusal;
     const stat = yield* fs(input.path, () => handle.stat());
-    if (stat.isDirectory()) return yield* readFolderPart(real, offset, refuse);
+    if (stat.isDirectory()) {
+      return yield* readFolderPartFromFd(handle.fd, fdPath, offset, refuse);
+    }
     if (!stat.isFile()) return yield* failure(`${input.path} is not a file or a folder.`);
-    return yield* readFilePart(handle, real, stat.size, offset, input.limit ?? FILE_READ_MAX_BYTES);
+    return yield* readFilePart(
+      handle,
+      fdPath,
+      stat.size,
+      offset,
+      input.limit ?? FILE_READ_MAX_BYTES,
+    );
   }).pipe(Effect.ensuring(Effect.promise(() => handle.close()).pipe(Effect.ignore)));
 });
 

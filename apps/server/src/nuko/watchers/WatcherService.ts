@@ -27,6 +27,7 @@ import { renderWebhookPrompt } from "../../scheduledTasks/webhookTemplate.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { checkSafeFilePath, type FileProbeResult, probeSafeFile } from "../fileProbe.ts";
+import { resolveServerProtectedFolders } from "../fileRead/serverProtectedFolders.ts";
 import { fetchPublicHttp, type SafeHttpResponse, validatePublicHttpUrl } from "../httpSafety.ts";
 import { nukoLoginPath } from "../loginPath.ts";
 import { NukoRestartPause } from "../restartPause.ts";
@@ -318,7 +319,10 @@ const make = Effect.gen(function* () {
   const runner = yield* WatchRunner;
   const restartPaused = yield* NukoRestartPause;
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
-  const extraRefusedFolders = Option.isSome(serverConfig) ? [serverConfig.value.secretsDir] : [];
+  const resolveExtraRefusedFolders = () =>
+    Option.isSome(serverConfig)
+      ? Effect.promise(() => resolveServerProtectedFolders(serverConfig.value))
+      : Effect.succeed<ReadonlyArray<string>>([]);
   yield* ensureWatcherTable(sql);
   // A save during a poll would have its cursor overwritten by the poll's older one.
   const lock = yield* Semaphore.make(1);
@@ -345,6 +349,7 @@ const make = Effect.gen(function* () {
   });
 
   const runProbeFile = Effect.fn("WatcherService.runProbeFile")(function* (rawPath: string) {
+    const extraRefusedFolders = yield* resolveExtraRefusedFolders();
     yield* checkSafeFilePath(rawPath, { extraRefusedFolders }).pipe(
       Effect.mapError((error) => new WatchRunError({ message: error.message })),
     );
@@ -475,6 +480,7 @@ const make = Effect.gen(function* () {
       const known = previous?.type === "files" ? previous.entries : {};
       const entries: Record<string, FileWatchEntry> = {};
       for (const rawPath of source.paths) {
+        const extraRefusedFolders = yield* resolveExtraRefusedFolders();
         yield* checkSafeFilePath(rawPath, { extraRefusedFolders }).pipe(
           Effect.mapError((error) => new WatchRunError({ message: error.message })),
         );
