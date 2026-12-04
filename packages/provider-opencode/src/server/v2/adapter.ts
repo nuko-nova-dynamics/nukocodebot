@@ -4196,6 +4196,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               );
             }
             streamFailure = undefined;
+            // nuko: recovery may have found subagent executions that ended during the gap.
+            yield* lock.withPermit(
+              Effect.forEach(
+                [...threads.values()].filter((state) => state.subagent === undefined),
+                nukoSyncOwnWork,
+                { discard: true },
+              ),
+            );
             const done = reconnected;
             reconnected = yield* Deferred.make<void>();
             yield* Deferred.succeed(done, undefined);

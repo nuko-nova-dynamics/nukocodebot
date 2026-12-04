@@ -2795,6 +2795,51 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  // nuko: recovery that finds the answer ended during a stream gap must stop the own work too.
+  it.effect("stops holding runs back once recovery finds an earlier turn's subagent ended", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...nestedLaunch,
+        event("session.execution.succeeded", { sessionID: DEEP }),
+        deepReport("completed"),
+        event("session.execution.started", { sessionID: MIDDLE }),
+        { type: "runtime_exit", status: "success" } as const,
+        out("event.subscribe"),
+        out("session.active"),
+        replyData("session.active", {}),
+        out("message.list", { sessionID: MIDDLE, order: "desc", limit: "50" }),
+        reply("message.list", { data: [], cursor: {} }),
+      ]);
+      const marks: Array<string> = [];
+      const stopped = yield* Deferred.make<void>();
+      yield* runtime.events.pipe(
+        Stream.tap((event) =>
+          Effect.gen(function* () {
+            if (event.type === "nuko.own_work") {
+              marks.push(`own work ${event.working}`);
+              if (!event.working && marks.includes("answer interrupted"))
+                yield* Deferred.succeed(stopped, undefined);
+            }
+            if (event.type !== "provider_turn.updated") return;
+            if (event.providerTurn.nativeTurnRef?.nativeId !== `${MIDDLE}:turn:2`) return;
+            const mark = `answer ${event.providerTurn.status}`;
+            if (marks.at(-1) !== mark) marks.push(mark);
+          }),
+        ),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      yield* Deferred.await(stopped);
+      assert.deepEqual(marks.slice(marks.indexOf("answer running") - 1), [
+        "own work true",
+        "answer running",
+        "answer interrupted",
+        "own work false",
+      ]);
+    }),
+  );
+
   const stopTimedOut: ReadonlyArray<ProviderReplayEntry> = [
     out("session.prompt", { sessionID: SESSION, text: "<any>" }),
     promptAccepted,
