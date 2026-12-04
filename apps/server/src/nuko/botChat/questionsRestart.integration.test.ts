@@ -336,6 +336,36 @@ it.live("the backup model's continuation leaves Julio's held messages held", () 
   ),
 );
 
+// A Codex review found a turn completing released another card's answer that Julio's Stop held,
+// because the release judged only that turn's Stop.
+it.live("Send again on one card leaves another card's answer held by Stop", () =>
+  oneServer((server, provider) =>
+    Effect.gen(function* () {
+      const held = "Deploy the staging fix tonight?";
+      const first = yield* server.ask(question);
+      const second = yield* server.ask(held);
+      yield* answerRefused(server, provider, first);
+      yield* server.startTurn("Look into the backlog.");
+      yield* server.answer(second, { option: 0 });
+      yield* server.stopTurn;
+      // Julio sends the first card's answer again, and only that; its turn completes.
+      yield* server.until(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        server.sendAgain(first),
+      );
+      yield* server.finishTurn;
+      yield* server.look;
+      assert.strictEqual((yield* server.card(first)).delivery, "delivered");
+      assert.strictEqual(answersReceived(provider, answerPrompt(held, { option: 0 })), 0);
+      const queued = (yield* server.projection).runs.filter((run) => run.status === "queued");
+      assert.deepStrictEqual(
+        queued.map((run) => run.queueHeld),
+        [true],
+      );
+    }),
+  ),
+);
+
 it.live("answer's turn starting, session never opened: after the restart it starts again", () =>
   acrossRestart(
     (server, provider) =>

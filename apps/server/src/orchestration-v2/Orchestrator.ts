@@ -5,6 +5,7 @@ import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
+import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
 import { nukoShouldDropMaintenanceDispatch } from "../nuko/botCompaction.ts"; // nuko:
 import type {
   OrchestrationV2ThreadLinkMetadata,
@@ -3804,13 +3805,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return;
     const { messages } = projection;
+    const heldByStop = yield* nukoAnswersHeldByStop(projectionStore, threadId, messages); // nuko:
     const unattended = new Set(
       messages
         .filter(
           (message) =>
             message.createdBy !== "user" ||
             message.scheduledTaskId !== undefined ||
-            nukoIsQuestionAnswerMessage(message.id), // nuko: Julio already answered on the card
+            (nukoIsQuestionAnswerMessage(message.id) && !heldByStop.has(message.id)), // nuko: answered on the card, and no Stop since holds it
         )
         .map((message) => message.id),
     );

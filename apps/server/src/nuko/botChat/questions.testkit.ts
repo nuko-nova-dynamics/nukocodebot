@@ -42,8 +42,8 @@ import {
   makeNukoQuestionDelivery,
   nukoContinuationPending,
   nukoQuestionAnswerText,
-  nukoStopRequestedSince,
 } from "./questions.ts";
+import { nukoStopRequestedSince } from "./stopHeld.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const providerInstanceId = ProviderInstanceId.make("codex-question-cards");
@@ -270,6 +270,8 @@ export interface CardServer {
   readonly startTurnTheProviderNeverTakes: (text: string) => Effect.Effect<void>;
   /** The provider ends the running turn; resolves once its run has completed. */
   readonly finishTurn: Effect.Effect<void>;
+  /** Julio presses Stop, which holds the queue, and the provider ends the turn. */
+  readonly stopTurn: Effect.Effect<void>;
   /** Where the thread's events stand now, for an `until` that must not miss what happens next. */
   readonly mark: Effect.Effect<number>;
   /**
@@ -500,6 +502,20 @@ export const withCardServer = <A, E>(
       finishTurn: until(
         (event) => event.type === "run.updated" && event.payload.status === "completed",
         finish,
+      ),
+      stopTurn: until(
+        (event) =>
+          event.type === "run.updated" &&
+          (event.payload.status === "interrupted" || event.payload.status === "completed"),
+        orchestrator
+          .dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make(
+              `command:question-cards:stop:${input.restarted}:${(sent += 1)}`,
+            ),
+            threadId: cardBotId,
+          })
+          .pipe(Effect.andThen(finish), Effect.asVoid, Effect.orDie),
       ),
       mark,
       until,

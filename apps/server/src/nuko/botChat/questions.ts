@@ -32,6 +32,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import { nukoAnswerTaken, nukoIsSteer } from "./answerTaken.ts";
+import { nukoStopRequestedSince } from "./stopHeld.ts";
 import { NukoBotChat, type NukoStoredQuestion } from "./BotChatService.ts";
 
 /**
@@ -94,25 +95,6 @@ interface Deps {
   readonly continuationPending: (runId: RunId) => Effect.Effect<boolean>;
   readonly stopRequestedSince: ReturnType<typeof nukoStopRequestedSince>;
 }
-
-/**
- * Whether Julio pressed Stop on any of the Bot's turns since `sinceMs`, including a Stop the
- * provider has not finished. Not only the latest turn: a wake or check-back can run its own turn
- * after the Stop without releasing what the Stop held.
- */
-export const nukoStopRequestedSince =
-  (sql: SqlClient.SqlClient) => (threadId: ThreadId, sinceMs: number) =>
-    // The literal type lets SQLite use the partial stop-request index; a thread has few Stops.
-    sql<{ readonly started_at: string | null }>`
-      SELECT json_extract(payload_json, '$.startedAt') AS started_at
-      FROM orchestration_v2_projection_turn_items
-        INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
-      WHERE thread_id = ${threadId} AND type = 'run_interrupt_request' AND status <> 'cancelled'
-    `.pipe(
-      Effect.map((rows) =>
-        rows.some((row) => row.started_at !== null && Date.parse(row.started_at) >= sinceMs),
-      ),
-    );
 
 /** What the Bot's thread holds of one attempt to deliver an answer. */
 type Seen =
