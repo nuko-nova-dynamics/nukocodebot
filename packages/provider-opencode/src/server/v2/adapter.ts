@@ -293,6 +293,10 @@ interface ActiveTurn {
   >;
   heldEnd: TurnTerminal | undefined;
   awaitingStart: boolean;
+  /** nuko: items OpenCode delivered since an execution of this turn started, until its first step. */
+  nukoOpening: Array<string> | undefined;
+  /** nuko: the turn's run was reported opened, then lost that credit to a later execution. */
+  nukoWord: "given" | "revoked" | undefined;
   /** Scope child tool IDs because model-generated IDs can repeat parent IDs. */
   readonly scope: string;
   usedSubagents: boolean;
@@ -348,6 +352,8 @@ interface OpenBlock {
 interface ThreadState {
   readonly sessionId: string;
   providerThread: OrchestrationV2ProviderThread;
+  /** nuko: the provider thread T3 told the server OpenCode works on for no run. */
+  nukoOwnWork?: OrchestrationV2ProviderThread["id"] | undefined;
   publishedBackgroundWork?: boolean;
   sessionScopedBackground?: boolean;
   readonly imageJobs: Map<
@@ -411,9 +417,15 @@ interface ThreadState {
   instructions: string | undefined;
 }
 
-type TurnTerminal =
+type TurnTerminal = (
   | { readonly status: "completed" | "interrupted" }
-  | { readonly status: "failed"; readonly failure: ReturnType<typeof makeProviderFailure> };
+  | { readonly status: "failed"; readonly failure: ReturnType<typeof makeProviderFailure> }
+) & {
+  /** nuko: OpenCode itself ended the execution, rather than T3 settling the turn alone. */
+  readonly nukoProviderEnded?: true;
+  /** nuko: OpenCode ran nothing for this turn, as it confirmed or as a read-only command shows. */
+  readonly nukoRanNothing?: true;
+};
 
 type Rule = Permission.Rule;
 type RulesPolicy = Pick<
@@ -1797,6 +1809,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       takenSentMessages: new Map(),
       heldEnd: undefined,
       awaitingStart: options.awaitingStart,
+      nukoOpening: undefined,
+      nukoWord: undefined,
       scope: options.scope,
       usedSubagents: false,
     });
@@ -2326,6 +2340,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       call.completedAt = yield* DateTime.now;
       if (result !== undefined) call.result = result;
       call.state.calls.delete(call.toolId);
+      yield* nukoSyncOwnWork(rootOf(call.state));
       const child = call.child;
       if (child !== undefined) {
         for (const nested of Array.from(child.calls.values())) {
@@ -2569,6 +2584,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         (candidate) => candidate.subagent === undefined && candidate.active !== undefined,
       );
       yield* setSessionStatus(pending.size > 0 ? "waiting" : anyActive ? "running" : "ready", null);
+      yield* nukoSyncOwnWork(state);
       const base = {
         type: "turn.terminal" as const,
         driver,
@@ -2579,6 +2595,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         threadDisposition,
         ...(promptDropped ? { promptDropped: true as const } : {}),
         ...retainedRequestsOf(turn),
+        ...(terminal.nukoProviderEnded === true ? { nukoProviderEnded: true as const } : {}),
+        ...(terminal.nukoRanNothing === true ? { nukoRanNothing: true as const } : {}),
       };
       yield* emit(
         terminal.status === "failed"
@@ -3126,13 +3144,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         case "session.execution.succeeded":
           return yield* endExecution(state, turn, {
             status: turn.interrupted ? "interrupted" : "completed",
+            nukoProviderEnded: true,
           });
         case "session.execution.interrupted":
-          return yield* endExecution(state, turn, { status: "interrupted" });
+          return yield* endExecution(state, turn, {
+            status: "interrupted",
+            nukoProviderEnded: true,
+          });
         case "session.execution.failed": {
           const { type, message, status, response } = event.data.error;
           return yield* endExecution(state, turn, {
             status: "failed",
+            nukoProviderEnded: true,
             failure: makeProviderFailure({
               message: readableProviderErrorMessage(message, status, response?.body),
               code: type,
@@ -3512,6 +3535,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         } else if (event.type === "unreadable.execution.ended" || executionEnd(event.type)) {
           busy.delete(sessionId);
         }
+        // nuko: a subagent's execution can outlast the turn that launched it.
+        const subagent = threads.get(sessionId);
+        const startOrEnd =
+          event.type === "session.execution.started" ||
+          event.type === "unreadable.execution.started" ||
+          event.type === "unreadable.execution.ended" ||
+          executionEnd(event.type);
+        if (startOrEnd && subagent?.subagent !== undefined)
+          yield* nukoSyncOwnWork(rootOf(subagent));
       }
       if (event.type === "session.created" && event.data.parentID !== undefined) {
         const strayCaller = strays.get(event.data.parentID);
@@ -3539,7 +3571,79 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
         return;
       }
+      yield* nukoRunOpening(event, sessionId);
       return yield* route(event, sessionId);
+    });
+
+    // nuko: OpenCode opened the run's execution with the run's own prompt when that prompt alone was
+    // delivered before the execution's first step; no call comes before a step. A wake's execution,
+    // or one the prompt joined late, says nothing, so the run's calls stay unattested.
+    const nukoRunOpening = Effect.fnUntraced(function* (
+      event: OpenCode2Client.OpenCode2StreamEvent,
+      sessionId: string | undefined,
+    ) {
+      const state = threads.get(sessionId ?? "");
+      const turn = state?.active;
+      if (state === undefined || turn === undefined || state.subagent !== undefined) return;
+      if (
+        event.type === "session.execution.started" ||
+        event.type === "unreadable.execution.started"
+      ) {
+        turn.nukoOpening = [];
+        // OpenCode started this one by itself, for a goal, a report or undelivered steers.
+        if (turn.nukoWord === "given") {
+          turn.nukoWord = "revoked";
+          yield* nukoSyncOwnWork(state);
+        }
+        return;
+      }
+      const delivered = turn.nukoOpening;
+      if (delivered === undefined) return;
+      if (event.type === "session.inbox.delivered") return void delivered.push(event.data.inboxID);
+      if (event.type !== "session.step.started") return;
+      turn.nukoOpening = undefined;
+      const attemptId = turn.providerTurn.runAttemptId;
+      const runId = turn.input.runId;
+      // A stream gap can hide what OpenCode delivered before this step.
+      if (attemptId === null || runId === null || turn.missedEvents || delivered.length !== 1)
+        return;
+      if (delivered[0] !== turnPromptId(state.sessionId, attemptId) || turn.nukoWord !== undefined)
+        return;
+      turn.nukoWord = "given";
+      yield* emit({ type: "nuko.run_opened", driver, threadId: turn.input.threadId, runId });
+    });
+
+    // nuko: the gap can hide an execution OpenCode starts by itself, so a credited run loses its
+    // credit for the rest of its turn.
+    const nukoRevokeAfterGap = Effect.fnUntraced(function* () {
+      for (const state of threads.values()) {
+        if (state.active?.nukoWord !== "given") continue;
+        state.active.nukoWord = "revoked";
+        yield* nukoSyncOwnWork(state);
+      }
+    });
+
+    // nuko: OpenCode works for no run while a subagent an earlier turn launched still runs or owes a
+    // background subagent, since they call through the root's MCP server, or once a turn's run
+    // lost its credit. Until it stops, no run of the thread goes live and the live one loses it.
+    const nukoSyncOwnWork = Effect.fnUntraced(function* (root: ThreadState) {
+      const active = root.active;
+      const launchedBy = (state: ThreadState) => callsAbove(state.sessionId).at(-1)?.turn;
+      const working =
+        active?.nukoWord === "revoked" ||
+        sessionsOf(root).some(
+          (state) =>
+            (state !== root && busy.has(state.sessionId) && launchedBy(state) !== active) ||
+            [...state.calls.values()].some(
+              (call) =>
+                call.background && (state === root ? call.turn : launchedBy(state)) !== active,
+            ),
+        );
+      const threadId = root.providerThread.appThreadId;
+      if (working === (root.nukoOwnWork !== undefined) || threadId === null) return;
+      const providerThreadId = root.nukoOwnWork ?? root.providerThread.id;
+      root.nukoOwnWork = working ? providerThreadId : undefined;
+      yield* emit({ type: "nuko.own_work", driver, threadId, providerThreadId, working });
     });
 
     const route = Effect.fnUntraced(function* (
@@ -3567,10 +3671,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const state = threads.get(event.sessionID);
         const turn = state?.active;
         if (state === undefined || turn === undefined || turn.awaitingStart) return;
-        return yield* endExecution(
-          state,
-          turn,
-          event.executionType === "session.execution.succeeded"
+        return yield* endExecution(state, turn, {
+          ...(event.executionType === "session.execution.succeeded"
             ? { status: turn.interrupted ? "interrupted" : "completed" }
             : event.executionType === "session.execution.interrupted"
               ? { status: "interrupted" }
@@ -3580,8 +3682,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                     message: "OpenCode ended the turn with an error this version cannot read.",
                     class: "provider_error",
                   }),
-                },
-        );
+                }),
+          nukoProviderEnded: true,
+        });
       }
       if (event.type === "permission.asked") {
         return yield* onAsked({ type: "permission", request: event.data });
@@ -4074,6 +4177,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           Effect.gen(function* () {
             streamFailure = "The OpenCode event stream was lost. Reconnecting.";
             yield* Effect.logWarning("Lost the OpenCode event stream; reconnecting.");
+            yield* lock.withPermit(nukoRevokeAfterGap());
             yield* setStartupPhase("connecting");
             // Failures may contain URLs or response text; annotate only the tag and keep details in cause.
             const next = yield* reconnect.pipe(
@@ -4092,6 +4196,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               );
             }
             streamFailure = undefined;
+            // nuko: recovery may have found subagent executions that ended during the gap.
+            yield* lock.withPermit(
+              Effect.forEach(
+                [...threads.values()].filter((state) => state.subagent === undefined),
+                nukoSyncOwnWork,
+                { discard: true },
+              ),
+            );
             const done = reconnected;
             reconnected = yield* Deferred.make<void>();
             yield* Deferred.succeed(done, undefined);
@@ -4995,11 +5107,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         turn.unsent = false;
         return true;
       };
-      const finishControl = lock.withPermit(
-        Effect.suspend(() =>
-          state.active === turn ? finishTurn(state, { status: "completed" }) : Effect.void,
-        ),
-      );
+      const finishControl = (ranNothing: boolean) =>
+        lock.withPermit(
+          Effect.suspend(() =>
+            state.active === turn
+              ? finishTurn(state, {
+                  status: "completed",
+                  ...(ranNothing ? { nukoRanNothing: true as const } : {}),
+                })
+              : Effect.void,
+          ),
+        );
       const text = turnInput.message.text.trim();
       const bare = turnInput.message.attachments.length === 0;
       const id = turnPromptId(sessionId, turnInput.attemptId);
@@ -5007,7 +5125,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (goalCommand?.type === "show") {
         if (!sending()) return;
         yield* readGoal(state);
-        return yield* finishControl;
+        return yield* finishControl(true);
       }
       if (bare && text === "/compact") {
         if (!sending()) return;
@@ -5042,7 +5160,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 () => Effect.void,
               ),
             );
-            return yield* finishControl;
+            return yield* finishControl(false);
           }
           // The reply waits for the whole execution, which may wait on a question this turn must answer.
           const commandStart = yield* Deferred.make<void>();
@@ -5101,6 +5219,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               idle()
                 ? endExecution(state, turn, {
                     status: turn.interrupted ? "interrupted" : "completed",
+                    nukoRanNothing: true,
                   })
                 : Effect.void,
             ),

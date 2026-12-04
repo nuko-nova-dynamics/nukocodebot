@@ -2749,6 +2749,97 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  // nuko: a foreground subagent answering its background subagent's report after the turn ended
+  // still calls through the root's MCP server, so it holds runs back until its answer ends.
+  it.effect("holds runs back while a subagent of an ended turn answers its own subagent", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...nestedLaunch,
+        event("session.execution.succeeded", { sessionID: DEEP }),
+        deepReport("completed"),
+        event("session.execution.started", { sessionID: MIDDLE }),
+        event("session.text.ended", {
+          sessionID: MIDDLE,
+          assistantMessageID: "msg_assistant_answer",
+          ordinal: 0,
+          text: "Noted.",
+        }),
+        event("session.execution.succeeded", { sessionID: MIDDLE }),
+      ]);
+      const marks: Array<string> = [];
+      const answered = yield* Deferred.make<void>();
+      yield* runtime.events.pipe(
+        Stream.tap((event) =>
+          Effect.gen(function* () {
+            if (event.type === "nuko.own_work") marks.push(`own work ${event.working}`);
+            if (event.type !== "provider_turn.updated") return;
+            if (event.providerTurn.nativeTurnRef?.nativeId !== `${MIDDLE}:turn:2`) return;
+            const mark = `answer ${event.providerTurn.status}`;
+            if (marks.at(-1) !== mark) marks.push(mark);
+            if (event.providerTurn.status === "completed")
+              yield* Deferred.succeed(answered, undefined);
+          }),
+        ),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      yield* Deferred.await(answered);
+      // It may stop between the report's arrival and the answer's start, when nothing runs.
+      assert.deepEqual(marks.slice(marks.indexOf("answer running") - 1), [
+        "own work true",
+        "answer running",
+        "own work false",
+        "answer completed",
+      ]);
+    }),
+  );
+
+  // nuko: recovery that finds the answer ended during a stream gap must stop the own work too.
+  it.effect("stops holding runs back once recovery finds an earlier turn's subagent ended", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...nestedLaunch,
+        event("session.execution.succeeded", { sessionID: DEEP }),
+        deepReport("completed"),
+        event("session.execution.started", { sessionID: MIDDLE }),
+        { type: "runtime_exit", status: "success" } as const,
+        out("event.subscribe"),
+        out("session.active"),
+        replyData("session.active", {}),
+        out("message.list", { sessionID: MIDDLE, order: "desc", limit: "50" }),
+        reply("message.list", { data: [], cursor: {} }),
+      ]);
+      const marks: Array<string> = [];
+      const stopped = yield* Deferred.make<void>();
+      yield* runtime.events.pipe(
+        Stream.tap((event) =>
+          Effect.gen(function* () {
+            if (event.type === "nuko.own_work") {
+              marks.push(`own work ${event.working}`);
+              if (!event.working && marks.includes("answer interrupted"))
+                yield* Deferred.succeed(stopped, undefined);
+            }
+            if (event.type !== "provider_turn.updated") return;
+            if (event.providerTurn.nativeTurnRef?.nativeId !== `${MIDDLE}:turn:2`) return;
+            const mark = `answer ${event.providerTurn.status}`;
+            if (marks.at(-1) !== mark) marks.push(mark);
+          }),
+        ),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      yield* Deferred.await(stopped);
+      assert.deepEqual(marks.slice(marks.indexOf("answer running") - 1), [
+        "own work true",
+        "answer running",
+        "answer interrupted",
+        "own work false",
+      ]);
+    }),
+  );
+
   const stopTimedOut: ReadonlyArray<ProviderReplayEntry> = [
     out("session.prompt", { sessionID: SESSION, text: "<any>" }),
     promptAccepted,
@@ -2843,7 +2934,184 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       assert.equal(first?.status, "interrupted");
       assert.equal(second?.status, "failed");
       assert.equal(second?.failure?.message, "second turn failed");
+      // nuko: OpenCode itself ended both, the first by its late end.
+      assert.propertyVal(first, "nukoProviderEnded", true);
+      assert.propertyVal(second, "nukoProviderEnded", true);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  // nuko: regression: no OpenCode run ever went live, so a Bot's calls in Julio's own turn were
+  // unattested and its memory saves lost their Undo.
+  const ownPrompt = `msg_t3_turn_${SESSION}:attempt:opencode2-adapter`;
+  it.effect.each([
+    ["its own prompt alone", [ownPrompt], true],
+    ["a report, then its prompt", ["msg_report", ownPrompt], false],
+    ["its prompt with a report", [ownPrompt, "msg_report"], false],
+  ] as const)(
+    "says a run opened OpenCode's execution after %s only if alone",
+    ([, delivered, opened]) =>
+      Effect.gen(function* () {
+        const { runtime, thread } = yield* resumed([
+          out("session.prompt", { sessionID: SESSION, id: ownPrompt, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.started", { sessionID: SESSION }),
+          ...delivered.map((inboxID) =>
+            event("session.inbox.delivered", { sessionID: SESSION, inboxID }),
+          ),
+          event("session.step.started", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_first_step",
+            agent: "build",
+            model: { id: "big-pickle", providerID: "opencode", variant: "default" },
+            started: 1,
+          }),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ]);
+        const events = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        const seen = yield* Fiber.join(events);
+        assert.deepEqual(
+          seen.filter((event) => event.type === "nuko.run_opened"),
+          opened
+            ? [
+                {
+                  type: "nuko.run_opened",
+                  driver: OPENCODE_PROVIDER,
+                  threadId,
+                  runId: RunId.make("run:opencode2-adapter"),
+                },
+              ]
+            : [],
+        );
+        assert.propertyVal(seen.at(-1), "nukoProviderEnded", true);
+      }),
+  );
+
+  const firstStep = event("session.step.started", {
+    sessionID: SESSION,
+    assistantMessageID: "msg_first_step",
+    agent: "build",
+    model: { id: "big-pickle", providerID: "opencode", variant: "default" },
+    started: 1,
+  });
+  const nukoWords = (events: Iterable<ProviderAdapter.ProviderAdapterV2Event>) =>
+    [...events].flatMap((event) =>
+      event.type === "nuko.run_opened"
+        ? ["opened"]
+        : event.type === "nuko.own_work"
+          ? [`own work ${event.working}`]
+          : event.type === "turn.terminal"
+            ? ["terminal"]
+            : [],
+    );
+
+  // nuko: a stream gap can hide a report OpenCode delivered with the prompt before the first step.
+  it.effect(
+    "says nothing about a run's opening when the stream dropped before its first step",
+    () =>
+      Effect.gen(function* () {
+        const { runtime, thread } = yield* resumed([
+          out("session.prompt", { sessionID: SESSION, id: ownPrompt, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.started", { sessionID: SESSION }),
+          event("session.inbox.delivered", { sessionID: SESSION, inboxID: ownPrompt }),
+          ...reconnected({ [SESSION]: { type: "running" } }),
+          ...openRequests([]),
+          firstStep,
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ]);
+        const events = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        assert.deepEqual(nukoWords(yield* Fiber.join(events)), ["terminal"]);
+      }),
+  );
+
+  // nuko: the gap can hide an execution OpenCode started by itself, so a credited run loses its
+  // credit once the stream drops.
+  it.effect("takes a run's credit back when the stream drops during its turn", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, id: ownPrompt, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: ownPrompt }),
+        firstStep,
+        ...reconnected({ [SESSION]: { type: "running" } }),
+        ...openRequests([]),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      assert.deepEqual(nukoWords(yield* Fiber.join(events)), [
+        "opened",
+        "own work true",
+        "own work false",
+        "terminal",
+      ]);
+    }),
+  );
+
+  // nuko: OpenCode starts a later execution of the turn by itself, here for a steer it had not
+  // delivered when the first one ended, so the run loses its credit until the turn ends.
+  it.effect("takes a run's credit back when OpenCode starts another execution in its turn", () =>
+    Effect.gen(function* () {
+      const steerId = `msg_t3_steer_${SESSION}:message:opencode2-adapter:steer`;
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, id: ownPrompt, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: ownPrompt }),
+        firstStep,
+        out("session.prompt", { sessionID: SESSION, id: steerId, delivery: "steer" }),
+        replyData("session.prompt", {
+          id: steerId,
+          sessionID: SESSION,
+          time: { created: 1790656601500 },
+          type: "user",
+          payload: { text: "steered" },
+          delivery: "steer",
+        }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+        event("session.execution.started", { sessionID: SESSION }),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: steerId }),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      yield* runtime.steerTurn({
+        providerThread: thread,
+        providerTurnId: yield* providerTurnId,
+        threadId,
+        runId: turnInput(thread).runId,
+        message: {
+          ...turnInput(thread).message,
+          messageId: MessageId.make("message:opencode2-adapter:steer"),
+          text: "steered",
+        },
+      });
+      assert.deepEqual(nukoWords(yield* Fiber.join(events)), [
+        "opened",
+        "own work true",
+        "own work false",
+        "terminal",
+      ]);
+    }),
   );
 
   it.effect("checks the server before prompting again after a prompt request failed", () =>
@@ -2865,6 +3133,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const [first, second] = yield* Fiber.join(ended);
       assert.equal(first?.status, "failed");
       assert.equal(second?.failure?.message, OPENCODE_2_STILL_STOPPING);
+      // nuko: T3 settled both alone, so neither lets a Bot's next run go live.
+      assert.notProperty(first, "nukoProviderEnded");
+      assert.notProperty(second, "nukoProviderEnded");
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
@@ -8976,12 +9247,15 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         }),
       );
       const terminals: Array<string> = [];
+      const ownWork: Array<string> = [];
       const followUpEnded = yield* Deferred.make<void>();
       yield* runtime.events.pipe(
         Stream.tap((event) =>
           Effect.gen(function* () {
+            if (event.type === "nuko.own_work") ownWork.push(`${event.working}`);
             if (event.type !== "turn.terminal") return;
             terminals.push(event.status);
+            ownWork.push("terminal");
             if (terminals.length === 2) yield* Deferred.succeed(followUpEnded, undefined);
           }),
         ),
@@ -9011,6 +9285,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* Effect.yieldNow;
       assert.deepEqual(terminals, ["completed", "completed"]);
       assert.lengthOf(offers, 1);
+      // nuko: the background subagent runs for no run once its turn ends, until its report is read.
+      assert.deepEqual(ownWork, ["true", "terminal", "false", "terminal"]);
     }).pipe(Effect.scoped, Effect.provide(IdAllocator.layer)),
   );
   it.effect.each(["", "pause", "clear", "resume", "Write proof.txt"])(
@@ -9331,6 +9607,8 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           : undefined,
         "paused",
       );
+      // nuko: reading the goal ran nothing, so it holds no later run back.
+      assert.propertyVal(collected.at(-1), "nukoRanNothing", true);
     }),
   );
 
