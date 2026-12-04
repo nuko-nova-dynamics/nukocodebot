@@ -1,5 +1,6 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { nukoClaudeCompactionText } from "../../nuko/botCompaction.ts"; // nuko:
+import { nukoProviderOwnTurn, nukoProviderStartedRun } from "../../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoMcpJsonServerNames } from "../../nuko/botTools/inventory.ts"; // nuko:
 import {
   compactDynamicToolOutput,
@@ -6853,6 +6854,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             { readonly threadId: ThreadId; readonly providerThreadId: ProviderThreadId }
           >(),
         );
+        // nuko: Claude works on a turn no run handed it (a wake), or has ended it.
+        const nukoOwnTurn = (nativeThreadId: string, working: boolean) =>
+          Ref.get(lastTurnRouteByNativeThread).pipe(
+            Effect.flatMap((routes) => {
+              const route = routes.get(nativeThreadId);
+              return route === undefined
+                ? Effect.void
+                : nukoProviderOwnTurn(
+                    input.providerSessionId,
+                    route.threadId,
+                    route.providerThreadId,
+                    working,
+                  );
+            }),
+          );
         const pendingBackgroundTasksByNativeThread = yield* Ref.make(
           new Map<string, Map<string, OrchestrationV2PendingBackgroundTask>>(),
         );
@@ -10578,6 +10594,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
+          // nuko: Claude's own end of this native turn ends a wake it folded the prompt into.
+          if (input.providerEnded) yield* nukoOwnTurn(input.context.nativeThreadId, false);
           if ((yield* Ref.get(activeTurn))?.providerTurnId === input.context.providerTurnId) {
             yield* reportStartupPhase(undefined);
           }
@@ -11083,6 +11101,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           streamEnded = false,
         ) {
           yield* reportCliGone;
+          if (streamEnded) yield* nukoOwnTurn(closedQuery.nativeThreadId, false); // nuko:
           const current = yield* Ref.get(activeTurn);
           // A replacement query can reuse the native thread id; only this query's turn is ours.
           const context = closedQuery.lastTurn;
@@ -11341,6 +11360,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           if (isClaudeRootTurnFrame(message)) {
             yield* forgetAbsorbedWake(wakeInput.nativeThreadId);
+            yield* nukoOwnTurn(wakeInput.nativeThreadId, true); // nuko:
+          } else if (message.type === "result" && !isClaudeEmptyTaskNotificationSuccess(message)) {
+            yield* nukoOwnTurn(wakeInput.nativeThreadId, false); // nuko:
           }
           if (
             isWakeTurnStart &&
@@ -13685,6 +13707,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return;
           }
           if (claudeEchoedPromptUuids(message).includes(context.promptUuid)) {
+            // nuko: the CLI names the message that opened a turn on its first frames, so a Bot's
+            // run goes live only when its own message opened a turn with nothing before it.
+            if (
+              message.type !== "result" &&
+              Reflect.get(message, "user_message_uuid") === context.promptUuid &&
+              context.gatedFramesBeforeEcho === 0
+            ) {
+              yield* nukoProviderStartedRun(context.input.threadId, context.input.runId);
+            }
             if (
               liveQuery.promptEchoMode === "unknown" ||
               liveQuery.promptEchoMode === "acknowledged"

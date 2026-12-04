@@ -3615,7 +3615,7 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               // nuko: also after them, so a Bot's turns end only once the provider process has.
-              const nukoSession = nukoOpenSession();
+              const nukoSession = nukoOpenSession(input.providerSessionId);
               yield* Scope.addFinalizer(sessionScope, nukoSessionClosed(nukoSession));
               yield* agentScope.clear(input.threadId);
               const nukoRules = yield* nukoSessionRulesFor(input.threadId, nukoFindThread); // nuko:

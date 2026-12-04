@@ -17,7 +17,10 @@ const calls = new Map<ThreadId, Set<InFlight>>();
 // unstamped, arrival after the run went live. Each live mark takes the next number, and a call
 // notes the latest before it awaits anything, so arrival order, not check time, decides its run.
 let marks = 0;
-const live = new Map<ThreadId, { readonly runId: RunId; readonly since: number }>();
+const live = new Map<
+  ThreadId,
+  { readonly runId: RunId; readonly since: number; readonly runOrdinal?: number }
+>();
 
 /** When a Bot's call arrived, among the live marks. Read it before the call awaits anything. */
 export const nukoCallArrival = () => marks;
@@ -26,42 +29,91 @@ export const nukoCallArrival = () => marks;
 export const nukoRunLive = (threadId: ThreadId, runId: RunId) =>
   Effect.sync(() => goLive(threadId, runId));
 
-const goLive = (threadId: ThreadId, runId: RunId) => {
-  if (live.get(threadId)?.runId !== runId) live.set(threadId, { runId, since: ++marks });
+const goLive = (threadId: ThreadId, runId: RunId, runOrdinal?: number) => {
+  if (live.get(threadId)?.runId !== runId)
+    live.set(threadId, {
+      runId,
+      since: ++marks,
+      ...(runOrdinal === undefined ? {} : { runOrdinal }),
+    });
 };
 
 /** A provider session, from its open until its scope, the adapter's process included, has closed. */
 export type NukoSession = number;
 let sessions = 0;
-export const nukoOpenSession = (): NukoSession => ++sessions;
+const sessionsById = new Map<string, NukoSession>();
+export const nukoOpenSession = (providerSessionId: string): NukoSession => {
+  const session = ++sessions;
+  sessionsById.set(providerSessionId, session);
+  return session;
+};
 
-// Turns handed to a provider that it has not ended, by app thread. A Force stop, a Stop the server
-// settled on a timer, or an adapter that finalized a turn on its own leaves one here, since the
-// provider may still run it.
-type HandedTurn = {
+// Turns a provider may still run, by app thread: the ones handed to it that it has not ended (a
+// Force stop, a Stop settled on a timer, or a turn an adapter finalized alone leaves one here), and
+// the ones it started by itself, which belong to no run (`runOrdinal` -1).
+type OpenTurn = {
   readonly session: NukoSession;
   readonly providerThreadId: ProviderThreadId;
   readonly runOrdinal: number;
   count: number;
 };
-const handed = new Map<ThreadId, Map<string, HandedTurn>>();
+const handed = new Map<ThreadId, Map<string, OpenTurn>>();
 const turnKey = (session: NukoSession, providerThreadId: ProviderThreadId, runOrdinal: number) =>
   `${session}\u0000${providerThreadId}\u0000${runOrdinal}`;
-// The run whose turn the adapter has taken, waiting for the thread's earlier turns to end.
+const OWN_TURN = -1;
+// The run whose turn the adapter has taken, waiting for its provider to start it and for the
+// thread's other turns to end.
 const waiting = new Map<ThreadId, { readonly runId: RunId; readonly runOrdinal: number }>();
+// The run whose turn its provider said it opened with that run's own message, by thread.
+const started = new Map<ThreadId, RunId>();
 
 const recheck = (threadId: ThreadId) => {
+  const turns = [...(handed.get(threadId)?.values() ?? [])];
+  const current = live.get(threadId);
+  // A run whose turn is over has no calls left to make.
+  if (
+    current?.runOrdinal !== undefined &&
+    !turns.some((turn) => turn.runOrdinal === current.runOrdinal)
+  )
+    live.delete(threadId);
   const run = waiting.get(threadId);
   if (run === undefined) return;
-  const turns = [...(handed.get(threadId)?.values() ?? [])];
   // Its own turn ended or its session closed: it has nothing left to put live.
   if (!turns.some((turn) => turn.runOrdinal === run.runOrdinal)) {
     waiting.delete(threadId);
     return;
   }
+  if (started.get(threadId) !== run.runId) return;
   if (turns.some((turn) => turn.runOrdinal !== run.runOrdinal)) return;
   waiting.delete(threadId);
-  goLive(threadId, run.runId);
+  goLive(threadId, run.runId, run.runOrdinal);
+};
+
+const openTurn = (
+  session: NukoSession,
+  threadId: ThreadId,
+  providerThreadId: ProviderThreadId,
+  runOrdinal: number,
+) => {
+  const turns = handed.get(threadId) ?? new Map<string, OpenTurn>();
+  const key = turnKey(session, providerThreadId, runOrdinal);
+  const turn = turns.get(key);
+  if (turn === undefined) turns.set(key, { session, providerThreadId, runOrdinal, count: 1 });
+  else if (runOrdinal !== OWN_TURN) turn.count += 1;
+  handed.set(threadId, turns);
+};
+
+const closeTurn = (key: string, all: boolean) => {
+  for (const [threadId, turns] of handed) {
+    const turn = turns.get(key);
+    if (turn === undefined) continue;
+    turn.count -= 1;
+    if (turn.count > 0 && !all) return;
+    turns.delete(key);
+    if (turns.size === 0) handed.delete(threadId);
+    recheck(threadId);
+    return;
+  }
 };
 
 /** The adapter is handing a Bot run's turn to the provider, which may queue it behind another. */
@@ -70,19 +122,11 @@ export const nukoTurnHanded = (
   threadId: ThreadId,
   providerThreadId: ProviderThreadId,
   runOrdinal: number,
-) =>
-  Effect.sync(() => {
-    const turns = handed.get(threadId) ?? new Map<string, HandedTurn>();
-    const key = turnKey(session, providerThreadId, runOrdinal);
-    const turn = turns.get(key);
-    if (turn === undefined) turns.set(key, { session, providerThreadId, runOrdinal, count: 1 });
-    else turn.count += 1;
-    handed.set(threadId, turns);
-  });
+) => Effect.sync(() => openTurn(session, threadId, providerThreadId, runOrdinal));
 
 /**
- * The adapter has handed the provider a Bot run's turn. It goes live now, or once the thread's
- * earlier turns have ended.
+ * The adapter has handed the provider a Bot run's turn. It goes live once the provider says it
+ * opened a turn with the run's message and the thread's other turns have ended.
  */
 export const nukoTurnTaken = (threadId: ThreadId, runId: RunId, runOrdinal: number) =>
   Effect.sync(() => {
@@ -92,29 +136,46 @@ export const nukoTurnTaken = (threadId: ThreadId, runId: RunId, runOrdinal: numb
     recheck(threadId);
   });
 
+/**
+ * The provider opened a turn with this run's own message, not one it started by itself or folded
+ * the message into. Without this word from the provider, a run never goes live.
+ */
+export const nukoProviderStartedRun = (threadId: ThreadId, runId: RunId) =>
+  Effect.sync(() => {
+    started.set(threadId, runId);
+    recheck(threadId);
+  });
+
 /** The provider itself ended a turn: its own end message, or its process exited. */
 export const nukoProviderEndedTurn = (
   session: NukoSession,
   providerThreadId: ProviderThreadId,
   runOrdinal: number,
+) => Effect.sync(() => closeTurn(turnKey(session, providerThreadId, runOrdinal), false));
+
+/**
+ * The provider works on a turn no run handed it, as Claude does to report a finished background
+ * task, or (`working` false) has itself ended that turn. Until then no run of the thread goes
+ * live, and the one that was live no longer is.
+ */
+export const nukoProviderOwnTurn = (
+  providerSessionId: string,
+  threadId: ThreadId,
+  providerThreadId: ProviderThreadId,
+  working: boolean,
 ) =>
   Effect.sync(() => {
-    const key = turnKey(session, providerThreadId, runOrdinal);
-    for (const [threadId, turns] of handed) {
-      const turn = turns.get(key);
-      if (turn === undefined) continue;
-      turn.count -= 1;
-      if (turn.count > 0) return;
-      turns.delete(key);
-      if (turns.size === 0) handed.delete(threadId);
-      recheck(threadId);
-      return;
-    }
+    const session = sessionsById.get(providerSessionId);
+    if (session === undefined) return;
+    if (!working) return closeTurn(turnKey(session, providerThreadId, OWN_TURN), true);
+    openTurn(session, threadId, providerThreadId, OWN_TURN);
+    live.delete(threadId);
   });
 
 /** The session's scope has closed, its adapter's process with it, so none of its turns runs on. */
 export const nukoSessionClosed = (session: NukoSession) =>
   Effect.sync(() => {
+    for (const [id, open] of sessionsById) if (open === session) sessionsById.delete(id);
     for (const [threadId, turns] of handed) {
       for (const [key, turn] of turns) if (turn.session === session) turns.delete(key);
       if (turns.size === 0) handed.delete(threadId);

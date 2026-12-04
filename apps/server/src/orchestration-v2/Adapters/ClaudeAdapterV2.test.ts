@@ -1,4 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off -- workflow fixtures use files and the fake Claude CLI uses Node streams
+import {
+  nukoCallArrival,
+  nukoCallRun,
+  nukoOpenSession,
+  nukoProviderEndedTurn,
+  nukoTurnHanded,
+  nukoTurnTaken,
+} from "../../nuko/botCallsInFlight.ts"; // nuko:
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -21211,6 +21219,86 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
         [[userTurn.runId, "Open the release notes"]],
       );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  // nuko: regression: Claude opened a wake turn and folded Julio's next prompt into it, and the
+  // run went live while the wake still worked, so the wake's calls counted as his.
+  it.effect("puts a Bot's run live only when its own message opens Claude's turn", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      // What the session manager does around each turn start, and what a call checks.
+      const session = nukoOpenSession("provider-session-claude-wake");
+      const take = (runId: RunId, ordinal: number) =>
+        nukoTurnHanded(session, harness.threadId, harness.providerThread.id, ordinal).pipe(
+          Effect.andThen(nukoTurnTaken(harness.threadId, runId, ordinal)),
+        );
+      const credited = (runId: RunId) => nukoCallRun(harness.threadId, nukoCallArrival(), runId);
+
+      const first = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now,
+        attemptId: RunAttemptId.make("attempt-claude-bot-opener-1"),
+        text: "Run the build in the background.",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(first);
+      yield* take(first.runId, 1);
+      assert.isNull(credited(first.runId), "before Claude opens the turn");
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000003001",
+            text: "Starting the build.",
+          }),
+          user_message_uuid: harness.promptUuid(0),
+        }),
+      );
+      assert.equal(credited(first.runId), first.runId, "its message opened the turn");
+      yield* Queue.offer(harness.sdkMessages, wakeTaskStarted);
+      yield* Queue.offer(harness.sdkMessages, wakeNotification);
+      yield* Queue.offer(harness.sdkMessages, turnOneResult);
+      yield* harness.awaitTerminal(1);
+      yield* nukoProviderEndedTurn(session, harness.providerThread.id, 1);
+      // Claude opens a wake turn by itself, then folds the next prompt into it.
+      yield* harness.offerAndWait(wakeTurnInit);
+      yield* harness.offerAndWait(wakeAssistant);
+      const second = {
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-bot-opener-2"),
+          text: "Any update on the pull request?",
+          attachments: [],
+          providerTurnOrdinal: 2,
+        }),
+        runOrdinal: 2,
+      };
+      yield* harness.runtime.startTurn(second);
+      yield* take(second.runId, 2);
+      yield* harness.until(() => harness.offeredMessages.length === 2);
+      assert.isNull(credited(second.runId), "the wake still works");
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000003002",
+          result: "Checks passed and the pull request is up to date.",
+        }),
+      );
+      yield* harness.awaitTerminal(2);
+      assert.isNull(credited(second.runId), "its message never opened a turn");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
