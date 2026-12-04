@@ -3,11 +3,9 @@ import { assert, it } from "@effect/vitest";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { CommandId, MessageId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import {
   answerPrompt,
   cardBotId,
@@ -487,30 +485,55 @@ it.live("delivered: a restart changes nothing", () =>
 );
 
 // Codex round 4, finding 6: a card saved before its tool result stayed open with nothing to tap.
-// Codex round 7 on the rework: a copy queued behind a running turn could start after that turn
-// had handed the first answer over.
-it.live("Send again's copy is refused, never queued, while the Bot is busy", () =>
-  oneServer((server) =>
+/** How many times the provider was handed this text, as a prompt or inside one as history. */
+const handedOver = (provider: CardProvider, text: string) =>
+  provider.received.reduce((count, received) => count + received.split(text).length - 1, 0);
+
+/** Julio answers while the provider is over its usage limit, so it refuses the answer's turn. */
+const answerRefused = (server: CardServer, provider: CardProvider, questionId: string) =>
+  Effect.gen(function* () {
+    provider.refuses = true;
+    yield* server.until(
+      (event) => event.type === "run.updated" && event.payload.status === "failed",
+      server.answer(questionId, { option: 0 }),
+    );
+    yield* server.look;
+    assert.strictEqual((yield* server.card(questionId)).delivery, "failed");
+    provider.refuses = false;
+  });
+
+// Codex rounds 6 to 8 on the rework: the next turn handed a failed answer over as missed history,
+// so the Bot read it while the card offered Send again.
+it.live("a failed answer is not handed to the next turn as history", () =>
+  oneServer((server, provider) =>
     Effect.gen(function* () {
+      const questionId = yield* server.ask(question);
+      yield* answerRefused(server, provider, questionId);
+      // After the reset, Julio's next message runs a turn on the same provider thread.
       yield* server.startTurn("Look into the backlog.");
-      const messageId = nukoQuestionAnswerMessageId("question-copy", 1);
-      const sent = yield* server
-        .dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(messageId),
-          threadId: cardBotId,
-          messageId,
-          text: answerPrompt(question, { option: 0 }),
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          explicitQueue: true,
-          createdBy: "user",
-          creationSource: "web",
-        })
-        .pipe(Effect.exit);
-      assert.isTrue(Exit.isFailure(sent));
-      const { runs } = yield* server.projection;
-      assert.isFalse(runs.some((run) => run.userMessageId === messageId));
+      yield* server.finishTurn;
+      yield* server.look;
+      assert.strictEqual(handedOver(provider, answerPrompt(question, { option: 0 })), 0);
+      assert.strictEqual((yield* server.card(questionId)).delivery, "failed");
+    }),
+  ),
+);
+
+// Codex round 8 on the rework: Send again's own turn carried the failed answer as history and
+// its copy as the prompt.
+it.live("Send again after a failed answer hands the Bot exactly one copy", () =>
+  oneServer((server, provider) =>
+    Effect.gen(function* () {
+      const questionId = yield* server.ask(question);
+      yield* answerRefused(server, provider, questionId);
+      yield* server.until(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        server.sendAgain(questionId),
+      );
+      yield* server.finishTurn;
+      yield* server.look;
+      assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
+      assert.strictEqual(handedOver(provider, answerPrompt(question, { option: 0 })), 1);
     }),
   ),
 );

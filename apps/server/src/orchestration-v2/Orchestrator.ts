@@ -8758,19 +8758,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       dispatchMode.type === "start_immediately" ||
       dispatchMode.type === "queue_after_active";
     const shouldQueue = queueBehindRun !== undefined && startsOrQueuesRun;
-    // nuko: a card's Send again starts its copy now or not at all; queued, the copy could follow
-    // a turn that also hands the first answer over as history.
-    if (
-      shouldQueue &&
-      dispatchMode.type === "start_immediately" &&
-      nukoIsQuestionAnswerMessage(command.messageId)
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: "The Bot is busy; Send again can start the answer once it is free.",
-      });
-    }
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.

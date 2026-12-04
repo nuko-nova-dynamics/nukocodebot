@@ -59,11 +59,18 @@ const cardOptions = [{ label: "Yes, test it" }, { label: "No, hold off", detail:
 export interface CardProvider {
   opens: boolean;
   accepts: boolean;
+  /** Refuses each turn before taking its prompt, as a provider over its usage limit does. */
+  refuses: boolean;
   /** Each prompt the provider took, in order. */
   readonly received: Array<string>;
 }
 
-export const makeCardProvider = (): CardProvider => ({ opens: true, accepts: true, received: [] });
+export const makeCardProvider = (): CardProvider => ({
+  opens: true,
+  accepts: true,
+  refuses: false,
+  received: [],
+});
 
 interface ActiveTurn {
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
@@ -164,6 +171,15 @@ function makeAdapter(provider: CardProvider) {
           startTurn: (input) =>
             Effect.gen(function* () {
               if (!provider.accepts) return yield* Effect.never;
+              if (provider.refuses) {
+                return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver,
+                  threadId: input.threadId,
+                  providerThreadId: input.providerThread.id,
+                  runId: input.runId,
+                  refusedBeforePrompt: true,
+                });
+              }
               provider.received.push(input.message.text);
               const active = {
                 input,
