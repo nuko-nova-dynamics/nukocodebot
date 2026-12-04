@@ -949,6 +949,7 @@ export const layer = Layer.effect(
       // Secrets play no part in where a name is, so the vault is not read.
       const { secrets, ...names } = tools;
       let inventory: NukoToolInventory;
+      let saved: NukoBotTools | undefined;
       if ("threadId" in bot) {
         const thread = yield* projections
           .findThread(bot.threadId)
@@ -963,6 +964,7 @@ export const layer = Layer.effect(
           ...(thread.botConfig.tools?.mcpServers ?? []),
         ].flatMap((ref) => (ref.from.kind === "project" ? [ref.from.project] : []));
         inventory = yield* inventoryFor(thread, thread.modelSelection, names, true, picked);
+        saved = thread.botConfig.tools;
       } else {
         inventory = yield* inventoryFor(
           undefined,
@@ -973,8 +975,33 @@ export const layer = Layer.effect(
           bot.homeProject,
         );
       }
-      const placed = nukoPlaceBotTools(names, inventory);
-      return secrets === undefined ? placed : { ...placed, tools: { ...placed.tools, secrets } };
+      const placed = nukoPlaceBotTools(names, inventory, saved);
+      // A project can be deleted while the slower sources are read, so the projects names still
+      // come from are read again last, just before the names are saved.
+      const gone: string[] = [];
+      const checked = new Set<string>();
+      for (const ref of [...(placed.tools.skills ?? []), ...(placed.tools.mcpServers ?? [])]) {
+        if (
+          ref.from.kind !== "project" ||
+          ref.from.project.environmentId !== inventory.environmentId
+        )
+          continue;
+        if (checked.has(ref.from.project.projectId)) continue;
+        checked.add(ref.from.project.projectId);
+        const row = yield* projects
+          .get(ref.from.project.projectId as ProjectId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (row !== undefined && Option.isNone(row))
+          gone.push(
+            `Project ${ref.from.project.projectId} is no longer on this machine, so names from it can't be saved. Name the place that has them, or leave them out.`,
+          );
+      }
+      const refusal =
+        gone.length === 0 ? placed.refusal : [placed.refusal, ...gone].filter(Boolean).join("\n");
+      const checkedPlaced = { ...placed, refusal };
+      return secrets === undefined
+        ? checkedPlaced
+        : { ...checkedPlaced, tools: { ...checkedPlaced.tools, secrets } };
     });
 
     const checkNames: NukoBotToolsService["Service"]["checkNames"] = Effect.fn(

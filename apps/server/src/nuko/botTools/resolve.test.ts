@@ -275,6 +275,35 @@ describe("nukoPlaceBotTools", () => {
     );
   });
 
+  it("refuses a name that would stop a home skill that loads now from loading", () => {
+    // On Claude, a home skill outside .claude/skills is linked by its folder name, and so is a
+    // picked project skill; the pick takes the folder first.
+    const here = inventory({
+      homeProjectId: app.projectId,
+      projects: withLib({
+        ...libInventory,
+        skills: [{ name: "lint", folder: "review", path: "/work/lib/.claude/skills/review" }],
+      }),
+    });
+    const home: NukoProjectInventory = {
+      ...appInventory,
+      skills: [{ name: "review", folder: "review", path: "/work/app/.agents/skills/review" }],
+    };
+    const withHome = {
+      ...here,
+      projects: new Map([...here.projects, [nukoProjectKey(app), home]]),
+    };
+    expect(nukoPlaceBotTools({ skills: [{ name: "lint", from: fromLib }] }, withHome).refusal).toBe(
+      "Adding these names would stop the home project's skill review from loading. Another picked skill already uses the folder name review. Leave out the name that clashes with it.",
+    );
+    // A pick already saved that clashes is no news: the home skill did not load before either.
+    expect(
+      nukoPlaceBotTools({ skills: [{ name: "lint", from: fromLib }] }, withHome, {
+        skills: [{ name: "lint", from: fromLib }],
+      }).refusal,
+    ).toBeNull();
+  });
+
   it("refuses a name from a deleted project that no other place has, and moves one another has", () => {
     // Gone from the store, so read as nothing, not as unreadable.
     const gone = inventory({ projects: withLib(null) });

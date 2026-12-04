@@ -229,6 +229,24 @@ it.effect("forgets a server's failures when its pick moves to a same-named serve
           yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
         const failing = yield* service.toolsNeedYouUpdate(githubOnly.id);
         assert.strictEqual(countOf(failing), 1);
+        const fromApp = {
+          kind: "project" as const,
+          project: { environmentId: "local", projectId: "app" },
+        };
+        const githubMcpJson = JSON.stringify({
+          mcpServers: { github: { type: "http", url: "https://gh/mcp" } },
+        });
+        // A waiting change that moves it is checked as the Bot will have it: no failure carried.
+        yield* homeProject([], githubMcpJson, {
+          mcpServers: [{ name: "github", from: { kind: "nuko" } }],
+        });
+        const draft = yield* service.inspect(
+          { threadId: current.id },
+          {
+            mcpServers: [{ name: "github", from: fromApp as NukoBotToolSource }],
+          },
+        );
+        assert.strictEqual(draft.checks.find((check) => check.name === "github")?.status, "ready");
         // The pick moves to the home project's own github, another server by the same name.
         yield* homeProject(
           [],
@@ -825,6 +843,40 @@ it.effect.each([
         assert.include(placed.refusal ?? "", `Nuko can't read ${row.what}`);
         if ("skill" in row) assert.include(placed.refusal ?? "", `the skill review`);
         if ("skill" in row) assert.include(placed.refusal ?? "", row.skill);
+      }),
+    ),
+  ),
+);
+
+it.effect("refuses a name from a project deleted while the other sources are read", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* homeProject([], linearMcpJson);
+        // The project's row is read once by the lookup, then the project is deleted.
+        const row = projectRows.get("app")!;
+        let reads = 0;
+        const get = projectRows.get.bind(projectRows);
+        projectRows.get = (id: string) => (id === "app" && (reads += 1) > 1 ? undefined : get(id));
+        const placed = yield* service
+          .placeNames(
+            {
+              mcpServers: [
+                {
+                  name: "linear",
+                  from: {
+                    kind: "project",
+                    project: { environmentId: "local", projectId: "app" },
+                  } as NukoBotToolSource,
+                },
+              ],
+            },
+            { threadId: current.id },
+          )
+          .pipe(Effect.ensuring(Effect.sync(() => (projectRows.get = get))));
+        assert.isAbove(reads, 1);
+        assert.include(placed.refusal ?? "", "Project app is no longer on this machine");
+        projectRows.set("app", row);
       }),
     ),
   ),
