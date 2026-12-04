@@ -6889,8 +6889,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
           });
         // nuko: Claude works on a turn no run handed it (a wake), or has ended it.
+        const nukoOwnTurnOpen = new Set<string>();
         const nukoOwnTurn = (nativeThreadId: string, working: boolean) =>
-          Ref.get(lastTurnRouteByNativeThread).pipe(
+          Effect.sync(() =>
+            working ? nukoOwnTurnOpen.add(nativeThreadId) : nukoOwnTurnOpen.delete(nativeThreadId),
+          ).pipe(
+            Effect.andThen(Ref.get(lastTurnRouteByNativeThread)),
             Effect.flatMap((routes) => {
               const route = routes.get(nativeThreadId);
               return route === undefined
@@ -13725,6 +13729,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
         });
 
+        // nuko: a prompt Claude folds into a turn it opened by itself opened no turn, even when a
+        // later frame of that turn names it.
+        const nukoRunOpened = (context: ActiveClaudeTurnContext, nativeThreadId: string) =>
+          nukoOwnTurnOpen.has(nativeThreadId)
+            ? Effect.void
+            : nukoProviderStartedRun(context.input.threadId, context.input.runId);
+
         const handleSdkMessage = Effect.fnUntraced(function* (input: {
           readonly query: ClaudeAgentSdkQuerySession;
           readonly message: SDKMessage;
@@ -13766,7 +13777,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               message.type !== "result" &&
               Reflect.get(message, "user_message_uuid") === context.promptUuid
             ) {
-              yield* nukoProviderStartedRun(context.input.threadId, context.input.runId);
+              yield* nukoRunOpened(context, liveQuery.nativeThreadId);
             }
           }
           if (
@@ -13783,7 +13794,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // run goes live only when its own message opened a turn with nothing before it.
             if (message.type !== "result" && context.gatedFramesBeforeEcho === 0) {
               if (Reflect.get(message, "user_message_uuid") === context.promptUuid) {
-                yield* nukoProviderStartedRun(context.input.threadId, context.input.runId);
+                yield* nukoRunOpened(context, liveQuery.nativeThreadId);
               } else if (!isClaudePromptEchoGatedFrame(message)) {
                 // Claude Code 2.1.336 echoes the prompt first in a `status` frame that lists the
                 // request's messages, not the turn's opener. Its first root frame names that.

@@ -21419,7 +21419,41 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
-  // nuko: regression (#299): Claude Code 2.1.336 echoes a prompt first in a `status` frame that
+  // nuko: the frames Claude Code 2.1.336 sends as a turn starts: a status frame that lists the
+  // request's messages, then the turn's first message, which names its opener.
+  const requestingStatus = (uuid: string, promptUuids: ReadonlyArray<string>) =>
+    claudeSdkFrame({
+      type: "system",
+      subtype: "status",
+      status: "requesting",
+      uuid,
+      session_id: WAKE_NATIVE_SESSION,
+      user_message_uuids: promptUuids,
+    });
+  const messageStart = (uuid: string, opener: string, promptUuids: ReadonlyArray<string>) =>
+    claudeSdkFrame({
+      type: "stream_event",
+      event: {
+        type: "message_start",
+        message: {
+          model: "claude-opus-5-5",
+          id: `msg_${uuid}`,
+          type: "message",
+          role: "assistant",
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      },
+      parent_tool_use_id: null,
+      uuid,
+      session_id: WAKE_NATIVE_SESSION,
+      user_message_uuid: opener,
+      user_message_uuids: promptUuids,
+    });
+
+  // nuko: regression: Claude Code 2.1.336 echoes a prompt first in a `status` frame that
   // lists the request's messages without naming the turn's opener, so no Claude Bot run went live
   // and every tool that acts only in Julio's turn refused, even in a turn his own message started.
   it.effect(
@@ -21428,7 +21462,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       Effect.gen(function* () {
         const harness = yield* makeWakeHarness;
         const now = yield* DateTime.now;
-        const session = nukoOpenSession("provider-session-claude-status-echo");
+        const session = nukoOpenSession("provider-session-claude-wake");
         // The gate's state is module-wide: leave nothing behind for the next test.
         yield* Effect.addFinalizer(() => nukoSessionClosed(session));
 
@@ -21571,23 +21605,20 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* nukoTurnTaken(harness.threadId, input.runId, ordinal);
           yield* harness.until(() => harness.offeredMessages.length === ordinal);
           const prompt = harness.promptUuid(ordinal - 1);
+          const openerUuid = opener === "own" ? prompt : opener;
           yield* harness.offerAndWait(
-            claudeSdkFrame({
-              type: "system",
-              subtype: "status",
-              status: "requesting",
-              uuid: `00000000-0000-4000-8000-00000000330${ordinal}`,
-              session_id: WAKE_NATIVE_SESSION,
-              user_message_uuids: [prompt],
-            }),
+            requestingStatus(`00000000-0000-4000-8000-00000000330${ordinal}`, [prompt]),
+          );
+          yield* harness.offerAndWait(
+            messageStart(`00000000-0000-4000-8000-00000000331${ordinal}`, openerUuid, [prompt]),
           );
           yield* harness.offerAndWait(
             claudeSdkFrame({
               ...makeAssistantTextFrame({
-                uuid: `00000000-0000-4000-8000-00000000331${ordinal}`,
+                uuid: `00000000-0000-4000-8000-00000000334${ordinal}`,
                 text: "On it.",
               }),
-              user_message_uuid: opener === "own" ? prompt : opener,
+              user_message_uuid: openerUuid,
               user_message_uuids: [prompt],
             }),
           );
@@ -21609,7 +21640,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(nukoCallRun(harness.threadId, nukoCallArrival(), julio.runId), julio.runId);
         const created = yield* create.pipe(Effect.provideContext(tools));
         assert.isTrue(Result.isSuccess(created), "Julio's turn may create a Bot");
-        assert.deepEqual(yield* markReported.pipe(Effect.provideContext(tools)), { status: "pending" });
+        assert.deepEqual(yield* markReported.pipe(Effect.provideContext(tools)), {
+          status: "pending",
+        });
         yield* endTurn(1);
 
         const watch = yield* runTurn(2, "Watch update. Question cards PR #262: merged.", "own");
@@ -21631,6 +21664,94 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.deepEqual(yield* markReported.pipe(Effect.provideContext(tools)), {
           refused: "This turn could not be attested, so the mark cannot be checked.",
         });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  // nuko: Claude opens a wake turn by itself, folds Julio's next prompt into it, and names his
+  // prompt on a later message of that turn. The run's own message did not open the turn.
+  it.effect(
+    "keeps a run Claude folded into its own wake unattested though a later frame names it",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        const session = nukoOpenSession("provider-session-claude-wake");
+        // The gate's state is module-wide: leave nothing behind for the next test.
+        yield* Effect.addFinalizer(() => nukoSessionClosed(session));
+        const take = (runId: RunId, ordinal: number) =>
+          nukoTurnHanded(session, harness.threadId, harness.providerThread.id, ordinal).pipe(
+            Effect.andThen(nukoTurnTaken(harness.threadId, runId, ordinal)),
+          );
+        const credited = (runId: RunId) => nukoCallRun(harness.threadId, nukoCallArrival(), runId);
+
+        const first = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-status-echo-wake-1"),
+          text: "Run the build in the background.",
+          attachments: [],
+        });
+        yield* harness.runtime.startTurn(first);
+        yield* take(first.runId, 1);
+        yield* harness.offerAndWait(
+          requestingStatus("00000000-0000-4000-8000-000000003401", [harness.promptUuid(0)]),
+        );
+        yield* harness.offerAndWait(
+          messageStart("00000000-0000-4000-8000-000000003402", harness.promptUuid(0), [
+            harness.promptUuid(0),
+          ]),
+        );
+        assert.equal(credited(first.runId), first.runId, "its message opened the turn");
+        yield* Queue.offer(harness.sdkMessages, wakeTaskStarted);
+        yield* Queue.offer(harness.sdkMessages, wakeNotification);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+        yield* nukoProviderEndedTurn(session, harness.providerThread.id, 1);
+        yield* harness.offerAndWait(wakeTurnInit);
+        yield* harness.offerAndWait(wakeAssistant);
+        const second = {
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-status-echo-wake-2"),
+            text: "yes",
+            attachments: [],
+            providerTurnOrdinal: 2,
+          }),
+          runOrdinal: 2,
+        };
+        yield* harness.runtime.startTurn(second);
+        yield* take(second.runId, 2);
+        yield* harness.until(() => harness.offeredMessages.length === 2);
+        const folded = harness.promptUuid(1);
+        yield* harness.offerAndWait(
+          requestingStatus("00000000-0000-4000-8000-000000003403", [folded]),
+        );
+        yield* harness.offerAndWait(
+          messageStart("00000000-0000-4000-8000-000000003404", folded, [folded]),
+        );
+        assert.isNull(credited(second.runId), "the wake still works");
+        yield* Queue.offer(
+          harness.sdkMessages,
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000003405",
+            result: "Checks passed and the pull request is up to date.",
+          }),
+        );
+        yield* harness.awaitTerminal(2);
+        assert.isNull(credited(second.runId), "its message never opened a turn");
       }).pipe(
         Effect.scoped,
         Effect.provide(
