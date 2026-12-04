@@ -59,6 +59,7 @@ export const routineLaunchInput = (
     readonly builtIn?: string | undefined;
     readonly checklistParts?: ReadonlyArray<string> | undefined;
     readonly modelFallback?: string | undefined;
+    readonly structuredJsonOnly?: boolean | undefined;
   },
 ): ThreadLaunchService.ThreadLaunchInput => ({
   ...input,
@@ -75,6 +76,7 @@ export const routineLaunchInput = (
       builtIn: routine.builtIn,
       checklistParts: routine.checklistParts,
       modelFallback: routine.modelFallback,
+      structuredJsonOnly: routine.structuredJsonOnly,
     }),
   },
 });

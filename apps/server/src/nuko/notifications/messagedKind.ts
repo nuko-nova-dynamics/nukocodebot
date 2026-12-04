@@ -22,6 +22,8 @@ export const NUKO_MAINTENANCE_MESSAGE_PREFIX = "nuko-maintenance:";
 /** Starts the id of a wake whose turn's message only goes on Julio's list, such as a heartbeat's. */
 export const NUKO_LIST_ONLY_MESSAGE_PREFIX = "nuko-list-only:";
 
+const DREAM_WAKE_PREFIX = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:`;
+
 /**
  * Marks how a Bot's message notifies: a failed-night report, list only, urgent, or a reply to Julio.
  * It rides on the same command as `messagedAt`, so no client sees one without the other.
@@ -32,22 +34,26 @@ export const nukoMessagedKind = (
   urgent = false,
   /** Julio's own message joined the run after something else started it. */
   julioJoined = false,
-) => ({
-  nukoBotChain: {
-    messagedKind:
-      startedBy?.id.startsWith(NUKO_MAINTENANCE_MESSAGE_PREFIX) === true
-        ? ("failedNight" as const)
-        : null,
-    messagedListOnly:
-      startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true ? (true as const) : null,
-    messagedPriority: urgent
-      ? ("urgent" as const)
-      : julioJoined || (startedBy !== undefined && nukoIsJulioMessage(startedBy))
-        ? ("reply" as const)
-        : null,
-    messagePreview,
-  },
-});
+) => {
+  const isDreamWake = startedBy?.id.startsWith(DREAM_WAKE_PREFIX) === true;
+  return {
+    nukoBotChain: {
+      messagedKind:
+        startedBy?.id.startsWith(NUKO_MAINTENANCE_MESSAGE_PREFIX) === true
+          ? ("failedNight" as const)
+          : null,
+      messagedListOnly:
+        startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true ? (true as const) : null,
+      messagedPriority:
+        urgent && !isDreamWake
+          ? ("urgent" as const)
+          : julioJoined || (startedBy !== undefined && nukoIsJulioMessage(startedBy))
+            ? ("reply" as const)
+            : null,
+      messagePreview,
+    },
+  };
+};
 
 interface ShownText {
   readonly text: string;
@@ -141,7 +147,45 @@ export const nukoMessaged = Effect.fnUntraced(function* (
   runId: RunId,
   startedBy: OrchestrationV2ConversationMessage | undefined,
 ) {
-  const shown = yield* latestShownText(projectionStore, threadId, runId, startedBy).pipe(
+  // If this run is a restart continuation, inherit its root wake message so list-only wakes stay list-only.
+  let effectiveStartedBy = startedBy;
+  if (startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) !== true) {
+    const rootStartedBy = yield* projectionStore.getThreadRecords(threadId, ["runs"]).pipe(
+      Effect.flatMap(({ runs = [] }) => {
+        const visited = new Set<RunId>();
+        let current = runs.find((candidate) => candidate.id === runId);
+        let root = current;
+        while (
+          current?.restartContinuationOfRunId !== undefined &&
+          !visited.has(current.restartContinuationOfRunId) &&
+          visited.size < 20
+        ) {
+          visited.add(current.restartContinuationOfRunId);
+          const parent = runs.find(
+            (candidate) => candidate.id === current?.restartContinuationOfRunId,
+          );
+          if (parent === undefined) break;
+          root = parent;
+          current = parent;
+        }
+        if (root === undefined || root.id === runId) {
+          return Effect.succeed<OrchestrationV2ConversationMessage | undefined>(undefined);
+        }
+        return projectionStore
+          .getThreadRecords(threadId, ["messages"], {
+            messageIds: [root.userMessageId],
+          })
+          .pipe(
+            Effect.map(({ messages = [] }) => messages.find((m) => m.id === root.userMessageId)),
+          );
+      }),
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (rootStartedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true) {
+      effectiveStartedBy = rootStartedBy;
+    }
+  }
+  const shown = yield* latestShownText(projectionStore, threadId, runId, effectiveStartedBy).pipe(
     Effect.orElseSucceed(() => ({ text: undefined, urgent: false, lastAt: -Infinity })),
   );
   const julioJoined = yield* projectionStore
@@ -156,5 +200,10 @@ export const nukoMessaged = Effect.fnUntraced(function* (
       ),
       Effect.orElseSucceed(() => false),
     );
-  return nukoMessagedKind(startedBy, nukoStoredPreview(shown.text), shown.urgent, julioJoined);
+  return nukoMessagedKind(
+    effectiveStartedBy,
+    nukoStoredPreview(shown.text),
+    shown.urgent,
+    julioJoined,
+  );
 });

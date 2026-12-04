@@ -32,6 +32,11 @@ describe("nukoMessagedKind priority", () => {
     const steered = nukoMessagedKind(heartbeat, null, false, true).nukoBotChain;
     expect(steered.messagedPriority).toBe("reply");
     expect(steered.messagedListOnly).toBe(true);
+    // A nightly dream wake stays list-only even if the Bot tried to mark a message urgent.
+    const dreamWake = { id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:1` } as never;
+    const dreamMsg = nukoMessagedKind(dreamWake, null, true, false).nukoBotChain;
+    expect(dreamMsg.messagedListOnly).toBe(true);
+    expect(dreamMsg.messagedPriority).toBeNull();
   });
 });
 

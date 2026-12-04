@@ -203,6 +203,13 @@ const setup = Effect.fn("test.setupIdleCompaction")(function* (
       .pipe(
         Effect.map(({ messages }) => messages.filter((message) => message.text === "/compact")),
       ),
+    flushes: store
+      .getThreadRecords(threadId, ["messages"])
+      .pipe(
+        Effect.map(({ messages }) =>
+          messages.filter((message) => message.id.startsWith("pre-compact-flush:")),
+        ),
+      ),
   };
 });
 
@@ -271,15 +278,27 @@ it.effect("applies the 100,000 token Bot threshold during recovery", () =>
       usedTokens: 99_999,
       expiresInMs: minute,
     });
-    const atFloor = yield* setup({
-      id: "at-floor",
+    const atFloorFlush = yield* setup({
+      id: "at-floor-flush",
       bot: true,
       usedTokens: 100_000,
       expiresInMs: minute,
     });
-    yield* atFloor.start;
+    const atFloorTight = yield* setup({
+      id: "at-floor-tight",
+      bot: true,
+      usedTokens: 100_000,
+      expiresInMs: 30_000,
+    });
+    yield* atFloorFlush.start;
     yield* TestClock.adjust(1);
     assert.lengthOf(yield* below.compactions, 0);
-    assert.lengthOf(yield* atFloor.compactions, 1);
+    assert.lengthOf(yield* below.flushes, 0);
+    // With >= 45s cache margin, a Bot dispatches its silent pre-compaction flush first.
+    assert.lengthOf(yield* atFloorFlush.flushes, 1);
+    assert.lengthOf(yield* atFloorFlush.compactions, 0);
+    // With < 45s cache margin, a Bot goes straight to /compact while still warm.
+    assert.lengthOf(yield* atFloorTight.flushes, 0);
+    assert.lengthOf(yield* atFloorTight.compactions, 1);
   }).pipe(Effect.provide(layerTest)),
 );

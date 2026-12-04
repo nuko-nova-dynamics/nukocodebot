@@ -15,6 +15,7 @@ import * as PubSub from "effect/PubSub";
 import * as SqlClient from "effect/sql/SqlClient";
 import { FetchHttpClient } from "effect/http";
 
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
@@ -43,12 +44,20 @@ import { behestAccess, findBehestServer } from "../watchers/sources.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
+import {
+  DREAM_MANAGED_HOOKS_REASON,
+  DREAM_NEEDS_CLAUDE_REASON,
+  dreamLaunchParts,
+  ensureDreamTable,
+  findDreamRun,
+} from "../memory/dream.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { routineParts, stripWebhookData } from "./checklist.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
   activeOccurrences,
+  deleteRoutineOwner,
   ensureRoutineTables,
   findOccurrence,
   findRoutineOwner,
@@ -181,6 +190,7 @@ export const routineLaunches = Layer.effect(
     };
     const providers = yield* Effect.serviceOption(ProviderRegistry);
     yield* ensureRoutineTables(sql);
+    yield* ensureDreamTable(sql);
     yield* ensureMorningBriefTable(sql);
     yield* ensureVoiceCheckTable(sql);
     const files = Option.all({
@@ -347,22 +357,26 @@ export const routineLaunches = Layer.effect(
           ? []
           : routineParts(stripWebhookData(message.text));
       // A heartbeat runs on the model Settings name now, and sees the Bot's area as it is now.
+      // A dream run carries its server-assembled redacted snapshot and runs tool-free.
       const routine = Effect.fn("RoutineLaunch.routine")(function* (
         threadId: ThreadId,
         checklistParts: ReadonlyArray<string>,
+        dreamBuiltIn?: { readonly builtIn: string; readonly modelSelection: ModelSelection },
       ) {
         const parts =
-          owner.kind === "heartbeat" && bot !== null
-            ? yield* heartbeatLaunchParts({
-                sql,
-                projections,
-                projects,
-                botThreadId: owner.botThreadId,
-                botModel: bot.modelSelection,
-                taskId,
-                models,
-              })
-            : null;
+          dreamBuiltIn !== undefined
+            ? dreamBuiltIn
+            : owner.kind === "heartbeat" && bot !== null
+              ? yield* heartbeatLaunchParts({
+                  sql,
+                  projections,
+                  projects,
+                  botThreadId: owner.botThreadId,
+                  botModel: bot.modelSelection,
+                  taskId,
+                  models,
+                })
+              : null;
         // A routine's own model that its provider no longer offers runs on the Bot's instead.
         const fallback =
           parts === null && owner.ownModel !== false && bot !== null && Option.isSome(providers)
@@ -376,11 +390,20 @@ export const routineLaunches = Layer.effect(
           parts?.modelSelection ??
           fallback?.modelSelection ??
           (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
-        // Marked before the run starts and kept after the routine is gone: the mail stays with it.
-        if (brief || voice) {
+        // Marked before the run starts and kept after the routine is gone: brief/voice/dream stay tool-free.
+        if (owner.kind === "dream") {
+          yield* markToolFreeThread(sql, threadId, taskId, modelSelection.instanceId).pipe(
+            Effect.mapError((cause) =>
+              refused(
+                input,
+                `Could not enforce tool-free isolation for the nightly dream run: ${cause.message}`,
+              ),
+            ),
+          );
+        } else if (brief || voice) {
           yield* markToolFreeThread(sql, threadId, taskId, modelSelection.instanceId).pipe(
             Effect.catchCause((cause) =>
-              Effect.logWarning("Could not mark a run that reads Julio's mail as tool-free.", {
+              Effect.logWarning("Could not mark a read-only routine run as tool-free.", {
                 cause,
               }),
             ),
@@ -400,6 +423,7 @@ export const routineLaunches = Layer.effect(
             builtIn: parts?.builtIn,
             checklistParts,
             modelFallback: fallback?.note,
+            structuredJsonOnly: owner.kind === "dream",
           },
         );
         if (parts !== null) return { ...launch, modelSelection: parts.modelSelection };
@@ -415,12 +439,60 @@ export const routineLaunches = Layer.effect(
           : launch;
       });
 
-      // Same command, same occurrence: a replayed launch reuses its worker thread.
+      const isDreamModelOnClaude = (selection: ModelSelection) =>
+        Option.isNone(providers)
+          ? Effect.succeed(false)
+          : providers.value.getProviders.pipe(
+              Effect.map((list) => nukoBriefReadsMail(list, selection)),
+            );
+
+      const resolveDreamModel = Effect.gen(function* () {
+        const providerList = Option.isNone(providers) ? [] : yield* providers.value.getProviders;
+        const fallback =
+          owner.ownModel !== false && bot !== null && Option.isSome(providers)
+            ? nukoRoutineModelFallback(providerList, input.modelSelection, bot.modelSelection)
+            : null;
+        const selection =
+          fallback?.modelSelection ??
+          (owner.ownModel === false && nukoIsBot(bot) ? bot.modelSelection : input.modelSelection);
+        const onClaude = Option.isSome(providers) && nukoBriefReadsMail(providerList, selection);
+        return { modelSelection: selection, onClaude };
+      });
+
+      // Same command, same occurrence: a replayed launch reuses its worker thread and persisted dream snapshot.
       const recorded = yield* findOccurrence(sql, input.commandId);
       if (recorded?.state === "skipped") {
         return yield* refused(input, recorded.skipReason ?? "This run was skipped.");
       }
       if (recorded?.threadId != null) {
+        if (owner.kind === "dream") {
+          const persisted = yield* findDreamRun(sql, input.commandId);
+          if (
+            persisted === null ||
+            persisted.skipReason !== null ||
+            persisted.builtInText === null ||
+            persisted.modelSelection === null
+          ) {
+            return yield* refused(
+              input,
+              persisted?.skipReason ?? "Dream launch snapshot is missing.",
+            );
+          }
+          if (!(yield* isDreamModelOnClaude(persisted.modelSelection))) {
+            return yield* refused(input, DREAM_NEEDS_CLAUDE_REASON);
+          }
+          if (yield* managedHooks) {
+            return yield* refused(input, DREAM_MANAGED_HOOKS_REASON);
+          }
+          return yield* routine(
+            recorded.threadId,
+            recorded.checklistParts ?? defaultChecklistParts,
+            {
+              builtIn: persisted.builtInText,
+              modelSelection: persisted.modelSelection,
+            },
+          );
+        }
         return yield* routine(recorded.threadId, recorded.checklistParts ?? defaultChecklistParts);
       }
 
@@ -450,8 +522,45 @@ export const routineLaunches = Layer.effect(
         }
       }
 
+      // Tool-isolation and activity gate for nightly dream runs: skip cleanly with zero LLM cost.
+      const dreamPrepared =
+        owner.kind === "dream" && bot !== null
+          ? yield* resolveDreamModel.pipe(
+              Effect.flatMap(({ modelSelection, onClaude }) =>
+                dreamLaunchParts({
+                  sql,
+                  projections,
+                  botThreadId: owner.botThreadId,
+                  modelSelection,
+                  taskId,
+                  occurrenceId: input.commandId,
+                  onClaude,
+                  managedHooks,
+                }),
+              ),
+            )
+          : null;
+      if (dreamPrepared !== null && "skipReason" in dreamPrepared) {
+        return yield* skip(input, owner, startedAt, dreamPrepared.skipReason);
+      }
+
       // Chosen here and stored first, so clients know the worker before it can finish.
       const threadId = ThreadId.make(yield* random.uuidV4().pipe(Effect.orDie));
+      if (owner.kind === "dream" && dreamPrepared !== null) {
+        yield* markToolFreeThread(
+          sql,
+          threadId,
+          taskId,
+          dreamPrepared.modelSelection.instanceId,
+        ).pipe(
+          Effect.mapError((cause) =>
+            refused(
+              input,
+              `Could not enforce tool-free isolation for the nightly dream run: ${cause.message}`,
+            ),
+          ),
+        );
+      }
       yield* insertOccurrence(sql, {
         occurrenceId: input.commandId,
         taskId,
@@ -462,7 +571,7 @@ export const routineLaunches = Layer.effect(
         checklistParts: defaultChecklistParts,
       });
       yield* PubSub.publish(events.changed, undefined);
-      return yield* routine(threadId, defaultChecklistParts);
+      return yield* routine(threadId, defaultChecklistParts, dreamPrepared ?? undefined);
     });
 
     return ThreadLaunchService.ThreadLaunchService.of({
@@ -556,6 +665,36 @@ export const routineScheduledTasks = <E, R, E2, R2>(
               return result;
             }),
           );
+        }),
+        delete: Effect.fn("RoutineTasks.delete")(function* (input) {
+          return yield* events.lock.withPermit(
+            Effect.gen(function* () {
+              const result = yield* base.delete(input);
+              yield* deleteRoutineOwner(sql, input.id).pipe(Effect.ignoreCause({ log: true }));
+              yield* PubSub.publish(events.changed, undefined);
+              return result;
+            }),
+          );
+        }),
+        runNow: Effect.fn("RoutineTasks.runNow")(function* (input) {
+          // A Bot cannot trigger its paused nightly dream via run_scheduled_task_now before the user opts in.
+          const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+          if (Option.isSome(scope) && scope.value.thread !== undefined) {
+            const owner = yield* findRoutineOwner(sql, input.id).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (owner?.kind === "dream") {
+              const { tasks } = yield* base.list();
+              const task = tasks.find((candidate) => candidate.id === input.id);
+              if (task !== undefined && !task.enabled) {
+                return yield* new ScheduledTaskError({
+                  message: "Only the user can run or enable a Bot's paused nightly dream routine.",
+                  taskId: owner.taskId,
+                });
+              }
+            }
+          }
+          return yield* base.runNow(input);
         }),
       });
     }),

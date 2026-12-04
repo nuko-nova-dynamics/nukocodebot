@@ -88,6 +88,7 @@ export class BotMemory extends Context.Service<
       caller: ThreadId,
       text: string,
       reason: string,
+      options?: { readonly ownOnly?: boolean },
     ) => Effect.Effect<ForgetReceipt, BankDenied>;
   }
 >()("t3/nuko/memory/BotMemory") {}
@@ -350,6 +351,7 @@ export function make(
     caller: ThreadId,
     text: string,
     reason: string,
+    options?: { readonly ownOnly?: boolean },
   ) {
     yield* authorize(caller);
     if (holdsSecret(text) || holdsSecret(reason)) {
@@ -357,9 +359,10 @@ export function make(
         message: "Memory is not searched with text that looks like a credential.",
       });
     }
+    const scopes = options?.ownOnly === true ? (["own"] as const) : (["own", "shared"] as const);
     const results = yield* Effect.forEach(
       retirers.flatMap(({ name, retire }) =>
-        (["own", "shared"] as const).map((memory) =>
+        scopes.map((memory) =>
           retire(caller, memory, text, reason).pipe(
             Effect.map((result) => ({ name, memory, result })),
           ),
@@ -369,7 +372,7 @@ export function make(
       { concurrency: "unbounded" },
     );
     if (results.some(({ result }) => result.retired.length > 0)) {
-      invalidateTurnRecallCache(caller, "both");
+      invalidateTurnRecallCache(caller, options?.ownOnly === true ? "own" : "both");
     }
     return {
       forgotten: results.flatMap(({ name, memory, result }) =>

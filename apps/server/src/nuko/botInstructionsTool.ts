@@ -35,6 +35,7 @@ import {
   nukoInstructionsRemoval,
   nukoRemovesMost,
 } from "./instructionsChange.ts";
+import { nukoGuardDreamPreferencesChange } from "./memory/dream.ts";
 
 const Edit = Schema.Struct({
   oldText: Schema.String.check(
@@ -243,6 +244,7 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
     const change = changedText(input, current);
     if ("error" in change) return yield* failure(change.error);
     const next = change.text;
+    yield* nukoGuardDreamPreferencesChange(callerId, current, next, input.forAllBots === true);
     if (next === current) {
       return {
         instructions: current,
@@ -300,6 +302,14 @@ export const nukoBotInstructionsAction = Effect.fn("Nuko.botInstructions")(funct
   if (restored === null) {
     return yield* failure(`No version ${input.version}. List them with action versions.`);
   }
+  const currentForRestore = yield* files.fileSystem.readFileString(preferencesPath).pipe(
+    Effect.catchTags({
+      PlatformError: (error) =>
+        error.reason._tag === "NotFound" ? Effect.succeed("") : Effect.fail(error),
+    }),
+    Effect.mapError(unreadable),
+  );
+  yield* nukoGuardDreamPreferencesChange(callerId, currentForRestore, restored, false);
   const before =
     (yield* nukoStorePreferences(files, preferencesPath, restored).pipe(
       Effect.mapError(unreadable),

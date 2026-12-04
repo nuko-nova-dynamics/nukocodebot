@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  dreamSaveInput,
   heartbeatSaveInput,
   routineLastSkip,
   routineRunHelp,
@@ -70,18 +71,27 @@ export function BotRoutinesSection(props: {
   );
   const routines = routinesForBot(live.data, props.botRef.threadId);
   const heartbeat = live.data === null ? null : heartbeatSaveInput(props.botRef.threadId, routines);
+  const dream = live.data === null ? null : dreamSaveInput(props.botRef.threadId, routines);
   const save = useAtomCommand(routineEnvironment.save, {
     label: "routine save",
     reportFailure: false,
   });
-  const [turningOn, setTurningOn] = useState(false);
+  const [turningOn, setTurningOn] = useState<"heartbeat" | "dream" | null>(null);
   const turnOnHeartbeat = async () => {
-    if (heartbeat === null || turningOn) return;
+    if (heartbeat === null || turningOn !== null) return;
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
-    setTurningOn(true);
+    setTurningOn("heartbeat");
     const result = await save({ environmentId, input: heartbeat });
-    setTurningOn(false);
+    setTurningOn(null);
     alertOnFailure(gt`Could not turn on the heartbeat`, result);
+  };
+  const turnOnDream = async () => {
+    if (dream === null || turningOn !== null) return;
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    setTurningOn("dream");
+    const result = await save({ environmentId, input: dream });
+    setTurningOn(null);
+    alertOnFailure(gt`Could not turn on the nightly dream`, result);
   };
   const focus = useNukoRoutineFocus(props.botRef);
   const focusedId = focus?.routineId ?? null;
@@ -191,8 +201,25 @@ export function BotRoutinesSection(props: {
               size="compact"
               tone="secondary"
               label={gt`Turn on heartbeat`}
-              disabled={turningOn}
+              disabled={turningOn !== null}
               onPress={() => void turnOnHeartbeat()}
+            />
+          </View>
+        ) : null}
+        {canSave && dream !== null ? (
+          <View className="gap-2 border-t border-separator p-4">
+            <Text textRole="footnote" className="text-foreground-muted">
+              <T>
+                A read-only nightly review of recent chats that proposes memory updates when enough
+                changed.
+              </T>
+            </Text>
+            <Button
+              size="compact"
+              tone="secondary"
+              label={gt`Turn on nightly dream`}
+              disabled={turningOn !== null}
+              onPress={() => void turnOnDream()}
             />
           </View>
         ) : null}

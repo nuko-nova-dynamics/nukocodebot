@@ -1,7 +1,4 @@
 import {
-  CommandId,
-  IDLE_COMPACTION_TEXT,
-  MessageId,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   type RunId,
@@ -18,7 +15,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { nukoBotWakeRun } from "../nuko/botCompaction.ts"; // nuko:
+import { loadNukoCompactionState } from "../nuko/botCompaction.ts"; // nuko:
 
 /**
  * Beta: when a run completes on a Claude instance set to compact before the
@@ -31,8 +28,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
 
-  // nuko: a Bot's deadline from its last turn that was not a wake, kept while wake turns run.
-  const deadlines = new Map<ThreadId, number>();
+  const nuko = yield* loadNukoCompactionState; // nuko:
 
   const compactWhenDue = Effect.fn("IdleCompactionService.compactWhenDue")(
     function* (threadId: ThreadId, completedRunId: RunId, inheritedDeadlineMs?: number) {
@@ -105,28 +101,18 @@ export const make = Effect.gen(function* () {
           continue;
         }
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        const window = idleCompactionWindow(records, nowMs);
+        const window = yield* nuko.resolveWindow(
+          records,
+          nowMs,
+          idleCompactionWindow(records, nowMs),
+        ); // nuko:
         if (window?.runId !== runId) return;
-        deadlineMs = Math.min(deadlineMs ?? window.startMs, window.startMs);
-        deadlines.set(threadId, deadlineMs);
+        deadlineMs = yield* nuko.keepDeadline(threadId, deadlineMs, window.startMs); // nuko:
         if (nowMs < deadlineMs) {
           yield* Effect.sleep(Duration.millis(deadlineMs - nowMs));
           continue;
         }
-        deadlines.delete(threadId);
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          // One compaction per completed run, even across duplicate events.
-          commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
-          messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
-          threadId,
-          text: IDLE_COMPACTION_TEXT,
-          attachments: [],
-          createdBy: "agent",
-          creationSource: "server",
-          idleCompaction: "beforeCacheExpires",
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* nuko.dispatchNext(orchestrator.dispatch, records, runId, window, nowMs); // nuko:
         return;
       }
     },
@@ -140,24 +126,12 @@ export const make = Effect.gen(function* () {
     // Keyed by thread: a newer completed run replaces the waiting timer.
     const timers = yield* FiberMap.make<ThreadId>();
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-        event.type === "run.updated" && event.payload.status === "completed"
-          ? nukoBotWakeRun(projections, event.threadId, event.payload).pipe(
-              // nuko: a wake turn's end checks the kept deadline at once instead of restarting it.
-              Effect.flatMap((wake) => {
-                if (!wake) deadlines.delete(event.threadId);
-                return FiberMap.run(
-                  timers,
-                  event.threadId,
-                  compactWhenDue(
-                    event.threadId,
-                    event.payload.id,
-                    wake ? deadlines.get(event.threadId) : undefined,
-                  ),
-                );
-              }),
-            )
-          : Effect.void,
+      Stream.runForEach(
+        orchestrator.streamDomainEvents,
+        (event) =>
+          nuko.handleRunEvent(projections, event, (threadId, runId, inheritedDeadlineMs) =>
+            FiberMap.run(timers, threadId, compactWhenDue(threadId, runId, inheritedDeadlineMs)),
+          ), // nuko:
       ),
     );
     // nuko: Recovery arms the same timer as a live completion, so a restart no longer skips them.

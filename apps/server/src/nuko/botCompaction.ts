@@ -1,8 +1,26 @@
-import { nukoIsBot } from "@t3tools/contracts";
-import type { MessageId, OrchestrationV2AppThread, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  IDLE_COMPACTION_TEXT,
+  isListedThreadLineage,
+  MessageId,
+  nukoIsBot,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  OrchestratorMcpFailure,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import type { IdleCompactionRecords } from "../orchestration-v2/IdleCompaction.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 
 // Claude Code reads text after `/compact` as instructions for its summary. The stored message
 // stays `/compact`, so every client and query that matches it exactly keeps seeing a compaction;
@@ -52,11 +70,187 @@ export const nukoIdleCompactionMinTokens = (
   upstreamMinTokens: number,
 ): number => (nukoIsBot(thread, true) ? NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS : upstreamMinTokens);
 
+/** Silent pre-compaction memory flush prompt sent once before idle compaction on a Bot thread. */
+export const NUKO_PRE_COMPACTION_FLUSH_TEXT = `[Pre-compaction memory flush, from Nuko]
+This chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Julio. When done, reply FLUSHED.`;
+
+/** Minimum remaining prompt-cache TTL required to run a silent flush turn before `/compact`. */
+const NUKO_PRE_COMPACTION_MIN_MARGIN_MS = 45_000;
+
+const PRE_COMPACT_FLUSH_PREFIX = "pre-compact-flush:";
+const IDLE_COMPACT_PREFIX = "idle-compact:";
+const DREAM_LIST_ONLY_WAKE_PREFIX = "nuko-list-only:routine-wake:dream:";
+
+export const isServerPreCompactionFlushMessage = (message: {
+  readonly id: string;
+  readonly text: string;
+  readonly createdBy: string;
+  readonly creationSource: string;
+}): boolean =>
+  message.createdBy === "agent" &&
+  message.creationSource === "server" &&
+  message.id.startsWith(PRE_COMPACT_FLUSH_PREFIX) &&
+  message.text.trim() === NUKO_PRE_COMPACTION_FLUSH_TEXT;
+
 /**
- * Whether a run was a Bot's turn on a server wake. Its end keeps the idle-compaction deadline
- * already set; Julio's turns set a new one.
+ * Blocks `send_to_user` during a server-attested pre-compaction flush turn (including continuations),
+ * and downgrades `urgent` to list-only during a nightly dream wake turn.
  */
-export const nukoBotWakeRun = Effect.fn("Nuko.botWakeRun")(
+export const nukoGuardSendToUser = Effect.gen(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const threadId = scope.thread?.threadId;
+  if (threadId === undefined) return { suppressUrgent: false };
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+  const activeRunId = shell?.activeRunId ?? null;
+  if (activeRunId === null) return { suppressUrgent: false };
+  const { runs = [] } = yield* threads
+    .getThreadRecords(threadId, ["runs"])
+    .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+  const chainIds: Array<RunId> = [];
+  const visited = new Set<RunId>();
+  let currentId: RunId | undefined = activeRunId;
+  while (currentId !== undefined && !visited.has(currentId) && chainIds.length < 20) {
+    visited.add(currentId);
+    chainIds.push(currentId);
+    const run = runs.find((candidate) => candidate.id === currentId);
+    currentId = run?.restartContinuationOfRunId;
+  }
+  const { messages = [] } = yield* threads
+    .getThreadRecords(threadId, ["messages"], { messageRunIds: chainIds, messageRoles: ["user"] })
+    .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+  if (messages.some(isServerPreCompactionFlushMessage)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Pre-compaction memory flush turns are silent and cannot message the user.",
+    });
+  }
+  const suppressUrgent = messages.some(
+    (msg) =>
+      msg.createdBy === "agent" &&
+      msg.creationSource === "server" &&
+      msg.id.startsWith(DREAM_LIST_ONLY_WAKE_PREFIX),
+  );
+  return { suppressUrgent };
+});
+
+/**
+ * Drops a stale idle compaction or pre-compaction flush dispatch if the thread is no longer idle
+ * or another run has landed since the completed run the timer targeted.
+ */
+export const nukoShouldDropMaintenanceDispatch = (
+  command: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+    readonly createdBy: string;
+    readonly creationSource: string;
+    readonly idleCompaction?: string | undefined;
+  },
+  projection: {
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly messages: ReadonlyArray<{ readonly id: MessageId }>;
+  },
+  isActiveRun: (run: OrchestrationV2Run) => boolean,
+): boolean => {
+  const isFlush =
+    command.createdBy === "agent" &&
+    command.creationSource === "server" &&
+    command.messageId.startsWith(`${PRE_COMPACT_FLUSH_PREFIX}${command.threadId}:`);
+  const isCompact =
+    command.idleCompaction === "beforeCacheExpires" &&
+    command.messageId.startsWith(`${IDLE_COMPACT_PREFIX}${command.threadId}:`);
+  if (!isFlush && !isCompact) return false;
+
+  const busy = projection.runs.some(
+    (run) =>
+      run.status === "queued" ||
+      isActiveRun(run) ||
+      (run.delegatedCompletion?.disposition === "open" &&
+        run.delegatedCompletion.delivery !== null &&
+        !projection.messages.some(
+          (message) => message.id === run.delegatedCompletion?.delivery?.messageId,
+        )),
+  );
+  if (busy) return true;
+
+  const prefix = `${isFlush ? PRE_COMPACT_FLUSH_PREFIX : IDLE_COMPACT_PREFIX}${command.threadId}:`;
+  const expectedRunId = command.messageId.slice(prefix.length);
+  const latestRun = projection.runs
+    .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
+    .reduce<OrchestrationV2Run | undefined>(
+      (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+      undefined,
+    );
+  return latestRun === undefined || latestRun.id !== expectedRunId;
+};
+
+/**
+ * Decides whether a due idle compaction dispatches a silent pre-compaction memory flush first
+ * (for a Bot thread that has not flushed in this idle spell and still has enough cache margin)
+ * or proceeds directly to `/compact`.
+ */
+export const nukoCompactionCommand = (input: {
+  readonly thread: Pick<OrchestrationV2AppThread, "id" | "botConfig" | "lineage">;
+  readonly runId: RunId;
+  readonly latestUserMessage?:
+    | {
+        readonly id: string;
+        readonly text: string;
+        readonly createdBy: string;
+        readonly creationSource: string;
+      }
+    | undefined;
+  readonly windowEndMs: number;
+  readonly nowMs: number;
+  readonly alreadyFlushed: boolean;
+}) => {
+  const alreadyFlushMessage =
+    input.latestUserMessage !== undefined &&
+    isServerPreCompactionFlushMessage(input.latestUserMessage);
+  const shouldFlush =
+    nukoIsBot(input.thread, true) &&
+    !input.alreadyFlushed &&
+    !alreadyFlushMessage &&
+    input.windowEndMs - input.nowMs >= NUKO_PRE_COMPACTION_MIN_MARGIN_MS;
+  if (shouldFlush) {
+    return {
+      kind: "flush" as const,
+      command: {
+        type: "message.dispatch" as const,
+        commandId: CommandId.make(
+          `server:${PRE_COMPACT_FLUSH_PREFIX}${input.thread.id}:${input.runId}`,
+        ),
+        messageId: MessageId.make(`${PRE_COMPACT_FLUSH_PREFIX}${input.thread.id}:${input.runId}`),
+        threadId: input.thread.id,
+        text: NUKO_PRE_COMPACTION_FLUSH_TEXT,
+        attachments: [],
+        createdBy: "agent" as const,
+        creationSource: "server" as const,
+        dispatchMode: { type: "start_immediately" as const },
+      },
+    };
+  }
+  return {
+    kind: "compact" as const,
+    command: {
+      type: "message.dispatch" as const,
+      // One compaction per completed run, even across duplicate events.
+      commandId: CommandId.make(`server:${IDLE_COMPACT_PREFIX}${input.thread.id}:${input.runId}`),
+      messageId: MessageId.make(`${IDLE_COMPACT_PREFIX}${input.thread.id}:${input.runId}`),
+      threadId: input.thread.id,
+      text: IDLE_COMPACTION_TEXT,
+      attachments: [],
+      createdBy: "agent" as const,
+      creationSource: "server" as const,
+      idleCompaction: "beforeCacheExpires" as const,
+      dispatchMode: { type: "start_immediately" as const },
+    },
+  };
+};
+
+type BotRunKind = "normal" | "wake" | "flush";
+
+const classifyBotRun = Effect.fn("Nuko.classifyBotRun")(
   function* (
     projections: Pick<
       ProjectionStore.ProjectionStoreV2["Service"],
@@ -65,13 +259,519 @@ export const nukoBotWakeRun = Effect.fn("Nuko.botWakeRun")(
     threadId: ThreadId,
     run: { readonly id: RunId; readonly userMessageId: MessageId },
   ) {
-    if (!nukoIsBot(yield* projections.getThread(threadId), true)) return false;
+    if (!nukoIsBot(yield* projections.getThread(threadId), true)) return "normal" as BotRunKind;
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageRunIds: [run.id],
       messageRoles: ["user"],
     });
     const message = messages.find((candidate) => candidate.id === run.userMessageId);
-    return message?.creationSource === "server" && message.notification !== undefined;
+    if (message === undefined) return "normal" as BotRunKind;
+    if (isServerPreCompactionFlushMessage(message)) return "flush" as BotRunKind;
+    if (message.creationSource === "server" && message.notification !== undefined)
+      return "wake" as BotRunKind;
+    return "normal" as BotRunKind;
   },
-  Effect.orElseSucceed(() => false),
+  Effect.orElseSucceed((): BotRunKind => "normal"),
 );
+
+interface CompactionWindow {
+  readonly runId: RunId;
+  readonly startMs: number;
+  readonly endMs: number;
+}
+
+interface ThreadCompactionState {
+  deadlineMs?: number | undefined;
+  lastKnownEndMs?: number | undefined;
+  flushedForSpell: boolean;
+  pendingFlushMessageId?: MessageId | undefined;
+  preFlushRunId?: RunId | undefined;
+  /** The normal user run that opened this idle spell; a newer normal run resets saved deadlines. */
+  spellRunId?: RunId | undefined;
+}
+
+interface CompactionStateRow {
+  readonly thread_id: string;
+  readonly deadline_ms: number | null;
+  readonly last_known_end_ms: number | null;
+  readonly flushed_for_spell: number;
+  readonly pending_flush_message_id: string | null;
+  readonly pre_flush_run_id: string | null;
+  readonly spell_run_id: string | null;
+}
+
+export const ensureCompactionStateTable = Effect.fn("Nuko.ensureCompactionStateTable")(function* (
+  sql: SqlClient.SqlClient,
+) {
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_compaction_state (
+      thread_id TEXT PRIMARY KEY,
+      deadline_ms INTEGER,
+      last_known_end_ms INTEGER,
+      flushed_for_spell INTEGER NOT NULL DEFAULT 0,
+      pending_flush_message_id TEXT,
+      pre_flush_run_id TEXT,
+      spell_run_id TEXT
+    )
+  `;
+  const cols = new Set(
+    (yield* sql<{ name: string }>`PRAGMA table_info(nuko_compaction_state)`).map((c) => c.name),
+  );
+  if (!cols.has("spell_run_id")) {
+    yield* sql.unsafe("ALTER TABLE nuko_compaction_state ADD COLUMN spell_run_id TEXT");
+  }
+});
+
+const isPostFlushFallbackSafe = (records: IdleCompactionRecords, nowMs: number) => {
+  const {
+    thread,
+    runs,
+    messages,
+    providerThreads,
+    providerTurns,
+    runtimeRequests,
+    turnItems,
+    contextTransfers,
+  } = records;
+  if (thread.deletedAt !== null || thread.archivedAt !== null) return null;
+  if (thread.settledAt !== null || thread.settledOverride === "settled") return null;
+  if (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) {
+    return null;
+  }
+  if (!isListedThreadLineage(thread.lineage)) return null;
+  const latestRun = runs
+    .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
+    .reduce<(typeof runs)[number] | null>(
+      (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
+      null,
+    );
+  if (
+    latestRun === null ||
+    (latestRun.status !== "completed" &&
+      latestRun.status !== "failed" &&
+      latestRun.status !== "cancelled" &&
+      latestRun.status !== "interrupted")
+  ) {
+    return null;
+  }
+  const latestMessage = messages.find((candidate) => candidate.id === latestRun.userMessageId);
+  if (latestMessage === undefined || !isServerPreCompactionFlushMessage(latestMessage)) return null;
+  if (
+    runtimeRequests.some((request) => request.status === "pending") ||
+    contextTransfers.some(
+      (transfer) =>
+        transfer.type === "merge_back" &&
+        transfer.targetThreadId === thread.id &&
+        transfer.status === "pending",
+    ) ||
+    derivePendingBackgroundWork({
+      latestRun,
+      runs,
+      providerThreads,
+      turnItems: turnItems.filter(
+        (item) => item.type !== "subagent" || item.origin !== "app_owned",
+      ),
+      activeProviderThreadId: thread.activeProviderThreadId,
+    }).length > 0
+  ) {
+    return null;
+  }
+  const providerThread = providerThreads.find(
+    (candidate) => candidate.id === thread.activeProviderThreadId,
+  );
+  if (
+    providerThread?.driver !== "claudeAgent" ||
+    providerThread.id !== latestRun.providerThreadId ||
+    providerThread.providerInstanceId !== thread.providerInstanceId ||
+    latestRun.providerInstanceId !== thread.providerInstanceId
+  ) {
+    return null;
+  }
+  const usages = providerTurns
+    .filter((turn) => turn.providerThreadId === providerThread.id && turn.tokenUsage !== undefined)
+    .map((turn) => turn.tokenUsage!)
+    .toSorted((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+  if ((usages[0]?.usedTokens ?? 0) < NUKO_BOT_IDLE_COMPACTION_MIN_TOKENS) return null;
+  return latestRun;
+};
+
+/**
+ * Encapsulates Nuko's Bot idle-compaction lifecycle (kept wake deadlines, once-per-idle-spell
+ * pre-compaction flush, and fallback to `/compact` when a flush fails or omits cache expiry)
+ * backed by `nuko_compaction_state` when SQLite is present so restarts do not strand compaction.
+ */
+function makeNukoCompactionState(
+  sql?: SqlClient.SqlClient,
+  initial?: ReadonlyMap<ThreadId, ThreadCompactionState>,
+) {
+  const states = new Map<ThreadId, ThreadCompactionState>(initial);
+
+  const getOrCreate = (threadId: ThreadId): ThreadCompactionState => {
+    let state = states.get(threadId);
+    if (state === undefined) {
+      state = { flushedForSpell: false };
+      states.set(threadId, state);
+    }
+    return state;
+  };
+
+  const persist = (threadId: ThreadId, state: ThreadCompactionState) =>
+    sql === undefined
+      ? Effect.void
+      : sql`
+          INSERT INTO nuko_compaction_state (
+            thread_id,
+            deadline_ms,
+            last_known_end_ms,
+            flushed_for_spell,
+            pending_flush_message_id,
+            pre_flush_run_id,
+            spell_run_id
+          ) VALUES (
+            ${threadId},
+            ${state.deadlineMs ?? null},
+            ${state.lastKnownEndMs ?? null},
+            ${state.flushedForSpell ? 1 : 0},
+            ${state.pendingFlushMessageId ?? null},
+            ${state.preFlushRunId ?? null},
+            ${state.spellRunId ?? null}
+          )
+          ON CONFLICT (thread_id) DO UPDATE SET
+            deadline_ms = excluded.deadline_ms,
+            last_known_end_ms = excluded.last_known_end_ms,
+            flushed_for_spell = excluded.flushed_for_spell,
+            pending_flush_message_id = excluded.pending_flush_message_id,
+            pre_flush_run_id = excluded.pre_flush_run_id,
+            spell_run_id = excluded.spell_run_id
+        `.pipe(Effect.asVoid, Effect.ignore);
+
+  const clear = (threadId: ThreadId) => {
+    states.delete(threadId);
+    return sql === undefined
+      ? Effect.void
+      : sql`DELETE FROM nuko_compaction_state WHERE thread_id = ${threadId}`.pipe(
+          Effect.asVoid,
+          Effect.ignore,
+        );
+  };
+
+  const latestNormalCompletedRunId = (threadId: ThreadId) =>
+    sql === undefined
+      ? Effect.succeed<RunId | null>(null)
+      : sql<{ readonly run_id: string }>`
+          SELECT r.run_id
+          FROM orchestration_v2_projection_runs r
+          JOIN orchestration_v2_projection_messages m
+            ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
+          WHERE r.thread_id = ${threadId}
+            AND r.status = 'completed'
+            AND NOT (
+              json_extract(m.payload_json, '$.creationSource') = 'server'
+              AND (
+                json_extract(m.payload_json, '$.notification') IS NOT NULL
+                OR m.message_id LIKE 'pre-compact-flush:%'
+              )
+            )
+          ORDER BY r.ordinal DESC
+          LIMIT 1
+        `.pipe(
+          Effect.map((rows) => (rows[0]?.run_id === undefined ? null : (rows[0].run_id as RunId))),
+          Effect.orElseSucceed(() => null),
+        );
+
+  return {
+    /** Keeps the last known cache expiry for Bots and recovers post-flush `/compact` while warm. */
+    resolveWindow(
+      records: IdleCompactionRecords,
+      nowMs: number,
+      upstreamWindow: CompactionWindow | null,
+    ): Effect.Effect<CompactionWindow | null> {
+      const threadId = records.thread.id;
+      if (!nukoIsBot(records.thread, true)) return Effect.succeed(upstreamWindow);
+      return Effect.gen(function* () {
+        const latestRun = records.runs
+          .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
+          .reduce<(typeof records.runs)[number] | undefined>(
+            (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
+            undefined,
+          );
+        const latestMessage = records.messages.find(
+          (candidate) => candidate.id === latestRun?.userMessageId,
+        );
+        const latestIsFlush =
+          latestMessage !== undefined && isServerPreCompactionFlushMessage(latestMessage);
+        const latestIsWake =
+          latestMessage !== undefined &&
+          latestMessage.creationSource === "server" &&
+          latestMessage.notification !== undefined;
+
+        const observedNormalRunId =
+          latestRun !== undefined && !latestIsWake && !latestIsFlush
+            ? latestRun.id
+            : yield* latestNormalCompletedRunId(threadId);
+
+        if (upstreamWindow !== null) {
+          const existing = states.get(threadId);
+          // A newer regular user turn opens a fresh idle spell even if a wake followed it before
+          // shutdown or an earlier timer took over the newer run.
+          if (
+            observedNormalRunId !== null &&
+            existing !== undefined &&
+            existing.spellRunId !== observedNormalRunId
+          ) {
+            const fresh: ThreadCompactionState = {
+              flushedForSpell: false,
+              lastKnownEndMs: upstreamWindow.endMs,
+              spellRunId: observedNormalRunId,
+            };
+            states.set(threadId, fresh);
+            yield* persist(threadId, fresh);
+            return upstreamWindow;
+          }
+          const entry = getOrCreate(threadId);
+          entry.lastKnownEndMs = upstreamWindow.endMs;
+          if (observedNormalRunId !== null && entry.spellRunId === undefined) {
+            entry.spellRunId = observedNormalRunId;
+          }
+          if (latestIsFlush) {
+            entry.flushedForSpell = true;
+          }
+          yield* persist(threadId, entry);
+          return upstreamWindow;
+        }
+        const state = states.get(threadId);
+        if (state === undefined || state.lastKnownEndMs === undefined) {
+          return null;
+        }
+        if (!state.flushedForSpell && !latestIsFlush) {
+          return null;
+        }
+        if (nowMs >= state.lastKnownEndMs) {
+          yield* clear(threadId);
+          return null;
+        }
+        const flushRun = isPostFlushFallbackSafe(records, nowMs);
+        if (flushRun === null) return null;
+        return {
+          runId: flushRun.id,
+          startMs: state.deadlineMs ?? nowMs,
+          endMs: state.lastKnownEndMs,
+        };
+      });
+    },
+
+    /** Records and returns the earliest deadline kept across wake, flush, and restart recovery. */
+    keepDeadline(
+      threadId: ThreadId,
+      inheritedDeadlineMs: number | undefined,
+      windowStartMs: number,
+    ): Effect.Effect<number> {
+      const existing = states.get(threadId);
+      // If `resolveWindow` just started a fresh spell (deadlineMs === undefined with spellRunId set),
+      // do not let a stale local inheritedDeadlineMs from a taken-over timer overwrite the fresh spell.
+      const effectiveInherited =
+        existing !== undefined &&
+        existing.deadlineMs === undefined &&
+        existing.spellRunId !== undefined
+          ? undefined
+          : (inheritedDeadlineMs ?? existing?.deadlineMs);
+      const deadlineMs = Math.min(effectiveInherited ?? windowStartMs, windowStartMs);
+      const entry = getOrCreate(threadId);
+      entry.deadlineMs = deadlineMs;
+      return persist(threadId, entry).pipe(Effect.as(deadlineMs));
+    },
+
+    /**
+     * Chooses flush vs `/compact`, dispatches it, and updates persisted state in crash-safe order:
+     * pre-dispatch persists cache expiry with `flushedForSpell = false` so a crash before commit
+     * never skips the flush; if a flush command replays an old receipt (e.g. an unstarted flush
+     * was cancelled on restart), falls through immediately to `/compact`.
+     */
+    dispatchNext<E, R>(
+      dispatch: (
+        command: ReturnType<typeof nukoCompactionCommand>["command"],
+      ) => Effect.Effect<unknown, E, R>,
+      records: IdleCompactionRecords,
+      runId: RunId,
+      window: CompactionWindow,
+      nowMs: number,
+    ): Effect.Effect<ReturnType<typeof nukoCompactionCommand>["command"], E, R> {
+      const threadId = records.thread.id;
+      const state = states.get(threadId);
+      const latestRun = records.runs.find((candidate) => candidate.id === runId);
+      const latestMessage = records.messages.find(
+        (candidate) => candidate.id === latestRun?.userMessageId,
+      );
+      const expectedFlushMsgId = MessageId.make(`${PRE_COMPACT_FLUSH_PREFIX}${threadId}:${runId}`);
+      const alreadyAttemptedForRun =
+        records.runs.some((candidate) => candidate.userMessageId === expectedFlushMsgId) ||
+        records.messages.some((candidate) => candidate.id === expectedFlushMsgId);
+      const next = nukoCompactionCommand({
+        thread: records.thread,
+        runId,
+        latestUserMessage: latestMessage,
+        windowEndMs: window.endMs,
+        nowMs,
+        alreadyFlushed: state?.flushedForSpell === true || alreadyAttemptedForRun,
+      });
+      const wasDroppedAsMetadataOnly = (result: unknown): boolean => {
+        if (result === null || typeof result !== "object" || !("storedEvents" in result)) {
+          return false;
+        }
+        const stored = (
+          result as {
+            readonly storedEvents?: ReadonlyArray<{ readonly event?: { readonly type?: string } }>;
+          }
+        ).storedEvents;
+        if (!Array.isArray(stored) || stored.length === 0) return false;
+        return !stored.some(
+          (item) => item.event?.type === "run.created" || item.event?.type === "message.created",
+        );
+      };
+      const wasReplayed = (result: unknown): boolean =>
+        result !== null &&
+        typeof result === "object" &&
+        (result as { readonly replayed?: boolean }).replayed === true;
+
+      if (next.kind === "flush") {
+        const previous = state === undefined ? undefined : { ...state };
+        const entry = getOrCreate(threadId);
+        entry.flushedForSpell = false;
+        entry.pendingFlushMessageId = next.command.messageId;
+        entry.preFlushRunId = runId;
+        entry.lastKnownEndMs = window.endMs;
+        entry.deadlineMs = entry.deadlineMs ?? window.startMs;
+        const revertFlush = Effect.suspend(() => {
+          if (previous === undefined) return clear(threadId);
+          states.set(threadId, previous);
+          return persist(threadId, previous);
+        });
+        return persist(threadId, entry).pipe(
+          Effect.andThen(dispatch(next.command)),
+          Effect.tapError(() => revertFlush),
+          Effect.flatMap((result) => {
+            if (wasReplayed(result)) {
+              // The flush command was already committed before a restart cancelled it unstarted:
+              // proceed straight to /compact while the prompt cache is still warm.
+              const compact = nukoCompactionCommand({
+                thread: records.thread,
+                runId,
+                latestUserMessage: latestMessage,
+                windowEndMs: window.endMs,
+                nowMs,
+                alreadyFlushed: true,
+              });
+              entry.flushedForSpell = true;
+              return persist(threadId, entry).pipe(
+                Effect.andThen(dispatch(compact.command)),
+                Effect.tap((compactResult) =>
+                  wasDroppedAsMetadataOnly(compactResult) ? Effect.void : clear(threadId),
+                ),
+                Effect.as(compact.command),
+              );
+            }
+            if (wasDroppedAsMetadataOnly(result)) {
+              return revertFlush.pipe(Effect.as(next.command));
+            }
+            entry.flushedForSpell = true;
+            return persist(threadId, entry).pipe(Effect.as(next.command));
+          }),
+        );
+      }
+      return dispatch(next.command).pipe(
+        Effect.tap((result) => (wasDroppedAsMetadataOnly(result) ? Effect.void : clear(threadId))),
+        Effect.as(next.command),
+      );
+    },
+
+    /** Handles `run.updated` domain events: keeps wake deadlines and rearms `/compact` after any flush outcome. */
+    handleRunEvent<E, R>(
+      projections: Pick<
+        ProjectionStore.ProjectionStoreV2["Service"],
+        "getThread" | "getThreadRecords"
+      >,
+      event: OrchestrationV2DomainEvent,
+      arm: (
+        threadId: ThreadId,
+        runId: RunId,
+        inheritedDeadlineMs: number | undefined,
+      ) => Effect.Effect<void, E, R>,
+    ): Effect.Effect<void, E, R> {
+      if (event.type !== "run.updated") return Effect.void;
+      const run = event.payload;
+      if (run.status === "completed") {
+        return classifyBotRun(projections, event.threadId, run).pipe(
+          Effect.flatMap((kind) => {
+            if (kind === "normal") {
+              return clear(event.threadId).pipe(
+                Effect.andThen(arm(event.threadId, run.id, undefined)),
+              );
+            }
+            const state = getOrCreate(event.threadId);
+            if (kind === "flush") {
+              state.flushedForSpell = true;
+              state.pendingFlushMessageId = undefined;
+            }
+            return persist(event.threadId, state).pipe(
+              Effect.andThen(arm(event.threadId, run.id, state.deadlineMs)),
+            );
+          }),
+        );
+      }
+      if (run.status === "failed" || run.status === "cancelled" || run.status === "interrupted") {
+        const state = states.get(event.threadId);
+        const matchesPending =
+          state?.pendingFlushMessageId !== undefined &&
+          run.userMessageId === state.pendingFlushMessageId;
+        return (
+          matchesPending
+            ? Effect.succeed<BotRunKind>("flush")
+            : state?.flushedForSpell === true
+              ? classifyBotRun(projections, event.threadId, run)
+              : Effect.succeed<BotRunKind>("normal")
+        ).pipe(
+          Effect.flatMap((kind) => {
+            if (kind !== "flush") return Effect.void;
+            const entry = getOrCreate(event.threadId);
+            entry.flushedForSpell = true;
+            entry.pendingFlushMessageId = undefined;
+            const targetRunId =
+              run.status === "cancelled" && run.startedAt === null
+                ? (entry.preFlushRunId ?? run.id)
+                : run.id;
+            return persist(event.threadId, entry).pipe(
+              Effect.andThen(arm(event.threadId, targetRunId, entry.deadlineMs)),
+            );
+          }),
+        );
+      }
+      return Effect.void;
+    },
+  };
+}
+
+/** Loads persisted Bot compaction state from SQLite (if available) for `IdleCompactionService`. */
+export const loadNukoCompactionState = Effect.gen(function* () {
+  const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
+  if (Option.isNone(sqlOpt)) return makeNukoCompactionState();
+  const sql = sqlOpt.value;
+  yield* ensureCompactionStateTable(sql).pipe(Effect.ignore);
+  const rows = yield* sql<CompactionStateRow>`SELECT * FROM nuko_compaction_state`.pipe(
+    Effect.orElseSucceed(() => []),
+  );
+  const initial = new Map<ThreadId, ThreadCompactionState>();
+  for (const row of rows) {
+    initial.set(row.thread_id as ThreadId, {
+      deadlineMs: row.deadline_ms ?? undefined,
+      lastKnownEndMs: row.last_known_end_ms ?? undefined,
+      flushedForSpell: row.flushed_for_spell === 1,
+      pendingFlushMessageId:
+        row.pending_flush_message_id === null
+          ? undefined
+          : MessageId.make(row.pending_flush_message_id),
+      preFlushRunId: row.pre_flush_run_id === null ? undefined : (row.pre_flush_run_id as RunId),
+      spellRunId: row.spell_run_id === null ? undefined : (row.spell_run_id as RunId),
+    });
+  }
+  return makeNukoCompactionState(sql, initial);
+});
