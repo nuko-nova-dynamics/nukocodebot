@@ -8,6 +8,19 @@ import {
   nukoTurnHanded,
   nukoTurnTaken,
 } from "../../nuko/botCallsInFlight.ts"; // nuko:
+import * as BotService from "../../bots/BotService.ts"; // nuko:
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts"; // nuko:
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts"; // nuko:
+import { nukoBotCreateAction } from "../../nuko/botCreateTool.ts"; // nuko:
+import { nukoCaptureWithThreads } from "../../nuko/botTurnNote.ts"; // nuko:
+import * as OpenWork from "../../nuko/openWork/OpenWorkService.ts"; // nuko:
+import { makeOpenWorkStore, OPEN_WORK_BY_JULIO } from "../../nuko/openWork/openWorkStore.ts"; // nuko:
+import { nukoTestBotRun } from "../../nuko/testing/botRun.ts"; // nuko:
+import * as SqlitePersistence from "../../persistence/Sqlite.ts"; // nuko:
+import * as ProjectionStore from "../ProjectionStore.ts"; // nuko:
+import * as ThreadManagementService from "../ThreadManagementService.ts"; // nuko:
+import * as Result from "effect/Result"; // nuko:
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -21404,6 +21417,230 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         ),
       ),
     ),
+  );
+
+  // nuko: regression (#299): Claude Code 2.1.336 echoes a prompt first in a `status` frame that
+  // lists the request's messages without naming the turn's opener, so no Claude Bot run went live
+  // and every tool that acts only in Julio's turn refused, even in a turn his own message started.
+  it.effect(
+    "attests a Claude Bot's calls in Julio's turn, and not in a watch's, when Claude echoes the prompt in a status frame",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const now = yield* DateTime.now;
+        const session = nukoOpenSession("provider-session-claude-status-echo");
+        // The gate's state is module-wide: leave nothing behind for the next test.
+        yield* Effect.addFinalizer(() => nukoSessionClosed(session));
+
+        const watchRuns = new Set<RunId>();
+        const shell = {
+          id: harness.threadId,
+          title: "Nico",
+          botConfig: { enabled: true, muteChildren: false },
+          modelSelection: { instanceId: "claude_sec", model: "claude-opus-5-5" },
+          activeRunId: null as RunId | null,
+          archivedAt: null,
+          deletedAt: null,
+          lineage: { parentThreadId: null },
+        };
+        const threads = {
+          getThreadShell: () => Effect.succeed(shell as never),
+          getThreadRecords: () =>
+            Effect.succeed(
+              shell.activeRunId === null
+                ? ({ runs: [], messages: [], turnItems: [] } as never)
+                : nukoTestBotRun({
+                    threadId: harness.threadId,
+                    runId: shell.activeRunId,
+                    ...(watchRuns.has(shell.activeRunId)
+                      ? {
+                          start: {
+                            createdBy: "agent",
+                            creationSource: "server",
+                            text: "Watch update.",
+                          },
+                        }
+                      : {}),
+                  }),
+            ),
+        };
+        const scope: McpInvocationContext.McpInvocationScope = {
+          environmentId: EnvironmentId.make("env-home"),
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 1,
+          requestNamespace: "claude-status-echo",
+          client: undefined,
+          thread: {
+            threadId: harness.threadId,
+            providerSessionId: "provider-session-claude-status-echo",
+            providerInstanceId: ProviderInstanceId.make("claude_sec"),
+            bot: true,
+          },
+        };
+        const dependencies = Layer.mergeAll(
+          Layer.mock(ThreadManagementService.ThreadManagementService)(threads),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            findThread: () => Effect.succeed(shell as never),
+            listBots: () => Effect.succeed([]),
+            getThreadRecords: () =>
+              Effect.succeed({ runs: [], messages: [], turnItems: [], providerTurns: [] } as never),
+          }),
+          Layer.mock(BotService.BotService)({
+            isBot: () => Effect.succeed(true),
+            create: () => Effect.succeed({ threadId: ThreadId.make("bot-nuko-nova") } as never),
+          }),
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("env-home")),
+          }),
+          NodeCrypto.layer,
+        ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
+        const tools = Layer.provideMerge(OpenWork.layer, dependencies);
+        // As the MCP intake runs a tool: the scope carries the run the call arrived in.
+        const call = <A, E, R>(tool: string, effect: Effect.Effect<A, E, R>) =>
+          nukoCaptureWithThreads(threads as never)(tool, effect).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          );
+        const create = call(
+          "t3_bot_create",
+          nukoBotCreateAction({
+            name: "Nuko Nova LLC",
+            job: "Look after Nuko Nova's company admin and GitHub org.",
+            mustNot: "Sign anything for Julio.",
+            tools: "Read access to the org.",
+          }),
+        ).pipe(Effect.result);
+        const markReported = Effect.gen(function* () {
+          const openWork = yield* OpenWork.OpenWork;
+          return yield* call(
+            "t3_bot_open_work_reported",
+            McpInvocationContext.McpInvocationContext.pipe(
+              Effect.flatMap(({ nukoCallerRun }) =>
+                openWork.markReported({
+                  botThreadId: harness.threadId,
+                  id: "item-login",
+                  callerRun: nukoCallerRun ?? null,
+                }),
+              ),
+            ),
+          );
+        });
+
+        // A worker's item that ended and that Julio has not heard about yet.
+        yield* Effect.gen(function* () {
+          yield* OpenWork.OpenWork;
+          const store = makeOpenWorkStore(yield* SqlClient.SqlClient);
+          const at = DateTime.formatIso(now);
+          yield* store.open(
+            {
+              id: "item-login",
+              botThreadId: harness.threadId,
+              environmentId: "",
+              threadId: "thread-worker",
+              runId: "run-worker",
+              title: "Fix the login test",
+              machine: null,
+              byJulio: OPEN_WORK_BY_JULIO,
+              at,
+            },
+            "assignment",
+          );
+          yield* store.transition("item-login", { states: ["running"], round: 1 }, "ended", at, {
+            outcome: "completed",
+          });
+        }).pipe(Effect.provide(tools));
+
+        // The frames Claude Code 2.1.336 sent for Julio's "yes": the status frame echoes the
+        // prompt first, and only the turn's first message names it as the turn's opener.
+        const runTurn = Effect.fn(function* (ordinal: number, text: string, opener: string) {
+          const input = {
+            ...makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make(`attempt-claude-status-echo-${ordinal}`),
+              text,
+              attachments: [],
+              providerTurnOrdinal: ordinal,
+            }),
+            runOrdinal: ordinal,
+          };
+          shell.activeRunId = input.runId;
+          yield* nukoTurnHanded(session, harness.threadId, harness.providerThread.id, ordinal);
+          yield* harness.runtime.startTurn(input);
+          yield* nukoTurnTaken(harness.threadId, input.runId, ordinal);
+          yield* harness.until(() => harness.offeredMessages.length === ordinal);
+          const prompt = harness.promptUuid(ordinal - 1);
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "status",
+              status: "requesting",
+              uuid: `00000000-0000-4000-8000-00000000330${ordinal}`,
+              session_id: WAKE_NATIVE_SESSION,
+              user_message_uuids: [prompt],
+            }),
+          );
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              ...makeAssistantTextFrame({
+                uuid: `00000000-0000-4000-8000-00000000331${ordinal}`,
+                text: "On it.",
+              }),
+              user_message_uuid: opener === "own" ? prompt : opener,
+              user_message_uuids: [prompt],
+            }),
+          );
+          return input;
+        });
+        const endTurn = Effect.fn(function* (ordinal: number) {
+          yield* Queue.offer(
+            harness.sdkMessages,
+            makeResultFrame({
+              uuid: `00000000-0000-4000-8000-00000000332${ordinal}`,
+              result: "Done.",
+            }),
+          );
+          yield* harness.awaitTerminal(ordinal);
+          yield* nukoProviderEndedTurn(session, harness.providerThread.id, ordinal);
+        });
+
+        const julio = yield* runTurn(1, "yes", "own");
+        assert.equal(nukoCallRun(harness.threadId, nukoCallArrival(), julio.runId), julio.runId);
+        const created = yield* create.pipe(Effect.provide(tools));
+        assert.isTrue(Result.isSuccess(created), "Julio's turn may create a Bot");
+        assert.deepEqual(yield* markReported.pipe(Effect.provide(tools)), { status: "pending" });
+        yield* endTurn(1);
+
+        const watch = yield* runTurn(2, "Watch update. Question cards PR #262: merged.", "own");
+        watchRuns.add(watch.runId);
+        const refused = yield* create.pipe(Effect.provide(tools));
+        assert.isTrue(Result.isFailure(refused));
+        if (Result.isFailure(refused))
+          assert.include(refused.failure.message, "Only a turn Julio's own message started");
+        assert.deepEqual(yield* markReported.pipe(Effect.provide(tools)), {
+          refused:
+            "Julio has not heard the outcome from you in this turn. Tell him with send_to_user first, then mark it.",
+        });
+        yield* endTurn(2);
+
+        // The echo alone proves nothing: a turn whose first message names another opener stays
+        // unattested.
+        const folded = yield* runTurn(3, "yes", "00000000-0000-4000-8000-0000000033ff");
+        assert.isNull(nukoCallRun(harness.threadId, nukoCallArrival(), folded.runId));
+        assert.deepEqual(yield* markReported.pipe(Effect.provide(tools)), {
+          refused: "This turn could not be attested, so the mark cannot be checked.",
+        });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
   );
 
   // nuko: a start that failed before its prompt reached Claude ran no turn, so it must not keep

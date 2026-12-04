@@ -5922,6 +5922,9 @@ interface ActiveClaudeTurnContext {
   promptStarted: boolean;
   nativeWakeStarted: boolean;
   gatedFramesBeforeEcho: number;
+  // nuko: the prompt was echoed by a frame that does not name the turn's opener; the turn's first
+  // root frame decides whether this run's own message opened it.
+  nukoOpenerPending: boolean;
   readonly heldRootFrames: Array<SDKMessage>;
   // Steers Claude has not started or echoed yet, by prompt uuid. Claude holds
   // a steer behind a running foreground tool call without saying so, and Stop
@@ -13754,6 +13757,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             context.nativeWakeStarted = true;
           }
           if (
+            context?.nukoOpenerPending === true &&
+            liveQuery?.query === input.query &&
+            isClaudePromptEchoGatedFrame(message)
+          ) {
+            context.nukoOpenerPending = false;
+            if (
+              message.type !== "result" &&
+              Reflect.get(message, "user_message_uuid") === context.promptUuid
+            ) {
+              yield* nukoProviderStartedRun(context.input.threadId, context.input.runId);
+            }
+          }
+          if (
             context === null ||
             context.promptUuid === null ||
             context.promptEcho === "confirmed" ||
@@ -13765,12 +13781,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (claudeEchoedPromptUuids(message).includes(context.promptUuid)) {
             // nuko: the CLI names the message that opened a turn on its first frames, so a Bot's
             // run goes live only when its own message opened a turn with nothing before it.
-            if (
-              message.type !== "result" &&
-              Reflect.get(message, "user_message_uuid") === context.promptUuid &&
-              context.gatedFramesBeforeEcho === 0
-            ) {
-              yield* nukoProviderStartedRun(context.input.threadId, context.input.runId);
+            if (message.type !== "result" && context.gatedFramesBeforeEcho === 0) {
+              if (Reflect.get(message, "user_message_uuid") === context.promptUuid) {
+                yield* nukoProviderStartedRun(context.input.threadId, context.input.runId);
+              } else if (!isClaudePromptEchoGatedFrame(message)) {
+                // Claude Code 2.1.3xx echoes the prompt first in a `status` frame that lists the
+                // request's messages, not the turn's opener. Its first root frame names that.
+                context.nukoOpenerPending = true;
+              }
             }
             if (
               liveQuery.promptEchoMode === "unknown" ||
@@ -15326,6 +15344,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               promptStarted: false,
               nativeWakeStarted: false,
               gatedFramesBeforeEcho: 0,
+              nukoOpenerPending: false,
               heldRootFrames: [],
               pendingSteers: new Map(),
               steerUuids: new Set(),
