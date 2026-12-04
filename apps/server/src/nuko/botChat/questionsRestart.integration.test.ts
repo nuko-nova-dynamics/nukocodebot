@@ -538,6 +538,32 @@ it.live("Send again after a failed answer hands the Bot exactly one copy", () =>
   ),
 );
 
+// Codex round 9 on the rework: a fresh session's summary of the thread carried the failed answer.
+it.live("a fresh session's summary of the thread leaves out a failed answer", () =>
+  acrossRestart(
+    (server, provider) =>
+      Effect.gen(function* () {
+        const questionId = yield* server.ask(question);
+        yield* answerRefused(server, provider, questionId);
+        return questionId;
+      }),
+    (server, provider, questionId) =>
+      Effect.gen(function* () {
+        // The saved session cannot be resumed, so Julio's next message opens a fresh one, which
+        // gets a summary of the thread.
+        provider.resumes = false;
+        yield* server.startTurn("Look into the backlog.");
+        yield* server.finishTurn;
+        yield* server.look;
+        const prompt = provider.received.at(-1) ?? "";
+        assert.include(prompt, "Look into the backlog.");
+        assert.include(prompt, "Context handoff");
+        assert.strictEqual(handedOver(provider, answerPrompt(question, { option: 0 })), 0);
+        assert.strictEqual((yield* server.card(questionId)).delivery, "failed");
+      }),
+  ),
+);
+
 it.live("asked, tool result never saved: the card draws above the composer", () =>
   acrossRestart(
     (server) =>

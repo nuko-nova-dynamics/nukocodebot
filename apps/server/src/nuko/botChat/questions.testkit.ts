@@ -61,6 +61,8 @@ export interface CardProvider {
   accepts: boolean;
   /** Refuses each turn before taking its prompt, as a provider over its usage limit does. */
   refuses: boolean;
+  /** False: a saved session cannot be resumed, so the next turn opens a fresh one with a summary. */
+  resumes: boolean;
   /** Each prompt the provider took, in order. */
   readonly received: Array<string>;
 }
@@ -69,6 +71,7 @@ export const makeCardProvider = (): CardProvider => ({
   opens: true,
   accepts: true,
   refuses: false,
+  resumes: true,
   received: [],
 });
 
@@ -78,6 +81,9 @@ interface ActiveTurn {
 }
 
 /** One server process's adapter over the provider. `finish` ends the turn that runs in it. */
+// Native session ids stay unique across server processes, as a provider's own ids do.
+let nativeSessions = 0;
+
 function makeAdapter(provider: CardProvider) {
   let finish: Effect.Effect<void> = Effect.void;
   const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
@@ -154,7 +160,11 @@ function makeAdapter(provider: CardProvider) {
                 ownerNodeId: null,
                 nativeThreadRef: {
                   driver,
-                  nativeId: `native-thread:${threadInput.threadId}`,
+                  nativeId:
+                    threadInput.forceNewNativeThread === true ||
+                    threadInput.existingProviderThread?.nativeThreadRef === null
+                      ? `native-thread:${threadInput.threadId}:${(nativeSessions += 1)}`
+                      : `native-thread:${threadInput.threadId}`,
                   strength: "strong",
                 },
                 nativeConversationHeadRef: null,
@@ -167,7 +177,16 @@ function makeAdapter(provider: CardProvider) {
                 updatedAt: createdAt,
               } satisfies OrchestrationV2ProviderThread;
             }),
-          resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+          resumeThread: ({ providerThread }) =>
+            provider.resumes
+              ? Effect.succeed(providerThread)
+              : Effect.fail(
+                  new ProviderAdapter.ProviderAdapterResumeThreadError({
+                    driver,
+                    providerSessionId: sessionInput.providerSessionId,
+                    providerThreadId: providerThread.id,
+                  }),
+                ),
           startTurn: (input) =>
             Effect.gen(function* () {
               if (!provider.accepts) return yield* Effect.never;
