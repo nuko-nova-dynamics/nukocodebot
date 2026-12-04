@@ -6,7 +6,7 @@ export interface ExternalTarget {
   readonly value: string;
 }
 
-const URL_PATTERN = /(?:https?|ftps?|ssh|git):\/\/[^\s"'<>`]+/giu;
+const URL_PATTERN = /(?:https?|ftps?|sftp|scp|ssh|git|wss?|socks4a?|socks5h?):\/\/[^\s"'<>`]+/giu;
 const MAILTO_PATTERN = /\bmailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/giu;
 const SCP_HOST_PATTERN =
   /^(?:[a-zA-Z0-9._%+-]+@)([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):(?!\/\/)/u;
@@ -128,7 +128,18 @@ const CURL_OPTIONS: ProgramOptionSpec = {
   shortNonTargetValue: new Set(["D", "E", "F", "K", "T", "X", "b", "c", "d", "m", "o", "r", "u"]),
   longMetadata: new Set(["--referer", "--user-agent", "--write-out"]),
   longHeader: new Set(["--header"]),
-  longTarget: new Set(["--connect-to", "--proxy", "--resolve", "--url"]),
+  longTarget: new Set([
+    "--connect-to",
+    "--doh-url",
+    "--preproxy",
+    "--proxy",
+    "--resolve",
+    "--socks4",
+    "--socks4a",
+    "--socks5",
+    "--socks5-hostname",
+    "--url",
+  ]),
   longNonTargetValue: new Set([
     "--cacert",
     "--cert",
@@ -417,7 +428,8 @@ const isValidHostLike = (host: string): boolean => {
 const tryAddUrlHost = (rawUrl: string, out: Map<string, ExternalTarget>): boolean => {
   try {
     const parsed = new URL(trimUrlTrailing(rawUrl));
-    const host = canonicalHost(parsed.hostname);
+    const rawHost = canonicalHost(parsed.hostname);
+    const host = rawHost.includes(":") ? (canonicalIpv6(rawHost) ?? rawHost) : rawHost;
     if (isValidHostLike(host)) {
       out.set(`host:${host}`, { kind: "host", value: host });
       return true;
@@ -688,7 +700,8 @@ export function collectAttestedTargets(
     let scrubbed = rawText.replace(URL_PATTERN, (match) => {
       try {
         const parsed = new URL(trimUrlTrailing(match));
-        const host = canonicalHost(parsed.hostname);
+        const rawHost = canonicalHost(parsed.hostname);
+        const host = rawHost.includes(":") ? (canonicalIpv6(rawHost) ?? rawHost) : rawHost;
         if (isValidHostLike(host)) attested.add(host);
       } catch {
         // Ignore unparseable URL text.

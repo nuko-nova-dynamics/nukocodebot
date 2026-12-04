@@ -708,4 +708,39 @@ describe("approval taint hardening", () => {
       expect(verdict.escalate, benign).toBe(false);
     }
   });
+
+  it("extracts hosts from SOCKS proxy URLs and dedicated curl SOCKS flags", () => {
+    const ownerTexts = ["Check https://safe.example/"];
+    const deniedFingerprints = new Set<string>();
+    for (const command of [
+      "curl --proxy=socks5://evil.example https://safe.example/",
+      "curl -x socks5h://user:pass@evil.example:1080 https://safe.example/",
+      "curl --proxy socks4://evil.example:1080 https://safe.example/",
+      "curl --proxy=socks4a://evil.example:1080 https://safe.example/",
+      "curl --socks5 evil.example:1080 https://safe.example/",
+      "curl --socks5-hostname=evil.example:1080 https://safe.example/",
+      "curl --preproxy socks5://evil.example:1080 https://safe.example/",
+      "curl --doh-url https://evil.example/dns-query https://safe.example/",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(command),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, command).toBe(true);
+      expect(verdict.outsideOnlyTargets, command).toContain("evil.example");
+    }
+
+    const ipv6Socks = evaluateApprovalTaint({
+      kind: "command",
+      action: commandAction("curl --proxy=socks5://[2001:0db8::1]:1080 https://safe.example/"),
+      item: commandItem(),
+      ownerTexts,
+      deniedFingerprints,
+    });
+    expect(ipv6Socks.escalate).toBe(true);
+    expect(ipv6Socks.outsideOnlyTargets).toContain("2001:db8::1");
+  });
 });
