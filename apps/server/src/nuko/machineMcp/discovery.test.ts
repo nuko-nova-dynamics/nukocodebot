@@ -44,6 +44,7 @@ for (const copy of [cdxOld, cdxNew])
       "computer-use": { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/scripts/codex-cu-mcp.mjs"] },
     },
   });
+write(`${cdxNew}/.mcp.json`, { "desktop-cua": { command: "node", args: ["cua.mjs"] } });
 write(".claude/plugins/cache/vendor/vercel/1.0.0/.mcp.json", {
   mcpServers: { vercel: { type: "http", url: "https://mcp.vercel.com" } },
 });
@@ -113,6 +114,7 @@ it.effect(
           "linear@shop",
           "notes",
           "plugin:cdx:computer-use",
+          "plugin:cdx:desktop-cua",
           "plugin:vercel:vercel",
           "sentry",
           "tokened",

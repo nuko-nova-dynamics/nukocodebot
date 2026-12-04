@@ -152,4 +152,71 @@ describe("NukoMachineMcpPool", () => {
     expect(pool.state("remote").state).toBe("needs-sign-in");
     expect(refused.message).not.toContain("secret-token-value");
   });
+
+  it("hides a token and URL path a failing HTTP server echoes", async () => {
+    const http = NodeHttp.createServer((request, response) => {
+      response.writeHead(500, { "content-type": "text/plain" });
+      response.end(`bad ${request.url} ${String(request.headers.authorization).slice(7)}`);
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const port = (http.address() as { port: number }).port;
+    const failed = await makePool()
+      .tools({
+        name: "echo",
+        source: "test",
+        transport: {
+          type: "http",
+          url: `http://127.0.0.1:${port}/key-in-path-123456/mcp`,
+          headers: [
+            { name: "Authorization", value: "Bearer secret-token-value", sensitive: false },
+          ],
+        },
+      })
+      .catch((error) => error);
+    http.close();
+    expect(failed.kind).toBe("offline");
+    expect(failed.message).not.toContain("secret-token-value");
+    expect(failed.message).not.toContain("key-in-path-123456");
+  });
+
+  it("marks an HTTP server that refuses a tool call as needing a sign-in", async () => {
+    const http = NodeHttp.createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        const message = JSON.parse(body || "{}");
+        if (message.method === "tools/call") {
+          response.writeHead(401, { "content-type": "application/json" });
+          return response.end('{"error":"expired"}');
+        }
+        if (message.id === undefined) {
+          response.writeHead(202);
+          return response.end();
+        }
+        const result =
+          message.method === "initialize"
+            ? {
+                protocolVersion: message.params.protocolVersion,
+                capabilities: { tools: {} },
+                serverInfo: { name: "remote", version: "1" },
+              }
+            : { tools: [{ name: "search", inputSchema: { type: "object" } }] };
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const port = (http.address() as { port: number }).port;
+    const pool = makePool();
+    const server: NukoMachineMcpServer = {
+      name: "remote",
+      source: "test",
+      transport: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: [] },
+    };
+    expect((await pool.tools(server)).map((tool) => tool.name)).toEqual(["search"]);
+    const refused = await pool.call(server, "search", {}, 10_000).catch((error) => error);
+    http.close();
+    expect(refused.kind).toBe("needs-sign-in");
+    expect(pool.state("remote").state).toBe("needs-sign-in");
+  });
 });

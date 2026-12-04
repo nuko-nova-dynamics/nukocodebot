@@ -37,15 +37,30 @@ interface Session {
   cancelIdle: (() => void) | undefined;
 }
 
-/** Values that must never reach a Bot: the URL past its origin, headers and env values. */
+/** The parts of a URL that can carry a credential: its path, query and each query value. */
+const urlParts = (url: string) => {
+  try {
+    const parsed = new URL(url);
+    return [`${parsed.pathname}${parsed.search}`, parsed.search, ...parsed.searchParams.values()];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Values that must never reach a Bot: the URL past its origin, header and env values, and each
+ * word of them, since a server may echo a token without its `Bearer ` prefix.
+ */
 const hiddenValues = (server: NukoMachineMcpServer) => {
   const transport = server.transport;
   if (transport === undefined) return [];
   const values =
     transport.type === "stdio"
       ? [...transport.args, ...transport.env.map((variable) => variable.value)]
-      : [transport.url, ...transport.headers.map((header) => header.value)];
-  return values.filter((value) => value.length >= 8).toSorted((a, b) => b.length - a.length);
+      : [transport.url, ...urlParts(transport.url), ...transport.headers.map((h) => h.value)];
+  return [...new Set(values.flatMap((value) => [value, ...value.split(/\s+/u)]))]
+    .filter((value) => value.length >= 8)
+    .toSorted((a, b) => b.length - a.length);
 };
 
 const nukoHideServerValues = (server: NukoMachineMcpServer, text: string) => {
@@ -59,6 +74,12 @@ const isUnauthorized = (error: unknown) => {
   const status = (error as { status?: unknown; code?: unknown } | undefined)?.status;
   return status === 401 || status === 403 || /\b401\b|unauthori[sz]ed/iu.test(String(error));
 };
+
+const signInError = (name: string) =>
+  new NukoMachineMcpError(
+    "needs-sign-in",
+    `${name} needs a sign-in: it refused Nuko's request as unauthorized. Nuko's MCP client cannot run an OAuth sign-in. To use it here, put a token for it in a header in Nuko's MCP settings on this machine (Settings, MCP servers), or use it from a worker thread whose provider is signed in to it.`,
+  );
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -127,6 +148,13 @@ export class NukoMachineMcpPool {
           "timeout",
           `${tool} did not answer within ${Math.round(timeoutMs / 1000)} seconds. The server keeps running; give a longer timeoutSeconds for slow work.`,
         );
+      if (server.transport?.type === "http" && isUnauthorized(error)) {
+        const failure = signInError(server.name);
+        this.lastFailure.set(server.name, failure);
+        if (this.sessions.get(server.name) === session) this.sessions.delete(server.name);
+        void this.close(session);
+        throw failure;
+      }
       if (session.closed || code === "CONNECTION_CLOSED")
         throw new NukoMachineMcpError(
           "exited",
@@ -233,10 +261,7 @@ export class NukoMachineMcpPool {
       session.closed = true;
       await client.close().catch(() => undefined);
       const failure = isUnauthorized(error)
-        ? new NukoMachineMcpError(
-            "needs-sign-in",
-            `${server.name} needs a sign-in: it refused Nuko's request as unauthorized. Nuko's MCP client cannot run an OAuth sign-in. To use it here, put a token for it in a header in Nuko's MCP settings on this machine (Settings, MCP servers), or use it from a worker thread whose provider is signed in to it.`,
-          )
+        ? signInError(server.name)
         : new NukoMachineMcpError(
             "offline",
             nukoHideServerValues(server, `${server.name} did not start: ${errorText(error)}`) +

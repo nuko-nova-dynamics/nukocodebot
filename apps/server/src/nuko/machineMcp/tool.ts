@@ -183,7 +183,8 @@ const poolHere = Effect.fn("Nuko.machineMcpPool")(function* () {
       (entry): entry is [string, string] => typeof entry[1] === "string",
     ),
   );
-  holder.pool = new NukoMachineMcpPool({ environment: () => base, home });
+  // Another call may have made the pool while this one read the login PATH.
+  holder.pool ??= new NukoMachineMcpPool({ environment: () => base, home });
   return holder.pool;
 });
 

@@ -140,20 +140,22 @@ const pluginServers = Effect.fn("Nuko.machineMcpPluginServers")(function* (claud
     const manifest = parseJson(
       (yield* read(path.join(root, ".claude-plugin", "plugin.json"))) ?? "",
     );
+    // As Claude Code does, the root .mcp.json and the manifest's own servers both count.
     const declared = manifest?.mcpServers;
-    const files =
-      typeof declared === "string"
-        ? [declared]
-        : Array.isArray(declared)
-          ? declared.filter((file): file is string => typeof file === "string")
-          : asRecord(declared) === undefined
-            ? [".mcp.json"]
-            : [];
-    const maps: unknown[] = asRecord(declared) === undefined ? [] : [declared];
+    const listed = Array.isArray(declared) ? declared : declared === undefined ? [] : [declared];
+    const files = [
+      ".mcp.json",
+      ...listed.filter((file): file is string => typeof file === "string"),
+    ].filter(
+      (file, index, all) =>
+        all.findIndex((other) => path.resolve(root, other) === path.resolve(root, file)) === index,
+    );
+    const maps: unknown[] = [];
     for (const file of files) {
       const parsed = parseJson((yield* read(path.resolve(root, file))) ?? "");
       if (parsed !== undefined) maps.push(asRecord(parsed.mcpServers) ?? parsed);
     }
+    maps.push(...listed.filter((entry) => asRecord(entry) !== undefined));
     const variables = {
       CLAUDE_PLUGIN_ROOT: root,
       CLAUDE_PLUGIN_DATA: path.join(claudeDir, "plugins", "data", id.replace(/[^\w-]/gu, "-")),
