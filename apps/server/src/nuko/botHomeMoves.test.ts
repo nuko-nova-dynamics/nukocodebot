@@ -11,6 +11,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -19,7 +20,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { nukoFollowHomeMoves } from "./botHomeMoves.ts";
-import { NukoDeferredBotTools } from "./botTools/deferred.ts";
+import { makeNukoDeferredBotTools, NukoDeferredBotTools } from "./botTools/deferred.ts";
 
 const here = EnvironmentId.make("env:laptop");
 const mwa = ProjectId.make("project:mwa");
@@ -29,6 +30,7 @@ const bot = (id: string, projectId?: ProjectId) =>
   ({
     id: ThreadId.make(id),
     lineage: { parentThreadId: null },
+    deletedAt: null,
     botConfig: {
       enabled: true,
       muteChildren: false,
@@ -58,7 +60,11 @@ const event = (
   }) as unknown as ApplicationStoredEvent;
 
 /** Follows `events`; `busy` Bots refuse, as one in the middle of a turn does. */
-const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<string>()) =>
+const follow = (
+  events: ReadonlyArray<ApplicationStoredEvent>,
+  busy = new Set<string>(),
+  tools?: Parameters<typeof nukoFollowHomeMoves>[2],
+) =>
   Effect.gen(function* () {
     const sent: Array<OrchestrationV2Command> = [];
     const dispatch = ((command: OrchestrationV2Command) =>
@@ -67,7 +73,7 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
         : Effect.sync(() => {
             sent.push(command);
           })) as unknown as Orchestrator.OrchestratorV2["Service"]["dispatch"];
-    const moves = yield* nukoFollowHomeMoves(projections, dispatch).pipe(
+    const moves = yield* nukoFollowHomeMoves(projections, dispatch, tools).pipe(
       Effect.provide(
         Layer.mergeAll(
           Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
@@ -82,7 +88,7 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
     );
     yield* moves.follow;
     const isTools = (command: OrchestrationV2Command) =>
-      command.type === "thread.metadata.update" && command.nukoBotChain?.tools !== undefined;
+      command.type === "thread.metadata.update" && command.nukoBotChain?.toolsChange !== undefined;
     const ended = () =>
       sent
         .filter((command) => !isTools(command))
@@ -91,20 +97,21 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
             ? command.threadId
             : `unexpected ${command.type}`,
         );
-    const applied = () =>
+    const changes = () =>
       sent.flatMap((command) =>
-        command.type === "thread.metadata.update" && command.nukoBotChain?.tools !== undefined
-          ? [{ threadId: command.threadId, tools: command.nukoBotChain.tools }]
+        command.type === "thread.metadata.update" && command.nukoBotChain?.toolsChange !== undefined
+          ? [{ threadId: command.threadId, toolsChange: command.nukoBotChain.toolsChange }]
           : [],
       );
     const ids = () => sent.map((command) => command.commandId);
     return {
       ended,
-      applied,
+      changes,
       ids,
       onRunSettled: moves.onRunSettled,
       onDomainEvent: moves.onDomainEvent,
       endSessions: moves.endSessions,
+      toolSaves: moves.toolSaves,
     };
   });
 
@@ -191,32 +198,48 @@ it.effect("retries when background work ends after the turn, with a fresh comman
   }),
 );
 
-it.effect("applies a Bot's own tool change once its turn settles", () =>
+it.effect("saves a Bot's waiting tool change once its turn settles, as names to add", () =>
   Effect.gen(function* () {
-    const deferred = yield* NukoDeferredBotTools;
-    const tools = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
-    deferred.set("bot:scratch", { base: null, next: tools });
+    const deferred = makeNukoDeferredBotTools();
+    const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
+    deferred.add("bot:scratch", { add: land }, ThreadId.make("bot:scratch"));
     const busy = new Set(["bot:scratch"]);
-    const moves = yield* follow([], busy);
+    const moves = yield* follow([], busy).pipe(
+      Effect.provideService(NukoDeferredBotTools, deferred),
+    );
     yield* moves.onRunSettled(settled("bot:scratch"));
+    yield* moves.toolSaves;
     // Still in a turn: it waits.
-    assert.isTrue(deferred.has("bot:scratch"));
+    assert.lengthOf(deferred.queued("bot:scratch"), 1);
     busy.delete("bot:scratch");
     yield* moves.onRunSettled(settled("bot:scratch"));
-    assert.isFalse(deferred.has("bot:scratch"));
-    assert.deepStrictEqual(moves.applied(), [{ threadId: ThreadId.make("bot:scratch"), tools }]);
+    yield* moves.toolSaves;
+    assert.lengthOf(deferred.queued("bot:scratch"), 0);
+    // Sent as the names alone, never as a whole set built from an earlier read.
+    assert.deepStrictEqual(moves.changes(), [
+      { threadId: ThreadId.make("bot:scratch"), toolsChange: { add: land } },
+    ]);
   }),
 );
 
-it.effect("drops a Bot's queued tool change when Julio saved its tools since", () =>
+it.effect("saves tools off the wake stream, so a slow lookup holds up no wake", () =>
   Effect.gen(function* () {
-    const deferred = yield* NukoDeferredBotTools;
+    const deferred = makeNukoDeferredBotTools();
     const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
-    // Saved before Julio's edit, which left the Bot with no tools.
-    deferred.set("bot:docs", { base: land, next: null });
-    const moves = yield* follow([]);
-    yield* moves.onRunSettled(settled("bot:docs"));
-    assert.isFalse(deferred.has("bot:docs"));
-    assert.deepStrictEqual(moves.applied(), []);
+    const scratch = ThreadId.make("bot:scratch");
+    deferred.add(scratch, { add: land }, scratch, { given: land });
+    // The lookup of where `land` is hangs, as on a stalled mount, until the gate opens.
+    const gate = yield* Deferred.make<void>();
+    const moves = yield* follow([], new Set(), {
+      tell: () => Effect.void,
+      place: (_threadId, given) =>
+        Deferred.await(gate).pipe(Effect.as({ change: { add: given }, moved: [], nowhere: {} })),
+    }).pipe(Effect.provideService(NukoDeferredBotTools, deferred));
+    // The settle returns, so the stream moves on to the next Bot's wake.
+    yield* moves.onRunSettled(settled("bot:scratch"));
+    assert.deepStrictEqual(moves.changes(), []);
+    yield* Deferred.succeed(gate, undefined);
+    yield* moves.toolSaves;
+    assert.deepStrictEqual(moves.changes(), [{ threadId: scratch, toolsChange: { add: land } }]);
   }),
 );

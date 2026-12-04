@@ -70,10 +70,22 @@ export const nukoBotToolsEmpty = (tools: NukoBotTools | undefined): boolean =>
   (tools?.mcpServers?.length ?? 0) === 0 &&
   (tools?.secrets?.length ?? 0) === 0;
 
-export interface NukoBotToolsChange {
-  readonly add?: NukoBotTools | undefined;
-  readonly remove?: NukoBotTools | undefined;
-}
+/** Names to remove from a Bot's set and names to add to it. */
+export const NukoBotToolsChange = Schema.Struct({
+  add: Schema.optional(NukoBotTools),
+  remove: Schema.optional(NukoBotTools),
+  /**
+   * Only the server sets it: the change left out skills this home project gives, so it is refused
+   * unless the Bot's home project is still this one (null: none).
+   */
+  whenHome: Schema.optional(Schema.NullOr(NukoBotProject)),
+  /**
+   * Only the server sets it: managers that requested queued edits in this save, revalidated under
+   * the chain lock so a former manager's queued edit cannot land after the Bot is moved.
+   */
+  requestedBy: Schema.optional(Schema.Array(ThreadId)),
+});
+export type NukoBotToolsChange = typeof NukoBotToolsChange.Type;
 
 /** The set after removing `remove` and adding `add`; a name already there is not added twice. */
 export function nukoBotToolsAfter(

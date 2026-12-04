@@ -2,10 +2,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type ModelSelection,
   type NukoBotToolCheck,
+  type NukoBotToolSource,
   type NukoBotToolsNeedYou,
   type OrchestrationV2AppThread,
+  ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -16,6 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -31,7 +35,9 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as NukoBotTools from "./service.ts";
 import { NukoBotToolsService } from "./tag.ts";
-import { NUKO_SERVER_FAILED_STARTS_MAX } from "./resolve.ts";
+import { NUKO_SERVER_FAILED_STARTS_MAX, nukoSkillLinkFolderKey } from "./resolve.ts";
+import { makeNukoDeferredBotTools } from "./deferred.ts";
+import { nukoPlaceAdd } from "./place.ts";
 
 import { ensureMorningBriefTable } from "../morningBrief.ts";
 import { ensureVoiceCheckTable } from "../voice/check.ts";
@@ -54,6 +60,7 @@ const githubOnly = bot({ mcpServers: [{ name: "github", from: { kind: "nuko" } }
 let current = githubOnly;
 // Servers added to this machine's settings after the fixture's own.
 let addedServers: Record<string, unknown> = {};
+let settingsFileUnreadable = false;
 // Threads other than `current` the store can find, such as a routine run.
 const others = new Map<string, OrchestrationV2AppThread>();
 // Projects the store can find, by id.
@@ -82,6 +89,7 @@ const layer = (home: string) =>
             },
             projectSettingsOverrides: { app: { disabledSkills: { "off-at-home": true } } },
           })),
+          fromUnparsedFile: () => settingsFileUnreadable,
         } as unknown as ServerSettings.ServerSettingsService["Service"]),
         Layer.succeed(ProviderRegistry.ProviderRegistry, {
           getProviders: Effect.succeed([
@@ -108,6 +116,7 @@ const withService = <A, E>(
   Effect.gen(function* () {
     current = githubOnly;
     addedServers = {};
+    settingsFileUnreadable = false;
     others.clear();
     projectRows.clear();
     const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
@@ -212,6 +221,423 @@ it.effect("counts on the Bot's saved provider and names, as its page does", () =
       );
       assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(both.id)), 1);
     }),
+  ),
+);
+
+it.effect("forgets a server's failures when its pick moves to a same-named server elsewhere", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+        // Nuko's github fails to start until the Bot leaves it out.
+        for (let start = 0; start < 3; start += 1)
+          yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
+        const failing = yield* service.toolsNeedYouUpdate(githubOnly.id);
+        assert.strictEqual(countOf(failing), 1);
+        const fromApp = {
+          kind: "project" as const,
+          project: { environmentId: "local", projectId: "app" },
+        };
+        const githubMcpJson = JSON.stringify({
+          mcpServers: { github: { type: "http", url: "https://gh/mcp" } },
+        });
+        // A waiting change that moves it is checked as the Bot will have it: no failure carried.
+        yield* homeProject([], githubMcpJson, {
+          mcpServers: [{ name: "github", from: { kind: "nuko" } }],
+        });
+        const draft = yield* service.inspect(
+          { threadId: current.id },
+          {
+            mcpServers: [{ name: "github", from: fromApp as NukoBotToolSource }],
+          },
+        );
+        assert.strictEqual(draft.checks.find((check) => check.name === "github")?.status, "ready");
+        // The pick moves to the home project's own github, another server by the same name.
+        yield* homeProject(
+          [],
+          JSON.stringify({ mcpServers: { github: { type: "http", url: "https://gh/mcp" } } }),
+          {
+            mcpServers: [
+              {
+                name: "github",
+                from: { kind: "project", project: { environmentId: "local", projectId: "app" } },
+              },
+            ],
+          },
+        );
+        current = written(current, Option.getOrThrow(failing));
+        assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(githubOnly.id)), 0);
+      }),
+    ),
+  ),
+);
+
+it.effect(
+  "tags a server's failure with the ready pick that launched, not an earlier missing pick",
+  () =>
+    withService((service) =>
+      Effect.gen(function* () {
+        // Earlier pick is missing on the machine; later pick from Nuko's settings actually launches.
+        const both = bot({
+          mcpServers: [
+            { name: "github", from: { kind: "machine" } },
+            { name: "github", from: { kind: "nuko" } },
+          ],
+        });
+        current = both;
+        yield* service.sessionTools(both.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+        for (let start = 0; start < NUKO_SERVER_FAILED_STARTS_MAX; start += 1)
+          yield* service.observeServerStatus(both.id, claudeA, failedStart);
+
+        const prepared = yield* service.prepare(both, on(claudeA));
+        // After three failed starts, the launched pick is left out and marked failing.
+        assert.deepStrictEqual(prepared.servers, []);
+        const machineCheck = prepared.checks.find(
+          (check) => check.kind === "mcpServer" && check.from?.kind === "machine",
+        );
+        const nukoCheck = prepared.checks.find(
+          (check) => check.kind === "mcpServer" && check.from?.kind === "nuko",
+        );
+        assert.strictEqual(machineCheck?.state, "notFound");
+        assert.strictEqual(nukoCheck?.state, "failing");
+        assert.include(nukoCheck?.detail ?? "", "failed to start 3 times in a row");
+        // In a live turn, both picks keep their own status rather than collapsing by name.
+        const liveTurn = yield* service.turn(both, on(claudeA), Effect.succeed(true));
+        assert.include(liveTurn.note ?? "", "failed to start 3 times in a row");
+        assert.include(liveTurn.note ?? "", "No provider's config on this machine");
+      }),
+    ),
+);
+
+it.effect("reconciles wrong-case and dangling symlinks when linking Bot skills", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { root } = yield* homeProject([[".agents/skills", "caf\u00e9"]], undefined);
+        const first = yield* service.prepare(current, on(claudeA));
+        assert.isDefined(first.skillsRoot);
+        const skillsDir = `${first.skillsRoot}/.claude/skills`;
+        // Replace with a wrong-case dangling symlink (works on case-insensitive volumes too).
+        yield* fileSystem.remove(`${skillsDir}/caf\u00e9`, { recursive: true });
+        yield* fileSystem.symlink(`${root}/missing-target`, `${skillsDir}/CAF\u00c9`);
+        yield* TestClock.adjust("31 seconds");
+        const next = yield* service.prepare(current, on(claudeA));
+        assert.isNull(next.refusal);
+        const entries = yield* fileSystem.readDirectory(skillsDir);
+        assert.strictEqual(entries.length, 1);
+        assert.strictEqual(
+          nukoSkillLinkFolderKey(entries[0]!),
+          nukoSkillLinkFolderKey("caf\u00e9"),
+        );
+        assert.strictEqual(
+          (yield* fileSystem.readLink(`${skillsDir}/${entries[0]!}`)).normalize("NFC"),
+          `${root}/.agents/skills/caf\u00e9`.normalize("NFC"),
+        );
+      }),
+    ),
+  ),
+);
+
+it.effect(
+  "reconciles coexisting folded aliases and retains HFS+ NFD-normalized links without churn",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        const home = yield* baseFs.makeTempDirectoryScoped({ prefix: "t3-nuko-vfs-" });
+        const root = yield* baseFs.makeTempDirectoryScoped({ prefix: "t3-nuko-vfs-home-" });
+        projectRows.set("app", {
+          projectId: "app",
+          title: "acme/app",
+          workspaceRoot: root,
+        } as never);
+        current = {
+          ...bot({}),
+          modelSelection: on(claudeA),
+          botConfig: {
+            enabled: true,
+            muteChildren: false,
+            tools: {},
+            homeProject: { environmentId: "local", projectId: "app" },
+          },
+        } as unknown as OrchestrationV2AppThread;
+
+        const sourceSkillsDir = `${root}/.agents/skills`;
+        const targetPath = `${sourceSkillsDir}/caf\u00e9`;
+        const targetSkillFile = `${targetPath}/SKILL.md`;
+        const links = new Map<string, string>([
+          ["caf\u00e9", targetPath],
+          ["cafe\u0301", targetPath],
+          ["CAF\u00c9", `${root}/missing`],
+        ]);
+        let hfsNormalize = false;
+        let removed: string[] = [];
+        let created: string[] = [];
+        const isSkillsPath = (p: string) =>
+          p.includes("/bot-tools/") && p.includes("/.claude/skills");
+        const entryOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+        const vfs = {
+          ...baseFs,
+          makeDirectory: (p: string, opts?: unknown) =>
+            isSkillsPath(p) ? Effect.void : baseFs.makeDirectory(p, opts as never),
+          readDirectory: (p: string, opts?: unknown) =>
+            isSkillsPath(p)
+              ? Effect.sync(() => [...links.keys()])
+              : p === sourceSkillsDir
+                ? Effect.succeed(["caf\u00e9"])
+                : baseFs.readDirectory(p, opts as never),
+          realPath: (p: string) =>
+            p === targetPath || p === targetSkillFile ? Effect.succeed(p) : baseFs.realPath(p),
+          readFileString: (p: string, encoding?: string) =>
+            p === targetSkillFile
+              ? Effect.succeed("---\nname: caf\u00e9\n---\nBrew.\n")
+              : baseFs.readFileString(p, encoding),
+          readLink: (p: string) =>
+            isSkillsPath(p)
+              ? Effect.suspend(() => {
+                  const name = entryOf(p);
+                  const direct = links.get(name);
+                  if (direct !== undefined) return Effect.succeed(direct);
+                  if (hfsNormalize) {
+                    const match = [...links.entries()].find(
+                      ([existing]) => existing.normalize("NFC") === name.normalize("NFC"),
+                    );
+                    if (match !== undefined) return Effect.succeed(match[1]);
+                  }
+                  return baseFs.readLink(`${home}/nonexistent-link`);
+                })
+              : baseFs.readLink(p),
+          remove: (p: string, opts?: unknown) =>
+            isSkillsPath(p)
+              ? Effect.sync(() => {
+                  const name = entryOf(p);
+                  removed.push(name);
+                  links.delete(name);
+                })
+              : baseFs.remove(p, opts as never),
+          symlink: (from: string, to: string) =>
+            isSkillsPath(to)
+              ? Effect.sync(() => {
+                  const name = entryOf(to);
+                  created.push(name);
+                  links.set(name, from);
+                })
+              : baseFs.symlink(from, to),
+        } as unknown as FileSystem.FileSystem;
+
+        const pathService = yield* Path.Path;
+        const serviceLayer = NukoBotTools.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(FileSystem.FileSystem, vfs),
+              Layer.succeed(Path.Path, pathService),
+              Layer.mock(ServerConfig.ServerConfig)({ baseDir: home } as never),
+              Layer.mock(ProjectStore.ProjectStoreV2)({
+                get: (id) => Effect.succeed(Option.fromUndefinedOr(projectRows.get(id))),
+              }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                findThread: (id) => Effect.succeed(id === current.id ? current : null),
+              }),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({
+                getProviders: Effect.succeed([
+                  { instanceId: claudeA, driver: "claudeAgent", skills: [] } as never,
+                ]),
+              }),
+              Layer.mock(ServerSettings.ServerSettingsService)({
+                getSettings: Effect.succeed({
+                  mcpServers: {},
+                  providerInstances: {},
+                  projectSettingsOverrides: {},
+                } as never),
+                fromUnparsedFile: () => false,
+              }),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* NukoBotToolsService;
+          // Case 1: coexisting folded aliases on a case-sensitive volume -> keeps only exact "café".
+          yield* service.prepare(current, on(claudeA));
+          assert.deepStrictEqual([...links.keys()], ["caf\u00e9"]);
+          assert.sameMembers(removed, ["cafe\u0301", "CAF\u00c9"]);
+          assert.deepStrictEqual(created, []);
+
+          // Case 2: macOS HFS+ normalizing volume returns NFD "cafe\u0301" -> retained without churn.
+          links.clear();
+          links.set("cafe\u0301", targetPath);
+          hfsNormalize = true;
+          removed = [];
+          created = [];
+          yield* TestClock.adjust("31 seconds");
+          yield* service.prepare(current, on(claudeA));
+          assert.deepStrictEqual([...links.keys()], ["cafe\u0301"]);
+          assert.deepStrictEqual(removed, []);
+          assert.deepStrictEqual(created, []);
+        }).pipe(
+          Effect.provide(serviceLayer),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Environment, { HOME: home }),
+        );
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "does not let a native provider server's connect or failure clear an omitted override's failures",
+  () =>
+    withService((service) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const home = yield* HostProcess.HomeDirectory;
+          // Codex's own config has a native `linear`; the home project also defines `linear`.
+          yield* fileSystem.makeDirectory(`${home}/.codex`, { recursive: true });
+          yield* fileSystem.writeFileString(
+            `${home}/.codex/config.toml`,
+            '[mcp_servers.linear]\nurl = "https://native.linear.app/mcp"\n',
+          );
+          const fromApp = {
+            kind: "project" as const,
+            project: { environmentId: "local", projectId: "app" },
+          };
+          yield* homeProject(
+            [],
+            linearMcpJson,
+            {
+              mcpServers: [
+                { name: "linear", from: { kind: "machine" } },
+                { name: "linear", from: fromApp },
+              ],
+            },
+            codexInstance,
+          );
+          // Session 1: project override is admitted and fails three starts.
+          const firstSession = yield* service.sessionTools(
+            current.id,
+            EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+            codexInstance,
+          );
+          assert.deepStrictEqual(
+            firstSession.servers.map((server) => server.name),
+            ["linear"],
+          );
+          for (let start = 0; start < NUKO_SERVER_FAILED_STARTS_MAX; start += 1) {
+            yield* service.observeServerStatus(current.id, codexInstance, {
+              server: "linear",
+              status: "failed",
+              error: "override crashed",
+              failedStart: true,
+            });
+          }
+          // Session 2: project override is omitted; native linear connects (and later fails).
+          const secondSession = yield* service.sessionTools(
+            current.id,
+            EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+            codexInstance,
+          );
+          assert.deepStrictEqual(secondSession.servers, []);
+          yield* service.observeServerStatus(current.id, codexInstance, {
+            server: "linear",
+            status: "connected",
+          });
+          // The omitted project override must stay failing and omitted on session 3.
+          const afterConnect = yield* service.prepare(current, on(codexInstance));
+          assert.deepStrictEqual(afterConnect.servers, []);
+          assert.strictEqual(
+            afterConnect.checks.find(
+              (check) => check.kind === "mcpServer" && check.from?.kind === "project",
+            )?.state,
+            "failing",
+          );
+          assert.strictEqual(
+            afterConnect.checks.find(
+              (check) => check.kind === "mcpServer" && check.from?.kind === "machine",
+            )?.state,
+            "ready",
+          );
+          // Even a failure on the native server stays scoped to machine and never resets project.
+          yield* service.observeServerStatus(current.id, codexInstance, {
+            server: "linear",
+            status: "failed",
+            error: "native blip",
+            failedStart: true,
+          });
+          const afterNativeFail = yield* service.prepare(current, on(codexInstance));
+          assert.deepStrictEqual(afterNativeFail.servers, []);
+          assert.strictEqual(
+            afterNativeFail.checks.find(
+              (check) => check.kind === "mcpServer" && check.from?.kind === "project",
+            )?.state,
+            "failing",
+          );
+          assert.include(
+            afterNativeFail.checks.find(
+              (check) => check.kind === "mcpServer" && check.from?.kind === "machine",
+            )?.detail ?? "",
+            "native blip",
+          );
+        }),
+      ),
+    ),
+);
+
+it.effect("uses earlier staged edits in a batch when placing a later queued add", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const libRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-nuko-batch-lib-" });
+        for (const name of ["lint", "review"]) {
+          yield* fileSystem.makeDirectory(`${libRoot}/.claude/skills/${name}`, { recursive: true });
+          yield* fileSystem.writeFileString(
+            `${libRoot}/.claude/skills/${name}/SKILL.md`,
+            `---\nname: ${name}\n---\nDo ${name}.\n`,
+          );
+        }
+        projectRows.set("lib", {
+          projectId: "lib",
+          title: "acme/lib",
+          workspaceRoot: libRoot,
+        } as never);
+        current = bot({});
+        const fromLib = {
+          kind: "project" as const,
+          project: { environmentId: EnvironmentId.make("local"), projectId: ProjectId.make("lib") },
+        };
+        const queue = makeNukoDeferredBotTools();
+        let savedTools: { skills?: ReadonlyArray<{ name: string; from: unknown }> } | undefined;
+        queue.add(current.id, { add: { skills: [{ name: "lint", from: fromLib }] } }, current.id, {
+          given: { skills: [{ name: "lint", from: fromLib }] },
+        });
+        // Second add names `review` from `machine`; `lib` is not listed on the Bot yet, only added
+        // by the first queued edit in the same batch.
+        queue.add(
+          current.id,
+          { add: { skills: [{ name: "review", from: { kind: "machine" } }] } },
+          current.id,
+          { given: { skills: [{ name: "review", from: { kind: "machine" } }] } },
+        );
+        yield* queue.save(current.id, {
+          dispatch: (command) =>
+            Effect.sync(() => {
+              savedTools = command.nukoBotChain?.toolsChange?.add as never;
+            }),
+          read: Effect.succeed({ tools: undefined, home: undefined }),
+          homeSkills: () => Effect.succeed([]),
+          tell: () => Effect.void,
+          place: (given, home, staged) =>
+            nukoPlaceAdd({ threadId: current.id, saved: staged }, given, home).pipe(
+              Effect.provideService(NukoBotToolsService, service),
+              Effect.catch((error) => Effect.succeed(error.message)),
+            ),
+        });
+        assert.deepStrictEqual(savedTools?.skills, [
+          { name: "lint", from: fromLib },
+          { name: "review", from: fromLib },
+        ]);
+      }),
+    ),
   ),
 );
 
@@ -742,6 +1168,108 @@ it.effect("blocks a server added to the home .mcp.json after a cached lookup", (
           claudeA,
         );
         assert.deepStrictEqual(next.nukoBlockedProjectServers, ["linear", "marker"]);
+      }),
+    ),
+  ),
+);
+
+// linear is in the home project's .mcp.json, so each name below would move there if nothing
+// unreadable might hold it.
+it.effect.each([
+  {
+    source: "the home project's .mcp.json",
+    mcpJson: "{ not json",
+    from: { kind: "machine" },
+    what: "project acme/app's .mcp.json",
+  },
+  {
+    source: "a settings.json that did not parse",
+    unparsed: true,
+    from: { kind: "nuko" },
+    what: "Nuko's MCP settings",
+    // It names the provider instances' own folders, so the machine's skills are unknown too.
+    skill: "Nuko's provider instance settings",
+  },
+  {
+    source: "a project folder that is not there",
+    from: { kind: "project", project: { environmentId: "local", projectId: "gone" } },
+    what: "project acme/gone's folder",
+  },
+] as const)("places no name while $source can't be read", (row) =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { root } = yield* homeProject([], "mcpJson" in row ? row.mcpJson : linearMcpJson);
+        settingsFileUnreadable = "unparsed" in row;
+        projectRows.set("gone", {
+          projectId: "gone",
+          title: "acme/gone",
+          workspaceRoot: `${root}/gone`,
+        } as never);
+        const placed = yield* service.placeNames(
+          {
+            mcpServers: [{ name: "linear", from: row.from as NukoBotToolSource }],
+            ...("skill" in row ? { skills: [{ name: "review", from: { kind: "machine" } }] } : {}),
+          },
+          { threadId: current.id },
+        );
+        assert.deepStrictEqual(placed.moved, []);
+        assert.include(placed.refusal ?? "", `Nuko can't read ${row.what}`);
+        if ("skill" in row) assert.include(placed.refusal ?? "", `the skill review`);
+        if ("skill" in row) assert.include(placed.refusal ?? "", row.skill);
+      }),
+    ),
+  ),
+);
+
+it.effect("refuses a name from a project deleted while the other sources are read", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* homeProject([], linearMcpJson);
+        // The project's row is read once by the lookup, then the project is deleted.
+        const row = projectRows.get("app")!;
+        let reads = 0;
+        const get = projectRows.get.bind(projectRows);
+        projectRows.get = (id: string) => (id === "app" && (reads += 1) > 1 ? undefined : get(id));
+        const placed = yield* service
+          .placeNames(
+            {
+              mcpServers: [
+                {
+                  name: "linear",
+                  from: {
+                    kind: "project",
+                    project: { environmentId: "local", projectId: "app" },
+                  } as NukoBotToolSource,
+                },
+              ],
+            },
+            { threadId: current.id },
+          )
+          .pipe(Effect.ensuring(Effect.sync(() => (projectRows.get = get))));
+        assert.isAbove(reads, 1);
+        assert.include(placed.refusal ?? "", "Project app is no longer on this machine");
+        projectRows.set("app", row);
+      }),
+    ),
+  ),
+);
+
+it.effect("refuses a new Bot a skill its home project has only switched off", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* homeProject([[".claude/skills", "off-at-home"]], undefined);
+        // A Bot not created yet: its home comes with the names, not from a thread.
+        const placed = yield* service.placeNames(
+          { skills: [{ name: "off-at-home", from: { kind: "machine" } }] },
+          {
+            modelSelection: on(claudeA),
+            homeProject: { environmentId: "local", projectId: "app" },
+          } as never,
+        );
+        assert.include(placed.refusal ?? "", "switched off in its home project's skill settings");
       }),
     ),
   ),

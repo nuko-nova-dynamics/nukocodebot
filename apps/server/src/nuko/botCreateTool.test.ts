@@ -132,9 +132,32 @@ describe("t3_bot_create", () => {
       provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
     );
   });
-  it.effect("tells the creating Bot the new Bot's tools with the statuses its page shows", () => {
-    const here = EnvironmentId.make("env:here");
-    const chiefId = ThreadId.make("bot-chief");
+  const here = EnvironmentId.make("env:here");
+  const chiefId = ThreadId.make("bot-chief");
+  const createAsChief = (input: Parameters<typeof nukoBotCreateAction>[0]) =>
+    nukoBotCreateAction(input).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: here,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+        requestNamespace: "create-test",
+        client: undefined,
+        thread: {
+          threadId: chiefId,
+          providerSessionId: "provider-chief",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          bot: true,
+        },
+      }),
+    );
+
+  // A chief and a home project acme/app with a deploy skill and a linear server in .mcp.json.
+  const withApp = <A, E, R>(
+    run: (
+      appId: ProjectId,
+      orchestration: ReturnType<typeof makeOrchestration>,
+    ) => Effect.Effect<A, E, R>,
+  ) => {
     const orchestration = makeOrchestration();
     const chief = orchestration.addThread(chiefId, {
       botConfig: { enabled: true, muteChildren: false } as ThreadBotConfig,
@@ -184,29 +207,28 @@ describe("t3_bot_create", () => {
         getById: (projectId) =>
           Effect.succeed(projectId === appId ? Option.some({} as never) : Option.none()),
       });
-      return yield* Effect.gen(function* () {
-        const created = yield* nukoBotCreateAction({
+      return yield* run(appId, orchestration).pipe(
+        Effect.provide(Layer.merge(toolsLayer, projects)),
+        Effect.provideService(HostProcess.Environment, { HOME: home }),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+      );
+    }).pipe(
+      Effect.scoped,
+      provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
+    );
+  };
+
+  it.effect("tells the creating Bot the new Bot's tools with the statuses its page shows", () =>
+    withApp((appId, orchestration) =>
+      Effect.gen(function* () {
+        const created = yield* createAsChief({
           name: "Shipper",
           job: "Ship acme/app.",
           mustNot: "Change files itself.",
           tools: "Linear.",
           homeProjectId: appId,
           secrets: ["LINEAR_TOKEN"],
-        }).pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, {
-            environmentId: here,
-            capabilities: new Set(["orchestration"] as const),
-            issuedAt: 1,
-            requestNamespace: "create-test",
-            client: undefined,
-            thread: {
-              threadId: chiefId,
-              providerSessionId: "provider-chief",
-              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
-              bot: true,
-            },
-          }),
-        );
+        });
         const page = yield* (yield* NukoBotToolsService).inspect({ threadId: created.threadId });
         // What the creating Bot reads is what the new Bot's page shows.
         assert.deepStrictEqual(created.checks, page.checks);
@@ -227,14 +249,48 @@ describe("t3_bot_create", () => {
           orchestration.launched.find((entry) => entry.threadId === created.threadId)?.text,
           "Skills & tools on your page",
         );
-      }).pipe(
-        Effect.provide(Layer.merge(toolsLayer, projects)),
-        Effect.provideService(HostProcess.Environment, { HOME: home }),
-        Effect.provideService(HostProcess.HomeDirectory, home),
-      );
-    }).pipe(
-      Effect.scoped,
-      provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
-    );
-  });
+      }),
+    ),
+  );
+
+  it.effect("saves a server named from the wrong source from the one place that has it", () =>
+    withApp((appId, orchestration) =>
+      Effect.gen(function* () {
+        const created = yield* createAsChief({
+          name: "Shipper",
+          job: "Ship acme/app.",
+          mustNot: "Change files itself.",
+          tools: "Linear.",
+          homeProjectId: appId,
+          skills: [{ name: "deploy", from: "machine" }],
+          mcpServers: [{ name: "linear", from: "machine" }],
+        });
+        // deploy is only in its home project, which gives it to the Bot without a pick.
+        assert.isUndefined(orchestration.threads.get(created.threadId)?.botConfig?.tools?.skills);
+        const deploy = created.checks?.find((check) => check.name === "deploy");
+        assert.strictEqual(deploy?.homeProject, true);
+        // The check says where it is and that it is not saved, never that it was saved.
+        assert.include(
+          deploy?.detail,
+          "It is not in this machine; it is in project acme/app (projectId project:app), the Bot's home project. The Bot gets that project's skills without a pick, so it is not saved as one.",
+        );
+        assert.notInclude(deploy?.detail, "saved from there");
+        const fromApp = {
+          kind: "project",
+          project: { environmentId: here, projectId: appId },
+        } as const;
+        assert.deepStrictEqual(
+          orchestration.threads.get(created.threadId)?.botConfig?.tools?.mcpServers,
+          [{ name: "linear", from: fromApp }],
+        );
+        const linear = created.checks?.find((check) => check.name === "linear");
+        assert.strictEqual(linear?.status, "ready");
+        assert.deepStrictEqual(linear?.from, fromApp);
+        assert.include(
+          linear?.detail,
+          "It is not in this machine; it is in project acme/app (projectId project:app), so it is saved from there.",
+        );
+      }),
+    ),
+  );
 });

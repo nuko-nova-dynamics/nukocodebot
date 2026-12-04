@@ -2,15 +2,16 @@ import {
   type McpServerName,
   type ModelSelection,
   NukoBotSecretName,
+  type NukoBotProject,
   type NukoBotToolCheck,
   type NukoBotTools,
+  type NukoBotToolSource,
   type NukoBotToolsInspection,
   NukoBotChatError,
   nukoBotToolsEmpty,
   nukoIsBot,
   type OrchestrationV2AppThread,
   type ProjectId,
-  type ServerSettings as ServerSettingsShape,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -29,7 +30,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
-import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -64,13 +64,12 @@ import {
   saveWorkerTools,
 } from "./workerTools.ts";
 import {
-  NUKO_CONFIG_PROVIDERS,
+  nukoMachineSkillInventory,
   nukoMcpJsonServerNames,
   nukoProjectInventory,
+  nukoProviderConfigFile,
   nukoProviderConfigServers,
-  nukoProviderSkillRoots,
   nukoReadSkillFolder,
-  nukoSkillFolders,
 } from "./inventory.ts";
 import { NUKO_NO_BOT_TOOLS, NukoBotToolsService, type NukoPreparedBotTools } from "./tag.ts";
 import {
@@ -86,11 +85,15 @@ import {
   nukoResolveBotTools,
   type NukoServerReport,
   type NukoToolInventory,
+  type NukoUnreadableSource,
   nukoErrorExcerpt,
   nukoHomeServerOffers,
   nukoNeedsYou,
   nukoNewToolNotices,
+  nukoPlaceBotTools,
   nukoProjectServerChoices,
+  nukoServerReportKey,
+  nukoSkillLinkFolderKey,
   nukoUnavailableToolsNote,
 } from "./resolve.ts";
 
@@ -191,41 +194,6 @@ const lookupFailedChecks = (tools: NukoBotTools | undefined): ReadonlyArray<Nuko
   })),
 ];
 
-type InstanceConfig =
-  ServerSettingsShape["providerInstances"][keyof ServerSettingsShape["providerInstances"]];
-
-/**
- * The environment the Bot's provider instance reads its own config with: an instance can have its
- * own Claude config folder or Codex home, set in its settings or its environment variables.
- */
-function instanceEnvironment(
-  environment: NodeJS.ProcessEnv,
-  osHome: string,
-  driver: string | null,
-  instance: InstanceConfig | undefined,
-): NodeJS.ProcessEnv {
-  const out = { ...environment };
-  for (const variable of instance?.environment ?? []) {
-    if (
-      ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"].includes(variable.name) &&
-      typeof variable.value === "string" &&
-      variable.value.trim() !== ""
-    )
-      out[variable.name] = expandHomePath(variable.value.trim(), osHome);
-  }
-  const config = instance?.config;
-  const homePath =
-    config !== null && typeof config === "object" && "homePath" in config
-      ? (config as { homePath?: unknown }).homePath
-      : undefined;
-  if (typeof homePath === "string" && homePath.trim() !== "") {
-    const resolved = expandHomePath(homePath.trim(), osHome);
-    if (driver === "claudeAgent") out.CLAUDE_CONFIG_DIR = resolved;
-    if (driver === "codex") out.CODEX_HOME = resolved;
-  }
-  return out;
-}
-
 export const layer = Layer.effect(
   NukoBotToolsService,
   Effect.gen(function* () {
@@ -242,10 +210,17 @@ export const layer = Layer.effect(
     const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
     const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
     const cache = new Map<string, { key: string; at: number; value: NukoPreparedBotTools }>();
-    // What each Bot's session opened with: a live session keeps its tools, so its turns say so.
-    const opened = new Map<string, NukoPreparedBotTools>();
-    // The provider's reports on each Bot's servers, by thread, provider instance and server name:
-    // a server failing on one provider can still start on another.
+    // What each Bot's session opened with, and which source actually launched for each server name:
+    // a live session keeps its tools, and provider reports only attribute to admitted sources.
+    const opened = new Map<
+      string,
+      {
+        readonly prepared: NukoPreparedBotTools;
+        readonly admittedServers: ReadonlyMap<string, NukoBotToolSource>;
+      }
+    >();
+    // The provider's reports on each Bot's servers, by thread, provider instance and (name, source):
+    // a server failing on one provider or source never clears or overwrites another.
     const reports = new Map<string, Map<string, Map<string, NukoServerReport>>>();
     const reportsOf = (threadId: string, instanceId: string) =>
       reports.get(threadId)?.get(instanceId);
@@ -273,13 +248,23 @@ export const layer = Layer.effect(
             home: thread.botConfig.homeProject ?? null,
           })
         : "";
-    // A name taken off the Bot forgets its reports, so adding it back tries it again.
+    // A name taken off the Bot forgets its reports, so adding it back tries it again; so does a
+    // name now picked from another source, which is another server.
     const forgetRemovedServers = (threadId: string, tools: NukoBotTools) => {
       const byInstance = reports.get(threadId);
       if (byInstance === undefined) return;
+      const kept = new Set(
+        (tools.mcpServers ?? []).map((ref) => nukoServerReportKey(ref.name, ref.from)),
+      );
       for (const [instanceId, reported] of byInstance) {
-        for (const server of reported.keys())
-          if (!(tools.mcpServers ?? []).some((ref) => ref.name === server)) reported.delete(server);
+        for (const [key, report] of reported) {
+          const name = key.includes("\0") ? key.slice(0, key.indexOf("\0")) : key;
+          const matches =
+            kept.has(key) ||
+            (report.from === undefined &&
+              (tools.mcpServers ?? []).some((ref) => ref.name === name));
+          if (!matches) reported.delete(key);
+        }
         if (reported.size === 0) byInstance.delete(instanceId);
       }
       if (byInstance.size === 0) reports.delete(threadId);
@@ -325,6 +310,9 @@ export const layer = Layer.effect(
       modelSelection: ModelSelection,
       tools: NukoBotTools,
       withChoices: boolean,
+      alsoProjects: ReadonlyArray<{ environmentId: string; projectId: string }> = [],
+      /** The home project of a Bot not created yet, which has no thread to read it from. */
+      homeFor?: NukoBotProject,
     ) {
       const here = yield* environmentId;
       const provider = yield* providerOf(modelSelection);
@@ -339,94 +327,116 @@ export const layer = Layer.effect(
       for (const ref of [...(tools.skills ?? []), ...(tools.mcpServers ?? [])])
         if (ref.from.kind === "project") want(ref.from.project);
       // Its home project's skills come along and its servers are offered, picked or not.
-      if (botConfig?.homeProject !== undefined) want(botConfig.homeProject);
+      const home = botConfig?.homeProject ?? homeFor;
+      if (home !== undefined) want(home);
       if (withChoices) for (const project of botConfig?.projects ?? []) want(project);
+      for (const project of alsoProjects) want(project);
+      const machine = { kind: "machine" } as const;
+      // Every source here that is there but can't be read: it may hold any name of its kind.
+      const unreadable: NukoUnreadableSource[] = [];
+      const cantRead = (
+        kinds: ReadonlyArray<NukoUnreadableSource["kind"]>,
+        from: NukoBotToolSource,
+        what: string,
+      ) => {
+        for (const kind of kinds)
+          if (!unreadable.some((known) => known.kind === kind && known.what === what))
+            unreadable.push({ kind, from, what });
+      };
+      // Its own servers, every project's MCP settings and the provider instances' own config
+      // folders live there. A file that did not parse reads as defaults, which hold none of them.
+      const settingsUnreadable =
+        Option.isSome(settingsService) &&
+        (settings === undefined || settingsService.value.fromUnparsedFile?.(settings) === true);
+      if (settingsUnreadable) {
+        cantRead(["mcpServer"], { kind: "nuko" }, "Nuko's MCP settings");
+        cantRead(["skill", "mcpServer"], machine, "Nuko's provider instance settings");
+      }
       const inventories = new Map<string, NukoProjectInventory | null>();
       for (const [key, project] of wanted) {
         if (project.environmentId !== here) continue;
+        const from = { kind: "project", project } as NukoBotToolSource;
+        inventories.set(key, null);
         const row = yield* projects
           .get(project.projectId as ProjectId)
-          .pipe(Effect.orElseSucceed(() => Option.none()));
-        inventories.set(
-          key,
-          Option.isNone(row)
-            ? null
-            : yield* nukoProjectInventory(row.value, settings).pipe(Effect.provideContext(context)),
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (row === undefined) {
+          cantRead(["skill", "mcpServer"], from, `project ${project.projectId}`);
+          continue;
+        }
+        // A deleted project holds nothing.
+        if (Option.isNone(row)) continue;
+        const read = yield* nukoProjectInventory(row.value, settings).pipe(
+          Effect.provideContext(context),
+          Effect.orElseSucceed(() => undefined),
         );
+        // A folder that is not there may only be away for now, and Nuko's settings may still
+        // define the project's servers; either way, what it holds is unknown.
+        if (read == null) {
+          cantRead(
+            ["skill", "mcpServer"],
+            from,
+            `project ${row.value.title}'s folder ${row.value.workspaceRoot}`,
+          );
+          continue;
+        }
+        inventories.set(key, read);
+        for (const part of read.unreadable) cantRead([part.kind], from, part.what);
+        if (settingsUnreadable)
+          cantRead(["mcpServer"], from, `Nuko's MCP settings for project ${read.title}`);
       }
       const environment = { ...(yield* HostProcess.Environment) };
       // Providers resolve `~` against the OS home, set or not in the environment.
       const osHome = yield* HostProcess.HomeDirectory;
-      const providerEnvironment = instanceEnvironment(
-        { ...environment, HOME: environment.HOME ?? osHome },
-        osHome,
-        driver,
-        settings?.providerInstances?.[modelSelection.instanceId],
-      );
+      const baseEnvironment = { ...environment, HOME: environment.HOME ?? osHome };
       const secrets = new Map<string, { value: string } | { error: string }>();
       if ((tools.secrets ?? []).length > 0) {
         const secretEnvironment = { ...environment, PATH: yield* nukoLoginPath() };
         for (const name of tools.secrets ?? [])
           secrets.set(name, yield* readSecret(name, secretEnvironment));
       }
+      const serversHere = (found: unknown, label: string, env: NodeJS.ProcessEnv, of: string) => {
+        if (found === null)
+          cantRead(
+            ["mcpServer"],
+            machine,
+            `${label}'s MCP config ${nukoProviderConfigFile(of, env, path.join) ?? ""}`.trim(),
+          );
+      };
+      const enabledProviderSkills = (provider?.skills ?? []).filter((skill) => skill.enabled);
+      const skillScan = yield* nukoMachineSkillInventory({
+        driver,
+        instanceId: modelSelection.instanceId,
+        baseEnvironment,
+        osHome,
+        settings,
+        enabledProviderSkills,
+      }).pipe(Effect.provideContext(context));
+      for (const where of skillScan.unreadable)
+        cantRead(["skill"], machine, `${where} on this machine`);
+      const { providerEnvironment, others, otherMachineSkills } = skillScan;
       const native = {
-        // Cursor's docs cover its app, not the SDK sessions Nuko starts: only what its own scan
-        // reports counts as loaded there, and Nuko carries the rest.
-        skills:
-          driver === "cursor"
-            ? []
-            : yield* nukoSkillFolders(
-                nukoProviderSkillRoots(driver, providerEnvironment, path.join),
-                driver === "opencode",
-              ).pipe(Effect.provideContext(context)),
+        skills: skillScan.nativeSkills,
         servers: yield* nukoProviderConfigServers(driver, providerEnvironment).pipe(
           Effect.provideContext(context),
         ),
       };
-      // Every provider's config and skill folders here, for each instance configured, so a name
-      // picked "from this machine" still resolves after the Bot moves to another provider.
-      const others: Array<{
-        readonly label: string;
-        readonly env: NodeJS.ProcessEnv;
-        readonly driver: string;
-        readonly variables: Readonly<Record<string, string>>;
-      }> = [];
-      const baseEnvironment = { ...environment, HOME: environment.HOME ?? osHome };
-      for (const otherDriver of [...NUKO_CONFIG_PROVIDERS, "opencode"]) {
-        const configured = Object.values(settings?.providerInstances ?? {}).filter(
-          (instance) => instance?.driver === otherDriver,
-        );
-        // Configured instances first: one that reads the default file brings its own variables.
-        for (const instance of [...configured, undefined])
-          others.push({
-            label: PROVIDER_LABELS[otherDriver] ?? otherDriver,
-            driver: otherDriver,
-            env: instanceEnvironment(baseEnvironment, osHome, otherDriver, instance),
-            variables: Object.fromEntries(
-              (instance?.environment ?? []).flatMap((variable) =>
-                typeof variable.value === "string" ? [[variable.name, variable.value]] : [],
-              ),
-            ),
-          });
-      }
+      if (driver !== null)
+        serversHere(native.servers, PROVIDER_LABELS[driver] ?? driver, providerEnvironment, driver);
+      const nativeServers = native.servers ?? new Map();
       const otherMachineServers = new Map<string, NukoOtherServer>();
-      const otherMachineSkills: Array<NukoToolInventory["otherMachineSkills"][number]> = [];
-      const nativeSkill = (name: string) =>
-        // A skill the provider reports switched off must not hide another provider's copy.
-        [...(provider?.skills ?? []).filter((skill) => skill.enabled), ...native.skills].some(
-          (skill) => skill.name.toLowerCase() === name.toLowerCase(),
-        );
       const carriable = (transport: NukoOtherServer["transport"]) =>
         !("unsupported" in transport) && nukoPlainFieldReferences(transport).length === 0;
       for (const other of others) {
-        for (const [name, transport] of yield* nukoProviderConfigServers(
-          other.driver,
-          other.env,
-        ).pipe(Effect.provideContext(context))) {
+        const otherServers = yield* nukoProviderConfigServers(other.driver, other.env).pipe(
+          Effect.provideContext(context),
+        );
+        serversHere(otherServers, other.label, other.env, other.driver);
+        for (const [name, transport] of otherServers ?? []) {
           const known = otherMachineServers.get(name);
           // A usable definition wins over an earlier one Nuko can't carry.
           if (
-            !native.servers.has(name) &&
+            !nativeServers.has(name) &&
             (known === undefined || (!carriable(known.transport) && carriable(transport)))
           )
             otherMachineServers.set(name, {
@@ -435,24 +445,13 @@ export const layer = Layer.effect(
               environment: other.variables,
             });
         }
-        for (const skill of yield* nukoSkillFolders(
-          nukoProviderSkillRoots(other.driver, other.env, path.join),
-          other.driver === "cursor" || other.driver === "opencode",
-        ).pipe(Effect.provideContext(context)))
-          if (
-            !nativeSkill(skill.name) &&
-            !otherMachineSkills.some(
-              (listed) => listed.name.toLowerCase() === skill.name.toLowerCase(),
-            )
-          )
-            otherMachineSkills.push({ ...skill, provider: other.label });
       }
       // A `${NAME}` in a Nuko server or one carried from another provider's config falls back
       // to the login shell, as T3 reads it for every session.
       const shellNames = environmentReferenceNames(
         (tools.mcpServers ?? []).flatMap((ref) => {
           const carried =
-            ref.from.kind === "machine" && !native.servers.has(ref.name)
+            ref.from.kind === "machine" && !nativeServers.has(ref.name)
               ? otherMachineServers.get(ref.name)?.transport
               : undefined;
           const transport =
@@ -471,7 +470,6 @@ export const layer = Layer.effect(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
               Effect.orElseSucceed(() => ({})),
             );
-      const home = botConfig?.homeProject;
       const homeInventory = home === undefined ? undefined : inventories.get(nukoProjectKey(home));
       const homeProjectId =
         home !== undefined && home.environmentId === here && homeInventory != null
@@ -504,7 +502,8 @@ export const layer = Layer.effect(
             index,
         ),
         otherMachineSkills,
-        machineServers: [...native.servers.keys()].toSorted(),
+        machineServers: [...nativeServers.keys()].toSorted(),
+        unreadable,
         otherMachineServers,
         nukoServers: settings?.mcpServers ?? {},
         projects: inventories,
@@ -513,12 +512,12 @@ export const layer = Layer.effect(
         serverReports: thread && reportsOf(thread.id, modelSelection.instanceId),
         // The folder the session works in decides the switches: the home project's, when it has one.
         disabledSkills:
-          settings === undefined || thread === undefined
+          settings === undefined || (thread === undefined && homeProjectId === undefined)
             ? []
             : resolveAgentTools(
                 settings,
-                (homeProjectId as ProjectId | undefined) ?? thread.projectId,
-                thread.toolOverrides,
+                ((homeProjectId as ProjectId | undefined) ?? thread?.projectId)!,
+                thread?.toolOverrides,
               ).disabledSkills,
       } satisfies NukoToolInventory;
     });
@@ -540,18 +539,36 @@ export const layer = Layer.effect(
       }
       yield* fileSystem.makeDirectory(skillsDir, { recursive: true });
       const existing = yield* fileSystem.readDirectory(skillsDir);
+      const existingSet = new Set(existing);
+      const kept = new Set<string>();
       for (const name of existing) {
+        const entryPath = path.join(skillsDir, name);
         const target = yield* fileSystem
-          .readLink(path.join(skillsDir, name))
+          .readLink(entryPath)
           .pipe(Effect.orElseSucceed(() => undefined));
-        const wanted = links.find((link) => link.folder === name);
-        if (wanted === undefined || wanted.target !== target)
-          yield* fileSystem.remove(path.join(skillsDir, name), { recursive: true });
+        const key = nukoSkillLinkFolderKey(name);
+        const wanted = links.find((link) => nukoSkillLinkFolderKey(link.folder) === key);
+        const matchesWanted =
+          wanted !== undefined &&
+          wanted.target === target &&
+          !kept.has(key) &&
+          wanted.folder.normalize("NFC") === name.normalize("NFC") &&
+          (wanted.folder === name ||
+            (!existingSet.has(wanted.folder) &&
+              (yield* fileSystem
+                .readLink(path.join(skillsDir, wanted.folder))
+                .pipe(Effect.orElseSucceed(() => undefined))) === wanted.target));
+        if (matchesWanted) {
+          kept.add(key);
+        } else {
+          yield* fileSystem.remove(entryPath, { recursive: true });
+        }
       }
       for (const link of links) {
-        const at = path.join(skillsDir, link.folder);
-        const present = yield* fileSystem.exists(at);
-        if (!present) yield* fileSystem.symlink(link.target, at);
+        const key = nukoSkillLinkFolderKey(link.folder);
+        if (kept.has(key)) continue;
+        kept.add(key);
+        yield* fileSystem.symlink(link.target, path.join(skillsDir, link.folder));
       }
       return root;
     });
@@ -753,8 +770,36 @@ export const layer = Layer.effect(
             ? thread.modelSelection
             : ({ ...thread.modelSelection, instanceId: providerInstanceId } as ModelSelection);
         const prepared = yield* prepare(thread, modelSelection);
-        if (prepared === NUKO_NO_BOT_TOOLS) opened.delete(threadId);
-        else keepBounded(opened, threadId, prepared);
+        if (prepared === NUKO_NO_BOT_TOOLS) {
+          opened.delete(threadId);
+        } else {
+          // Record only the source actually admitted to this session: session overrides admitted
+          // in `prepared.servers` first, else a provider-loaded pick (never an omitted override).
+          const admittedServers = new Map<string, NukoBotToolSource>();
+          for (const server of prepared.servers) {
+            const check = prepared.unreported.find(
+              (entry) =>
+                entry.kind === "mcpServer" &&
+                entry.name === server.name &&
+                entry.status === "ready" &&
+                entry.arrives === "session" &&
+                entry.from !== undefined,
+            );
+            if (check?.from !== undefined) admittedServers.set(server.name, check.from);
+          }
+          for (const check of prepared.unreported) {
+            if (
+              check.kind === "mcpServer" &&
+              check.status === "ready" &&
+              check.arrives === "provider" &&
+              check.from !== undefined &&
+              !admittedServers.has(check.name)
+            ) {
+              admittedServers.set(check.name, check.from);
+            }
+          }
+          keepBounded(opened, threadId, { prepared, admittedServers });
+        }
         // The lookup can be up to CACHE_MS old, and a server added to `.mcp.json` since then
         // would start unless it is named here.
         const blocked =
@@ -862,6 +907,66 @@ export const layer = Layer.effect(
       },
     );
 
+    const placeNames: NukoBotToolsService["Service"]["placeNames"] = Effect.fn(
+      "Nuko.placeBotToolNames",
+    )(function* (tools, bot) {
+      // Secrets play no part in where a name is, so the vault is not read.
+      const { secrets, ...names } = tools;
+      let inventory: NukoToolInventory;
+      let saved: NukoBotTools | undefined;
+      if ("threadId" in bot) {
+        const thread = yield* projections
+          .findThread(bot.threadId)
+          .pipe(
+            Effect.mapError(() => new NukoBotChatError({ message: "Could not read the Bot." })),
+          );
+        if (thread === null || !nukoIsBot(thread, true))
+          return yield* new NukoBotChatError({ message: `Thread ${bot.threadId} is not a Bot.` });
+        saved = bot.saved ?? thread.botConfig.tools;
+        // The projects its saved (or staged) picks come from are offered on its page too.
+        const picked = [...(saved?.skills ?? []), ...(saved?.mcpServers ?? [])].flatMap((ref) =>
+          ref.from.kind === "project" ? [ref.from.project] : [],
+        );
+        inventory = yield* inventoryFor(thread, thread.modelSelection, names, true, picked);
+      } else {
+        inventory = yield* inventoryFor(
+          undefined,
+          bot.modelSelection,
+          names,
+          false,
+          [],
+          bot.homeProject,
+        );
+      }
+      const placed = nukoPlaceBotTools(names, inventory, saved);
+      // A project can be deleted while the slower sources are read, so the projects names still
+      // come from are read again last, just before the names are saved.
+      const gone: string[] = [];
+      const checked = new Set<string>();
+      for (const ref of [...(placed.tools.skills ?? []), ...(placed.tools.mcpServers ?? [])]) {
+        if (
+          ref.from.kind !== "project" ||
+          ref.from.project.environmentId !== inventory.environmentId
+        )
+          continue;
+        if (checked.has(ref.from.project.projectId)) continue;
+        checked.add(ref.from.project.projectId);
+        const row = yield* projects
+          .get(ref.from.project.projectId as ProjectId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (row !== undefined && Option.isNone(row))
+          gone.push(
+            `Project ${ref.from.project.projectId} is no longer on this machine, so names from it can't be saved. Name the place that has them, or leave them out.`,
+          );
+      }
+      const refusal =
+        gone.length === 0 ? placed.refusal : [placed.refusal, ...gone].filter(Boolean).join("\n");
+      const checkedPlaced = { ...placed, refusal };
+      return secrets === undefined
+        ? checkedPlaced
+        : { ...checkedPlaced, tools: { ...checkedPlaced.tools, secrets } };
+    });
+
     const checkNames: NukoBotToolsService["Service"]["checkNames"] = Effect.fn(
       "Nuko.checkBotToolNames",
     )(function* (tools) {
@@ -900,14 +1005,17 @@ export const layer = Layer.effect(
         // The latest lookup (cached briefly), which is what t3_bot_skill and the page read too.
         const prepared = yield* prepare(thread, modelSelection);
         // An open session keeps the servers it opened with; the provider's reports since apply.
-        const kept = live !== undefined && (yield* live) ? opened.get(thread.id) : undefined;
+        const kept =
+          live !== undefined && (yield* live) ? opened.get(thread.id)?.prepared : undefined;
         const keptServers = new Map(
           (kept?.unreported ?? [])
             .filter((check) => check.kind === "mcpServer")
-            .map((check) => [check.name, check]),
+            .map((check) => [encodeKey([check.name, check.from ?? null]), check]),
         );
         const unreported = prepared.unreported.map((check) =>
-          check.kind === "mcpServer" ? (keptServers.get(check.name) ?? check) : check,
+          check.kind === "mcpServer"
+            ? (keptServers.get(encodeKey([check.name, check.from ?? null])) ?? check)
+            : check,
         );
         const current = nukoApplyServerReports(
           unreported,
@@ -1030,28 +1138,39 @@ export const layer = Layer.effect(
     ) =>
       Effect.suspend(() => {
         // Only a Bot's session opens through `sessionTools`, so other threads keep nothing here.
-        if (!opened.has(threadId)) return Effect.void;
-        const previous = reportsOf(threadId, instanceId)?.get(report.server);
+        const open = opened.get(threadId);
+        if (open === undefined) return Effect.void;
+        // Take the source from what was actually admitted to this session (never an earlier
+        // missing pick, and never an omitted override when a native server connects).
+        const from = open.admittedServers.get(report.server);
+        if (from === undefined) return Effect.void;
+        const key = nukoServerReportKey(report.server, from);
+        const previous = reportsOf(threadId, instanceId)?.get(key);
         if (report.status === "connected") {
           if (previous === undefined) return Effect.void;
-          setReport(threadId, instanceId, report.server, undefined);
+          setReport(threadId, instanceId, key, undefined);
         } else {
           const next: NukoServerReport =
             report.status === "failed"
               ? {
+                  from,
                   status: "failed",
                   error: nukoErrorExcerpt(report.error),
                   // A server that started and then failed is failing, not another failed start.
                   failedStarts: (previous?.failedStarts ?? 0) + (report.failedStart ? 1 : 0),
                 }
-              : { status: "needsSignIn", failedStarts: previous?.failedStarts ?? 0 };
+              : {
+                  from,
+                  status: "needsSignIn",
+                  failedStarts: previous?.failedStarts ?? 0,
+                };
           if (
             previous?.status === next.status &&
             previous.error === next.error &&
             previous.failedStarts === next.failedStarts
           )
             return Effect.void;
-          setReport(threadId, instanceId, report.server, next);
+          setReport(threadId, instanceId, key, next);
         }
         return statusesChanged(threadId);
       });
@@ -1059,12 +1178,16 @@ export const layer = Layer.effect(
     const forgetReports = (threadId: ThreadId, name: string, instanceId?: string) =>
       Effect.suspend(() => {
         const byInstance = reports.get(threadId);
-        for (const instance of byInstance?.keys() ?? [])
-          if (
-            (instanceId === undefined || instance === instanceId) &&
-            byInstance?.get(instance)?.has(name) === true
-          )
-            setReport(threadId, instance, name, undefined);
+        for (const instance of byInstance?.keys() ?? []) {
+          if (instanceId !== undefined && instance !== instanceId) continue;
+          const servers = byInstance?.get(instance);
+          if (servers === undefined) continue;
+          for (const key of servers.keys()) {
+            if (key === name || key.startsWith(`${name}\0`)) {
+              setReport(threadId, instance, key, undefined);
+            }
+          }
+        }
         // A failed lookup or link is cached briefly too; the next check reads again.
         cache.delete(threadId);
         latest.delete(threadId);
@@ -1256,6 +1379,7 @@ export const layer = Layer.effect(
       toolsNeedYouUpdate,
       loadSkill,
       inspect,
+      placeNames,
       checkNames,
       handToWorker,
       forgetUnlaunchedWorker,

@@ -72,10 +72,23 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   provider and names, as the page does, so a write that lands late cannot leave a stale count, and
   `revision` lets an open page refresh when a status changes at the same count.
   Sessions fix their MCP servers and skills when they open, so a change to the names ends the
-  Bot's sessions in the same dispatch and is refused mid-turn, as a home change is. The Bot's own
-  tool cannot wait for an idle moment, so it queues the change in memory and
-  [`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts) applies it once the Bot has no
-  turn running, unless Julio saved its tools since; the stored names always match the live session.
+  Bot's sessions in the same dispatch and is refused mid-turn, as a home change is. A tool call
+  cannot wait for an idle moment, so `t3_bot_tools_update` (for the caller or a Bot that reports to
+  it) queues the change in memory and tries it at once;
+  [`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts) tries again when the Bot's turn
+  ends. The save holds a per-Bot lock, reads the Bot, checks each queued change in order against
+  it, refuses only those that fail, and sends the rest as one command, so a turn that starts between
+  two saves cannot open with half of them. An add keeps its names as given, and the save decides
+  where each comes from under the lock, so a waiting add never acts on sources that changed since its
+  call. When the result differs from what that call showed, or the change is refused after the call
+  returned, the Bot that asked gets a queued notice. The turn-end save runs on its own fiber, since
+  placement reads disks and must not hold up other Bots' wakes. The stored names
+  always match the live session.
+  Every writer sends `toolsChange` (names to add and remove), which the orchestrator applies to the
+  set saved at that moment under the thread's command lock. Never write a whole set computed from an
+  earlier read: a Bot's own save landing between that read and the write was lost that way, and no
+  re-read narrows the window. Pages also send `tools` and `toolsBase` so an older server, which drops
+  `toolsChange`, still saves the edit with its compare-and-set.
 - A worker gets only the entries its Bot hands it in `botTools` on `t3_thread_launch` or
   `delegate_task`, stored by worker thread in `nuko_worker_grants` as kind, name and source, so a
   same-named entry added later is not picked up. The grant is written before the thread exists
