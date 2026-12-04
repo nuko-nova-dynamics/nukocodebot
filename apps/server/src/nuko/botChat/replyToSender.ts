@@ -30,6 +30,13 @@ import type * as ThreadManagementService from "../../orchestration-v2/ThreadMana
 
 const REPLY_TEXT_MAX = 20_000;
 const WRITES_TO_A_THREAD = new Set(["t3_thread_send", "t3_thread_send_attachments"]);
+const TOOL_CALLS = [
+  "dynamic_tool",
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+] as const;
 
 type Threads = Pick<
   ThreadManagementService.ThreadManagementService["Service"],
@@ -185,7 +192,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const records = yield* threads.getThreadRecords(bot.id, ["messages", "turnItems"], {
       messageRunIds: runIds,
       turnItemRunIds: runIds,
-      turnItemTypes: ["dynamic_tool", "user_message", "assistant_message"],
+      turnItemTypes: [...TOOL_CALLS, "user_message", "assistant_message"],
     });
     const { turnItems } = records;
     // A steer the turn ended before reading, or one Stop cancelled, is not a request it answered.
@@ -228,6 +235,15 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         : undefined;
     const startedBy =
       starter !== undefined && isHandoff(bot.id, starter) ? starter.senderThreadId : undefined;
+    // Most providers mark no phase, so text a tool call follows in the turn is a progress update
+    // unless the provider called it the final answer.
+    const lastToolCall = turnItems.reduce(
+      (last, item) =>
+        item.runId === run.id && (TOOL_CALLS as ReadonlyArray<string>).includes(item.type)
+          ? Math.max(last, item.ordinal)
+          : last,
+      -Infinity,
+    );
     // Commentary, a partial answer, a mid-turn note or text a steer cut off is not the turn's
     // answer, as for Codex.
     const notAnswers = new Set(
@@ -235,7 +251,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         item.type === "assistant_message" &&
         (item.status !== "completed" ||
           (item.phase !== undefined && item.phase !== "final_answer") ||
-          item.delivery === "async")
+          item.delivery === "async" ||
+          (item.phase !== "final_answer" && item.ordinal < lastToolCall))
           ? [item.messageId]
           : [],
       ),

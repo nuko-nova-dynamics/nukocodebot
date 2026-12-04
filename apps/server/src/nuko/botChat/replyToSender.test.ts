@@ -439,6 +439,61 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
+  // As an ACP agent records them: text with no phase, each closed by the tool call after it.
+  it.effect.each([
+    { name: "no reply after its last tool call", final: undefined },
+    { name: "a reply after its last tool call", final: "The watch was refused." },
+  ])("sends only an answer written after the turn's tool calls: $name", ({ final }) => {
+    const update = answer("Checking the watch.", "message-update");
+    const { threads, sent } = world({
+      messages: [
+        fromBot(chief),
+        update,
+        ...(final === undefined ? [] : [answer(final, "message-final")]),
+      ],
+      toolCalls: [
+        { type: "assistant_message", messageId: update.id, ordinal: 1 },
+        { toolName: "t3_bot_tools_update", input: { action: "check" }, ordinal: 2 },
+        ...(final === undefined
+          ? []
+          : [{ type: "assistant_message", messageId: "message-final", ordinal: 3 }]),
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(
+        sent.map((send) => send.text),
+        [
+          final === undefined
+            ? "SH AHF finished the turn your message started with no written reply, so read it with t3_thread_read, threadId bot-ahf."
+            : `SH AHF's answer to your message:\n\n${final}`,
+        ],
+      );
+    });
+  });
+
+  it.effect("sends text the provider marked final even when a tool call follows it", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief), answer("The watch was refused.", "message-final")],
+      toolCalls: [
+        {
+          type: "assistant_message",
+          messageId: "message-final",
+          phase: "final_answer",
+          ordinal: 1,
+        },
+        { toolName: "t3_bot_tools_update", input: { action: "check" }, ordinal: 2 },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(
+        sent.map((send) => send.text),
+        ["SH AHF's answer to your message:\n\nThe watch was refused."],
+      );
+    });
+  });
+
   it.effect("does not send text a steer cut off as the answer", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("Checking the wat", "message-cut")],
