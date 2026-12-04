@@ -109,52 +109,54 @@ const settingsOf = (
   urgent: nukoUrgentAlerts(settings),
 });
 
-export const nukoBotNotificationsHandler = McpToolAccess.actsAsCaller(
-  ({ botThreadId, ...change }: typeof NotificationParameters.Type) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const bots = yield* BotService.BotService;
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
-      if (callerId === undefined || !(yield* bots.isBot(callerId)))
-        return yield* denied("Only a Bot has notification settings.");
-      const unreadable = () => failure("The Bot could not be read.");
-      const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
-      if (caller === null) return yield* unreadable();
-      const targetId = botThreadId ?? callerId;
-      if (targetId !== callerId) {
-        if (!nukoIsBot(caller) || caller.botConfig.chief !== true)
-          return yield* denied("Only the chief reads or changes another Bot's settings.");
-        if (!(yield* bots.isBot(targetId)))
-          return yield* failure(`Thread ${targetId} is not a live Bot.`);
-      }
-      const target =
-        targetId === callerId
-          ? caller
-          : yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
-      if (!nukoIsBot(target)) return yield* unreadable();
-      const chief = target.botConfig.chief === true;
-      const current = target.botConfig.notifications;
-      const now = yield* Clock.currentTimeMillis;
-      const changes = Object.entries(change).filter(([, value]) => value !== undefined);
-      if (changes.length === 0) return settingsOf(targetId, target.title, chief, current, now);
+export const nukoBotNotificationsAction = Effect.fn("Nuko.botNotifications")(function* ({
+  botThreadId,
+  ...change
+}: typeof NotificationParameters.Type) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const bots = yield* BotService.BotService;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
+  if (callerId === undefined || !(yield* bots.isBot(callerId)))
+    return yield* denied("Only a Bot has notification settings.");
+  const unreadable = () => failure("The Bot could not be read.");
+  const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
+  if (caller === null) return yield* unreadable();
+  const targetId = botThreadId ?? callerId;
+  if (targetId !== callerId) {
+    if (!nukoIsBot(caller) || caller.botConfig.chief !== true)
+      return yield* denied("Only the chief reads or changes another Bot's settings.");
+    if (!(yield* bots.isBot(targetId)))
+      return yield* failure(`Thread ${targetId} is not a live Bot.`);
+  }
+  const target =
+    targetId === callerId
+      ? caller
+      : yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
+  if (!nukoIsBot(target)) return yield* unreadable();
+  const chief = target.botConfig.chief === true;
+  const current = target.botConfig.notifications;
+  const now = yield* Clock.currentTimeMillis;
+  const changes = Object.entries(change).filter(([, value]) => value !== undefined);
+  if (changes.length === 0) return settingsOf(targetId, target.title, chief, current, now);
 
-      if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio;
-      if (change.failedNight !== undefined && !chief)
-        return yield* failure("Only the chief reports failed nights.");
+  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio;
+  if (change.failedNight !== undefined && !chief)
+    return yield* failure("Only the chief reports failed nights.");
 
-      const next = applyNukoBotNotificationsChange(current, change as NukoBotNotificationsChange);
-      const refusal = nukoNotificationsRefusal(next);
-      if (refusal !== null) return yield* failure(refusal);
-      const id = yield* (yield* SecureRandom.SecureRandom).uuidV4();
-      yield* threads
-        .dispatch({
-          type: "thread.metadata.update",
-          commandId: CommandId.make(`nuko-notifications:${id}`),
-          threadId: targetId,
-          nukoBotChain: { notifications: next },
-        })
-        .pipe(Effect.mapError(() => failure("The settings could not be saved.")));
-      return settingsOf(targetId, target.title, chief, next, now);
-    }),
-);
+  const next = applyNukoBotNotificationsChange(current, change as NukoBotNotificationsChange);
+  const refusal = nukoNotificationsRefusal(next);
+  if (refusal !== null) return yield* failure(refusal);
+  const id = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  yield* threads
+    .dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`nuko-notifications:${id}`),
+      threadId: targetId,
+      nukoBotChain: { notifications: next },
+    })
+    .pipe(Effect.mapError(() => failure("The settings could not be saved.")));
+  return settingsOf(targetId, target.title, chief, next, now);
+});
+
+export const nukoBotNotificationsHandler = McpToolAccess.actsAsCaller(nukoBotNotificationsAction);

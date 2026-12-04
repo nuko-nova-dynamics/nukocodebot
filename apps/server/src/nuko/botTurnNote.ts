@@ -556,7 +556,9 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
       : [];
   });
   const julio = userMessages.filter(nukoIsJulioMessage);
-  const byJulio = userMessages.length > 0 && julio.length === userMessages.length;
+  // Julio's turn: his own message started the run, and no one else's message joined it. A steer
+  // of his into a run something else started, such as a notification, does not make it his.
+  const byJulio = starter !== undefined && julio.length === userMessages.length;
   if ((yield* activeRun(threads, threadId)) !== runId) return undefined;
   return {
     runId,
@@ -565,7 +567,7 @@ export const nukoAttestedTurn = Effect.fn("Nuko.attestedTurn")(function* (
     starter,
     /** His steers into the run before the call. */
     steers,
-    /** Julio typed every message in the run. */
+    /** Julio's own message started the run, before the call, and he typed every message in it. */
     byJulio,
     someByJulio: julio.length > 0,
     /** When he typed them all: his latest. */

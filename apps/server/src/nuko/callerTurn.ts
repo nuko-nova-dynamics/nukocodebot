@@ -7,7 +7,8 @@ import { nukoAttestedTurn, nukoCallerRunFor } from "./botTurnNote.ts";
 const UNATTESTED = { runId: null, byJulio: false, someByJulio: false, julioMessageId: null };
 
 /**
- * The run the caller's call arrived in and whether Julio typed every message that started it, by
+ * The run the caller's call arrived in and whether it is Julio's turn: his own message started it
+ * and he typed every message in it. The one rule for every tool that acts only in Julio's turn, by
  * the same attestation as the Bot's turn note. A call that straddled a turn change has no run.
  */
 export const nukoCallerTurn = Effect.fn("Nuko.callerTurn")(function* (

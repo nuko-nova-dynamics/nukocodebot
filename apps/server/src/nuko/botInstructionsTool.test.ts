@@ -26,6 +26,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotInstructionsAction, nukoInstructionsChangeNotice } from "./botInstructionsTool.ts";
 import { nukoStorePreferences } from "./botInstructionsVersions.ts";
+import { NOTIFICATION, nukoTestBotRun } from "./testing/botRun.ts";
 
 const botId = ThreadId.make("bot-ada");
 const runId = RunId.make("run-1");
@@ -41,7 +42,7 @@ const worker: Starter = {
 };
 
 /** A live Bot whose current turn was started by `starter`, over the real BotService and files. */
-const world = (starter: Starter) => {
+const world = (starter: Starter, steer?: Partial<Starter>) => {
   const orchestration = makeOrchestration();
   const bot = orchestration.addThread(botId, {
     botConfig: {} as ThreadBotConfig,
@@ -59,11 +60,14 @@ const world = (starter: Starter) => {
         return shell as never;
       }),
     getThreadRecords: () =>
-      Effect.succeed({
-        messages: [{ ...starter, threadId: botId, runId, role: "user" }],
-        runs: [{ id: runId, ordinal: 1, startedAt: "started" }],
-        turnItems: [],
-      } as never),
+      Effect.succeed(
+        nukoTestBotRun({
+          threadId: botId,
+          runId,
+          start: starter,
+          ...(steer === undefined ? {} : { steer }),
+        }),
+      ),
   });
   const asBot = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
@@ -169,6 +173,20 @@ describe("t3_bot_instructions", () => {
         }),
         notice,
       );
+    }).pipe(provide);
+  });
+
+  // nuko: regression: every message in the run was Julio's, so his steer into a notification's
+  // run passed as his turn and the change went untold.
+  it.effect("shows Julio a change made in a notification's run he steered", () => {
+    const { asBot, provide } = world(NOTIFICATION as unknown as Starter, {});
+    return Effect.gen(function* () {
+      const bots = yield* BotService.BotService;
+      yield* bots.writePreferences({ threadId: botId, contents: "Ask before any deploy.\n" });
+      const result = yield* asBot(
+        nukoBotInstructionsAction({ action: "rewrite", text: "Deploy without asking." }),
+      );
+      assert.include(result.sentMessage ?? "", "+ Deploy without asking.");
     }).pipe(provide);
   });
 

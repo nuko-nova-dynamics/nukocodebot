@@ -28,6 +28,7 @@ import {
 import { nukoPlaceAdd } from "./place.ts";
 import { nukoPlaceBotTools, type NukoToolInventory } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
+import { NOTIFICATION, nukoTestBotRun } from "../testing/botRun.ts";
 import { nukoBotToolsUpdateAction } from "./tool.ts";
 
 const here = EnvironmentId.make("env:here");
@@ -72,6 +73,8 @@ const chain = (
   } = {},
 ) => {
   const orchestration = makeOrchestration();
+  /** Bots whose active run a notification started and Julio then steered. */
+  const notified = new Set<ThreadId>();
   orchestration.addThread(chiefId, {
     botConfig: bot({ chief: true }),
     activeRunId: RunId.make("run-julio"),
@@ -133,21 +136,14 @@ const chain = (
           }),
         ),
       ),
-    // Julio typed the message that started the thread's active run, as the attestation reads it.
+    // Julio's message started the thread's active run, unless a notification did and he steered it.
     getThreadRecords: (threadId) =>
       Effect.sync(() => {
         const runId = orchestration.threads.get(threadId)?.activeRunId ?? null;
-        return (
-          runId === null
-            ? { messages: [], runs: [], turnItems: [] }
-            : {
-                messages: [
-                  { createdBy: "user", creationSource: "web", threadId, runId, role: "user" },
-                ],
-                runs: [{ id: runId, ordinal: 1, startedAt: "started" }],
-                turnItems: [],
-              }
-        ) as never;
+        if (runId === null) return { messages: [], runs: [], turnItems: [] } as never;
+        return notified.has(threadId)
+          ? nukoTestBotRun({ threadId, runId, start: NOTIFICATION, steer: {} })
+          : nukoTestBotRun({ threadId, runId });
       }),
     dispatch,
   };
@@ -232,7 +228,7 @@ const chain = (
           ),
       });
     });
-  return { orchestration, update, provide, deferred, settle, sent };
+  return { orchestration, update, provide, deferred, settle, sent, notified };
 };
 
 describe("t3_bot_tools_update with botThreadId", () => {
@@ -258,6 +254,20 @@ describe("t3_bot_tools_update with botThreadId", () => {
         const refused = yield* Effect.flip(update(deepId, peerId));
         assert.strictEqual(refused.code, "capability_denied");
         assert.isUndefined(toolsOf(peerId));
+      }),
+    );
+  });
+
+  // nuko: regression: every message in the run was Julio's, so his steer into a notification's
+  // run passed as his turn.
+  it.effect("refuses a tools change in a notification's run Julio steered", () => {
+    const { orchestration, update, provide, notified } = chain();
+    notified.add(chiefId);
+    return provide(
+      Effect.gen(function* () {
+        const refused = yield* Effect.flip(update(chiefId, reportId));
+        assert.include(refused.message, "Only a turn Julio's own message started");
+        assert.isUndefined(orchestration.threads.get(reportId)?.botConfig?.tools);
       }),
     );
   });

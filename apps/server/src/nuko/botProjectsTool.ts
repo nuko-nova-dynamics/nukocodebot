@@ -155,51 +155,50 @@ export const nukoCheckProjectExists = Effect.fn("Nuko.checkProjectExists")(funct
     );
 });
 
-export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(
-  (input: typeof ProjectsUpdateParameters.Type) =>
-    Effect.gen(function* () {
-      const { scope, bots, callerId } = yield* callerBot;
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      const unreadable = () => failure("The Bots could not be read.");
-      const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
-      if (caller === null) return yield* unreadable();
-      const turn = yield* nukoCallerTurn(threads, callerId);
-      if (!turn.byJulio) return yield* notFromJulio;
+export const nukoBotProjectsUpdateAction = Effect.fn("Nuko.botProjectsUpdate")(function* (
+  input: typeof ProjectsUpdateParameters.Type,
+) {
+  const { scope, bots, callerId } = yield* callerBot;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const unreadable = () => failure("The Bots could not be read.");
+  const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
+  if (caller === null) return yield* unreadable();
+  const turn = yield* nukoCallerTurn(threads, callerId);
+  if (!turn.byJulio) return yield* notFromJulio;
 
-      const targetId = input.botThreadId ?? callerId;
-      if (targetId !== callerId) {
-        if (!nukoIsBot(caller) || caller.botConfig.chief !== true) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "Only the chief changes another Bot's projects. Change your own.",
-          });
-        }
-        if (!(yield* bots.isBot(targetId)))
-          return yield* failure(`Thread ${targetId} is not a Bot.`);
-      }
+  const targetId = input.botThreadId ?? callerId;
+  if (targetId !== callerId) {
+    if (!nukoIsBot(caller) || caller.botConfig.chief !== true) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Only the chief changes another Bot's projects. Change your own.",
+      });
+    }
+    if (!(yield* bots.isBot(targetId))) return yield* failure(`Thread ${targetId} is not a Bot.`);
+  }
 
-      const project: NukoBotProject = {
-        environmentId: input.environmentId ?? scope.environmentId,
-        projectId: input.projectId,
-      };
-      if (input.action === "add") yield* nukoCheckProjectExists(scope, project);
-      const now = yield* Clock.currentTimeMillis;
-      yield* threads
-        .dispatch({
-          type: "thread.metadata.update",
-          commandId: CommandId.make(`nuko-projects:${turn.runId}:${now}:${input.action}`),
-          threadId: targetId,
-          nukoBotChain:
-            input.action === "add" ? { addProject: project } : { removeProject: project },
-        })
-        .pipe(Effect.mapError((error) => failure(error.message)));
-      const target = yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
-      const describe = yield* makeProjectDescriber(scope.environmentId);
-      return {
-        projects: yield* describe(nukoIsBot(target) ? (target.botConfig.projects ?? []) : []),
-      };
-    }),
-);
+  const project: NukoBotProject = {
+    environmentId: input.environmentId ?? scope.environmentId,
+    projectId: input.projectId,
+  };
+  if (input.action === "add") yield* nukoCheckProjectExists(scope, project);
+  const now = yield* Clock.currentTimeMillis;
+  yield* threads
+    .dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`nuko-projects:${turn.runId}:${now}:${input.action}`),
+      threadId: targetId,
+      nukoBotChain: input.action === "add" ? { addProject: project } : { removeProject: project },
+    })
+    .pipe(Effect.mapError((error) => failure(error.message)));
+  const target = yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
+  const describe = yield* makeProjectDescriber(scope.environmentId);
+  return {
+    projects: yield* describe(nukoIsBot(target) ? (target.botConfig.projects ?? []) : []),
+  };
+});
+
+export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(nukoBotProjectsUpdateAction);
 
 export const nukoBotProjectLookupHandler = McpToolAccess.readsAsCaller(
   (input: Schema.Schema.Type<typeof NukoBotProjectLookup.parametersSchema>) =>
