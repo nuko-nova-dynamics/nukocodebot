@@ -821,4 +821,34 @@ describe("approval taint hardening", () => {
       expect(verdict.escalate, benign).toBe(false);
     }
   });
+
+  it("parses curl --resolve and --connect-to overrides with IPv6 and comma-separated addresses", () => {
+    const ownerTexts = ["Check https://safe.example/"];
+    const deniedFingerprints = new Set<string>();
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["curl --resolve safe.example:443:[2001:db8::abcd] https://safe.example/", "2001:db8::abcd"],
+      ["curl --resolve safe.example:443:2001:db8::abcd https://safe.example/", "2001:db8::abcd"],
+      [
+        "curl --resolve +safe.example:443:203.0.113.1,203.0.113.2 https://safe.example/",
+        "203.0.113.2",
+      ],
+      [
+        "curl --connect-to safe.example:443:[2001:db8::abcd]:8443 https://safe.example/",
+        "2001:db8::abcd",
+      ],
+      ["curl --connect-to ::evil.example:8443 https://safe.example/", "evil.example"],
+      ["wget -D safe.example,evil.example https://safe.example/", "evil.example"],
+    ];
+    for (const [command, expectedTarget] of cases) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(command),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, command).toBe(true);
+      expect(verdict.outsideOnlyTargets, command).toContain(expectedTarget);
+    }
+  });
 });

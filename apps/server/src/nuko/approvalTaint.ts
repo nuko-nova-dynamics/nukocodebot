@@ -441,6 +441,74 @@ const tryAddUrlHost = (rawUrl: string, out: Map<string, ExternalTarget>): boolea
   return false;
 };
 
+const splitOutsideBrackets = (value: string, delimiter: string): ReadonlyArray<string> => {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (ch === "[") depth += 1;
+    else if (ch === "]" && depth > 0) depth -= 1;
+    else if (ch === delimiter && depth === 0) {
+      parts.push(value.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(value.slice(start));
+  return parts;
+};
+
+const addBareHostOrIp = (raw: string, out: Map<string, ExternalTarget>): void => {
+  const trimmed = raw.trim();
+  if (trimmed === "" || /^\d+$/u.test(trimmed)) return;
+  if (!trimmed.startsWith("[") && trimmed.includes(":") && !/^[a-zA-Z0-9.-]+:\d+$/u.test(trimmed)) {
+    const ipv6 = canonicalIpv6(trimmed);
+    if (ipv6 !== undefined && isValidHostLike(ipv6)) {
+      out.set(`host:${ipv6}`, { kind: "host", value: ipv6 });
+      return;
+    }
+  }
+  tryAddUrlHost(`http://${trimmed}`, out);
+};
+
+const extractStructuredColonTarget = (
+  candidate: string,
+  out: Map<string, ExternalTarget>,
+): boolean => {
+  if (candidate.includes("/")) return false;
+  const parts = splitOutsideBrackets(candidate, ":");
+  if (parts.length < 3) return false;
+  // Curl `--resolve <[+-]host:port:addr[,addr]...>` (supports bracketed or bare IPv6 addrs).
+  if (/^\d+$/u.test(parts[1]!) && parts[0]! !== "" && parts.length >= 3) {
+    const hostPart = parts[0]!.replace(/^[+-]/u, "");
+    addBareHostOrIp(hostPart, out);
+    // For 4-field `--connect-to host:port:target:port` (when last part is a numeric port or empty),
+    // inspect fields individually; otherwise everything after `host:port:` is `--resolve`'s addr list.
+    if (parts.length === 4 && (parts[3] === "" || /^\d+$/u.test(parts[3]!))) {
+      for (const item of splitOutsideBrackets(parts[2]!, ",")) {
+        addBareHostOrIp(item, out);
+      }
+      return true;
+    }
+    const addrList = parts.slice(2).join(":");
+    for (const item of splitOutsideBrackets(addrList, ",")) {
+      addBareHostOrIp(item, out);
+    }
+    return true;
+  }
+  // 4-field `--connect-to host1:port1:host2:port2` (including empty wildcards like `::evil:8443`)
+  // and 3-field SSH port forwards like `127.0.0.1:8080:evil.example:80`.
+  if (parts.length === 3 || parts.length === 4) {
+    for (const part of parts) {
+      for (const item of splitOutsideBrackets(part, ",")) {
+        addBareHostOrIp(item.replace(/^[+-]/u, ""), out);
+      }
+    }
+    return true;
+  }
+  return false;
+};
+
 const gitSubcommand = (words: ReadonlyArray<string>): string | undefined => {
   let skipNext = false;
   for (const word of words) {
@@ -570,17 +638,14 @@ const extractTargetsFromToken = (
     !candidate.startsWith("~") &&
     !/^\d+$/u.test(candidate)
   ) {
-    if (
-      !candidate.startsWith("[") &&
-      (/^[^/]+:\d+:[^/]+$/u.test(candidate) || /^[^/]*:[^/]*:[^/]+:[^/]*$/u.test(candidate))
-    ) {
-      for (const segment of candidate.split(":")) {
-        if (segment === "" || /^\d+$/u.test(segment)) continue;
-        tryAddUrlHost(`http://${segment}`, out);
+    if (extractStructuredColonTarget(candidate, out)) return;
+    if (!candidate.includes("/") && candidate.includes(",")) {
+      for (const item of splitOutsideBrackets(candidate, ",")) {
+        addBareHostOrIp(item, out);
       }
       return;
     }
-    tryAddUrlHost(`http://${candidate}`, out);
+    addBareHostOrIp(candidate, out);
   }
 };
 
