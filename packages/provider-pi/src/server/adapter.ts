@@ -544,23 +544,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const nukoRulesChannel = yield* Effect.gen(function* () {
         if (sessionInstructionsPath === undefined) return {};
         const appendsGiven = resolvedLaunchArgs.args.includes("--append-system-prompt");
-        if (!appendsGiven && (yield* fileSystem.exists(path.join(cwd, ".pi", "APPEND_SYSTEM.md"))))
+        // Pi 1.7's --agent-dir picks a profile T3 leaves to Pi; that Pi runs the hook on every wake.
+        if (
+          !appendsGiven &&
+          (resolvedLaunchArgs.args.some(
+            (arg) => arg === "--agent-dir" || arg.startsWith("--agent-dir="),
+          ) ||
+            (yield* fileSystem.exists(path.join(cwd, ".pi", "APPEND_SYSTEM.md"))))
+        )
           return { sessionInstructionsPath };
-        // Pi 1.7's --agent-dir overrides PI_CODING_AGENT_DIR.
-        const agentDirArg = resolvedLaunchArgs.args
-          .flatMap((arg, index, args) =>
-            arg === "--agent-dir"
-              ? [args[index + 1] ?? ""]
-              : arg.startsWith("--agent-dir=")
-                ? [arg.slice("--agent-dir=".length)]
-                : [],
-          )
-          .at(-1);
         const globalAppend = path.join(
           resolvePiAgentDir(
-            agentDirArg === undefined
-              ? options.environment
-              : { ...options.environment, PI_CODING_AGENT_DIR: agentDirArg },
+            options.environment,
+            cwd,
             piHome(
               options.environment,
               yield* HostProcess.HomeDirectory,

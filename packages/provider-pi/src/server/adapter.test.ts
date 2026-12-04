@@ -7235,10 +7235,10 @@ describe("PiAdapterV2", () => {
         });
         const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
         const fake = yield* makeFakePi;
-        // Pi 1.7's --agent-dir picks the profile whose APPEND_SYSTEM.md Pi would read.
+        // Pi 1.7's --agent-dir picks a profile, whose APPEND_SYSTEM.md T3 leaves to Pi.
         const adapter = yield* makeAdapter(
           fake,
-          appendSystem === "profile" ? `--agent-dir ${profile}` : "",
+          appendSystem === "profile" ? `--agent-dir ${JSON.stringify(profile)}` : "",
         );
         const runtime = yield* adapter
           .openSession({
@@ -7260,7 +7260,9 @@ describe("PiAdapterV2", () => {
           arg === "--append-system-prompt" ? [args[index + 1]!] : [],
         );
         const rulesFile =
-          appendSystem === "project" ? env[T3_PI_SESSION_INSTRUCTIONS_ENV] : appended.at(-1);
+          appendSystem === "project" || appendSystem === "profile"
+            ? env[T3_PI_SESSION_INSTRUCTIONS_ENV]
+            : appended.at(-1);
         if (typeof rulesFile !== "string") return assert.fail("Pi started without the rules file.");
         assert.equal(yield* fileSystem.readFileString(rulesFile), rules);
         // An append flag hides Pi's own APPEND_SYSTEM.md lookup, so T3 passes the global file on,
@@ -7270,9 +7272,9 @@ describe("PiAdapterV2", () => {
           appended,
           appendSystem === "none"
             ? [rulesFile]
-            : appendSystem === "project"
-              ? []
-              : [globalAppend, rulesFile],
+            : appendSystem === "global"
+              ? [globalAppend, rulesFile]
+              : [],
         );
 
         // A skill expands only when it leads the prompt, so the prompt stays as typed.
