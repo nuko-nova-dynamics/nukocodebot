@@ -122,7 +122,7 @@ describe("Pi session instructions", () => {
   });
 
   // Pi before 1.2 runs a run another extension wakes without before_agent_start.
-  it("adds the rules as a leading message to a run that started without the hook", async () => {
+  it("adds the rules as the first message of a run that started without the hook", async () => {
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-session-"));
     const path = NodePath.join(directory, "instructions.md");
     try {
@@ -141,6 +141,11 @@ describe("Pi session instructions", () => {
       const woken = context();
       assert.deepInclude(woken?.messages[0], { role: "custom", content: rules, display: false });
       assert.deepEqual(woken?.messages.slice(1), history);
+
+      const head = { role: "system", content: "", sections: {} };
+      const withHead = handlers.get("context")!({ messages: [head, ...history] }, ctx);
+      assert.deepEqual(withHead?.messages[0], head);
+      assert.deepInclude(withHead?.messages[1], { role: "custom", content: rules });
 
       await handlers.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
       handlers.get("agent_start")!({ type: "agent_start" }, ctx);

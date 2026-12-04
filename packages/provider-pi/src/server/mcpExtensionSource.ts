@@ -338,7 +338,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     return undefined;
   };
   // nuko: Pi before 1.2 starts a run another extension wakes (sendMessage with triggerTurn)
-  // without before_agent_start, so that run's requests carry a Bot's rules as a leading message.
+  // without before_agent_start, so that run's requests carry a Bot's rules as their first message.
   let botRulesHooked = false;
   let botRulesInRun = true;
   pi.on("agent_start", () => {
@@ -365,7 +365,9 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     const rules = botRulesInRun ? "" : sessionInstructions();
     if (rules !== "") {
       const rulesMessage = { role: "custom", customType: "t3-bot-rules", content: rules, display: false, timestamp: Date.now() };
-      return { messages: [rulesMessage as (typeof messages)[number], ...messages] };
+      // Pi 0.86 shows handlers its leading system message, which providers read the prompt from.
+      const at = (messages[0] as { role?: unknown } | undefined)?.role === "system" ? 1 : 0;
+      return { messages: [...messages.slice(0, at), rulesMessage as (typeof messages)[number], ...messages.slice(at)] };
     }
     if (changed) return { messages };
   });
