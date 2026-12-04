@@ -2907,6 +2907,8 @@ it.effect(
           "t3_bot_file_write", // nuko: P38 lets a Bot change a file here or on a linked machine
           "t3_bot_goals_update", // nuko: a Bot's standing goals
           "t3_bot_instructions", // nuko: Bots can manage their instructions
+          "t3_bot_mcp_call", // nuko: a machine's own MCP servers, here or linked
+          "t3_bot_mcp_list", // nuko: a machine's own MCP servers, here or linked
           "t3_bot_memory_read",
           "t3_bot_merge_check", // nuko: a worker's pull request before it merges
           "t3_bot_merge_recheck", // nuko: the base after an auto-merge

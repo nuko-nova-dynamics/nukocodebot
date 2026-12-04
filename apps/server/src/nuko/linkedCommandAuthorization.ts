@@ -22,6 +22,11 @@ export const LINKED_FILE_WRITE: LinkedBotAction = {
   doing: "write files on a linked machine",
 };
 
+export const LINKED_MCP: LinkedBotAction = {
+  subject: "Reaching MCP servers on a linked machine",
+  doing: "reach MCP servers on a linked machine",
+};
+
 /** Why the receiving server refuses a Bot's forwarded call, or undefined when it may run. */
 export function linkedBotCallRefusal(scope: McpInvocationScope, action: LinkedBotAction) {
   const client = scope.client;

@@ -1,7 +1,7 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 
 /** The tool's name as each provider reports it: bare, or behind an MCP server prefix. */
-const BOT_FILE_READ = /(?:^|__|[.:/])t3_bot_file_read$/u;
+const BOT_FILE_READ = /(?:^|__|[.:/])t3_bot_(?:file_read|mcp_call)$/u;
 const BODY_KEYS = new Set(["data", "blob", "base64"]);
 const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/u;
 const MIN_BODY_LENGTH = 64;

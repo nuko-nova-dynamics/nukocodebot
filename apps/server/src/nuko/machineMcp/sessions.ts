@@ -1,0 +1,267 @@
+// @effect-diagnostics globalTimers:off - Promise code around the MCP SDK; each idle timer is unref'd.
+import {
+  Client,
+  SSEClientTransport,
+  StreamableHTTPClientTransport,
+  UnauthorizedError,
+  type CallToolResult,
+  type Tool,
+  type Transport,
+} from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+
+import type { NukoMachineMcpServer } from "./discovery.ts";
+
+/** How long a server keeps running with no calls; stateful ones keep what they hold until then. */
+const MACHINE_MCP_IDLE_MS = 15 * 60_000;
+const CONNECT_TIMEOUT_MS = 60_000;
+const STDERR_LINES = 20;
+
+export type NukoMachineMcpState = "ready" | "idle" | "needs-sign-in" | "offline";
+
+// @effect-diagnostics-next-line extendsNativeError:off - Thrown from promise code; the tool maps it.
+export class NukoMachineMcpError extends Error {
+  readonly kind: "needs-sign-in" | "offline" | "timeout" | "exited" | "failed";
+  constructor(kind: NukoMachineMcpError["kind"], message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+interface Session {
+  readonly key: string;
+  readonly client: Client;
+  readonly stderr: string[];
+  tools: ReadonlyArray<Tool>;
+  closed: boolean;
+  cancelIdle: (() => void) | undefined;
+}
+
+/** Values that must never reach a Bot: the URL past its origin, headers and env values. */
+const hiddenValues = (server: NukoMachineMcpServer) => {
+  const transport = server.transport;
+  if (transport === undefined) return [];
+  const values =
+    transport.type === "stdio"
+      ? [...transport.args, ...transport.env.map((variable) => variable.value)]
+      : [transport.url, ...transport.headers.map((header) => header.value)];
+  return values.filter((value) => value.length >= 8).toSorted((a, b) => b.length - a.length);
+};
+
+const nukoHideServerValues = (server: NukoMachineMcpServer, text: string) => {
+  let shown = text;
+  for (const value of hiddenValues(server)) shown = shown.replaceAll(value, "[hidden]");
+  return shown;
+};
+
+const isUnauthorized = (error: unknown) => {
+  if (UnauthorizedError[Symbol.hasInstance](error)) return true;
+  const status = (error as { status?: unknown; code?: unknown } | undefined)?.status;
+  return status === 401 || status === 403 || /\b401\b|unauthori[sz]ed/iu.test(String(error));
+};
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export interface NukoMachineMcpPoolOptions {
+  /** The environment a stdio server starts with, before its own `env`. */
+  readonly environment: () => Record<string, string>;
+  readonly home: string;
+  readonly idleMs?: number;
+  /** Runs `close` once a server has been idle `ms`; returns a cancel. Tests run it directly. */
+  readonly scheduleIdle?: (close: () => void, ms: number) => () => void;
+}
+
+const scheduleTimer = (close: () => void, ms: number) => {
+  const timer = setTimeout(close, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
+
+/**
+ * One live MCP client per server on this machine. A stdio server keeps running between calls,
+ * so whatever it holds (a browser, Computer Use bindings) is still there on the next call; it
+ * closes after `idleMs` without calls, and a server that exited starts again on the next call.
+ */
+export class NukoMachineMcpPool {
+  private readonly sessions = new Map<string, Session>();
+  private readonly starting = new Map<string, Promise<Session>>();
+  private readonly lastFailure = new Map<string, NukoMachineMcpError>();
+
+  private readonly options: NukoMachineMcpPoolOptions;
+
+  constructor(options: NukoMachineMcpPoolOptions) {
+    this.options = options;
+  }
+
+  state(name: string): { state: NukoMachineMcpState; note?: string } {
+    if (this.sessions.get(name)?.closed === false) return { state: "ready" };
+    const failure = this.lastFailure.get(name);
+    if (failure?.kind === "needs-sign-in") return { state: "needs-sign-in", note: failure.message };
+    if (failure !== undefined) return { state: "offline", note: failure.message };
+    return { state: "idle" };
+  }
+
+  async tools(server: NukoMachineMcpServer, signal?: AbortSignal) {
+    return (await this.session(server, signal)).tools;
+  }
+
+  async call(
+    server: NukoMachineMcpServer,
+    tool: string,
+    args: Record<string, unknown>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<CallToolResult> {
+    const session = await this.session(server, signal);
+    this.touch(server.name, session);
+    try {
+      const result = await session.client.callTool(
+        { name: tool, arguments: args },
+        { timeout: timeoutMs, maxTotalTimeout: timeoutMs, ...(signal ? { signal } : {}) },
+      );
+      return result as CallToolResult;
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code === "REQUEST_TIMEOUT")
+        throw new NukoMachineMcpError(
+          "timeout",
+          `${tool} did not answer within ${Math.round(timeoutMs / 1000)} seconds. The server keeps running; give a longer timeoutSeconds for slow work.`,
+        );
+      if (session.closed || code === "CONNECTION_CLOSED")
+        throw new NukoMachineMcpError(
+          "exited",
+          `${server.name} exited during the call, so it may or may not have acted. It starts again on the next call.${this.stderrNote(server, session)}`,
+        );
+      throw new NukoMachineMcpError(
+        "failed",
+        nukoHideServerValues(server, `${tool} failed: ${errorText(error)}`),
+      );
+    } finally {
+      this.touch(server.name, session);
+    }
+  }
+
+  async closeAll() {
+    const open = [...this.sessions.values()];
+    this.sessions.clear();
+    await Promise.all(open.map((session) => this.close(session)));
+  }
+
+  private stderrNote(server: NukoMachineMcpServer, session: Session) {
+    const tail = session.stderr.join("").trim();
+    return tail === ""
+      ? ""
+      : ` Its last output: ${nukoHideServerValues(server, tail.slice(-1_500))}`;
+  }
+
+  private keyOf(server: NukoMachineMcpServer) {
+    return JSON.stringify([server.transport, server.cwd ?? null, server.sse ?? false]);
+  }
+
+  private async session(server: NukoMachineMcpServer, signal?: AbortSignal): Promise<Session> {
+    const key = this.keyOf(server);
+    const live = this.sessions.get(server.name);
+    if (live !== undefined && !live.closed && live.key === key) return live;
+    if (live !== undefined) {
+      this.sessions.delete(server.name);
+      void this.close(live);
+    }
+    const pending = this.starting.get(server.name);
+    if (pending !== undefined) return pending;
+    const started = this.start(server, key, signal).finally(() =>
+      this.starting.delete(server.name),
+    );
+    this.starting.set(server.name, started);
+    return started;
+  }
+
+  private transportFor(server: NukoMachineMcpServer, stderr: string[]): Transport {
+    const transport = server.transport!;
+    if (transport.type === "http") {
+      const headers = Object.fromEntries(transport.headers.map((h) => [h.name, h.value]));
+      const url = new URL(transport.url);
+      return server.sse === true
+        ? new SSEClientTransport(url, { requestInit: { headers } })
+        : new StreamableHTTPClientTransport(url, { requestInit: { headers } });
+    }
+    const stdio = new StdioClientTransport({
+      command: transport.command,
+      args: [...transport.args],
+      env: {
+        ...this.options.environment(),
+        ...Object.fromEntries(transport.env.map((variable) => [variable.name, variable.value])),
+      },
+      cwd: server.cwd ?? this.options.home,
+      stderr: "pipe",
+    });
+    stdio.stderr?.on("data", (chunk: Buffer) => {
+      stderr.push(chunk.toString("utf8"));
+      if (stderr.length > STDERR_LINES) stderr.splice(0, stderr.length - STDERR_LINES);
+    });
+    return stdio;
+  }
+
+  private async start(
+    server: NukoMachineMcpServer,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<Session> {
+    if (server.transport === undefined)
+      throw new NukoMachineMcpError("offline", server.unsupported ?? "It cannot start here.");
+    const stderr: string[] = [];
+    const client = new Client({ name: "nuko-bot", version: "1.0.0" });
+    const session: Session = {
+      key,
+      client,
+      stderr,
+      tools: [],
+      closed: false,
+      cancelIdle: undefined,
+    };
+    try {
+      await client.connect(this.transportFor(server, stderr), {
+        timeout: CONNECT_TIMEOUT_MS,
+        ...(signal ? { signal } : {}),
+      });
+      client.onclose = () => {
+        session.closed = true;
+        session.cancelIdle?.();
+        if (this.sessions.get(server.name) === session) this.sessions.delete(server.name);
+      };
+      session.tools = (await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS })).tools;
+    } catch (error) {
+      session.closed = true;
+      await client.close().catch(() => undefined);
+      const failure = isUnauthorized(error)
+        ? new NukoMachineMcpError(
+            "needs-sign-in",
+            `${server.name} needs a sign-in: it refused Nuko's request as unauthorized. Nuko's MCP client cannot run an OAuth sign-in. To use it here, put a token for it in a header in Nuko's MCP settings on this machine (Settings, MCP servers), or use it from a worker thread whose provider is signed in to it.`,
+          )
+        : new NukoMachineMcpError(
+            "offline",
+            nukoHideServerValues(server, `${server.name} did not start: ${errorText(error)}`) +
+              this.stderrNote(server, session),
+          );
+      this.lastFailure.set(server.name, failure);
+      throw failure;
+    }
+    this.lastFailure.delete(server.name);
+    this.sessions.set(server.name, session);
+    this.touch(server.name, session);
+    return session;
+  }
+
+  private touch(name: string, session: Session) {
+    session.cancelIdle?.();
+    session.cancelIdle = (this.options.scheduleIdle ?? scheduleTimer)(() => {
+      if (this.sessions.get(name) === session) this.sessions.delete(name);
+      void this.close(session);
+    }, this.options.idleMs ?? MACHINE_MCP_IDLE_MS);
+  }
+
+  private async close(session: Session) {
+    session.cancelIdle?.();
+    session.closed = true;
+    await session.client.close().catch(() => undefined);
+  }
+}
