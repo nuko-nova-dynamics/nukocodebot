@@ -8,7 +8,30 @@ export interface ExternalTarget {
 
 const URL_PATTERN = /(?:https?|ftps?|ssh|git):\/\/[^\s"'<>`]+/giu;
 const MAILTO_PATTERN = /\bmailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/giu;
-const SCP_HOST_PATTERN = /^(?:[a-zA-Z0-9._%+-]+@)([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}):/u;
+const SCP_HOST_PATTERN =
+  /^(?:[a-zA-Z0-9._%+-]+@)([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):(?!\/\/)/u;
+const SCP_BARE_HOST_PATTERN = /^([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):(?!\/\/)/u;
+const SCP_IPV6_HOST_PATTERN = /^(?:[a-zA-Z0-9._%+-]+@)?\[([0-9a-fA-F:]+)\]:(?!\/\/)/u;
+const SCP_BARE_HOST_PROGRAMS = new Set(["scp", "sftp", "rsync"]);
+const GIT_REMOTE_SUBCOMMANDS = new Set([
+  "archive",
+  "clone",
+  "fetch",
+  "ls-remote",
+  "pull",
+  "push",
+  "remote",
+  "submodule",
+]);
+const GIT_GLOBAL_VALUE_FLAGS = new Set([
+  "-C",
+  "-c",
+  "--config-env",
+  "--git-dir",
+  "--namespace",
+  "--super-prefix",
+  "--work-tree",
+]);
 const EMAIL_PATTERN =
   /(?<![a-zA-Z0-9._%+-])([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.([a-zA-Z]{2,}))(?![a-zA-Z0-9.-])/gu;
 const RETINA_ASSET_PATTERN = /@[1-4](?:\.\d+)?x\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|tiff?)$/iu;
@@ -405,10 +428,30 @@ const tryAddUrlHost = (rawUrl: string, out: Map<string, ExternalTarget>): boolea
   return false;
 };
 
+const gitSubcommand = (words: ReadonlyArray<string>): string | undefined => {
+  let skipNext = false;
+  for (const word of words) {
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (word === "--") return undefined;
+    if (word.startsWith("-")) {
+      if (!word.includes("=") && GIT_GLOBAL_VALUE_FLAGS.has(word)) {
+        skipNext = true;
+      }
+      continue;
+    }
+    return word;
+  }
+  return undefined;
+};
+
 const extractTargetsFromToken = (
   token: string,
   out: Map<string, ExternalTarget>,
   allowBareHost: boolean,
+  allowScpBareHost = false,
 ) => {
   const candidate =
     token.startsWith("-") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token;
@@ -431,6 +474,15 @@ const extractTargetsFromToken = (
     }
   }
 
+  const scpIpv6 = SCP_IPV6_HOST_PATTERN.exec(candidate);
+  if (scpIpv6 !== null && (candidate.includes("@") || allowScpBareHost)) {
+    const host = canonicalIpv6(scpIpv6[1]!);
+    if (host !== undefined && isValidHostLike(host)) {
+      out.set(`host:${host}`, { kind: "host", value: host });
+    }
+    return;
+  }
+
   const scp = SCP_HOST_PATTERN.exec(candidate);
   if (scp !== null) {
     const host = canonicalHost(scp[1]!);
@@ -438,6 +490,24 @@ const extractTargetsFromToken = (
       out.set(`host:${host}`, { kind: "host", value: host });
     }
     return;
+  }
+
+  if (
+    allowScpBareHost &&
+    !candidate.startsWith("/") &&
+    !candidate.startsWith("./") &&
+    !candidate.startsWith("../") &&
+    !candidate.startsWith("~") &&
+    !candidate.includes("://")
+  ) {
+    const bareScp = SCP_BARE_HOST_PATTERN.exec(candidate);
+    if (bareScp !== null) {
+      const host = canonicalHost(bareScp[1]!);
+      if (isValidHostLike(host)) {
+        out.set(`host:${host}`, { kind: "host", value: host });
+        return;
+      }
+    }
   }
 
   if (candidate.includes("://")) return;
@@ -497,6 +567,9 @@ export function extractExternalTargets(
     if (part === undefined) continue;
     const program = part.name.split("/").at(-1) ?? part.name;
     const isNetworkTool = NETWORK_PROGRAMS.has(program);
+    const isGitRemote =
+      program === "git" && GIT_REMOTE_SUBCOMMANDS.has(gitSubcommand(part.words) ?? "");
+    const allowScpBareHost = SCP_BARE_HOST_PROGRAMS.has(program) || isGitRemote;
     const optionSpec = PROGRAM_OPTIONS[program] ?? DEFAULT_NETWORK_OPTIONS;
     extractTargetsFromToken(part.name, found, false);
     for (const token of [...part.redirects, ...part.values]) {
@@ -510,7 +583,12 @@ export function extractExternalTargets(
         nextArgMode = "none";
         if (mode === "metadata") continue;
         if (mode === "header" && METADATA_HTTP_HEADER.test(word.trim())) continue;
-        extractTargetsFromToken(word, found, mode === "target");
+        extractTargetsFromToken(
+          word,
+          found,
+          mode === "target",
+          mode === "target" && allowScpBareHost,
+        );
         continue;
       }
       if (options && word === "--") {
@@ -537,7 +615,7 @@ export function extractExternalTargets(
             }
             if (optionSpec.shortTarget.has(flag)) {
               if (rest === "") nextArgMode = "target";
-              else extractTargetsFromToken(rest, found, true);
+              else extractTargetsFromToken(rest, found, true, allowScpBareHost);
               break;
             }
             if (optionSpec.shortNonTargetValue.has(flag)) {
@@ -558,23 +636,25 @@ export function extractExternalTargets(
           ) {
             continue;
           }
-          extractTargetsFromToken(
-            word,
-            found,
-            isNetworkTool && optionSpec.longTarget.has(flagName),
-          );
+          const isTargetFlag =
+            (isNetworkTool && optionSpec.longTarget.has(flagName)) ||
+            (isGitRemote && flagName === "--remote");
+          extractTargetsFromToken(word, found, isTargetFlag, isTargetFlag && allowScpBareHost);
         } else if (isNetworkTool && optionSpec.longMetadata.has(flagName)) {
           nextArgMode = "metadata";
         } else if (isNetworkTool && optionSpec.longHeader.has(flagName)) {
           nextArgMode = "header";
-        } else if (isNetworkTool && optionSpec.longTarget.has(flagName)) {
+        } else if (
+          (isNetworkTool && optionSpec.longTarget.has(flagName)) ||
+          (isGitRemote && flagName === "--remote")
+        ) {
           nextArgMode = "target";
         } else if (isNetworkTool && optionSpec.longNonTargetValue.has(flagName)) {
           nextArgMode = "non_target";
         }
         continue;
       }
-      extractTargetsFromToken(word, found, isNetworkTool);
+      extractTargetsFromToken(word, found, isNetworkTool, allowScpBareHost);
     }
   }
   return [...found.values()];
