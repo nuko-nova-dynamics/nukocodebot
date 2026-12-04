@@ -26,9 +26,12 @@ workers stay out of the thread list.
 - What the Bot did that you would otherwise ask about shows as one line in its chat: a routine it
   created, changed or paused, work it handed to another Bot, a worker it started, and what it
   saved to memory. Click a line to open the routine, the other Bot's chat or the worker.
-- When a Bot hands work to another Bot on the same machine, the other Bot's answer comes back to
-  it as a message, so it can follow up without you checking the other Bot's chat. A Bot on a
-  linked machine watches the other Bot's chat instead.
+- Any thread, a Bot's or a worker's, can ask any of your Bots by name, on this machine or a linked
+  one. The Bot's answer comes back to that thread as a message, so nobody has to relay it. A
+  message from a thread is never treated as yours.
+- Mention a Bot in a message by typing `@` and its name. The message goes to the thread as usual
+  and also to that Bot, as your own request with a link to the thread. The Bot answers in the
+  thread, or in its own chat when it cannot post there.
 - When the Bot saves something to memory in a turn you started, the line shows the text and
   **Undo**. Undo removes that save from Hindsight and Graphiti. It cannot take back what the Bot
   already told you or other Bots, and a fact Graphiti marked as no longer true because of the save

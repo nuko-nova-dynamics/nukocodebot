@@ -139,6 +139,9 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import { readThreadShell } from "./entities";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { nukoBotMentionSends } from "@t3tools/client-runtime/nuko/bot-mentions";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
@@ -919,6 +922,40 @@ export function useThreadComposerState(input: {
       () => {
         setKeepFullHistory(threadKey, false);
         scheduleUnusedComposerAttachmentCleanup(attachments);
+        // nuko: each @mentioned Bot also gets the person's words from this phone, as their own.
+        for (const mention of nukoBotMentionSends({
+          records: draft.context?.records,
+          shellOf: (environmentId, threadId) =>
+            readThreadShell(scopeThreadRef(environmentId, threadId)),
+          from: {
+            environmentId: selectedThreadShell.environmentId,
+            threadId: selectedThreadShell.id,
+            title: selectedThreadShell.title,
+          },
+          messageId,
+          text,
+        })) {
+          const bot = readThreadShell(scopeThreadRef(mention.environmentId, mention.threadId));
+          if (bot === null) continue;
+          enqueueThreadOutboxMessage({
+            environmentId: mention.environmentId,
+            threadId: mention.threadId,
+            messageId: mention.messageId,
+            commandId: CommandId.make(makeQueuedMessageMetadata().commandId),
+            text: mention.text,
+            attachments: [],
+            modelSelection: bot.modelSelection,
+            runtimeMode: mention.runtimeMode,
+            interactionMode: mention.interactionMode,
+            dispatchMode: "queue",
+            createdAt: metadata.createdAt,
+          }).catch(() =>
+            setThreadComposerError(
+              threadKey,
+              m(msg`Could not send this message to ${{ bot: bot.title }}.`),
+            ),
+          );
+        }
       },
       (error: unknown) => {
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.

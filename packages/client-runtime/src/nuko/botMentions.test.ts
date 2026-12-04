@@ -1,0 +1,76 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import { nukoBotMentionSends } from "./botMentions.ts";
+
+const hermes = EnvironmentId.make("env-hermes");
+const mac = EnvironmentId.make("env-mac");
+const film = ThreadId.make("thread-film");
+const nico = ThreadId.make("bot-nico");
+const jwc = ThreadId.make("bot-jwc");
+const reviewThread = ThreadId.make("thread-review");
+
+const shell = (id: ThreadId, title: string, bot: boolean) => ({
+  id,
+  title,
+  runtimeMode: "full-access" as const,
+  interactionMode: "default" as const,
+  archivedAt: null,
+  botConfig: bot ? { enabled: true } : null,
+  lineage: { parentThreadId: null },
+});
+const shells = new Map([
+  [`${hermes}/${nico}`, shell(nico, "Nico", true)],
+  [`${mac}/${jwc}`, shell(jwc, "JWC", true)],
+  [`${mac}/${reviewThread}`, shell(reviewThread, "Review", false)],
+]);
+const record = (environmentId: EnvironmentId, threadId: ThreadId, title: string) => ({
+  version: 1,
+  contextId: `context-${threadId}`,
+  label: title,
+  kind: "thread",
+  environmentId,
+  threadId,
+  title,
+});
+const shellOf = (environmentId: EnvironmentId, threadId: ThreadId) =>
+  shells.get(`${environmentId}/${threadId}`) ?? null;
+
+describe("nukoBotMentionSends", () => {
+  it("sends the person's words to each mentioned Bot, on its machine, with a link back", () => {
+    const sends = nukoBotMentionSends({
+      records: [
+        record(hermes, nico, "Nico"),
+        record(hermes, nico, "Nico"),
+        record(mac, reviewThread, "Review"),
+        { kind: "file", id: "file-1", path: "README.md" },
+      ],
+      shellOf,
+      from: { environmentId: mac, threadId: film, title: "Launch film" },
+      messageId: "message-1",
+      text: "[Nico](t3-context://v1/thread/bot-nico) can the GPU box render tonight?",
+    });
+    expect(sends).toEqual([
+      {
+        environmentId: hermes,
+        threadId: nico,
+        messageId: "message-1:mention:bot-nico",
+        text: "Mentioned you in [Launch film](t3-thread://v2/env-mac/thread-film):\n\n[Nico](t3-context://v1/thread/bot-nico) can the GPU box render tonight?",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      },
+    ]);
+  });
+
+  it("leaves out the Bot whose own chat the message was written in", () => {
+    expect(
+      nukoBotMentionSends({
+        records: [record(hermes, nico, "Nico"), record(mac, jwc, "JWC")],
+        shellOf,
+        from: { environmentId: hermes, threadId: nico, title: "Nico" },
+        messageId: "message-2",
+        text: "Ask JWC too",
+      }).map((send) => send.threadId),
+    ).toEqual([jwc]);
+  });
+});

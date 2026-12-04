@@ -147,6 +147,29 @@ entry are all read from the rows. Because a Bot treats the user's messages as ap
 change an answer's words once queued: the orchestrator refuses to edit an answer message, and
 `t3_queue` refuses an agent's edit of any queued message the user wrote.
 
+## Messages to a Bot
+
+Any thread reaches any of the user's Bots by name with `t3_bot_message`
+([`nuko/botMessage.ts`](../../apps/server/src/nuko/botMessage.ts)): this machine's Bots first, then
+each linked machine's through a forwarded `t3_bot_list`. It sends as `t3_thread_send` would, with
+the same mode and link checks, so the message is `createdBy: "agent"` and names its sender thread
+(`senderThreadId` here, `linkedSender` over a link). Nothing an agent sends can pass as the user's:
+`nukoIsJulioMessage` rejects any message with a sender thread.
+
+The Bot's answer goes back to every thread whose message started or joined the turn
+([`replyToSender.ts`](../../apps/server/src/nuko/botChat/replyToSender.ts)), except the Bot's own
+workers, which it answers itself. A thread on a linked machine gets it pushed as a forwarded
+`t3_thread_send`; a linked Bot is left to the watch its own server keeps on the Bot. The outbox
+worker that delivers answers is built before peer forwarding, so the linked-worker layer hands it
+the sender through `NukoLinkedBotReplyHolder`.
+
+An `@Bot` mention is a thread context record pointing at a Bot. The user's own client sends their
+words to that Bot as a second message
+([`client-runtime/nuko/botMentions.ts`](../../packages/client-runtime/src/nuko/botMentions.ts)),
+with a link back to the thread it was written in. The client sends it, not the server, so it stays
+the user's attested message on whichever machine the Bot runs, and no link has to vouch for who
+typed it.
+
 ## Who may act as a Bot
 
 - MCP scopes carry `bot`, fixed when the thread's credential is issued, since a thread never changes

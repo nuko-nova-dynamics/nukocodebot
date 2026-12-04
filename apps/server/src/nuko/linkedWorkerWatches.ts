@@ -25,6 +25,8 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
+import { NukoLinkedBotReplyHolder } from "./botChat/linkedReply.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
@@ -459,6 +461,36 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const random = yield* SecureRandom.SecureRandom;
       const moveSql = yield* workerMoveStore.pipe(Effect.orDie);
       const launches = yield* linkedWorkerLaunches(forwarding, bots, links, openWork);
+      // A Bot's answer to a thread on a linked machine that asked it. The plain forwarding, not the
+      // launches' wrapper: an answer is not a task, so it opens no watch and no open work.
+      const linkedReply = yield* NukoLinkedBotReplyHolder;
+      linkedReply.environmentId = yield* environment.getEnvironmentId;
+      linkedReply.send = (reply) =>
+        forwarding
+          .call(
+            {
+              ...linkedWorkerScope(
+                linkedReply.environmentId!,
+                reply.botThreadId,
+                reply.providerInstanceId,
+              ),
+              requestNamespace: `nuko-bot-reply:${reply.botThreadId}`,
+            },
+            OrchestratorToolkit.tools.t3_thread_send,
+            reply.environmentId,
+            {
+              threadId: reply.threadId,
+              message: reply.text,
+              mode: "auto",
+              clientRequestId: reply.requestId,
+            },
+          )
+          .pipe(Effect.asVoid);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          delete linkedReply.send;
+        }),
+      );
       const retries = new Map<string, { since: number; delay: number; next: number }>();
       const readWithCursor = makeWorkerReplyCursor();
       const cursors = makeLinkedWatchCursors();
