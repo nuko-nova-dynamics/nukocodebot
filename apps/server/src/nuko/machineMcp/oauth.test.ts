@@ -18,7 +18,8 @@ let tokenCount = 0;
 let expireNext = false;
 let refreshGrants = 0;
 let echoRefreshToken = false;
-// A rotating authorization server: each refresh token works once.
+// A rotating authorization server: each authorization code and refresh token works once.
+const redeemedCodes = new Set<string>();
 const refreshTokens = new Set<string>();
 const body = (request: NodeHttp.IncomingMessage) =>
   new Promise<string>((resolve) => {
@@ -33,8 +34,12 @@ const json = (response: NodeHttp.ServerResponse, status: number, value: unknown)
 const http = NodeHttp.createServer(async (request, response) => {
   const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`;
   const url = new URL(request.url ?? "/", base);
-  if (url.pathname.startsWith("/.well-known/oauth-protected-resource"))
+  if (url.pathname === "/custom-sse-metadata")
+    return json(response, 200, { resource: `${base}/sse`, authorization_servers: [base] });
+  if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+    if (url.pathname.endsWith("/sse")) return json(response, 404, {});
     return json(response, 200, { resource: `${base}/mcp`, authorization_servers: [base] });
+  }
   if (url.pathname.startsWith("/.well-known/oauth-authorization-server"))
     return json(response, 200, {
       issuer: base,
@@ -50,6 +55,11 @@ const http = NodeHttp.createServer(async (request, response) => {
     return json(response, 201, { ...JSON.parse(await body(request)), client_id: "nuko-client" });
   if (url.pathname === "/token") {
     const form = new URLSearchParams(await body(request));
+    if (form.get("grant_type") === "authorization_code") {
+      const code = form.get("code") ?? "";
+      if (redeemedCodes.has(code)) return json(response, 400, { error: "invalid_grant" });
+      redeemedCodes.add(code);
+    }
     if (form.get("grant_type") === "refresh_token") {
       refreshGrants++;
       const presented = form.get("refresh_token") ?? "";
@@ -70,6 +80,13 @@ const http = NodeHttp.createServer(async (request, response) => {
       expires_in: 3600,
       refresh_token: refresh,
     });
+  }
+  if (url.pathname === "/sse") {
+    if (request.method !== "GET") return response.writeHead(405).end();
+    response.writeHead(401, {
+      "www-authenticate": `Bearer resource_metadata="${base}/custom-sse-metadata"`,
+    });
+    return response.end();
   }
   if (url.pathname !== "/mcp") return json(response, 404, {});
   const bearer = request.headers.authorization?.slice("Bearer ".length) ?? "";
@@ -193,6 +210,41 @@ it("refreshes once when calls find the token expired together, and never shows a
   echoRefreshToken = false;
   expect(failed).toBeInstanceOf(Error);
   expect(failed.message).not.toContain(stored.tokens.refresh_token);
+
+  // A transient 500 on refresh is not cached: the next call retries and refreshes cleanly.
+  const recovered = await pool.call(server, "whoami", {}, 10_000);
+  expect(recovered.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
+});
+
+it("re-signs in without breaking the active grant, deduplicates concurrent callbacks, and probes SSE with GET", async () => {
+  // Server is already signed in: starting a re-sign-in returns a fresh link without disturbing it.
+  const relink = new URL((await pool.startSignIn(server))!);
+  expect(relink.pathname).toBe("/authorize");
+  const stillWorks = await pool.call(server, "whoami", {}, 10_000);
+  expect(stillWorks.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
+
+  // Concurrent duplicate callbacks redeem the single-use code once and keep the new tokens.
+  const callback = new URL(relink.searchParams.get("redirect_uri")!);
+  callback.searchParams.set("code", "re-signin-once");
+  callback.searchParams.set("state", relink.searchParams.get("state")!);
+  await Promise.all([
+    pool.finishSignIn(server, callback.toString()),
+    pool.finishSignIn(server, callback.toString()),
+  ]);
+  expect(pool.signedIn(server)).toBe(true);
+  const afterResignIn = await pool.call(server, "whoami", {}, 10_000);
+  expect(afterResignIn.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
+
+  // An SSE server that rejects POST with 405 still yields its resource_metadata over GET.
+  const sseServer: NukoMachineMcpServer = {
+    name: "notes-sse",
+    source: "test",
+    sse: true,
+    transport: { type: "http", url: `http://127.0.0.1:${port}/sse`, headers: [] },
+  };
+  const sseLink = new URL((await pool.startSignIn(sseServer))!);
+  expect(sseLink.pathname).toBe("/authorize");
+  expect(sseLink.searchParams.get("resource")).toBe(`http://127.0.0.1:${port}/sse`);
 });
 
 it("returns the same link to a second sign-in start, and answers a malformed callback request", async () => {

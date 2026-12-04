@@ -1,6 +1,7 @@
 // @effect-diagnostics globalTimers:off - Promise code around the MCP SDK; each idle timer is unref'd.
 import {
   Client,
+  InsufficientScopeError,
   SSEClientTransport,
   SseError,
   StreamableHTTPClientTransport,
@@ -109,7 +110,11 @@ const httpStatusOf = (error: unknown) => {
 };
 
 const isUnauthorized = (error: unknown) => {
-  if (UnauthorizedError[Symbol.hasInstance](error)) return true;
+  if (
+    UnauthorizedError[Symbol.hasInstance](error) ||
+    InsufficientScopeError[Symbol.hasInstance](error)
+  )
+    return true;
   const status = httpStatusOf(error);
   return status === 401 || status === 403;
 };
@@ -132,6 +137,34 @@ export interface NukoMachineMcpPoolOptions {
   /** Where this machine keeps its OAuth sign-ins; without it, HTTP servers get no sign-in. */
   readonly oauth?: NukoMcpOAuthStore;
 }
+
+/** Bounds `run` by `signal` even for SDK steps (`SSEClientTransport.start`, OAuth refresh) that ignore it. */
+const raceAbort = async <A>(
+  signal: AbortSignal | undefined,
+  run: () => Promise<A>,
+  onAbort: () => void,
+): Promise<A> => {
+  if (signal === undefined) return run();
+  if (signal.aborted) {
+    onAbort();
+    throw signal.reason ?? new Error("Aborted");
+  }
+  let abortListener: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    abortListener = () => {
+      onAbort();
+      reject(signal.reason ?? new Error("Aborted"));
+    };
+    signal.addEventListener("abort", abortListener, { once: true });
+  });
+  const work = run();
+  work.catch(() => undefined);
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    if (abortListener !== undefined) signal.removeEventListener("abort", abortListener);
+  }
+};
 
 const scheduleTimer = (close: () => void, ms: number) => {
   const timer = setTimeout(close, ms);
@@ -187,7 +220,9 @@ export class NukoMachineMcpPool {
       );
     const url = server.transport.url;
     try {
-      return await nukoStartMcpSignIn(store, url, () => this.signedInNow(server.name));
+      return await nukoStartMcpSignIn(store, url, () => this.signedInNow(server.name), {
+        sse: server.sse === true,
+      });
     } catch (error) {
       throw new NukoMachineMcpError(
         "failed",
@@ -369,25 +404,36 @@ export class NukoMachineMcpPool {
       closed: false,
       cancelIdle: undefined,
     };
+    const transport = this.transportFor(server, stderr);
     try {
-      await client.connect(this.transportFor(server, stderr), {
-        timeout: CONNECT_TIMEOUT_MS,
-        ...(signal ? { signal } : {}),
-      });
-      client.onclose = () => {
-        session.closed = true;
-        session.cancelIdle?.();
-        if (this.sessions.get(server.name) === session) this.sessions.delete(server.name);
-      };
-      session.tools = (
-        await client.listTools(undefined, {
-          timeout: CONNECT_TIMEOUT_MS,
-          ...(signal ? { signal } : {}),
-        })
-      ).tools;
+      await raceAbort(
+        signal,
+        async () => {
+          await client.connect(transport, {
+            timeout: CONNECT_TIMEOUT_MS,
+            ...(signal ? { signal } : {}),
+          });
+          if (signal?.aborted) return;
+          client.onclose = () => {
+            session.closed = true;
+            session.cancelIdle?.();
+            if (this.sessions.get(server.name) === session) this.sessions.delete(server.name);
+          };
+          session.tools = (
+            await client.listTools(undefined, {
+              timeout: CONNECT_TIMEOUT_MS,
+              ...(signal ? { signal } : {}),
+            })
+          ).tools;
+        },
+        () => {
+          void transport.close().catch(() => undefined);
+        },
+      );
     } catch (error) {
       session.closed = true;
       await client.close().catch(() => undefined);
+      await transport.close().catch(() => undefined);
       const failure =
         server.transport.type === "http" && isUnauthorized(error)
           ? signInError(server.name)

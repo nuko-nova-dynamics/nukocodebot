@@ -279,9 +279,9 @@ const listHere = Effect.fn("Nuko.machineMcpListHere")(function* (input: ListPara
         (server) => server.transport?.type === "http" && pool.state(server.name).state !== "ready",
       ),
       (server) =>
-        Effect.promise(() =>
-          pool.tools(server, AbortSignal.timeout(PROBE_MS)).catch(() => undefined),
-        ),
+        fromPromise((signal) =>
+          pool.tools(server, AbortSignal.any([signal, AbortSignal.timeout(PROBE_MS)])),
+        ).pipe(Effect.ignore),
       { concurrency: "unbounded", discard: true },
     );
     return { servers: servers.map(row) };

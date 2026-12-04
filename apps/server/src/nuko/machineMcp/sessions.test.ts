@@ -392,4 +392,54 @@ describe("NukoMachineMcpPool", () => {
     expect(failed.message).toContain("no such issue");
     expect(pool.state("tracker").state).toBe("ready");
   });
+
+  it("marks an unsigned-in HTTP server answering 403 insufficient_scope as needing a sign-in", async () => {
+    const http = NodeHttp.createServer((_request, response) => {
+      response.writeHead(403, {
+        "www-authenticate": 'Bearer error="insufficient_scope", scope="read:all"',
+      });
+      response.end();
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const port = (http.address() as { port: number }).port;
+    const pool = makePool();
+    const refused = await pool
+      .tools({
+        name: "scoped",
+        source: "test",
+        transport: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: [] },
+      })
+      .catch((error) => error);
+    http.close();
+    expect(refused.kind).toBe("needs-sign-in");
+    expect(pool.state("scoped").state).toBe("needs-sign-in");
+  });
+
+  it("stops probing a hanging SSE server when its abort signal fires", async () => {
+    const sockets = new Set<NodeHttp.ServerResponse>();
+    const controller = new AbortController();
+    const http = NodeHttp.createServer((_request, response) => {
+      sockets.add(response);
+      controller.abort(new Error("probe timed out"));
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const port = (http.address() as { port: number }).port;
+    const pool = makePool();
+    const failed = await pool
+      .tools(
+        {
+          name: "hung-sse",
+          source: "test",
+          sse: true,
+          transport: { type: "http", url: `http://127.0.0.1:${port}/sse`, headers: [] },
+        },
+        controller.signal,
+      )
+      .catch((error) => error);
+    for (const response of sockets) response.destroy();
+    http.close();
+    expect(failed).toBeInstanceOf(NukoMachineMcpError);
+    expect(failed.kind).toBe("offline");
+    expect(failed.message).toContain("probe timed out");
+  });
 });
