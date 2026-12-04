@@ -34,6 +34,7 @@ import {
   DREAM_MANAGED_HOOKS_REASON,
   DREAM_NEEDS_CLAUDE_REASON,
   DREAM_WAKE_ID_PREFIX,
+  completedRunsInWindow,
   findDreamRun,
   nukoGuardDreamNoteDelete,
   nukoGuardDreamNoteWrite,
@@ -1254,4 +1255,25 @@ describe("nightly dream snapshot", () => {
       assert.include(prompt, "and that is all. The fixes are pushed.");
     }).pipe(Effect.provide(dreamTestLayer(world)));
   });
+  it.effect("finds a dream's completed runs through the completion-time index", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const plan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN ${completedRunsInWindow(sql, botId, {
+          since: "2026-12-03T02:30:00.000Z",
+          until: "2026-12-04T02:30:00.000Z",
+        })}
+      `;
+      // One plan row must seek the index on both ends of the window, not filter after it.
+      assert.isTrue(
+        plan.some(
+          (row) =>
+            row.detail.includes("orchestration_v2_projection_runs_last_executed_idx") &&
+            row.detail.includes("completed_at>?") &&
+            row.detail.includes("completed_at<?"),
+        ),
+        plan.map((row) => row.detail).join("\n"),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });
