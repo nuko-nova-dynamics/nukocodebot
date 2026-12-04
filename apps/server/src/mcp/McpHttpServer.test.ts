@@ -2907,6 +2907,8 @@ it.effect(
           "t3_bot_file_write", // nuko: P38 lets a Bot change a file here or on a linked machine
           "t3_bot_goals_update", // nuko: a Bot's standing goals
           "t3_bot_instructions", // nuko: Bots can manage their instructions
+          "t3_bot_mcp_call", // nuko: a machine's own MCP servers, here or linked
+          "t3_bot_mcp_list", // nuko: a machine's own MCP servers, here or linked
           "t3_bot_memory_read",
           "t3_bot_merge_check", // nuko: a worker's pull request before it merges
           "t3_bot_merge_recheck", // nuko: the base after an auto-merge
@@ -2940,13 +2942,14 @@ it.effect(
         expect(yield* bot.listed).toEqual(botTools);
         expect(yield* botDeferred.listed).toEqual([...botTools, "tool_search"]);
         expect(yield* botProxy.listed).toEqual([...botTools, "tool_call", "tool_search"]);
-        expect(yield* plain.listed).toEqual([]);
-        expect(yield* plainDeferred.listed).toEqual(["tool_search"]);
-        expect(yield* plainProxy.listed).toEqual(["tool_call", "tool_search"]);
-        expect(
-          (yield* plainDeferred.call("tool_search", { query: "bot notes" })).result
-            ?.structuredContent,
-        ).toEqual({ tools: [] });
+        // nuko: any thread may reach a machine's MCP servers.
+        const anyThread = ["t3_bot_mcp_call", "t3_bot_mcp_list"];
+        expect(yield* plain.listed).toEqual(anyThread);
+        expect(yield* plainDeferred.listed).toEqual([...anyThread, "tool_search"]);
+        expect(yield* plainProxy.listed).toEqual([...anyThread, "tool_call", "tool_search"]);
+        const searched = (yield* plainDeferred.call("tool_search", { query: "bot notes" })).result
+          ?.structuredContent as { tools: ReadonlyArray<{ name: string }> };
+        expect(searched.tools.filter((tool) => !anyThread.includes(tool.name))).toEqual([]);
 
         expect((yield* bot.call("t3_bot_memory_read", {})).result?.structuredContent).toEqual({
           instructions: "",
@@ -2965,7 +2968,7 @@ it.effect(
         expect(refused.result?.structuredContent).toBeUndefined();
         // nuko: a heartbeat run lists and reads only its Bot's memory, and writes nothing.
         const heartbeat = yield* session("heartbeat");
-        expect(yield* heartbeat.listed).toEqual(["t3_bot_memory_read"]);
+        expect(yield* heartbeat.listed).toEqual([...anyThread, "t3_bot_memory_read"]);
         expect((yield* heartbeat.call("t3_bot_memory_read", {})).result?.structuredContent).toEqual(
           (yield* bot.call("t3_bot_memory_read", {})).result?.structuredContent,
         );
