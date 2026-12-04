@@ -81,7 +81,6 @@ import {
   resolvePiLaunchArgs,
 } from "./mcpInjection.ts";
 import { PI_FILE_CHANGE_TOOLS, PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
-import { piHome, resolvePiAgentDir } from "./usage.ts"; // nuko:
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
@@ -520,8 +519,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
-      // nuko: Pi takes no system prompt over RPC. A Bot's rules go in a file appended to Pi's base
-      // system prompt at launch, which every run, wake and refresh rebuilds from.
+      // nuko: Pi takes no system prompt over RPC. T3's extension adds a Bot's rules from this file
+      // at every agent start. Pi's --append-system-prompt would turn off its own APPEND_SYSTEM.md
+      // lookup. Pi before 1.2 skips that hook for a run an extension wakes (T3's guidance too).
       const sessionInstructionsPath =
         input.nukoSessionInstructions === undefined
           ? undefined
@@ -538,41 +538,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         yield* provideCacheFs(
           fileSystem.writeFileString(sessionInstructionsPath, writtenSessionInstructions),
         );
-      // An append flag turns off Pi's APPEND_SYSTEM.md discovery: the global file is passed along,
-      // and a project file, which Pi reads only when it trusts the folder, keeps the rules in
-      // T3's extension instead (every agent start; a Pi 1.1 extension wake loses them mid-run).
-      const nukoRulesChannel = yield* Effect.gen(function* () {
-        if (sessionInstructionsPath === undefined) return {};
-        const appendsGiven = resolvedLaunchArgs.args.includes("--append-system-prompt");
-        // Pi 1.7's --agent-dir picks a profile T3 leaves to Pi; that Pi runs the hook on every wake.
-        if (
-          !appendsGiven &&
-          (resolvedLaunchArgs.args.some(
-            (arg) => arg === "--agent-dir" || arg.startsWith("--agent-dir="),
-          ) ||
-            (yield* fileSystem.exists(path.join(cwd, ".pi", "APPEND_SYSTEM.md"))))
-        )
-          return { sessionInstructionsPath };
-        const globalAppend = path.join(
-          resolvePiAgentDir(
-            options.environment,
-            cwd,
-            piHome(
-              options.environment,
-              yield* HostProcess.HomeDirectory,
-              yield* HostProcess.Platform,
-            ),
-            path,
-          ),
-          "APPEND_SYSTEM.md",
-        );
-        return {
-          appendSystemPromptPaths: [
-            ...(!appendsGiven && (yield* fileSystem.exists(globalAppend)) ? [globalAppend] : []),
-            sessionInstructionsPath,
-          ],
-        };
-      }).pipe(Effect.orElseSucceed(() => ({ sessionInstructionsPath })));
       // A workspace handoff restarts Pi in a new cwd, but the session header still names the old one.
       const sessionHeaderNamesCwd = Effect.fnUntraced(function* (sessionFile: string) {
         const header = yield* fileSystem.stream(sessionFile).pipe(
@@ -603,7 +568,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
             mcpSession,
             extensionPath,
-            ...nukoRulesChannel, // nuko:
+            sessionInstructionsPath, // nuko:
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
           });
@@ -3578,8 +3543,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (!isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)) {
               return yield* protocolError("Pi turn requested for a different native session");
             }
-            // nuko: an extension reads the file each agent start; Pi's own append reads it at its next
-            // start or resource reload. The rules change mid-process only with 1Password access.
+            // nuko: T3's extension rereads this file at each agent start. The rules change
+            // mid-process only with 1Password access.
             if (
               sessionInstructionsPath !== undefined &&
               turnInput.nukoSessionInstructions !== undefined &&

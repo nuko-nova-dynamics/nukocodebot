@@ -7208,74 +7208,49 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  // nuko: Pi takes no system prompt over RPC. Its base prompt, which every run and wake rebuilds
-  // from, appends a Bot's rules, unless that would hide a project's APPEND_SYSTEM.md.
-  it.effect.each(["none", "global", "project", "profile"] as const)(
-    "launches a Bot's Pi with its rules in the system prompt, APPEND_SYSTEM.md=%s",
-    (appendSystem) =>
+  // nuko: Pi takes no system prompt over RPC, so T3's extension adds a Bot's rules at each agent
+  // start. Pi reads APPEND_SYSTEM.md only when no --append-system-prompt is given, so T3 passes
+  // none and leaves PI_CODING_AGENT_DIR, in any form Pi accepts, to Pi.
+  it.effect.each(["unset", "path", "file-url"] as const)(
+    "launches a Bot's Pi with its rules in T3's extension, PI_CODING_AGENT_DIR=%s",
+    (agentDirForm) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-home-" });
-        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-workspace-" });
-        const profile = path.join(home, "work-profile");
-        const globalAppend = path.join(
-          appendSystem === "profile" ? profile : path.join(home, ".pi", "agent"),
-          "APPEND_SYSTEM.md",
-        );
-        if (appendSystem !== "none") {
-          const dir =
-            appendSystem === "project" ? path.join(workspace, ".pi") : path.dirname(globalAppend);
-          yield* fileSystem.makeDirectory(dir, { recursive: true });
-          yield* fileSystem.writeFileString(path.join(dir, "APPEND_SYSTEM.md"), "Mine.");
-        }
-        const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
-          ...runtimePolicy,
-          cwd: workspace,
-        });
+        const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-profile-" });
+        yield* fileSystem.writeFileString(path.join(profile, "APPEND_SYSTEM.md"), "Mine.");
+        const agentDir =
+          agentDirForm === "unset"
+            ? undefined
+            : agentDirForm === "path"
+              ? profile
+              : (yield* path.toFileUrl(profile)).href;
         const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
         const fake = yield* makeFakePi;
-        // Pi 1.7's --agent-dir picks a profile, whose APPEND_SYSTEM.md T3 leaves to Pi.
-        const adapter = yield* makeAdapter(
-          fake,
-          appendSystem === "profile" ? `--agent-dir ${JSON.stringify(profile)}` : "",
-        );
-        const runtime = yield* adapter
-          .openSession({
-            threadId: THREAD_ID,
-            providerSessionId: SESSION_ID,
-            modelSelection: modelSelection("default"),
-            runtimePolicy: policy,
-            nukoSessionInstructions: rules,
-          })
-          .pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+        const adapter = yield* makePiAdapterV2({
+          instanceId: PI_INSTANCE_ID,
+          settings: { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
+          environment: agentDir === undefined ? {} : { PI_CODING_AGENT_DIR: agentDir },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner));
+        const runtime = yield* adapter.openSession({
+          threadId: THREAD_ID,
+          providerSessionId: SESSION_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          nukoSessionInstructions: rules,
+        });
         yield* runtime.events.pipe(Stream.runDrain, Effect.forkScoped);
         const providerThread = yield* runtime.ensureThread({
           threadId: THREAD_ID,
           modelSelection: modelSelection("default"),
-          runtimePolicy: policy,
+          runtimePolicy,
         });
         const { args, env } = fake.lastSpawn();
-        const appended = args.flatMap((arg, index) =>
-          arg === "--append-system-prompt" ? [args[index + 1]!] : [],
-        );
-        const rulesFile =
-          appendSystem === "project" || appendSystem === "profile"
-            ? env[T3_PI_SESSION_INSTRUCTIONS_ENV]
-            : appended.at(-1);
+        assert.notInclude(args, "--append-system-prompt");
+        assert.equal(env["PI_CODING_AGENT_DIR"], agentDir);
+        const rulesFile = env[T3_PI_SESSION_INSTRUCTIONS_ENV];
         if (typeof rulesFile !== "string") return assert.fail("Pi started without the rules file.");
         assert.equal(yield* fileSystem.readFileString(rulesFile), rules);
-        // An append flag hides Pi's own APPEND_SYSTEM.md lookup, so T3 passes the global file on,
-        // and leaves a project's file, read only in a trusted folder, to Pi with the rules in T3's
-        // extension instead.
-        assert.deepEqual(
-          appended,
-          appendSystem === "none"
-            ? [rulesFile]
-            : appendSystem === "global"
-              ? [globalAppend, rulesFile]
-              : [],
-        );
 
         // A skill expands only when it leads the prompt, so the prompt stays as typed.
         const text = "/skill:triage inbox";

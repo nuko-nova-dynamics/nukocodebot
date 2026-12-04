@@ -590,7 +590,7 @@ export interface ProviderAdapterV2OpenSessionInput {
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
-  /** nuko: the thread's Bot rules, for a provider that takes them only at launch (Pi). */
+  /** nuko: the thread's Bot rules, for a provider that must know at launch whether it has them (Pi). */
   readonly nukoSessionInstructions?: string;
 }
 

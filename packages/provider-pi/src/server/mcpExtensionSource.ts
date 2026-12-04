@@ -58,7 +58,7 @@ function env(name: string): string | undefined {
   return value && value.length > 0 ? value : undefined;
 }
 
-// nuko: T3 rewrites this file before each turn; read it at every agent start, wakes included.
+// nuko: T3 rewrites this file before a turn when the rules change; read it at every agent start.
 function sessionInstructions(): string {
   const path = env(SESSION_INSTRUCTIONS_ENV);
   if (path === undefined) return "";
