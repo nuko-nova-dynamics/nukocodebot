@@ -2932,8 +2932,9 @@ export const layerWithOptions = (
               agentFeedbackMode.pipe(
                 Effect.flatMap(
                   (agentFeedback) =>
-                    runtime.startTurn(nukoWithSessionRules({ ...input, agentFeedback })), // nuko:
+                    nukoWithSessionRules({ ...input, agentFeedback }, projectionStore.findThread), // nuko:
                 ),
+                Effect.flatMap((ruled) => runtime.startTurn(ruled)),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -2942,8 +2943,9 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(nukoWithSessionRules(input)).pipe(
+                    nukoWithSessionRules(input, projectionStore.findThread).pipe(
                       // nuko:
+                      Effect.flatMap((ruled) => runtime.resumeTurn!(ruled)),
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -2953,8 +2955,9 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(nukoWithSessionRules(input)).pipe(
+                    nukoWithSessionRules(input, projectionStore.findThread).pipe(
                       // nuko:
+                      Effect.flatMap((ruled) => runtime.compactThread!(ruled)),
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),

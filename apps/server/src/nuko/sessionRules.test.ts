@@ -25,50 +25,57 @@ const topLevel = { rootThreadId: botId, parentThreadId: null, relationshipToPare
 const bot = { enabled: true, muteChildren: false } as const;
 
 describe("Bot rules in the session channel", () => {
-  it("go with a Bot's turns only", () => {
-    const rules = botSessionInstructions();
-    expect(rules).toContain("[Nuko Bot rules]");
-    expect(
-      nukoWithSessionRules({ appThread: { botConfig: bot, lineage: topLevel, forkedFrom: null } })
-        .nukoSessionInstructions,
-    ).toBe(rules);
-    expect(
-      nukoWithSessionRules({ appThread: { botConfig: null, lineage: topLevel, forkedFrom: null } }),
-    ).not.toHaveProperty("nukoSessionInstructions");
-    const child = {
-      rootThreadId: botId,
-      parentThreadId: botId,
-      relationshipToParent: "subagent",
-    } as const;
-    expect(
-      nukoWithSessionRules({ appThread: { botConfig: bot, lineage: child, forkedFrom: null } }),
-    ).not.toHaveProperty("nukoSessionInstructions");
-  });
+  it.effect("go with a Bot's turns only", () =>
+    Effect.gen(function* () {
+      const rules = botSessionInstructions();
+      expect(rules).toContain("[Nuko Bot rules]");
+      const ruled = (appThread: Parameters<typeof nukoWithSessionRules>[0]["appThread"]) =>
+        nukoWithSessionRules({ appThread }, () => Effect.succeed(null));
+      expect(
+        (yield* ruled({ botConfig: bot, lineage: topLevel, forkedFrom: null }))
+          .nukoSessionInstructions,
+      ).toBe(rules);
+      expect(
+        yield* ruled({ botConfig: null, lineage: topLevel, forkedFrom: null }),
+      ).not.toHaveProperty("nukoSessionInstructions");
+      const child = {
+        rootThreadId: botId,
+        parentThreadId: botId,
+        relationshipToParent: "subagent",
+      } as const;
+      expect(yield* ruled({ botConfig: bot, lineage: child, forkedFrom: null })).not.toHaveProperty(
+        "nukoSessionInstructions",
+      );
+    }),
+  );
 
   // A native fork keeps the Bot's rules in its copied history, and a fork's parent is its source.
   it.effect(
-    "tell every fork, side chat and native subagent of a Bot that they no longer apply",
+    "tell every fork and side chat of a Bot that they no longer apply, and no one else",
     () =>
       Effect.gen(function* () {
         const now = yield* DateTime.now;
         const providerInstanceId = ProviderInstanceId.make("codex");
         const modelSelection = { instanceId: providerInstanceId, model: "gpt-6.2-sol" };
-        const botThread: OrchestrationV2AppThread = {
+        const topLevelThread = (
+          id: ThreadId,
+          botConfig: typeof bot | null,
+        ): OrchestrationV2AppThread => ({
           createdBy: "user",
           creationSource: "web",
-          id: botId,
+          id,
           projectId: ProjectId.make("project:bot-acme"),
-          title: "Acme Bot",
+          title: id,
           providerInstanceId,
           modelSelection,
           runtimeMode: "full-access",
           interactionMode: "default",
           branch: null,
           worktreePath: null,
-          activeProviderThreadId: ProviderThreadId.make("provider-thread:bot-acme"),
-          lineage: topLevel,
+          activeProviderThreadId: ProviderThreadId.make(`provider-thread:${id}`),
+          lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
           forkedFrom: null,
-          botConfig: bot,
+          botConfig,
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
@@ -76,7 +83,8 @@ describe("Bot rules in the session channel", () => {
           settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
-        };
+        });
+        const threads = new Map<ThreadId, OrchestrationV2AppThread>();
         const forkOf = (thread: OrchestrationV2AppThread, sideChat: boolean) =>
           Effect.gen(function* () {
             const service = yield* ThreadForkService.ThreadForkServiceV2;
@@ -110,32 +118,36 @@ describe("Bot rules in the session channel", () => {
               creationSource: "web",
               createdAt: now,
             });
+            threads.set(targetThread.id, targetThread);
             return targetThread;
           }).pipe(Effect.provide(ThreadForkService.layer));
+        const noteFor = (appThread: Parameters<typeof nukoWithSessionRules>[0]["appThread"]) =>
+          nukoWithSessionRules({ appThread }, (id) => Effect.succeed(threads.get(id) ?? null)).pipe(
+            Effect.map((ruled) => ruled.nukoSessionInstructions),
+          );
 
+        const botThread = topLevelThread(botId, bot);
+        const plainThread = topLevelThread(ThreadId.make("plain"), null);
+        threads.set(botThread.id, botThread).set(plainThread.id, plainThread);
         const fork = yield* forkOf(botThread, false);
         expect(fork.lineage.parentThreadId).toBe(botId);
-        const subagent = {
-          botConfig: null,
-          lineage: { rootThreadId: botId, parentThreadId: botId, relationshipToParent: "subagent" },
-          forkedFrom: { type: "node", nodeId: NodeId.make("node:bot-acme:spawn") },
-        } as const;
-        for (const thread of [
-          fork,
-          yield* forkOf(botThread, true),
-          yield* forkOf(fork, false),
-          subagent,
-        ]) {
-          expect(nukoWithSessionRules({ appThread: thread }).nukoSessionInstructions).toContain(
-            "they no longer apply",
-          );
+        for (const thread of [fork, yield* forkOf(botThread, true), yield* forkOf(fork, false)]) {
+          expect(yield* noteFor(thread)).toContain("they no longer apply");
         }
-        // A worker the Bot started has a fresh conversation, so it gets nothing.
+        // A fork of a thread that never was a Bot holds no rules to void.
+        expect(yield* noteFor(yield* forkOf(plainThread, false))).toBeUndefined();
+        // delegate_task workers and native subagents are both node children (subagentProjection).
         expect(
-          nukoWithSessionRules({
-            appThread: { ...subagent, forkedFrom: null },
+          yield* noteFor({
+            botConfig: null,
+            lineage: {
+              rootThreadId: botId,
+              parentThreadId: botId,
+              relationshipToParent: "subagent",
+            },
+            forkedFrom: { type: "node", nodeId: NodeId.make("node:bot-acme:delegate") },
           }),
-        ).not.toHaveProperty("nukoSessionInstructions");
+        ).toBeUndefined();
       }),
   );
 

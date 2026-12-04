@@ -3664,7 +3664,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             sessionID: payload.sessionID,
             messageID: payload.messageID,
             command: command.name,
-            arguments: match?.[2] ?? "",
+            // nuko: a native command takes no system prompt, so a Bot's rules follow its arguments.
+            arguments: [match?.[2] ?? "", turn.nukoSessionInstructions]
+              .filter((part) => part !== undefined && part !== "")
+              .join("\n\n"),
             ...(payload.model
               ? { model: `${payload.model.providerID}/${payload.model.modelID}` }
               : {}),
