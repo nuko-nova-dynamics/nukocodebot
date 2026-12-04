@@ -30,6 +30,7 @@ import {
   threadEnvironment,
 } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { questionsWaitingAtom } from "./botChat/botChatState";
 import { routineApprovalsAtom } from "./routines/routinesState";
 
 type Pane = "screen" | "sidebar";
@@ -119,25 +120,26 @@ export function NeedsYouRow(props: {
   const gt = useGT();
   const appearance = botRowAppearance(props.pane, false);
   const { bot, worker, kind } = props.item;
-  const detail =
-    props.item.question ??
-    (kind === "routine"
-      ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
-      : kind === "tools"
-        ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
-        : worker !== null
-          ? kind === "approval"
-            ? gt`${{ title: worker.title }} needs an approval`
-            : kind === "guest"
-              ? gt`${{ title: worker.title }} has a guest message`
-              : gt`${{ title: worker.title }} asks you something`
-          : kind === "approval"
-            ? gt`Needs an approval`
-            : kind === "guest"
-              ? gt`Has a guest message`
-              : kind === "message"
-                ? gt`Sent you a message`
-                : gt`Asks you something`);
+  const detail = props.item.answerFailed // nuko: a card's answer that did not reach the Bot
+    ? gt`Your answer did not reach it`
+    : (props.item.question ??
+      (kind === "routine"
+        ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
+        : kind === "tools"
+          ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
+          : worker !== null
+            ? kind === "approval"
+              ? gt`${{ title: worker.title }} needs an approval`
+              : kind === "guest"
+                ? gt`${{ title: worker.title }} has a guest message`
+                : gt`${{ title: worker.title }} asks you something`
+            : kind === "approval"
+              ? gt`Needs an approval`
+              : kind === "guest"
+                ? gt`Has a guest message`
+                : kind === "message"
+                  ? gt`Sent you a message`
+                  : gt`Asks you something`));
   // A worker's approval opens the worker, where every choice the request offers is shown.
   const opens = kind === "approval" && worker !== null ? worker : bot;
   return (
@@ -216,6 +218,7 @@ export function NukoNeedsYou(props: {
   // Only machines with a Bot can hold a routine; sorted so the key is stable.
   const environmentIds = [...new Set(groups.bots.map((bot) => bot.environmentId))].sort();
   const approvals = useAtomValue(routineApprovalsAtom(JSON.stringify(environmentIds)));
+  const questionsWaiting = useAtomValue(questionsWaitingAtom(JSON.stringify(environmentIds)));
   const workerRequests = useAtomValue(botsWorkerRequestsAtom(groups.bots));
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
   const now = useNow(nextChangeAt);
@@ -226,10 +229,12 @@ export function NukoNeedsYou(props: {
   );
   const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
   if (deadline !== nextChangeAt) setNextChangeAt(deadline);
-  const items = nukoNeedsYou(groups, approvals, [
-    ...workerApprovals.items,
-    ...linkedApprovals.items,
-  ]).filter((item) => !props.omitMessages || item.kind !== "message");
+  const items = nukoNeedsYou(
+    groups,
+    approvals,
+    [...workerApprovals.items, ...linkedApprovals.items],
+    questionsWaiting,
+  ).filter((item) => !props.omitMessages || item.kind !== "message");
   if (items.length === 0) return null;
   return (
     <View>

@@ -94,6 +94,7 @@ import {
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import { NukoBotToolsService, nukoBotToolsTurn } from "../nuko/botTools/tag.ts"; // nuko:
+import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -1632,9 +1633,11 @@ export const layer: Layer.Layer<
           const missedHistory =
             missedRunIds.size === 0
               ? []
-              : (yield* projectionStore.getTurnStartHistory(input.threadId, [
-                  ...missedRunIds,
-                ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
+              : (yield* nukoWithoutRefusedAnswers(
+                  projectionStore,
+                  input.threadId,
+                  yield* projectionStore.getTurnStartHistory(input.threadId, [...missedRunIds]),
+                )).filter((item) => item.runId !== null && missedRunIds.has(item.runId)); // nuko:
           const missedItems = missedHistory.filter(
             (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
           );
@@ -1696,6 +1699,11 @@ export const layer: Layer.Layer<
           const createdAt = yield* DateTime.now;
           const history = yield* projectionStore.getTurnStartHistory(input.threadId);
           const boundary = contextBoundaryOrdinal({ runs: projection.runs, turnItems: history });
+          const summarized = yield* nukoWithoutRefusedAnswers(
+            projectionStore,
+            input.threadId,
+            history,
+          ); // nuko:
           const from = Math.max(1, boundary);
           const handoff = yield* contextHandoffService.prepareProviderHandoff({
             threadId: projection.thread.id,
@@ -1715,7 +1723,7 @@ export const layer: Layer.Layer<
                     projection.thread,
                   )
                 : []),
-              ...history.filter((item) =>
+              ...summarized.filter((item) =>
                 item.runId === null
                   ? boundary === 0
                   : projection.runs.some(

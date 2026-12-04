@@ -1,7 +1,14 @@
-import type { NukoInstructionsProposal, NukoMemorySave, ThreadId } from "@t3tools/contracts";
+import type {
+  NukoBotQuestionAnswer,
+  NukoBotQuestionOption,
+  NukoInstructionsProposal,
+  NukoMemorySave,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import { ensureMessageSeenTable } from "./seen.ts";
 
 /**
@@ -52,6 +59,26 @@ export const ensureBotChatTables = Effect.fn("BotChatStore.ensureTables")(functi
     )
   `;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_memory_saves_bot ON nuko_memory_saves (bot_thread_id, created_at)`;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS nuko_bot_questions (
+      question_id TEXT PRIMARY KEY,
+      bot_thread_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      question TEXT NOT NULL,
+      options_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      answer_json TEXT,
+      answered_at TEXT
+    )
+  `;
+  const questionColumns = new Set(
+    (yield* sql<{ name: string }>`PRAGMA table_info(nuko_bot_questions)`).map(({ name }) => name),
+  );
+  for (const [name, type] of QUESTION_COLUMNS) {
+    if (!questionColumns.has(name))
+      yield* sql.unsafe(`ALTER TABLE nuko_bot_questions ADD COLUMN ${name} ${type}`);
+  }
+  yield* sql`CREATE INDEX IF NOT EXISTS nuko_bot_questions_bot ON nuko_bot_questions (bot_thread_id, status, created_at)`;
   yield* ensureMessageSeenTable(sql);
 });
 
@@ -206,4 +233,235 @@ export const listSaves = (sql: SqlClient.SqlClient, bot: ThreadId) =>
   sql<SaveRow>`
     SELECT * FROM nuko_memory_saves WHERE bot_thread_id = ${bot}
     ORDER BY created_at DESC LIMIT ${CARD_LIMIT}
+  `;
+
+// Added after the table first shipped to dev databases, so each is added when missing.
+const QUESTION_COLUMNS = [
+  ["answer_source", "TEXT"],
+  ["delivery", "TEXT"],
+  ["delivery_attempt", "INTEGER NOT NULL DEFAULT 0"],
+  ["delivery_since", "TEXT"],
+  ["asked_run_id", "TEXT"],
+  ["anchor", "TEXT"],
+  ["start_requested", "INTEGER NOT NULL DEFAULT 0"],
+  ["list_only", "INTEGER NOT NULL DEFAULT 0"],
+] as const;
+
+export type QuestionDelivery = "pending" | "sent" | "delivered" | "failed";
+
+/**
+ * One question card. The row is the only record of Julio's answer and of whether it still has to
+ * reach the Bot: `answer_json`, `answer_source` and `delivery` are written by one statement.
+ */
+export interface QuestionRow {
+  readonly question_id: string;
+  readonly bot_thread_id: string;
+  readonly created_at: string;
+  readonly question: string;
+  readonly options_json: string;
+  readonly status: "open" | "answered";
+  readonly answer_json: string | null;
+  readonly answered_at: string | null;
+  /** The app Julio answered from; his message to the Bot carries it. */
+  readonly answer_source: "web" | "mobile" | null;
+  readonly delivery: QuestionDelivery | null;
+  /** Counts Send again: each attempt is its own message in the Bot's thread. */
+  readonly delivery_attempt: number;
+  /** When this attempt's wait began; its deadline counts from here. */
+  readonly delivery_since: string | null;
+  /** The Bot's turn that asked; its tool result is where the chat draws the card. */
+  readonly asked_run_id: string | null;
+  /** `timeline`: that tool result exists. `composer`: it never will. Null: not known yet. */
+  readonly anchor: "timeline" | "composer" | null;
+  /** Julio pressed Send again: a held answer starts whatever ran before it. */
+  readonly start_requested: number;
+  /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
+  readonly list_only: number;
+}
+
+export const insertQuestion = (
+  sql: SqlClient.SqlClient,
+  row: Pick<
+    QuestionRow,
+    "question_id" | "bot_thread_id" | "created_at" | "question" | "asked_run_id" | "list_only"
+  > & { readonly options: ReadonlyArray<NukoBotQuestionOption> },
+) =>
+  sql`
+    INSERT INTO nuko_bot_questions
+      (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only)
+    VALUES (${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
+      ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only})
+  `.pipe(Effect.asVoid);
+
+export const findQuestion = (sql: SqlClient.SqlClient, questionId: string) =>
+  sql<QuestionRow>`SELECT * FROM nuko_bot_questions WHERE question_id = ${questionId}`.pipe(
+    Effect.map((rows) => rows[0] ?? null),
+  );
+
+/** The answer messages that reached the Bot: each delivered card's current attempt. */
+export const deliveredAnswerMessageIds = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<{ question_id: string; delivery_attempt: number }>`
+    SELECT question_id, delivery_attempt FROM nuko_bot_questions
+    WHERE bot_thread_id = ${bot} AND status = 'answered' AND delivery = 'delivered'
+  `.pipe(
+    Effect.map(
+      (rows) =>
+        new Set<string>(
+          rows.map((row) => nukoQuestionAnswerMessageId(row.question_id, row.delivery_attempt)),
+        ),
+    ),
+  );
+
+/** The Bot's open card with this exact question and options, if it already asked it. */
+export const findOpenQuestionLike = (
+  sql: SqlClient.SqlClient,
+  bot: ThreadId,
+  question: string,
+  options: ReadonlyArray<NukoBotQuestionOption>,
+) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE bot_thread_id = ${bot} AND status = 'open' AND question = ${question}
+      AND options_json = ${JSON.stringify(options)}
+    ORDER BY created_at DESC LIMIT 1
+  `.pipe(Effect.map((rows) => rows[0] ?? null));
+
+/** A card the chat does not draw is asked again from another turn: its result is looked for there. */
+export const reaskQuestionRow = (sql: SqlClient.SqlClient, questionId: string, runId: string) =>
+  sql`
+    UPDATE nuko_bot_questions SET asked_run_id = ${runId}, anchor = NULL
+    WHERE question_id = ${questionId} AND anchor = 'composer'
+  `.pipe(Effect.asVoid);
+
+/**
+ * Julio's answer and the intent to deliver it, in one statement, once per card: false when the
+ * card already had an answer.
+ */
+export const recordAnswerRow = (
+  sql: SqlClient.SqlClient,
+  questionId: string,
+  answer: NukoBotQuestionAnswer,
+  source: "web" | "mobile",
+  at: string,
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions
+    SET status = 'answered', answer_json = ${JSON.stringify(answer)}, answered_at = ${at},
+      answer_source = ${source}, delivery = 'pending', delivery_attempt = 0, delivery_since = ${at}
+    WHERE question_id = ${questionId} AND status = 'open'
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/** Moves one attempt's delivery on; false when the row was not in any of `from`. */
+export const setDeliveryRow = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly questionId: string;
+    readonly attempt: number;
+    readonly from: ReadonlyArray<QuestionDelivery>;
+    readonly to: QuestionDelivery;
+  },
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions SET delivery = ${input.to}
+    WHERE question_id = ${input.questionId} AND delivery_attempt = ${input.attempt}
+      AND ${sql.in("delivery", input.from)}
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/** Send again: a failed attempt waits anew, as itself or as the next attempt. */
+export const rearmDeliveryRow = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly questionId: string;
+    readonly attempt: number;
+    readonly nextAttempt: number;
+    readonly at: string;
+  },
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions
+    SET delivery = 'pending', delivery_attempt = ${input.nextAttempt}, delivery_since = ${input.at},
+      start_requested = 1
+    WHERE question_id = ${input.questionId} AND delivery_attempt = ${input.attempt}
+      AND delivery = 'failed'
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/** Records where the card draws, for the turn that asked it; false when nothing changed. */
+export const setAnchorRow = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly questionId: string;
+    readonly askedRunId: string | null;
+    readonly anchor: "timeline" | "composer";
+  },
+) =>
+  sql<{ question_id: string }>`
+    UPDATE nuko_bot_questions SET anchor = ${input.anchor}
+    WHERE question_id = ${input.questionId} AND asked_run_id IS ${input.askedRunId}
+      AND anchor IS NOT ${input.anchor}
+    RETURNING question_id
+  `.pipe(Effect.map((rows) => rows.length > 0));
+
+/**
+ * Answers that have not reached their Bot. A failed one is listed too: its message may still
+ * arrive, for example when Julio resumes the Bot's queue himself.
+ */
+export const listUndeliveredQuestions = (sql: SqlClient.SqlClient) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE status = 'answered' AND delivery IN ('pending', 'sent', 'failed')
+    ORDER BY answered_at ASC
+  `;
+
+/** Cards whose place in the chat is not known yet, and live ones a rewind may have hidden. */
+export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE anchor IS NULL
+      OR (anchor = 'timeline' AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed')))
+    ORDER BY created_at ASC
+  `;
+
+/** Per Bot, the cards that wait on Julio: open ones, and answers that did not reach the Bot. */
+export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
+  sql<{ bot_thread_id: string; count: number; failed: number; since: string }>`
+    SELECT bot_thread_id, COUNT(*) AS count,
+      SUM(CASE WHEN delivery = 'failed' THEN 1 ELSE 0 END) AS failed,
+      MIN(CASE WHEN status = 'open' THEN created_at ELSE answered_at END) AS since
+    FROM nuko_bot_questions
+    WHERE status = 'open' OR delivery = 'failed'
+    GROUP BY bot_thread_id ORDER BY bot_thread_id
+  `;
+
+/** Per Bot, its newest open card. SQLite takes the bare columns from the row with MAX(). */
+export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
+  sql<{
+    bot_thread_id: string;
+    question_id: string;
+    question: string;
+    created_at: string;
+    list_only: number;
+  }>`
+    SELECT bot_thread_id, question_id, question, MAX(created_at) AS created_at, list_only
+    FROM nuko_bot_questions WHERE status = 'open' GROUP BY bot_thread_id
+  `;
+
+/**
+ * Every card that still needs Julio or the server (open, or answered and not delivered), then
+ * the newest delivered ones.
+ */
+export const listQuestions = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE bot_thread_id = ${bot}
+      AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed'))
+    UNION ALL
+    SELECT * FROM (
+      SELECT * FROM nuko_bot_questions
+      WHERE bot_thread_id = ${bot} AND status = 'answered'
+        AND (delivery IS NULL OR delivery = 'delivered')
+      ORDER BY answered_at DESC LIMIT ${CARD_LIMIT}
+    )
   `;

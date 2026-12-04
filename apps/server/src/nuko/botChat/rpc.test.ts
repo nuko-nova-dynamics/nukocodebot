@@ -16,6 +16,7 @@ import * as RpcTest from "effect/rpc/RpcTest";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
 import { NukoBotToolsService } from "../botTools/tag.ts";
+import { NukoBotChat } from "./BotChatService.ts";
 import { nukoBotChatRpcHandlers } from "./rpc.ts";
 
 const tested = [
@@ -97,4 +98,25 @@ it.effect("tries a Bot's tool again for a session that operates threads", () =>
     yield* operator.client[NUKO_BOT_CHAT_WS_METHODS.tryToolAgain]({ threadId, name: "github" });
     expect(operator.retried).toEqual([[threadId, "github"]]);
   }).pipe(Effect.scoped),
+);
+
+// Codex round 3 on the rework: the live state lists 50 delivered cards, so an older one lost its
+// answer; it reads its own state, and only from its own Bot's chat.
+it.effect("reads one card's state for its own Bot only", () =>
+  Effect.gen(function* () {
+    const card = { questionId: "q-old", status: "answered", answer: { option: 1 } };
+    const chat = {
+      delivery: {
+        find: (questionId: string) =>
+          Effect.succeed(questionId === "q-old" ? { botThreadId: threadId } : null),
+      },
+      questionState: () => Effect.succeed(card),
+    } as unknown as NukoBotChat["Service"];
+    const handlers = yield* nukoBotChatRpcHandlers({} as AuthenticatedSession).pipe(
+      Effect.provideService(NukoBotChat, chat),
+    );
+    const read = handlers[NUKO_BOT_CHAT_WS_METHODS.questionState];
+    expect(yield* read({ threadId, questionId: "q-old" })).toEqual(card);
+    expect(yield* read({ threadId: ThreadId.make("bot:other"), questionId: "q-old" })).toBeNull();
+  }),
 );

@@ -19,6 +19,7 @@ import {
   nukoBotTreeOf,
   nukoMachineToolsState,
   nukoNeedsYou,
+  nukoQuestionsWaitingOn,
   nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "./botChain.ts";
@@ -223,6 +224,41 @@ describe("a Bot whose own tools need the user", () => {
       ["tools", 2],
       ["question", null],
     ]);
+  });
+});
+
+describe("a Bot's question cards", () => {
+  it("are one item per Bot, read from the cards that wait on its own machine", () => {
+    const nico = shell("nico", { bot: {} });
+    const newest = {
+      questionId: "q2",
+      question: "Merge #12?",
+      createdAt: "2026-12-03T11:00:00.000Z",
+    };
+    const waiting = {
+      threadId: nico.id,
+      count: 2,
+      failed: 0,
+      since: "2026-12-03T10:00:00.000Z",
+      newest: newest as typeof newest | null,
+    };
+    const groups = groupBots([nico]);
+    const listed = (bots: ReadonlyArray<typeof waiting>, environmentId = nico.environmentId) =>
+      nukoNeedsYou(groups, [], [], nukoQuestionsWaitingOn(environmentId, bots)).map((item) => [
+        item.bot.id,
+        item.kind,
+        item.since,
+        item.question ?? null,
+        item.answerFailed ?? false,
+      ]);
+    expect(listed([waiting])).toEqual([
+      ["nico", "question", "2026-12-03T10:00:00.000Z", "Merge #12?", false],
+    ]);
+    // Only an answer that did not reach the Bot waits: the row says so, not "asks you something".
+    expect(listed([{ ...waiting, count: 1, failed: 1, newest: null }])).toEqual([
+      ["nico", "question", "2026-12-03T10:00:00.000Z", null, true],
+    ]);
+    expect(listed([waiting], EnvironmentId.make("environment-other"))).toEqual([]);
   });
 });
 

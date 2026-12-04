@@ -305,17 +305,39 @@ export function useComposerStash(input: {
           })
         : reference.source;
     });
+    const currentKey = composerTargetKey(composerDraftTarget);
+    const sameThreadBinding =
+      entry.nukoAnswer !== undefined && entry.nukoAnswerThreadKey === currentKey
+        ? entry.nukoAnswer
+        : null;
     const currentPrompt = promptRef.current;
+    const hadText = currentPrompt.trim().length > 0;
+    const existingBinding = getComposerDraft(composerDraftTarget)?.nukoAnswer ?? null;
     const nextPrompt =
       restoredPrompt.length === 0
         ? currentPrompt
-        : currentPrompt.trim().length
+        : hadText
           ? `${currentPrompt.replace(/\s+$/, "")}\n\n${restoredPrompt}`
           : restoredPrompt;
     let promptChanged = nextPrompt !== currentPrompt;
     if (promptChanged) {
       promptRef.current = nextPrompt;
-      setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+      setComposerDraftPrompt(
+        composerDraftTarget,
+        nextPrompt,
+        hadText ? undefined : (sameThreadBinding ?? { kind: "message" }),
+      );
+      // Appending another draft onto a question-bound draft must not silently send it to that card.
+      if (
+        hadText &&
+        existingBinding?.kind === "question" &&
+        !(
+          sameThreadBinding?.kind === "question" &&
+          sameThreadBinding.questionId === existingBinding.questionId
+        )
+      ) {
+        useComposerDraftStore.getState().setNukoAnswer(composerDraftTarget, { kind: "message" });
+      }
       setComposerCursor(collapseExpandedComposerCursor(nextPrompt, nextPrompt.length));
       setComposerTrigger(null);
     }
@@ -689,6 +711,9 @@ export function useComposerStash(input: {
     stashInFlightRef.current.add(snapshotKey);
 
     const stashTarget = composerDraftTarget;
+    const stashedNukoAnswer = getComposerDraft(stashTarget)?.nukoAnswer ?? null;
+    const stashedNukoAnswerThreadKey =
+      stashedNukoAnswer === null ? null : composerTargetKey(stashTarget);
     const movedQueuedMessage = editingQueuedMessage ?? null;
     const entryId = randomUUID();
     const stashAndEncode = async () => {
@@ -706,6 +731,12 @@ export function useComposerStash(input: {
         unreadableImageNames: [],
         pendingImageCount: images.length,
         ...(stashedRecords.length > 0 ? { records: stashedRecords } : {}),
+        ...(stashedNukoAnswer !== null && stashedNukoAnswerThreadKey !== null
+          ? {
+              nukoAnswer: stashedNukoAnswer,
+              nukoAnswerThreadKey: stashedNukoAnswerThreadKey,
+            }
+          : {}),
       });
 
       // A full or rejected write kept nothing, so leave the composer untouched.

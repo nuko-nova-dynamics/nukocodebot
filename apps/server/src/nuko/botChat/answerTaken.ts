@@ -1,0 +1,81 @@
+import {
+  isDeliveredProviderTurn,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  type RunAttemptId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import * as Effect from "effect/Effect";
+
+import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
+
+type Records = Pick<ProjectionStoreV2Shape, "getThreadRecords">;
+type UserMessage = Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
+
+/** Sent into a running turn rather than as a turn's own prompt. */
+export const nukoIsSteer = (item: UserMessage) =>
+  item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
+
+/** Every attempt of the run up to its active one: a restart adds an attempt to the same run. */
+const attemptIdsOf = Effect.fn("Nuko.answerTaken.attemptIds")(function* (
+  records: Records,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+  active: RunAttemptId,
+) {
+  const first = derive.runAttempt({ runId: run.id, attemptOrdinal: 1 });
+  if (active === first) return [active];
+  const { attempts } = yield* records.getThreadRecords(threadId, ["attempts"], {
+    attemptIds: [active],
+  });
+  const ordinal = attempts.find((attempt) => attempt.id === active)?.attemptOrdinal ?? 1;
+  return [
+    ...new Set([
+      active,
+      ...Array.from({ length: ordinal }, (_, index) =>
+        derive.runAttempt({ runId: run.id, attemptOrdinal: index + 1 }),
+      ),
+    ]),
+  ];
+});
+
+/** Whether any attempt of the run had a provider turn that kept the run's own prompt. */
+const nukoRunPromptTaken = Effect.fn("Nuko.runPromptTaken")(function* (
+  records: Records,
+  threadId: ThreadId,
+  run: OrchestrationV2Run,
+) {
+  if (run.activeAttemptId === null) return false;
+  const attemptIds: ReadonlyArray<RunAttemptId> = yield* attemptIdsOf(
+    records,
+    threadId,
+    run,
+    run.activeAttemptId,
+  );
+  const { providerTurns } = yield* records.getThreadRecords(threadId, ["providerTurns"], {
+    providerTurnAttemptIds: attemptIds,
+  });
+  return providerTurns.some(
+    (turn) =>
+      turn.runAttemptId !== null &&
+      attemptIds.includes(turn.runAttemptId) &&
+      isDeliveredProviderTurn(turn),
+  );
+});
+
+/**
+ * Whether a provider took a card answer, for the card and for every history a turn rebuilds alike.
+ * A steer counts once the provider read it, which marks its item completed. A prompt counts once
+ * any attempt of its run had a provider turn that kept it (a Codex prompt dropped on Stop was not
+ * kept).
+ */
+export const nukoAnswerTaken = Effect.fn("Nuko.answerTaken")(function* (
+  records: Records,
+  threadId: ThreadId,
+  item: UserMessage | undefined,
+  run: OrchestrationV2Run,
+) {
+  if (item !== undefined && nukoIsSteer(item)) return item.status === "completed";
+  return yield* nukoRunPromptTaken(records, threadId, run);
+});

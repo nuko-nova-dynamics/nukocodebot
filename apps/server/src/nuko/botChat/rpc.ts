@@ -13,6 +13,9 @@ import {
   type NukoMemoryUndoInput,
   type NukoOpenWorkDismissInput,
   type NukoProposalDecideInput,
+  type NukoQuestionAnswerInput,
+  type NukoQuestionRetryInput,
+  type NukoQuestionStateInput,
   type NukoSidebarLayout,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -26,6 +29,7 @@ import { NukoOtherMachines } from "../botTools/otherMachines.ts";
 import { NukoBotToolsService } from "../botTools/tag.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
+import { NukoQuestionDelivery } from "./questions.ts";
 
 /** The other-machines service, which only the routes get, for each connection's handlers. */
 export const captureNukoOtherMachines = Effect.serviceOption(NukoOtherMachines).pipe(
@@ -47,6 +51,7 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
   const bots = yield* Effect.serviceOption(BotService);
   const botTools = yield* Effect.serviceOption(NukoBotToolsService);
   const otherMachines = yield* Effect.serviceOption(NukoOtherMachines);
+  const questions = yield* Effect.serviceOption(NukoQuestionDelivery);
   const unavailable = new NukoBotChatError({ message: "This server has no Bot chat cards." });
   return {
     [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: (input: NukoBotToolsInspectInput) =>
@@ -80,6 +85,24 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.subscribe(input.threadId),
     [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: (input: NukoProposalDecideInput) =>
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.decide(input),
+    [NUKO_BOT_CHAT_WS_METHODS.answerQuestion]: (input: NukoQuestionAnswerInput) =>
+      Option.isNone(questions) ? Effect.fail(unavailable) : questions.value.answer(input),
+    [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: (input: NukoQuestionRetryInput) =>
+      Option.isNone(questions) ? Effect.fail(unavailable) : questions.value.retry(input),
+    [NUKO_BOT_CHAT_WS_METHODS.questionState]: (input: NukoQuestionStateInput) =>
+      Option.isNone(service)
+        ? Effect.fail(unavailable)
+        : service.value.delivery
+            .find(input.questionId)
+            .pipe(
+              Effect.flatMap((stored) =>
+                stored?.botThreadId === input.threadId
+                  ? service.value.questionState(input.questionId)
+                  : Effect.succeed(null),
+              ),
+            ),
+    [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: () =>
+      Option.isNone(service) ? Stream.fail(unavailable) : service.value.questionsWaiting,
     [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: (input: NukoMemoryUndoInput) =>
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.undo(input),
     [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: (input: NukoOpenWorkDismissInput) =>

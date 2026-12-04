@@ -1,4 +1,8 @@
-import { type NukoBotNotifications, nukoNotifyDecision } from "@t3tools/contracts";
+import {
+  type NukoBotNotifications,
+  nukoNotifyDecision,
+  type NukoQuestionsWaiting,
+} from "@t3tools/contracts";
 
 interface ApprovalRow {
   readonly key: string;
@@ -45,3 +49,35 @@ export function nukoApprovalRowsToAnnounce<Row extends ApprovalRow>(
   }
   return due;
 }
+
+/**
+ * The question cards that are news: per Bot, a newest open card created after the newest one
+ * seen. Answering the newest card makes an older one the newest, which is not news, and cards
+ * open when the list first arrives (`seen` empty) predate this app. Updates `seen`.
+ */
+export function nukoNewQuestionCards(
+  waiting: ReadonlyArray<NukoQuestionsWaiting>,
+  seen: Map<string, string>,
+  first: boolean,
+): ReadonlyArray<{
+  readonly botThreadId: string;
+  readonly card: NonNullable<NukoQuestionsWaiting["newest"]>;
+}> {
+  const news = [];
+  for (const bot of waiting) {
+    const card = bot.newest;
+    if (card === null) continue;
+    const before = seen.get(bot.threadId);
+    if (before !== undefined && card.createdAt <= before) continue;
+    seen.set(bot.threadId, card.createdAt);
+    if (!first) news.push({ botThreadId: bot.threadId, card });
+  }
+  return news;
+}
+
+/** How a new question card is announced: as the Bot's Questions setting says, unless it is list-only. */
+export const nukoQuestionCardNotifyLevel = (
+  settings: NukoBotNotifications | null | undefined,
+  card: NonNullable<NukoQuestionsWaiting["newest"]>,
+  now: number,
+) => nukoNotifyDecision({ settings, kind: "question", now, listOnly: card.listOnly === true });

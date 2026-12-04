@@ -30,6 +30,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
@@ -40,6 +41,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { NukoBotChat } from "../botChat/BotChatService.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
 import { shouldSuppressForDesktopActive } from "./desktopPresence.ts";
 import { RoutineEvents } from "../routines/RoutineEvents.ts";
@@ -126,6 +128,13 @@ type Candidate =
       readonly taskId: ScheduledTaskId;
       readonly at: string;
     }
+  // nuko: a question card a Bot posted in its chat.
+  | {
+      readonly type: "question";
+      readonly threadId: ThreadId;
+      readonly questionId: string;
+      readonly at: string;
+    }
   // nuko: a Bot's work that went on Julio's list unreported; it travels as a `message`.
   | {
       readonly type: "openWork";
@@ -139,6 +148,8 @@ type Bot = OrchestrationV2ThreadShell & { readonly botConfig: ThreadBotConfig };
 interface CurrentItem {
   readonly bot: Bot;
   readonly kind: NukoNotifyKind;
+  /** What the phone opens, when not `kind`'s screen: a question card opens the Bot's chat. */
+  readonly routeKind?: NukoNotifyKind;
   readonly threadId: ThreadId;
   readonly requestId?: RuntimeRequestId;
   readonly routineTaskId?: ScheduledTaskId;
@@ -159,6 +170,7 @@ const candidateId = (candidate: Candidate) =>
     "requestId" in candidate ? candidate.requestId : candidate.at,
     ...(candidate.type === "routine" ? [candidate.taskId] : []),
     ...(candidate.type === "openWork" ? [candidate.itemId] : []),
+    ...(candidate.type === "question" ? [candidate.questionId] : []),
   ]);
 
 const isRecent = (at: number, startedAt: number, now: number) =>
@@ -327,7 +339,7 @@ function deliveryFor(
         environmentId,
         botThreadId: item.bot.id,
         threadId: item.threadId,
-        kind: item.kind,
+        kind: item.routeKind ?? item.kind,
         ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
         ...(item.routineTaskId === undefined ? {} : { routineTaskId: item.routineTaskId }),
         ...(item.canApprove ? { canApprove: true } : {}),
@@ -354,6 +366,7 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
   const routineEvents = yield* RoutineEvents;
   const routineSubscription = yield* PubSub.subscribe(routineEvents.changed);
   const sql = yield* SqlClient.SqlClient;
+  const chat = yield* Effect.serviceOption(NukoBotChat);
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const environmentId = yield* environment.getEnvironmentId;
   const due = yield* Queue.dropping<Candidate>(GRACE_TIMERS_LIMIT);
@@ -402,6 +415,23 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         threadId: thread.id,
         kind: "message",
         text: `${item.title} finished, not reported`,
+      };
+    }
+    if (candidate.type === "question") {
+      if (!isActiveBot(thread) || !isRecent(Date.parse(candidate.at), startedAt, now)) return null;
+      if (Option.isNone(chat)) return null;
+      const question = yield* chat.value
+        .findQuestion(candidate.questionId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (question?.botThreadId !== thread.id || question.status !== "open") return null;
+      // The Bot's Questions setting decides, and opening it opens the Bot's chat.
+      return {
+        bot: thread,
+        threadId: thread.id,
+        kind: "question",
+        routeKind: "message",
+        text: question.question,
+        ...(question.listOnly ? { listOnly: true } : {}),
       };
     }
     if (candidate.type === "routine") {
@@ -591,8 +621,21 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
     ),
     Stream.flattenIterable,
   );
+  const questions = Option.match(chat, {
+    onNone: () => Stream.empty,
+    onSome: (service) =>
+      service.asked.pipe(
+        Stream.map((asked): Candidate => ({
+          type: "question",
+          threadId: asked.botThreadId,
+          questionId: asked.questionId,
+          at: asked.createdAt,
+        })),
+      ),
+  });
   yield* newCandidates.pipe(
     Stream.merge(routines),
+    Stream.merge(questions),
     Stream.merge(Stream.fromQueue(due)),
     Stream.runForEach(processCandidate),
   );

@@ -56,6 +56,7 @@ import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
+import { nukoIsQuestionAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
 
 export interface EditQueuedRunRequest {
   readonly runId: RunId;
@@ -156,7 +157,7 @@ export function QueuedRunsControl({
       serverIndex,
       text,
       // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
-      editable: context?.guest === undefined,
+      editable: context?.guest === undefined && !nukoIsQuestionAnswerMessage(run.userMessageId), // nuko: a card stores the answer
       attachments,
       thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
         const previewUrl = queuedImageUrlById.get(attachment.id);
@@ -232,6 +233,7 @@ export function QueuedRunsControl({
       if (
         !latest ||
         latest.context?.guest !== undefined ||
+        nukoIsQuestionAnswerMessage(latest.run.userMessageId) || // nuko:
         props.editingRunId !== null ||
         props.editBlockedReason !== null ||
         busyRunId !== null
