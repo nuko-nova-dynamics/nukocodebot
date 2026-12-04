@@ -196,7 +196,8 @@ function fake(responses: readonly unknown[]) {
 it.effect("submits one atomic merge with the reviewed head and respects the merge queue", () =>
   Effect.gen(function* () {
     const api = fake([stack, { status: "enqueued", details: {} }]);
-    yield* runGitHubStackAction(api.execute, { ...input, mergeMethod: "squash" });
+    const result = yield* runGitHubStackAction(api.execute, { ...input, mergeMethod: "squash" });
+    expect(result).toBeUndefined();
     expect(api.calls).toHaveLength(2);
     expect(api.calls[1]).toContain("repos/acme/web/pulls/3/merge-async");
     expect(api.calls[1]).toContain("sha=ccc");
@@ -219,11 +220,12 @@ it.effect("merges through the selected layer without including later draft layer
       },
     ];
     const api = fake([fiveLayers, { status: "merged", details: {} }]);
-    yield* runGitHubStackAction(api.execute, {
+    const result = yield* runGitHubStackAction(api.execute, {
       ...input,
       number: 3,
       expectedStackHeads: [1, 2, 3].map((number) => ({ number, headSha: `sha-${number}` })),
     });
+    expect(result).toBe("merged");
     expect(api.calls).toHaveLength(2);
     expect(api.calls[1]).toContain("repos/acme/web/pulls/3/merge-async");
     expect(api.calls[1]).toContain("sha=sha-3");

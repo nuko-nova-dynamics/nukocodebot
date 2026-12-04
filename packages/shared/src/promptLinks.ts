@@ -228,7 +228,7 @@ export function promptLinkAppPath(
   // nuko: preserve old imported prompt links while generating Nuko links.
   if (url.origin !== parseUrl(hostedAppUrl)?.origin && url.origin !== "https://app.t3.codes")
     return null;
-  if (url.pathname === "/new") return `/new${url.search}`;
+  if (url.pathname === "/new" || url.pathname === "/new/") return `/new${url.search}`;
   // The web app's own thread route is a link only with a prompt, so reloading a tab never asks.
   const thread = url.pathname.startsWith("/threads/")
     ? THREAD_PATH.exec(url.pathname.slice("/threads".length))
