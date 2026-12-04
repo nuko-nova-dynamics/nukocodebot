@@ -1,4 +1,5 @@
 import { T, useGT, useMessages, Var } from "gt-react-native";
+import { enqueueBotMentionCopies } from "../../state/botMentionOutbox";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
@@ -716,6 +717,10 @@ export function NewTaskDraftScreen(props: {
       );
       return null;
     }
+    // nuko: each @mentioned Bot also gets the person's words, as their own.
+    void enqueueBotMentionCopies(message, gt`New thread`).then((failed) => {
+      for (const bot of failed) Dialog.alert(gt`Could not send this message to ${{ bot }}.`, "");
+    });
     promptInputRef.current?.blur();
     navigation.dispatch(
       CommonActions.setParams(

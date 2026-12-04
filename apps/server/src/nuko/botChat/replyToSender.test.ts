@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   EventId,
   isRuntimeModeAbove,
   MessageId,
@@ -43,6 +44,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as ThreadTitleRegenerationService from "../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { NukoLinkedBotReplyHolder, type NukoLinkedBotReply } from "./linkedReply.ts";
 import {
   NukoBotReplyNotDeliveredError,
   nukoDeliverBotReply,
@@ -53,6 +55,8 @@ const chief = ThreadId.make("bot-nico");
 const peer = ThreadId.make("bot-peer");
 const report = ThreadId.make("bot-ahf");
 const worker = ThreadId.make("thread-worker");
+/** Another Bot's worker, as the JWC film thread was to Nico. */
+const filmThread = ThreadId.make("thread-film");
 const runId = RunId.make("run-ahf-1");
 const ask = MessageId.make("message-ask");
 
@@ -68,6 +72,7 @@ const shell = (
     readonly bot?: boolean;
     readonly runtimeMode?: RuntimeMode;
     readonly background?: ReadonlyArray<Fake>;
+    readonly groupedUnder?: ThreadId;
   } = {},
 ) => ({
   id,
@@ -81,6 +86,7 @@ const shell = (
   archivedAt: null,
   deletedAt: null,
   pendingBackgroundTasks: fields.background ?? [],
+  groupedUnderThreadId: fields.groupedUnder ?? null,
 });
 
 /** `report`'s runs held these messages and turn items; sends land in `sent`. */
@@ -109,7 +115,9 @@ const world = (input: {
         background: input.background ?? [],
       }),
     ],
-    [worker, shell(worker, "A worker", { bot: false })],
+    // The answering Bot's own worker.
+    [worker, shell(worker, "A worker", { bot: false, groupedUnder: report })],
+    [filmThread, shell(filmThread, "Launch film", { bot: false, groupedUnder: chief })],
   ]);
   const runs = input.runs ?? [
     { id: runId, status: input.status ?? "completed", userMessageId: ask },
@@ -721,6 +729,169 @@ describe("nukoDeliverBotReply", () => {
       });
     },
   );
+});
+
+describe("nukoDeliverBotReply to threads that are not Bots", () => {
+  const home = EnvironmentId.make("env-home");
+  const mac = EnvironmentId.make("env-mac");
+  const macThread = ThreadId.make("thread-on-mac");
+  const fromLinked = (fields: Fake = {}) => ({
+    id: ask,
+    runId,
+    role: "user",
+    text: "Nico, can the GPU box render this?",
+    createdBy: "agent",
+    creationSource: "mcp",
+    linkedSender: { environmentId: mac, threadId: macThread, title: "Launch film" },
+    ...fields,
+  });
+  const withLinkedSender = <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    send: (reply: NukoLinkedBotReply) => Effect.Effect<void>,
+    ownWorker?: ThreadId,
+  ) =>
+    Effect.gen(function* () {
+      const holder = yield* NukoLinkedBotReplyHolder;
+      const before = { ...holder };
+      holder.send = send;
+      holder.ownsLinkedWorker = (_bot, environmentId, threadId) =>
+        Effect.succeed(environmentId === mac && threadId === ownWorker);
+      holder.environmentId = home;
+      return yield* effect.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            delete holder.send;
+            delete holder.ownsLinkedWorker;
+            delete holder.environmentId;
+            Object.assign(holder, before);
+          }),
+        ),
+      );
+    });
+
+  it.effect("answers another Bot's worker that messaged it by name, as the Bot", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(filmThread), answer("Yes: the L4 box renders it.")],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      yield* reply(threads);
+      assert.strictEqual(sent.length, 1);
+      assert.strictEqual(sent[0]?.threadId, filmThread);
+      assert.strictEqual(sent[0]?.senderThreadId, report);
+      assert.strictEqual(sent[0]?.createdBy, "agent");
+      assert.strictEqual(
+        sent[0]?.text,
+        "SH AHF's answer to your message:\n\nYes: the L4 box renders it.",
+      );
+    });
+  });
+
+  it.effect("pushes the answer to a thread on a linked machine, once per run", () => {
+    const { threads, sent } = world({ messages: [fromLinked(), answer("Yes, after 6 pm.")] });
+    const pushed: Array<NukoLinkedBotReply> = [];
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(threads);
+        assert.deepStrictEqual(sent, []);
+        assert.strictEqual(pushed.length, 1);
+        assert.deepInclude(pushed[0], {
+          botThreadId: report,
+          environmentId: mac,
+          threadId: macThread,
+          text: "SH AHF's answer to your message:\n\nYes, after 6 pm.",
+          requestId: `nuko-bot-reply:${runId}:${mac}/${macThread}`,
+        });
+      }),
+      (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
+    );
+  });
+
+  it.effect("leaves a linked Bot to its watch and the Bot's own linked worker to the Bot", () => {
+    const linkedBot = world({
+      messages: [
+        fromLinked({
+          linkedSender: { environmentId: mac, threadId: macThread, title: "JWC", nukoBot: {} },
+        }),
+        answer("Done."),
+      ],
+    });
+    const ownWorker = world({ messages: [fromLinked(), answer("Done.")] });
+    let calls = 0;
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(linkedBot.threads);
+        yield* reply(ownWorker.threads);
+        assert.strictEqual(calls, 0);
+      }),
+      () => Effect.sync(() => void (calls += 1)),
+      macThread,
+    );
+  });
+
+  it.effect("sends nothing to a thread above the Bot's modes, where it would start a turn", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(filmThread), answer("Done.")],
+      reportMode: "auto",
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(sent, []);
+    });
+  });
+
+  it.effect("skips a thread the Bot already answered by name or naming this machine", () => {
+    const byName = world({
+      messages: [fromBot(filmThread), answer("Done.")],
+      toolCalls: [
+        {
+          toolName: "t3_bot_message",
+          input: { bot: "Launch film", message: "Done." },
+          output: { structuredContent: { threadId: filmThread } },
+        },
+      ],
+    });
+    const namingHere = world({
+      messages: [fromBot(filmThread), answer("Done.")],
+      toolCalls: [
+        {
+          toolName: "t3_thread_send",
+          input: { threadId: filmThread, environmentId: home, message: "Done." },
+        },
+      ],
+    });
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(byName.threads);
+        yield* reply(namingHere.threads);
+        assert.deepStrictEqual([...byName.sent, ...namingHere.sent], []);
+      }),
+      () => Effect.void,
+    );
+  });
+
+  it.effect("still answers a linked thread after a send to a thread here with its id", () => {
+    const { threads } = world({
+      messages: [fromLinked(), answer("Done.")],
+      toolCalls: [{ toolName: "t3_thread_send", input: { threadId: macThread, message: "Done." } }],
+    });
+    const pushed: Array<NukoLinkedBotReply> = [];
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(threads);
+        assert.strictEqual(pushed.length, 1);
+      }),
+      (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
+    );
+  });
+
+  it.effect("fails so the outbox retries while linked sends are not ready yet", () => {
+    const { threads } = world({ messages: [fromLinked(), answer("Done.")] });
+    return Effect.gen(function* () {
+      const error = yield* Effect.flip(reply(threads));
+      assert.isTrue(isNotDelivered(error));
+    });
+  });
 });
 
 // A restart cut the turn off; it finished as a continuation whose only message is the prompt.

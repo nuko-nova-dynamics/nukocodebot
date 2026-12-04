@@ -139,6 +139,8 @@ import {
 } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
+import { enqueueBotMentionCopies } from "./botMentionOutbox";
+import type { QueuedThreadMessage } from "./thread-outbox-model";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
@@ -894,7 +896,7 @@ export function useThreadComposerState(input: {
     const messageId = MessageId.make(metadata.messageId);
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
-    const enqueuePromise = enqueueThreadOutboxMessage({
+    const queuedMessage: QueuedThreadMessage = {
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
       messageId,
@@ -912,13 +914,19 @@ export function useThreadComposerState(input: {
           : { dispatchMode: followUpDispatchMode }),
       ...(freshContext ? { freshContext: true } : {}),
       createdAt: metadata.createdAt,
-    });
+    };
+    const enqueuePromise = enqueueThreadOutboxMessage(queuedMessage);
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
     if (freshContext) setFreshSessionPending(threadKey, false);
     enqueuePromise.then(
       () => {
         setKeepFullHistory(threadKey, false);
         scheduleUnusedComposerAttachmentCleanup(attachments);
+        // nuko: each @mentioned Bot also gets the person's words from this phone, as their own.
+        void enqueueBotMentionCopies(queuedMessage, selectedThreadShell.title).then((failed) => {
+          for (const bot of failed)
+            setThreadComposerError(threadKey, m(msg`Could not send this message to ${{ bot }}.`));
+        });
       },
       (error: unknown) => {
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.

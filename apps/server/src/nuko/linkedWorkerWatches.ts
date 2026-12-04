@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -25,6 +26,15 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
+import {
+  NUKO_BOT_REPLY_NAMESPACE,
+  NukoLinkedBotReplyHolder,
+  NukoLinkedReplyNotSavedError,
+  nukoOwnsLinkedWorker,
+} from "./botChat/linkedReply.ts";
+import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
+import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
@@ -445,6 +455,9 @@ export const linkedReadEnded = (failure: OrchestratorMcpFailure) =>
     )) ||
   (failure.code === "capability_denied" && /^The link to .* expired\./u.test(failure.message));
 
+/** How often owed answers to linked threads are tried again, each on its own backoff. */
+const LINKED_REPLY_RETRY_EVERY = "30 seconds";
+
 const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerForwarding, E, R>) =>
   Layer.effect(
     PeerForwarding.PeerForwarding,
@@ -459,6 +472,57 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const random = yield* SecureRandom.SecureRandom;
       const moveSql = yield* workerMoveStore.pipe(Effect.orDie);
       const launches = yield* linkedWorkerLaunches(forwarding, bots, links, openWork);
+      // A Bot's answer to a thread on a linked machine that asked it. The plain forwarding, not the
+      // launches' wrapper: an answer is not a task, so it opens no watch and no open work.
+      const linkedReply = yield* NukoLinkedBotReplyHolder;
+      linkedReply.environmentId = yield* environment.getEnvironmentId;
+      const replyScope = yield* Effect.scope;
+      const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
+      const path = yield* Path.Path;
+      const replies = yield* makeLinkedReplyOutbox(
+        config === undefined ? undefined : path.resolve(config.baseDir, "bots"),
+        (reply) =>
+          forwarding.call(
+            {
+              ...linkedWorkerScope(
+                linkedReply.environmentId!,
+                reply.botThreadId,
+                reply.providerInstanceId,
+              ),
+              requestNamespace: `${NUKO_BOT_REPLY_NAMESPACE}${reply.botThreadId}`,
+            },
+            OrchestratorToolkit.tools.t3_thread_send,
+            reply.environmentId,
+            // Its fixed request id makes a repeat one message there.
+            {
+              threadId: reply.threadId,
+              message: reply.text,
+              mode: "auto",
+              clientRequestId: reply.requestId,
+            },
+          ),
+      );
+      linkedReply.send = (reply) =>
+        replies.send(reply).pipe(
+          Effect.mapError(() => new NukoLinkedReplyNotSavedError({ threadId: reply.threadId })),
+          Effect.tap((key) =>
+            replies.attempt(key).pipe(Effect.ignoreCause, Effect.forkIn(replyScope)),
+          ),
+          Effect.asVoid,
+        );
+      yield* Effect.forever(
+        Effect.andThen(Effect.sleep(LINKED_REPLY_RETRY_EVERY), replies.retryDue()),
+      ).pipe(Effect.forkScoped);
+      linkedReply.ownsLinkedWorker = (botThreadId, environmentId, threadId) =>
+        bots
+          .watches(botThreadId)
+          .pipe(Effect.map((watches) => nukoOwnsLinkedWorker(watches, environmentId, threadId)));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          delete linkedReply.send;
+          delete linkedReply.ownsLinkedWorker;
+        }),
+      );
       const retries = new Map<string, { since: number; delay: number; next: number }>();
       const readWithCursor = makeWorkerReplyCursor();
       const cursors = makeLinkedWatchCursors();

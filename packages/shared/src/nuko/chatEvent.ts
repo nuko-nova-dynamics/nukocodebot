@@ -31,6 +31,7 @@ const NUKO_CHAT_TOOLS: ReadonlySet<string> = new Set([
   "t3_bot_propose",
   "t3_bot_ask",
   "t3_thread_send",
+  "t3_bot_message",
 ]);
 
 // The spellings providers give T3 tools: `mcp__t3-code__x`, `t3-code.x`, or the bare name.

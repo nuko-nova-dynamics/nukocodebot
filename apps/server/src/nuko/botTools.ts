@@ -14,6 +14,12 @@ import {
   nukoPeerWorkerApprovalHandler,
 } from "./botApprovalTool.ts";
 import { NukoBotAsk, nukoBotAskHandler } from "./botChat/askTool.ts";
+import {
+  NukoBotList,
+  NukoBotMessage,
+  nukoBotListHandler,
+  nukoBotMessageHandler,
+} from "./botMessage.ts";
 import { NukoBotCreate, nukoBotCreateHandler } from "./botCreateTool.ts";
 import { NukoBotFileWrite, nukoBotFileWriteHandler } from "./fileWrite/tool.ts";
 import { NukoBotGoalsUpdate, nukoBotGoalsUpdateHandler } from "./botGoalsTool.ts";
@@ -58,7 +64,7 @@ import {
   nukoPeerWorkerMoveHandler,
 } from "./workerMove/tool.ts";
 
-/** Nuko's tools in upstream's Bot toolkit, listed to Bots only. */
+/** Nuko's tools in upstream's Bot toolkit. Most are listed to Bots only; each says who sees it. */
 export const NukoBotTools = [
   NukoBotCreate,
   NukoBotRun,
@@ -87,6 +93,8 @@ export const NukoBotTools = [
   NukoBotPromises,
   NukoBotVoice,
   NukoBotAsk,
+  NukoBotList,
+  NukoBotMessage,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -119,4 +127,6 @@ export const nukoBotHandlers = {
   t3_bot_promises: nukoBotPromisesHandler,
   t3_bot_voice: nukoBotVoiceHandler,
   t3_bot_ask: nukoBotAskHandler,
+  t3_bot_list: nukoBotListHandler,
+  t3_bot_message: nukoBotMessageHandler,
 };

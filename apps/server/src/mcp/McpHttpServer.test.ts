@@ -3056,6 +3056,7 @@ it.effect(
         const serverLayer = McpHttpServer.layerMcpTransport(
           Layer.mergeAll(McpHttpServer.layerBotTools, McpHttpServer.layerToolSearch),
         ).pipe(
+          Layer.provide(Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({})), // nuko:
           Layer.provide(
             Layer.mock(BotService.BotService)({
               isBot: (threadId) => Effect.succeed(threadId.startsWith("thread-bot")),
@@ -3163,11 +3164,13 @@ it.effect(
           "t3_bot_file_write", // nuko: P38 lets a Bot change a file here or on a linked machine
           "t3_bot_goals_update", // nuko: a Bot's standing goals
           "t3_bot_instructions", // nuko: Bots can manage their instructions
+          "t3_bot_list", // nuko: any thread reaches a Bot by name
           "t3_bot_mcp_call", // nuko: a machine's own MCP servers, here or linked
           "t3_bot_mcp_list", // nuko: a machine's own MCP servers, here or linked
           "t3_bot_memory_read",
           "t3_bot_merge_check", // nuko: a worker's pull request before it merges
           "t3_bot_merge_recheck", // nuko: the base after an auto-merge
+          "t3_bot_message", // nuko: any thread reaches a Bot by name
           "t3_bot_note_delete",
           "t3_bot_note_read",
           "t3_bot_note_search",
@@ -3198,8 +3201,8 @@ it.effect(
         expect(yield* bot.listed).toEqual(botTools);
         expect(yield* botDeferred.listed).toEqual([...botTools, "tool_search"]);
         expect(yield* botProxy.listed).toEqual([...botTools, "tool_call", "tool_search"]);
-        // nuko: any thread may reach a machine's MCP servers.
-        const anyThread = ["t3_bot_mcp_call", "t3_bot_mcp_list"];
+        // nuko: any thread may reach a machine's MCP servers, and any of the user's Bots by name.
+        const anyThread = ["t3_bot_list", "t3_bot_mcp_call", "t3_bot_mcp_list", "t3_bot_message"];
         expect(yield* plain.listed).toEqual(anyThread);
         expect(yield* plainDeferred.listed).toEqual([...anyThread, "tool_search"]);
         expect(yield* plainProxy.listed).toEqual([...anyThread, "tool_call", "tool_search"]);
@@ -3224,7 +3227,7 @@ it.effect(
         expect(refused.result?.structuredContent).toBeUndefined();
         // nuko: a heartbeat run lists and reads only its Bot's memory, and writes nothing.
         const heartbeat = yield* session("heartbeat");
-        expect(yield* heartbeat.listed).toEqual([...anyThread, "t3_bot_memory_read"]);
+        expect(yield* heartbeat.listed).toEqual([...anyThread, "t3_bot_memory_read"].sort());
         expect((yield* heartbeat.call("t3_bot_memory_read", {})).result?.structuredContent).toEqual(
           (yield* bot.call("t3_bot_memory_read", {})).result?.structuredContent,
         );
