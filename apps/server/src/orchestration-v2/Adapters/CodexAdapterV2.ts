@@ -1,3 +1,5 @@
+import { nukoBindProviderTurn, nukoProviderTurnSeen } from "../../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
@@ -3007,6 +3009,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             driver: CODEX_PROVIDER,
             nativeTurnId: input.nativeTurnId,
           });
+          if (nukoIsBot(input.turnInput.appThread, true)) {
+            yield* nukoProviderTurnSeen(
+              input.turnInput.threadId,
+              input.turnInput.runId,
+              input.nativeTurnId,
+            ); // nuko:
+          }
           const context: ActiveCodexTurnContext = {
             ...(input.waitForNativeStart ? { nativeStartReady: yield* Deferred.make<void>() } : {}),
             ...(input.hasPrompt ? { promptPending: true } : {}),
@@ -8528,6 +8537,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 detail:
                   "Codex returned a turn belonging to an earlier run. Stop the existing turn before retrying this message.",
               });
+            }
+            // nuko: a Bot's call counts for this run only with the turn id Codex gave it here.
+            if (nukoIsBot(turnInput.appThread, true)) {
+              yield* nukoBindProviderTurn(turnInput.threadId, turnInput.runId, started.turn.id);
             }
             // A turn/started notification may have registered and completed this turn already.
             if ((yield* Ref.get(pendingRootTurns)).get(threadId) !== pendingTurn) return;

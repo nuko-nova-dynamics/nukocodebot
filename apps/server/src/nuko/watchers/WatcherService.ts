@@ -336,19 +336,6 @@ const make = Effect.gen(function* () {
   const save: WatcherService["Service"]["save"] = Effect.fn("WatcherService.save")(
     function* (input) {
       const task = yield* ownRoutine(input.taskId, input.botThreadId);
-      // The server has one Behest sign-in, so its feed goes to one Bot.
-      if (input.source.type === "behest") {
-        for (const other of yield* list()) {
-          if (other.source.type !== "behest" || other.botThreadId === input.botThreadId) continue;
-          // A routine turned off for good (its Bot deleted) no longer holds the feed.
-          const owner = yield* findRoutineOwner(sql, other.taskId).pipe(
-            Effect.mapError(() => fail("Could not read routines.")),
-          );
-          if (owner !== null && owner.disabledReason === null) {
-            return yield* fail("Another Bot already watches Behest on this server.");
-          }
-        }
-      }
       const problem = watcherRoutineProblem(task);
       if (problem !== null) return yield* fail(problem);
       const existing = (yield* list()).find((watcher) => watcher.taskId === input.taskId);

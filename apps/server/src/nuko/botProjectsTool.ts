@@ -21,7 +21,7 @@ import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as Project from "../project/ProjectService.ts";
-import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoCallerTurn } from "./callerTurn.ts";
 import { NukoListedProject, makeProjectDescriber } from "./botProjects.ts";
 
 // Not the linked-environment target: these calls stay here and only name where the project is.
@@ -155,57 +155,50 @@ export const nukoCheckProjectExists = Effect.fn("Nuko.checkProjectExists")(funct
     );
 });
 
-export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(
-  (input: typeof ProjectsUpdateParameters.Type) =>
-    Effect.gen(function* () {
-      const { scope, bots, callerId } = yield* callerBot;
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      const unreadable = () => failure("The Bots could not be read.");
-      const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
-      if (caller === null) return yield* unreadable();
-      if (caller.activeRunId === null) return yield* notFromJulio;
-      const { messages } = yield* threads
-        .getThreadRecords(callerId, ["messages"], {
-          messageRunIds: [caller.activeRunId],
-          messageRoles: ["user"],
-        })
-        .pipe(Effect.mapError(unreadable));
-      if (messages.length === 0 || !messages.every(nukoIsJulioMessage)) return yield* notFromJulio;
+export const nukoBotProjectsUpdateAction = Effect.fn("Nuko.botProjectsUpdate")(function* (
+  input: typeof ProjectsUpdateParameters.Type,
+) {
+  const { scope, bots, callerId } = yield* callerBot;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const unreadable = () => failure("The Bots could not be read.");
+  const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
+  if (caller === null) return yield* unreadable();
+  const turn = yield* nukoCallerTurn(threads, callerId);
+  if (!turn.byJulio) return yield* notFromJulio;
 
-      const targetId = input.botThreadId ?? callerId;
-      if (targetId !== callerId) {
-        if (!nukoIsBot(caller) || caller.botConfig.chief !== true) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "Only the chief changes another Bot's projects. Change your own.",
-          });
-        }
-        if (!(yield* bots.isBot(targetId)))
-          return yield* failure(`Thread ${targetId} is not a Bot.`);
-      }
+  const targetId = input.botThreadId ?? callerId;
+  if (targetId !== callerId) {
+    if (!nukoIsBot(caller) || caller.botConfig.chief !== true) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Only the chief changes another Bot's projects. Change your own.",
+      });
+    }
+    if (!(yield* bots.isBot(targetId))) return yield* failure(`Thread ${targetId} is not a Bot.`);
+  }
 
-      const project: NukoBotProject = {
-        environmentId: input.environmentId ?? scope.environmentId,
-        projectId: input.projectId,
-      };
-      if (input.action === "add") yield* nukoCheckProjectExists(scope, project);
-      const now = yield* Clock.currentTimeMillis;
-      yield* threads
-        .dispatch({
-          type: "thread.metadata.update",
-          commandId: CommandId.make(`nuko-projects:${caller.activeRunId}:${now}:${input.action}`),
-          threadId: targetId,
-          nukoBotChain:
-            input.action === "add" ? { addProject: project } : { removeProject: project },
-        })
-        .pipe(Effect.mapError((error) => failure(error.message)));
-      const target = yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
-      const describe = yield* makeProjectDescriber(scope.environmentId);
-      return {
-        projects: yield* describe(nukoIsBot(target) ? (target.botConfig.projects ?? []) : []),
-      };
-    }),
-);
+  const project: NukoBotProject = {
+    environmentId: input.environmentId ?? scope.environmentId,
+    projectId: input.projectId,
+  };
+  if (input.action === "add") yield* nukoCheckProjectExists(scope, project);
+  const now = yield* Clock.currentTimeMillis;
+  yield* threads
+    .dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`nuko-projects:${turn.runId}:${now}:${input.action}`),
+      threadId: targetId,
+      nukoBotChain: input.action === "add" ? { addProject: project } : { removeProject: project },
+    })
+    .pipe(Effect.mapError((error) => failure(error.message)));
+  const target = yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
+  const describe = yield* makeProjectDescriber(scope.environmentId);
+  return {
+    projects: yield* describe(nukoIsBot(target) ? (target.botConfig.projects ?? []) : []),
+  };
+});
+
+export const nukoBotProjectsUpdateHandler = McpToolAccess.actsAsCaller(nukoBotProjectsUpdateAction);
 
 export const nukoBotProjectLookupHandler = McpToolAccess.readsAsCaller(
   (input: Schema.Schema.Type<typeof NukoBotProjectLookup.parametersSchema>) =>

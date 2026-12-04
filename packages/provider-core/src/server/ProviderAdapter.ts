@@ -242,6 +242,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     /** The provider dropped this turn's request before persisting it to native history. */
     promptDropped: Schema.optional(Schema.Literal(true)),
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+    nukoProviderEnded: Schema.optional(Schema.Literal(true)), // nuko: see the failed variant
   }),
   Schema.Struct({
     type: Schema.Literal("turn.terminal"),
@@ -262,6 +263,12 @@ export const ProviderAdapterV2Event = Schema.Union([
     /** Child turns outlive root failure and report their own terminals; otherwise open children settle. */
     childTurnsContinue: Schema.optional(Schema.Literal(true)),
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+    /**
+     * nuko: the provider itself ended the turn, by its own end message or by its process exiting,
+     * not the adapter on a timer or after a Stop it could not confirm. Only then may a Bot's next
+     * run on the thread go live (`apps/server/src/nuko/botCallsInFlight.ts`).
+     */
+    nukoProviderEnded: Schema.optional(Schema.Literal(true)),
   }),
 ]);
 export type ProviderAdapterV2Event = typeof ProviderAdapterV2Event.Type;

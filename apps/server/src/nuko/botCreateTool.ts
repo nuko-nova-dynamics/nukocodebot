@@ -26,6 +26,7 @@ import {
 import { nukoPlaceToolNames } from "./botTools/place.ts";
 import { NukoBotToolsService } from "./botTools/tag.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
+import { nukoCallerTurn } from "./callerTurn.ts";
 
 const Section = (max: number) => TrimmedNonEmptyString.check(Schema.isMaxLength(max));
 
@@ -98,16 +99,7 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
   const unreadable = () => failure("Your thread could not be read.");
   const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
   if (caller === null) return yield* unreadable();
-  if (caller.activeRunId === null) return yield* notFromJulio;
-  const { messages } = yield* threads
-    .getThreadRecords(callerId, ["messages"], {
-      messageRunIds: [caller.activeRunId],
-      messageRoles: ["user"],
-    })
-    .pipe(Effect.mapError(unreadable));
-  if (messages.length === 0 || !messages.every(nukoIsJulioMessage)) {
-    return yield* notFromJulio;
-  }
+  if (!(yield* nukoCallerTurn(threads, callerId)).byJulio) return yield* notFromJulio;
   const homeProject =
     input.homeProjectId === undefined
       ? undefined

@@ -15,6 +15,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import { nukoCallerTurn } from "./callerTurn.ts";
+import { nukoRunLive } from "./botCallsInFlight.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
   nukoAgentPrompt,
@@ -223,48 +225,84 @@ it.effect("quotes the starter and the person's steers in order for both calls", 
   }),
 );
 
-it.effect("withholds approval from a late call just after an interrupted run", () =>
+it.effect(
+  "attests a call one second into a turn Julio started right after an interrupted run",
+  () =>
+    Effect.gen(function* () {
+      const oldRun = {
+        id: RunId.make("old"),
+        status: "interrupted",
+        ordinal: 1,
+        startedAt: at,
+        completedAt: at,
+      };
+      const currentRun = { id: typed.runId, ordinal: 2, startedAt: at, userMessageId: typed.id };
+      const service = {
+        ...threads(typed),
+        getThreadRecords: () =>
+          Effect.succeed({
+            messages: [typed],
+            runs: [oldRun, currentRun],
+            turnItems: [
+              { type: "user_message", messageId: typed.id, ordinal: 0, inputIntent: "turn_start" },
+            ],
+          }),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"];
+      const { nukoCallerRun: _run, ...unstamped } = scope;
+      // Julio's message starts the run as soon as the last one stops; the Bot calls a second later.
+      yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
+      yield* nukoRunLive(caller.id, typed.runId!);
+      const metadata = yield* nukoCaptureWithThreads(service)(
+        "t3_thread_send",
+        nukoBotTurn(service, caller),
+      ).pipe(Effect.provideService(McpInvocationContext, unstamped));
+      expect(render(metadata)).toContain(typed.text);
+      const turn = yield* nukoCaptureWithThreads(service)(
+        "t3_bot_open_work_reported",
+        nukoCallerTurn(service, caller.id),
+      ).pipe(Effect.provideService(McpInvocationContext, unstamped));
+      expect(turn).toMatchObject({ runId: typed.runId, byJulio: true, julioMessageId: typed.id });
+    }),
+);
+
+it.effect(
+  "withholds approval from a late call that arrived before Julio's run had its provider turn",
+  () =>
+    Effect.gen(function* () {
+      yield* nukoRunLive(caller.id, RunId.make("old"));
+      // Julio's run is active; its provider takes the turn while the late call reads the thread.
+      const service = {
+        ...threads(typed),
+        getThreadShell: () =>
+          nukoRunLive(caller.id, typed.runId!).pipe(Effect.as({ activeRunId: typed.runId })),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"];
+      const { nukoCallerRun: _run, ...unstamped } = scope;
+      const call = nukoCaptureWithThreads(service)("t3_thread_send", nukoBotTurn(service, caller));
+      yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
+      const late = yield* call.pipe(Effect.provideService(McpInvocationContext, unstamped));
+      expect(render(late)).toContain("The server could not attest which run made this call.");
+      const own = yield* call.pipe(Effect.provideService(McpInvocationContext, unstamped));
+      expect(render(own)).toContain(typed.text);
+    }),
+);
+
+it.effect("withholds approval from a call that arrived in the run before the turn changed", () =>
   Effect.gen(function* () {
-    const oldRun = {
-      id: RunId.make("old"),
-      status: "interrupted",
-      ordinal: 1,
-      startedAt: at,
-      completedAt: at,
-    };
-    const currentRun = { id: typed.runId, ordinal: 2, startedAt: at, userMessageId: typed.id };
     const service = {
       ...threads(typed),
-      getThreadRecords: () => Effect.succeed({ messages: [typed], runs: [oldRun, currentRun] }),
+      getThreadShell: () => Effect.succeed({ activeRunId: RunId.make("new") }),
     } as unknown as ThreadManagement.ThreadManagementService["Service"];
+    // Stamped with the run active when it arrived, which has since given way to Julio's next one.
+    const stamped = { ...scope, nukoCallerRun: { id: RunId.make("active"), enteredAt: 0 } };
     const metadata = yield* nukoBotTurn(service, caller).pipe(
-      Effect.provideService(McpInvocationContext, {
-        ...scope,
-        nukoCallerRun: { ...scope.nukoCallerRun, enteredAt: DateTime.toEpochMillis(at) + 1000 },
-      }),
+      Effect.provideService(McpInvocationContext, stamped),
     );
     expect(render(metadata)).toContain("The server could not attest which run made this call.");
     expect(render(metadata)).not.toContain(typed.text);
-  }),
-);
-
-it.effect("withholds the quote for a call at tool entry within the window after a run ended", () =>
-  Effect.gen(function* () {
-    const ended = { id: RunId.make("old"), ordinal: 1, startedAt: at, completedAt: at };
-    const currentRun = { id: typed.runId, ordinal: 2, startedAt: at, userMessageId: typed.id };
-    const service = {
-      ...threads(typed),
-      getThreadRecords: () => Effect.succeed({ messages: [typed], runs: [ended, currentRun] }),
-    } as unknown as ThreadManagement.ThreadManagementService["Service"];
-    const { nukoCallerRun: _run, ...unstamped } = scope;
-    // A wake starts the next run as soon as the last one settles; the call comes a second later.
-    yield* TestClock.setTime(DateTime.toEpochMillis(at) + 1000);
-    const metadata = yield* nukoCaptureWithThreads(service)(
-      "t3_thread_send",
-      nukoBotTurn(service, caller),
-    ).pipe(Effect.provideService(McpInvocationContext, unstamped));
-    expect(render(metadata)).toContain("The server could not attest which run made this call.");
-    expect(render(metadata)).not.toContain(typed.text);
+    const turn = yield* nukoCallerTurn(service, caller.id).pipe(
+      Effect.provideService(McpInvocationContext, stamped),
+    );
+    expect(turn).toEqual({ runId: null, byJulio: false, someByJulio: false, julioMessageId: null });
   }),
 );
 

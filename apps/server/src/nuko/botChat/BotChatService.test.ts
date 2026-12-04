@@ -21,6 +21,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as NukoBotChat from "./BotChatService.ts";
 import { nukoMemorySaved } from "./chatEvents.ts";
 import { nukoClip } from "./clip.ts";
+import { nukoTestBotRun } from "../testing/botRun.ts";
 import { NUKO_DEFAULT_VOICE } from "../voice/store.ts";
 
 const botId = ThreadId.make("bot-acme");
@@ -333,26 +334,35 @@ it.live(
 
 it.effect("offers Undo for a save only in a turn Julio started", () =>
   Effect.gen(function* () {
-    const saved = (byJulio: boolean) =>
+    const saved = (records: ReturnType<typeof nukoTestBotRun>) =>
       nukoMemorySaved(botId, "own", "Julio ships on Thursdays.", () =>
         Effect.succeed({ hindsightBank: undefined, destinations: [] }),
       ).pipe(
         Effect.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadShell: () => Effect.succeed({ activeRunId: "run-1" } as never),
-            getThreadRecords: () =>
-              Effect.succeed({
-                messages: [
-                  byJulio
-                    ? { createdBy: "user", creationSource: "web" }
-                    : { createdBy: "user", creationSource: "server", senderThreadId: "worker-1" },
-                ],
-              } as never),
+            getThreadRecords: () => Effect.succeed(records),
           }),
         ),
       );
-    assert.isString((yield* saved(true)).saveId);
-    assert.isUndefined((yield* saved(false)).saveId);
+    const run = (
+      start?: Readonly<Record<string, unknown>> | "notification" | null,
+      steer?: Readonly<Record<string, unknown>>,
+    ) =>
+      nukoTestBotRun({
+        threadId: botId,
+        runId: "run-1",
+        ...(start === undefined ? {} : { start }),
+        ...(steer === undefined ? {} : { steer }),
+      });
+    assert.isString((yield* saved(run())).saveId);
+    const worker = { createdBy: "user", creationSource: "server", senderThreadId: "worker-1" };
+    assert.isUndefined((yield* saved(run(worker))).saveId);
+    // A wake the server dispatched is the agent's message, so Julio's steer into it is not his turn.
+    assert.isUndefined((yield* saved(run("notification", { text: "Remember that." }))).saveId);
+    // nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+    // turn though his message did not start it.
+    assert.isUndefined((yield* saved(run(null, { text: "Remember that." }))).saveId);
   }).pipe(withChat()),
 );
 

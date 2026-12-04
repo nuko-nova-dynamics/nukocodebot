@@ -25,6 +25,7 @@ import * as Project from "../project/ProjectService.ts";
 import { nukoBotCreateAction, nukoIsJulioMessage } from "./botCreateTool.ts";
 import * as NukoBotTools from "./botTools/service.ts";
 import { NukoBotToolsService } from "./botTools/tag.ts";
+import { nukoTestBotRun } from "./testing/botRun.ts";
 
 describe("t3_bot_create", () => {
   it("counts only a message Julio typed as one that may create a Bot", () => {
@@ -85,7 +86,7 @@ describe("t3_bot_create", () => {
     const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed((threadId === chiefId ? chief : null) as never),
       getThreadRecords: () =>
-        Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
+        Effect.succeed(nukoTestBotRun({ threadId: chiefId, runId: "run-julio" })),
     });
     const projects = Layer.mock(Project.ProjectService)({
       getById: (projectId) =>
@@ -132,6 +133,57 @@ describe("t3_bot_create", () => {
       provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
     );
   });
+  // nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
+  // turn though his message did not start it.
+  it.effect("refuses to create a Bot in a run Julio only steered", () => {
+    const chiefId = ThreadId.make("bot-chief");
+    const orchestration = makeOrchestration();
+    const chief = orchestration.addThread(chiefId, {
+      botConfig: { enabled: true, muteChildren: false } as ThreadBotConfig,
+      activeRunId: RunId.make("run-steered"),
+    });
+    const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (threadId) => Effect.succeed((threadId === chiefId ? chief : null) as never),
+      getThreadRecords: () =>
+        Effect.succeed(
+          nukoTestBotRun({
+            threadId: chiefId,
+            runId: "run-steered",
+            start: null,
+            steer: { text: "Make a Bot for the repos." },
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const refused = yield* Effect.flip(
+        nukoBotCreateAction({
+          name: "MWA",
+          job: "Look after the Miami Web AI repos.",
+          mustNot: "Change files itself.",
+          tools: "Read access to the repos.",
+        }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env:here"),
+            capabilities: new Set(["orchestration"] as const),
+            issuedAt: 1,
+            requestNamespace: "create-test",
+            client: undefined,
+            thread: {
+              threadId: chiefId,
+              providerSessionId: "provider-chief",
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              bot: true,
+            },
+          }),
+        ),
+      );
+      assert.include(refused.message, "Only a turn Julio's own message started");
+    }).pipe(
+      Effect.provide(Layer.mock(Project.ProjectService)({})),
+      provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
+    );
+  });
+
   const here = EnvironmentId.make("env:here");
   const chiefId = ThreadId.make("bot-chief");
   const createAsChief = (input: Parameters<typeof nukoBotCreateAction>[0]) =>
@@ -166,7 +218,7 @@ describe("t3_bot_create", () => {
     const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed((threadId === chiefId ? chief : null) as never),
       getThreadRecords: () =>
-        Effect.succeed({ messages: [{ createdBy: "user", creationSource: "web" }] } as never),
+        Effect.succeed(nukoTestBotRun({ threadId: chiefId, runId: "run-julio" })),
     });
     return Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
