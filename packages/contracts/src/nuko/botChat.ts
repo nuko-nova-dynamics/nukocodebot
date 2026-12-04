@@ -224,6 +224,13 @@ export const NukoQuestionAnswerInput = Schema.Struct({
 });
 export type NukoQuestionAnswerInput = typeof NukoQuestionAnswerInput.Type;
 
+/** One card, for a card the chat shows that the live state no longer lists. */
+export const NukoQuestionStateInput = Schema.Struct({
+  threadId: ThreadId,
+  questionId: NukoBotQuestionId,
+});
+export type NukoQuestionStateInput = typeof NukoQuestionStateInput.Type;
+
 /** Send again on a card whose answer did not reach the Bot. The stored answer goes out. */
 export const NukoQuestionRetryInput = Schema.Struct({
   threadId: ThreadId,
@@ -367,6 +374,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   toolMachines: "nuko.botChat.toolMachines",
   inspectToolsOn: "nuko.botChat.inspectToolsOn",
   projectTools: "nuko.botChat.projectTools",
+  questionState: "nuko.botChat.questionState",
 } as const;
 
 const error = Schema.Union([NukoBotChatError, EnvironmentAuthorizationError]);
@@ -464,6 +472,11 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: NukoBotProjectTools,
     error,
   }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.questionState, {
+    payload: NukoQuestionStateInput,
+    success: Schema.NullOr(NukoBotQuestion),
+    error,
+  }),
 ] as const;
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
@@ -489,6 +502,7 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.projectTools]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.questionState]: AuthOrchestrationReadScope,
   ...NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 
@@ -510,4 +524,5 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.toolMachines]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.inspectToolsOn]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.projectTools]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.questionState]: "nukoBotChat",
 } as const;

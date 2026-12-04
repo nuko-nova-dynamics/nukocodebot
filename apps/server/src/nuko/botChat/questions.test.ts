@@ -3,7 +3,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
-  MessageId,
   NukoBotChatEvent,
   NukoBotQuestionOption,
   type OrchestrationV2Run,
@@ -12,6 +11,7 @@ import {
   type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -420,7 +420,11 @@ it.effect("a failed answer whose asking turn is rewound moves above the composer
 const deliveryWorld = () => {
   const runs = new Map<string, Record<string, unknown>>();
   const messages = new Map<string, { readonly runId: RunId }>();
-  const state = { providerTurns: [] as Array<Record<string, unknown>> };
+  const state = {
+    providerTurns: [] as Array<Record<string, unknown>>,
+    stopped: new Set<string>(),
+    sends: 0,
+  };
   const setRun = (id: string, fields: Record<string, unknown>) =>
     runs.set(id, { id: RunId.make(id), activeAttemptId: `attempt:${id}`, ...fields });
   return {
@@ -440,17 +444,20 @@ const deliveryWorld = () => {
               ) as never,
             ),
           getRun: (_threadId, runId) => Effect.succeed(runs.get(runId) as never),
-          getThreadRecords: () =>
+          getThreadRecords: (_threadId, _fields, filter) =>
             Effect.succeed({
-              runs: [...runs.values()].filter((run) => run.status !== "queued"),
+              runs: [...runs.values()].filter(
+                (run) => filter?.latestRunLimit !== undefined || run.status !== "queued",
+              ),
               turnItems: [],
               providerTurns: state.providerTurns,
             } as never),
-          hasRunInterruptRequest: () => Effect.succeed(false),
+          hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(state.stopped.has(runId)),
         },
         dispatch: (command) =>
           Effect.sync(() => {
             if (command.type === "message.dispatch") {
+              state.sends += 1;
               messages.set(command.messageId, { runId: RunId.make("run-answer") });
               setRun("run-answer", { status: "queued", queueHeld: false });
             }
@@ -482,22 +489,68 @@ it.effect("an answer counts as delivered only once the turn that carried it ends
   }).pipe(Effect.provide(chatLayer())),
 );
 
-// Codex round 2 on the rework: the backup model carried the answer, and Send again duplicated it.
-it.effect("an answer the backup model carried after a failed turn is delivered", () =>
+// Codex rounds 2 and 3 on the rework: a run that continued the answer's turn carried the answer,
+// and Send again would duplicate it.
+it.effect(
+  "an answer a continuing run carried (backup model, model switch, Resume) is delivered",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const world = deliveryWorld();
+      const delivery = yield* world.deps(chat);
+      for (const cut of ["failed", "interrupted"] as const) {
+        const questionId = yield* ask(chat, `${question} (${cut})`);
+        yield* delivery.answer({
+          threadId: botId,
+          questionId,
+          answer: { option: 0 },
+          client: "web",
+        });
+        yield* delivery.reconcile;
+        world.setRun("run-answer", { status: cut });
+        yield* delivery.reconcile;
+        assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+        // The one-tap model switch or Resume: a run continuing the cut one, with no backup message.
+        world.setRun(`run-after-${cut}`, {
+          status: "running",
+          manualContinuationOfRunId: RunId.make("run-answer"),
+        });
+        yield* delivery.reconcile;
+        assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+        world.setRun(`run-after-${cut}`, {
+          status: "completed",
+          manualContinuationOfRunId: RunId.make("run-answer"),
+        });
+        yield* delivery.reconcile;
+        assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
+        world.messages.clear();
+        world.setRun(`run-after-${cut}`, { status: "completed" });
+      }
+    }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 3 on the rework: Stop held the queue it saw, then the answer started after it.
+it.effect("an answer recorded before Julio pressed Stop does not start after it", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
     const world = deliveryWorld();
+    world.setRun("run-busy", { status: "running" });
     const delivery = yield* world.deps(chat);
     const questionId = yield* ask(chat);
-    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
-    yield* delivery.reconcile;
-    world.setRun("run-answer", { status: "failed" });
-    world.messages.set(MessageId.make("nuko-backup:run-answer"), {
-      runId: RunId.make("run-backup"),
+    // Recorded; the look that sends it has not run yet.
+    yield* chat.recordAnswer({ threadId: botId, questionId, answer: { option: 0 }, source: "web" });
+    yield* TestClock.adjust(1_000);
+    world.setRun("run-busy", {
+      status: "interrupted",
+      completedAt: DateTime.makeUnsafe(1_000),
     });
-    world.setRun("run-backup", { status: "completed" });
+    world.state.stopped.add("run-busy");
     yield* delivery.reconcile;
-    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
+    assert.strictEqual(world.state.sends, 0);
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    // Send again is his to press, and it sends.
+    yield* delivery.retry({ threadId: botId, questionId });
+    assert.strictEqual(world.state.sends, 1);
   }).pipe(Effect.provide(chatLayer())),
 );
 

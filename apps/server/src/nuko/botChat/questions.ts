@@ -19,6 +19,7 @@ import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -30,7 +31,6 @@ import * as Stream from "effect/Stream";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoBackupMessageId } from "../backupModel.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import { NukoBotChat, type NukoStoredQuestion } from "./BotChatService.ts";
 
@@ -45,6 +45,8 @@ const SCAN_EVERY_MS = 30_000;
 const LOOK_SPACING_MS = 250;
 /** A card whose asking turn is unknown is drawn above the composer after this long. */
 const PLACE_WITHOUT_RUN_AFTER_MS = 2 * 60_000;
+/** A continuation starts while the cut run is the latest that ran, so it is among the newest. */
+const CONTINUATION_SCAN = 50;
 
 const ACTIVE: ReadonlyArray<OrchestrationV2Run["status"]> = [
   "preparing",
@@ -170,12 +172,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     ) {
       return { kind: "delivered" } satisfies Seen;
     }
-    // A failed turn continues on the Bot's backup model, which sends the same prompt in its run.
-    if (run.status === "failed" && hops < 3) {
-      const backupId = nukoBackupMessageId(run.id);
-      const backup = (yield* projections.getMessagesById(threadId, [backupId])).get(backupId);
-      const next =
-        backup?.runId == null ? undefined : yield* projections.getRun(threadId, backup.runId);
+    // A cut turn can go on in a run that continues it (the backup model, a model switch, Resume),
+    // which sends the prompt the provider never took.
+    if ((run.status === "failed" || run.status === "interrupted") && hops < 3) {
+      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+        latestRunLimit: CONTINUATION_SCAN,
+      });
+      const next = runs.find((candidate) => candidate.manualContinuationOfRunId === run.id);
       if (next !== undefined) return yield* seeRun(threadId, next, hops + 1);
     }
     return { kind: "dead" } satisfies Seen;
@@ -226,6 +229,16 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return !(yield* projections.hasRunInterruptRequest(threadId, latest.id));
   });
 
+  /** Julio pressed Stop after he answered: Stop held what was queued then, which this was not. */
+  const stoppedSince = Effect.fn("Nuko.questionDelivery.stoppedSince")(function* (
+    question: NukoStoredQuestion,
+    latest: OrchestrationV2Run | null,
+  ) {
+    if (question.startRequested || latest?.completedAt == null) return false;
+    if (DateTime.toEpochMillis(latest.completedAt) < question.deliverySince) return false;
+    return yield* projections.hasRunInterruptRequest(question.botThreadId, latest.id);
+  });
+
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (
     question: NukoStoredQuestion,
   ) {
@@ -239,9 +252,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     let seen = yield* see(question);
     if (seen.kind === "missing" && question.delivery === "pending") {
       if (question.answer === null) return yield* fail;
-      if ((yield* turns(question.botThreadId)).continuing) {
-        return overdue ? yield* fail : undefined;
-      }
+      const bot = yield* turns(question.botThreadId);
+      if (bot.continuing) return overdue ? yield* fail : undefined;
+      // Sent now, it would start on the Bot he stopped; Send again is his to press.
+      if (yield* stoppedSince(question, bot.latest)) return yield* fail;
       const sent = yield* Effect.exit(send(question, question.answer));
       seen = yield* see(question);
       // Refused: the same command would be refused again. Unknown (the send died): the next look

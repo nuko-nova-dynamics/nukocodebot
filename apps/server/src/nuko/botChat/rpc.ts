@@ -15,6 +15,7 @@ import {
   type NukoProposalDecideInput,
   type NukoQuestionAnswerInput,
   type NukoQuestionRetryInput,
+  type NukoQuestionStateInput,
   type NukoSidebarLayout,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -88,6 +89,18 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
       Option.isNone(questions) ? Effect.fail(unavailable) : questions.value.answer(input),
     [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: (input: NukoQuestionRetryInput) =>
       Option.isNone(questions) ? Effect.fail(unavailable) : questions.value.retry(input),
+    [NUKO_BOT_CHAT_WS_METHODS.questionState]: (input: NukoQuestionStateInput) =>
+      Option.isNone(service)
+        ? Effect.fail(unavailable)
+        : service.value.delivery
+            .find(input.questionId)
+            .pipe(
+              Effect.flatMap((stored) =>
+                stored?.botThreadId === input.threadId
+                  ? service.value.questionState(input.questionId)
+                  : Effect.succeed(null),
+              ),
+            ),
     [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: () =>
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.questionsWaiting,
     [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: (input: NukoMemoryUndoInput) =>

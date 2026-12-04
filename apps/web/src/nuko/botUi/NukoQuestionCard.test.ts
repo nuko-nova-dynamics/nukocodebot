@@ -65,8 +65,17 @@ describe("which card a draft was typed for", () => {
     nukoNoteAnswerTyping(environmentId, threadId, false, "card-b");
     expect(typedFor("card-b")).toBe(true);
     // After a send, the next draft starts fresh.
-    nukoForgetAnswerDraft(environmentId, threadId);
+    nukoForgetAnswerDraft(environmentId, threadId, "");
     nukoNoteAnswerTyping(environmentId, threadId, false, "card-c");
     expect(typedFor("card-c")).toBe(true);
+  });
+
+  // Codex round 3 on the rework: a failed answer kept the words and dropped their card, so the
+  // next Send posted them without the question.
+  it("keeps the card of words a failed send left in the composer", () => {
+    nukoNoteAnswerTyping(environmentId, threadId, true, null);
+    nukoNoteAnswerTyping(environmentId, threadId, false, "card-a");
+    nukoForgetAnswerDraft(environmentId, threadId, "Only after the release.");
+    expect(typedFor("card-a")).toBe(true);
   });
 });

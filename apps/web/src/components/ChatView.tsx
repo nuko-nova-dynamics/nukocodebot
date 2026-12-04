@@ -3380,8 +3380,13 @@ export default function ChatView(props: ChatViewProps) {
             send: () => onSend(...args),
             event: args[0],
           });
-    // nuko: the next draft belongs to the card the bar names when it begins
-    void Promise.resolve(sent).finally(() => nukoForgetAnswerDraft(environmentId, threadId));
+    void Promise.resolve(sent).finally(() =>
+      nukoForgetAnswerDraft(
+        environmentId,
+        threadId,
+        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "",
+      ),
+    );
     return sent;
   });
   const sendPreviewAnnotation = (

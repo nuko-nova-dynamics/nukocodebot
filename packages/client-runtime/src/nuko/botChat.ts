@@ -63,6 +63,12 @@ export function createBotChatEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
       },
     }),
+    /** One card, for a card the chat shows that the live state no longer lists. */
+    questionState: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:question-state",
+      tag: NUKO_BOT_CHAT_WS_METHODS.questionState,
+      staleTimeMs: 60_000,
+    }),
     /** Per Bot, its question cards that wait on the user, for Needs you. */
     questionsWaiting: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:nuko:bot-chat:questions-waiting",

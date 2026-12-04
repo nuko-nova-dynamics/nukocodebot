@@ -90,8 +90,7 @@ export const nukoRoutineModelFallback = (
 const BACKUP_MESSAGE_PREFIX = "nuko-backup:";
 
 /** The message that continues a failed turn on the Bot's backup model. */
-export const nukoBackupMessageId = (runId: string) =>
-  MessageId.make(`${BACKUP_MESSAGE_PREFIX}${runId}`);
+const nukoBackupMessageId = (runId: string) => MessageId.make(`${BACKUP_MESSAGE_PREFIX}${runId}`);
 
 /** The backup's continuation is the server's, though it carries the failed turn's sender. */
 export const nukoIsBackupMessage = (messageId: string) =>

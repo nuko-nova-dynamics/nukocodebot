@@ -1388,11 +1388,15 @@ function ThreadDetailBody(
       followUp === undefined &&
       (await nukoAnswerFromComposer(nukoAnswerTarget.questionId, props.composerDraftKey))
     ) {
-      nukoForgetAnswerDraft(props.environmentId, props.selectedThread.id);
+      nukoForgetAnswerDraft(
+        props.environmentId,
+        props.selectedThread.id,
+        getComposerDraftSnapshot(props.composerDraftKey).text,
+      );
       return null;
     }
-    // nuko: the next draft belongs to the card the line names when it begins
-    nukoForgetAnswerDraft(props.environmentId, props.selectedThread.id);
+    // nuko: these words leave as a message; the next draft belongs to the card named when it begins
+    nukoForgetAnswerDraft(props.environmentId, props.selectedThread.id, "");
     const declineBeforeDispatch =
       approvalsToDecline.length > 0 && props.activePendingUserInput === null
         ? async (text: string, hasAttachmentsOrContext: boolean) => {
@@ -2122,7 +2126,9 @@ function ThreadDetailBody(
                           props.activePendingApprovals.length > 0 &&
                           props.activePendingUserInput === null
                             ? "steer"
-                            : props.followUpBehavior
+                            : nukoAnswerTarget !== null
+                              ? "queue" // nuko: Send answers the card; Steer stays in the menu
+                              : props.followUpBehavior
                         }
                         canSteerActiveTurn={props.canSteerActiveTurn}
                         hidden={composerSlotHidden}

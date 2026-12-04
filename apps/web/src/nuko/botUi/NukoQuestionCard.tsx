@@ -60,9 +60,16 @@ export const nukoAnswerTypedFor = (
   questionId: string,
 ) => typedFor.get(choiceKey(environmentId, threadId)) === questionId;
 
-/** After a send: the next draft belongs to the card named when it begins. */
-export function nukoForgetAnswerDraft(environmentId: EnvironmentId, threadId: ThreadId) {
-  typedFor.delete(choiceKey(environmentId, threadId));
+/**
+ * After a send: an emptied composer's next draft belongs to the card named when it begins. Words a
+ * failed send left in it stay with their card.
+ */
+export function nukoForgetAnswerDraft(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  draftLeft: string,
+) {
+  if (draftLeft.trim() === "") typedFor.delete(choiceKey(environmentId, threadId));
 }
 
 /** As the draft changes: a new draft belongs to the card the bar names; an empty one to none. */
@@ -176,7 +183,18 @@ function QuestionCard(props: {
     botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
   );
   const [busy, setBusy] = useState(false);
-  const question = state?.questions?.find((q) => q.questionId === props.questionId);
+  const listed = state?.questions?.find((q) => q.questionId === props.questionId);
+  // The live state lists the newest answered cards only; an older one reads its own.
+  const older = useEnvironmentQuery(
+    state?.questions !== undefined && listed === undefined
+      ? botChatEnvironment.questionState({
+          environmentId: props.environmentId,
+          input: { threadId: props.botThreadId, questionId: props.questionId },
+        })
+      : null,
+    m,
+  ).data;
+  const question = listed ?? older ?? undefined;
   const view = nukoQuestionCardView(question);
   const open = view.status === "open";
   const pick = (option: number) => {
