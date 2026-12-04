@@ -118,6 +118,7 @@ const summarize = Effect.fn("RoutineTools.summarize")(function* (routine: Routin
           },
         }),
     ...(routine.kind === "heartbeat" ? { heartbeat: true as const } : {}),
+    ...(routine.kind === "dream" ? { dream: true as const } : {}),
     ...(routine.ownModel === true ? { ownModel: task.modelSelection } : {}),
   };
   return summary;
@@ -156,9 +157,15 @@ export const layer = McpToolAccess.toLayer(
       }),
     ),
     t3_bot_routine_save: McpToolAccess.actsAsCaller(
-      ({ routineId, paused, heartbeat, minIntervalMinutes, ...fields }) =>
+      ({ routineId, paused, heartbeat, dream, minIntervalMinutes, ...fields }) =>
         Effect.gen(function* () {
           const botThreadId = yield* callerBot;
+          if (heartbeat === true && dream === true) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "Choose either heartbeat or dream, not both.",
+            });
+          }
           const routines = yield* RoutineService.RoutineService;
           const before = routineId === undefined ? undefined : yield* routineById(routineId);
           const routine = yield* routines
@@ -168,7 +175,11 @@ export const layer = McpToolAccess.toLayer(
                 id: routineId,
                 botThreadId,
                 ...(paused === undefined ? {} : { enabled: !paused }),
-                ...(heartbeat === true ? { kind: "heartbeat" as const } : {}),
+                ...(heartbeat === true
+                  ? { kind: "heartbeat" as const }
+                  : dream === true
+                    ? { kind: "dream" as const }
+                    : {}),
                 ...(minIntervalMinutes === undefined
                   ? {}
                   : { webhookEveryMs: minIntervalMinutes * 60_000 }),

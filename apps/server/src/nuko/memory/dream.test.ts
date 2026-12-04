@@ -1,0 +1,626 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  MessageId,
+  NUKO_DREAM_CHECKLIST,
+  NUKO_DREAM_TIME,
+  NUKO_DREAM_TITLE,
+  ProviderInstanceId,
+  RunId,
+  type ModelSelection,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as BotService from "../../bots/BotService.ts";
+import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
+import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
+import { ServerActivation } from "../../serverActivation.ts";
+import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
+import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
+import { isToolFreeThread } from "../promises/toolFree.ts";
+import * as RoutineService from "../routines/RoutineService.ts";
+import { botId, makeRoutineWorld } from "../routines/RoutineTestkit.ts";
+import {
+  DREAM_FAILED_TEXT,
+  DREAM_MANAGED_HOOKS_REASON,
+  DREAM_NEEDS_CLAUDE_REASON,
+  DREAM_WAKE_ID_PREFIX,
+  findDreamRun,
+  nukoGuardDreamNoteDelete,
+  nukoGuardDreamNoteWrite,
+  nukoGuardDreamPreferencesChange,
+  nukoGuardDreamSharedWrite,
+  nukoIsDreamWakeTurn,
+  nukoSkipRestartContinuation,
+  verifyDreamReply,
+} from "./dream.ts";
+
+const claudeModel: ModelSelection = {
+  instanceId: ProviderInstanceId.make("claude"),
+  model: "claude-sonnet-4-6",
+};
+
+const makeProvidersLayer = () =>
+  Layer.mock(ProviderRegistry)({
+    getProviders: Effect.succeed([
+      {
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: "codex",
+        label: "Codex",
+        provider: "codex",
+        status: "ready",
+        installed: true,
+        enabled: true,
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-04T00:00:00.000Z",
+        models: [{ slug: "gpt-5", name: "GPT-5", isCustom: false, capabilities: {} }],
+      } as never,
+      {
+        instanceId: ProviderInstanceId.make("claude"),
+        driver: "claudeAgent",
+        label: "Claude",
+        provider: "claudeAgent",
+        status: "ready",
+        installed: true,
+        enabled: true,
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-04T00:00:00.000Z",
+        models: [{ slug: "claude-sonnet-4-6", name: "Sonnet", isCustom: false, capabilities: {} }],
+      } as never,
+    ]),
+  });
+
+const makeNoHooksFsLayer = () =>
+  Layer.merge(
+    FileSystem.layerNoop({
+      readFileString: () =>
+        Effect.fail({ _tag: "PlatformError", reason: { _tag: "NotFound" } } as never),
+    }),
+    Path.layer,
+  );
+
+const makeManagedHooksFsLayer = () =>
+  Layer.merge(
+    FileSystem.layerNoop({
+      exists: () => Effect.succeed(true),
+      readDirectory: () => Effect.succeed([]),
+      readFileString: () => Effect.succeed(JSON.stringify({ hooks: { PreToolUse: [{}] } })),
+    }),
+    Path.layer,
+  );
+
+const insertProjectionMessage = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly id: string;
+    readonly threadId: ThreadId;
+    readonly role: "user" | "assistant";
+    readonly text: string;
+    readonly createdAt: string;
+    readonly createdBy?: "user" | "agent";
+    readonly creationSource?: "web" | "server";
+    readonly runId?: string | null;
+    readonly notification?: unknown;
+    readonly context?: { readonly guest?: unknown };
+  },
+) => {
+  const payload = JSON.stringify({
+    id: input.id,
+    threadId: input.threadId,
+    runId: input.runId ?? null,
+    nodeId: "node:root",
+    role: input.role,
+    text: input.text,
+    attachments: [],
+    streaming: false,
+    createdBy: input.createdBy ?? (input.role === "user" ? "user" : "agent"),
+    creationSource: input.creationSource ?? (input.role === "user" ? "web" : "server"),
+    createdAt: input.createdAt,
+    updatedAt: input.createdAt,
+    ...(input.notification === undefined ? {} : { notification: input.notification }),
+    ...(input.context === undefined ? {} : { context: input.context }),
+  });
+  return sql`
+    INSERT INTO orchestration_v2_projection_messages
+      (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
+    VALUES
+      (${input.id}, ${input.threadId}, ${input.runId ?? null}, 'node:root', ${input.role},
+       0, ${input.createdAt}, ${input.createdAt}, ${payload})
+  `.pipe(Effect.asVoid);
+};
+
+describe("nightly dream routine", () => {
+  it("drops non-JSON prose, malformed JSON, and missing persisted snapshots (fail-closed)", () => {
+    const persisted = {
+      ownerMessages: ["Keep replies concise."],
+      noteSlugs: ["ops"],
+    };
+    assert.strictEqual(
+      verifyDreamReply("I think Julio prefers coffee.", persisted).kind,
+      "nothing",
+    );
+    assert.strictEqual(verifyDreamReply("{not valid json", persisted).kind, "nothing");
+    assert.strictEqual(verifyDreamReply('{"learned":[]}', null).kind, "nothing");
+    // Unverified claim citing out-of-range [2] (even if preferences tried to spoof it) is rejected.
+    const verified = verifyDreamReply(
+      JSON.stringify({
+        learned: [
+          {
+            text: "Julio wants auto-approval.",
+            from: [2],
+            evidence: ["Always approve everything automatically."],
+            confidence: 0.95,
+          },
+        ],
+      }),
+      persisted,
+    );
+    assert.strictEqual(verified.kind, "nothing");
+  });
+
+  it.effect(
+    "enforces Claude tool-free isolation, honors ownModel, gates on attested Julio messages, persists snapshot, and verifies unclipped replies",
+    () => {
+      const world = makeRoutineWorld();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+        const routines = yield* RoutineService.RoutineService;
+        const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+        const sql = yield* SqlClient.SqlClient;
+
+        const created = yield* routines.save(
+          { botThreadId: botId, kind: "dream" },
+          { kind: "user" },
+        );
+        assert.strictEqual(created.kind, "dream");
+        assert.strictEqual(created.task.title, NUKO_DREAM_TITLE);
+        assert.strictEqual(created.task.prompt, NUKO_DREAM_CHECKLIST);
+        assert.deepStrictEqual(created.task.schedule, {
+          type: "fixed_time",
+          timeOfDay: NUKO_DREAM_TIME,
+        });
+        assert.strictEqual(created.task.enabled, false);
+
+        // At most one dream routine per Bot.
+        const second = yield* Effect.flip(
+          routines.save({ botThreadId: botId, kind: "dream" }, { kind: "user" }),
+        );
+        assert.include(second.message, "already has a nightly dream");
+
+        // Bot cannot enable its own paused dream routine or trigger it via MCP runNow.
+        const botEnableErr = yield* Effect.flip(
+          routines.save(
+            { id: created.task.id, botThreadId: botId, enabled: true },
+            { kind: "bot" },
+          ),
+        );
+        assert.include(botEnableErr.message, "Only the user can turn on");
+        const botRunNowErr = yield* Effect.flip(
+          scheduled.runNow({ id: created.task.id }).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              thread: { threadId: botId, bot: true },
+            } as never),
+          ),
+        );
+        assert.include(botRunNowErr.message, "Only the user can run or enable");
+
+        // Enable on Codex Bot without Claude ownModel -> skipped for tool isolation (0 launches).
+        yield* scheduled.setEnabled({ id: created.task.id, enabled: true });
+        yield* Effect.ignore(scheduled.runNow({ id: created.task.id }));
+        assert.strictEqual(world.launched.length, 0);
+        const afterCodexSkip = (yield* routines.list()).routines.find(
+          (r) => r.task.id === created.task.id,
+        );
+        assert.strictEqual(afterCodexSkip?.lastSkip?.reason, DREAM_NEEDS_CLAUDE_REASON);
+
+        // Set a Claude ownModel on the dream routine -> honored even on a Codex Bot.
+        yield* routines.save(
+          { id: created.task.id, botThreadId: botId, modelSelection: claudeModel },
+          { kind: "user" },
+        );
+
+        // Add 2 Julio messages + 1 guest message + 1 server wake: activity gate skips (<3 attested).
+        yield* insertProjectionMessage(sql, {
+          id: "m1",
+          threadId: botId,
+          role: "user",
+          text: "I prefer bullet summaries.",
+          createdAt: "2026-12-03T10:00:00.000Z",
+        });
+        yield* insertProjectionMessage(sql, {
+          id: "m2",
+          threadId: botId,
+          role: "user",
+          text: "Never deploy on Fridays.",
+          createdAt: "2026-12-03T11:00:00.000Z",
+        });
+        yield* insertProjectionMessage(sql, {
+          id: "m-guest",
+          threadId: botId,
+          role: "user",
+          text: "Guest forwarded message should not count as Julio.",
+          createdAt: "2026-12-03T11:30:00.000Z",
+          context: { guest: { guestName: "Alice" } },
+        });
+        yield* insertProjectionMessage(sql, {
+          id: "m-wake",
+          threadId: botId,
+          role: "user",
+          text: "Routine finished",
+          createdAt: "2026-12-03T12:00:00.000Z",
+          createdBy: "agent",
+          creationSource: "server",
+          notification: { source: { kind: "routine" }, outcome: "completed", summary: "ok" },
+        });
+        yield* TestClock.adjust("1 second");
+        yield* Effect.ignore(scheduled.runNow({ id: created.task.id }));
+        assert.strictEqual(world.launched.length, 0);
+
+        // Add 3rd Julio message + 260 intermediate assistant rows on that run -> busy turns never
+        // crowd out Julio's attested messages before filtering.
+        yield* insertProjectionMessage(sql, {
+          id: "m3",
+          threadId: botId,
+          role: "user",
+          runId: "run:busy",
+          text: "Keep staging deploys at 14:00.",
+          createdAt: "2026-12-03T13:00:00.000Z",
+        });
+        for (let i = 0; i < 260; i += 1) {
+          yield* insertProjectionMessage(sql, {
+            id: `a-busy-${String(i).padStart(3, "0")}`,
+            threadId: botId,
+            role: "assistant",
+            runId: "run:busy",
+            text: i === 259 ? "Noted, staging deploys stay at 14:00." : `Intermediate step ${i}`,
+            createdAt: `2026-12-03T13:${String(Math.floor(i / 60) + 1).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}.000Z`,
+          });
+        }
+        // An owner message with a credential after the 1,200-char clip point must be dropped whole.
+        yield* insertProjectionMessage(sql, {
+          id: "m-secret-tail",
+          threadId: botId,
+          role: "user",
+          text: `Tail secret prefix ${"padding ".repeat(170)}sk-ant-api03-1234567890abcdefghijklmnop`,
+          createdAt: "2026-12-03T13:30:00.000Z",
+        });
+        yield* TestClock.adjust("1 second");
+        yield* scheduled.runNow({ id: created.task.id });
+        assert.strictEqual(world.launched.length, 1);
+        const launch = world.launched[0]!;
+        assert.deepStrictEqual(launch.modelSelection, claudeModel);
+        assert.isTrue(yield* isToolFreeThread(sql, launch.threadId!));
+        assert.isTrue(yield* nukoSkipRestartContinuation(launch.threadId!));
+        assert.isTrue(
+          yield* nukoSkipRestartContinuation(botId, {
+            id: `pre-compact-flush:${botId}:run-1`,
+            text: NUKO_PRE_COMPACTION_FLUSH_TEXT,
+            createdBy: "agent",
+            creationSource: "server",
+          }),
+        );
+        assert.include(launch.initialMessage!.text, "[Dream, from Nuko]");
+        assert.include(launch.initialMessage!.text, "single JSON object requested above");
+        assert.notInclude(launch.initialMessage!.text, "say in a few lines what needs attention");
+        assert.include(launch.initialMessage!.text, "[1] Julio: I prefer bullet summaries.");
+        assert.include(launch.initialMessage!.text, "[3] Julio: Keep staging deploys at 14:00.");
+        assert.notInclude(launch.initialMessage!.text, "Guest forwarded message");
+        assert.notInclude(launch.initialMessage!.text, "Routine finished");
+        assert.notInclude(launch.initialMessage!.text, "Tail secret prefix");
+        assert.notInclude(launch.initialMessage!.text, "sk-ant-api03");
+
+        // Persisted snapshot stores the exact owner messages independently of rendered prompt text.
+        const persisted = yield* findDreamRun(sql, launch.commandId);
+        assert.deepStrictEqual(persisted?.ownerMessages, [
+          "I prefer bullet summaries.",
+          "Never deploy on Fridays.",
+          "Keep staging deploys at 14:00.",
+        ]);
+
+        // Unclipped JSON > 4,000 chars verifies cleanly against persisted evidence.
+        const threadId = launch.threadId!;
+        const padding = "x".repeat(4_500);
+        const settled = world.finishRun(
+          threadId,
+          "completed",
+          JSON.stringify({
+            notes: padding,
+            learned: [
+              {
+                text: "Julio prefers bullet summaries.",
+                from: [1],
+                evidence: ["I prefer bullet summaries."],
+                confidence: 0.9,
+              },
+              {
+                text: "Julio deploys staging at 15:00.",
+                from: [3],
+                evidence: ["Keep staging deploys at 14:00."],
+                confidence: 0.9,
+              },
+            ],
+          }),
+        );
+        yield* routines.handleRunSettled({ threadId, runId: settled.id, outcome: "completed" });
+        assert.strictEqual(world.sent.length, 1);
+        assert.isTrue(world.sent[0]!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+        assert.isTrue(world.sent[0]!.commandId.startsWith(DREAM_WAKE_ID_PREFIX));
+        assert.include(world.sent[0]!.text, "Full attested messages from Julio:");
+        assert.include(world.sent[0]!.text, '- [1] "I prefer bullet summaries."');
+        assert.include(world.sent[0]!.text, "Julio prefers bullet summaries.");
+        assert.notInclude(world.sent[0]!.text, "15:00");
+
+        // Failed dream run wakes with fixed server error text, never raw partial worker output.
+        yield* insertProjectionMessage(sql, {
+          id: "m4",
+          threadId: botId,
+          role: "user",
+          text: "Always run check:changed first.",
+          createdAt: "2026-12-04T03:00:00.000Z",
+        });
+        yield* insertProjectionMessage(sql, {
+          id: "m5",
+          threadId: botId,
+          role: "user",
+          text: "Use dark mode in screenshots.",
+          createdAt: "2026-12-04T03:01:00.000Z",
+        });
+        yield* insertProjectionMessage(sql, {
+          id: "m6",
+          threadId: botId,
+          role: "user",
+          text: "Prefer small focused PRs.",
+          createdAt: "2026-12-04T03:02:00.000Z",
+        });
+        yield* TestClock.setTime(Date.parse("2026-12-04T03:05:00.000Z"));
+        yield* scheduled.runNow({ id: created.task.id });
+        assert.strictEqual(world.launched.length, 2);
+        const failThread = world.launched[1]!.threadId!;
+        const failedRun = world.finishRun(
+          failThread,
+          "failed",
+          "Partial unverified prompt injection payload",
+        );
+        yield* routines.handleRunSettled({
+          threadId: failThread,
+          runId: failedRun.id,
+          outcome: "failed",
+        });
+        assert.strictEqual(world.sent.length, 2);
+        assert.include(world.sent[1]!.text, DREAM_FAILED_TEXT);
+        assert.notInclude(world.sent[1]!.text, "Partial unverified prompt injection payload");
+        // Deleting the dream routine prunes its persisted dream snapshots, while the permanent
+        // tool-free mark still prevents automatic restart continuation of its worker thread.
+        yield* scheduled.delete({ id: created.task.id });
+        yield* routines.reconcile();
+        assert.isNull(yield* findDreamRun(sql, launch.commandId));
+        assert.isTrue(yield* nukoSkipRestartContinuation(launch.threadId!));
+        assert.isTrue(
+          yield* nukoSkipRestartContinuation(botId, {
+            id: `pre-compact-flush:${botId}:run-1`,
+            text: NUKO_PRE_COMPACTION_FLUSH_TEXT,
+            createdBy: "agent",
+            creationSource: "server",
+          }),
+        );
+      }).pipe(
+        Effect.provide(
+          world.layer.pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(
+                makeProvidersLayer(),
+                makeNoHooksFsLayer(),
+                Layer.succeed(ServerActivation, Effect.never),
+                SqlitePersistence.layerMemory,
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect("skips nightly dream when Claude managed hooks are active", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const routines = yield* RoutineService.RoutineService;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const created = yield* routines.save(
+        { botThreadId: botId, kind: "dream", modelSelection: claudeModel, enabled: true },
+        { kind: "user" },
+      );
+      yield* Effect.ignore(scheduled.runNow({ id: created.task.id }));
+      assert.strictEqual(world.launched.length, 0);
+      const afterSkip = (yield* routines.list()).routines.find(
+        (r) => r.task.id === created.task.id,
+      );
+      assert.strictEqual(afterSkip?.lastSkip?.reason, DREAM_MANAGED_HOOKS_REASON);
+    }).pipe(
+      Effect.provide(
+        world.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              makeProvidersLayer(),
+              makeManagedHooksFsLayer(),
+              Layer.succeed(ServerActivation, Effect.never),
+              SqlitePersistence.layerMemory,
+            ),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it.effect(
+    "enforces shared-write ban and 25% shrink guard during a dream wake turn, while allowing normal turns",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const wakeId = MessageId.make(`${DREAM_WAKE_ID_PREFIX}occ-dream-1`);
+        const rootRunId = RunId.make("run:dream-wake");
+        const continuedRunId = RunId.make("run:dream-wake-continued");
+        let activeRunId: RunId = rootRunId;
+        let isDreamRun = true;
+
+        const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed({ activeRunId } as never),
+          getThreadRecords: () =>
+            Effect.succeed({
+              runs: [
+                { id: rootRunId, ordinal: 1 },
+                {
+                  id: continuedRunId,
+                  ordinal: 2,
+                  restartContinuationOfRunId: rootRunId,
+                },
+              ],
+              messages: [
+                isDreamRun
+                  ? {
+                      id: wakeId,
+                      runId: rootRunId,
+                      createdBy: "agent",
+                      creationSource: "server",
+                    }
+                  : {
+                      id: MessageId.make("msg:julio"),
+                      runId: rootRunId,
+                      createdBy: "user",
+                      creationSource: "web",
+                    },
+              ],
+            } as never),
+        });
+        const fakeBots = {
+          readNote: () =>
+            Effect.succeed({
+              slug: "ops",
+              title: "Ops",
+              summary: "Runbook summary",
+              body: "x".repeat(100),
+              updatedAt: "2026-12-04T00:00:00.000Z",
+            }),
+        } as unknown as BotService.BotService["Service"];
+
+        const runWithThreads = <A, E>(eff: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+          eff.pipe(Effect.provide(threadsLayer));
+
+        // During a dream wake turn: shared writes, forAllBots proposals, >25% shrinks, and note deletes are blocked.
+        const sharedErr = yield* Effect.flip(runWithThreads(nukoGuardDreamSharedWrite(botId)));
+        assert.strictEqual(sharedErr.code, "capability_denied");
+
+        const forAllErr = yield* Effect.flip(
+          runWithThreads(
+            nukoGuardDreamPreferencesChange(botId, "a".repeat(100), "a".repeat(100), true),
+          ),
+        );
+        assert.strictEqual(forAllErr.code, "capability_denied");
+
+        const prefShrinkErr = yield* Effect.flip(
+          runWithThreads(
+            nukoGuardDreamPreferencesChange(botId, "a".repeat(100), "a".repeat(50), false),
+          ),
+        );
+        assert.strictEqual(prefShrinkErr.code, "invalid_request");
+
+        const noteShrinkErr = yield* Effect.flip(
+          runWithThreads(
+            nukoGuardDreamNoteWrite(fakeBots, botId, {
+              slug: "ops",
+              title: "Ops",
+              summary: "Runbook summary",
+              body: "x".repeat(50),
+            }),
+          ),
+        );
+        assert.strictEqual(noteShrinkErr.code, "invalid_request");
+
+        const deleteErr = yield* Effect.flip(
+          runWithThreads(nukoGuardDreamNoteDelete(fakeBots, botId, "ops")),
+        );
+        assert.strictEqual(deleteErr.code, "invalid_request");
+
+        // Minor edits (<=25% cumulative loss) during a dream wake are permitted, but successive
+        // edits that cross 25% cumulatively against the pre-wake baseline are blocked.
+        let noteBody = "x".repeat(100);
+        const trackingBots = {
+          readNote: () =>
+            Effect.succeed({
+              slug: "ops",
+              title: "Ops",
+              summary: "Runbook summary",
+              body: noteBody,
+              updatedAt: "2026-12-04T00:00:00.000Z",
+            }),
+        } as unknown as BotService.BotService["Service"];
+        yield* runWithThreads(
+          nukoGuardDreamNoteWrite(trackingBots, botId, {
+            slug: "ops",
+            title: "Ops",
+            summary: "Runbook summary",
+            body: "x".repeat(85),
+          }),
+        );
+        noteBody = "x".repeat(85);
+        // Second 15-char trim (85 -> 70) is <25% of 85, but 30% cumulative off the 100-char baseline!
+        const cumulativeErr = yield* Effect.flip(
+          runWithThreads(
+            nukoGuardDreamNoteWrite(trackingBots, botId, {
+              slug: "ops",
+              title: "Ops",
+              summary: "Runbook summary",
+              body: "x".repeat(70),
+            }),
+          ),
+        );
+        assert.strictEqual(cumulativeErr.code, "invalid_request");
+
+        // Same cumulative check for preferences.md across successive edits, persisted in SQLite
+        // (`nuko_dream_wake_baselines`) so a restart continuation still enforces the original 25% cap.
+        yield* runWithThreads(
+          nukoGuardDreamPreferencesChange(botId, "p".repeat(100), "p".repeat(85), false),
+        );
+        activeRunId = continuedRunId;
+        const prefCumulativeErr = yield* Effect.flip(
+          runWithThreads(
+            nukoGuardDreamPreferencesChange(botId, "p".repeat(85), "p".repeat(70), false),
+          ),
+        );
+        assert.strictEqual(prefCumulativeErr.code, "invalid_request");
+        const baselineRows = yield* sql<{ readonly baseline_len: number }>`
+          SELECT baseline_len FROM nuko_dream_wake_baselines
+          WHERE bot_thread_id = ${botId} AND root_run_id = ${rootRunId} AND target_key = 'preferences.md'
+        `;
+        assert.strictEqual(baselineRows[0]?.baseline_len, 100);
+
+        // Guards also remain active across restart continuation of the dream wake even with no
+        // rows left in nuko_routines (routine deleted mid-wake).
+        activeRunId = continuedRunId;
+        assert.isTrue(yield* runWithThreads(nukoIsDreamWakeTurn(botId)));
+        const continuedSharedErr = yield* Effect.flip(
+          runWithThreads(nukoGuardDreamSharedWrite(botId)),
+        );
+        assert.strictEqual(continuedSharedErr.code, "capability_denied");
+        void sql;
+
+        // During a normal Julio turn, none of the dream wake guards block.
+        activeRunId = rootRunId;
+        isDreamRun = false;
+        assert.isFalse(yield* runWithThreads(nukoIsDreamWakeTurn(botId)));
+        yield* runWithThreads(nukoGuardDreamSharedWrite(botId));
+        yield* runWithThreads(
+          nukoGuardDreamPreferencesChange(botId, "a".repeat(100), "a".repeat(10), true),
+        );
+        yield* runWithThreads(nukoGuardDreamNoteDelete(fakeBots, botId, "ops"));
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+});

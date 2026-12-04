@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  dreamSaveInput,
   heartbeatSaveInput,
   NEW_ROUTINE_DRAFT,
   routineLastSkip,
@@ -699,6 +700,7 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const routines = routinesForBot(query.data, threadId);
   const heartbeat = query.data === undefined ? null : heartbeatSaveInput(threadId, routines);
+  const dream = query.data === undefined ? null : dreamSaveInput(threadId, routines);
   const focus = useNukoRoutineFocus(props.threadRef);
 
   const withBusy = async (id: string, action: () => Promise<unknown>) => {
@@ -830,6 +832,21 @@ export function BotRoutinesSection(props: { threadRef: ScopedThreadRef }) {
               <T>Turn on heartbeat</T>
             </InlineButton>{" "}
             <T>An hourly look around this Bot's area that only speaks up when something changed.</T>
+          </p>
+        ) : null}
+        {canOperate && dream !== null ? (
+          <p className="mt-1 px-2.5 text-2xs text-muted-foreground">
+            <InlineButton
+              tone="muted"
+              disabled={busyId !== null}
+              onClick={() => void withBusy("dream", () => save({ environmentId, input: dream }))}
+            >
+              <T>Turn on nightly dream</T>
+            </InlineButton>{" "}
+            <T>
+              A read-only nightly review of recent chats that proposes memory updates when enough
+              changed.
+            </T>
           </p>
         ) : null}
       </div>

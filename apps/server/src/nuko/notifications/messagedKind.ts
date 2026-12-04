@@ -2,6 +2,7 @@ import {
   isBotChatMessage,
   nukoBotMessagePreview,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -22,6 +23,8 @@ export const NUKO_MAINTENANCE_MESSAGE_PREFIX = "nuko-maintenance:";
 /** Starts the id of a wake whose turn's message only goes on Julio's list, such as a heartbeat's. */
 export const NUKO_LIST_ONLY_MESSAGE_PREFIX = "nuko-list-only:";
 
+const DREAM_WAKE_PREFIX = `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:`;
+
 /**
  * Marks how a Bot's message notifies: a failed-night report, list only, urgent, or a reply to Julio.
  * It rides on the same command as `messagedAt`, so no client sees one without the other.
@@ -32,22 +35,26 @@ export const nukoMessagedKind = (
   urgent = false,
   /** Julio's own message joined the run after something else started it. */
   julioJoined = false,
-) => ({
-  nukoBotChain: {
-    messagedKind:
-      startedBy?.id.startsWith(NUKO_MAINTENANCE_MESSAGE_PREFIX) === true
-        ? ("failedNight" as const)
-        : null,
-    messagedListOnly:
-      startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true ? (true as const) : null,
-    messagedPriority: urgent
-      ? ("urgent" as const)
-      : julioJoined || (startedBy !== undefined && nukoIsJulioMessage(startedBy))
-        ? ("reply" as const)
-        : null,
-    messagePreview,
-  },
-});
+) => {
+  const isDreamWake = startedBy?.id.startsWith(DREAM_WAKE_PREFIX) === true;
+  return {
+    nukoBotChain: {
+      messagedKind:
+        startedBy?.id.startsWith(NUKO_MAINTENANCE_MESSAGE_PREFIX) === true
+          ? ("failedNight" as const)
+          : null,
+      messagedListOnly:
+        startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true ? (true as const) : null,
+      messagedPriority:
+        urgent && !isDreamWake
+          ? ("urgent" as const)
+          : julioJoined || (startedBy !== undefined && nukoIsJulioMessage(startedBy))
+            ? ("reply" as const)
+            : null,
+      messagePreview,
+    },
+  };
+};
 
 interface ShownText {
   readonly text: string;
@@ -134,6 +141,45 @@ export const nukoStoredPreview = (text: string | undefined): string | null =>
     ? null
     : nukoBotMessagePreview(text);
 
+const MAX_CONTINUATION_HOPS = 20;
+
+interface RunLookupRecords<E> {
+  readonly getThreadRecords: (
+    threadId: ThreadId,
+    fields: ReadonlyArray<"runs">,
+    filter: { readonly runIds: ReadonlyArray<RunId> },
+  ) => Effect.Effect<{ readonly runs: ReadonlyArray<OrchestrationV2Run> }, E>;
+}
+
+/**
+ * Resolves `runId` and its bounded restart-continuation ancestry by querying one run per hop
+ * (`runIds: [currentId]`) rather than loading the thread's full run history.
+ */
+export const nukoRunContinuationChain = Effect.fnUntraced(function* <E>(
+  records: RunLookupRecords<E>,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const chain: Array<OrchestrationV2Run> = [];
+  const visited = new Set<RunId>();
+  let currentId: RunId | undefined = runId;
+  while (
+    currentId !== undefined &&
+    !visited.has(currentId) &&
+    chain.length < MAX_CONTINUATION_HOPS
+  ) {
+    visited.add(currentId);
+    const loaded: { readonly runs?: ReadonlyArray<OrchestrationV2Run> } = yield* records
+      .getThreadRecords(threadId, ["runs"], { runIds: [currentId] })
+      .pipe(Effect.orElseSucceed(() => ({ runs: [] as ReadonlyArray<OrchestrationV2Run> })));
+    const run = (loaded.runs ?? []).find((candidate) => candidate.id === currentId);
+    if (run === undefined) break;
+    chain.push(run);
+    currentId = run.restartContinuationOfRunId;
+  }
+  return chain;
+});
+
 /** `nukoMessagedKind` with the start of the message the run showed Julio. */
 export const nukoMessaged = Effect.fnUntraced(function* (
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
@@ -141,7 +187,27 @@ export const nukoMessaged = Effect.fnUntraced(function* (
   runId: RunId,
   startedBy: OrchestrationV2ConversationMessage | undefined,
 ) {
-  const shown = yield* latestShownText(projectionStore, threadId, runId, startedBy).pipe(
+  // If this run is a restart continuation, inherit its root wake message so list-only wakes stay list-only.
+  let effectiveStartedBy = startedBy;
+  if (startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) !== true) {
+    const chain = yield* nukoRunContinuationChain(projectionStore, threadId, runId);
+    const root = chain.at(-1);
+    const rootStartedBy =
+      root === undefined || root.id === runId
+        ? undefined
+        : yield* projectionStore
+            .getThreadRecords(threadId, ["messages"], {
+              messageIds: [root.userMessageId],
+            })
+            .pipe(
+              Effect.map(({ messages = [] }) => messages.find((m) => m.id === root.userMessageId)),
+              Effect.orElseSucceed(() => undefined),
+            );
+    if (rootStartedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true) {
+      effectiveStartedBy = rootStartedBy;
+    }
+  }
+  const shown = yield* latestShownText(projectionStore, threadId, runId, effectiveStartedBy).pipe(
     Effect.orElseSucceed(() => ({ text: undefined, urgent: false, lastAt: -Infinity })),
   );
   const julioJoined = yield* projectionStore
@@ -156,5 +222,10 @@ export const nukoMessaged = Effect.fnUntraced(function* (
       ),
       Effect.orElseSucceed(() => false),
     );
-  return nukoMessagedKind(startedBy, nukoStoredPreview(shown.text), shown.urgent, julioJoined);
+  return nukoMessagedKind(
+    effectiveStartedBy,
+    nukoStoredPreview(shown.text),
+    shown.urgent,
+    julioJoined,
+  );
 });

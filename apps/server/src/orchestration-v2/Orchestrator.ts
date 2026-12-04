@@ -5,6 +5,7 @@ import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
+import { nukoShouldDropMaintenanceDispatch } from "../nuko/botCompaction.ts"; // nuko:
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -8117,17 +8118,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The service checked idleness before this command; a run or a delegated result that landed
     // since makes the thread busy, and that turn refreshes the cache anyway.
     if (
-      command.idleCompaction === "beforeCacheExpires" &&
-      projection.runs.some(
-        (run) =>
-          run.status === "queued" ||
-          isActiveRun(run) ||
-          (run.delegatedCompletion?.disposition === "open" &&
-            run.delegatedCompletion.delivery !== null &&
-            !projection.messages.some(
-              (message) => message.id === run.delegatedCompletion?.delivery?.messageId,
-            )),
-      )
+      nukoShouldDropMaintenanceDispatch(command, projection, isActiveRun) || // nuko:
+      (command.idleCompaction === "beforeCacheExpires" &&
+        projection.runs.some(
+          (run) =>
+            run.status === "queued" ||
+            isActiveRun(run) ||
+            (run.delegatedCompletion?.disposition === "open" &&
+              run.delegatedCompletion.delivery !== null &&
+              !projection.messages.some(
+                (message) => message.id === run.delegatedCompletion?.delivery?.messageId,
+              )),
+        ))
     ) {
       yield* emit(
         events,

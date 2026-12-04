@@ -4145,7 +4145,7 @@ export const layer = Layer.unwrap(
             )
               .pipe(
                 Layer.provideMerge(RpcSerialization.layerJson),
-                Layer.provide(pushRpc), // nuko:
+                Layer.provide(pushRpc(yield* Effect.scope)), // nuko:
                 Layer.provide(standbyRpc), // nuko:
                 Layer.provide(otherMachinesRpc), // nuko:
               )

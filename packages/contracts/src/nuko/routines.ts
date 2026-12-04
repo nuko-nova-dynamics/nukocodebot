@@ -35,13 +35,25 @@ export const ROUTINE_FASTEST_INTERVAL_MS = 60_000;
 export const ROUTINE_NOTHING_TO_REPORT = "NOTHING TO REPORT";
 
 /**
- * A built-in routine. `heartbeat`: the Bot's regular look around its area. Its prompt is the
- * checklist it works from, and the server adds a snapshot of the Bot's state to each run.
+ * A built-in routine. `heartbeat`: the Bot's regular look around its area. `dream`: nightly
+ * offline reflection over recent chats, notes, and preferences (off by default).
  */
-export const RoutineKind = Schema.Literal("heartbeat");
+export const RoutineKind = Schema.Literals(["heartbeat", "dream"]);
 export type RoutineKind = typeof RoutineKind.Type;
 
 export const NUKO_HEARTBEAT_TITLE = "Heartbeat";
+export const NUKO_DREAM_TITLE = "Nightly dream";
+/** Server-local time well clear of the 04:00 update and 08:00 morning brief. */
+export const NUKO_DREAM_TIME = "02:30";
+
+/** Default reflection prompt for a Bot's nightly dream routine. */
+export const NUKO_DREAM_CHECKLIST = `Nightly dream reflection. Review the snapshot of recent conversations, notes, and preferences below.
+1. Identify lasting preferences, corrections, or recurring patterns shown in Julio's own words (never from single hypotheticals, questions, tool errors, or secrets).
+2. Flag any line in preferences.md or a Bot note that Julio explicitly contradicted or superseded.
+3. Propose at most 3 high-value standing routines or notes if Julio repeated the same request across turns.
+4. Never propose saving secrets, negative tool/capability failures, or unverified guesses; never auto-write shared memory across Bots.
+5. For every learned or outdated item, quote Julio's exact words from the numbered messages below and keep every number, path, and URL grounded in those quotes.
+If nothing durable emerged, end with NOTHING TO REPORT.`;
 
 /** The checklist a new heartbeat starts with. The Bot and Julio can change it like any prompt. */
 export const NUKO_HEARTBEAT_CHECKLIST = `Heartbeat checklist. Check each line. Report only what changed since the last heartbeat and needs doing or telling.

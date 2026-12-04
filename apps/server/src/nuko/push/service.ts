@@ -2,6 +2,7 @@ import {
   NukoPushError,
   type AuthClientSession,
   type AuthSessionId,
+  type NukoDesktopPresenceInput,
   type NukoPushRegistration,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -16,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import { createApnsClient, isApnsDeadline, readApnsConfig } from "./apns.ts";
+import { createDesktopPresenceTracker } from "./desktopPresence.ts";
 import { runNukoPushEvents } from "./events.ts";
 import { createPushStore, isPairedIphone, setupPushStore, unregistered } from "./store.ts";
 
@@ -37,6 +39,11 @@ export class NukoPush extends Context.Service<
     readonly decorateSessions: (
       sessions: ReadonlyArray<AuthClientSession>,
     ) => Effect.Effect<ReadonlyArray<AuthClientSession>>;
+    readonly setDesktopPresence: (
+      viewerId: string,
+      input: NukoDesktopPresenceInput,
+    ) => Effect.Effect<void>;
+    readonly clearDesktopPresence: (viewerId: string) => Effect.Effect<void>;
     readonly changes: Stream.Stream<void>;
   }
 >()("t3/nuko/push/service/NukoPush") {}
@@ -56,6 +63,7 @@ const make = Effect.gen(function* () {
     Effect.catch(() => Effect.logWarning("Nuko APNs settings are invalid").pipe(Effect.as(null))),
   );
   const store = createPushStore(sql);
+  const desktopPresence = createDesktopPresenceTracker();
   const changes = yield* PubSub.sliding<void>(1);
   const publish = PubSub.publish(changes, undefined);
   const scope = yield* Effect.scope;
@@ -67,97 +75,102 @@ const make = Effect.gen(function* () {
     );
     const pending = new Set<string>();
     const simultaneousSends = yield* Semaphore.make(4);
-    const run = runNukoPushEvents((item) =>
-      Effect.gen(function* () {
-        if (pending.has(item.id) || pending.size >= 128) return;
-        pending.add(item.id);
-        yield* Effect.forkIn(
-          Effect.gen(function* () {
-            const now = yield* Clock.currentTimeMillis;
-            yield* store.prune(now);
-            const targets = yield* store.targets(config.bundleId, config.environment, now);
-            yield* Effect.forEach(
-              targets,
-              (target) =>
-                Effect.gen(function* () {
-                  for (let attempt = 0; attempt < 2; attempt += 1) {
-                    const retry = yield* simultaneousSends.withPermit(
-                      Effect.gen(function* () {
-                        const current = {
-                          ...target,
-                          bundleId: config.bundleId,
-                          environment: config.environment,
-                        };
-                        const checkedAt = yield* Clock.currentTimeMillis;
-                        if (!(yield* store.isCurrent({ ...current, now: checkedAt }))) return null;
-                        const delivery = yield* item.read;
-                        const now = yield* Clock.currentTimeMillis;
-                        if (delivery === null || delivery.expiration * 1000 <= now) return null;
-                        const result = yield* Effect.tryPromise({
-                          try: () =>
-                            client.send({
-                              token: current.token,
-                              kind: delivery.kind,
-                              payload: delivery.payload,
-                              expiration: delivery.expiration,
-                              ...(delivery.kind === "background"
-                                ? { collapseId: "nuko-needs-you" }
-                                : {}),
-                            }),
-                          catch: (error) => (isApnsDeadline(error) ? "deadline" : "transport"),
-                        }).pipe(
-                          Effect.map((response) => ({ response })),
-                          Effect.catch((failure) => Effect.succeed({ failure })),
-                        );
-                        if ("failure" in result) {
-                          return result.failure === "deadline"
-                            ? null
-                            : { delay: 60_000, now, expiration: delivery.expiration };
-                        }
-                        const { status, reason, invalidAt } = result.response;
-                        const succeeded = status >= 200 && status < 300;
-                        const stale =
-                          status === 410 &&
-                          (reason === "Unregistered" || reason === "ExpiredToken");
-                        const changed = yield* store.record({
-                          ...current,
-                          successAt: succeeded ? DateTime.formatIso(yield* DateTime.now) : null,
-                          appleError: succeeded ? null : (reason ?? String(status)),
-                          invalidAt: stale ? (invalidAt ?? current.registeredAt) : null,
-                        });
-                        if (changed) yield* publish;
-                        const delay =
-                          status === 429 && reason === "TooManyRequests"
-                            ? 60_000
-                            : status >= 500
-                              ? 900_000
-                              : 0;
-                        return { delay, now, expiration: delivery.expiration };
-                      }),
-                    );
-                    if (
-                      attempt > 0 ||
-                      retry === null ||
-                      retry.delay === 0 ||
-                      retry.now + retry.delay >= retry.expiration * 1000
-                    )
-                      return;
-                    yield* Effect.sleep(retry.delay);
-                  }
+    const run = runNukoPushEvents(
+      (item) =>
+        Effect.gen(function* () {
+          if (pending.has(item.id) || pending.size >= 128) return;
+          pending.add(item.id);
+          yield* Effect.forkIn(
+            Effect.gen(function* () {
+              const now = yield* Clock.currentTimeMillis;
+              yield* store.prune(now);
+              const targets = yield* store.targets(config.bundleId, config.environment, now);
+              yield* Effect.forEach(
+                targets,
+                (target) =>
+                  Effect.gen(function* () {
+                    for (let attempt = 0; attempt < 2; attempt += 1) {
+                      const retry = yield* simultaneousSends.withPermit(
+                        Effect.gen(function* () {
+                          const current = {
+                            ...target,
+                            bundleId: config.bundleId,
+                            environment: config.environment,
+                          };
+                          const checkedAt = yield* Clock.currentTimeMillis;
+                          if (!(yield* store.isCurrent({ ...current, now: checkedAt })))
+                            return null;
+                          const delivery = yield* item.read;
+                          const now = yield* Clock.currentTimeMillis;
+                          if (delivery === null || delivery.expiration * 1000 <= now) return null;
+                          const result = yield* Effect.tryPromise({
+                            try: () =>
+                              client.send({
+                                token: current.token,
+                                kind: delivery.kind,
+                                payload: delivery.payload,
+                                expiration: delivery.expiration,
+                                ...(delivery.kind === "background"
+                                  ? { collapseId: "nuko-needs-you" }
+                                  : {}),
+                              }),
+                            catch: (error) => (isApnsDeadline(error) ? "deadline" : "transport"),
+                          }).pipe(
+                            Effect.map((response) => ({ response })),
+                            Effect.catch((failure) => Effect.succeed({ failure })),
+                          );
+                          if ("failure" in result) {
+                            return result.failure === "deadline"
+                              ? null
+                              : { delay: 60_000, now, expiration: delivery.expiration };
+                          }
+                          const { status, reason, invalidAt } = result.response;
+                          const succeeded = status >= 200 && status < 300;
+                          const stale =
+                            status === 410 &&
+                            (reason === "Unregistered" || reason === "ExpiredToken");
+                          const changed = yield* store.record({
+                            ...current,
+                            successAt: succeeded ? DateTime.formatIso(yield* DateTime.now) : null,
+                            appleError: succeeded ? null : (reason ?? String(status)),
+                            invalidAt: stale ? (invalidAt ?? current.registeredAt) : null,
+                          });
+                          if (changed) yield* publish;
+                          const delay =
+                            status === 429 && reason === "TooManyRequests"
+                              ? 60_000
+                              : status >= 500
+                                ? 900_000
+                                : 0;
+                          return { delay, now, expiration: delivery.expiration };
+                        }),
+                      );
+                      if (
+                        attempt > 0 ||
+                        retry === null ||
+                        retry.delay === 0 ||
+                        retry.now + retry.delay >= retry.expiration * 1000
+                      )
+                        return;
+                      yield* Effect.sleep(retry.delay);
+                    }
+                  }),
+                { concurrency: 4, discard: true },
+              );
+            }).pipe(
+              Effect.catch(() => Effect.logWarning("Nuko could not update push delivery state")),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pending.delete(item.id);
                 }),
-              { concurrency: 4, discard: true },
-            );
-          }).pipe(
-            Effect.catch(() => Effect.logWarning("Nuko could not update push delivery state")),
-            Effect.ensuring(
-              Effect.sync(() => {
-                pending.delete(item.id);
-              }),
+              ),
             ),
-          ),
-          scope,
-        );
-      }),
+            scope,
+          );
+        }),
+      {
+        isDesktopActive: (botThreadId, now) => desktopPresence.isActive(botThreadId, now),
+      },
     );
     yield* Effect.forkScoped(run);
     yield* Effect.forkScoped(
@@ -230,11 +243,24 @@ const make = Effect.gen(function* () {
         : session,
     );
   });
+  const setDesktopPresence = Effect.fn("NukoPush.setDesktopPresence")(function* (
+    viewerId: string,
+    input: NukoDesktopPresenceInput,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    desktopPresence.set(viewerId, input, now);
+  });
+  const clearDesktopPresence = (viewerId: string) =>
+    Effect.sync(() => {
+      desktopPresence.clear(viewerId);
+    }).pipe(Effect.withSpan("NukoPush.clearDesktopPresence"));
   return NukoPush.of({
     register,
     unregister,
     status,
     decorateSessions,
+    setDesktopPresence,
+    clearDesktopPresence,
     changes: Stream.fromPubSub(changes),
   });
 });
