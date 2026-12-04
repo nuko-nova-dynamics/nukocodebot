@@ -1,6 +1,10 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { nukoClaudeCompactionText } from "../../nuko/botCompaction.ts"; // nuko:
-import { nukoProviderOwnTurn, nukoProviderStartedRun } from "../../nuko/botCallsInFlight.ts"; // nuko:
+import {
+  nukoProviderOwnTurn,
+  nukoProviderStartedRun,
+  nukoTurnNotDelivered,
+} from "../../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoMcpJsonServerNames } from "../../nuko/botTools/inventory.ts"; // nuko:
 import {
   compactDynamicToolOutput,
@@ -15062,6 +15066,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           return context;
         });
 
+        // nuko: starts whose prompt went to the CLI; one that failed before that ran no turn.
+        const nukoOfferedAttempts = new Set<string>();
         const startTurn = Effect.fn("ClaudeAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
             modelCatalog = yield* loadModelCatalog;
@@ -15367,7 +15373,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : startUserTurnForWakeReports(nativeThreadId).pipe(
                     Effect.andThen(
                       Effect.uninterruptibleMask((restore) =>
-                        restore(querySession.query.offer(userMessage, commitOffer)).pipe(
+                        Effect.sync(() => nukoOfferedAttempts.add(turnInput.attemptId)).pipe(
+                          Effect.andThen(
+                            restore(querySession.query.offer(userMessage, commitOffer)),
+                          ),
                           Effect.tap(() => Effect.sync(commitOffer)),
                         ),
                       ),
@@ -15519,6 +15528,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   Effect.flatMap((turn) =>
                     turn === null ? reportStartupPhase(undefined) : Effect.void,
                   ),
+                ),
+              ),
+              // nuko: a start that failed before its prompt reached the CLI holds back no later run.
+              Effect.onExit((exit) =>
+                Effect.suspend(() =>
+                  !nukoOfferedAttempts.delete(turnInput.attemptId) && Exit.isFailure(exit)
+                    ? nukoTurnNotDelivered(
+                        input.providerSessionId,
+                        turnInput.providerThread.id,
+                        turnInput.runOrdinal,
+                      )
+                    : Effect.void,
                 ),
               ),
               Effect.mapError(

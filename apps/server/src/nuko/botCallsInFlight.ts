@@ -153,6 +153,17 @@ export const nukoProviderEndedTurn = (
   runOrdinal: number,
 ) => Effect.sync(() => closeTurn(turnKey(session, providerThreadId, runOrdinal), false));
 
+/** A handed turn the adapter failed to start before anything reached the provider ran no turn. */
+export const nukoTurnNotDelivered = (
+  providerSessionId: string,
+  providerThreadId: ProviderThreadId,
+  runOrdinal: number,
+) =>
+  Effect.sync(() => {
+    const session = sessionsById.get(providerSessionId);
+    if (session !== undefined) closeTurn(turnKey(session, providerThreadId, runOrdinal), false);
+  });
+
 /**
  * The provider works on a turn no run handed it, as Claude does to report a finished background
  * task, or (`working` false) has itself ended that turn. Until then no run of the thread goes

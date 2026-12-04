@@ -21311,6 +21311,72 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  // nuko: a start that failed before its prompt reached Claude ran no turn, so it must not keep
+  // the next run from going live until the session closes.
+  it.effect("lets a Bot's next run go live after a start whose prompt never reached Claude", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const session = nukoOpenSession("provider-session-claude-wake");
+      const hand = (ordinal: number) =>
+        nukoTurnHanded(session, harness.threadId, harness.providerThread.id, ordinal);
+      const unreadable = ChatImageAttachment.make({
+        type: "image",
+        id: ChatAttachmentId.make("thread-claude-wake-12345678-1234-1234-1234-123456789abc"),
+        name: "missing.png",
+        mimeType: "image/png",
+        sizeBytes: 4,
+      });
+      const first = {
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-bot-undelivered-1"),
+          text: "Look at this.",
+          attachments: [unreadable],
+        }),
+        runOrdinal: 1,
+      };
+      yield* hand(1);
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(harness.runtime.startTurn(first))));
+      const second = {
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-bot-undelivered-2"),
+          text: "Try again without it.",
+          attachments: [],
+          providerTurnOrdinal: 2,
+        }),
+        runOrdinal: 2,
+      };
+      yield* hand(2);
+      yield* harness.runtime.startTurn(second);
+      yield* nukoTurnTaken(harness.threadId, second.runId, 2);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          ...makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000003101",
+            text: "Trying again.",
+          }),
+          user_message_uuid: harness.promptUuid(0),
+        }),
+      );
+      assert.equal(nukoCallRun(harness.threadId, nukoCallArrival(), second.runId), second.runId);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("settles a continuation whose wake turn a user turn absorbed", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

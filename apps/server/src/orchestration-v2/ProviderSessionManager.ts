@@ -3329,13 +3329,14 @@ export const layerWithOptions = (
                   : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
             ).pipe(
               Effect.andThen(armRetryStall),
-              // nuko: only the provider's own end of a turn lets a Bot's next run go live.
+              // nuko: only the provider's own end of a turn lets a Bot's next run go live. Read
+              // from the adapter's event: a stalled retry's rewrite keeps no provider fields.
               Effect.andThen(
-                event.type === "turn.terminal" && event.nukoProviderEnded === true
+                nativeEvent.type === "turn.terminal" && nativeEvent.nukoProviderEnded === true
                   ? nukoProviderEndedTurn(
                       entry.nukoSession,
-                      event.providerThreadId,
-                      event.runOrdinal,
+                      nativeEvent.providerThreadId,
+                      nativeEvent.runOrdinal,
                     )
                   : Effect.void,
               ),

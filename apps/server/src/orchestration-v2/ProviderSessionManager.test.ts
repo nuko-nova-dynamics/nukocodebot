@@ -6949,7 +6949,7 @@ const botTurns = (state: Ref.Ref<TestProviderRuntimeState>, bot: ThreadId) =>
               },
             });
           });
-        return { providerSessionId, providerThread, startTurn, endTurn, reply };
+        return { providerSessionId, providerThread, startTurn, emit, endTurn, reply };
       });
     const scope = {
       environmentId: EnvironmentId.make("environment-bot-live"),
@@ -7200,5 +7200,89 @@ it.effect("keeps a Bot run unattested while its provider works on a turn of its 
       yield* ownTurn(true);
       assert.isNull(yield* callIn(runOf(2)), "after it started");
     }).pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
+// nuko: regression: when a stalled retry made the manager stop a turn, it rewrote the provider's
+// terminal as a failure and dropped the provider's word that the turn ended.
+it.effect("ends a Bot's stalled turn on the provider's word through the retry rewrite", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const interrupted = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const bot = ThreadId.make("thread-provider-session-manager-bot-retry-stall");
+      const { runOf, open, opened, callIn } = yield* botTurns(state, bot);
+      const session = yield* open(ProviderSessionId.make("bot-retry-stall-session"));
+      const now = yield* DateTime.now;
+      // The manager finds the stalled turn's provider thread in the projection to stop it.
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: yield* idAllocator.allocate.event({ threadId: bot }),
+            type: "provider-thread.updated",
+            threadId: bot,
+            occurredAt: now,
+            payload: session.providerThread,
+          },
+        ],
+      });
+      yield* session.startTurn(1);
+      yield* opened(1);
+      yield* session.emit({
+        type: "turn_item.updated",
+        driver: CODEX_DRIVER,
+        turnItem: makeProviderRetryTurnItem({
+          driver: CODEX_DRIVER,
+          threadId: bot,
+          runId: runOf(1),
+          nodeId: null,
+          providerThreadId: session.providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-bot-turn-1",
+          }),
+          itemOrdinal: 3,
+          failure: makeProviderFailure({
+            message: "Rate limit exceeded",
+            code: "rate_limited",
+            class: "usage_limit",
+            retryable: true,
+          }),
+          retry: { attempt: 2, maxAttempts: 5, retryDelayMs: 60_000 },
+          status: "running",
+          startedAt: now,
+          updatedAt: now,
+        }),
+      });
+      yield* TestClock.adjust("17 minutes");
+      yield* Deferred.await(interrupted);
+      // The provider confirms the stop; the manager settles the turn as the retry's failure.
+      yield* session.emit({
+        type: "turn.terminal",
+        driver: CODEX_DRIVER,
+        providerThreadId: session.providerThread.id,
+        providerTurnId: idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "native-bot-turn-1",
+        }),
+        runOrdinal: 1,
+        status: "interrupted",
+        failure: null,
+        threadDisposition: "reusable",
+        nukoProviderEnded: true,
+      });
+      yield* session.startTurn(2);
+      yield* opened(2);
+      assert.equal(yield* callIn(runOf(2)), runOf(2));
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60 * 60_000,
+          interruptTurn: Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
+        }),
+      ),
+    );
   }),
 );
