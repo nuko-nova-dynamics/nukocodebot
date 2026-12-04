@@ -3604,6 +3604,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       yield* emit({ type: "nuko.run_opened", driver, threadId: turn.input.threadId, runId });
     });
 
+    // nuko: the gap can hide an execution OpenCode starts by itself, so a credited run loses its
+    // credit for the rest of its turn.
+    const nukoRevokeAfterGap = Effect.fnUntraced(function* () {
+      for (const state of threads.values()) {
+        if (state.active?.nukoWord !== "given") continue;
+        state.active.nukoWord = "revoked";
+        yield* nukoSyncOwnWork(state);
+      }
+    });
+
     // nuko: OpenCode works for no run while a background subagent an earlier turn launched still
     // runs, since it calls through the root's MCP server, or once a turn's run lost its credit.
     // Until it stops, no run of the thread goes live and the live one loses its credit.
@@ -4156,6 +4166,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           Effect.gen(function* () {
             streamFailure = "The OpenCode event stream was lost. Reconnecting.";
             yield* Effect.logWarning("Lost the OpenCode event stream; reconnecting.");
+            yield* lock.withPermit(nukoRevokeAfterGap());
             yield* setStartupPhase("connecting");
             // Failures may contain URLs or response text; annotate only the tag and keep details in cause.
             const next = yield* reconnect.pipe(

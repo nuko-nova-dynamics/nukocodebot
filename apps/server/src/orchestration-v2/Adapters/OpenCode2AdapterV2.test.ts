@@ -2943,6 +2943,35 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  // nuko: the gap can hide an execution OpenCode started by itself, so a credited run loses its
+  // credit once the stream drops.
+  it.effect("takes a run's credit back when the stream drops during its turn", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        out("session.prompt", { sessionID: SESSION, id: ownPrompt, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.started", { sessionID: SESSION }),
+        event("session.inbox.delivered", { sessionID: SESSION, inboxID: ownPrompt }),
+        firstStep,
+        ...reconnected({ [SESSION]: { type: "running" } }),
+        ...openRequests([]),
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ]);
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(turnInput(thread));
+      assert.deepEqual(nukoWords(yield* Fiber.join(events)), [
+        "opened",
+        "own work true",
+        "own work false",
+        "terminal",
+      ]);
+    }),
+  );
+
   // nuko: OpenCode starts a later execution of the turn by itself, here for a steer it had not
   // delivered when the first one ended, so the run loses its credit until the turn ends.
   it.effect("takes a run's credit back when OpenCode starts another execution in its turn", () =>
