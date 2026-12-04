@@ -5,12 +5,14 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
+  type OrchestrationV2TurnItem,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Ref from "effect/Ref";
@@ -36,6 +38,8 @@ const TOOL_CALLS = [
   "file_change",
   "file_search",
   "web_search",
+  "subagent",
+  "todo_list",
 ] as const;
 
 type Threads = Pick<
@@ -236,14 +240,25 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const startedBy =
       starter !== undefined && isHandoff(bot.id, starter) ? starter.senderThreadId : undefined;
     // Most providers mark no phase, so text a tool call follows in the turn is a progress update
-    // unless the provider called it the final answer.
-    const lastToolCall = turnItems.reduce(
-      (last, item) =>
-        item.runId === run.id && (TOOL_CALLS as ReadonlyArray<string>).includes(item.type)
-          ? Math.max(last, item.ordinal)
-          : last,
-      -Infinity,
-    );
+    // unless the provider called it the final answer. Text still being written after the call
+    // started, as an ACP message kept open across it, is not followed by it.
+    const lastToolCall = turnItems
+      .filter(
+        (item) =>
+          item.runId === run.id && (TOOL_CALLS as ReadonlyArray<string>).includes(item.type),
+      )
+      .reduce<OrchestrationV2TurnItem | undefined>(
+        (last, item) => (last === undefined || item.ordinal > last.ordinal ? item : last),
+        undefined,
+      );
+    const followedByToolCall = (item: OrchestrationV2TurnItem) =>
+      lastToolCall !== undefined &&
+      item.ordinal < lastToolCall.ordinal &&
+      !(
+        item.completedAt !== null &&
+        lastToolCall.startedAt !== null &&
+        DateTime.isGreaterThan(item.completedAt, lastToolCall.startedAt)
+      );
     // Commentary, a partial answer, a mid-turn note or text a steer cut off is not the turn's
     // answer, as for Codex.
     const notAnswers = new Set(
@@ -252,7 +267,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         (item.status !== "completed" ||
           (item.phase !== undefined && item.phase !== "final_answer") ||
           item.delivery === "async" ||
-          (item.phase !== "final_answer" && item.ordinal < lastToolCall))
+          (item.phase !== "final_answer" && followedByToolCall(item)))
           ? [item.messageId]
           : [],
       ),

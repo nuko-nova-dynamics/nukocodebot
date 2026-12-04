@@ -105,6 +105,8 @@ const world = (input: {
     type: "dynamic_tool",
     status: "completed",
     runId,
+    startedAt: null,
+    completedAt: null,
     ...call,
   }));
   const sent: Array<Send> = [];
@@ -468,6 +470,46 @@ describe("nukoDeliverBotReply", () => {
             ? "SH AHF finished the turn your message started with no written reply, so read it with t3_thread_read, threadId bot-ahf."
             : `SH AHF's answer to your message:\n\n${final}`,
         ],
+      );
+    });
+  });
+
+  it.effect("does not send an update a subagent launch followed as the answer", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(chief), answer("I'll ask a subagent.", "message-update")],
+      toolCalls: [
+        { type: "assistant_message", messageId: "message-update", ordinal: 1 },
+        { type: "subagent", ordinal: 2 },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.include(sent[0]!.text, "with no written reply");
+    });
+  });
+
+  // ACP keeps a message open across a tool call that arrives mid-sentence or inside code.
+  it.effect("sends an answer it was still writing after the tool call started", () => {
+    const at = (ms: number) => DateTime.makeUnsafe(1_000_000 + ms);
+    const text = "Checked `umask 027`; the watch was refused.";
+    const { threads, sent } = world({
+      messages: [fromBot(chief), answer(text, "message-open")],
+      toolCalls: [
+        {
+          type: "assistant_message",
+          messageId: "message-open",
+          ordinal: 1,
+          startedAt: at(0),
+          completedAt: at(300),
+        },
+        { type: "command_execution", ordinal: 2, startedAt: at(100), completedAt: at(200) },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(
+        sent.map((send) => send.text),
+        [`SH AHF's answer to your message:\n\n${text}`],
       );
     });
   });
