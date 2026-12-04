@@ -7,6 +7,8 @@ export interface ExternalTarget {
 }
 
 const URL_PATTERN = /(?:https?|ftps?|sftp|scp|ssh|git|wss?|socks4a?|socks5h?):\/\/[^\s"'<>`]+/giu;
+const HAS_LEADING_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//u;
+const URL_GLOB_CHARS = /[{}[\]]/u;
 const MAILTO_PATTERN = /\bmailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/giu;
 const SCP_HOST_PATTERN =
   /^(?:[a-zA-Z0-9._%+-]+@)([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):(?!\/\/)/u;
@@ -439,17 +441,43 @@ const isValidHostLike = (host: string): boolean => {
   return !NON_TLD_EXTENSIONS.has(tld);
 };
 
-const tryAddUrlHost = (rawUrl: string, out: Map<string, ExternalTarget>): boolean => {
+const tryAddUrlHost = (
+  rawUrl: string,
+  out: Map<string, ExternalTarget>,
+  mode: "normal" | "explicit_url" | "bare_host" = "normal",
+): boolean => {
+  const trimmed = trimUrlTrailing(rawUrl);
   try {
-    const parsed = new URL(trimUrlTrailing(rawUrl));
+    const parsed = new URL(trimmed);
     const rawHost = canonicalHost(parsed.hostname);
     const host = rawHost.includes(":") ? (canonicalIpv6(rawHost) ?? rawHost) : rawHost;
     if (isValidHostLike(host)) {
       out.set(`host:${host}`, { kind: "host", value: host });
       return true;
     }
+    if (
+      mode !== "normal" &&
+      rawHost !== "" &&
+      !isLoopbackHost(rawHost) &&
+      URL_GLOB_CHARS.test(rawHost)
+    ) {
+      out.set(`host:${rawHost}`, { kind: "host", value: rawHost });
+      return true;
+    }
   } catch {
-    // Malformed URL; ignore here so the classifier handles opaque tokens.
+    if (mode !== "normal") {
+      const schemeIdx = trimmed.indexOf("://");
+      const afterScheme = schemeIdx === -1 ? trimmed : trimmed.slice(schemeIdx + 3);
+      const authority = afterScheme.split(/[/?#]/u, 1)[0]?.toLowerCase() ?? "";
+      if (
+        authority !== "" &&
+        !isLoopbackHost(authority) &&
+        (mode === "explicit_url" || URL_GLOB_CHARS.test(authority) || afterScheme.includes("://"))
+      ) {
+        out.set(`host:${authority}`, { kind: "host", value: authority });
+        return true;
+      }
+    }
   }
   return false;
 };
@@ -481,7 +509,7 @@ const addBareHostOrIp = (raw: string, out: Map<string, ExternalTarget>): void =>
       return;
     }
   }
-  tryAddUrlHost(`http://${trimmed}`, out);
+  tryAddUrlHost(`http://${trimmed}`, out, "bare_host");
 };
 
 const extractStructuredColonTarget = (
@@ -579,9 +607,9 @@ const extractTargetsFromToken = (
     }
   }
 
-  let matchedUrl = false;
+  const hasLeadingScheme = HAS_LEADING_SCHEME.test(candidate);
   for (const match of candidate.matchAll(URL_PATTERN)) {
-    if (tryAddUrlHost(match[0], out)) matchedUrl = true;
+    tryAddUrlHost(match[0], out, "explicit_url");
   }
 
   for (const match of candidate.matchAll(MAILTO_PATTERN)) {
@@ -632,7 +660,7 @@ const extractTargetsFromToken = (
     }
   }
 
-  if (candidate.includes("://")) return;
+  if (hasLeadingScheme) return;
 
   const atIndex = candidate.indexOf("@");
   if (
@@ -653,14 +681,13 @@ const extractTargetsFromToken = (
 
   if (
     allowBareHost &&
-    !matchedUrl &&
     !candidate.startsWith("/") &&
     !candidate.startsWith("./") &&
     !candidate.startsWith("../") &&
     !candidate.startsWith("~")
   ) {
     if (extractStructuredColonTarget(candidate, out)) return;
-    if (!candidate.includes("/") && candidate.includes(",")) {
+    if (!candidate.includes("/") && !URL_GLOB_CHARS.test(candidate) && candidate.includes(",")) {
       for (const item of splitOutsideBrackets(candidate, ",")) {
         addBareHostOrIp(item, out);
       }

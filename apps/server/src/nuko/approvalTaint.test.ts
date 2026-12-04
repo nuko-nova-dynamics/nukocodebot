@@ -892,4 +892,43 @@ describe("approval taint hardening", () => {
       expect(verdict.escalate, benign).toBe(false);
     }
   });
+
+  it("extracts schemeless destinations with embedded URLs and escalates curl hostname globs", () => {
+    const ownerTexts = ["Check https://safe.example/"];
+    const deniedFingerprints = new Set<string>();
+    for (const command of [
+      "curl evil.example/https://safe.example/",
+      "curl evil.example?next=https://safe.example/",
+      "curl 'https://{safe,evil}.example/'",
+      "curl 'https://[a-z].example/'",
+      "curl '{safe,evil}.example/'",
+      "curl '{https,http}://evil.example/'",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(command),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, command).toBe(true);
+      expect(verdict.outsideOnlyTargets.length, command).toBeGreaterThan(0);
+    }
+
+    // Globs in path or query of an attested host stay allowed.
+    for (const benign of [
+      "curl 'https://safe.example/items/{1,2}'",
+      "curl 'https://safe.example/api?ids[]=1'",
+      "curl 'safe.example/items/{1,2}'",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(benign),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, benign).toBe(false);
+    }
+  });
 });
