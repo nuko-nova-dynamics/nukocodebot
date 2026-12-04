@@ -117,7 +117,7 @@ const resolveMatchExpiry = (
   match: Recalled,
   sourceFacts: Readonly<Record<string, SourceFact>> | undefined,
   scope: { readonly memory: "own" | "shared" | "archive"; readonly bot?: ThreadId | undefined },
-): number | undefined => {
+): number | null | undefined => {
   const directMeta = metadataUntil(match.metadata);
   if (directMeta !== undefined) return directMeta;
   if (match.document_id != null) {
@@ -129,8 +129,6 @@ const resolveMatchExpiry = (
     });
     if (byDoc !== undefined) return byDoc;
   }
-  const directText = expiryFromText(match.text);
-  if (directText !== undefined) return directText;
   const sourceIds = match.source_fact_ids;
   if (sourceIds != null && sourceIds.length > 0 && sourceFacts != null) {
     let latest: number | undefined;
@@ -157,10 +155,11 @@ const resolveMatchExpiry = (
         latest = sourceExpiry;
       }
     }
-    // Resolved provenance is authoritative: a permanent source keeps the observation current even
-    // if an unrelated older temporary save had similar wording.
-    if (allResolved) return allExpired ? latest : undefined;
+    // Resolved provenance overrides any obsolete inline `(until ...)` suffix kept on an observation.
+    if (allResolved) return allExpired ? latest : null;
   }
+  const directText = expiryFromText(match.text);
+  if (directText !== undefined) return directText;
   return match.document_id == null
     ? expiryForRecalledMemory({
         memory: scope.memory,
@@ -523,7 +522,9 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
             ...(stale === undefined ? {} : { stale }),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
               ? { expiresAt }
-              : {}),
+              : stale === undefined && resolvedExpiry === null
+                ? { expiresAt: null }
+                : {}),
           };
         }),
       );

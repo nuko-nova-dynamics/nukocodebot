@@ -696,7 +696,7 @@ describe("turnMemory hygiene", () => {
               results: [
                 {
                   id: "obs-perm",
-                  text: "Primary region is us-east-1.",
+                  text: "Primary region is us-east-1 (until 2020-01-01)",
                   type: "observation",
                   document_id: null,
                   mentioned_at: "2026-12-01T00:00:00Z",
