@@ -1,4 +1,5 @@
 import {
+  type MessageId,
   nukoIsBot,
   type NukoBotCandidate,
   type OrchestrationV2AppThread,
@@ -9,7 +10,9 @@ import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type * as SqlClient from "effect/sql/SqlClient";
 
+import * as IntentService from "../intents/IntentService.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import { memoryEngines } from "./BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
@@ -501,7 +504,215 @@ export function makeSteerObserver(
   });
 }
 
-export const nukoObserveSteered = makeSteerObserver(configuredSettings);
+const nukoObserveSteered = makeSteerObserver(configuredSettings);
+
+const MAX_PENDING_STEER_COMMITS = 256;
+
+interface PendingSteerCommit {
+  phase: "offering" | "offered";
+  acknowledgedDuringOffer: boolean;
+  readonly commit: Effect.Effect<void>;
+  readonly release: Effect.Effect<void>;
+}
+
+const pendingSteerCommits = new Map<string, PendingSteerCommit>();
+
+const pendingSteerKey = (threadId: ThreadId, messageId: MessageId) => `${threadId}\0${messageId}`;
+
+/**
+ * Registers a standing-intent commit for an async-ack steer (Claude) before the adapter offers it,
+ * so commits happen only after the provider actually reads the steer (never on dropped/cancelled steers).
+ */
+export const nukoBeginDeferredSteerCommit = Effect.fn("Nuko.beginDeferredSteerCommit")(function* (
+  threadId: ThreadId,
+  messageId: MessageId,
+  commit: Effect.Effect<void>,
+  release: Effect.Effect<void> = Effect.void,
+) {
+  const key = pendingSteerKey(threadId, messageId);
+  const replaced = pendingSteerCommits.get(key);
+  if (replaced !== undefined) {
+    pendingSteerCommits.delete(key);
+    yield* replaced.release;
+  } else if (pendingSteerCommits.size >= MAX_PENDING_STEER_COMMITS) {
+    const oldestKey = pendingSteerCommits.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldest = pendingSteerCommits.get(oldestKey);
+      pendingSteerCommits.delete(oldestKey);
+      if (oldest !== undefined) yield* oldest.release;
+    }
+  }
+  pendingSteerCommits.set(key, {
+    phase: "offering",
+    acknowledgedDuringOffer: false,
+    commit,
+    release,
+  });
+});
+
+/** Marks the offer as accepted by the adapter, committing immediately if the provider already acknowledged it. */
+export const nukoFinishDeferredSteerOffer = Effect.fn("Nuko.finishDeferredSteerOffer")(function* (
+  threadId: ThreadId,
+  messageId: MessageId,
+) {
+  const key = pendingSteerKey(threadId, messageId);
+  const entry = pendingSteerCommits.get(key);
+  if (entry === undefined) return;
+  if (entry.acknowledgedDuringOffer) {
+    pendingSteerCommits.delete(key);
+    yield* entry.commit;
+    return;
+  }
+  entry.phase = "offered";
+});
+
+/** Discards an uncommitted deferred steer (on offer failure or when requeued as a fresh follow-up turn). */
+export const nukoDropPendingSteerCommit = Effect.fn("Nuko.dropPendingSteerCommit")(function* (
+  threadId: ThreadId,
+  messageId: MessageId,
+) {
+  const key = pendingSteerKey(threadId, messageId);
+  const entry = pendingSteerCommits.get(key);
+  if (entry === undefined) return;
+  pendingSteerCommits.delete(key);
+  yield* entry.release;
+});
+
+/** Settles a deferred steer commit when the provider reports `steer.updated` (`completed` or `cancelled`). */
+export const nukoSettleSteerCommit = Effect.fn("Nuko.settleSteerCommit")(function* (
+  threadId: ThreadId,
+  messageId: MessageId,
+  status: "pending" | "completed" | "cancelled",
+  unconfirmedCleanup = false,
+) {
+  if (status === "pending") return;
+  const key = pendingSteerKey(threadId, messageId);
+  const entry = pendingSteerCommits.get(key);
+  if (entry === undefined) return;
+  if (status === "cancelled" || unconfirmedCleanup) {
+    pendingSteerCommits.delete(key);
+    yield* entry.release;
+    return;
+  }
+  if (entry.phase === "offering") {
+    entry.acknowledgedDuringOffer = true;
+    return;
+  }
+  pendingSteerCommits.delete(key);
+  yield* entry.commit;
+});
+
+/**
+ * Observes a steered Julio message for learning engines and appends any matching standing intents
+ * to the steered text, reserving fires until the provider acknowledges or cancels the steer.
+ */
+export const nukoPrepareSteerPrompt = Effect.fn("Nuko.prepareSteerPrompt")(function* <E>(
+  projections: {
+    readonly findThread: (threadId: ThreadId) => Effect.Effect<NukoBotCandidate | null, E>;
+  },
+  threadId: ThreadId,
+  message: TurnMessage,
+  text: string,
+  sql?: SqlClient.SqlClient | undefined,
+) {
+  yield* nukoDropPendingSteerCommit(threadId, message.id);
+  yield* nukoObserveSteered(projections, threadId, message);
+  if (!typedByJulio(message) || message.text.trim() === "") {
+    return {
+      text,
+      hasStandingIntents: false,
+      onSteerAccepted: Effect.void,
+      onSteerCancelled: Effect.void,
+    };
+  }
+  const thread = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
+  if (!nukoIsBot(thread, true)) {
+    return {
+      text,
+      hasStandingIntents: false,
+      onSteerAccepted: Effect.void,
+      onSteerCancelled: Effect.void,
+    };
+  }
+  const empty = { block: null, commit: Effect.void, rollback: Effect.void, release: Effect.void };
+  const intentService = yield* Effect.serviceOption(IntentService.IntentService);
+  const prepared =
+    intentService._tag === "Some"
+      ? yield* intentService.value
+          .prepareForTurn(threadId, message.text, { reserve: true })
+          .pipe(Effect.orElseSucceed(() => empty))
+      : sql !== undefined
+        ? yield* IntentService.prepareStandingIntentsForTurn(sql, threadId, message.text, {
+            reserve: true,
+          }).pipe(Effect.orElseSucceed(() => empty))
+        : empty;
+  return {
+    text: prepared.block === null ? text : text + prepared.block,
+    hasStandingIntents: prepared.block !== null,
+    onSteerAccepted: prepared.commit,
+    onSteerCancelled: prepared.release,
+  };
+});
+
+export const nukoPrepareTurnPrompt = Effect.fn("Nuko.prepareTurnPrompt")(function* (
+  thread: Pick<OrchestrationV2AppThread, "id" | "lineage" | "botConfig">,
+  plainCommand: boolean,
+  message: TurnMessage,
+  history: History,
+  prompt: string,
+  /** A Bot's own names missing here, and the skills Nuko carries for it. */
+  skillsNote?: string | undefined,
+  sql?: SqlClient.SqlClient | undefined,
+) {
+  yield* nukoDropPendingSteerCommit(thread.id, message.id);
+  if (plainCommand) {
+    return {
+      text: prompt,
+      hasStandingIntents: false,
+      onTurnAccepted: Effect.void,
+      onTurnDropped: Effect.void,
+    };
+  }
+  // The Bot's rules ride the session's instructions (sessionRules.ts), not each turn.
+  const noted =
+    skillsNote === undefined || prompt.trim() === "" ? prompt : `${prompt}\n\n${skillsNote}`;
+  // A routine run working for a Bot gets only the note, not the Bot's memory.
+  if (!nukoIsBot(thread, true)) {
+    return {
+      text: noted,
+      hasStandingIntents: false,
+      onTurnAccepted: Effect.void,
+      onTurnDropped: Effect.void,
+    };
+  }
+  const withMemory = yield* withBotMemory(thread.id, message, history, noted);
+  if (!typedByJulio(message) || prompt.trim() === "") {
+    return {
+      text: withMemory,
+      hasStandingIntents: false,
+      onTurnAccepted: Effect.void,
+      onTurnDropped: Effect.void,
+    };
+  }
+  const empty = { block: null, commit: Effect.void, rollback: Effect.void };
+  const intentService = yield* Effect.serviceOption(IntentService.IntentService);
+  const prepared =
+    intentService._tag === "Some"
+      ? yield* intentService.value
+          .prepareForTurn(thread.id, message.text)
+          .pipe(Effect.orElseSucceed(() => empty))
+      : sql !== undefined
+        ? yield* IntentService.prepareStandingIntentsForTurn(sql, thread.id, message.text).pipe(
+            Effect.orElseSucceed(() => empty),
+          )
+        : empty;
+  return {
+    text: prepared.block === null ? withMemory : withMemory + prepared.block,
+    hasStandingIntents: prepared.block !== null,
+    onTurnAccepted: prepared.commit,
+    onTurnDropped: prepared.rollback,
+  };
+});
 
 export const nukoTurnPrompt = Effect.fn("Nuko.turnPrompt")(function* (
   thread: Pick<OrchestrationV2AppThread, "id" | "lineage" | "botConfig">,
@@ -511,12 +722,17 @@ export const nukoTurnPrompt = Effect.fn("Nuko.turnPrompt")(function* (
   prompt: string,
   /** A Bot's own names missing here, and the skills Nuko carries for it. */
   skillsNote?: string | undefined,
+  sql?: SqlClient.SqlClient | undefined,
 ) {
-  if (plainCommand) return prompt;
-  // The Bot's rules ride the session's instructions (sessionRules.ts), not each turn.
-  const noted =
-    skillsNote === undefined || prompt.trim() === "" ? prompt : `${prompt}\n\n${skillsNote}`;
-  // A routine run working for a Bot gets only the note, not the Bot's memory.
-  if (!nukoIsBot(thread, true)) return noted;
-  return yield* withBotMemory(thread.id, message, history, noted);
+  const prepared = yield* nukoPrepareTurnPrompt(
+    thread,
+    plainCommand,
+    message,
+    history,
+    prompt,
+    skillsNote,
+    sql,
+  );
+  yield* prepared.onTurnAccepted;
+  return prepared.text;
 });

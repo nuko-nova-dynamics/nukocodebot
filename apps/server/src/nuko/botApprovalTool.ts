@@ -49,8 +49,15 @@ import {
 } from "./approvalClassifier.ts";
 import { approvalPathIsUnaliased } from "./approvalPathScope.ts";
 import { nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
+import {
+  collectAttestedTargets,
+  evaluateApprovalTaint,
+  extractExternalTargets,
+  normalizeApprovalActionFingerprint,
+} from "./approvalTaint.ts";
 import { nukoBotApprovalCommandId } from "./botChain.ts";
 import { nukoIsLinkedWorker } from "./botTurnNote.ts";
+import { nukoIsJulioMessage } from "./julioMessage.ts";
 import { linkedApprovalLock, linkedApprovalQuestion } from "./linkedApprovalQuestions.ts";
 
 /** A Bot answers one request at a time: never a grant for the session or for good. */
@@ -74,6 +81,7 @@ const Approval = Schema.Struct({
   onlyJulio: Schema.optional(Schema.String),
   forJulio: Schema.optional(Schema.String),
   askedJulio: Schema.optional(Schema.String),
+  outsideOnlyTargets: Schema.optional(Schema.Array(Schema.String)),
 });
 type Approval = typeof Approval.Type;
 
@@ -269,6 +277,8 @@ const localApprovalProjects = (config: ThreadBotConfig | null | undefined) =>
 const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
   worker: OrchestrationV2ThreadShell,
   approvalProjectIds: ReadonlyArray<ProjectId> | undefined,
+  botId?: ThreadId,
+  extraAttestedTargets?: ReadonlyArray<string>,
 ) {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const ref = { projectId: worker.projectId, threadId: worker.id };
@@ -286,8 +296,25 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
           item.type === "approval_request" && item.requestId === request.id,
       ),
     }));
+  if (pending.length === 0) return [];
+  const declined = records.runtimeRequests
+    .filter(
+      (request) =>
+        request.status === "resolved" &&
+        (request.decision === "decline" || request.decision === "cancel") &&
+        isApproval(request),
+    )
+    .map((request) => ({
+      request,
+      item: records.turnItems.findLast(
+        (item): item is ApprovalItem =>
+          item.type === "approval_request" && item.requestId === request.id,
+      ),
+    }));
   const runIds = [
-    ...new Set(pending.flatMap(({ item }) => (item?.runId == null ? [] : [item.runId]))),
+    ...new Set(
+      [...pending, ...declined].flatMap(({ item }) => (item?.runId == null ? [] : [item.runId])),
+    ),
   ];
   const actions =
     runIds.length === 0
@@ -301,7 +328,27 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
           (item): item is ApprovalAction =>
             item.type === "command_execution" || item.type === "file_change",
         );
+  const matchAction = (item: ApprovalItem | undefined) => {
+    const native = item?.nativeItemRef;
+    return native == null
+      ? undefined
+      : actions.findLast(
+          (candidate) =>
+            candidate.providerTurnId === item!.providerTurnId &&
+            candidate.nativeItemRef?.driver === native.driver &&
+            candidate.nativeItemRef.nativeId === native.nativeId,
+        );
+  };
   const workspace = yield* workspaceOf(worker);
+  const home = NodeOS.homedir();
+  const deniedFingerprints = new Set<string>();
+  for (const { request, item } of declined) {
+    const fp = normalizeApprovalActionFingerprint(request.kind, matchAction(item), item, {
+      workspace,
+      home,
+    });
+    if (fp !== undefined) deniedFingerprints.add(fp);
+  }
   const { baseDir, secretsDir, stateDir } = yield* ServerConfig.ServerConfig;
   const path = yield* Effect.serviceOption(Path.Path);
   const scratchRoot =
@@ -324,26 +371,33 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
       : [],
   );
   const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  let cachedOwnerTexts: ReadonlyArray<string> | undefined;
+  const loadOwnerTexts = Effect.fnUntraced(function* () {
+    if (cachedOwnerTexts !== undefined) return cachedOwnerTexts;
+    const sources = botId === undefined ? [worker.id] : [botId, worker.id];
+    const texts: string[] = [];
+    for (const threadId of sources) {
+      const { messages } = yield* threads
+        .getThreadRecords(threadId, ["messages"], { messageRoles: ["user"] })
+        .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+      for (const message of messages) {
+        if (nukoIsJulioMessage(message)) texts.push(message.text);
+      }
+    }
+    cachedOwnerTexts = texts;
+    return texts;
+  });
   return yield* Effect.forEach(
     pending,
     Effect.fnUntraced(function* ({ request, item }) {
-      const native = item?.nativeItemRef;
-      const action =
-        native == null
-          ? undefined
-          : actions.findLast(
-              (candidate) =>
-                candidate.providerTurnId === item!.providerTurnId &&
-                candidate.nativeItemRef?.driver === native.driver &&
-                candidate.nativeItemRef.nativeId === native.nativeId,
-            );
+      const action = matchAction(item);
       const checkedPaths = new Set<string>();
       let verdict: BotApprovalVerdict = classifyBotApproval({
         request,
         item,
         action,
         workspace,
-        home: NodeOS.homedir(),
+        home,
         secretsPaths: [secretsDir],
         actsForMe: approvalProjectIds !== undefined,
         projectRoots: roots,
@@ -366,7 +420,25 @@ const pendingApprovals = Effect.fn("Nuko.pendingApprovals")(function* (
         if (verified.includes(false) || (fs._tag === "None" && verdict.needsAuthority))
           verdict = { kind: "julio", reason: "The server could not verify the approval's paths." };
       }
-      return { request, item, action, workspace, verdict };
+      let outsideTargets: ReadonlyArray<string> = [];
+      if (verdict.kind === "bot") {
+        const ownerTexts = extractExternalTargets(action).length > 0 ? yield* loadOwnerTexts() : [];
+        const taint = evaluateApprovalTaint({
+          kind: request.kind,
+          action,
+          item,
+          workspace,
+          home,
+          deniedFingerprints,
+          ownerTexts,
+          extraAttestedTargets,
+        });
+        outsideTargets = taint.outsideOnlyTargets;
+        if (taint.escalate && taint.reason !== undefined) {
+          verdict = { kind: "julio", reason: taint.reason };
+        }
+      }
+      return { request, item, action, workspace, verdict, outsideOnlyTargets: outsideTargets };
     }),
   );
 });
@@ -430,6 +502,11 @@ const PeerParameters = Schema.Struct({
   approvalProjectIds: Schema.optional(
     Schema.Array(ProjectId).check(Schema.isMaxLength(NUKO_BOT_PROJECTS_MAX)),
   ),
+  attestedTargets: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(256))).check(
+      Schema.isMaxLength(64),
+    ),
+  ),
 });
 type PeerParameters = typeof PeerParameters.Type;
 
@@ -492,6 +569,18 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
   const machine = Option.isSome(link) ? link.value.label : environmentId;
   const fallback = `Tell Julio the approval is waiting on ${machine}, ask him to answer on that worker, and end your turn.`;
   const approvalProjectIds = approvalProjects(yield* botConfig(botId), environmentId);
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const botMessages = yield* threads
+    .getThreadRecords(botId, ["messages"], { messageRoles: ["user"] })
+    .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+  // Iterate newest-first so forwarding preserves the 64 most recently attested targets.
+  const botOwnerTexts = botMessages.messages
+    .filter((message) => nukoIsJulioMessage(message))
+    .map((message) => message.text)
+    .toReversed();
+  const attestedTargets = [...collectAttestedTargets(botOwnerTexts)]
+    .filter((target) => target.length > 0 && target.length <= 254)
+    .slice(0, 64);
   const send = (threadId: ThreadId) =>
     forwarding.value
       .call(scope, NukoPeerWorkerApproval, environmentId, {
@@ -500,6 +589,7 @@ const linkedCall = Effect.fn("Nuko.callLinkedWorkerApproval")(function* (
         ...(approvalProjectIds === undefined || approvalProjectIds.length === 0
           ? {}
           : { approvalProjectIds }),
+        ...(attestedTargets.length === 0 ? {} : { attestedTargets }),
       })
       .pipe(
         Effect.mapError((error) =>
@@ -621,13 +711,13 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
   for (const workerId of workerIds) {
     const worker = yield* threads.getThreadShell(workerId).pipe(Effect.orElseSucceed(() => null));
     if (!isWorkerOf(botId, worker) || worker!.pendingRuntimeRequest === null) continue;
-    const pending = yield* pendingApprovals(worker!, projectIds);
+    const pending = yield* pendingApprovals(worker!, projectIds, botId);
     if (pending.length === 0) continue;
     // A worker moved to another Bot while its approvals were read is no longer this Bot's.
     const still = yield* threads.getThreadShell(workerId).pipe(Effect.orElseSucceed(() => null));
     if (!isWorkerOf(botId, still)) continue;
     const task = yield* firstTask(worker!);
-    for (const { request, item, action, workspace, verdict } of pending) {
+    for (const { request, item, action, workspace, verdict, outsideOnlyTargets } of pending) {
       const asked = questions.find(
         (open) =>
           open.environmentId === undefined &&
@@ -650,6 +740,7 @@ const list = Effect.fn("Nuko.listWorkerApprovals")(function* (input?: Parameters
         ...(verdict.kind === "julio" ? { onlyJulio: verdict.reason } : {}),
         ...(verdict.kind === "person" ? { forJulio: verdict.reason } : {}),
         ...(asked === undefined ? {} : { askedJulio: asked.question }),
+        ...(outsideOnlyTargets.length === 0 ? {} : { outsideOnlyTargets: [...outsideOnlyTargets] }),
       });
     }
   }
@@ -675,7 +766,7 @@ const pendingApproval = Effect.fn("Nuko.pendingWorkerApproval")(function* (
   const requestId = yield* required(input.requestId, "requestId");
   const worker = yield* workerOf(botId, threadId);
   const projectIds = yield* localApprovalProjects(yield* botConfig(botId));
-  const found = (yield* pendingApprovals(worker, projectIds)).find(
+  const found = (yield* pendingApprovals(worker, projectIds, botId)).find(
     ({ request }) => request.id === requestId,
   );
   if (found === undefined) {
@@ -830,13 +921,25 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
   input: PeerParameters,
 ) {
   const worker = yield* peerWorker(yield* required(input.threadId, "threadId"));
-  const pending = yield* pendingApprovals(worker, input.approvalProjectIds);
+  const pending = yield* pendingApprovals(
+    worker,
+    input.approvalProjectIds,
+    undefined,
+    input.attestedTargets,
+  );
   if (input.action === "list") {
     const task = yield* firstTask(worker);
     return {
       approvals: yield* Effect.forEach(
         pending,
-        Effect.fnUntraced(function* ({ request, item, action, workspace, verdict }) {
+        Effect.fnUntraced(function* ({
+          request,
+          item,
+          action,
+          workspace,
+          verdict,
+          outsideOnlyTargets,
+        }) {
           const handoff = yield* linkedApprovalQuestion(worker.id, request.id);
           const asked = yield* handoff.read.pipe(Effect.mapError(linkedHandoffStorageError));
           const command = action?.type === "command_execution" ? action.input : item?.prompt;
@@ -855,6 +958,9 @@ export const nukoPeerApprovalAction = Effect.fn("Nuko.handlePeerWorkerApproval")
             feedback: verdict.kind !== "person" && supportsFeedback(request),
             ...(verdict.kind === "julio" ? { onlyJulio: verdict.reason } : {}),
             ...(verdict.kind === "person" ? { forJulio: verdict.reason } : {}),
+            ...(outsideOnlyTargets.length === 0
+              ? {}
+              : { outsideOnlyTargets: [...outsideOnlyTargets] }),
           };
         }),
       ),
