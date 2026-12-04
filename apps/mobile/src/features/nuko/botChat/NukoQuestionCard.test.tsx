@@ -53,10 +53,8 @@ const mocks = vi.hoisted(() => {
     },
   });
   const answers: Array<NukoQuestionAnswerInput> = [];
-  const keyboard = { isVisible: false, height: 0 };
   return {
     answers,
-    keyboard,
     refresh,
     getLiveState: () => liveState,
     setLiveState: (next: NukoBotChatState | undefined) => {
@@ -83,10 +81,7 @@ const mocks = vi.hoisted(() => {
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
-  ScrollView: (props: { children?: ReactNode; style?: { maxHeight?: number } }) => (
-    <div data-scroll-max-height={props.style?.maxHeight}>{props.children}</div>
-  ),
-  useWindowDimensions: () => ({ width: 390, height: 800, scale: 3, fontScale: 1 }),
+  ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   Pressable: (props: {
     children?: ReactNode;
     accessibilityLabel?: string;
@@ -131,10 +126,37 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
   };
 });
 
-vi.mock("react-native-keyboard-controller", () => ({
-  useKeyboardState: <T,>(select: (state: { isVisible: boolean; height: number }) => T) =>
-    select(mocks.keyboard),
-}));
+// Shared and derived values read through on every access, so a test sees what the UI thread
+// would, and writing one re-renders nothing, as on device.
+vi.mock("react-native-reanimated", async () => {
+  const { useRef } = await import("react");
+  return {
+    default: {
+      View: (props: { children?: ReactNode; style?: { maxHeight?: number } }) => (
+        <div data-max-height={props.style?.maxHeight}>{props.children}</div>
+      ),
+    },
+    useAnimatedStyle: <T,>(style: () => T) => style(),
+    useDerivedValue: <T,>(derive: () => T) => ({
+      get value() {
+        return derive();
+      },
+    }),
+    useSharedValue: <T,>(initial: T) => {
+      const shared = useRef<{ value: T; set: (next: T) => void } | null>(null);
+      if (shared.current === null) {
+        const created = {
+          value: initial,
+          set: (next: T) => {
+            created.value = next;
+          },
+        };
+        shared.current = created;
+      }
+      return shared.current;
+    },
+  };
+});
 
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: vi.fn() }));
 vi.mock("./botChatState", () => ({
@@ -190,7 +212,7 @@ import {
   NukoAnswerLine,
   NukoComposerQuestionCards,
   useNukoAnswerFromComposer,
-  useNukoComposerCardsRoom,
+  useNukoComposerCardsMaxHeight,
   useNukoAnswerTarget,
   type NukoAnswerTarget,
 } from "./NukoQuestionCard";
@@ -260,8 +282,6 @@ function mountComposer(threadId: ThreadId) {
 
 afterEach(() => {
   mocks.answers.length = 0;
-  mocks.keyboard.isVisible = false;
-  mocks.keyboard.height = 0;
   mocks.setLiveState(undefined);
   mocks.setDocument(JSON.stringify({ schemaVersion: 1, drafts: {} }));
 });
@@ -832,100 +852,79 @@ describe("Bot question card draft targeting on mobile", () => {
   });
 });
 
-// PR review: several cards stranded above the message box (a rewind past their questions, or a
-// tool result never saved) pushed the older ones off the screen. Codex round 13: with large text
-// the message box below them can leave less room than that.
-describe("Bot question cards above the message box on mobile", () => {
-  const renderStranded = (room: number) => {
-    const threadId = ThreadId.make("bot-mobile-stranded");
-    const stranded = ["card-1", "card-2", "card-3"].map((questionId, index) =>
-      makeCard(questionId, `Question ${index + 1}?`, `2026-12-04T0${index + 1}:00:00.000Z`, {
-        unanchored: true,
-      }),
-    );
-    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: stranded });
-    mocks.keyboard.isVisible = true;
-    mocks.keyboard.height = 300;
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    act(() => {
-      root.render(
-        <RegistryContext.Provider value={appAtomRegistry}>
-          <NukoComposerQuestionCards
-            environmentId={envId}
-            botThreadId={threadId}
-            room={room}
-            onLayout={() => undefined}
-          />
-        </RegistryContext.Provider>,
-      );
-    });
-    return {
-      stranded,
-      scroll: container.querySelector("[data-scroll-max-height]"),
-      [Symbol.dispose]: () => {
-        act(() => root.unmount());
-        container.remove();
-        vi.unstubAllGlobals();
-      },
-    };
-  };
-
-  it("scroll within 40% of the screen above the keyboard, as on web", () => {
-    using ui = renderStranded(1_000);
-    expect(ui.scroll?.getAttribute("data-scroll-max-height")).toBe(String((800 - 300) * 0.4));
-    for (const card of ui.stranded) expect(ui.scroll?.textContent).toContain(card.question);
-  });
-
-  it("never take more than the room the message box leaves below the header", () => {
-    using ui = renderStranded(85);
-    expect(ui.scroll?.getAttribute("data-scroll-max-height")).toBe("85");
-  });
-});
-
-// Codex round 14: the overlay was measured only while the cards had height, so once the room hit
-// zero, a shrinking message box never gave it back.
-describe("Room for the cards above the message box on mobile", () => {
+// PR review, then Codex rounds 13 to 15: several cards stranded above the message box pushed the
+// older ones off the screen, and a room worked out from two measurements went stale when cards came
+// and went. The room now comes from one measurement, the stack below the cards.
+describe("Cards above the message box on mobile", () => {
   const layout = (height: number) => ({ nativeEvent: { layout: { height } } }) as never;
-  const mountRoom = (stranded: boolean) => {
-    const threadId = ThreadId.make("bot-mobile-room");
-    mocks.setLiveState({
-      threadId,
-      proposals: [],
-      saves: [],
-      questions: stranded
-        ? [makeCard("card-1", "Question 1?", "2026-12-04T01:00:00.000Z", { unanchored: true })]
-        : [],
-    });
-    let latest: ReturnType<typeof useNukoComposerCardsRoom> | null = null;
-    function Harness() {
-      latest = useNukoComposerCardsRoom({
-        environmentId: envId,
-        botThreadId: threadId,
-        viewportHeight: 500,
+  const threadId = ThreadId.make("bot-mobile-stranded");
+  const stranded = (count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      makeCard(
+        `card-${index + 1}`,
+        `Question ${index + 1}?`,
+        `2026-12-04T0${index + 1}:00:00.000Z`,
+        {
+          unanchored: true,
+        },
+      ),
+    );
+  const showCards = (count: number) =>
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: stranded(count) });
+
+  /** The screen as `ThreadDetailScreen` wires it: viewport 500, no header, keyboard closed. */
+  const mountScreen = (input: { readonly slotHidden?: boolean } = {}) => {
+    const keyboardTranslation = { value: 0, set: () => undefined };
+    const keyboardProgress = { value: 0, set: () => undefined };
+    let renders = 0;
+    let latest: ReturnType<typeof useNukoComposerCardsMaxHeight> | null = null;
+    const props = { slotHidden: input.slotHidden ?? false };
+    function Screen() {
+      renders += 1;
+      latest = useNukoComposerCardsMaxHeight({
+        enabled: true,
+        screenAreaHeight: 500,
+        navigationHeaderHeight: 0,
+        bottomInset: 0,
+        keyboardTranslation: keyboardTranslation as never,
+        keyboardProgress: keyboardProgress as never,
+        keyboardOffset: 0,
+        keyboardStickyEnabled: true,
+        initialBelowHeight: 100,
+        composerSlotHidden: props.slotHidden,
       });
-      return null;
+      return (
+        <NukoComposerQuestionCards
+          environmentId={envId}
+          botThreadId={threadId}
+          maxHeight={latest.maxHeight}
+        />
+      );
     }
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const container = document.createElement("div");
     const root = createRoot(container);
-    act(() => {
-      root.render(
-        <RegistryContext.Provider value={appAtomRegistry}>
-          <Harness />
-        </RegistryContext.Provider>,
-      );
-    });
-    const room = () => latest!;
+    const render = () =>
+      act(() => {
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <Screen />
+          </RegistryContext.Provider>,
+        );
+      });
+    render();
     return {
-      room,
-      layout: (events: { readonly overlay?: number; readonly cards?: number }) =>
-        act(() => {
-          if (events.cards !== undefined) room().onCardsLayout(layout(events.cards));
-          if (events.overlay !== undefined) room().onOverlayLayout(layout(events.overlay));
-        }),
+      render,
+      renders: () => renders,
+      setSlotHidden: (hidden: boolean) => {
+        props.slotHidden = hidden;
+        render();
+      },
+      below: (height: number) => latest!.onBelowLayout(layout(height)),
+      maxHeight: () => latest!.maxHeight.value,
+      drawnMaxHeight: () =>
+        container.querySelector("[data-max-height]")?.getAttribute("data-max-height"),
+      text: () => container.textContent ?? "",
       [Symbol.dispose]: () => {
         act(() => root.unmount());
         vi.unstubAllGlobals();
@@ -933,22 +932,75 @@ describe("Room for the cards above the message box on mobile", () => {
     };
   };
 
-  it("gives the room back when the message box shrinks after it ran out", () => {
-    using ui = mountRoom(true);
-    ui.layout({ cards: 100, overlay: 300 });
-    expect(ui.room().room).toBe(500 - 200 - 12);
-    // Large text and a long draft: the cards' cap reaches zero.
-    ui.layout({ cards: 0, overlay: 512 });
-    expect(ui.room().room).toBeLessThanOrEqual(0);
-    // The draft is deleted; the cards' wrapper stays at zero, so only the overlay reports.
-    ui.layout({ overlay: 300 });
-    expect(ui.room().room).toBe(500 - 300 - 12);
+  it("scroll every card within the cap, and draw nothing without one", () => {
+    showCards(3);
+    using screen = mountScreen();
+    screen.below(288);
+    screen.render();
+    expect(screen.drawnMaxHeight()).toBe(String(200));
+    for (const card of stranded(3)) expect(screen.text()).toContain(card.question);
+    showCards(0);
+    screen.render();
+    expect(screen.drawnMaxHeight()).toBeUndefined();
   });
 
-  it("does not measure the overlay while no card is stranded", () => {
-    using ui = mountRoom(false);
-    const before = ui.room().room;
-    ui.layout({ overlay: 420 });
-    expect(ui.room().room).toBe(before);
+  // Codex round 15: the last card leaves, then a new one arrives while nothing below it changes.
+  it("gives a new card its room after the last one left, with no layout in between", () => {
+    showCards(1);
+    using screen = mountScreen();
+    screen.below(288);
+    expect(screen.maxHeight()).toBe(200);
+    showCards(0);
+    screen.render();
+    showCards(1);
+    screen.render();
+    expect(screen.drawnMaxHeight()).toBe(String(200));
+  });
+
+  it("keeps what the stack below reported while no card showed", () => {
+    showCards(0);
+    using screen = mountScreen();
+    screen.below(420);
+    showCards(1);
+    screen.render();
+    expect(screen.drawnMaxHeight()).toBe(String(500 - 420 - 12));
+  });
+
+  // Codex round 14: once the room ran out, a shrinking message box gave it back.
+  it("follows the message box growing until the room is gone and shrinking back", () => {
+    showCards(2);
+    using screen = mountScreen();
+    screen.below(200);
+    expect(screen.maxHeight()).toBe(200);
+    screen.below(460);
+    expect(screen.maxHeight()).toBe(28);
+    screen.below(512);
+    expect(screen.maxHeight()).toBe(0);
+    screen.below(200);
+    expect(screen.maxHeight()).toBe(200);
+  });
+
+  it("ignores the zero height of a hidden composer slot", () => {
+    showCards(1);
+    using screen = mountScreen();
+    screen.below(280);
+    screen.setSlotHidden(true);
+    screen.below(0);
+    screen.setSlotHidden(false);
+    expect(screen.maxHeight()).toBe(Math.min(500 - 280 - 12, 200));
+    // A late zero from the hidden frame changes nothing either.
+    screen.below(0);
+    expect(screen.maxHeight()).toBe(Math.min(500 - 280 - 12, 200));
+  });
+
+  it("re-renders nothing while the message box animates its height", () => {
+    showCards(2);
+    using screen = mountScreen();
+    const before = screen.renders();
+    for (const height of [120, 160, 200, 260, 340, 440, 500, 400, 300, 200, 120]) {
+      screen.below(height);
+      expect(screen.maxHeight()).toBe(Math.max(0, Math.min(500 - height - 12, 200)));
+    }
+    expect(screen.renders()).toBe(before);
   });
 });

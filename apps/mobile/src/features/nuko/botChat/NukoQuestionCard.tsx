@@ -17,16 +17,15 @@ import {
   nukoQuestionCardView,
 } from "@t3tools/shared/nuko/chatCards";
 import { T, useGT } from "gt-react-native";
-import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
-import {
-  type LayoutChangeEvent,
-  Platform,
-  Pressable,
-  ScrollView,
-  useWindowDimensions,
-  View,
-} from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type LayoutChangeEvent, Platform, Pressable, ScrollView, View } from "react-native";
+import Animated, {
+  type DerivedValue,
+  type SharedValue,
+  useAnimatedStyle,
+  useDerivedValue,
+  useSharedValue,
+} from "react-native-reanimated";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { cn } from "../../../lib/cn";
@@ -41,6 +40,7 @@ import {
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
 import { botChatEnvironment } from "./botChatState";
+import { deriveNukoComposerCardsMaxHeight } from "./composerCardsLayout";
 
 const CLIENT = Platform.OS === "android" ? "android" : "ios";
 
@@ -285,60 +285,70 @@ function QuestionCard(props: {
 }
 
 /**
- * Cards the chat cannot draw at the Bot's tool result, because the server stopped before saving
- * it: shown above the message box while they wait on Julio or on the Bot.
+ * The height the stranded cards above the message box may take, worked out on the UI thread from
+ * one measurement: the stack below them (the "Answering:" line and the message box), which the
+ * screen reports through `onBelowLayout`. The cards' own height never feeds it.
  */
-const CARDS_GAP = 12;
-
-/**
- * The room stranded cards get: what the screen's composer overlay leaves below the header, without
- * the cards themselves. The two layouts arrive in either order, so both go through a ref. The
- * overlay is measured while cards exist, not while they have height: a cap of zero must still hear
- * the message box shrink.
- */
-export function useNukoComposerCardsRoom(input: {
-  readonly environmentId: EnvironmentId;
-  readonly botThreadId: ThreadId | null;
-  /** Height between the header and the keyboard. */
-  readonly viewportHeight: number;
+export function useNukoComposerCardsMaxHeight(input: {
+  /** Off for a thread that is not a Bot: nothing is measured or derived. */
+  readonly enabled: boolean;
+  readonly screenAreaHeight: number;
+  readonly navigationHeaderHeight: number;
+  readonly bottomInset: number;
+  /** `useReanimatedKeyboardAnimation().height`: negative while the keyboard is up. */
+  readonly keyboardTranslation: SharedValue<number>;
+  readonly keyboardProgress: SharedValue<number>;
+  readonly keyboardOffset: number;
+  readonly keyboardStickyEnabled: boolean;
+  /** The screen's estimate of the composer's height, until the first measurement. */
+  readonly initialBelowHeight: number;
+  readonly composerSlotHidden: boolean;
 }) {
-  const state = useEnvironmentQuery(
-    input.botThreadId === null
-      ? null
-      : botChatEnvironment.live({
-          environmentId: input.environmentId,
-          input: { threadId: input.botThreadId },
-        }),
-  ).data;
-  const shown = nukoComposerQuestions(state?.questions).length > 0;
-  const [layout, setLayout] = useState({ overlay: 0, cards: 0 });
-  const latest = useRef({ overlay: 0, cards: 0 });
-  const commit = () => {
-    const next = latest.current;
-    setLayout((current) =>
-      current.overlay === next.overlay && current.cards === next.cards ? current : { ...next },
-    );
-  };
+  const belowHeight = useSharedValue(input.initialBelowHeight);
+  const {
+    enabled,
+    screenAreaHeight,
+    navigationHeaderHeight,
+    bottomInset,
+    keyboardTranslation,
+    keyboardProgress,
+    keyboardOffset,
+    keyboardStickyEnabled,
+    composerSlotHidden,
+  } = input;
+  const maxHeight = useDerivedValue(() =>
+    enabled
+      ? deriveNukoComposerCardsMaxHeight({
+          screenAreaHeight,
+          navigationHeaderHeight,
+          bottomInset,
+          keyboardHeight: keyboardStickyEnabled ? -keyboardTranslation.value : 0,
+          keyboardOffset,
+          keyboardProgress: keyboardStickyEnabled ? keyboardProgress.value : 0,
+          belowHeight: belowHeight.value,
+        })
+      : 0,
+  );
   return {
-    room: input.viewportHeight - (layout.overlay - layout.cards) - CARDS_GAP,
-    onCardsLayout: (event: LayoutChangeEvent) => {
-      latest.current = { ...latest.current, cards: event.nativeEvent.layout.height };
-      commit();
-    },
-    onOverlayLayout: (event: LayoutChangeEvent) => {
-      latest.current = { ...latest.current, overlay: event.nativeEvent.layout.height };
-      // Only while cards exist, so typing does not re-render the screen.
-      if (shown) commit();
+    maxHeight,
+    onBelowLayout: (event: LayoutChangeEvent) => {
+      const height = event.nativeEvent.layout.height;
+      // A hidden composer slot lays out at zero; a message box on screen is never zero tall.
+      if (composerSlotHidden || height <= 0) return;
+      belowHeight.set(height);
     },
   };
 }
 
+/**
+ * Cards the chat cannot draw at the Bot's tool result (a rewind past their asking turn, or a
+ * result never saved): shown above the message box while they wait on Julio or on the Bot. Several
+ * scroll within `maxHeight` instead of pushing the older ones off the screen.
+ */
 export function NukoComposerQuestionCards(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;
-  /** Height between the header and what sits below the cards (the message box, the keyboard). */
-  readonly room: number;
-  readonly onLayout: (event: LayoutChangeEvent) => void;
+  readonly maxHeight: DerivedValue<number>;
 }) {
   const state = useEnvironmentQuery(
     botChatEnvironment.live({
@@ -347,35 +357,29 @@ export function NukoComposerQuestionCards(props: {
     }),
   ).data;
   const cards = nukoComposerQuestions(state?.questions);
-  const { height } = useWindowDimensions();
-  const keyboard = useKeyboardState((keyboardState) =>
-    keyboardState.isVisible ? keyboardState.height : 0,
-  );
-  // As on web (40vh), and never past the room the message box leaves: several cards scroll
-  // instead of pushing the older ones off the screen. With no cards the screen hears a zero height.
-  const maxHeight = Math.max(0, Math.min(props.room, (height - keyboard) * 0.4));
+  const maxHeight = props.maxHeight;
+  const heightStyle = useAnimatedStyle(() => ({ maxHeight: maxHeight.value }));
+  if (cards.length === 0) return null;
   return (
-    <View onLayout={props.onLayout}>
-      {cards.length === 0 ? null : (
-        <ScrollView
-          className="bg-screen"
-          style={{ maxHeight }}
-          contentContainerClassName="px-4 pt-2"
-          keyboardShouldPersistTaps="handled"
-        >
-          {cards.map((card) => (
-            <QuestionCard
-              key={card.questionId}
-              environmentId={props.environmentId}
-              botThreadId={props.botThreadId}
-              questionId={card.questionId}
-              question={card.question}
-              options={card.options}
-            />
-          ))}
-        </ScrollView>
-      )}
-    </View>
+    <Animated.View style={heightStyle} className="overflow-hidden bg-screen">
+      <ScrollView
+        style={{ flexShrink: 1 }}
+        contentContainerClassName="px-4 pt-2"
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+      >
+        {cards.map((card) => (
+          <QuestionCard
+            key={card.questionId}
+            environmentId={props.environmentId}
+            botThreadId={props.botThreadId}
+            questionId={card.questionId}
+            question={card.question}
+            options={card.options}
+          />
+        ))}
+      </ScrollView>
+    </Animated.View>
   );
 }
 
