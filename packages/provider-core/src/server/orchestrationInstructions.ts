@@ -1,5 +1,5 @@
 import { nukoWorkerTurnInstructions } from "../nuko/workerInstructions.ts"; // nuko:
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import { parseGoalCommand, type ProviderInteractionMode } from "@t3tools/contracts"; // nuko: parseGoalCommand
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
@@ -94,9 +94,12 @@ export function t3AcpPromptWithInstructions(input: {
 }): string {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/"))
-    // nuko: a Bot's rules not yet sent follow the command as its arguments.
+    // nuko: a Bot's rules not yet sent follow a command as its arguments; a control command
+    // (/compact, /logout, /goal) takes none, as before the rules left the prompt.
     return input.state.nukoSessionInstructions === undefined ||
-      input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions
+      input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions ||
+      /^\/(compact|logout)$/i.test(input.prompt.trim()) ||
+      parseGoalCommand({ text: input.prompt }) !== null
       ? input.prompt
       : `${input.prompt}\n\n${input.state.nukoSessionInstructions}`;
   if (

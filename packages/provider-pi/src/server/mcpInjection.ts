@@ -10,7 +10,6 @@ import {
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
-  T3_PI_SESSION_INSTRUCTIONS_ENV,
 } from "./mcpExtensionSource.ts";
 
 const RESERVED_PI_LAUNCH_ARGUMENTS = new Set([
@@ -252,8 +251,8 @@ export function buildPiRpcLaunch(input: {
   readonly environment: NodeJS.ProcessEnv;
   readonly mcpSession: McpProviderSessionConfig | undefined;
   readonly extensionPath: string | undefined;
-  /** nuko: the file whose text T3's extension adds to the system prompt. */
-  readonly sessionInstructionsPath?: string | undefined;
+  /** nuko: a file Pi appends to its base system prompt, which every run and wake rebuilds from. */
+  readonly appendSystemPromptPath?: string | undefined;
   readonly sessionPath?: string | undefined;
   readonly ephemeral?: boolean;
   // T3 stops these processes as soon as they answer. They run --offline because Pi's startup
@@ -283,6 +282,9 @@ export function buildPiRpcLaunch(input: {
         ? ["--session", input.sessionPath]
         : []),
     ...launchArgs,
+    ...(input.appendSystemPromptPath === undefined
+      ? []
+      : ["--append-system-prompt", input.appendSystemPromptPath]), // nuko:
     ...(input.shortLived === true && !launchArgs.includes("--offline") ? ["--offline"] : []),
     // Restrictions must follow launch args so user flags cannot re-enable unattended tools/extensions.
     ...(input.disableExtensions === true ? ["--no-extensions"] : []),
@@ -300,7 +302,6 @@ export function buildPiRpcLaunch(input: {
   delete environment[T3_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
-  delete environment[T3_PI_SESSION_INSTRUCTIONS_ENV]; // nuko: a parent Pi's Bot rules stay there.
 
   return {
     args,
@@ -309,9 +310,6 @@ export function buildPiRpcLaunch(input: {
       ...(hasT3Extension && input.extensionPath !== undefined
         ? { [T3_PI_MCP_EXTENSION_PATH_ENV]: input.extensionPath }
         : {}),
-      ...(hasT3Extension && input.sessionInstructionsPath !== undefined
-        ? { [T3_PI_SESSION_INSTRUCTIONS_ENV]: input.sessionInstructionsPath }
-        : {}), // nuko:
       ...(hasT3Extension && input.runtimeMode !== undefined
         ? {
             [T3_PI_RUNTIME_MODE_ENV]:

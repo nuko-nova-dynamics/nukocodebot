@@ -43,6 +43,22 @@ export const nukoWithSessionRules = <I extends { readonly appThread: SessionRule
         Effect.map((fork) => (fork ? { ...input, nukoSessionInstructions: FORK_NOTE } : input)),
       );
 
+/** The rules a thread's turns will carry, for a provider that needs them when its session opens. */
+export const nukoSessionRulesFor = (
+  threadId: ThreadId,
+  findThread: (threadId: ThreadId) => Effect.Effect<SessionRulesThread | null, unknown>,
+): Effect.Effect<string | undefined> =>
+  findThread(threadId).pipe(
+    Effect.orElseSucceed(() => null),
+    Effect.flatMap((appThread) =>
+      appThread === null
+        ? Effect.succeed(undefined)
+        : nukoWithSessionRules({ appThread }, findThread).pipe(
+            Effect.map((ruled) => ruled.nukoSessionInstructions),
+          ),
+    ),
+  );
+
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
 /** Codex truncates a context entry over its cap, so the rules go in line-aligned pieces. */

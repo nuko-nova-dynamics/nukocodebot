@@ -57,10 +57,7 @@ import {
 } from "./adapter.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "./rpc.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
-import {
-  PI_T3_SERVICE_TIER_COMMAND,
-  T3_PI_SESSION_INSTRUCTIONS_ENV,
-} from "./mcpExtensionSource.ts";
+import { PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 
 const layerTest = Layer.mergeAll(
@@ -7207,23 +7204,33 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  // nuko: Pi takes no system prompt over RPC; T3's extension reads a Bot's rules from this file.
-  it.effect("hands a Bot's rules to T3's Pi extension and leaves the prompt as typed", () =>
+  // nuko: Pi takes no system prompt over RPC; its base prompt, which every run and wake rebuilds
+  // from, appends a Bot's rules from the file named at launch.
+  it.effect("launches a Bot's Pi with its rules appended to the system prompt", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
       const fake = yield* makeFakePi;
-      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const adapter = yield* makeAdapter(fake);
+      const runtime = yield* adapter.openSession({
+        threadId: THREAD_ID,
+        providerSessionId: SESSION_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+        nukoSessionInstructions: rules,
+      });
+      yield* runtime.events.pipe(Stream.runDrain, Effect.forkScoped);
       const providerThread = yield* runtime.ensureThread({
         threadId: THREAD_ID,
         modelSelection: modelSelection("default"),
         runtimePolicy,
       });
-      const path = fake.lastSpawn().env[T3_PI_SESSION_INSTRUCTIONS_ENV];
-      if (typeof path !== "string") return assert.fail("Pi started without a rules file path.");
-      assert.isFalse(yield* fileSystem.exists(path));
+      const args = fake.lastSpawn().args;
+      const path = args[args.indexOf("--append-system-prompt") + 1];
+      if (path === undefined) return assert.fail("Pi started without the rules file.");
+      assert.equal(yield* fileSystem.readFileString(path), rules);
 
-      // A skill expands only when it leads the prompt, so the rules must not follow its words.
+      // A skill expands only when it leads the prompt, so the prompt stays as typed.
       const text = "/skill:triage inbox";
       yield* startTurn(
         runtime,
@@ -7238,15 +7245,6 @@ describe("PiAdapterV2", () => {
         rules,
       );
       assert.equal((yield* fake.takeRequest("prompt"))["message"], text);
-      assert.equal(yield* fileSystem.readFileString(path), rules);
-      yield* fake.emit({ type: "agent_start" });
-      yield* fake.emit({ type: "agent_settled" });
-      yield* fake.takeRequest("get_state");
-      yield* takeEvent((event) => event.type === "turn.terminal");
-
-      yield* startTurn(runtime, providerThread, "default", [], "Plain thread", undefined, 2);
-      assert.equal((yield* fake.takeRequest("prompt"))["message"], "Plain thread");
-      assert.isFalse(yield* fileSystem.exists(path));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

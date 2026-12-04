@@ -158,6 +158,8 @@ describe("T3 device instructions", () => {
       t3AcpPromptWithInstructions({ prompt: "/review staged", state, previousState: state }),
       "/review staged",
     );
+    for (const control of ["/compact", " /Logout ", "/goal ship it"])
+      assert.equal(t3AcpPromptWithInstructions({ prompt: control, state }), control);
 
     // Cursor tracks the rules apart from its orchestration text.
     const told = (orchestrationDelivered: boolean, nukoSessionInstructionsDelivered: boolean) =>

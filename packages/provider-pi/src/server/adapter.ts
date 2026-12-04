@@ -515,17 +515,24 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const extensionPath = yield* provideCacheFs(
         materializePiT3McpExtension(host.paths.providerStatusCacheDir),
       );
-      // nuko: Pi takes no per-thread system prompt over RPC, so T3's extension adds a Bot's rules
-      // from this file at every agent start: slash commands, compaction and restarts keep them.
-      const sessionInstructionsPath = `${(yield* provideCacheFs(
-        fileSystem
-          .makeTempDirectoryScoped({
-            directory: host.paths.providerStatusCacheDir,
-            prefix: "pi-session-",
-          })
-          .pipe(Effect.provideService(Scope.Scope, scope)),
-      )).replace(/\\/g, "/")}/instructions.md`;
-      let writtenSessionInstructions: string | undefined;
+      // nuko: Pi takes no system prompt over RPC. A Bot's rules go in a file Pi appends to its base
+      // system prompt at launch, which every run rebuilds from: wakes, slash commands, compaction.
+      const sessionInstructionsPath =
+        input.nukoSessionInstructions === undefined
+          ? undefined
+          : `${(yield* provideCacheFs(
+              fileSystem
+                .makeTempDirectoryScoped({
+                  directory: host.paths.providerStatusCacheDir,
+                  prefix: "pi-session-",
+                })
+                .pipe(Effect.provideService(Scope.Scope, scope)),
+            )).replace(/\\/g, "/")}/instructions.md`;
+      let writtenSessionInstructions = input.nukoSessionInstructions;
+      if (sessionInstructionsPath !== undefined && writtenSessionInstructions !== undefined)
+        yield* provideCacheFs(
+          fileSystem.writeFileString(sessionInstructionsPath, writtenSessionInstructions),
+        );
       const resolvedLaunchArgs = resolvePiLaunchArgs(options.settings.launchArgs);
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
@@ -560,7 +567,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
             mcpSession,
             extensionPath,
-            sessionInstructionsPath, // nuko:
+            appendSystemPromptPath: sessionInstructionsPath, // nuko:
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
           });
@@ -3535,16 +3542,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (!isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)) {
               return yield* protocolError("Pi turn requested for a different native session");
             }
-            // nuko: written before the prompt, so this agent start reads the current rules.
-            if (turnInput.nukoSessionInstructions !== writtenSessionInstructions) {
+            // nuko: Pi reads the file at launch; changed rules (1Password access) reach its next start.
+            if (
+              sessionInstructionsPath !== undefined &&
+              turnInput.nukoSessionInstructions !== undefined &&
+              turnInput.nukoSessionInstructions !== writtenSessionInstructions
+            ) {
               const staging = `${sessionInstructionsPath}.tmp`;
-              yield* (
-                turnInput.nukoSessionInstructions === undefined
-                  ? fileSystem.remove(sessionInstructionsPath, { force: true })
-                  : fileSystem
-                      .writeFileString(staging, turnInput.nukoSessionInstructions)
-                      .pipe(Effect.andThen(fileSystem.rename(staging, sessionInstructionsPath)))
-              ).pipe(
+              yield* fileSystem.writeFileString(staging, turnInput.nukoSessionInstructions).pipe(
+                Effect.andThen(fileSystem.rename(staging, sessionInstructionsPath)),
                 Effect.mapError((cause) =>
                   protocolError("Could not write the Bot's rules for Pi", cause),
                 ),
