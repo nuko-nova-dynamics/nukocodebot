@@ -31,6 +31,7 @@ import type {
 } from "../../orchestration-v2/EffectOutbox.ts";
 import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoClip } from "./clip.ts";
 
 const REPLY_TEXT_MAX = 20_000;
 const WRITES_TO_A_THREAD = new Set(["t3_thread_send", "t3_thread_send_attachments"]);
@@ -289,15 +290,26 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       ),
     );
     // The answer is what the turn that completed wrote, not text a cut-off turn left behind.
-    const reply = messages
-      .filter(
-        (message) =>
-          message.runId === run.id &&
-          message.role === "assistant" &&
-          message.text.trim() !== "" &&
-          !notAnswers.has(message.id),
-      )
-      .at(-1)?.text;
+    const answers = messages.filter(
+      (message) =>
+        message.runId === run.id &&
+        message.role === "assistant" &&
+        message.text.trim() !== "" &&
+        !notAnswers.has(message.id),
+    );
+    // Text the provider marked final stays the answer when the turn went on past it, as after a
+    // Claude Stop hook, so the answer runs from the first such text to the end.
+    const finals = new Set(
+      assistantItems.flatMap((item) => (item.phase === "final_answer" ? [item.messageId] : [])),
+    );
+    const firstFinal = answers.findIndex((message) => finals.has(message.id));
+    const reply =
+      firstFinal === -1
+        ? answers.at(-1)?.text
+        : answers
+            .slice(firstFinal)
+            .map((message) => message.text.trim())
+            .join("\n\n");
     // What the Bot sent each thread itself; only a send that went through counts, since some
     // providers mark a refused call completed.
     const written = new Map<string, Array<string>>();
@@ -324,7 +336,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       if (stillWorking)
         return reply === undefined || ownedBy !== recipientId
           ? `${bot.title} ended the turn your message ${how} while work it started still runs, so ${read} once that work is done.`
-          : `${bot.title} ended the turn your message started while work it started still runs. What it wrote so far:\n\n${reply.slice(0, REPLY_TEXT_MAX)}`;
+          : `${bot.title} ended the turn your message started while work it started still runs. What it wrote so far:\n\n${nukoClip(reply, REPLY_TEXT_MAX)}`;
       if (reply === undefined)
         return written.has(recipientId)
           ? `${bot.title} finished the turn your message ${how} with no written reply beyond what it sent you, so ${read}.`
@@ -333,7 +345,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         return `${bot.title} finished the turn your message ${how}. It also answered other requests in it, so ${read}.`;
       return reply.length <= REPLY_TEXT_MAX
         ? `${bot.title}'s answer to your message:\n\n${reply}`
-        : `${bot.title}'s answer to your message, cut at ${REPLY_TEXT_MAX} characters (${read} for the rest):\n\n${reply.slice(0, REPLY_TEXT_MAX)}`;
+        : `${bot.title}'s answer to your message, cut at ${REPLY_TEXT_MAX} characters (${read} for the rest):\n\n${nukoClip(reply, REPLY_TEXT_MAX)}`;
     };
     const deliver = Effect.fn("Nuko.replyToSender")(function* (recipientId: ThreadId) {
       if (alreadyTold(recipientId)) return;

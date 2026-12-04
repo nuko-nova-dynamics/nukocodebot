@@ -550,6 +550,46 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
+  // As Claude records a Stop hook: the answer is marked final, the hook's work and its reply follow.
+  it.effect("keeps the answer a Stop hook continued past", () => {
+    const { threads, sent } = world({
+      messages: [
+        fromBot(chief),
+        answer("The watch was refused.", "message-answer"),
+        answer("The tests pass.", "message-after-hook"),
+      ],
+      toolCalls: [
+        {
+          type: "assistant_message",
+          messageId: "message-answer",
+          phase: "final_answer",
+          ordinal: 1,
+        },
+        { type: "command_execution", ordinal: 2 },
+        { type: "assistant_message", messageId: "message-after-hook", ordinal: 3 },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(
+        sent.map((send) => send.text),
+        ["SH AHF's answer to your message:\n\nThe watch was refused.\n\nThe tests pass."],
+      );
+    });
+  });
+
+  it.effect("cuts a long answer without splitting a character in two", () => {
+    const long = `${"a".repeat(19_999)}🚀 and the rest.`;
+    const { threads, sent } = world({ messages: [fromBot(chief), answer(long)] });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      const text = sent[0]!.text;
+      assert.include(text, "cut at 20000 characters");
+      // A lone high surrogate is malformed text that a Codex asker refuses.
+      assert.isFalse(/[\ud800-\udbff](?![\udc00-\udfff])/.test(text));
+    });
+  });
+
   it.effect("sends text the provider marked final even when a tool call follows it", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("The watch was refused.", "message-final")],
