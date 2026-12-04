@@ -107,6 +107,33 @@ describe("createBotFeedDeriver", () => {
     expect(greeted.rows.map((row) => row.id)).toEqual(["bot-greeting", "ask"]);
   });
 
+  it("keeps an answer that the user's next message joined the turn after (#308)", () => {
+    const answered: ThreadFeedEntry[] = [
+      message("setup", "user", 0),
+      message("ask", "user", 1),
+      group("search", 2, [activity("search", 2, { type: "dynamic_tool" })]),
+      message("narration", "assistant", 3, "Checking the Bot's memory."),
+      group("recall", 4, [activity("recall", 4, { type: "dynamic_tool" })]),
+      message("steer", "user", 5),
+      group("thought", 6, [activity("thought", 6, { type: "reasoning" })]),
+      message("answer", "assistant", 7, "Not really. Miami Web AI only covers client work."),
+      message("quote", "user", 8),
+      group("history", 9, [
+        { ...(activity("history", 9, { type: "dynamic_tool" }) as object), runId } as never,
+      ]),
+    ];
+    const ended = createBotFeedDeriver()(
+      [...answered, message("reply", "assistant", 10, "Sorry about that.")],
+      settled,
+    );
+    expect(ended.rows.map((row) => row.id)).toEqual(["ask", "steer", "answer", "quote", "reply"]);
+
+    // The answer shows while the turn goes on, and the presence row does not repeat it.
+    const live = createBotFeedDeriver()(answered, { ...settled, latestRun: running });
+    expect(live.rows.map((row) => row.id)).toEqual(["ask", "steer", "answer", "quote"]);
+    expect(live.presence.presence).toEqual({ kind: "working", action: "history" });
+  });
+
   it("shows a notice about the Bot's own tools once, and hides other notices", () => {
     const toolMissing = activity("tool-missing", 1, {
       type: "system_notice",

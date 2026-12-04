@@ -3,7 +3,9 @@ import {
   type NukoBotPresence,
   type NukoBotStep,
   type NukoRoutineRun,
+  type NukoBotReplyLine,
   nukoBotPresence,
+  nukoBotReplies,
   nukoBotStepOf,
   nukoMessageTurnItemId,
   nukoRoutineRunLine,
@@ -117,21 +119,20 @@ function botShowsActivity(activity: ThreadFeedActivity): boolean {
   );
 }
 
-/** The last assistant message with text in each response: models often end on an empty one after tools. */
-function finalReplyIds(feed: ReadonlyArray<ThreadFeedEntry>): ReadonlySet<string> {
-  const lastByResponse = new Map<string, string>();
-  let unkeyedResponse = 0;
-  for (const entry of feed) {
-    if (entry.type !== "message") continue;
-    if (entry.message.role === "user") {
-      unkeyedResponse += 1;
-      continue;
-    }
-    if (entry.message.text.trim() === "") continue;
-    const key = entry.message.runId ? `run:${entry.message.runId}` : `unkeyed:${unkeyedResponse}`;
-    lastByResponse.set(key, entry.message.id);
-  }
-  return new Set(lastByResponse.values());
+/** The Bot's replies in the feed (see `nukoBotReplies`); thinking is not work. */
+function botReplies(feed: ReadonlyArray<ThreadFeedEntry>) {
+  return nukoBotReplies(
+    feed.flatMap((entry): NukoBotReplyLine[] => {
+      if (entry.type === "message") return [entry.message];
+      if (entry.type === "thinking") return [];
+      if (
+        entry.type === "activity-group" &&
+        entry.activities.every((activity) => activity.projectedItem.item.type === "reasoning")
+      )
+        return [];
+      return [{ role: "work" }];
+    }),
+  );
 }
 
 /**
@@ -177,6 +178,7 @@ function replyIsStreaming(feed: ReadonlyArray<ThreadFeedEntry>, activeRunId: str
   );
 }
 
+/** Text from before the user's latest message is an answer the chat shows, not progress. */
 function progressLine(
   feed: ReadonlyArray<ThreadFeedEntry>,
   activeRunId: string | null,
@@ -184,11 +186,10 @@ function progressLine(
   const progress = feed.findLast(
     (entry) =>
       entry.type === "message" &&
-      entry.message.role === "assistant" &&
       entry.message.runId === activeRunId &&
-      entry.message.text.trim() !== "",
+      (entry.message.role === "user" || entry.message.text.trim() !== ""),
   );
-  if (progress?.type !== "message") return undefined;
+  if (progress?.type !== "message" || progress.message.role !== "assistant") return undefined;
   return progress.message.text
     .trim()
     .split("\n")
@@ -395,7 +396,7 @@ export function createBotFeedDeriver() {
         : undefined;
     const running = threadFeedRunIsUnsettled(input.latestRun) && input.latestRun.turnEnded !== true;
     const activeRunId = running ? (input.latestRun?.runId ?? null) : null;
-    const replies = finalReplyIds(feed);
+    const replies = botReplies(feed);
     // Turns the user did not start or join answer only through `send_to_user`.
     const chatRunIds = new Set<string>(input.chatRunIds);
     for (const entry of feed) {
@@ -427,10 +428,12 @@ export function createBotFeedDeriver() {
         }
         if (
           message.role === "assistant" &&
-          (!replies.has(message.id) ||
-            message.runId === activeRunId ||
-            !message.runId ||
-            !chatRunIds.has(message.runId))
+          (!message.runId ||
+            !chatRunIds.has(message.runId) ||
+            !(
+              replies.answered.has(message.id) ||
+              (replies.last.has(message.id) && message.runId !== activeRunId)
+            ))
         )
           continue;
         rows.push(entry);

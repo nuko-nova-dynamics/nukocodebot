@@ -3,7 +3,7 @@ import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
 import {
-  type BotChatLine,
+  type BotChatEntry,
   botChatRules,
   botChatShowsReply,
 } from "~/components/bot/botTimelineRows.logic";
@@ -43,7 +43,7 @@ export function nukoBotLibrarySources(
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   chatRunIds?: ReadonlySet<string>,
 ): NukoLibrarySource[] {
-  const lines: BotChatLine[] = [];
+  const lines: BotChatEntry[] = [];
   for (const { item } of items) {
     if (item.type === "user_message") {
       lines.push({
@@ -64,6 +64,12 @@ export function nukoBotLibrarySources(
         text: item.text,
         createdBy: "agent",
       });
+    } else if (
+      item.type !== "assistant_message" &&
+      item.type !== "reasoning" &&
+      item.type !== "checkpoint"
+    ) {
+      lines.push({ role: "work" });
     }
   }
   const rules = botChatRules(lines, greets, chatRunIds);

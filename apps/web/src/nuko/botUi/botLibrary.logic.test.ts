@@ -145,6 +145,35 @@ describe("nukoBotLibrarySources", () => {
     expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual(["the plan"]);
   });
 
+  it("takes links from an answer the user's next message joined the turn after", () => {
+    const tool = (id: string) => ({
+      item: {
+        ...base,
+        id: TurnItemId.make(`item-${id}`),
+        runId: RunId.make("chat-run"),
+        type: "command_execution" as const,
+      },
+    });
+    const sources = nukoBotLibrarySources(
+      [
+        user("ask", "chat-run", "user"),
+        reply("narration", "chat-run", "Checking [draft](https://a.example/draft)."),
+        tool("read"),
+        user("steer", "chat-run", "user"),
+        reply("answer", "chat-run", "Here is [the plan](https://a.example/plan)."),
+        user("quote", "chat-run", "user"),
+        tool("search"),
+        reply("reply", "chat-run", "And [the notes](https://a.example/notes)."),
+      ] as never,
+      true,
+      null,
+    );
+    expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual([
+      "the plan",
+      "the notes",
+    ]);
+  });
+
   it("takes links from the reply of a turn whose chat message is above the loaded rows", () => {
     const items = [reply("answer", "joined-run", "Here is [the plan](https://a.example/plan).")];
     expect(nukoBotLibrarySources(items as never, true, null)).toEqual([]);

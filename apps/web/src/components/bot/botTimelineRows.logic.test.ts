@@ -222,6 +222,48 @@ describe("deriveBotTimelineRows", () => {
     expect(presenceOf(approval)?.presence).toEqual({ kind: "waiting" });
   });
 
+  it("keeps an answer that the user's next message joined the turn after (#308)", () => {
+    const answered: TimelineEntry[] = [
+      message("setup", "user", 0),
+      message("ask", "user", 1),
+      work("search", 2, {}),
+      message("steer", "user", 3),
+      message("narration", "assistant", 4, "Checking the Bot's memory."),
+      work("recall", 5, {}),
+      message("steer-2", "user", 6),
+      work("thought", 7, { itemType: "reasoning", tone: "thinking" }),
+      message("answer", "assistant", 8, "Not really. Miami Web AI only covers client work."),
+      message("quote", "user", 9),
+      work("history", 10, {}),
+    ];
+    // Once the turn ends with its last reply, both answers show; narration a tool call followed
+    // stays out.
+    const settled = chatRows({
+      timelineEntries: [...answered, message("reply", "assistant", 11, "Sorry about that.")],
+      isWorking: false,
+    });
+    expect(settled.map((row) => row.id)).toEqual([
+      "ask",
+      "steer",
+      "steer-2",
+      "answer",
+      "quote",
+      "reply",
+    ]);
+
+    // The answer shows while the turn goes on, and the presence row does not repeat it.
+    const live = deriveBotTimelineRows({ timelineEntries: answered, ...running });
+    expect(live.map((row) => row.id)).toEqual([
+      "ask",
+      "steer",
+      "steer-2",
+      "answer",
+      "quote",
+      "bot-presence",
+    ]);
+    expect(presenceOf(live)?.presence).toEqual({ kind: "working", action: "history" });
+  });
+
   it("keeps a private turn's presence row idle", () => {
     const wakeRun = RunId.make("turn-2");
     const rows = deriveBotTimelineRows({

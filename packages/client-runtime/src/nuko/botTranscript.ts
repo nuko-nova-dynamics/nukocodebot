@@ -43,6 +43,50 @@ export function nukoBotStepOf(
   };
 }
 
+/**
+ * A Bot thread's entries in order, as far as picking its replies needs them: messages, and
+ * `work` for anything else it did except thinking.
+ */
+export type NukoBotReplyLine =
+  | {
+      readonly role: "user" | "assistant" | "system";
+      readonly id: string;
+      readonly runId: string | null;
+      readonly text: string;
+    }
+  | { readonly role: "work" };
+
+/**
+ * The Bot's replies among its messages. `last` holds each turn's last message with text (models
+ * often end on an empty one after tools). `answered` holds a message with text that the user's
+ * next message of the same turn directly follows: a message sent as the Bot finishes an answer
+ * joins its turn, so the answer is no longer the turn's last. A tool call between them marks the
+ * text as narration instead.
+ */
+export function nukoBotReplies(lines: Iterable<NukoBotReplyLine>): {
+  readonly last: ReadonlySet<string>;
+  readonly answered: ReadonlySet<string>;
+} {
+  const lastByRun = new Map<string, string>();
+  const answered = new Set<string>();
+  let latestText: { readonly id: string; readonly runId: string | null } | null = null;
+  for (const line of lines) {
+    if (line.role === "work") {
+      latestText = null;
+    } else if (line.role === "assistant") {
+      if (line.text.trim() === "") continue;
+      lastByRun.set(line.runId ?? line.id, line.id);
+      latestText = line;
+    } else if (line.role === "user") {
+      if (latestText !== null && line.runId !== null && latestText.runId === line.runId) {
+        answered.add(latestText.id);
+      }
+      latestText = null;
+    }
+  }
+  return { last: new Set(lastByRun.values()), answered };
+}
+
 /** Whether two step lists draw the same, so a memoized working row can be kept. */
 export function nukoSameBotSteps(
   left: ReadonlyArray<NukoBotStep> | undefined,
