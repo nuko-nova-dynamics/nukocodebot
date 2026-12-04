@@ -17,7 +17,7 @@ import {
   nukoQuestionCardView,
 } from "@t3tools/shared/nuko/chatCards";
 import { T, useGT } from "gt-react-native";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
 import {
   type LayoutChangeEvent,
   Platform,
@@ -288,6 +288,51 @@ function QuestionCard(props: {
  * Cards the chat cannot draw at the Bot's tool result, because the server stopped before saving
  * it: shown above the message box while they wait on Julio or on the Bot.
  */
+const CARDS_GAP = 12;
+
+/**
+ * The room stranded cards get: what the screen's composer overlay leaves below the header, without
+ * the cards themselves. The two layouts arrive in either order, so both go through a ref. The
+ * overlay is measured while cards exist, not while they have height: a cap of zero must still hear
+ * the message box shrink.
+ */
+export function useNukoComposerCardsRoom(input: {
+  readonly environmentId: EnvironmentId;
+  readonly botThreadId: ThreadId | null;
+  /** Height between the header and the keyboard. */
+  readonly viewportHeight: number;
+}) {
+  const state = useEnvironmentQuery(
+    input.botThreadId === null
+      ? null
+      : botChatEnvironment.live({
+          environmentId: input.environmentId,
+          input: { threadId: input.botThreadId },
+        }),
+  ).data;
+  const shown = nukoComposerQuestions(state?.questions).length > 0;
+  const [layout, setLayout] = useState({ overlay: 0, cards: 0 });
+  const latest = useRef({ overlay: 0, cards: 0 });
+  const commit = () => {
+    const next = latest.current;
+    setLayout((current) =>
+      current.overlay === next.overlay && current.cards === next.cards ? current : { ...next },
+    );
+  };
+  return {
+    room: input.viewportHeight - (layout.overlay - layout.cards) - CARDS_GAP,
+    onCardsLayout: (event: LayoutChangeEvent) => {
+      latest.current = { ...latest.current, cards: event.nativeEvent.layout.height };
+      commit();
+    },
+    onOverlayLayout: (event: LayoutChangeEvent) => {
+      latest.current = { ...latest.current, overlay: event.nativeEvent.layout.height };
+      // Only while cards exist, so typing does not re-render the screen.
+      if (shown) commit();
+    },
+  };
+}
+
 export function NukoComposerQuestionCards(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;

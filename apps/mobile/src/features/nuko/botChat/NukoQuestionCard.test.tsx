@@ -190,6 +190,7 @@ import {
   NukoAnswerLine,
   NukoComposerQuestionCards,
   useNukoAnswerFromComposer,
+  useNukoComposerCardsRoom,
   useNukoAnswerTarget,
   type NukoAnswerTarget,
 } from "./NukoQuestionCard";
@@ -881,5 +882,73 @@ describe("Bot question cards above the message box on mobile", () => {
   it("never take more than the room the message box leaves below the header", () => {
     using ui = renderStranded(85);
     expect(ui.scroll?.getAttribute("data-scroll-max-height")).toBe("85");
+  });
+});
+
+// Codex round 14: the overlay was measured only while the cards had height, so once the room hit
+// zero, a shrinking message box never gave it back.
+describe("Room for the cards above the message box on mobile", () => {
+  const layout = (height: number) => ({ nativeEvent: { layout: { height } } }) as never;
+  const mountRoom = (stranded: boolean) => {
+    const threadId = ThreadId.make("bot-mobile-room");
+    mocks.setLiveState({
+      threadId,
+      proposals: [],
+      saves: [],
+      questions: stranded
+        ? [makeCard("card-1", "Question 1?", "2026-12-04T01:00:00.000Z", { unanchored: true })]
+        : [],
+    });
+    let latest: ReturnType<typeof useNukoComposerCardsRoom> | null = null;
+    function Harness() {
+      latest = useNukoComposerCardsRoom({
+        environmentId: envId,
+        botThreadId: threadId,
+        viewportHeight: 500,
+      });
+      return null;
+    }
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <Harness />
+        </RegistryContext.Provider>,
+      );
+    });
+    const room = () => latest!;
+    return {
+      room,
+      layout: (events: { readonly overlay?: number; readonly cards?: number }) =>
+        act(() => {
+          if (events.cards !== undefined) room().onCardsLayout(layout(events.cards));
+          if (events.overlay !== undefined) room().onOverlayLayout(layout(events.overlay));
+        }),
+      [Symbol.dispose]: () => {
+        act(() => root.unmount());
+        vi.unstubAllGlobals();
+      },
+    };
+  };
+
+  it("gives the room back when the message box shrinks after it ran out", () => {
+    using ui = mountRoom(true);
+    ui.layout({ cards: 100, overlay: 300 });
+    expect(ui.room().room).toBe(500 - 200 - 12);
+    // Large text and a long draft: the cards' cap reaches zero.
+    ui.layout({ cards: 0, overlay: 512 });
+    expect(ui.room().room).toBeLessThanOrEqual(0);
+    // The draft is deleted; the cards' wrapper stays at zero, so only the overlay reports.
+    ui.layout({ overlay: 300 });
+    expect(ui.room().room).toBe(500 - 300 - 12);
+  });
+
+  it("does not measure the overlay while no card is stranded", () => {
+    using ui = mountRoom(false);
+    const before = ui.room().room;
+    ui.layout({ overlay: 420 });
+    expect(ui.room().room).toBe(before);
   });
 });
