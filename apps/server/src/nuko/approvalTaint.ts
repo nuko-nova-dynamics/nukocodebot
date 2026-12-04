@@ -629,13 +629,22 @@ const OPAQUE_URL_FILE_TARGET: ExternalTarget = {
   value: "<uninspected-url-file>",
 };
 
+const resolveWgetLongFlag = (flagName: string): string => {
+  if (flagName.length < 5 || !flagName.startsWith("--")) return flagName;
+  if (flagName.startsWith("--exe") && "--execute".startsWith(flagName)) return "--execute";
+  if (flagName.startsWith("--dom") && "--domains".startsWith(flagName)) return "--domains";
+  if (flagName.startsWith("--bas") && "--base".startsWith(flagName)) return "--base";
+  return flagName;
+};
+
 const isOpaqueLongDestinationFlag = (program: string, flagName: string): boolean => {
   if (program === "curl") return flagName === "--config";
   if (program === "wget") {
     return (
       (flagName.startsWith("--inp") &&
         ("--input-file".startsWith(flagName) || "--input-metalink".startsWith(flagName))) ||
-      (flagName.startsWith("--conf") && "--config".startsWith(flagName))
+      (flagName.startsWith("--conf") && "--config".startsWith(flagName)) ||
+      (flagName.startsWith("--use-a") && "--use-askpass".startsWith(flagName))
     );
   }
   return false;
@@ -875,7 +884,8 @@ export function extractExternalTargets(
           }
           continue;
         }
-        const flagName = word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
+        const rawFlagName = word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
+        const flagName = program === "wget" ? resolveWgetLongFlag(rawFlagName) : rawFlagName;
         if (isOpaqueLongDestinationFlag(program, flagName)) {
           found.set("opaque:url-file", OPAQUE_URL_FILE_TARGET);
           if (!word.includes("=")) nextArgMode = "non_target";

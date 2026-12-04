@@ -195,13 +195,30 @@ function hasWgetOpaqueDestinationOption(words: ReadonlyArray<string>): boolean {
       if (
         (opt.startsWith("--inp") &&
           ("--input-file".startsWith(opt) || "--input-metalink".startsWith(opt))) ||
-        (opt.startsWith("--conf") && "--config".startsWith(opt))
+        (opt.startsWith("--conf") && "--config".startsWith(opt)) ||
+        (opt.startsWith("--use-a") && "--use-askpass".startsWith(opt)) ||
+        (opt.startsWith("--post-d") && "--post-data".startsWith(opt)) ||
+        (opt.startsWith("--post-f") && "--post-file".startsWith(opt)) ||
+        (opt.startsWith("--body-d") && "--body-data".startsWith(opt)) ||
+        (opt.startsWith("--body-f") && "--body-file".startsWith(opt))
       ) {
         return true;
       }
-      if (opt.startsWith("--ex") && "--execute".startsWith(opt)) {
+      if (opt.startsWith("--met") && "--method".startsWith(opt)) {
         const value = eq === -1 ? (words[index + 1] ?? "") : word.slice(eq + 1);
-        if (/^\s*(?:input|config)\s*=/iu.test(value)) return true;
+        if (/^(?:POST|PUT|PATCH)$/iu.test(value)) return true;
+        if (eq === -1) index += 1;
+        continue;
+      }
+      if (opt.startsWith("--exe") && "--execute".startsWith(opt)) {
+        const value = eq === -1 ? (words[index + 1] ?? "") : word.slice(eq + 1);
+        if (
+          /^\s*(?:input|config|post_data|post_file|body_data|body_file|use_askpass)\s*=/iu.test(
+            value,
+          )
+        ) {
+          return true;
+        }
         if (eq === -1) index += 1;
       }
       continue;
@@ -212,7 +229,13 @@ function hasWgetOpaqueDestinationOption(words: ReadonlyArray<string>): boolean {
       if (ch === "i") return true;
       if (ch === "e") {
         const value = rest === "" ? (words[index + 1] ?? "") : rest;
-        if (/^\s*(?:input|config)\s*=/iu.test(value)) return true;
+        if (
+          /^\s*(?:input|config|post_data|post_file|body_data|body_file|use_askpass)\s*=/iu.test(
+            value,
+          )
+        ) {
+          return true;
+        }
         if (rest === "") index += 1;
         break;
       }
