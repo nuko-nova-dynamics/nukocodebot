@@ -272,6 +272,7 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
   const deferred = yield* NukoDeferredBotTools;
   let draft: NukoBotTools | undefined;
   let moved: ReadonlyArray<Parameters<typeof nukoNoteMovedChecks>[1][number]> = [];
+  let stopped: Effect.Effect<void> | undefined;
   // The tools as the Bot will have them once what waits is saved, for the checks it shows.
   const willHave = threads.getThreadShell(targetId).pipe(
     Effect.map((thread) =>
@@ -335,14 +336,18 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
     });
     if (refused !== undefined) return yield* failure(refused);
     if (saved !== undefined) moved = saved.moved;
+    const notice = deferred.noticeFor(targetId, item);
+    if (notice !== undefined) stopped = nukoToolsRefusalTeller(threads)(notice);
     if (deferred.queued(targetId).includes(item)) draft = (yield* willHave) ?? {};
   } else if (deferred.queued(targetId).length > 0) {
     draft = yield* willHave;
   }
 
-  const inspection = yield* service.value
-    .inspect({ threadId: targetId }, draft)
-    .pipe(Effect.mapError((error) => failure(error.message)));
+  const inspection = yield* service.value.inspect({ threadId: targetId }, draft).pipe(
+    Effect.mapError((error) => failure(error.message)),
+    // Stopped after its save, this call never reports it; the Bot hears it as a notice instead.
+    Effect.onInterrupt(() => (stopped === undefined ? Effect.void : stopped)),
+  );
   const bare = (choices: ReadonlyArray<NukoBotToolChoice>) =>
     choices.map(({ name, from }) => ({ name, from }));
   return {

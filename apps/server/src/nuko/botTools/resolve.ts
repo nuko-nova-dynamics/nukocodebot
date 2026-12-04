@@ -101,6 +101,8 @@ export interface NukoUnreadableSource {
 
 /** A provider's report on one of a Bot's servers, kept until it connects or the user tries again. */
 export interface NukoServerReport {
+  /** The pick it is about, so a pick moved to a same-named server elsewhere starts afresh. */
+  readonly from?: NukoBotToolSource | undefined;
   readonly status: "failed" | "needsSignIn";
   readonly error?: string | undefined;
   /** Failed starts in a row; at `NUKO_SERVER_FAILED_STARTS_MAX` the server is left out. */
@@ -1079,6 +1081,15 @@ export function nukoPlaceBotTools(
           kind: "project",
           project: { environmentId: inventory.environmentId, projectId: inventory.homeProjectId },
         } as NukoBotToolSource);
+  // How the home project delivers its skills when the Bot picks none, read only when needed.
+  let homeChecks: ReadonlyArray<NukoBotToolCheck> | undefined;
+  const homeCheck = (name: string) =>
+    (homeChecks ??= nukoResolveBotTools({}, inventory).checks).find(
+      (check) =>
+        check.homeProject === true &&
+        check.kind === "skill" &&
+        check.name.toLowerCase() === name.toLowerCase(),
+    );
   const projects = [...inventory.projects].flatMap(([key, project]) => {
     if (project == null) return [];
     const [environmentId, projectId] = splitKey(key);
@@ -1152,11 +1163,12 @@ export function nukoPlaceBotTools(
             { name: ref.name, from: found[0]! },
             { name: ref.name, from: homeFrom },
           ) &&
-          isSkillDisabled(inventory.disabledSkills ?? [], ref.name)
+          homeCheck(ref.name)?.status !== "ready"
         ) {
-          // The Bot would get the home copy by itself, but the project's settings switch it off.
+          // Left to the home it is not saved as a pick, so it must be one the home really delivers.
+          const detail = homeCheck(ref.name)?.detail;
           refusals.push(
-            `The skill ${ref.name} is only in ${labelOf(found[0]!)}, this Bot's home project, and that project's skill settings switch it off, so the Bot would not get it. Switch it on there, or leave it out.`,
+            `The skill ${ref.name} is only in ${labelOf(found[0]!)}, this Bot's home project, and the Bot would not get it from there.${detail === undefined ? "" : ` ${detail}`} Otherwise leave it out.`,
           );
         } else if (found.length === 1) {
           placed = { name: ref.name, from: found[0]! };
@@ -1171,6 +1183,14 @@ export function nukoPlaceBotTools(
         } else if (found.length > 1) {
           refusals.push(
             `The ${what} ${ref.name} is not in ${labelOf(ref.from)}, and more than one other place has it: ${found.map(labelOf).join("; ")}. Name the one you mean with from (and projectId for a project).`,
+          );
+        } else if (
+          ref.from.kind === "project" &&
+          inventory.projects.get(nukoProjectKey(ref.from.project)) === null
+        ) {
+          // Not unreadable (that blocks above), so the project itself is gone from this machine.
+          refusals.push(
+            `The ${what} ${ref.name} is named from projectId ${ref.from.project.projectId}, which is no longer on this machine, and no other place here has it. Name the place that has it, or leave it out.`,
           );
         } else {
           nowhere[kind === "skill" ? "skills" : "mcpServers"].push(ref);

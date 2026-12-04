@@ -219,6 +219,36 @@ it.effect("counts on the Bot's saved provider and names, as its page does", () =
   ),
 );
 
+it.effect("forgets a server's failures when its pick moves to a same-named server elsewhere", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* service.sessionTools(githubOnly.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+        // Nuko's github fails to start until the Bot leaves it out.
+        for (let start = 0; start < 3; start += 1)
+          yield* service.observeServerStatus(githubOnly.id, claudeA, failedStart);
+        const failing = yield* service.toolsNeedYouUpdate(githubOnly.id);
+        assert.strictEqual(countOf(failing), 1);
+        // The pick moves to the home project's own github, another server by the same name.
+        yield* homeProject(
+          [],
+          JSON.stringify({ mcpServers: { github: { type: "http", url: "https://gh/mcp" } } }),
+          {
+            mcpServers: [
+              {
+                name: "github",
+                from: { kind: "project", project: { environmentId: "local", projectId: "app" } },
+              },
+            ],
+          },
+        );
+        current = written(current, Option.getOrThrow(failing));
+        assert.strictEqual(countOf(yield* service.toolsNeedYouUpdate(githubOnly.id)), 0);
+      }),
+    ),
+  ),
+);
+
 it.effect("changes the revision when a status changes at the same count", () =>
   withService((service) =>
     Effect.gen(function* () {
@@ -813,7 +843,7 @@ it.effect("refuses a new Bot a skill its home project has only switched off", ()
             homeProject: { environmentId: "local", projectId: "app" },
           } as never,
         );
-        assert.include(placed.refusal ?? "", "skill settings switch it off");
+        assert.include(placed.refusal ?? "", "switched off in its home project's skill settings");
       }),
     ),
   ),

@@ -5,10 +5,19 @@ import {
   type NukoBotToolsChange,
   nukoBotToolsAfter,
   ProjectId,
+  ThreadId,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { describe } from "vite-plus/test";
 
-import { nukoCombineToolChanges } from "./deferred.ts";
+import {
+  makeNukoDeferredBotTools,
+  nukoCombineToolChanges,
+  type NukoToolsNotice,
+  type NukoToolsSaveTarget,
+} from "./deferred.ts";
 
 const server = (name: string) => ({ name, from: { kind: "nuko" as const } });
 const app = { environmentId: EnvironmentId.make("env:here"), projectId: ProjectId.make("app") };
@@ -64,4 +73,60 @@ describe("nukoCombineToolChanges", () => {
       { add: { secrets: ["A"] }, whenHome: app },
     );
   });
+});
+
+describe("a tool change request", () => {
+  it.effect("tells the asker what saved when its call is stopped during the save", () =>
+    Effect.gen(function* () {
+      const queue = makeNukoDeferredBotTools();
+      const report = ThreadId.make("bot:report");
+      const chief = ThreadId.make("bot:chief");
+      const atMachine = { name: "behest", from: { kind: "machine" as const } };
+      const placing = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const told: Array<NukoToolsNotice> = [];
+      let tools: NukoBotTools | undefined;
+      const target: NukoToolsSaveTarget<never> = {
+        dispatch: (command) =>
+          Effect.sync(() => {
+            tools = nukoBotToolsAfter(tools, command.nukoBotChain!.toolsChange!);
+          }),
+        read: Effect.sync(() => ({ tools, home: undefined })),
+        homeSkills: () => Effect.succeed([]),
+        tell: (notice) => Effect.sync(() => void told.push(notice)),
+        // Its call found behest in Nuko's settings; by the save it is on the machine.
+        place: () =>
+          Deferred.succeed(placing, undefined).pipe(
+            Effect.andThen(Deferred.await(gate)),
+            Effect.as({ change: { add: { mcpServers: [atMachine] } }, moved: [], nowhere: {} }),
+          ),
+      };
+      const call = yield* queue
+        .request(
+          report,
+          { add: { mcpServers: [server("behest")] } },
+          chief,
+          { given: { mcpServers: [atMachine] } },
+          target,
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(placing);
+      // Julio stops the chief while its save holds the lock; the save still finishes, and the
+      // call that would have reported it returns nothing.
+      const stopping = yield* Fiber.interrupt(call).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(stopping);
+      assert.deepStrictEqual(tools, { mcpServers: [atMachine] });
+      assert.deepStrictEqual(told, [
+        {
+          threadId: report,
+          requestedBy: chief,
+          change: { add: { mcpServers: [server("behest")] } },
+          outcome: { saved: { add: { mcpServers: [atMachine] } }, nowhere: {} },
+        },
+      ]);
+    }),
+  );
 });

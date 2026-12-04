@@ -10,6 +10,7 @@ import {
   NukoBotChatError,
   nukoBotToolsEmpty,
   nukoIsBot,
+  nukoSameToolRef,
   type OrchestrationV2AppThread,
   type ProjectId,
   type ServerSettings as ServerSettingsShape,
@@ -278,13 +279,22 @@ export const layer = Layer.effect(
             home: thread.botConfig.homeProject ?? null,
           })
         : "";
-    // A name taken off the Bot forgets its reports, so adding it back tries it again.
+    // A name taken off the Bot forgets its reports, so adding it back tries it again; so does a
+    // name now picked from another source, which is another server.
     const forgetRemovedServers = (threadId: string, tools: NukoBotTools) => {
       const byInstance = reports.get(threadId);
       if (byInstance === undefined) return;
       for (const [instanceId, reported] of byInstance) {
-        for (const server of reported.keys())
-          if (!(tools.mcpServers ?? []).some((ref) => ref.name === server)) reported.delete(server);
+        for (const [server, report] of reported)
+          if (
+            !(tools.mcpServers ?? []).some(
+              (ref) =>
+                ref.name === server &&
+                (report.from === undefined ||
+                  nukoSameToolRef(ref, { name: server, from: report.from })),
+            )
+          )
+            reported.delete(server);
         if (reported.size === 0) byInstance.delete(instanceId);
       }
       if (byInstance.size === 0) reports.delete(threadId);
@@ -1136,20 +1146,40 @@ export const layer = Layer.effect(
       Effect.suspend(() => {
         // Only a Bot's session opens through `sessionTools`, so other threads keep nothing here.
         if (!opened.has(threadId)) return Effect.void;
-        const previous = reportsOf(threadId, instanceId)?.get(report.server);
+        const from = opened
+          .get(threadId)
+          ?.unreported.find(
+            (check) => check.kind === "mcpServer" && check.name === report.server,
+          )?.from;
+        const reported = reportsOf(threadId, instanceId)?.get(report.server);
+        // A count from a pick of the same name elsewhere says nothing about this one.
+        const previous =
+          reported?.from === undefined ||
+          from === undefined ||
+          nukoSameToolRef(
+            { name: report.server, from },
+            { name: report.server, from: reported.from },
+          )
+            ? reported
+            : undefined;
         if (report.status === "connected") {
-          if (previous === undefined) return Effect.void;
+          if (reported === undefined) return Effect.void;
           setReport(threadId, instanceId, report.server, undefined);
         } else {
           const next: NukoServerReport =
             report.status === "failed"
               ? {
+                  ...(from === undefined ? {} : { from }),
                   status: "failed",
                   error: nukoErrorExcerpt(report.error),
                   // A server that started and then failed is failing, not another failed start.
                   failedStarts: (previous?.failedStarts ?? 0) + (report.failedStart ? 1 : 0),
                 }
-              : { status: "needsSignIn", failedStarts: previous?.failedStarts ?? 0 };
+              : {
+                  ...(from === undefined ? {} : { from }),
+                  status: "needsSignIn",
+                  failedStarts: previous?.failedStarts ?? 0,
+                };
           if (
             previous?.status === next.status &&
             previous.error === next.error &&

@@ -77,9 +77,15 @@ function codexSkillSettings(contents: string) {
   }
 }
 
-/** A path that is missing, or a file where a folder is expected, holds nothing. */
-const notThere = (error: PlatformError.PlatformError) =>
-  error.reason._tag === "NotFound" || error.reason._tag === "BadResource";
+/**
+ * A missing path holds nothing, and so does one through a file (ENOTDIR), such as a stray file in a
+ * skills folder. Anything else, such as a symlink loop, is there but can't be read.
+ */
+const notThere = (error: PlatformError.PlatformError) => {
+  if (error.reason._tag === "NotFound") return true;
+  const cause: unknown = "cause" in error.reason ? error.reason.cause : undefined;
+  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ENOTDIR";
+};
 
 /**
  * Skill folders under `root`, each holding a `SKILL.md`. Symlinked folders count. `unreadable`

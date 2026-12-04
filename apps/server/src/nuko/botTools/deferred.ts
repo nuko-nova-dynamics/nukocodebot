@@ -198,6 +198,21 @@ const sameChange = (left: NukoBotToolsChange, right: NukoBotToolsChange) =>
   (left.whenHome == null || right.whenHome == null
     ? left.whenHome === right.whenHome
     : nukoSameProject(left.whenHome, right.whenHome));
+/** What the Bot that asked must hear about `item`: a refusal, or a save unlike its call showed. */
+const noticeOf = (threadId: ThreadId, item: NukoQueuedToolChange): NukoToolsNotice | undefined => {
+  const { refused, saved } = item;
+  const outcome =
+    refused !== undefined
+      ? { refused }
+      : saved !== undefined &&
+          !(sameChange(saved.change, item.change) && sameNames(saved.nowhere, item.nowhere))
+        ? { saved: saved.change, nowhere: saved.nowhere }
+        : undefined;
+  return outcome === undefined
+    ? undefined
+    : { threadId, requestedBy: item.requestedBy, change: item.change, outcome };
+};
+
 /** Tries of one batch the orchestrator refuses although it passed here: the Bot kept changing. */
 const SAVE_TRIES = 3;
 
@@ -227,16 +242,10 @@ const make = () => {
   ) => {
     for (const item of items) {
       if (refused !== undefined) item.refused = refused;
-      const saved = refused === undefined ? item.saved : undefined;
-      const outcome =
-        refused !== undefined
-          ? { refused }
-          : saved !== undefined &&
-              !(sameChange(saved.change, item.change) && sameNames(saved.nowhere, item.nowhere))
-            ? { saved: saved.change, nowhere: saved.nowhere }
-            : undefined;
-      if (outcome !== undefined && !item.waiting)
-        untold?.push({ threadId, requestedBy: item.requestedBy, change: item.change, outcome });
+      if (!item.waiting) {
+        const notice = noticeOf(threadId, item);
+        if (notice !== undefined) untold?.push(notice);
+      }
     }
     const left = queued(threadId).filter((other) => !items.includes(other));
     if (left.length === 0) queues.delete(threadId);
@@ -371,24 +380,25 @@ const make = () => {
       target: NukoToolsSaveTarget<E>,
     ) {
       const item = add(threadId, change, requestedBy, asked, true);
-      // Once the call stops waiting, what happens to the change is no longer its to report.
       const handOff = Effect.sync(() => {
         item.waiting = false;
         return { refused: item.refused, saved: item.saved };
       });
+      // A stopped call returns nothing, so what already happened is told as a later save's is.
       yield* save(threadId, target).pipe(
         Effect.onInterrupt(() =>
           handOff.pipe(
-            Effect.flatMap(({ refused }) =>
-              refused === undefined
-                ? Effect.void
-                : target.tell({ threadId, requestedBy, change, outcome: { refused } }),
-            ),
+            Effect.flatMap(() => {
+              const notice = noticeOf(threadId, item);
+              return notice === undefined ? Effect.void : target.tell(notice);
+            }),
           ),
         ),
       );
       return { item, ...(yield* handOff) };
     }),
+    /** What the Bot that asked must hear about `item` if its call ends without reporting it. */
+    noticeFor: noticeOf,
   };
 };
 

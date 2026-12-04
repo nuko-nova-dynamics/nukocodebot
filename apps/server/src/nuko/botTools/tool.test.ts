@@ -18,6 +18,7 @@ import { makeOrchestration, provideBots } from "../../bots/BotTestkit.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as Project from "../../project/ProjectService.ts";
 import { NUKO_TOOLS_HOME_CHANGED, nukoHomeSessionsEnd } from "../botHome.ts";
 import {
   makeNukoDeferredBotTools,
@@ -459,7 +460,14 @@ describe("t3_bot_tools_update with botThreadId", () => {
 
   // Each name is placed by the real resolver on this machine's sources, which change while the
   // report's turn runs: after the chief's call showed one result and before the turn-end save.
-  const sources = (servers: { machine?: true; nuko?: true; unreadable?: true }) =>
+  const appProject = { environmentId: here, projectId: ProjectId.make("project:app") };
+  const sources = (servers: {
+    machine?: true;
+    nuko?: true;
+    unreadable?: true;
+    /** Project app defines behest, or is deleted from this machine. */
+    app?: "has" | "deleted";
+  }) =>
     ({
       environmentId: here,
       driver: "claudeAgent",
@@ -476,7 +484,26 @@ describe("t3_bot_tools_update with botThreadId", () => {
             },
           }
         : {},
-      projects: new Map(),
+      projects: new Map(
+        servers.app === undefined
+          ? []
+          : [
+              [
+                `${here}/${appProject.projectId}`,
+                servers.app === "deleted"
+                  ? null
+                  : {
+                      title: "acme/app",
+                      root: "/work/app",
+                      skills: [],
+                      servers: new Map([
+                        ["behest", { type: "http", url: "https://a/mcp", headers: [] }],
+                      ]),
+                      mcpJsonServers: ["behest"],
+                    },
+              ],
+            ],
+      ),
       secrets: new Map(),
       environment: () => undefined,
       ...(servers.unreadable
@@ -527,6 +554,16 @@ describe("t3_bot_tools_update with botThreadId", () => {
       tools: [fromMachine],
       told: ["[Tool change not saved]", "Nuko can't read Codex's MCP config"],
     },
+    {
+      // Round-1 blocker: the project named is deleted while the change waits.
+      case: "the project named is deleted and no other place has it",
+      saved: [],
+      named: "project",
+      before: sources({ app: "has" }),
+      after: sources({ app: "deleted" }),
+      tools: [],
+      told: ["[Tool change not saved]", "no longer on this machine"],
+    },
   ] as const)("decides a waiting add when it saves, and tells the chief when $case", (row) => {
     let inventory: NukoToolInventory = row.before;
     const { orchestration, update, provide, settle, sent } = chain({
@@ -541,8 +578,19 @@ describe("t3_bot_tools_update with botThreadId", () => {
     return provide(
       Effect.gen(function* () {
         const result = yield* update(chiefId, reportId, "add", "unused", {
-          mcpServers: [{ name: "behest", from: row.named }],
-        });
+          mcpServers: [
+            {
+              name: "behest",
+              from: row.named,
+              ...(row.named === "project" ? { projectId: appProject.projectId } : {}),
+            },
+          ],
+        }).pipe(
+          // The call checks a project it still saves a name from; this one exists then.
+          Effect.provideService(Project.ProjectService, {
+            getById: () => Effect.succeedSome({}),
+          } as never),
+        );
         assert.isTrue(result.appliesAfterThisTurn);
         inventory = row.after;
         report.activeRunId = null;

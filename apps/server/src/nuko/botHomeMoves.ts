@@ -90,40 +90,55 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
     Option.isSome(environment) ? yield* environment.value.getEnvironmentId : undefined,
   );
   // A save reads sources that can be slow, such as a stalled mount, so it runs off the wake
-  // stream: other Bots' wakes never wait on it. Saves of one Bot still run one at a time.
-  const saving = new Set<Fiber.Fiber<void>>();
+  // stream: other Bots' wakes never wait on it. One runs per Bot at a time; an event while it runs
+  // makes it save once more when done, so no fibers pile up and no change is passed over.
+  const saving = new Map<ThreadId, Fiber.Fiber<void>>();
+  const again = new Set<ThreadId>();
+  const saveTools = (threadId: ThreadId): Effect.Effect<void> =>
+    deferredTools
+      .save(threadId, {
+        dispatch,
+        read: projections.findThread(threadId).pipe(
+          Effect.map((thread) =>
+            !nukoIsBot(thread, true) || thread.deletedAt !== null
+              ? null
+              : { tools: thread.botConfig.tools, home: thread.botConfig.homeProject },
+          ),
+          Effect.orElseSucceed(() => undefined),
+        ),
+        homeSkills,
+        tell: tools.tell,
+        ...(tools.place === undefined
+          ? {}
+          : { place: (given, home) => tools.place!(threadId, given, home) }),
+      })
+      .pipe(
+        Effect.ignoreCause({ log: true }),
+        Effect.andThen(
+          Effect.suspend(() => (again.delete(threadId) ? saveTools(threadId) : Effect.void)),
+        ),
+      );
   const applyTools = (threadId: ThreadId) =>
-    deferredTools.queued(threadId).length === 0
-      ? Effect.void
-      : deferredTools
-          .save(threadId, {
-            dispatch,
-            read: projections.findThread(threadId).pipe(
-              Effect.map((thread) =>
-                !nukoIsBot(thread, true) || thread.deletedAt !== null
-                  ? null
-                  : { tools: thread.botConfig.tools, home: thread.botConfig.homeProject },
-              ),
-              Effect.orElseSucceed(() => undefined),
-            ),
-            homeSkills,
-            tell: tools.tell,
-            ...(tools.place === undefined
-              ? {}
-              : { place: (given, home) => tools.place!(threadId, given, home) }),
-          })
-          .pipe(
-            Effect.ignoreCause({ log: true }),
-            Effect.forkDetach,
-            Effect.flatMap((fiber) =>
-              Effect.sync(() => {
-                saving.add(fiber);
-                fiber.addObserver(() => saving.delete(fiber));
-              }),
-            ),
-          );
+    Effect.suspend(() => {
+      if (deferredTools.queued(threadId).length === 0) return Effect.void;
+      if (saving.has(threadId)) {
+        again.add(threadId);
+        return Effect.void;
+      }
+      return saveTools(threadId).pipe(
+        Effect.forkDetach,
+        Effect.flatMap((fiber) =>
+          Effect.sync(() => {
+            saving.set(threadId, fiber);
+            fiber.addObserver(() => {
+              if (saving.get(threadId) === fiber) saving.delete(threadId);
+            });
+          }),
+        ),
+      );
+    });
   /** Waits for the tool saves started so far. */
-  const toolSaves = Effect.suspend(() => Fiber.awaitAll([...saving])).pipe(Effect.asVoid);
+  const toolSaves = Effect.suspend(() => Fiber.awaitAll([...saving.values()])).pipe(Effect.asVoid);
   const onRunSettled = (event: MilestoneEvent) =>
     event.type !== "thread.run_settled" || event.threadId === null
       ? Effect.void
