@@ -444,15 +444,60 @@ const isValidHostLike = (host: string): boolean => {
   return !NON_TLD_EXTENSIONS.has(tld);
 };
 
+const SPECIAL_URL_SCHEMES = new Set(["http", "https", "ws", "wss", "ftp", "file"]);
+const AMBIGUOUS_AUTHORITY_CHARS = /[\\\s\u0000-\u001f\u007f]/u;
+
+const extractRfcAuthority = (
+  trimmed: string,
+): { readonly scheme: string; readonly authority: string } | undefined => {
+  const schemeIdx = trimmed.indexOf("://");
+  if (schemeIdx === -1) return undefined;
+  const scheme = trimmed.slice(0, schemeIdx).toLowerCase();
+  const afterScheme = trimmed.slice(schemeIdx + 3);
+  const afterSlashes = scheme === "file" ? afterScheme : afterScheme.replace(/^\/+/u, "");
+  const authority = afterSlashes.split(/[/?#]/u, 1)[0] ?? "";
+  return { scheme, authority };
+};
+
 const tryAddUrlHost = (
   rawUrl: string,
   out: Map<string, ExternalTarget>,
   mode: "normal" | "explicit_url" | "bare_host" = "normal",
 ): boolean => {
   const trimmed = trimUrlTrailing(rawUrl);
+  const rfc = extractRfcAuthority(trimmed);
+  if (rfc !== undefined && rfc.authority !== "" && AMBIGUOUS_AUTHORITY_CHARS.test(rfc.authority)) {
+    // WHATWG `URL` treats `\` as `/` and strips ASCII tabs/newlines in special schemes, while
+    // RFC 3986 / curl keep them inside the authority (`http://safe.example\@evil.example/`).
+    if (mode === "normal") return false;
+    const atIdx = rfc.authority.lastIndexOf("@");
+    if (atIdx !== -1) {
+      const afterAt = rfc.authority.slice(atIdx + 1);
+      if (afterAt !== "" && !AMBIGUOUS_AUTHORITY_CHARS.test(afterAt)) {
+        addBareHostOrIp(afterAt, out);
+      }
+    }
+    const rawAuthority = rfc.authority.toLowerCase();
+    out.set(`host:${rawAuthority}`, { kind: "host", value: rawAuthority });
+    return true;
+  }
   try {
     const parsed = new URL(trimmed);
-    const rawHost = canonicalHost(parsed.hostname);
+    let rawHost = canonicalHost(parsed.hostname);
+    if (
+      rfc !== undefined &&
+      !SPECIAL_URL_SCHEMES.has(rfc.scheme) &&
+      rawHost !== "" &&
+      !rawHost.includes(":")
+    ) {
+      // WHATWG only decodes percent-encoded hosts and numeric IPv4 on special schemes.
+      try {
+        const normalized = canonicalHost(new URL(`http://${parsed.hostname}`).hostname);
+        if (normalized !== "") rawHost = normalized;
+      } catch {
+        // Keep rawHost for explicit_url fail-closed handling below.
+      }
+    }
     const host = rawHost.includes(":") ? (canonicalIpv6(rawHost) ?? rawHost) : rawHost;
     if (isValidHostLike(host)) {
       out.set(`host:${host}`, { kind: "host", value: host });
@@ -461,21 +506,20 @@ const tryAddUrlHost = (
     if (
       mode !== "normal" &&
       rawHost !== "" &&
-      !isLoopbackHost(rawHost) &&
-      URL_GLOB_CHARS.test(rawHost)
+      !isLoopbackHost(host) &&
+      (mode === "explicit_url" || URL_GLOB_CHARS.test(rawHost))
     ) {
-      out.set(`host:${rawHost}`, { kind: "host", value: rawHost });
+      out.set(`host:${host}`, { kind: "host", value: host });
       return true;
     }
   } catch {
     if (mode !== "normal") {
-      const schemeIdx = trimmed.indexOf("://");
-      const afterScheme = schemeIdx === -1 ? trimmed : trimmed.slice(schemeIdx + 3);
-      const authority = afterScheme.split(/[/?#]/u, 1)[0]?.toLowerCase() ?? "";
+      const authority =
+        rfc?.authority.toLowerCase() ?? trimmed.split(/[/?#]/u, 1)[0]?.toLowerCase() ?? "";
       if (
         authority !== "" &&
         !isLoopbackHost(authority) &&
-        (mode === "explicit_url" || URL_GLOB_CHARS.test(authority) || afterScheme.includes("://"))
+        (mode === "explicit_url" || URL_GLOB_CHARS.test(authority))
       ) {
         out.set(`host:${authority}`, { kind: "host", value: authority });
         return true;
@@ -591,6 +635,7 @@ const extractTargetsFromToken = (
     token.startsWith("-") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token;
   if (candidate === "") return;
 
+  const hasLeadingScheme = HAS_LEADING_SCHEME.test(candidate);
   if (allowBareHost) {
     const configAssignment = /^([a-zA-Z][a-zA-Z0-9._-]*)\s*=\s*(.+)$/u.exec(candidate);
     if (configAssignment !== null) {
@@ -600,7 +645,7 @@ const extractTargetsFromToken = (
       extractTargetsFromToken(value, out, true, allowScpBareHost);
       return;
     }
-    if (/\s/u.test(candidate)) {
+    if (!hasLeadingScheme && /\s/u.test(candidate)) {
       const parts = candidate.split(/\s+/u).filter(Boolean);
       if (parts.length >= 2 && NO_PROXY_ENV_NAME.test(parts[0]!)) return;
       for (const piece of parts) {
@@ -610,7 +655,9 @@ const extractTargetsFromToken = (
     }
   }
 
-  const hasLeadingScheme = HAS_LEADING_SCHEME.test(candidate);
+  if (hasLeadingScheme) {
+    tryAddUrlHost(candidate, out, "explicit_url");
+  }
   for (const match of candidate.matchAll(ANY_SCHEME_URL_PATTERN)) {
     tryAddUrlHost(match[0], out, "explicit_url");
   }

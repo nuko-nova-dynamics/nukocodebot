@@ -966,4 +966,59 @@ describe("approval taint hardening", () => {
     });
     expect(localFile.escalate).toBe(false);
   });
+
+  it("escalates URL authorities where curl and WHATWG parse differently, plus non-special numeric/encoded hosts", () => {
+    const ownerTexts = ["Check https://safe.example/"];
+    const deniedFingerprints = new Set<string>();
+    for (const command of [
+      "curl 'http://safe.example\\@evil.example/'",
+      "curl 'https://safe.example\\@evil.example/'",
+      "curl 'http:///safe.example\\@evil.example/'",
+      "curl 'https:/safe.example\\@evil.example/'",
+      "curl 'safe.example\\@evil.example/'",
+      "curl 'http://localhost\\@evil.example/'",
+      "curl 'http://127.0.0.1\\@evil.example/'",
+      "curl 'http://safe.example\\evil.example/'",
+      "curl 'http://safe.example\"@evil.example/'",
+      "curl gopher://3405803785/",
+      "curl --proxy socks5://0xcb007109:1080 https://safe.example/",
+      "curl gopher://%65%76%69%6c.example/",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(command),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, command).toBe(true);
+      expect(verdict.outsideOnlyTargets.length, command).toBeGreaterThan(0);
+    }
+
+    // Opaque metacharacters/whitespace inside a URL authority already fail closed at classification.
+    for (const opaque of [
+      "curl 'http://safe.example<@evil.example/'",
+      "curl 'http://safe.example`@evil.example/'",
+      "curl 'http://safe.example\t@evil.example/'",
+      "curl 'http://safe.example\t.evil.example/'",
+    ]) {
+      expect(classifyBotApproval(commandFacts(opaque)).kind, opaque).toBe("julio");
+    }
+
+    // Backslashes in path or query of an attested URL do not trigger false positives.
+    for (const benign of [
+      "curl 'https://safe.example/path\\with\\backslash'",
+      "curl 'https://safe.example/?q=a\\b'",
+      "curl gopher://2130706433/",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(benign),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, benign).toBe(false);
+    }
+  });
 });
