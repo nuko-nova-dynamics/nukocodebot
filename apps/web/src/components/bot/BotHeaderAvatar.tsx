@@ -3,6 +3,7 @@ import { botAvatarFor } from "@t3tools/client-runtime/state/bot-avatar";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { NukoBotChatStyles } from "~/nuko/botUi/NukoBotChat";
+import { NukoDesktopPresence } from "~/nuko/botUi/NukoDesktopPresence"; // nuko:
 import { useQuietThreadShell } from "~/state/entities";
 import { BotAvatar } from "./BotAvatar";
 import { resolveBotStatus } from "./botStatus";
@@ -18,6 +19,9 @@ export function BotHeaderAvatar(props: { threadRef: ScopedThreadRef }) {
   return (
     <span className="mr-2 shrink-0">
       <NukoBotChatStyles color={botAvatarFor(bot.id, bot.botConfig?.avatar).color} bot={bot} />
+      {bot.botConfig?.standbyOf === undefined ? (
+        <NukoDesktopPresence threadRef={props.threadRef} />
+      ) : null}
       <BotAvatar
         threadId={bot.id}
         choice={bot.botConfig?.avatar}
