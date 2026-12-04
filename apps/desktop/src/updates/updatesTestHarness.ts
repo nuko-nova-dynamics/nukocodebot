@@ -124,6 +124,11 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
 
   const layerPowerMonitor = Layer.mock(ElectronPowerMonitor.ElectronPowerMonitor, {
     getSystemIdleTime: Effect.sync(() => idleSeconds),
+    onSimpleEvent: (eventName, listener) =>
+      Effect.acquireRelease(
+        Effect.sync(() => addListener(eventName, listener)),
+        () => Effect.sync(() => removeListener(eventName, listener)),
+      ),
   });
 
   const layerWindow = Layer.succeed(ElectronWindow.ElectronWindow, {
@@ -307,6 +312,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     Layer.provide(layerFileSystem),
     Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
     Layer.provideMerge(layerUpdater),
+    Layer.provideMerge(layerPowerMonitor),
     Layer.provideMerge(layerWindow),
     Layer.provideMerge(layerPowerMonitor),
     Layer.provideMerge(layerBackend),
