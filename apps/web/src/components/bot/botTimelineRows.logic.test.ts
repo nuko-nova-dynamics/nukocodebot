@@ -222,6 +222,89 @@ describe("deriveBotTimelineRows", () => {
     expect(presenceOf(approval)?.presence).toEqual({ kind: "waiting" });
   });
 
+  it("keeps an answer that the user's next message joined the turn after (#308)", () => {
+    const answered: TimelineEntry[] = [
+      message("setup", "user", 0),
+      message("ask", "user", 1),
+      work("search", 2, {}),
+      message("steer", "user", 3),
+      message("narration", "assistant", 4, "Checking the Bot's memory."),
+      work("recall", 5, {}),
+      message("steer-2", "user", 6),
+      work("thought", 7, { itemType: "reasoning", tone: "thinking" }),
+      message("answer", "assistant", 8, "Not really. Miami Web AI only covers client work."),
+      message("quote", "user", 9),
+      work("history", 10, {}),
+    ];
+    // Once the turn ends with its last reply, both answers show; narration a tool call followed
+    // stays out.
+    const settled = chatRows({
+      timelineEntries: [...answered, message("reply", "assistant", 11, "Sorry about that.")],
+      isWorking: false,
+    });
+    expect(settled.map((row) => row.id)).toEqual([
+      "ask",
+      "steer",
+      "steer-2",
+      "answer",
+      "quote",
+      "reply",
+    ]);
+
+    // The answer shows while the turn goes on, and the presence row does not repeat it.
+    const live = deriveBotTimelineRows({ timelineEntries: answered, ...running });
+    expect(live.map((row) => row.id)).toEqual([
+      "ask",
+      "steer",
+      "steer-2",
+      "answer",
+      "quote",
+      "bot-presence",
+    ]);
+    expect(presenceOf(live)?.presence).toEqual({ kind: "working", action: "history" });
+  });
+
+  it("finds no answers in a turn an internal prompt started, though the window takes it for setup", () => {
+    const flush = message("flush", "user", 0, "Save what matters before compaction.");
+    if (flush.kind !== "message") throw new Error("flush is a message");
+    const rows = chatRows({
+      timelineEntries: [
+        { ...flush, message: { ...flush.message, createdBy: "agent" } },
+        message("flushed", "assistant", 1, "FLUSHED"),
+        message("steer", "user", 2),
+        message("answer", "assistant", 3, "Here you go."),
+      ],
+      isWorking: false,
+    });
+    expect(rows.map((row) => row.id)).toEqual(["steer", "answer"]);
+  });
+
+  it("reads streaming, cut-off and commentary text from the timeline as narration", () => {
+    const narration = message("narration", "assistant", 2, "Checking the inbox.");
+    if (narration.kind !== "message") throw new Error("narration is a message");
+    const streaming = { ...narration, message: { ...narration.message, streaming: true } };
+    const commentary = {
+      ...narration,
+      projectedItem: { item: { type: "assistant_message", phase: "commentary" } } as never,
+    };
+    const cutOff = {
+      ...narration,
+      projectedItem: { item: { type: "assistant_message", status: "interrupted" } } as never,
+    };
+    for (const text of [streaming, cutOff, commentary]) {
+      const rows = deriveBotTimelineRows({
+        timelineEntries: [
+          message("setup", "user", 0),
+          message("ask", "user", 1),
+          text,
+          message("steer", "user", 3),
+        ],
+        ...running,
+      });
+      expect(rows.map((row) => row.id)).toEqual(["ask", "steer", "bot-presence"]);
+    }
+  });
+
   it("keeps a private turn's presence row idle", () => {
     const wakeRun = RunId.make("turn-2");
     const rows = deriveBotTimelineRows({

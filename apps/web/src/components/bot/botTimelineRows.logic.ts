@@ -14,6 +14,7 @@ import { nukoBotRunSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
 import { nukoAddRoutineRun } from "~/nuko/botUi/routineRunRows.logic"; // nuko:
 import {
   nukoBotPresence,
+  nukoBotReplies,
   nukoMessageTurnItemId,
 } from "@t3tools/client-runtime/nuko/bot-transcript"; // nuko:
 
@@ -51,9 +52,24 @@ export function deriveBotTimelineRows(
     ? deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null)
     : null;
   const rules = botChatRules(
-    input.timelineEntries.flatMap((entry) =>
-      entry.kind === "message" ? [chatSender(entry.message)] : [],
-    ),
+    input.timelineEntries.flatMap((entry): BotChatEntry[] => {
+      if (entry.kind === "message") {
+        const item = entry.projectedItem?.item;
+        const reply = item?.type === "assistant_message" ? item : undefined;
+        return [
+          {
+            ...chatSender(entry.message),
+            status: item?.status,
+            phase: reply?.phase,
+            delivery: reply?.delivery,
+          },
+        ];
+      }
+      const quiet =
+        entry.kind === "work" &&
+        (entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list");
+      return quiet ? [] : [{ role: "work" }];
+    }),
     greeting !== null,
     knownChatRunIds,
   );
@@ -159,36 +175,48 @@ export interface BotChatLine {
   readonly scheduledTaskId?: string | undefined;
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
+  readonly inputIntent?: string | undefined;
+  readonly streaming?: boolean;
+  readonly status?: string | undefined;
+  readonly phase?: string | undefined;
+  readonly delivery?: string | undefined;
 }
 
+/** A message, or anything else the Bot did except thinking and plan updates. */
+export type BotChatEntry = BotChatLine | { readonly role: "work" };
+
 /**
- * Which replies the Bot's chat shows: a turn's final reply with words, only for turns the user or
- * another agent started or joined (and the setup prompt's). Turns the user did not start answer
- * only through `send_to_user`. The Library reads links with the same rules. `knownChatRunIds`
- * adds the chat runs of messages above the loaded lines.
+ * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
+ * agent started or joined (and the setup prompt's); a turn's last reply waits for it to end. The
+ * Library uses the same rules. `knownChatRunIds` adds chat runs of messages above the loaded lines.
  */
 export function botChatRules(
-  lines: ReadonlyArray<BotChatLine>,
+  lines: ReadonlyArray<BotChatEntry>,
   greets: boolean,
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
 ) {
   // The setup prompt is the thread's first message, so a window that opens on a routine's prompt
   // starts after it and holds none.
-  const firstUserLine = lines.find((line) => line.role === "user");
+  const firstUserLine = lines.find((line): line is BotChatLine => line.role === "user");
   const setupPromptId =
     greets || firstUserLine?.scheduledTaskId !== undefined ? undefined : firstUserLine?.id;
-  // A turn's reply is its last message with text: models often end on an empty one after tools.
-  const lastReplyByRun = new Map<string, string>();
   const chatRunIds = new Set<string>(knownChatRunIds);
+  const chatInputIds = new Set<string>();
   for (const line of lines) {
-    if (line.role === "assistant" && line.text.trim() !== "") {
-      lastReplyByRun.set(line.runId ?? line.id, line.id);
-    }
-    if (line.role === "user" && line.runId !== null) {
-      if (line.id === setupPromptId || isBotChatMessage(line)) chatRunIds.add(line.runId);
+    if (line.role !== "user") continue;
+    // The setup prompt is found by position, which a window that starts later gets wrong.
+    if (isBotChatMessage(line)) chatInputIds.add(line.id);
+    if (line.runId !== null && (line.id === setupPromptId || isBotChatMessage(line))) {
+      chatRunIds.add(line.runId);
     }
   }
-  return { setupPromptId, finalReplyIds: new Set(lastReplyByRun.values()), chatRunIds };
+  const replies = nukoBotReplies(lines, chatInputIds);
+  return {
+    setupPromptId,
+    finalReplyIds: replies.last,
+    answeredReplyIds: replies.answered,
+    chatRunIds,
+  };
 }
 
 /** Whether the chat shows this assistant message as the Bot's reply. */
@@ -197,11 +225,10 @@ export function botChatShowsReply(
   rules: ReturnType<typeof botChatRules>,
   activeRunId: string | null,
 ): boolean {
+  if (line.runId === null || !rules.chatRunIds.has(line.runId)) return false;
   return (
-    rules.finalReplyIds.has(line.id) &&
-    line.runId !== null &&
-    line.runId !== activeRunId &&
-    rules.chatRunIds.has(line.runId)
+    rules.answeredReplyIds.has(line.id) ||
+    (rules.finalReplyIds.has(line.id) && line.runId !== activeRunId)
   );
 }
 
@@ -335,7 +362,10 @@ function replyIsStreaming(entries: ReadonlyArray<TimelineEntry>, activeRunId: st
   );
 }
 
-/** The last line of the running turn's latest progress message, as plain text. */
+/**
+ * The last line of the running turn's latest progress message, as plain text. Text from before
+ * the user's latest message is an answer the chat shows, not progress.
+ */
 function progressLine(
   entries: ReadonlyArray<TimelineEntry>,
   activeRunId: string | null,
@@ -343,11 +373,10 @@ function progressLine(
   const progress = entries.findLast(
     (entry) =>
       entry.kind === "message" &&
-      entry.message.role === "assistant" &&
       entry.message.runId === activeRunId &&
-      entry.message.text.trim() !== "",
+      (entry.message.role === "user" || entry.message.text.trim() !== ""),
   );
-  if (progress?.kind !== "message") return undefined;
+  if (progress?.kind !== "message" || progress.message.role !== "assistant") return undefined;
   return progress.message.text
     .trim()
     .split("\n")

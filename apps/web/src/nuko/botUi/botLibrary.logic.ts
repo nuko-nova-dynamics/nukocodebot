@@ -3,7 +3,7 @@ import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
 import {
-  type BotChatLine,
+  type BotChatEntry,
   botChatRules,
   botChatShowsReply,
 } from "~/components/bot/botTimelineRows.logic";
@@ -43,8 +43,18 @@ export function nukoBotLibrarySources(
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   chatRunIds?: ReadonlySet<string>,
 ): NukoLibrarySource[] {
-  const lines: BotChatLine[] = [];
+  // As in both chats, a card's answer that joined the card's own turn is folded into the card.
+  const foldedAnswerRunIds = new Map<string, string | null>();
   for (const { item } of items) {
+    if (item.type === "user_input_request" && item.questionAnswer) {
+      foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
+    }
+  }
+  const lines: BotChatEntry[] = [];
+  for (const { item } of items) {
+    if (item.type === "user_message" && foldedAnswerRunIds.get(item.messageId) === item.runId) {
+      continue;
+    }
     if (item.type === "user_message") {
       lines.push({
         id: item.messageId,
@@ -55,15 +65,26 @@ export function nukoBotLibrarySources(
         scheduledTaskId: item.scheduledTaskId,
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
+        inputIntent: item.inputIntent,
       });
-    } else if (item.type === "assistant_message" && !item.streaming) {
+    } else if (item.type === "assistant_message") {
       lines.push({
         id: item.messageId,
         role: "assistant",
         runId: item.runId,
         text: item.text,
         createdBy: "agent",
+        streaming: item.streaming,
+        status: item.status,
+        phase: item.phase,
+        delivery: item.delivery,
       });
+    } else if (
+      item.type !== "reasoning" &&
+      item.type !== "todo_list" &&
+      item.type !== "checkpoint"
+    ) {
+      lines.push({ role: "work" });
     }
   }
   const rules = botChatRules(lines, greets, chatRunIds);
