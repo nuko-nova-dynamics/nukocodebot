@@ -226,6 +226,8 @@ export interface CardServer {
   readonly card: (questionId: string) => Effect.Effect<CardView>;
   /** How many of the Bot's cards Needs you lists. */
   readonly needsYou: Effect.Effect<number>;
+  /** Julio queues an ordinary message behind the running turn. */
+  readonly queueMessage: (text: string) => Effect.Effect<void>;
   /** Julio's message starts a turn; resolves once the provider took it. */
   readonly startTurn: (text: string) => Effect.Effect<void>;
   /** A turn starts and the provider never takes its prompt. */
@@ -430,6 +432,23 @@ export const withCardServer = <A, E>(
         ),
         Effect.orDie,
       ),
+      queueMessage: (text) =>
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(
+              `command:question-cards:queued:${input.restarted}:${(sent += 1)}`,
+            ),
+            threadId: cardBotId,
+            messageId: MessageId.make(`message:question-cards:queued:${input.restarted}:${sent}`),
+            text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            explicitQueue: true,
+          })
+          .pipe(Effect.asVoid, Effect.orDie),
       startTurn: (text) =>
         until(
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",

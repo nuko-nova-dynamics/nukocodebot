@@ -44,6 +44,18 @@ function setChoice(key: string, choice: NukoAnswerChoice) {
   choices.set(key, choice);
   for (const listener of listeners) listener();
 }
+// Per Bot chat: the card the Answering line named when Julio last typed. Send answers a card only
+// if it is still that one, so words typed for a card answered elsewhere never answer the next.
+const typedFor = new Map<string, string | null>();
+
+/** Records which card the Answering line named as Julio types in this Bot's message box. */
+export function nukoNoteAnswerTyping(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  questionId: string | null,
+) {
+  typedFor.set(scopedThreadKey(environmentId, threadId), questionId);
+}
 
 function OptionRow(props: {
   readonly letter: string;
@@ -351,6 +363,8 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
     const draft = getComposerDraftSnapshot(draftKey);
     const text = draft.text.trim();
     if (
+      // Typed while the line named another card: the words go out as an ordinary message.
+      typedFor.get(scopedThreadKey(environmentId, threadId)) !== questionId ||
       text === "" ||
       text.startsWith("/") ||
       text.length > NUKO_BOT_QUESTION_ANSWER_MAX_CHARS ||

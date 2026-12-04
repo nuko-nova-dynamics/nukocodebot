@@ -360,6 +360,7 @@ import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko
 import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import {
+  nukoAnswerTypedFor,
   NukoComposerQuestionCards,
   nukoSendAsAnswer,
   useNukoAnswerBanner,
@@ -3373,6 +3374,7 @@ export default function ChatView(props: ChatViewProps) {
           promptRef,
           composerRef,
           answer: nukoAnswerByText,
+          typedFor: (questionId) => nukoAnswerTypedFor(environmentId, threadId, questionId),
           send: () => onSend(...args),
           event: args[0],
         }),

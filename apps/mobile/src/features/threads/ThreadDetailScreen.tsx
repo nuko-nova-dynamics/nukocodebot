@@ -244,6 +244,7 @@ import { nukoComposerPlaceholder, nukoQuestionPlaceholder } from "../nuko/chat/n
 import {
   NukoAnswerLine,
   NukoComposerQuestionCards,
+  nukoNoteAnswerTyping,
   useNukoAnswerFromComposer,
   useNukoAnswerTarget,
 } from "../nuko/botChat/NukoQuestionCard"; // nuko:
@@ -2130,7 +2131,15 @@ function ThreadDetailBody(
                               }
                         }
                         bottomInset={composerBottomInset}
-                        onChangeDraftMessage={props.onChangeDraftMessage}
+                        onChangeDraftMessage={(value) => {
+                          // nuko: which card these words were typed for
+                          nukoNoteAnswerTyping(
+                            props.environmentId,
+                            props.selectedThread.id,
+                            nukoAnswerTarget?.questionId ?? null,
+                          );
+                          props.onChangeDraftMessage(value);
+                        }}
                         onPickDraftMedia={props.onPickDraftMedia}
                         onPickDraftFiles={props.onPickDraftFiles}
                         onNativePasteImages={props.onNativePasteImages}

@@ -96,6 +96,9 @@ export interface NukoStoredQuestion extends NukoAskedQuestion {
   /** When this attempt's wait began, in epoch milliseconds. */
   readonly deliverySince: number;
   readonly askedRunId: string | null;
+  readonly anchor: "timeline" | "composer" | null;
+  /** Julio pressed Send again: a held answer starts whatever ran before it. */
+  readonly startRequested: boolean;
 }
 
 /** A Bot keeps at most this many question cards open; Julio answers before it asks more. */
@@ -165,7 +168,7 @@ export class NukoBotChat extends Context.Service<
     readonly questionsWaiting: Stream.Stream<ReadonlyArray<NukoQuestionsWaiting>, NukoBotChatError>;
     /** The stored state `questions.ts` delivers answers from; nothing else writes delivery. */
     readonly delivery: {
-      /** Answers not delivered yet, failed ones included, and cards with no known place. */
+      /** Answers not delivered yet, failed ones included, and cards whose place may change. */
       readonly work: Effect.Effect<
         {
           readonly answers: ReadonlyArray<NukoStoredQuestion>;
@@ -345,6 +348,8 @@ const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   attempt: row.delivery_attempt,
   deliverySince: Date.parse(row.delivery_since ?? row.answered_at ?? row.created_at),
   askedRunId: row.asked_run_id,
+  anchor: row.anchor,
+  startRequested: row.start_requested === 1,
 });
 
 const saveOf = (row: SaveRow): NukoMemorySave => ({

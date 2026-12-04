@@ -32,7 +32,7 @@ import {
 import { botChatEnvironment } from "../botUi/state";
 import { isQuietRoutineRun } from "../routines/routineNotifications";
 import { routineEnvironment } from "../routines/state";
-import { nukoApprovalRowsToAnnounce } from "./needsYouNotifications.logic";
+import { nukoApprovalRowsToAnnounce, nukoNewQuestionCards } from "./needsYouNotifications.logic";
 
 const approvalKey = (approval: NukoRoutineApproval) => `${approval.taskId}:${approval.requestedAt}`;
 
@@ -164,22 +164,16 @@ function watchEnvironment(
         });
     }
   };
-  // Cards already open when the list first arrives were there before this app started.
-  let knownCards: Set<string> | null = null;
+  let seenCards: Map<string, string> | null = null;
   const onQuestions = (
     result: AsyncResult.AsyncResult<ReadonlyArray<NukoQuestionsWaiting>, unknown>,
   ) => {
     const data = AsyncResult.getOrElse(result, () => null);
     if (data === null) return;
-    const newest = data.flatMap((bot) => (bot.newest === null ? [] : [{ bot, card: bot.newest }]));
-    if (knownCards === null) {
-      knownCards = new Set(newest.map(({ card }) => card.questionId));
-      return;
-    }
-    for (const { bot: waiting, card } of newest) {
-      if (knownCards.has(card.questionId)) continue;
-      knownCards.add(card.questionId);
-      const bot = botOf(waiting.threadId);
+    const first = seenCards === null;
+    seenCards ??= new Map();
+    for (const { botThreadId, card } of nukoNewQuestionCards(data, seenCards, first)) {
+      const bot = botOf(botThreadId);
       if (!nukoIsBot(bot)) continue;
       const level = nukoNotifyDecision({
         settings: bot.botConfig.notifications,

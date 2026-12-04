@@ -8633,7 +8633,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.creationSource === "web" || command.creationSource === "mobile") &&
       command.scheduledTaskId === undefined;
     const heldRunsToRelease =
-      sentByUserFromClient && startsOrQueuesRun && !worktreeSetupUnresolved
+      sentByUserFromClient &&
+      startsOrQueuesRun &&
+      !worktreeSetupUnresolved &&
+      // nuko: a card's answer can be sent long after the tap, such as after a restart
+      !nukoIsQuestionAnswerMessage(command.messageId)
         ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
         : [];
     const releasedAt = yield* DateTime.now;
@@ -17400,7 +17404,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         const now = yield* DateTime.now;
-        const queued = projection.runs.filter((run) => run.status === "queued");
+        // nuko: starting a card's answer releases that answer, not the messages held for review.
+        const queued = projection.runs.filter(
+          (run) =>
+            run.status === "queued" &&
+            (selectedRun === undefined ||
+              !nukoIsQuestionAnswerMessage(selectedRun.userMessageId) ||
+              run.id === selectedRun.id),
+        );
         for (const run of queued) {
           yield* emit(
             events,

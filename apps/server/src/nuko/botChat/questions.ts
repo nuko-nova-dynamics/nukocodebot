@@ -15,6 +15,7 @@ import {
 import { nukoOptionLetter } from "@t3tools/shared/nuko/chatCards";
 import { nukoChatEventFromToolItem } from "@t3tools/shared/nuko/chatEvent";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -167,7 +168,23 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     });
   };
 
-  /** A held message on an idle Bot starts, unless something else is about to run or Julio stopped it. */
+  /** The Bot's running turn, if any, and the turn that ran last. */
+  const turns = Effect.fn("Nuko.questionDelivery.turns")(function* (threadId: ThreadId) {
+    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+      runStatuses: ACTIVE,
+      includeLatestExecutedRun: true,
+    });
+    const latest = latestExecutedRun(runs);
+    return {
+      busy: runs.some((run) => ACTIVE.includes(run.status)),
+      latest,
+      // Restart recovery runs the cut turn first; an answer started before it would make the
+      // continuation see a newer turn and skip the cut work.
+      continuing: latest !== null && (yield* deps.continuationPending(latest.id)),
+    };
+  });
+
+  /** A held message on an idle Bot starts, unless the Bot's backup model or Julio has the queue. */
   const mayStart = Effect.fn("Nuko.questionDelivery.mayStart")(function* (
     threadId: ThreadId,
     latest: OrchestrationV2Run | null,
@@ -175,14 +192,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     if (latest === null) return true;
     // A failed turn holds the queue for the Bot's backup model or for Julio.
     if (latest.status === "failed") return false;
-    if (yield* projections.hasRunInterruptRequest(threadId, latest.id)) return false;
-    return !(yield* deps.continuationPending(latest.id));
+    return !(yield* projections.hasRunInterruptRequest(threadId, latest.id));
   });
 
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (
     question: NukoStoredQuestion,
-    /** Julio pressed Send again. */
-    asked = false,
   ) {
     if (question.delivery === null || question.delivery === "delivered") return;
     const live = question.delivery !== "failed";
@@ -194,6 +208,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     let seen = yield* see(question);
     if (seen.kind === "missing" && question.delivery === "pending") {
       if (question.answer === null) return yield* fail;
+      if ((yield* turns(question.botThreadId)).continuing) {
+        return overdue ? yield* fail : undefined;
+      }
       const sent = yield* Effect.exit(send(question, question.answer));
       seen = yield* see(question);
       // Refused: the same command would be refused again. Unknown (the send died): the next look
@@ -217,16 +234,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       case "queued": {
         if (!live) return;
         yield* chat.delivery.move(question, ["pending"], "sent");
-        const { runs } = yield* projections.getThreadRecords(question.botThreadId, ["runs"], {
-          runStatuses: ACTIVE,
-          includeLatestExecutedRun: true,
-        });
-        // Behind a running turn: that turn's end, or the restart that cuts it, is the next look.
-        if (runs.some((run) => ACTIVE.includes(run.status))) return;
+        const bot = yield* turns(question.botThreadId);
+        // Behind a running turn or a continuation: its end, or the restart that cuts it, is the
+        // next look.
+        if (bot.busy || bot.continuing) return overdue ? yield* fail : undefined;
         const start =
-          asked ||
-          (seen.run.queueHeld === true &&
-            (yield* mayStart(question.botThreadId, latestExecutedRun(runs))));
+          seen.run.queueHeld === true &&
+          // Send again asks for the held answer whatever ran before it.
+          (question.startRequested || (yield* mayStart(question.botThreadId, bot.latest)));
         if (!start) return overdue ? yield* fail : undefined;
         const started = yield* Effect.exit(
           dispatch({
@@ -261,6 +276,13 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const runId = RunId.make(question.askedRunId);
     // The run first: once it ended, a result it saved is already there to find.
     const run = yield* projections.getRun(threadId, runId);
+    // A rewind past the asking turn hides its result, so an open card moves above the composer.
+    if (question.anchor === "timeline") {
+      if (run === undefined || run.status === "rolled_back") {
+        yield* chat.delivery.place(question, "composer");
+      }
+      return;
+    }
     const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
       turnItemRunId: runId,
       turnItemTypes: ["dynamic_tool"],
@@ -268,7 +290,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     });
     const drawn = turnItems.some((item) => {
       if (item.type !== "dynamic_tool") return false;
-      const event = nukoChatEventFromToolItem(item);
+      // Stored results are raw MCP results; clients read the compacted copy, and so does this.
+      const event = nukoChatEventFromToolItem({
+        toolName: item.toolName,
+        output: compactDynamicToolOutput(item.output, item.toolName),
+      });
       return event?.kind === "question" && event.questionId === question.questionId;
     });
     if (drawn) return yield* chat.delivery.place(question, "timeline");
@@ -337,7 +363,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
           seen.kind === "missing" || seen.kind === "dead" ? question.attempt + 1 : question.attempt;
         yield* chat.delivery.rearm(question, next);
         const armed = yield* chat.delivery.find(input.questionId);
-        if (armed !== null) yield* quietly(deliver(armed, true), armed.questionId);
+        if (armed !== null) yield* quietly(deliver(armed), armed.questionId);
         watched = new Set([...watched, input.threadId]);
       }
       const state = yield* chat.questionState(input.questionId);

@@ -207,6 +207,76 @@ it.live("answer queued behind a turn the restart continues: it runs after the co
   ),
 );
 
+// Codex round 1 on the rework: starting the answer released Julio's other held messages too.
+it.live("answer and Julio's own message held after a restart: only the answer runs", () =>
+  acrossRestart(
+    (server) =>
+      Effect.gen(function* () {
+        yield* server.startTurn("Look into the backlog.");
+        const questionId = yield* server.ask(question);
+        yield* server.answer(questionId, { option: 0 });
+        yield* server.queueMessage("And check the CI logs.");
+        return questionId;
+      }),
+    (server, provider, questionId) =>
+      Effect.gen(function* () {
+        yield* server.until(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          server.look,
+        );
+        yield* server.finishTurn;
+        yield* server.look;
+        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
+        assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
+        // Julio's own message waits for him to resume the queue.
+        assert.isFalse(provider.received.some((text) => text.startsWith("And check the CI logs.")));
+        const held = (yield* server.projection).runs.filter((run) => run.status === "queued");
+        assert.deepStrictEqual(
+          held.map((run) => run.queueHeld),
+          [true],
+        );
+      }),
+  ),
+);
+
+// Codex round 1 on the rework: a saved answer sent at startup displaced the restart continuation.
+it.live(
+  "answer saved, not sent, while the cut turn will continue: the continuation runs first",
+  () =>
+    acrossRestart(
+      (server) =>
+        Effect.gen(function* () {
+          yield* server.startTurn("Look into the backlog.");
+          const questionId = yield* server.ask(question);
+          yield* server.answerThenStopBeforeSend(questionId, { option: 0 });
+          return questionId;
+        }),
+      (server, provider, questionId) =>
+        Effect.gen(function* () {
+          const prompt = answerPrompt(question, { option: 0 });
+          const before = provider.received.length;
+          yield* server.look;
+          assert.strictEqual(answersReceived(provider, prompt), 0);
+          // The continuation starts first.
+          yield* server.until(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+            Effect.void,
+          );
+          assert.strictEqual(provider.received.length, before + 1);
+          assert.strictEqual(answersReceived(provider, prompt), 0);
+          yield* server.finishTurn;
+          yield* server.until(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+            server.look,
+          );
+          yield* server.look;
+          assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
+          assert.strictEqual(answersReceived(provider, prompt), 1);
+        }),
+      { continues: true },
+    ),
+);
+
 it.live("answer's turn starting, session never opened: after the restart it starts again", () =>
   acrossRestart(
     (server, provider) =>

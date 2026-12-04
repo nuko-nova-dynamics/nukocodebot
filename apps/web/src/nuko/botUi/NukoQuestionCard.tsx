@@ -48,6 +48,25 @@ function setChoice(key: string, choice: NukoAnswerChoice) {
   choices.set(key, choice);
   for (const listener of listeners) listener();
 }
+// Per Bot chat: the card the Answering bar named when Julio last typed. Send answers a card only
+// if it is still that one, so words typed for a card answered elsewhere never answer the next.
+const typedFor = new Map<string, string | null>();
+
+/** Whether Julio last typed in this Bot's composer while the bar named this card. */
+export const nukoAnswerTypedFor = (
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  questionId: string,
+) => typedFor.get(choiceKey(environmentId, threadId)) === questionId;
+
+/** Records which card the bar named as Julio types in this Bot's composer. */
+export function nukoNoteAnswerTyping(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  questionId: string | null,
+) {
+  typedFor.set(choiceKey(environmentId, threadId), questionId);
+}
 
 /** A lettered row: one of the Bot's options, or "Something else". */
 function OptionRow(props: {
@@ -278,7 +297,7 @@ export function NukoComposerQuestionCards(props: {
   const cards = nukoComposerQuestions(state?.questions);
   if (cards.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2 border-t border-border p-4">
+    <div className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto border-t border-border bg-background p-4">
       {cards.map((card) => (
         <QuestionCard
           key={card.questionId}
@@ -355,7 +374,7 @@ export function nukoQuestionPlaceholder(gt: ReturnType<typeof useGT>) {
   })`Type your answer, or talk about something else`;
 }
 
-/** Sends typed words as the answer to a question card; true once the Bot has this answer. */
+/** Sends typed words as the answer to a question card; true once the card holds them. */
 export function useNukoAnswerByText(environmentId: EnvironmentId | null, threadId: ThreadId) {
   const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
   return async (questionId: string, text: string) => {
@@ -381,6 +400,8 @@ export async function nukoSendAsAnswer(input: {
   readonly promptRef: { current: string };
   readonly composerRef: ComposerHandleRef;
   readonly answer: (questionId: string, text: string) => Promise<boolean>;
+  /** Whether Julio typed these words while the bar named this card. */
+  readonly typedFor: (questionId: string) => boolean;
   readonly send: () => Promise<void> | void;
   readonly event: { preventDefault: () => void } | undefined;
 }) {
@@ -399,6 +420,8 @@ export async function nukoSendAsAnswer(input: {
   ) {
     return input.send();
   }
+  // Typed while the bar named another card: the words go out as an ordinary message.
+  if (!input.typedFor(input.questionId)) return input.send();
   input.event?.preventDefault();
   if (!(await input.answer(input.questionId, text))) return;
   // Words typed or context added while the answer was on its way stay for the next message.

@@ -244,6 +244,30 @@ it.effect("an answer held behind a failed turn waits for Julio, then says it did
   }).pipe(Effect.provide(chatLayer())),
 );
 
+// Codex round 1 on the rework: Send again's start lived only in memory.
+it.effect("Send again survives a restart between its write and the start", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = heldWorld({ lastTurn: "failed" });
+    const before = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* before.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* before.reconcile;
+    yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS);
+    yield* before.reconcile;
+    const failed = yield* chat.delivery.find(questionId);
+    assert.strictEqual(failed?.delivery, "failed");
+    // Send again's write lands, and the server stops before it starts the held answer.
+    yield* chat.delivery.rearm(failed!, failed!.attempt);
+    const after = yield* world.deps(chat);
+    yield* after.reconcile;
+    assert.deepStrictEqual(
+      world.dispatched.map((command) => command.type),
+      ["message.dispatch", "queued-run.start"],
+    );
+  }).pipe(Effect.provide(chatLayer())),
+);
+
 it.effect("an answer held on an idle Bot starts by itself", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
@@ -258,6 +282,97 @@ it.effect("an answer held on an idle Bot starts by itself", () =>
     );
     const stored = yield* chat.delivery.find(questionId);
     assert.strictEqual(stored?.answerSource, "mobile");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// The web client showed every card twice: the stored result is the raw MCP result, not the
+// compacted copy clients read, so the server missed the card and drew it above the composer too.
+it.effect("a card whose stored tool result exists stays in the chat, not above the composer", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const runId = RunId.make("run-asked");
+    const drawn = yield* chat
+      .ask({ botThreadId: botId, question, options, runId })
+      .pipe(Effect.map(({ questionId }) => questionId));
+    const lost = yield* chat
+      .ask({ botThreadId: botId, question: "Merge #12?", options, runId })
+      .pipe(Effect.map(({ questionId }) => questionId));
+    const result = {
+      next: "Julio sees the card.",
+      nukoChat: { kind: "question", questionId: drawn, question, options },
+    };
+    const delivery = yield* makeNukoQuestionDelivery({
+      chat,
+      projections: {
+        findThread: () => Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
+        getMessagesById: () => Effect.succeed(new Map() as never),
+        getRun: () => Effect.succeed({ id: runId, status: "completed" } as never),
+        getThreadRecords: () =>
+          Effect.succeed({
+            turnItems: [
+              {
+                type: "dynamic_tool",
+                status: "completed",
+                toolName: "mcp__t3-code__t3_bot_ask",
+                // As the projection stores it.
+                output: {
+                  content: JSON.stringify(result),
+                  structuredContent: result,
+                  _meta: { "io.modelcontextprotocol/serverInfo": { name: "Nuko" } },
+                },
+              },
+            ],
+          } as never),
+        hasRunInterruptRequest: () => Effect.succeed(false),
+      },
+      dispatch: () => Effect.die("nothing to send"),
+      continuationPending: () => Effect.succeed(false),
+    });
+    yield* delivery.reconcile;
+    assert.isFalse((yield* chat.questionState(drawn))?.unanchored);
+    assert.isTrue((yield* chat.questionState(lost))?.unanchored);
+    // Placed once: a later look leaves both where they are.
+    yield* delivery.reconcile;
+    assert.isFalse((yield* chat.questionState(drawn))?.unanchored);
+    assert.isTrue((yield* chat.questionState(lost))?.unanchored);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 1 on the rework: a rewind past the asking turn hid an open card with no way to tap it.
+it.effect("an open card whose asking turn is rewound moves above the composer", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const runId = RunId.make("run-asked");
+    const { questionId } = yield* chat.ask({ botThreadId: botId, question, options, runId });
+    const result = { next: "", nukoChat: { kind: "question", questionId, question, options } };
+    const run = { id: runId, status: "completed" as OrchestrationV2Run["status"] };
+    const delivery = yield* makeNukoQuestionDelivery({
+      chat,
+      projections: {
+        findThread: () => Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
+        getMessagesById: () => Effect.succeed(new Map() as never),
+        getRun: () => Effect.succeed({ ...run } as never),
+        getThreadRecords: () =>
+          Effect.succeed({
+            turnItems: [
+              {
+                type: "dynamic_tool",
+                status: "completed",
+                toolName: "t3_bot_ask",
+                output: { content: JSON.stringify(result), structuredContent: result },
+              },
+            ],
+          } as never),
+        hasRunInterruptRequest: () => Effect.succeed(false),
+      },
+      dispatch: () => Effect.die("nothing to send"),
+      continuationPending: () => Effect.succeed(false),
+    });
+    yield* delivery.reconcile;
+    assert.isFalse((yield* chat.questionState(questionId))?.unanchored);
+    run.status = "rolled_back";
+    yield* delivery.reconcile;
+    assert.isTrue((yield* chat.questionState(questionId))?.unanchored);
   }).pipe(Effect.provide(chatLayer())),
 );
 

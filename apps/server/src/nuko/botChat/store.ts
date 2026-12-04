@@ -242,6 +242,7 @@ const QUESTION_COLUMNS = [
   ["delivery_since", "TEXT"],
   ["asked_run_id", "TEXT"],
   ["anchor", "TEXT"],
+  ["start_requested", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 export type QuestionDelivery = "pending" | "sent" | "delivered" | "failed";
@@ -270,6 +271,8 @@ export interface QuestionRow {
   readonly asked_run_id: string | null;
   /** `timeline`: that tool result exists. `composer`: it never will. Null: not known yet. */
   readonly anchor: "timeline" | "composer" | null;
+  /** Julio pressed Send again: a held answer starts whatever ran before it. */
+  readonly start_requested: number;
 }
 
 export const insertQuestion = (
@@ -361,7 +364,8 @@ export const rearmDeliveryRow = (
 ) =>
   sql<{ question_id: string }>`
     UPDATE nuko_bot_questions
-    SET delivery = 'pending', delivery_attempt = ${input.nextAttempt}, delivery_since = ${input.at}
+    SET delivery = 'pending', delivery_attempt = ${input.nextAttempt}, delivery_since = ${input.at},
+      start_requested = 1
     WHERE question_id = ${input.questionId} AND delivery_attempt = ${input.attempt}
       AND delivery = 'failed'
     RETURNING question_id
@@ -394,9 +398,13 @@ export const listUndeliveredQuestions = (sql: SqlClient.SqlClient) =>
     ORDER BY answered_at ASC
   `;
 
-/** Cards whose place in the chat is not known yet. */
+/** Cards whose place in the chat is not known yet, and open ones a rewind may have hidden. */
 export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
-  sql<QuestionRow>`SELECT * FROM nuko_bot_questions WHERE anchor IS NULL ORDER BY created_at ASC`;
+  sql<QuestionRow>`
+    SELECT * FROM nuko_bot_questions
+    WHERE anchor IS NULL OR (anchor = 'timeline' AND status = 'open')
+    ORDER BY created_at ASC
+  `;
 
 /** Per Bot, the cards that wait on Julio: open ones, and answers that did not reach the Bot. */
 export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>

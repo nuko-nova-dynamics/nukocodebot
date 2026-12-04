@@ -99,7 +99,11 @@ import {
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
 import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
-import { nukoQuestionPlaceholder, useNukoAnswerTarget } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
+import {
+  nukoNoteAnswerTyping,
+  nukoQuestionPlaceholder,
+  useNukoAnswerTarget,
+} from "~/nuko/botUi/NukoQuestionCard"; // nuko:
 import { nukoNotifyComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
@@ -1329,7 +1333,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const isComposerApprovalState = activePendingApproval !== null;
-  const nukoQuestionWaits = useNukoAnswerTarget(environmentId, activeThread) !== null; // nuko:
+  const nukoAnswerTarget = useNukoAnswerTarget(environmentId, activeThread); // nuko: the card typed words answer
+  const nukoQuestionWaits = nukoAnswerTarget !== null; // nuko:
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
   const followUpBehavior = pendingApprovals.some(
@@ -1798,7 +1803,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     fromHistory = false,
   ) => {
     refreshWorkspaceSnapshotOnTyping();
-    if (textChanged) nukoNotifyComposerTyping(activeThreadId); // nuko: the Bot's avatar looks over
+    if (textChanged) {
+      nukoNotifyComposerTyping(activeThreadId); // nuko: the Bot's avatar looks over
+      // nuko: which card these words were typed for
+      if (environmentId !== null && activeThreadId !== null)
+        nukoNoteAnswerTyping(environmentId, activeThreadId, nukoAnswerTarget?.questionId ?? null);
+    }
     const trigger = cursorAdjacentToMention
       ? null
       : detectComposerTrigger(nextPrompt, expandedCursor);
