@@ -52,13 +52,17 @@ export function deriveBotTimelineRows(
     ? deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null)
     : null;
   const rules = botChatRules(
-    input.timelineEntries.flatMap((entry): BotChatEntry[] =>
-      entry.kind === "message"
-        ? [chatSender(entry.message)]
-        : entry.kind === "work" && entry.entry.itemType === "reasoning"
-          ? []
-          : [{ role: "work" as const }],
-    ),
+    input.timelineEntries.flatMap((entry): BotChatEntry[] => {
+      if (entry.kind === "message") {
+        const item = entry.projectedItem?.item;
+        const phase = item?.type === "assistant_message" ? item.phase : undefined;
+        return [{ ...chatSender(entry.message), phase }];
+      }
+      const quiet =
+        entry.kind === "work" &&
+        (entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list");
+      return quiet ? [] : [{ role: "work" }];
+    }),
     greeting !== null,
     knownChatRunIds,
   );
@@ -164,17 +168,17 @@ export interface BotChatLine {
   readonly scheduledTaskId?: string | undefined;
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
+  readonly streaming?: boolean;
+  readonly phase?: string | undefined;
 }
 
-/** A message, or anything else the Bot did except thinking. */
+/** A message, or anything else the Bot did except thinking and plan updates. */
 export type BotChatEntry = BotChatLine | { readonly role: "work" };
 
 /**
- * Which replies the Bot's chat shows: those `nukoBotReplies` picks, only for turns the user or
- * another agent started or joined (and the setup prompt's). A turn's last reply waits for the turn
- * to end; an answer the user's next message followed shows at once. Turns the user did not start
- * answer only through `send_to_user`. The Library reads links with the same rules.
- * `knownChatRunIds` adds the chat runs of messages above the loaded lines.
+ * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another
+ * agent started or joined (and the setup prompt's); a turn's last reply waits for it to end. The
+ * Library uses the same rules. `knownChatRunIds` adds chat runs of messages above the loaded lines.
  */
 export function botChatRules(
   lines: ReadonlyArray<BotChatEntry>,
@@ -187,12 +191,14 @@ export function botChatRules(
   const setupPromptId =
     greets || firstUserLine?.scheduledTaskId !== undefined ? undefined : firstUserLine?.id;
   const chatRunIds = new Set<string>(knownChatRunIds);
+  const chatInputIds = new Set<string>();
   for (const line of lines) {
-    if (line.role === "user" && line.runId !== null) {
-      if (line.id === setupPromptId || isBotChatMessage(line)) chatRunIds.add(line.runId);
+    if (line.role === "user" && (line.id === setupPromptId || isBotChatMessage(line))) {
+      chatInputIds.add(line.id);
+      if (line.runId !== null) chatRunIds.add(line.runId);
     }
   }
-  const replies = nukoBotReplies(lines);
+  const replies = nukoBotReplies(lines, chatInputIds);
   return {
     setupPromptId,
     finalReplyIds: replies.last,

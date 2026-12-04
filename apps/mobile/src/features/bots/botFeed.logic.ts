@@ -120,10 +120,14 @@ function botShowsActivity(activity: ThreadFeedActivity): boolean {
 }
 
 /** The Bot's replies in the feed (see `nukoBotReplies`); thinking is not work. */
-function botReplies(feed: ReadonlyArray<ThreadFeedEntry>) {
+function botReplies(feed: ReadonlyArray<ThreadFeedEntry>, chatInputIds: ReadonlySet<string>) {
   return nukoBotReplies(
     feed.flatMap((entry): NukoBotReplyLine[] => {
-      if (entry.type === "message") return [entry.message];
+      if (entry.type === "message") {
+        const item = entry.message.projectedItem?.item;
+        const phase = item?.type === "assistant_message" ? item.phase : undefined;
+        return [{ ...entry.message, phase }];
+      }
       if (entry.type === "thinking") return [];
       if (
         entry.type === "activity-group" &&
@@ -132,6 +136,7 @@ function botReplies(feed: ReadonlyArray<ThreadFeedEntry>) {
         return [];
       return [{ role: "work" }];
     }),
+    chatInputIds,
   );
 }
 
@@ -396,17 +401,18 @@ export function createBotFeedDeriver() {
         : undefined;
     const running = threadFeedRunIsUnsettled(input.latestRun) && input.latestRun.turnEnded !== true;
     const activeRunId = running ? (input.latestRun?.runId ?? null) : null;
-    const replies = botReplies(feed);
     // Turns the user did not start or join answer only through `send_to_user`.
     const chatRunIds = new Set<string>(input.chatRunIds);
+    const chatInputIds = new Set<string>();
     for (const entry of feed) {
-      if (entry.type !== "message" || entry.message.role !== "user" || !entry.message.runId)
-        continue;
+      if (entry.type !== "message" || entry.message.role !== "user") continue;
       const sender = { ...entry.message, createdBy: entry.message.createdBy ?? "user" };
       if (entry.id === setupPromptId || isBotChatMessage(sender)) {
-        chatRunIds.add(entry.message.runId);
+        chatInputIds.add(entry.message.id);
+        if (entry.message.runId) chatRunIds.add(entry.message.runId);
       }
     }
+    const replies = botReplies(feed, chatInputIds);
     const rows: ThreadFeedEntry[] = input.greeting === null ? [] : [greeting(input.greeting)];
     // nuko: each routine line by the prompt that stands for it until the rows are done.
     const routineLines = new Map<ThreadFeedEntry, NukoRoutineRun>();

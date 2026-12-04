@@ -45,7 +45,7 @@ export function nukoBotStepOf(
 
 /**
  * A Bot thread's entries in order, as far as picking its replies needs them: messages, and
- * `work` for anything else it did except thinking.
+ * `work` for anything else it did except thinking and plan updates.
  */
 export type NukoBotReplyLine =
   | {
@@ -53,35 +53,39 @@ export type NukoBotReplyLine =
       readonly id: string;
       readonly runId: string | null;
       readonly text: string;
+      readonly streaming?: boolean;
+      /** The provider's own label for an assistant message, when it gives one. */
+      readonly phase?: string | undefined;
     }
   | { readonly role: "work" };
 
 /**
- * The Bot's replies among its messages. `last` holds each turn's last message with text (models
- * often end on an empty one after tools). `answered` holds a message with text that the user's
- * next message of the same turn directly follows: a message sent as the Bot finishes an answer
- * joins its turn, so the answer is no longer the turn's last. A tool call between them marks the
- * text as narration instead.
+ * The Bot's replies: each turn's last message with text (`last`), and finished text that the
+ * next message of its turn directly follows, once a chat input opened that turn (`answered`).
+ * A tool call between them, or the provider calling it commentary, makes the text narration.
  */
-export function nukoBotReplies(lines: Iterable<NukoBotReplyLine>): {
-  readonly last: ReadonlySet<string>;
-  readonly answered: ReadonlySet<string>;
-} {
+export function nukoBotReplies(
+  lines: Iterable<NukoBotReplyLine>,
+  /** The messages that make a turn a chat: the user's or another agent's, and the setup prompt. */
+  chatInputIds: ReadonlySet<string>,
+): { readonly last: ReadonlySet<string>; readonly answered: ReadonlySet<string> } {
   const lastByRun = new Map<string, string>();
   const answered = new Set<string>();
-  let latestText: { readonly id: string; readonly runId: string | null } | null = null;
+  // A private turn's text stays private when the user's message joins the turn after it.
+  let chatRunId: string | null = null;
+  let answer: { readonly id: string; readonly runId: string | null } | null = null;
   for (const line of lines) {
     if (line.role === "work") {
-      latestText = null;
+      answer = null;
     } else if (line.role === "assistant") {
       if (line.text.trim() === "") continue;
       lastByRun.set(line.runId ?? line.id, line.id);
-      latestText = line;
+      const finished = line.streaming !== true && line.phase !== "commentary";
+      answer = finished && line.runId !== null && line.runId === chatRunId ? line : null;
     } else if (line.role === "user") {
-      if (latestText !== null && line.runId !== null && latestText.runId === line.runId) {
-        answered.add(latestText.id);
-      }
-      latestText = null;
+      if (answer !== null && line.runId === answer.runId) answered.add(answer.id);
+      answer = null;
+      if (line.runId !== null && chatInputIds.has(line.id)) chatRunId = line.runId;
     }
   }
   return { last: new Set(lastByRun.values()), answered };

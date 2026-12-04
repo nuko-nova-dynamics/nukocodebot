@@ -132,6 +132,20 @@ describe("createBotFeedDeriver", () => {
     const live = createBotFeedDeriver()(answered, { ...settled, latestRun: running });
     expect(live.rows.map((row) => row.id)).toEqual(["ask", "steer", "answer", "quote"]);
     expect(live.presence.presence).toEqual({ kind: "working", action: "history" });
+
+    // A private turn's text stays private when the user's message joins the turn after it.
+    const wakeRun = RunId.make("turn-2");
+    const joined = createBotFeedDeriver()(
+      [
+        ...answered,
+        message("reply", "assistant", 10, "Sorry about that."),
+        message("wake-note", "assistant", 11, "Worker done, nothing for you.", wakeRun),
+        message("join", "user", 12, "join", wakeRun),
+        message("wake-reply", "assistant", 13, "The worker finished.", wakeRun),
+      ],
+      settled,
+    );
+    expect(joined.rows.map((row) => row.id).slice(-3)).toEqual(["reply", "join", "wake-reply"]);
   });
 
   it("shows a notice about the Bot's own tools once, and hides other notices", () => {

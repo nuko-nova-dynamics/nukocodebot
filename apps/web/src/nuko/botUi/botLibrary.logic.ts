@@ -56,17 +56,19 @@ export function nukoBotLibrarySources(
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
       });
-    } else if (item.type === "assistant_message" && !item.streaming) {
+    } else if (item.type === "assistant_message") {
       lines.push({
         id: item.messageId,
         role: "assistant",
         runId: item.runId,
         text: item.text,
         createdBy: "agent",
+        streaming: item.streaming,
+        phase: item.phase,
       });
     } else if (
-      item.type !== "assistant_message" &&
       item.type !== "reasoning" &&
+      item.type !== "todo_list" &&
       item.type !== "checkpoint"
     ) {
       lines.push({ role: "work" });

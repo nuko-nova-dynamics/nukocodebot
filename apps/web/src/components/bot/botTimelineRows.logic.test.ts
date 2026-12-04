@@ -264,6 +264,45 @@ describe("deriveBotTimelineRows", () => {
     expect(presenceOf(live)?.presence).toEqual({ kind: "working", action: "history" });
   });
 
+  it("keeps text the user's message followed private when no chat message opened its turn", () => {
+    const wakeRun = RunId.make("turn-2");
+    const rows = chatRows({
+      timelineEntries: [
+        message("setup", "user", 0),
+        message("ask", "user", 1),
+        message("reply", "assistant", 2),
+        work("wake", 3, { itemType: "notification", tone: "info", runId: wakeRun }),
+        message("wake-note", "assistant", 4, "Worker done, nothing for you.", wakeRun),
+        message("join", "user", 5, "join", wakeRun),
+        message("wake-reply", "assistant", 6, "The worker finished.", wakeRun),
+      ],
+      isWorking: false,
+    });
+    expect(rows.map((row) => row.id)).toEqual(["ask", "reply", "join", "wake-reply"]);
+  });
+
+  it("keeps narration out when it streams or the provider calls it commentary", () => {
+    const narration = message("narration", "assistant", 2, "Checking the inbox.");
+    if (narration.kind !== "message") throw new Error("narration is a message");
+    const streaming = { ...narration, message: { ...narration.message, streaming: true } };
+    const commentary = {
+      ...narration,
+      projectedItem: { item: { type: "assistant_message", phase: "commentary" } } as never,
+    };
+    for (const text of [streaming, commentary]) {
+      const rows = deriveBotTimelineRows({
+        timelineEntries: [
+          message("setup", "user", 0),
+          message("ask", "user", 1),
+          text,
+          message("steer", "user", 3),
+        ],
+        ...running,
+      });
+      expect(rows.map((row) => row.id)).toEqual(["ask", "steer", "bot-presence"]);
+    }
+  });
+
   it("keeps a private turn's presence row idle", () => {
     const wakeRun = RunId.make("turn-2");
     const rows = deriveBotTimelineRows({
