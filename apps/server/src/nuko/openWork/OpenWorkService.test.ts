@@ -12,6 +12,7 @@ import {
   MessageId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -31,6 +32,7 @@ import {
   makeLinkedRepairState,
   repairLinkedItems,
 } from "../linkedWorkerWatches.ts";
+import { restartContinuations } from "../restartContinuation.testkit.ts";
 import * as OpenWork from "./OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 
@@ -109,7 +111,15 @@ const world = () => {
   ]);
   const runs = new Map<
     string,
-    { ordinal: number; status: string; restartContinuationOfRunId?: RunId }
+    {
+      ordinal: number;
+      status: string;
+      restartContinuationOfRunId?: RunId;
+      startedAt?: null;
+      completedAt?: DateTime.Utc;
+      queueHeld?: boolean;
+      restartCancelledBackgroundWork?: ReadonlyArray<{ kind: string }>;
+    }
   >([[`${worker}:${workerRun}`, { ordinal: 1, status: "running" }]]);
   const starts = new Map<string, Start>([
     [
@@ -117,6 +127,10 @@ const world = () => {
       { text: "Fix the login test and tell me", createdBy: "user", creationSource: "web" },
     ],
   ]);
+  /** The run each restart continuation message started, by the run it continues. */
+  const continuations = new Map<RunId, RunId>();
+  /** Runs a person or Bot pressed Stop on. */
+  const stops = new Set<RunId>();
   const sent = new Map<string, Array<{ text: string; at: number }>>();
   const replies = new Map<string, Array<{ text: string; at: number }>>();
   const wakes: Array<BotService.BotWake> = [];
@@ -186,7 +200,21 @@ const world = () => {
           .filter((shell) => shell.botConfig != null && shell.archivedAt === null)
           .map((shell) => ({ threadId: shell.id, title: shell.title })),
       ),
-    getRun: (threadId, runId) => Effect.succeed(runs.get(`${threadId}:${runId}`) as never),
+    getRun: (threadId, runId) => {
+      const run = runs.get(`${threadId}:${runId}`);
+      return Effect.succeed((run === undefined ? undefined : { id: runId, ...run }) as never);
+    },
+    hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(stops.has(runId)),
+    getMessagesById: (_threadId, ids) =>
+      Effect.succeed(
+        new Map(
+          ids.flatMap((id) => {
+            const source = id.replace("message:restart-continuation:", "") as RunId;
+            const runId = continuations.get(source);
+            return runId === undefined ? [] : [[id, { id, runId } as never] as const];
+          }),
+        ),
+      ),
     getRunMessage: (threadId, runId) => Effect.succeed(starts.get(`${threadId}:${runId}`) as never),
     getThreadRecords: ((
       threadId: ThreadId,
@@ -199,6 +227,8 @@ const world = () => {
               runs: [...runs]
                 .filter(([key]) => key.startsWith(`${threadId}:`))
                 .map(([key, run]) => ({ id: key.slice(threadId.length + 1), ...run })),
+              providerTurns: [],
+              turnItems: [],
             }
           : fields.includes("turnItems")
             ? {
@@ -254,6 +284,8 @@ const world = () => {
   return {
     shells,
     runs,
+    continuations,
+    stops,
     starts,
     sent,
     replies,
@@ -741,6 +773,534 @@ it.effect(
           yield* service.onMilestone(settled(worker, continuation));
           const [item] = openWorkOf(w.shells.get(bot));
           assert.deepStrictEqual([item?.state, item?.outcome], ["ended", "completed"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a worker's item running while Nuko continues a run a restart cancelled, then ends it with the continuation's outcome",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      yield* TestClock.setTime(START);
+      const continuation = RunId.make("run-worker-continued");
+      const shell = w.shells.get(worker)!;
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          // Restart recovery cancels the run and plans its continuation in the same write.
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          shell.activeRunId = null;
+          yield* restart.plan(worker, workerRun);
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          yield* service.reconcile;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "running",
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          shell.activeRunId = continuation;
+          yield* restart.settle;
+          yield* service.reconcile;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "completed",
+            restartContinuationOfRunId: workerRun,
+          });
+          shell.activeRunId = null;
+          yield* service.onMilestone(settled(worker, continuation));
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect("ends a worker's item as cancelled when someone stops the worker", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        // A Stop ends a running turn as interrupted and leaves its request on the run.
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "interrupted" });
+        w.stops.add(workerRun);
+        w.shells.get(worker)!.activeRunId = null;
+        yield* service.onMilestone(settled(worker, workerRun, "interrupted"));
+        yield* service.reconcile;
+        const [item] = openWorkOf(w.shells.get(bot));
+        assert.deepStrictEqual([item?.state, item?.outcome], ["ended", "cancelled"]);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("ends a worker's item as interrupted when Nuko gives up continuing a cut run", () =>
+  Effect.gen(function* () {
+    const w = world();
+    const restart = yield* restartContinuations;
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+        w.shells.get(worker)!.activeRunId = null;
+        yield* restart.plan(worker, workerRun);
+        yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+        // The continuation ran and declined, for example because the thread was archived.
+        yield* restart.settle;
+        yield* service.reconcile;
+        const [item] = openWorkOf(w.shells.get(bot));
+        assert.deepStrictEqual([item?.state, item?.outcome], ["ended", "interrupted"]);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect("follows an item that already ended cancelled into the continuation it missed", () =>
+  Effect.gen(function* () {
+    const w = world();
+    const continuation = RunId.make("run-worker-continued");
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        // A server without this fix ended the item when restart recovery cancelled its run.
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+        w.shells.get(worker)!.activeRunId = null;
+        yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "ended");
+        w.shells.get(worker)!.activeRunId = continuation;
+        w.runs.set(`${worker}:${continuation}`, {
+          ordinal: 2,
+          status: "running",
+          restartContinuationOfRunId: workerRun,
+        });
+        yield* service.reconcile;
+        const [item] = openWorkOf(w.shells.get(bot));
+        assert.deepStrictEqual([item?.state, item?.outcome], ["running", undefined]);
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a worker's item running when its cut run's settle arrives after the continuation",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      const continuation = RunId.make("run-worker-continued");
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          yield* restart.plan(worker, workerRun);
+          // The continuation started and its effect settled before the cancel reached open work.
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "running",
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          w.shells.get(worker)!.activeRunId = continuation;
+          yield* restart.settle;
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect("follows a continuation of the later run an item ended at, not of its first run", () =>
+  Effect.gen(function* () {
+    const w = world();
+    const later = RunId.make("run-worker-2");
+    const continuation = RunId.make("run-worker-3");
+    const shell = w.shells.get(worker)! as Shell & { pendingBackgroundTasks?: unknown };
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+        // Run 1 completes while a subagent works; run 2 then ends the item, cancelled.
+        w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+        shell.activeRunId = null;
+        shell.pendingBackgroundTasks = [{ taskId: "agent-1", kind: "subagent" }];
+        yield* service.onMilestone(settled(worker, workerRun));
+        shell.pendingBackgroundTasks = [];
+        w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "cancelled" });
+        yield* service.onMilestone(settled(worker, later, "cancelled"));
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "ended");
+        // Run 2 was cut by a restart that the old server did not see through.
+        w.runs.set(`${worker}:${continuation}`, {
+          ordinal: 3,
+          status: "running",
+          restartContinuationOfRunId: later,
+        });
+        shell.activeRunId = continuation;
+        yield* service.reconcile;
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+      }),
+    );
+  }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a worker's item running while a continuation that failed to start is retried",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const continuation = RunId.make("run-worker-continued");
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          w.shells.get(worker)!.activeRunId = null;
+          // The continuation failed before its prompt; its retry is not enqueued yet.
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "failed",
+            startedAt: null,
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          yield* service.sweep;
+          assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "ends a worker's item when its continuation keeps failing to start, past a held prompt",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const held = RunId.make("run-worker-held");
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          w.shells.get(worker)!.activeRunId = null;
+          // Three starts failed before their prompt, so no retry follows the last.
+          let source = workerRun;
+          for (const ordinal of [2, 3, 4]) {
+            const next = RunId.make(`run-worker-${ordinal}`);
+            w.runs.set(`${worker}:${next}`, {
+              ordinal,
+              status: "failed",
+              startedAt: null,
+              restartContinuationOfRunId: source,
+            });
+            w.continuations.set(source, next);
+            source = next;
+          }
+          w.runs.set(`${worker}:${held}`, { ordinal: 5, status: "queued", queueHeld: true });
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          // A sweep reconciles and then syncs the Bot's list after the startup reconcile too.
+          yield* service.sweep;
+          const [item] = openWorkOf(w.shells.get(bot));
+          assert.deepStrictEqual([item?.state, item?.outcome], ["ended", "interrupted"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "ends a worker's item as interrupted when the server stops after a continuation failed to start and before its retry was written",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      const continuation = RunId.make("run-worker-continued");
+      yield* TestClock.setTime(START);
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          w.shells.get(worker)!.activeRunId = null;
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "failed",
+            startedAt: null,
+            completedAt: DateTime.makeUnsafe(START),
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          assert.strictEqual(item()?.state, "running");
+        }),
+      );
+      // The next server start finds the failed start and no retry effect: nothing will write one.
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 minute");
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running", "the retry may still be written");
+          yield* TestClock.adjust("2 minutes");
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "interrupted"]);
+          // The end is final: a retry written this late finds its place taken and never runs.
+          yield* restart.plan(worker, continuation);
+          assert.isTrue(Option.isNone(yield* restart.next));
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "interrupted"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a worker's item running while its continuation's run has not started, and ends it as cancelled when someone stops that run",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      const continuation = RunId.make("run-worker-continued");
+      yield* TestClock.setTime(START);
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          w.shells.get(worker)!.activeRunId = null;
+          yield* restart.plan(worker, workerRun);
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          // Recovery dispatched the continuation. The orchestrator has not started it yet.
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "starting",
+            startedAt: null,
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          yield* restart.settle;
+          yield* TestClock.adjust("20 minutes");
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "interrupted",
+            startedAt: null,
+            restartContinuationOfRunId: workerRun,
+          });
+          w.stops.add(continuation);
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "cancelled"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "ends an item that moved to a continuation as interrupted when the next restart takes that start back",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      const continuation = RunId.make("run-worker-continued");
+      const shell = w.shells.get(worker)!;
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          yield* restart.plan(worker, workerRun);
+          // The continuation is marked running before its provider has taken the prompt.
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 2,
+            status: "running",
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          shell.activeRunId = continuation;
+          yield* restart.settle;
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+        }),
+      );
+      // The server stops there. Startup takes the start back and cancels the continuation, and
+      // nothing continues it: the work ends as the Bot is told, not as a person's cancel.
+      w.runs.set(`${worker}:${continuation}`, {
+        ordinal: 2,
+        status: "cancelled",
+        startedAt: null,
+        restartContinuationOfRunId: workerRun,
+      });
+      shell.activeRunId = null;
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "interrupted"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect.each([
+  { lost: true, outcome: "interrupted", what: "background work the turn awaited" },
+  { lost: false, outcome: "completed", what: "nothing the turn awaited" },
+] as const)(
+  "ends a completed turn's item as $outcome when the restart cancelled $what and Nuko does not continue it",
+  ({ lost, outcome }) =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      const shell = w.shells.get(worker)! as Shell & { pendingBackgroundTasks?: unknown };
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          // The turn completes while a subagent it started still works.
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          shell.activeRunId = null;
+          shell.pendingBackgroundTasks = [{ taskId: "agent-1", kind: "subagent" }];
+          yield* service.onMilestone(settled(worker, workerRun));
+          assert.strictEqual(item()?.state, "running");
+          // The restart ends the subagent and plans a continuation, which then declines.
+          shell.pendingBackgroundTasks = [];
+          w.runs.set(`${worker}:${workerRun}`, {
+            ordinal: 1,
+            status: "completed",
+            ...(lost ? { restartCancelledBackgroundWork: [{ kind: "subagent" }] } : {}),
+          });
+          yield* restart.plan(worker, workerRun);
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          yield* restart.settle;
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", outcome]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a worker's item running when a turn fails while a later turn already runs, and ends it with that turn",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const later = RunId.make("run-worker-2");
+      const shell = w.shells.get(worker)!;
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "failed" });
+          // Julio already sent the worker another message, which runs.
+          w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "running" });
+          shell.activeRunId = later;
+          yield* service.onMilestone(settled(worker, workerRun, "failed"));
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "completed" });
+          shell.activeRunId = null;
+          yield* service.onMilestone(settled(worker, later));
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "ends a worker's item with a later turn's end when an earlier turn's failure is handled after it",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const later = RunId.make("run-worker-2");
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          // Turn 1 failed and turn 2 ran and completed before turn 1's settle was handled.
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "failed" });
+          w.runs.set(`${worker}:${later}`, { ordinal: 2, status: "completed" });
+          w.shells.get(worker)!.activeRunId = null;
+          yield* service.onMilestone(settled(worker, workerRun, "failed"));
+          assert.strictEqual(item()?.state, "running");
+          yield* service.onMilestone(settled(worker, later));
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a cut turn's item running past a queued prompt someone cancelled, and ends it with the continuation",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const restart = yield* restartContinuations;
+      const cancelledPrompt = RunId.make("run-worker-2");
+      const continuation = RunId.make("run-worker-3");
+      const shell = w.shells.get(worker)!;
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          // A follow-up queued behind turn 1 was cancelled before it started; then a restart
+          // cut turn 1 and planned its continuation.
+          w.runs.set(`${worker}:${cancelledPrompt}`, {
+            ordinal: 2,
+            status: "cancelled",
+            startedAt: null,
+          });
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "cancelled" });
+          shell.activeRunId = null;
+          yield* restart.plan(worker, workerRun);
+          yield* service.onMilestone(settled(worker, workerRun, "cancelled"));
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 3,
+            status: "running",
+            restartContinuationOfRunId: workerRun,
+          });
+          w.continuations.set(workerRun, continuation);
+          shell.activeRunId = continuation;
+          yield* restart.settle;
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${continuation}`, {
+            ordinal: 3,
+            status: "completed",
+            restartContinuationOfRunId: workerRun,
+          });
+          shell.activeRunId = null;
+          yield* service.onMilestone(settled(worker, continuation));
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
+        }),
+      );
+    }).pipe(provideSql),
+);
+
+it.effect(
+  "keeps a worker's item running when a follow-up its Bot queued is cancelled before it starts, and ends it with the running turn",
+  () =>
+    Effect.gen(function* () {
+      const w = world();
+      const followUp = RunId.make("run-worker-2");
+      const shell = w.shells.get(worker)!;
+      const item = () => openWorkOf(w.shells.get(bot))[0];
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          // The Bot queues a follow-up behind the running turn; someone cancels it before it starts.
+          w.runs.set(`${worker}:${followUp}`, { ordinal: 2, status: "queued", startedAt: null });
+          yield* service.onDomainEvent(sendMessage(bot, worker, followUp, "message-2"));
+          w.runs.set(`${worker}:${followUp}`, { ordinal: 2, status: "cancelled", startedAt: null });
+          yield* service.sweep;
+          assert.strictEqual(item()?.state, "running");
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          shell.activeRunId = null;
+          yield* service.onMilestone(settled(worker, workerRun));
+          yield* service.sweep;
+          assert.deepStrictEqual([item()?.state, item()?.outcome], ["ended", "completed"]);
         }),
       );
     }).pipe(provideSql),

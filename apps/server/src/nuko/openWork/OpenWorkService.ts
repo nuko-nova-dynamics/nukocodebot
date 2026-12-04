@@ -29,9 +29,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnByPerson, nukoBotTurnOrigin } from "../botTurnNote.ts";
+import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
 import {
   ensureOpenWorkTable,
@@ -247,6 +249,23 @@ const make = Effect.gen(function* () {
   const newId = random.uuidV4().pipe(Effect.orDie);
   const store = makeOpenWorkStore(sql);
   yield* ensureOpenWorkTable(sql);
+  const continuationEnd = yield* makeRestartContinuationEnd;
+
+  /**
+   * The outcome a settled run ends its item with, or null while Nuko still continues it or its
+   * work ended at another run. A run Nuko cut to continue and then did not continue was
+   * interrupted, not stopped by anyone.
+   */
+  const finalOutcome = Effect.fn("OpenWork.finalOutcome")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    outcome: NukoOpenWorkOutcome,
+  ) {
+    // An unreadable thread has no run to continue.
+    if (outcome === "unreadable") return outcome;
+    const end = yield* continuationEnd(threadId, runId, outcome);
+    return end.state === "ended" && end.runId === runId ? end.outcome : null;
+  });
 
   const nowIso = Clock.currentTimeMillis.pipe(Effect.map(iso));
   const seen = new Set<string>();
@@ -333,8 +352,24 @@ const make = Effect.gen(function* () {
     return run === undefined || runOutcome(run.status) === null;
   });
 
+  /** A turn that started after `runId`. Read once per settle, not per Bot tracking the worker. */
+  const overtaken = (threadId: ThreadId, runId: RunId) =>
+    projections.getThreadRecords(threadId, ["runs"]).pipe(
+      Effect.map(({ runs }) => {
+        const ended = runs.find((run) => run.id === runId);
+        return (
+          ended !== undefined &&
+          runs.some(
+            (run) =>
+              run.ordinal > ended.ordinal && run.queueHeld !== true && run.startedAt !== null,
+          )
+        );
+      }),
+      Effect.orElseSucceed(() => false),
+    );
+
   /**
-   * Ends a local item whose run settled or whose thread is gone. A run interrupted by a server
+   * Ends a local item whose run settled or whose thread is gone. A run cut short by a server
    * restart and continued afterwards is followed to its continuation. A worker that kept working
    * after its turn ended is followed to its last run, and an item that ended early runs again.
    * True when the row moved.
@@ -342,9 +377,12 @@ const make = Effect.gen(function* () {
   const reconcileLocal = Effect.fn("OpenWork.reconcileLocal")(function* (row: OpenWorkRow) {
     if (row.environment_id !== HOME || row.run_id === null) return false;
     const live = row.state === "running" || row.state === "needsInput";
-    const interrupted = row.state === "ended" && row.outcome === "interrupted";
+    // Restart recovery cancels the runs it cuts, and a continuation that fails to start fails.
+    const cutShort =
+      row.state === "ended" &&
+      (row.outcome === "interrupted" || row.outcome === "cancelled" || row.outcome === "failed");
     const endedEarly = row.state === "ended" && row.outcome === "completed";
-    if (!live && !interrupted && !endedEarly) return false;
+    if (!live && !cutShort && !endedEarly) return false;
     const threadId = ThreadId.make(row.thread_id);
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
     const at = yield* nowIso;
@@ -365,20 +403,41 @@ const make = Effect.gen(function* () {
     const { runs } = yield* projections
       .getThreadRecords(threadId, ["runs"])
       .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-    let current = runs.find((run) => run.id === row.run_id);
-    for (let hops = 0; current !== undefined && hops < runs.length; hops += 1) {
-      const id: RunId = current.id;
-      const next = runs.find((run) => run.restartContinuationOfRunId === id);
-      if (next === undefined) break;
-      current = next;
+    // An ended item moves only into a continuation of the run it ended at.
+    const start = live ? row.run_id : (row.ended_run_id ?? row.run_id);
+    // The item follows a continuation once it started. One that has not is still to come, and
+    // the run it continues says how long that may take.
+    let current = runs.find((run) => run.id === start);
+    for (let hops = 0, cursor = current; cursor !== undefined && hops < runs.length; hops += 1) {
+      const id: RunId = cursor.id;
+      cursor = runs.find((run) => run.restartContinuationOfRunId === id);
+      if (cursor !== undefined && cursor.startedAt !== null) current = cursor;
     }
-    if (current === undefined) return false;
-    const latest = runs.reduce((last, run) => (run.ordinal > last.ordinal ? run : last), current);
+    if (current === undefined || (!live && current.id === start)) return false;
+    // The newest turn that ran or is still to run. A prompt held in the queue waits for a
+    // person, and one cancelled before it started never ran: neither says how the work ended,
+    // even when it is the follow-up the item was opened for.
+    const counts = (run: (typeof runs)[number]) =>
+      run.queueHeld !== true &&
+      (run.startedAt !== null ||
+        (run.restartContinuationOfRunId === undefined && runOutcome(run.status) === null));
+    const neverRan = current.startedAt === null && runOutcome(current.status) !== null;
+    const latest = runs.reduce(
+      (last, run) => (run.ordinal > last.ordinal && counts(run) ? run : last),
+      neverRan
+        ? (runs.reduce<(typeof runs)[number] | undefined>(
+            (last, run) =>
+              counts(run) && (last === undefined || run.ordinal > last.ordinal) ? run : last,
+            undefined,
+          ) ?? current)
+        : current,
+    );
     // The outcome the item ends with now, or null while its worker still works.
-    const endOutcome = (() => {
-      const outcome = runOutcome(latest.status);
-      return outcome === "completed" && working ? null : outcome;
-    })();
+    const settled = runOutcome(latest.status);
+    const endOutcome =
+      settled === null || (settled === "completed" && working)
+        ? null
+        : yield* finalOutcome(threadId, latest.id, settled);
     if (current.id !== row.run_id) {
       // The work goes on in the continuation: the item follows it as a new round.
       if (!(yield* store.followRun(row, current.id, at))) return false;
@@ -405,15 +464,17 @@ const make = Effect.gen(function* () {
     working: boolean,
     at: string,
   ) {
-    if (event.outcome === "completed" && working) return false;
+    if (working) return false;
     if (row.state !== "running" && row.state !== "needsInput") return false;
+    const outcome = yield* finalOutcome(ThreadId.make(row.thread_id), event.runId, event.outcome);
+    if (outcome === null) return false;
     if (row.run_id === event.runId)
       return yield* store.transition(
         row.id,
         { states: LIVE, round: row.round, runId: event.runId },
         "ended",
         at,
-        { outcome: event.outcome },
+        { outcome },
       );
     if (row.run_id === null) return false;
     // A later run the worker started by itself after the item's turn: the item ends with it.
@@ -427,7 +488,7 @@ const make = Effect.gen(function* () {
       { states: LIVE, round: row.round, runId: row.run_id },
       "ended",
       at,
-      { outcome: event.outcome, endedRunId: event.runId },
+      { outcome, endedRunId: event.runId },
     );
   });
 
@@ -651,17 +712,25 @@ const make = Effect.gen(function* () {
       }
       if (localOpen.has(threadId)) {
         const at = yield* nowIso;
+        // A completed turn's worker may still work in the background. A turn that did not
+        // complete is followed by a later one already running, whose end the item ends with. The
+        // newest turn that ran ends the item, as it ends the Bot's wake: a settle a later turn
+        // overtook, for example one handled late, says nothing about the end.
         const working =
           event.type === "thread.run_settled" &&
-          event.outcome === "completed" &&
-          (yield* threads.getThreadShell(threadId).pipe(
-            Effect.flatMap((shell) =>
-              shell === null
-                ? Effect.succeed(false)
-                : localStillWorking(threadId, shell, event.runId),
-            ),
-            Effect.orElseSucceed(() => false),
-          ));
+          ((yield* overtaken(threadId, event.runId)) ||
+            (yield* threads.getThreadShell(threadId).pipe(
+              Effect.flatMap((shell) =>
+                shell === null
+                  ? Effect.succeed(false)
+                  : event.outcome === "completed"
+                    ? localStillWorking(threadId, shell, event.runId)
+                    : Effect.succeed(
+                        shell.activeRunId !== null && shell.activeRunId !== event.runId,
+                      ),
+              ),
+              Effect.orElseSucceed(() => false),
+            )));
         for (const row of yield* store.forThread(HOME, threadId)) {
           const moved =
             event.type === "thread.run_settled"
@@ -964,4 +1033,4 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(OpenWork, make);
+export const layer = Layer.effect(OpenWork, make).pipe(Layer.provide(EffectOutbox.layer));

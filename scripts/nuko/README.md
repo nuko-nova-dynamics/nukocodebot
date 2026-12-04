@@ -102,6 +102,10 @@ NUKO_IOS_DISTRIBUTION_KEY="$HOME/.nuko/keys/nuko-ios-dist.key"
 NUKO_IOS_DISTRIBUTION_CERTIFICATE="$HOME/.nuko/keys/nuko-ios-dist.cer"
 # After the App ID has Time Sensitive Notifications and the profile is regenerated:
 NUKO_IOS_TIME_SENSITIVE=1
+# After the App ID has Communication Notifications, the extension has its own App ID and both
+# profiles are regenerated (docs/nuko/iphone-and-push.md#bot-avatars-in-alerts):
+NUKO_IOS_BOT_AVATARS=1
+NUKO_IOS_APP_STORE_EXTENSION_PROFILE="$HOME/.nuko/keys/Nuko_Notifications_App_Store.mobileprovision"
 ```
 
 Install the login agent with `scripts/nuko/install-ios-publisher-mac.sh /path/to/nuko /path/to/config`. It checks `origin/main` every 30 minutes and uploads a new commit at most once every 3 hours, so testers are not flooded. Runs in between finish an upload Apple is still processing. Use `launchctl kickstart "gui/$(id -u)/com.nukonova.nuko.ios-publisher"` to run it on demand. Status goes to `~/Library/Application Support/Nuko iOS Publisher/publisher.log` and redacted diagnostics to the `runs` folder beside it.

@@ -12,6 +12,13 @@ source "$config"
 if [[ -n ${ASC_PROFILE:-} ]]; then export ASC_PROFILE; fi
 # Only once the App ID has the Time Sensitive Notifications capability and the profile includes it.
 if [[ ${NUKO_IOS_TIME_SENSITIVE:-} == 1 ]]; then export NUKO_IOS_TIME_SENSITIVE; fi
+# Only once the App ID has Communication Notifications and the extension App ID has its profile.
+extension_args=()
+if [[ ${NUKO_IOS_BOT_AVATARS:-} == 1 ]]; then
+  : "${NUKO_IOS_APP_STORE_EXTENSION_PROFILE:?Set the App Store profile path for the notification extension}"
+  export NUKO_IOS_BOT_AVATARS
+  extension_args=(--extension-profile "$NUKO_IOS_APP_STORE_EXTENSION_PROFILE")
+fi
 export PATH="$HOME/.local/bin:$HOME/.local/share/vite-plus/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 # launchd starts jobs without a locale, and CocoaPods fails without UTF-8.
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
@@ -61,6 +68,9 @@ fetch=(git -C "$repo" fetch --no-tags origin "refs/heads/$branch:refs/remotes/or
 printf '$ %s\n' "${fetch[*]}" | log_details
 "${fetch[@]}" 2>&1 | log_details || { sleep $((2 + RANDOM % 4)); "${fetch[@]}" 2>&1 | log_details; }
 commit=$(git -C "$repo" rev-parse "origin/$branch^{commit}")
+# Turning on Bot avatars changes the build, so the same commit uploads again.
+build_identity=$commit
+if [[ ${NUKO_IOS_BOT_AVATARS:-} == 1 ]]; then build_identity="$commit+bot-avatars"; fi
 if ! git -C "$repo" cat-file -e "$commit:scripts/nuko/update-ios-testflight.sh" 2>/dev/null; then
   echo "TestFlight publishing is waiting for its support on origin/$branch."
   exit 0
@@ -138,7 +148,7 @@ if [[ -f $pending ]]; then
     *) echo 'Could not check the unfinished TestFlight upload.' >&2; exit 1 ;;
   esac
 fi
-if [[ -f $record && $(cat "$record") == "$commit" ]] &&
+if [[ -f $record && $(cat "$record") == "$build_identity" ]] &&
    [[ -n $(find "$record" -mtime -"$refresh_days" 2>/dev/null) ]]; then
   echo "TestFlight build already uploaded for $commit."
   exit 0
@@ -179,12 +189,13 @@ fi
 echo "Building Nuko for TestFlight, build $build_number, from $commit."
 if ! scripts/nuko/build-ios.sh --profile "$NUKO_IOS_APP_STORE_PROFILE" \
   --identity "$NUKO_IOS_DISTRIBUTION_KEY" --certificate "$NUKO_IOS_DISTRIBUTION_CERTIFICATE" \
-  --build-number "$build_number" --output "$work/out" 2>&1 | log_details; then
+  --build-number "$build_number" --output "$work/out" ${extension_args[@]+"${extension_args[@]}"} \
+  2>&1 | log_details; then
   echo 'The iOS build failed.' >&2
   exit 1
 fi
 printf '%s\n' "$build_number" > "$highest"
-printf '%s %s\n' "$commit" "$build_number" > "$pending"
+printf '%s %s\n' "$build_identity" "$build_number" > "$pending"
 
 notes="Nuko $branch at ${commit:0:12}: $(git -C "$repo" log -1 --format=%s "$commit")"
 if ! asc builds upload --app "$NUKO_IOS_APP_ID" --ipa "$work/out/export/Nuko.ipa" \

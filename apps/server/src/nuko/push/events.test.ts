@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  botAvatarLook,
   EnvironmentId,
   EventId,
   NodeId,
@@ -274,6 +275,58 @@ it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("shows each alert as a message from its Bot, with the Bot's avatar", () =>
+  Effect.gen(function* () {
+    const { setBot, request, next, shells, emit } = yield* setup();
+    const alert = function* () {
+      const delivery = yield* (yield* next).read;
+      if (delivery?.kind !== "alert") throw new Error("Expected an alert");
+      return delivery.payload;
+    };
+
+    yield* setBot(
+      botConfig({
+        messagedAt: timeText(baseTime),
+        avatar: { shape: "rocket", color: "#1f7cf2" },
+      }),
+    );
+    const nico = yield* alert();
+    assert.deepEqual(nico.body.sender, {
+      threadId: botId,
+      name: "Nico",
+      avatar: { shape: "rocket", color: "#1f7cf2" },
+    });
+    assert.equal(nico.aps["mutable-content"], 1);
+    assert.equal(nico.aps["thread-id"], botId);
+    assert.equal(nico.aps["interruption-level"], "active");
+
+    // A Bot without a chosen avatar sends the one every client picks from its thread id.
+    const otherId = ThreadId.make("thread-sh-ahf");
+    const other = createShell(otherId, {
+      title: "SH AHF",
+      botConfig: botConfig({ messagedAt: timeText(baseTime) }),
+    });
+    shells.set(otherId, other);
+    yield* emit(otherId, "thread.metadata-updated", other);
+    const sh = yield* alert();
+    assert.deepEqual(sh.body.sender, {
+      threadId: otherId,
+      name: "SH AHF",
+      avatar: botAvatarLook(otherId),
+    });
+    assert.equal(sh.aps["thread-id"], otherId);
+
+    // A worker's question comes from its Bot and groups with the Bot's other alerts.
+    yield* TestClock.adjust("1 second");
+    yield* request({ id: "which", kind: "user_input", text: "Which machine?" });
+    const question = yield* alert();
+    assert.equal(question.body.threadId, workerId);
+    assert.equal(question.body.sender.threadId, botId);
+    assert.equal(question.aps["thread-id"], botId);
+    assert.equal(question.aps["mutable-content"], 1);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("lets failures and urgent messages through quiet hours, and nothing else", () =>
   Effect.gen(function* () {
     const { setBot, next } = yield* setup();
@@ -407,6 +460,7 @@ it.effect("waits for the worker's exact approval and exposes only its offered ac
       requestId: command.requestId,
       kind: "approval",
       canApprove: true,
+      sender: { threadId: botId, name: "Nico", avatar: botAvatarLook(botId) },
     });
     assert.equal(alert.payload.aps.category, "NUKO_APPROVAL");
 

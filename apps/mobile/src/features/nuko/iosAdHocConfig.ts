@@ -20,6 +20,20 @@ export function nukoIosAdHocConfig(config: ExpoConfig, env: Environment): ExpoCo
     (plugin) => {
       const name = typeof plugin === "string" ? plugin : plugin[0];
       if (name !== undefined && omittedPlugins.has(name)) return [];
+      if (name === "./plugins/withNukoBotNotifications.cjs") {
+        return [
+          [
+            name,
+            {
+              signing: {
+                team: env.NUKO_APPLE_TEAM_ID,
+                identity: env.NUKO_IOS_SIGNING_IDENTITY,
+                profile: env.NUKO_IOS_EXTENSION_PROFILE_UUID,
+              },
+            },
+          ],
+        ];
+      }
       if (name !== "expo-notifications" || typeof plugin === "string") return [plugin];
       return [
         [name, { ...plugin[1], mode: "production", enableBackgroundRemoteNotifications: true }],
