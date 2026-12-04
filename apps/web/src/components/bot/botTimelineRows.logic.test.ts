@@ -264,28 +264,6 @@ describe("deriveBotTimelineRows", () => {
     expect(presenceOf(live)?.presence).toEqual({ kind: "working", action: "history" });
   });
 
-  it("reads an answered question card as the user joining a wake turn", () => {
-    const wakeRun = RunId.make("turn-2");
-    const rows = chatRows({
-      timelineEntries: [
-        message("setup", "user", 0),
-        message("ask", "user", 1),
-        message("reply", "assistant", 2),
-        work("wake", 3, { itemType: "notification", tone: "info", runId: wakeRun }),
-        message("wake-note", "assistant", 4, "Worker done, nothing for you.", wakeRun),
-        work("card", 5, {
-          itemType: "user_input_request",
-          questionAnswer: {} as never,
-          runId: wakeRun,
-        }),
-        message("card-reply", "assistant", 6, "Done, as you chose.", wakeRun),
-        message("join", "user", 7, "join", wakeRun),
-      ],
-      isWorking: false,
-    });
-    expect(rows.map((row) => row.id)).toEqual(["ask", "reply", "card", "card-reply", "join"]);
-  });
-
   it("reads streaming, cut-off and commentary text from the timeline as narration", () => {
     const narration = message("narration", "assistant", 2, "Checking the inbox.");
     if (narration.kind !== "message") throw new Error("narration is a message");

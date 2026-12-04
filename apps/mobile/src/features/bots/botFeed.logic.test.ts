@@ -132,33 +132,6 @@ describe("createBotFeedDeriver", () => {
     const live = createBotFeedDeriver()(answered, { ...settled, latestRun: running });
     expect(live.rows.map((row) => row.id)).toEqual(["ask", "steer", "answer", "quote"]);
     expect(live.presence.presence).toEqual({ kind: "working", action: "history" });
-
-    const wakeRun = RunId.make("turn-2");
-    // An answered question card, folded into its card row, joins the turn too.
-    const carded = createBotFeedDeriver()(
-      [
-        ...answered,
-        message("reply", "assistant", 10, "Sorry about that."),
-        message("wake-note", "assistant", 11, "Asking Julio.", wakeRun),
-        group("card", 12, [
-          activity(
-            "card",
-            12,
-            { type: "user_input_request", runId: wakeRun },
-            { questionAnswer: {} },
-          ),
-        ]),
-        message("card-reply", "assistant", 13, "Done, as you chose.", wakeRun),
-        message("join", "user", 14, "join", wakeRun),
-      ],
-      settled,
-    );
-    expect(carded.rows.map((row) => row.id).slice(-4)).toEqual([
-      "reply",
-      "card",
-      "card-reply",
-      "join",
-    ]);
   });
 
   it("shows a notice about the Bot's own tools once, and hides other notices", () => {

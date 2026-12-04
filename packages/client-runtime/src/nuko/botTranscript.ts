@@ -53,68 +53,56 @@ export type NukoBotReplyLine =
       readonly id: string;
       readonly runId: string | null;
       readonly text: string;
+      /** How a user message entered its turn: a steer joins a running one. */
+      readonly inputIntent?: string | undefined;
       readonly streaming?: boolean;
       /** The turn item's status; a reply a steer cut off is `interrupted`. */
       readonly status?: string | undefined;
       /** The provider's own label for an assistant message, when it gives one. */
       readonly phase?: string | undefined;
     }
-  | {
-      readonly role: "work";
-      /** Set on a question card the user answered: a chat input of that turn, folded into it. */
-      readonly answeredRunId?: string | null | undefined;
-    };
+  | { readonly role: "work" };
 
 /**
- * The Bot's replies: each turn's last message with text (`last`), and completed text that the
- * next message of its turn directly follows, once a chat input opened that turn (`answered`).
- * A tool call between them, or the provider calling it commentary, makes the text narration.
+ * The Bot's replies: each turn's last message with text (`last`), and, in a turn a loaded chat
+ * input started, completed text that the turn's next message directly follows (`answered`). A
+ * tool call between them, or the provider calling it commentary, makes the text narration.
  */
 export function nukoBotReplies(
   lines: Iterable<NukoBotReplyLine>,
   /** The messages that make a turn a chat: the user's or another agent's, and the setup prompt. */
   chatInputIds: ReadonlySet<string>,
 ): { readonly last: ReadonlySet<string>; readonly answered: ReadonlySet<string> } {
-  const all = [...lines];
-  // Text a wake or routine turn wrote before a chat input joined it stays private. Known only
-  // when the turn is not the first loaded one (so its start is loaded) and the join is loaded.
-  let firstRunId: string | null = null;
-  const joinedAt = new Map<string, number>();
-  for (const [index, line] of all.entries()) {
-    const runId = line.role === "work" ? line.answeredRunId : line.runId;
-    if (runId == null) continue;
-    firstRunId ??= runId;
-    const chatInput = line.role === "work" || (line.role === "user" && chatInputIds.has(line.id));
-    if (chatInput && !joinedAt.has(runId)) joinedAt.set(runId, index);
-  }
   const lastByRun = new Map<string, string>();
   const answered = new Set<string>();
-  let chatRunId: string | null = null;
+  // A wake or routine turn's text before a chat message joined it is private, and the clients
+  // cannot place every join yet, so only turns a loaded chat message started have answers.
+  const seenRunIds = new Set<string>();
+  const chatStartedRunIds = new Set<string>();
   let answer: { readonly id: string; readonly runId: string | null } | null = null;
-  for (const [index, line] of all.entries()) {
+  for (const line of lines) {
     if (line.role === "work") {
       answer = null;
-      if (line.answeredRunId != null) chatRunId = line.answeredRunId;
-    } else if (line.role === "assistant") {
-      if (line.text.trim() === "") continue;
-      if (
-        line.runId !== null &&
-        line.runId !== firstRunId &&
-        index < (joinedAt.get(line.runId) ?? -1)
-      ) {
-        answer = null;
-        continue;
+      continue;
+    }
+    if (line.runId !== null && !seenRunIds.has(line.runId)) {
+      seenRunIds.add(line.runId);
+      const steer = line.inputIntent === "steer" || line.inputIntent === "promoted_queued_to_steer";
+      if (line.role === "user" && chatInputIds.has(line.id) && !steer) {
+        chatStartedRunIds.add(line.runId);
       }
+    }
+    if (line.role === "assistant") {
+      if (line.text.trim() === "") continue;
       lastByRun.set(line.runId ?? line.id, line.id);
       const finished =
         line.streaming !== true &&
         (line.status === undefined || line.status === "completed") &&
         line.phase !== "commentary";
-      answer = finished && line.runId !== null && line.runId === chatRunId ? line : null;
+      answer = finished && line.runId !== null && chatStartedRunIds.has(line.runId) ? line : null;
     } else if (line.role === "user") {
       if (answer !== null && line.runId === answer.runId) answered.add(answer.id);
       answer = null;
-      if (line.runId !== null && chatInputIds.has(line.id)) chatRunId = line.runId;
     }
   }
   return { last: new Set(lastByRun.values()), answered };

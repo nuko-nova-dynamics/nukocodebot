@@ -109,20 +109,14 @@ describe("nukoBotReplies", () => {
     }
   });
 
-  it("keeps a wake turn's text private until a chat input joins it", () => {
-    const wake = [user("ask", "chat"), bot("reply", "chat"), work, bot("note", "wake")];
-    expect(replies([...wake, user("join", "wake")])).toEqual({ last: ["reply"], answered: [] });
-    expect(replies([...wake, user("join", "wake"), bot("wake-reply", "wake")]).last).toEqual([
-      "reply",
-      "wake-reply",
-    ]);
-    // A question card the user answered, folded into its row, joins the turn where it sits.
-    const card: NukoBotReplyLine = { role: "work", answeredRunId: "wake" };
-    expect(replies([...wake, card, bot("card-reply", "wake"), user("join", "wake")])).toEqual({
-      last: ["reply", "card-reply"],
-      answered: ["card-reply"],
-    });
-    // Without the turn's start loaded, its text is shown as before.
-    expect(replies([bot("note", "wake"), user("join", "wake")]).last).toEqual(["note"]);
+  it("finds answers only in a turn that a loaded chat message started (#318)", () => {
+    const steer: NukoBotReplyLine = { ...user("steer", "chat"), inputIntent: "steer" };
+    // A wake turn the user joined, and turns whose start is above the loaded lines.
+    expect(
+      replies([work, bot("note", "wake"), user("join", "wake"), bot("wake-reply", "wake")])
+        .answered,
+    ).toEqual([]);
+    expect(replies([bot("answer", "chat"), steer, bot("reply", "chat")]).answered).toEqual([]);
+    expect(replies([steer, bot("answer", "chat"), user("join", "chat")]).answered).toEqual([]);
   });
 });

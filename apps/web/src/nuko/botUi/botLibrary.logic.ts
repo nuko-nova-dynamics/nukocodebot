@@ -55,6 +55,7 @@ export function nukoBotLibrarySources(
         scheduledTaskId: item.scheduledTaskId,
         senderThreadId: item.senderThreadId,
         linkedSender: item.linkedSender,
+        inputIntent: item.inputIntent,
       });
     } else if (item.type === "assistant_message") {
       lines.push({

@@ -132,11 +132,7 @@ function botReplies(feed: ReadonlyArray<ThreadFeedEntry>, chatInputIds: Readonly
       if (entry.type !== "activity-group") return [{ role: "work" }];
       if (entry.activities.every((activity) => activity.projectedItem.item.type === "reasoning"))
         return [];
-      return entry.activities.map((activity) =>
-        activity.workEntry.questionAnswer === undefined
-          ? { role: "work" }
-          : { role: "work", answeredRunId: activity.projectedItem.item.runId },
-      );
+      return [{ role: "work" }];
     }),
     chatInputIds,
   );
