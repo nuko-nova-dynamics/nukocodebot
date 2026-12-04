@@ -11,51 +11,52 @@ const threadId = ThreadId.make("bot-nico");
 const at = (ms: number) => DateTime.makeUnsafe(ms);
 
 /** A Bot thread whose interrupt requests a test lists: when each started, and what it says. */
-const thread = (stops: ReadonlyArray<{ readonly at: number; readonly message: string }>) =>
+const thread = (
+  stops: ReadonlyArray<{
+    readonly at: number;
+    readonly message: string;
+    readonly status?: "cancelled";
+  }>,
+) =>
   ({
     getThreadRecords: () =>
       Effect.succeed({
         turnItems: stops.map((stop) => ({
           type: "run_interrupt_request",
-          status: "completed",
+          status: stop.status ?? "completed",
           startedAt: at(stop.at),
           message: stop.message,
         })),
       } as never),
   }) satisfies Pick<ProjectionStoreV2Shape, "getThreadRecords">;
 
-const answer = (questionId: string, createdAt: number) => ({
-  id: nukoQuestionAnswerMessageId(questionId, 0),
-  createdAt: at(createdAt),
-});
+const early = { id: nukoQuestionAnswerMessageId("early", 0), createdAt: at(1_000) };
+const late = { id: nukoQuestionAnswerMessageId("late", 0), createdAt: at(3_000) };
+const ordinary = { id: MessageId.make("message:julio"), createdAt: at(1_000) };
+const messages = [early, late, ordinary];
 
-// A Codex review found an agent's interrupt, which holds nothing, read as Julio's Stop.
-it.effect("holds a card answer for Julio's Stop, not for an agent's interrupt", () =>
+const held = (stops: Parameters<typeof thread>[0]) =>
+  nukoAnswersHeldByStop(thread(stops), threadId, messages).pipe(Effect.map((ids) => [...ids]));
+
+it.effect("holds the card answers queued before a Stop, and no other message", () =>
   Effect.gen(function* () {
-    const early = answer("early", 1_000);
-    const late = answer("late", 3_000);
-    const message = { id: MessageId.make("message:julio"), createdAt: at(1_000) };
-    const messages = [early, late, message];
-    // An agent interrupted a turn after both answers queued: nothing is held for Julio.
+    assert.deepStrictEqual(yield* held([]), []);
+    assert.deepStrictEqual(yield* held([{ at: 2_000, message: "Stopped by user" }]), [early.id]);
+    assert.deepStrictEqual(yield* held([{ at: 500, message: "Stopped by user" }]), []);
+    // A retry of the stopped run cancels its Stop.
     assert.deepStrictEqual(
-      [
-        ...(yield* nukoAnswersHeldByStop(
-          thread([{ at: 4_000, message: "Stopped by an agent: the deploy finished" }]),
-          threadId,
-          messages,
-        )),
-      ],
+      yield* held([{ at: 2_000, message: "Stopped by user", status: "cancelled" }]),
       [],
     );
-    // Julio pressed Stop between them: only the answer queued before it is his to send again.
+  }),
+);
+
+// Codex round 27: an agent's interrupt of the run Julio stopped overwrote his Stop's record, and
+// a rule that skipped agents' interrupts then released the answer his Stop held.
+it.effect("keeps holding when an agent's interrupt overwrites the record of Julio's Stop", () =>
+  Effect.gen(function* () {
     assert.deepStrictEqual(
-      [
-        ...(yield* nukoAnswersHeldByStop(
-          thread([{ at: 2_000, message: "Stopped by user" }]),
-          threadId,
-          messages,
-        )),
-      ],
+      yield* held([{ at: 2_500, message: "Stopped by an agent: the deploy finished" }]),
       [early.id],
     );
   }),

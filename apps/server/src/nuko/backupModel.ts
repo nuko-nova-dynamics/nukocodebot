@@ -31,7 +31,7 @@ import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
-import { nukoMessagesHeldByStop } from "./botChat/stopHeld.ts";
+import { nukoAnswersHeldByStop } from "./botChat/stopHeld.ts";
 import { nukoCopyBotTurn } from "./botTurnNote.ts";
 
 const latestCheck = (providers: ReadonlyArray<ServerProvider>) =>
@@ -303,11 +303,12 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     });
     const held = queued.filter((candidate) => candidate.queueHeld === true);
     if (held.length === 0) return;
-    // What Julio held with Stop waits for him: Send again can start one card alone past it.
+    // Send again starts one card alone past a queue Stop holds. Another card's answer that Stop
+    // holds is not the failure's, so the queue waits for Julio.
     const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
       messageIds: held.map((candidate) => candidate.userMessageId),
     });
-    if ((yield* nukoMessagesHeldByStop(projections, threadId, messages)).size > 0) return;
+    if ((yield* nukoAnswersHeldByStop(projections, threadId, messages)).size > 0) return;
     // A card's answer starts alone past messages Julio held with Stop; those holds are his.
     const continued =
       backupRun.manualContinuationOfRunId === undefined
