@@ -244,6 +244,7 @@ const QUESTION_COLUMNS = [
   ["asked_run_id", "TEXT"],
   ["anchor", "TEXT"],
   ["start_requested", "INTEGER NOT NULL DEFAULT 0"],
+  ["list_only", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 export type QuestionDelivery = "pending" | "sent" | "delivered" | "failed";
@@ -274,20 +275,22 @@ export interface QuestionRow {
   readonly anchor: "timeline" | "composer" | null;
   /** Julio pressed Send again: a held answer starts whatever ran before it. */
   readonly start_requested: number;
+  /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
+  readonly list_only: number;
 }
 
 export const insertQuestion = (
   sql: SqlClient.SqlClient,
   row: Pick<
     QuestionRow,
-    "question_id" | "bot_thread_id" | "created_at" | "question" | "asked_run_id"
+    "question_id" | "bot_thread_id" | "created_at" | "question" | "asked_run_id" | "list_only"
   > & { readonly options: ReadonlyArray<NukoBotQuestionOption> },
 ) =>
   sql`
     INSERT INTO nuko_bot_questions
-      (question_id, bot_thread_id, created_at, question, options_json, asked_run_id)
+      (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only)
     VALUES (${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
-      ${JSON.stringify(row.options)}, ${row.asked_run_id})
+      ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only})
   `.pipe(Effect.asVoid);
 
 export const findQuestion = (sql: SqlClient.SqlClient, questionId: string) =>

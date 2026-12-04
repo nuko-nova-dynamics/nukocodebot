@@ -64,8 +64,8 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       message: "Only a Bot asks Julio with a question card.",
     });
   }
-  // A pre-compaction flush turn is silent: it posts no card, as it sends no message.
-  yield* nukoGuardSendToUser;
+  // A pre-compaction flush turn posts no card, as it sends no message; a dream's wake only lists it.
+  const { suppressUrgent: listOnly } = yield* nukoGuardSendToUser;
   const chat = yield* Effect.serviceOption(NukoBotChat);
   if (Option.isNone(chat)) return yield* failure("This server cannot show question cards.");
   const options = input.options.map((option) => ({
@@ -88,6 +88,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       question: input.question,
       options,
       runId: shell?.activeRunId ?? null,
+      listOnly,
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
   if (drawn) {

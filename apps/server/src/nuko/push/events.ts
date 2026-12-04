@@ -431,6 +431,7 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         kind: "question",
         routeKind: "message",
         text: question.question,
+        ...(question.listOnly ? { listOnly: true } : {}),
       };
     }
     if (candidate.type === "routine") {

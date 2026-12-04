@@ -27,6 +27,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
+import { DREAM_WAKE_ID_PREFIX } from "../memory/dream.ts";
 import { nukoBotAskAction } from "./askTool.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import {
@@ -709,6 +710,29 @@ it.effect("t3_bot_ask posts no card during a silent pre-compaction flush", () =>
     const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
     if (state._tag !== "Some") throw new Error("Expected the Bot's chat state");
     assert.lengthOf(state.value.questions ?? [], 0);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 21: a card asked in a nightly dream's wake alerted the phone.
+it.effect("t3_bot_ask marks a card asked in a nightly dream's wake list-only", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const wake = {
+      id: `${DREAM_WAKE_ID_PREFIX}occ-dream-1`,
+      role: "user",
+      runId: "run-1",
+      text: "Nightly dream finished.",
+      createdBy: "agent",
+      creationSource: "server",
+    };
+    const quiet = yield* toolWorld(true, [wake])(nukoBotAskAction({ question, options }));
+    if (quiet.nukoChat?.kind !== "question") throw new Error("Expected a question card");
+    assert.isTrue((yield* chat.findQuestion(quiet.nukoChat.questionId))?.listOnly);
+    const loud = yield* toolWorld(true)(
+      nukoBotAskAction({ question: "Merge #12 tonight?", options }),
+    );
+    if (loud.nukoChat?.kind !== "question") throw new Error("Expected a question card");
+    assert.isFalse((yield* chat.findQuestion(loud.nukoChat.questionId))?.listOnly);
   }).pipe(Effect.provide(chatLayer())),
 );
 

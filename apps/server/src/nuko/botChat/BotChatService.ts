@@ -90,6 +90,8 @@ export interface NukoAskedQuestion {
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
   readonly status: NukoBotQuestion["status"];
+  /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
+  readonly listOnly: boolean;
 }
 
 /** A question card as stored, for the code that delivers its answer. */
@@ -145,6 +147,8 @@ export class NukoBotChat extends Context.Service<
       readonly options: ReadonlyArray<NukoBotQuestionOption>;
       /** The Bot's turn that asks; the card draws at that turn's tool result. */
       readonly runId: string | null;
+      /** The asking turn is list-only, as a nightly dream's wake is. */
+      readonly listOnly?: boolean;
     }) => Effect.Effect<{ readonly questionId: string; readonly drawn: boolean }, NukoBotChatError>;
     /** Each question a Bot asks, as it is stored; for notifications. */
     readonly asked: Stream.Stream<NukoAskedQuestion>;
@@ -311,6 +315,7 @@ const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
   question: row.question,
   options: parseList<NukoBotQuestionOption>(row.options_json),
   status: row.status,
+  listOnly: row.list_only === 1,
 });
 
 const parseAnswer = (json: string | null): NukoBotQuestionAnswer | null => {
@@ -629,6 +634,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       question: input.question,
       options: input.options,
       asked_run_id: input.runId,
+      list_only: input.listOnly === true ? 1 : 0,
     }).pipe(Effect.mapError(() => failure("The question could not be saved.")));
     yield* notify(input.botThreadId);
     yield* PubSub.publish<NukoAskedQuestion>(askedHub, {
@@ -638,6 +644,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       question: input.question,
       options: input.options,
       status: "open",
+      listOnly: input.listOnly === true,
     });
     return { questionId, drawn: false };
   });

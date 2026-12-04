@@ -641,6 +641,31 @@ it.effect("alerts a Bot's question card under its Questions setting, until Julio
   ),
 );
 
+// nuko: a card a nightly dream's wake asked is listed, like the wake's messages, not alerted.
+it.effect("lists a Bot's question card asked in a list-only turn instead of alerting", () =>
+  Effect.gen(function* () {
+    const { next } = yield* setup();
+    const chat = yield* NukoBotChat.NukoBotChat;
+    yield* Effect.yieldNow;
+    yield* chat.ask({
+      botThreadId: botId,
+      question: "Save the new deploy rule to memory?",
+      options: [{ label: "Yes, save it" }, { label: "No, skip it" }],
+      runId: null,
+      listOnly: true,
+    });
+    assert.strictEqual((yield* (yield* next).read)?.kind, "background");
+  }).pipe(
+    Effect.provide(
+      Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-push-ask-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
 // nuko: a question card waits on Julio's answer, so viewing the Bot on desktop keeps it loud.
 it.effect("keeps a Bot's question card an alert while desktop is active on that Bot", () =>
   Effect.gen(function* () {
