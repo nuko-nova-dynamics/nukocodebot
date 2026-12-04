@@ -478,8 +478,14 @@ function validateCurlWgetMetadataHeaders(
     if (word.value.startsWith("--")) {
       const eq = word.value.indexOf("=");
       const optName = eq === -1 ? word.value : word.value.slice(0, eq);
-      // Reject abbreviated `--header` prefixes (`--he`, `--hea`, `--head`, `--heade`) that GNU Wget resolves.
-      if (optName !== "--header" && optName.length >= 3 && "--header".startsWith(optName)) {
+      // GNU Wget resolves unambiguous prefixes of `--header` (`--he`, `--hea`, `--head`, `--heade`);
+      // curl uses exact long options and defines `-I` / `--head` as an HTTP HEAD request.
+      if (
+        program === "wget" &&
+        optName !== "--header" &&
+        optName.length >= 3 &&
+        "--header".startsWith(optName)
+      ) {
         return undefined;
       }
       if (optName === "--header") {

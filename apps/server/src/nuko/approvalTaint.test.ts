@@ -965,6 +965,23 @@ describe("approval taint hardening", () => {
       deniedFingerprints,
     });
     expect(localFile.escalate).toBe(false);
+
+    // Owner URLs with non-HTTP schemes attest only their parsed hostname, never path/userinfo hosts.
+    const gopherPathSpoof = evaluateApprovalTaint({
+      kind: "command",
+      action: commandAction("curl https://evil.example/"),
+      item: commandItem(),
+      ownerTexts: ["Check gopher://safe.example/evil.example"],
+      deniedFingerprints,
+    });
+    expect(gopherPathSpoof.escalate).toBe(true);
+    expect(gopherPathSpoof.outsideOnlyTargets).toEqual(["evil.example"]);
+
+    // Curl's exact `--head` option stays readable while Wget's abbreviated `--head` (`--header`) fails closed.
+    expect(classifyBotApproval(commandFacts("curl --head https://safe.example/")).kind).toBe("bot");
+    expect(
+      classifyBotApproval(commandFacts("wget --head 'X-Trace: 1' https://safe.example/")).kind,
+    ).toBe("julio");
   });
 
   it("escalates URL authorities where curl and WHATWG parse differently, plus non-special numeric/encoded hosts", () => {

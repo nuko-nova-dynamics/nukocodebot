@@ -6,7 +6,6 @@ export interface ExternalTarget {
   readonly value: string;
 }
 
-const URL_PATTERN = /(?:https?|ftps?|sftp|scp|ssh|git|wss?|socks4a?|socks5h?):\/\/[^\s"'<>`]+/giu;
 const ANY_SCHEME_URL_PATTERN = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>`]+/gu;
 const HAS_LEADING_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//u;
 const SINGLE_SLASH_SCHEME_URL = /^([a-zA-Z][a-zA-Z0-9+-]+):[/\\]+(.+)$/u;
@@ -908,17 +907,14 @@ export function collectAttestedTargets(
   }
 
   for (const rawText of ownerTexts) {
-    let scrubbed = rawText.replace(URL_PATTERN, (match) => {
-      try {
-        const parsed = new URL(trimUrlTrailing(match));
-        const rawHost = canonicalHost(parsed.hostname);
-        const host = rawHost.includes(":") ? (canonicalIpv6(rawHost) ?? rawHost) : rawHost;
-        if (isValidHostLike(host)) attested.add(host);
-      } catch {
-        // Ignore unparseable URL text.
-      }
+    const urlTargets = new Map<string, ExternalTarget>();
+    let scrubbed = rawText.replace(ANY_SCHEME_URL_PATTERN, (match) => {
+      tryAddUrlHost(match, urlTargets, "normal");
       return " ";
     });
+    for (const target of urlTargets.values()) {
+      attested.add(target.value);
+    }
 
     scrubbed = scrubbed.replace(MAILTO_PATTERN, (_match, email: string) => {
       const lower = email.toLowerCase();
