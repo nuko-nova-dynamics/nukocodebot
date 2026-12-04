@@ -3,11 +3,16 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
+  acceptCommand,
   acceptanceRefspec,
+  containedUpstream,
   fetchUpstream,
   firstAccepted,
+  hasUnacceptedUpstream,
+  publishAcceptance,
   publishCatchUp,
   readAcceptance,
+  upstreamUrl,
   type UpstreamTips,
 } from "./acceptance.ts";
 import {
@@ -45,9 +50,15 @@ const [phase] = process.argv[2]?.startsWith("--") ? [] : process.argv.splice(2, 
 const { repo, root, sandbox, dryRun, values } = args();
 if (values["catch-up"]) throw new Error("--catch-up is an install option.");
 const action = phase ?? (dryRun ? "fallback" : undefined);
-if (action !== "prepare" && action !== "verify" && action !== "publish" && action !== "fallback")
-  throw new Error("Use prepare, verify, publish, or fallback.");
-if (dryRun && !sandbox && action !== "fallback")
+if (
+  action !== "prepare" &&
+  action !== "verify" &&
+  action !== "publish" &&
+  action !== "fallback" &&
+  action !== "accept"
+)
+  throw new Error("Use prepare, verify, publish, fallback, or accept.");
+if (dryRun && !sandbox && action !== "fallback" && action !== "accept")
   throw new Error(
     "Use --dry-run --sandbox for separate phases, or --dry-run to run them together.",
   );
@@ -84,6 +95,8 @@ type Prepared = {
   night: string;
   repo: string;
   base: string;
+  /** Last accepted Nuko main when `base` already holds unaccepted upstream commits. */
+  checkBase?: string;
   tips: UpstreamTips;
   scratch: string;
   cwd: string;
@@ -103,6 +116,163 @@ await job(
   root,
   "catch-up",
   async ({ result, step, note }) => {
+    /** Runs the full catch-up verification suite on `cwd` relative to `base` and `upstreamMain`. */
+    async function verifyChecks(options: {
+      cwd: string;
+      base: string;
+      upstreamMain: string;
+      scratch: string;
+      migrationParents?: readonly string[];
+    }) {
+      const { cwd, base, upstreamMain, scratch, migrationParents } = options;
+      const { vp, env } = toolchain(cwd);
+      step("Verify migration manifests and generated files");
+      verifyMigrations(cwd, [...new Set(migrationParents ?? [base, upstreamMain])]);
+      // Upstream ships files whose content has trailing whitespace (a vendored .patch, for
+      // example), so only a leftover conflict marker fails the merge.
+      const markers = run(cwd, "git", ["diff", "--cached", "--check", base])
+        .stdout.split("\n")
+        .filter((line) => line.includes("leftover conflict marker"));
+      if (markers.length > 0) {
+        throw new Error(`The merge contains conflict markers: ${markers.slice(0, 5).join("; ")}`);
+      }
+      vp(["run", "i18n:check"]);
+      vp(["test", "run", rebrandTest]);
+
+      step("Compare known test failures with upstream main");
+      const tracked = splitFiles(git(cwd, "ls-files", "-z"));
+      const botsAndNuko = tracked.filter(
+        (file) =>
+          testFile.test(file) &&
+          (/(?:^|\/)(?:bots?|nuko)(?:\/|[^/]*\.test\.)/i.test(file) ||
+            /(?:^|\/)[^/]*Bot[^/]*\.test\./.test(file)),
+      );
+      if (botsAndNuko.length === 0) throw new Error("No Bot or Nuko tests were selected.");
+      const changes = splitFiles(git(cwd, "diff", "--name-only", "--no-renames", "-z", base, "--"));
+      const sources = new Set(
+        changes.filter((file) => !testFile.test(file)).map((file) => file.replace(/\.[^.]+$/, "")),
+      );
+      const selected = new Set([
+        ...changes,
+        ...botsAndNuko,
+        ...tracked.filter(
+          (file) =>
+            testFile.test(file) && sources.has(file.replace(/(?:\.browser)?\.test\.[^.]+$/, "")),
+        ),
+      ]);
+      const allowance = verifyBaseline(repo, scratch, cwd, upstreamMain, selected, note);
+      step("Run changed-file checks");
+      checked(
+        cwd,
+        "vp",
+        ["run", "check:changed", base],
+        {
+          ...env,
+          // Each step may take two hours on a machine busy with other work; the run gets four.
+          CHECK_CHANGED_TIMEOUT: env.CHECK_CHANGED_TIMEOUT ?? "7200",
+          CI: `nuko-nightly-${upstreamMain}`,
+          NUKO_VERIFIED_UPSTREAM_FAILURES: allowance.join("\n"),
+        },
+        4 * 3_600_000,
+      );
+      step("Run Bot and Nuko tests");
+      const tests = botsAndNuko.filter((file) => !allowance.includes(file));
+      if (tests.length > 0) vp(["test", "run", ...tests]);
+      step("Build and test the database upgrade");
+      build(cwd);
+      const old = worktree(repo, scratch, base);
+      const home = NodeFS.mkdtempSync(NodePath.join(scratch, "old-home-"));
+      try {
+        build(old);
+        await withServer(old, home, async () => {});
+        await upgradeProbe(cwd, scratch, databasePath(home));
+        if (NodeFS.existsSync(databasePath(root)))
+          await upgradeProbe(cwd, scratch, databasePath(root));
+      } finally {
+        removeWorktree(repo, old);
+        NodeFS.rmSync(home, { force: true, recursive: true });
+      }
+    }
+
+    /** Verifies current Nuko main and publishes only its upstream acceptance record. */
+    async function accept() {
+      step("Fetch Nuko main and upstream main");
+      assertRemote(repo, "origin", sandbox);
+      const hasRemote = run(repo, "git", ["remote", "get-url", "upstream"]).status === 0;
+      if (hasRemote) assertRemote(repo, "upstream", sandbox);
+      if (sandbox && !hasRemote) throw new Error("Configure a sandbox upstream bare clone.");
+      gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
+      const commit = git(repo, "rev-parse", "origin/main");
+      const tips = fetchUpstream(repo, hasRemote ? "upstream" : upstreamUrl);
+      result.commit = commit;
+      result.upstream = tips;
+
+      step("Check upstream history");
+      const { record, ref } = readAcceptance(repo, root);
+      if (record && !ancestor(repo, record.commit, commit))
+        throw new Error("Nuko main diverged from the last accepted catch-up.");
+      const previous = record?.upstream.main ?? firstAccepted.main;
+      if (!ancestor(repo, previous, commit) || !ancestor(repo, previous, tips.main))
+        throw new Error(`Upstream main no longer includes the last accepted commit ${previous}.`);
+      const upstreamMain = containedUpstream(repo, commit, tips.main, previous);
+      if (!upstreamMain) {
+        result.upstream = { main: previous };
+        const message = `Nuko main ${commit} already has accepted upstream history (${previous}). Nothing to accept.`;
+        note(message);
+        console.log(message);
+        return;
+      }
+      result.upstream = { main: upstreamMain };
+      const base = record?.commit ?? previous;
+      const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "accept-"));
+      const cwd = worktree(repo, scratch, commit);
+      try {
+        step("Install dependencies");
+        toolchain(cwd).vp(["i", "--frozen-lockfile"]);
+        await verifyChecks({ cwd, base, upstreamMain, scratch });
+        if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
+          throw new Error("The worktree changed during verification.");
+        if (dryRun) {
+          const message = `Dry run verified ${commit} (upstream main ${upstreamMain}) without publishing the acceptance record.`;
+          note(message);
+          console.log(message);
+          return;
+        }
+        step("Publish acceptance record");
+        assertRemote(cwd, "origin", sandbox);
+        gitFetch(cwd, "--no-tags", "origin", refspec("main"));
+        const beforePushMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
+        if (!ancestor(cwd, commit, beforePushMain))
+          throw new Error(`Nuko main moved away from ${commit} while verification ran.`);
+        publishAcceptance(cwd, commit, upstreamMain, ref);
+        atomicJson(NodePath.join(folder, "accepted.json"), {
+          commit,
+          upstream: { main: upstreamMain },
+        });
+        gitFetch(cwd, "--no-tags", "origin", refspec("main"));
+        const currentMain = git(cwd, "rev-parse", "refs/remotes/origin/main");
+        if (currentMain !== commit) {
+          const latestTips = fetchUpstream(cwd, hasRemote ? "upstream" : upstreamUrl);
+          if (hasUnacceptedUpstream(cwd, currentMain, latestTips.main, upstreamMain)) {
+            throw new Error(
+              `Accepted ${commit} (upstream main ${upstreamMain}), but Nuko main moved to ${currentMain} with newer unaccepted upstream commits. Run \`${acceptCommand}\` again to accept current main.`,
+            );
+          }
+        }
+        const message = `Accepted ${commit} (upstream main ${upstreamMain}).`;
+        note(message);
+        console.log(message);
+      } finally {
+        removeWorktree(repo, cwd);
+        NodeFS.rmSync(scratch, { recursive: true, force: true });
+      }
+    }
+
+    if (action === "accept") {
+      await accept();
+      return;
+    }
+
     const allowedMissing = dryRun || sandbox !== undefined;
     result.threadId = threadId;
     let state = NodeFS.existsSync(stateFile) ? json<Prepared>(stateFile) : undefined;
@@ -211,11 +381,15 @@ await job(
           return undefined;
         }
         const scratch = NodeFS.mkdtempSync(NodePath.join(folder, "nightly-"));
+        const checkBase = hasUnacceptedUpstream(repo, base, tips.main, previous)
+          ? (record?.commit ?? previous)
+          : base;
         state = {
           cycle,
           night: result.night,
           repo,
           base,
+          checkBase,
           tips,
           scratch,
           cwd: worktree(repo, scratch, base),
@@ -234,7 +408,7 @@ await job(
     }
 
     async function verify(prepared: Prepared) {
-      const { cwd, base, tips, scratch } = prepared;
+      const { cwd, base, checkBase, tips, scratch } = prepared;
       prepared.verdict = null;
       save(prepared);
       step("Check for running threads");
@@ -266,80 +440,6 @@ await job(
         git(cwd, "add", "-A");
       }
 
-      const changed = () =>
-        splitFiles(git(cwd, "diff", "--name-only", "--no-renames", "-z", base, "--"));
-      const checks = async () => {
-        const { vp, env } = toolchain(cwd);
-        step("Verify migration manifests and generated files");
-        verifyMigrations(cwd, [base, tips.main]);
-        // Upstream ships files whose content has trailing whitespace (a vendored .patch, for
-        // example), so only a leftover conflict marker fails the merge.
-        const markers = run(cwd, "git", ["diff", "--cached", "--check", base])
-          .stdout.split("\n")
-          .filter((line) => line.includes("leftover conflict marker"));
-        if (markers.length > 0) {
-          throw new Error(`The merge contains conflict markers: ${markers.slice(0, 5).join("; ")}`);
-        }
-        vp(["run", "i18n:check"]);
-        vp(["test", "run", rebrandTest]);
-
-        step("Compare known test failures with upstream main");
-        const tracked = splitFiles(git(cwd, "ls-files", "-z"));
-        const botsAndNuko = tracked.filter(
-          (file) =>
-            testFile.test(file) &&
-            (/(?:^|\/)(?:bots?|nuko)(?:\/|[^/]*\.test\.)/i.test(file) ||
-              /(?:^|\/)[^/]*Bot[^/]*\.test\./.test(file)),
-        );
-        if (botsAndNuko.length === 0) throw new Error("No Bot or Nuko tests were selected.");
-        const changes = changed();
-        const sources = new Set(
-          changes
-            .filter((file) => !testFile.test(file))
-            .map((file) => file.replace(/\.[^.]+$/, "")),
-        );
-        const selected = new Set([
-          ...changes,
-          ...botsAndNuko,
-          ...tracked.filter(
-            (file) =>
-              testFile.test(file) && sources.has(file.replace(/(?:\.browser)?\.test\.[^.]+$/, "")),
-          ),
-        ]);
-        const allowance = verifyBaseline(repo, scratch, cwd, tips.main, selected, note);
-        step("Run changed-file checks");
-        checked(
-          cwd,
-          "vp",
-          ["run", "check:changed", base],
-          {
-            ...env,
-            // Each step may take two hours on a machine busy with other work; the run gets four.
-            CHECK_CHANGED_TIMEOUT: env.CHECK_CHANGED_TIMEOUT ?? "7200",
-            CI: `nuko-nightly-${tips.main}`,
-            NUKO_VERIFIED_UPSTREAM_FAILURES: allowance.join("\n"),
-          },
-          4 * 3_600_000,
-        );
-        step("Run Bot and Nuko tests");
-        const tests = botsAndNuko.filter((file) => !allowance.includes(file));
-        if (tests.length > 0) vp(["test", "run", ...tests]);
-        step("Build and test the database upgrade");
-        build(cwd);
-        const old = worktree(repo, scratch, base);
-        const home = NodeFS.mkdtempSync(NodePath.join(scratch, "old-home-"));
-        try {
-          build(old);
-          await withServer(old, home, async () => {});
-          await upgradeProbe(cwd, scratch, databasePath(home));
-          if (NodeFS.existsSync(databasePath(root)))
-            await upgradeProbe(cwd, scratch, databasePath(root));
-        } finally {
-          removeWorktree(repo, old);
-          NodeFS.rmSync(home, { force: true, recursive: true });
-        }
-      };
-
       step("Regenerate branding, catalogs and lockfile");
       regenerate();
       if (git(cwd, "status", "--porcelain") !== "")
@@ -348,7 +448,13 @@ await job(
       const tree = git(cwd, "rev-parse", "HEAD^{tree}");
       prepared.verdict = { commit, tree, passed: false };
       save(prepared);
-      await checks();
+      await verifyChecks({
+        cwd,
+        base: checkBase ?? base,
+        upstreamMain: tips.main,
+        scratch,
+        migrationParents: [checkBase ?? base, base, tips.main],
+      });
       if (git(cwd, "rev-parse", "HEAD") !== commit || git(cwd, "status", "--porcelain") !== "")
         throw new Error("The worktree changed during verification.");
       prepared.verdict = { commit, tree, passed: true };
@@ -365,6 +471,7 @@ await job(
       step("Check for running threads");
       idle();
       note(`Nuko main moved from ${prepared.base} to ${main}. Merging it and verifying again.`);
+      prepared.checkBase ??= prepared.base;
       prepared.base = main;
       prepared.mainMoves = moves;
       prepared.verdict = null;
@@ -492,6 +599,12 @@ await job(
   {
     record: (result) => terminal && !dryRun && result.status !== "skipped",
     observe: (result) => {
+      if (action === "accept") {
+        // An on-demand accept exits non-zero when skipped (e.g., lock held) so callers do not
+        // mistake a skipped run for an accepted commit, and never touches routine cycle state.
+        if (result.status === "skipped") process.exitCode = 1;
+        return;
+      }
       // A routine run's skip is not recorded in last.json, so the fallback can still try; keep it
       // here so the fallback knows whether the agent it started skipped, failed, or never ran.
       // A run refused the maintenance lock ends before its task sets these.

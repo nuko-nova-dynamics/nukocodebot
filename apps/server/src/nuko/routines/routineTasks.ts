@@ -44,6 +44,7 @@ import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistr
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { nukoRoutineModelFallback } from "../backupModel.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { routineParts, stripWebhookData } from "./checklist.ts";
 import { heartbeatLaunchParts } from "./heartbeat.ts";
 import * as RoutineEvents from "./RoutineEvents.ts";
 import {
@@ -55,11 +56,12 @@ import {
   lastStartedAt,
   markOccurrence,
   type Occurrence,
+  resetRoutineFailures,
   type RoutineOwnerRow,
   updateRoutineOwner,
 } from "./routineStore.ts";
 import { routineLaunchInput, webhookEveryMs } from "./routineTriggers.ts";
-import { catchUpRunText } from "../catchUpRoutinePrompt.ts";
+import { catchUpRoutinePrompt, catchUpRunText } from "../catchUpRoutinePrompt.ts";
 import {
   ensureVoiceCheckTable,
   isVoiceCheck,
@@ -338,8 +340,17 @@ export const routineLaunches = Layer.effect(
           ),
         ),
       );
+      const isCatchUp = message.text === catchUpRoutinePrompt;
+      // Extract checklist steps from this launch's prompt snapshot with framed webhook data stripped.
+      const defaultChecklistParts =
+        owner.kind !== null || brief || voice || isCatchUp
+          ? []
+          : routineParts(stripWebhookData(message.text));
       // A heartbeat runs on the model Settings name now, and sees the Bot's area as it is now.
-      const routine = Effect.fn("RoutineLaunch.routine")(function* (threadId: ThreadId) {
+      const routine = Effect.fn("RoutineLaunch.routine")(function* (
+        threadId: ThreadId,
+        checklistParts: ReadonlyArray<string>,
+      ) {
         const parts =
           owner.kind === "heartbeat" && bot !== null
             ? yield* heartbeatLaunchParts({
@@ -387,6 +398,7 @@ export const routineLaunches = Layer.effect(
             botThreadId: owner.botThreadId,
             botName: bot?.title ?? "your Bot",
             builtIn: parts?.builtIn,
+            checklistParts,
             modelFallback: fallback?.note,
           },
         );
@@ -408,7 +420,9 @@ export const routineLaunches = Layer.effect(
       if (recorded?.state === "skipped") {
         return yield* refused(input, recorded.skipReason ?? "This run was skipped.");
       }
-      if (recorded?.threadId != null) return yield* routine(recorded.threadId);
+      if (recorded?.threadId != null) {
+        return yield* routine(recorded.threadId, recorded.checklistParts ?? defaultChecklistParts);
+      }
 
       const problem = yield* ownerProblem(owner, input);
       if (problem !== null) {
@@ -445,9 +459,10 @@ export const routineLaunches = Layer.effect(
         messageId: message.messageId ?? null,
         state: "launching",
         startedAt,
+        checklistParts: defaultChecklistParts,
       });
       yield* PubSub.publish(events.changed, undefined);
-      return yield* routine(threadId);
+      return yield* routine(threadId, defaultChecklistParts);
     });
 
     return ThreadLaunchService.ThreadLaunchService.of({
@@ -518,14 +533,24 @@ export const routineScheduledTasks = <E, R, E2, R2>(
                 Effect.orElseSucceed(() => null),
               );
               // The user's own toggle also outranks a pause the Bot's archive made, so a later
-              // restore does not undo it.
-              if (owner !== null && (owner.pendingChange !== null || owner.pausedWithBot)) {
-                yield* updateRoutineOwner(sql, input.id, {
-                  pausedWithBot: false,
-                  ...(owner.pendingChange === null
-                    ? {}
-                    : { pending: { ...owner.pendingChange, enabled: input.enabled } }),
-                }).pipe(Effect.ignoreCause({ log: true }));
+              // restore does not undo it; re-enabling clears any failure streak or pending pause.
+              if (
+                owner !== null &&
+                (input.enabled || owner.pendingChange !== null || owner.pausedWithBot)
+              ) {
+                if (input.enabled) {
+                  yield* resetRoutineFailures(sql, input.id).pipe(
+                    Effect.ignoreCause({ log: true }),
+                  );
+                }
+                if (owner.pendingChange !== null || owner.pausedWithBot) {
+                  yield* updateRoutineOwner(sql, input.id, {
+                    pausedWithBot: false,
+                    ...(owner.pendingChange === null
+                      ? {}
+                      : { pending: { ...owner.pendingChange, enabled: input.enabled } }),
+                  }).pipe(Effect.ignoreCause({ log: true }));
+                }
                 yield* PubSub.publish(events.changed, undefined);
               }
               return result;

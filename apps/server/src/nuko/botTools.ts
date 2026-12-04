@@ -18,6 +18,12 @@ import { NukoBotCreate, nukoBotCreateHandler } from "./botCreateTool.ts";
 import { NukoBotFileWrite, nukoBotFileWriteHandler } from "./fileWrite/tool.ts";
 import { NukoBotGoalsUpdate, nukoBotGoalsUpdateHandler } from "./botGoalsTool.ts";
 import { NukoBotFileRead, nukoBotFileReadHandler } from "./fileRead/tool.ts";
+import {
+  NukoBotMcpCall,
+  NukoBotMcpList,
+  nukoBotMcpCallHandler,
+  nukoBotMcpListHandler,
+} from "./machineMcp/tool.ts";
 import { NukoBotInstructions, nukoBotInstructionsHandler } from "./botInstructionsTool.ts";
 import {
   NukoBotProjectLookup,
@@ -71,6 +77,8 @@ export const NukoBotTools = [
   NukoBotOpenWorkReported,
   NukoBotFileRead,
   NukoBotFileWrite,
+  NukoBotMcpList,
+  NukoBotMcpCall,
   NukoBotWorkerMove,
   NukoPeerWorkerMove,
   NukoBotMergeCheck,
@@ -101,6 +109,8 @@ export const nukoBotHandlers = {
   t3_bot_open_work_reported: nukoBotOpenWorkReportedHandler,
   t3_bot_file_read: nukoBotFileReadHandler,
   t3_bot_file_write: nukoBotFileWriteHandler,
+  t3_bot_mcp_list: nukoBotMcpListHandler,
+  t3_bot_mcp_call: nukoBotMcpCallHandler,
   t3_bot_worker_move: nukoBotWorkerMoveHandler,
   t3_peer_worker_move: nukoPeerWorkerMoveHandler,
   t3_bot_merge_check: nukoBotMergeCheckHandler,

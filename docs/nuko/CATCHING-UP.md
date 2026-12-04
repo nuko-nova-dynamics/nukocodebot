@@ -25,6 +25,8 @@ Installing with `--catch-up` sets up the timer; the service updater keeps an ins
 
 ## Updates
 
-The service updater and desktop publisher check the upstream main history included in Nuko main against the last published acceptance. Without a record, they use upstream main from the first accepted catch-up. Existing two-line records are read using their `main` field. Published Git records still include a `bots` field pointing to the same main commit so installed timers can read them. If the candidate includes newer upstream main history, the build is rejected.
+The service updater and desktop and iOS publishers check the upstream main history included in Nuko main against the last published acceptance. Without a record, they use upstream main from the first accepted catch-up. Existing two-line records are read using their `main` field. Published Git records still include a `bots` field pointing to the same main commit so installed timers can read them. If the candidate includes newer upstream main history, the build is rejected.
+
+After a reviewed PR merges upstream commits onto Nuko main outside the nightly catch-up, run `~/.nuko/maintenance/nightly.sh accept` (or `node ~/.nuko/maintenance/catch-up.ts accept` with the pinned Node version) on a Nuko host. It runs the catch-up verification suite on current `origin/main` without merging newer upstream commits, ignores the night window, cycle guard, and active-thread check, and publishes only the acceptance record on `refs/heads/nuko-catch-up-accepted`.
 
 If upstream main merges the old Bots history with its original commit IDs, updates may pause until the next catch-up accepts the new main.
