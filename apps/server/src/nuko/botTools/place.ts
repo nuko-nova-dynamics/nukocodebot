@@ -7,7 +7,6 @@ import {
   nukoSameProject,
   nukoSameToolRef,
   OrchestratorMcpFailure,
-  type ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -28,7 +27,8 @@ export const nukoPlaceToolNames = Effect.fn("Nuko.placeToolNames")(function* (
   home: NukoBotProject | undefined,
 ) {
   const service = yield* Effect.serviceOption(NukoBotToolsService);
-  if (Option.isNone(service)) return { tools: names, moved: [], replaced: {}, leftToHome: false };
+  if (Option.isNone(service))
+    return { tools: names, moved: [], replaced: {}, leftToHome: false, nowhere: {} };
   const placed = yield* service.value
     .placeNames(names, bot)
     .pipe(
@@ -63,6 +63,7 @@ export const nukoPlaceToolNames = Effect.fn("Nuko.placeToolNames")(function* (
     } satisfies NukoBotTools,
     /** Skills were left out because `home` gives them, which holds only while it is the home. */
     leftToHome: toHome.length > 0,
+    nowhere: placed.nowhere,
     moved: placed.moved.map((one) =>
       toHome.includes(one)
         ? {
@@ -74,28 +75,30 @@ export const nukoPlaceToolNames = Effect.fn("Nuko.placeToolNames")(function* (
   };
 });
 
-/** The change an add makes from placed names: the names found, less the picks they replace. */
-export const nukoPlacedAdd = (
-  placed: {
-    readonly tools: NukoBotTools;
-    readonly replaced: NukoBotTools;
-    readonly leftToHome: boolean;
-  },
-  home: NukoBotProject | undefined,
-): NukoBotToolsChange => ({
-  add: placed.tools,
-  // A saved pick of a name found elsewhere is the stale one, so it goes in the same save.
-  ...(nukoBotToolsEmpty(placed.replaced) ? {} : { remove: placed.replaced }),
-  ...(placed.leftToHome ? { whenHome: home ?? null } : {}),
-});
+/** An add as placed: the change it saves, where names were found, and those found nowhere. */
+export interface NukoPlacedAdd {
+  readonly change: NukoBotToolsChange;
+  readonly moved: Effect.Success<ReturnType<typeof nukoPlaceToolNames>>["moved"];
+  readonly nowhere: NukoBotTools;
+}
 
-/** `given` placed again for the Bot as it is now: the add it makes, or why it can't be made. */
-export const nukoPlaceAgain = (
-  threadId: ThreadId,
+/**
+ * `given` placed for the Bot as it is now. The change saves the names where they were found and
+ * drops the stale picks they replace, in one save; fails with why it can't be made.
+ */
+export const nukoPlaceAdd = (
+  bot: Parameters<typeof nukoPlaceToolNames>[1],
   given: NukoBotTools,
   home: NukoBotProject | undefined,
-): Effect.Effect<NukoBotToolsChange | string> =>
-  nukoPlaceToolNames(given, { threadId }, home).pipe(
-    Effect.map((placed) => nukoPlacedAdd(placed, home)),
-    Effect.catch((error) => Effect.succeed(error.message)),
+): Effect.Effect<NukoPlacedAdd, OrchestratorMcpFailure> =>
+  nukoPlaceToolNames(given, bot, home).pipe(
+    Effect.map((placed) => ({
+      change: {
+        add: placed.tools,
+        ...(nukoBotToolsEmpty(placed.replaced) ? {} : { remove: placed.replaced }),
+        ...(placed.leftToHome ? { whenHome: home ?? null } : {}),
+      },
+      moved: placed.moved,
+      nowhere: placed.nowhere,
+    })),
   );

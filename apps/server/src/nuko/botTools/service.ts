@@ -2,6 +2,7 @@ import {
   type McpServerName,
   type ModelSelection,
   NukoBotSecretName,
+  type NukoBotProject,
   type NukoBotToolCheck,
   type NukoBotTools,
   type NukoBotToolSource,
@@ -330,6 +331,8 @@ export const layer = Layer.effect(
       tools: NukoBotTools,
       withChoices: boolean,
       alsoProjects: ReadonlyArray<{ environmentId: string; projectId: string }> = [],
+      /** The home project of a Bot not created yet, which has no thread to read it from. */
+      homeFor?: NukoBotProject,
     ) {
       const here = yield* environmentId;
       const provider = yield* providerOf(modelSelection);
@@ -344,7 +347,8 @@ export const layer = Layer.effect(
       for (const ref of [...(tools.skills ?? []), ...(tools.mcpServers ?? [])])
         if (ref.from.kind === "project") want(ref.from.project);
       // Its home project's skills come along and its servers are offered, picked or not.
-      if (botConfig?.homeProject !== undefined) want(botConfig.homeProject);
+      const home = botConfig?.homeProject ?? homeFor;
+      if (home !== undefined) want(home);
       if (withChoices) for (const project of botConfig?.projects ?? []) want(project);
       for (const project of alsoProjects) want(project);
       const machine = { kind: "machine" } as const;
@@ -538,7 +542,6 @@ export const layer = Layer.effect(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
               Effect.orElseSucceed(() => ({})),
             );
-      const home = botConfig?.homeProject;
       const homeInventory = home === undefined ? undefined : inventories.get(nukoProjectKey(home));
       const homeProjectId =
         home !== undefined && home.environmentId === here && homeInventory != null
@@ -581,12 +584,12 @@ export const layer = Layer.effect(
         serverReports: thread && reportsOf(thread.id, modelSelection.instanceId),
         // The folder the session works in decides the switches: the home project's, when it has one.
         disabledSkills:
-          settings === undefined || thread === undefined
+          settings === undefined || (thread === undefined && homeProjectId === undefined)
             ? []
             : resolveAgentTools(
                 settings,
-                (homeProjectId as ProjectId | undefined) ?? thread.projectId,
-                thread.toolOverrides,
+                ((homeProjectId as ProjectId | undefined) ?? thread?.projectId)!,
+                thread?.toolOverrides,
               ).disabledSkills,
       } satisfies NukoToolInventory;
     });
@@ -956,7 +959,8 @@ export const layer = Layer.effect(
           bot.modelSelection,
           names,
           false,
-          bot.homeProject === undefined ? [] : [bot.homeProject],
+          [],
+          bot.homeProject,
         );
       }
       const placed = nukoPlaceBotTools(names, inventory);

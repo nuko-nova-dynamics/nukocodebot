@@ -7,6 +7,7 @@ import {
   type NukoBotToolSource,
   type NukoBotToolsChange,
   nukoBotToolsAfter,
+  nukoBotToolsEmpty,
   nukoBotToolsRefusal,
   nukoSameProject,
   nukoSameToolRef,
@@ -21,29 +22,38 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import type { ThreadManagementService } from "../../orchestration-v2/ThreadManagementService.ts";
 import { NUKO_TOOLS_CHANGE_REFUSED, NUKO_TOOLS_HOME_CHANGED, nukoSameTools } from "../botHome.ts";
+import type { NukoPlacedAdd } from "./place.ts";
 import { nukoHomeSkillClash } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 
 /** Names to add to or remove from a Bot's tools, waiting to be saved. */
 export interface NukoQueuedToolChange {
+  /** The change its call showed. An add's own change is decided again from `given` when saved. */
   readonly change: NukoBotToolsChange;
-  /** The Bot whose t3_bot_tools_update asked for it, told if it is refused after that returns. */
+  /** The Bot whose t3_bot_tools_update asked for it, told when it saves otherwise after that returns. */
   readonly requestedBy: ThreadId;
-  /** An add's names as given, before they were placed where this machine has them. */
+  /** An add's names as given, placed where this machine has them when the change saves. */
   readonly given?: NukoBotTools | undefined;
-  /** While the call that asked waits for its own save, which returns a refusal itself. */
+  /** The names its call showed as found nowhere. */
+  readonly nowhere?: NukoBotTools | undefined;
+  /** While the call that asked waits for its own save, which returns what happened itself. */
   waiting: boolean;
   /** Set once the save refused it for good: why. */
   refused?: string;
+  /** Set when it saved: the add as placed then. */
+  saved?: NukoPlacedAdd;
 }
 
-/** A waiting change refused after the call that asked for it returned. */
-export interface NukoToolsRefusal {
-  /** The Bot whose tools it would have changed. */
+/** A waiting change that, after the call that asked for it returned, was refused or saved otherwise. */
+export interface NukoToolsNotice {
+  /** The Bot whose tools it changes. */
   readonly threadId: ThreadId;
   readonly requestedBy: ThreadId;
+  /** What its call showed. */
   readonly change: NukoBotToolsChange;
-  readonly refused: string;
+  readonly outcome:
+    | { readonly refused: string }
+    | { readonly saved: NukoBotToolsChange; readonly nowhere: NukoBotTools };
 }
 
 type Dispatch<E> = (
@@ -130,13 +140,13 @@ export interface NukoToolsSaveTarget<E> {
   readonly read: Effect.Effect<NukoToolsSaveBot | null | undefined>;
   /** The skills a home project gives the Bot by itself; none when they can't be read here. */
   readonly homeSkills: (home: NukoBotProject) => Effect.Effect<ReadonlyArray<string>>;
-  /** Sends a refusal to the Bot that asked, once its call has returned. */
-  readonly tell: (refusal: NukoToolsRefusal) => Effect.Effect<void>;
-  /** An add's names placed again for the Bot's home: the change they make now, or why not. */
+  /** Tells the Bot that asked, once its call has returned, that its change went otherwise. */
+  readonly tell: (notice: NukoToolsNotice) => Effect.Effect<void>;
+  /** An add's names placed for the Bot's home as things are now, or why they can't be. */
   readonly place?: (
     given: NukoBotTools,
     home: NukoBotProject | undefined,
-  ) => Effect.Effect<NukoBotToolsChange | string>;
+  ) => Effect.Effect<NukoPlacedAdd | string>;
 }
 
 /**
@@ -176,12 +186,15 @@ const changeRefusal = (
 };
 
 const GONE = (threadId: string) => `Bot ${threadId} no longer exists.`;
-const PLACED_ELSEWHERE =
-  "Where these names are on this machine changed while the change waited for the Bot's turn to end, so it was not saved. Check them and add them again.";
 
+const sameNames = (left: NukoBotTools | undefined, right: NukoBotTools | undefined) =>
+  nukoSameTools(
+    nukoBotToolsEmpty(left) ? undefined : left,
+    nukoBotToolsEmpty(right) ? undefined : right,
+  );
 const sameChange = (left: NukoBotToolsChange, right: NukoBotToolsChange) =>
-  nukoSameTools(left.add, right.add) &&
-  nukoSameTools(left.remove, right.remove) &&
+  sameNames(left.add, right.add) &&
+  sameNames(left.remove, right.remove) &&
   (left.whenHome == null || right.whenHome == null
     ? left.whenHome === right.whenHome
     : nukoSameProject(left.whenHome, right.whenHome));
@@ -202,18 +215,28 @@ const make = () => {
   };
   const queued = (threadId: string): ReadonlyArray<NukoQueuedToolChange> =>
     queues.get(threadId) ?? [];
-  /** Takes `items` off the queue; refused ones whose call already returned go in `untold`. */
+  /**
+   * Takes `items` off the queue. Those refused, or saved otherwise than their call showed, go in
+   * `untold` when that call has already returned.
+   */
   const done = (
     threadId: ThreadId,
     items: ReadonlyArray<NukoQueuedToolChange>,
     refused?: string,
-    untold?: Array<NukoToolsRefusal>,
+    untold?: Array<NukoToolsNotice>,
   ) => {
     for (const item of items) {
-      if (refused === undefined) continue;
-      item.refused = refused;
-      if (!item.waiting)
-        untold?.push({ threadId, requestedBy: item.requestedBy, change: item.change, refused });
+      if (refused !== undefined) item.refused = refused;
+      const saved = refused === undefined ? item.saved : undefined;
+      const outcome =
+        refused !== undefined
+          ? { refused }
+          : saved !== undefined &&
+              !(sameChange(saved.change, item.change) && sameNames(saved.nowhere, item.nowhere))
+            ? { saved: saved.change, nowhere: saved.nowhere }
+            : undefined;
+      if (outcome !== undefined && !item.waiting)
+        untold?.push({ threadId, requestedBy: item.requestedBy, change: item.change, outcome });
     }
     const left = queued(threadId).filter((other) => !items.includes(other));
     if (left.length === 0) queues.delete(threadId);
@@ -223,7 +246,7 @@ const make = () => {
     threadId: string,
     change: NukoBotToolsChange,
     requestedBy: ThreadId,
-    asked: { readonly given?: NukoBotTools } = {},
+    asked: { readonly given?: NukoBotTools; readonly nowhere?: NukoBotTools } = {},
     waiting = false,
   ): NukoQueuedToolChange => {
     const item: NukoQueuedToolChange = { change, requestedBy, waiting, ...asked };
@@ -262,7 +285,7 @@ const make = () => {
       });
       return refusedForGood(error.cause) ?? null;
     });
-    const untold: Array<NukoToolsRefusal> = [];
+    const untold: Array<NukoToolsNotice> = [];
     const run = Effect.gen(function* () {
       let tries = 0;
       for (let items = queued(threadId); items.length > 0; items = queued(threadId)) {
@@ -272,29 +295,41 @@ const make = () => {
         if (bot === null) return done(threadId, items, GONE(threadId), untold);
         const homeSkills = bot.home === undefined ? [] : yield* target.homeSkills(bot.home);
         let current = bot.tools;
-        const accepted: Array<NukoQueuedToolChange> = [];
+        const accepted: Array<{
+          readonly item: NukoQueuedToolChange;
+          readonly change: NukoBotToolsChange;
+          readonly placed: NukoPlacedAdd | undefined;
+        }> = [];
         for (const item of items) {
-          let refusal = changeRefusal(item.change, current, bot, homeSkills);
-          // Its call placed the names a moment ago; one that waited is placed again, so a name is
-          // never saved from, or taken off, a source that has changed since.
-          if (refusal === null && !item.waiting && item.given !== undefined && target.place) {
+          // Where an add's names come from is decided now, from the sources as they are, so a
+          // name is never saved from, or taken off, a source that changed since its call.
+          let change = item.change;
+          let placed: NukoPlacedAdd | undefined;
+          if (item.given !== undefined && target.place !== undefined) {
             const now = yield* target.place(item.given, bot.home);
-            if (typeof now === "string") refusal = now;
-            else if (!sameChange(now, item.change)) refusal = PLACED_ELSEWHERE;
+            if (typeof now === "string") {
+              done(threadId, [item], now, untold);
+              continue;
+            }
+            placed = now;
+            change = now.change;
           }
+          const refusal = changeRefusal(change, current, bot, homeSkills);
           if (refusal !== null) {
             done(threadId, [item], refusal, untold);
             continue;
           }
-          current = nukoBotToolsAfter(current, item.change);
-          accepted.push(item);
+          current = nukoBotToolsAfter(current, change);
+          accepted.push({ item, change, placed });
         }
         if (accepted.length === 0) continue;
-        const combined = nukoCombineToolChanges(accepted.map((item) => item.change));
+        const combined = nukoCombineToolChanges(accepted.map((one) => one.change));
         // Each accepted whenHome matched the home read here, so the one it carries does too.
         const failed = yield* send(combined);
+        const acceptedItems = accepted.map((one) => one.item);
         if (failed === undefined) {
-          done(threadId, accepted);
+          for (const one of accepted) if (one.placed !== undefined) one.item.saved = one.placed;
+          done(threadId, acceptedItems, undefined, untold);
           tries = 0;
         } else if (failed === null) {
           // Busy, or a failure another try may pass: it waits for the Bot's next turn end.
@@ -302,7 +337,7 @@ const make = () => {
             done(threadId, queued(threadId), GONE(threadId), untold);
           return;
         } else if ((tries += 1) >= SAVE_TRIES) {
-          done(threadId, accepted, failed, untold);
+          done(threadId, acceptedItems, failed, untold);
           tries = 0;
         }
       }
@@ -324,34 +359,35 @@ const make = () => {
     add,
     save,
     /**
-     * Queues `change` for `threadId`, asked for by `requestedBy`, and saves what waits. Returns why
-     * it was refused, if it was by then; a later refusal is sent to `requestedBy` through `tell`.
+     * Queues `change` for `threadId`, asked for by `requestedBy`, and saves what waits. Returns the
+     * item as it stood when the call stopped waiting: refused, saved, or still queued. Anything
+     * that happens to it later and differs from what the call showed is sent through `tell`.
      */
     request: Effect.fn("Nuko.requestToolChange")(function* <E>(
       threadId: ThreadId,
       change: NukoBotToolsChange,
       requestedBy: ThreadId,
-      asked: { readonly given?: NukoBotTools },
+      asked: { readonly given?: NukoBotTools; readonly nowhere?: NukoBotTools },
       target: NukoToolsSaveTarget<E>,
     ) {
       const item = add(threadId, change, requestedBy, asked, true);
-      // Once the call stops waiting, a refusal is no longer its to return.
+      // Once the call stops waiting, what happens to the change is no longer its to report.
       const handOff = Effect.sync(() => {
         item.waiting = false;
-        return item.refused;
+        return { refused: item.refused, saved: item.saved };
       });
       yield* save(threadId, target).pipe(
         Effect.onInterrupt(() =>
           handOff.pipe(
-            Effect.flatMap((refused) =>
+            Effect.flatMap(({ refused }) =>
               refused === undefined
                 ? Effect.void
-                : target.tell({ threadId, requestedBy, change, refused }),
+                : target.tell({ threadId, requestedBy, change, outcome: { refused } }),
             ),
           ),
         ),
       );
-      return { item, refused: yield* handOff };
+      return { item, ...(yield* handOff) };
     }),
   };
 };
@@ -359,53 +395,81 @@ const make = () => {
 const fromName = (from: NukoBotToolSource) =>
   from.kind === "project" ? `project ${from.project.projectId}` : from.kind;
 
-/** A change's names as t3_bot_tools_update takes them, for the Bot to say or try again. */
-const describeChange = (change: NukoBotToolsChange) => {
-  const names = (verb: string, tools: NukoBotTools | undefined) =>
-    [
-      ...(tools?.skills ?? []).map((ref) => `skill ${ref.name} from ${fromName(ref.from)}`),
-      ...(tools?.mcpServers ?? []).map(
-        (ref) => `MCP server ${ref.name} from ${fromName(ref.from)}`,
-      ),
-      ...(tools?.secrets ?? []).map((name) => `secret ${name}`),
-    ].map((name) => `${verb} ${name}`);
-  return [...names("add", change.add), ...names("remove", change.remove)].join("; ");
-};
+/** Names as t3_bot_tools_update takes them, for the Bot to say or try again. */
+const nameList = (tools: NukoBotTools | undefined) => [
+  ...(tools?.skills ?? []).map((ref) => `skill ${ref.name} from ${fromName(ref.from)}`),
+  ...(tools?.mcpServers ?? []).map((ref) => `MCP server ${ref.name} from ${fromName(ref.from)}`),
+  ...(tools?.secrets ?? []).map((name) => `secret ${name}`),
+];
+const describeNames = (tools: NukoBotTools | undefined) => nameList(tools).join(", ");
+const describeChange = (change: NukoBotToolsChange) =>
+  [
+    ...nameList(change.add).map((name) => `add ${name}`),
+    ...nameList(change.remove).map((name) => `remove ${name}`),
+  ].join("; ") || "nothing";
 
 /**
- * Sends a waiting change's refusal to the Bot that asked, as a system notice queued in its thread
- * the way a Bot is woken: its call said the change would apply, so nothing else tells it.
+ * Tells the Bot that asked, as a system notice queued in its thread the way a Bot is woken, that
+ * its waiting change was refused or saved otherwise: its call said what would apply.
  */
 export const nukoToolsRefusalTeller =
   (threads: Pick<ThreadManagementService["Service"], "getThreadShell" | "sendToThread">) =>
-  (refusal: NukoToolsRefusal): Effect.Effect<void> =>
+  (notice: NukoToolsNotice): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const asker = yield* threads.getThreadShell(refusal.requestedBy);
+      const asker = yield* threads.getThreadShell(notice.requestedBy);
       if (asker === null || asker.deletedAt !== null) return;
-      const own = refusal.threadId === refusal.requestedBy;
+      const own = notice.threadId === notice.requestedBy;
       const bot = own
         ? asker
-        : yield* threads.getThreadShell(refusal.threadId).pipe(Effect.orElseSucceed(() => null));
+        : yield* threads.getThreadShell(notice.threadId).pipe(Effect.orElseSucceed(() => null));
       const name = bot?.title ?? "a Bot";
+      const whose = own
+        ? "your own skills and tools"
+        : `the skills and tools of ${name} (botThreadId ${notice.threadId})`;
+      const waited = `Your change to ${whose} waited until ${own ? "your" : "its"} turn ended`;
+      const { outcome } = notice;
+      const nowhere = "saved" in outcome ? describeNames(outcome.nowhere) : "";
+      const lines =
+        "refused" in outcome
+          ? [
+              "[Tool change not saved]",
+              `${waited}, and was then not saved: ${outcome.refused}`,
+              `It was: ${describeChange(notice.change)}.`,
+              "Tell Julio what was not saved and why.",
+            ]
+          : [
+              "[Tool change saved differently]",
+              `${waited}. Where its names are on this machine changed meanwhile, so it was saved as they are now.`,
+              ...(sameNames(outcome.saved.add, notice.change.add) &&
+              sameNames(outcome.saved.remove, notice.change.remove)
+                ? []
+                : [
+                    `It saved: ${describeChange(outcome.saved)}. Your call showed: ${describeChange(notice.change)}.`,
+                  ]),
+              ...(nowhere === ""
+                ? []
+                : [
+                    `Found nowhere on this machine now, so saved as named and shown as missing: ${nowhere}.`,
+                  ]),
+              "Tell Julio what changed.",
+            ];
       const unique = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
         Effect.provide(SecureRandom.layerWebCrypto),
       );
       yield* threads
         .sendToThread({
           projectId: asker.projectId,
-          commandId: CommandId.make(`nuko-tools-refused:${unique}`),
-          threadId: refusal.requestedBy,
-          messageId: MessageId.make(`nuko-tools-refused:${unique}`),
-          text: [
-            "[Tool change not saved]",
-            `Your change to ${own ? "your own skills and tools" : `the skills and tools of ${name} (botThreadId ${refusal.threadId})`} waited until ${own ? "your" : "its"} turn ended, and was then not saved: ${refusal.refused}`,
-            `It was: ${describeChange(refusal.change)}.`,
-            "Tell Julio what was not saved and why.",
-          ].join("\n"),
+          commandId: CommandId.make(`nuko-tools-notice:${unique}`),
+          threadId: notice.requestedBy,
+          messageId: MessageId.make(`nuko-tools-notice:${unique}`),
+          text: lines.join("\n"),
           notification: {
             source: { kind: "system" },
-            outcome: "failed",
-            summary: `A tool change for ${name} was not saved`,
+            outcome: "refused" in outcome ? "failed" : "updated",
+            summary:
+              "refused" in outcome
+                ? `A tool change for ${name} was not saved`
+                : `A tool change for ${name} was saved differently`,
           },
           attachments: [],
           mode: "queue",
@@ -420,8 +484,8 @@ export const nukoToolsRefusalTeller =
         );
     }).pipe(
       Effect.catchCause((cause) =>
-        Effect.logWarning("A Bot was not told its waiting tool change was refused.", {
-          refusal,
+        Effect.logWarning("A Bot was not told what happened to its waiting tool change.", {
+          notice,
           cause,
         }),
       ),

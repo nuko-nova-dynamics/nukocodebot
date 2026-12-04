@@ -17,7 +17,7 @@ import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
 import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
 import { nukoToolsRefusalTeller } from "../nuko/botTools/deferred.ts"; // nuko:
-import { nukoPlaceAgain } from "../nuko/botTools/place.ts"; // nuko:
+import { nukoPlaceAdd } from "../nuko/botTools/place.ts"; // nuko:
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts"; // nuko:
 import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts"; // nuko:
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
@@ -80,14 +80,14 @@ const make = Effect.gen(function* () {
   // the Bot that asked hears when it is refused.
   const nukoHomeMoves = yield* nukoFollowHomeMoves(projections, engine.dispatch, {
     tell: nukoToolsRefusalTeller(yield* ThreadManagementService.ThreadManagementService),
-    place: (threadId, given, home) =>
-      Option.match(nukoBotTools, {
-        onNone: () => nukoPlaceAgain(threadId, given, home),
-        onSome: (service) =>
-          nukoPlaceAgain(threadId, given, home).pipe(
-            Effect.provideService(NukoBotToolsService, service),
-          ),
-      }),
+    place: (threadId, given, home) => {
+      const placed = nukoPlaceAdd({ threadId }, given, home).pipe(
+        Effect.catch((error) => Effect.succeed(error.message)),
+      );
+      return Option.isNone(nukoBotTools)
+        ? placed
+        : placed.pipe(Effect.provideService(NukoBotToolsService, nukoBotTools.value));
+    },
   });
   const nukoProgress = makeNukoBotProgress(engine, projections); // nuko:
   // nuko: what each Bot owes Julio. Optional, so tests built without it still wake Bots.

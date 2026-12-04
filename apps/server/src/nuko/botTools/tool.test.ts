@@ -24,7 +24,8 @@ import {
   NukoDeferredBotTools,
   nukoToolsRefusalTeller,
 } from "./deferred.ts";
-import { nukoPlaceAgain } from "./place.ts";
+import { nukoPlaceAdd } from "./place.ts";
+import { nukoPlaceBotTools, type NukoToolInventory } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 import { nukoBotToolsUpdateAction } from "./tool.ts";
 
@@ -140,10 +141,11 @@ const chain = (
     placeNames: (tools: NukoBotTools) =>
       (hooks.onPlace?.() ?? Effect.void).pipe(
         Effect.as(
-          (hooks.placed?.(tools) ?? { tools, moved: [], refusal: null }) as {
+          (hooks.placed?.(tools) ?? { tools, moved: [], refusal: null, nowhere: {} }) as {
             tools: NukoBotTools;
             moved: [];
             refusal: null;
+            nowhere: NukoBotTools;
           },
         ),
       ),
@@ -209,7 +211,10 @@ const chain = (
         tell: nukoToolsRefusalTeller(
           threadsImpl as ThreadManagementService.ThreadManagementService["Service"],
         ),
-        place: (given, home) => nukoPlaceAgain(threadId, given, home),
+        place: (given, home) =>
+          nukoPlaceAdd({ threadId }, given, home).pipe(
+            Effect.catch((error) => Effect.succeed(error.message)),
+          ),
       });
     });
   return { orchestration, update, provide, deferred, settle, sent };
@@ -334,7 +339,11 @@ describe("t3_bot_tools_update with botThreadId", () => {
       from: { kind: "nuko" as const },
     }));
     // The report's own removal of sentry waited; its turn ends while the chief looks behest up.
-    const world: ReturnType<typeof chain> = chain({ onPlace: () => world.settle(reportId) });
+    // Only while the chief's call looks behest up; its own save looks it up again under the lock.
+    let settled = false;
+    const world: ReturnType<typeof chain> = chain({
+      onPlace: () => (settled ? Effect.void : ((settled = true), world.settle(reportId))),
+    });
     const { orchestration, update, provide, deferred } = world;
     const report = orchestration.threads.get(reportId)!;
     report.botConfig = { ...report.botConfig!, tools: { mcpServers: servers } };
@@ -448,36 +457,140 @@ describe("t3_bot_tools_update with botThreadId", () => {
     );
   });
 
-  it.effect(
-    "refuses a waiting add whose names moved again before it saved, and tells the chief",
-    () => {
-      let restored = false;
-      const { orchestration, update, provide, settle, sent } = chain({
-        placed: (tools) => (restored ? { tools, moved: [], refusal: null } : movedToNuko),
-      });
-      const report = orchestration.threads.get(reportId)!;
-      report.botConfig = { ...report.botConfig!, tools: { mcpServers: [fromMachine] } };
-      report.activeRunId = RunId.make("run-report");
-      return provide(
-        Effect.gen(function* () {
-          const result = yield* update(chiefId, reportId, "add", "unused", {
-            mcpServers: [{ name: "behest", from: "machine" }],
-          });
-          assert.isTrue(result.appliesAfterThisTurn);
-          // Julio puts behest back on the machine and takes it out of Nuko's settings meanwhile, so
-          // the waiting change would drop the pick that works for one that does not.
-          restored = true;
-          report.activeRunId = null;
-          yield* settle(reportId);
-          assert.deepStrictEqual(sentChanges(orchestration), []);
-          assert.deepStrictEqual(report.botConfig?.tools, { mcpServers: [fromMachine] });
-          assert.lengthOf(sent, 1);
-          assert.strictEqual(sent[0]!.threadId, chiefId);
-          assert.include(sent[0]!.text, "changed while the change waited");
-        }),
-      );
+  // Each name is placed by the real resolver on this machine's sources, which change while the
+  // report's turn runs: after the chief's call showed one result and before the turn-end save.
+  const sources = (servers: { machine?: true; nuko?: true; unreadable?: true }) =>
+    ({
+      environmentId: here,
+      driver: "claudeAgent",
+      homeProjectId: undefined,
+      machineSkills: [],
+      otherMachineSkills: [],
+      machineServers: servers.machine ? ["behest"] : [],
+      otherMachineServers: new Map(),
+      nukoServers: servers.nuko
+        ? {
+            behest: {
+              enabled: false,
+              transport: { type: "http", url: "https://b/mcp", headers: [] },
+            },
+          }
+        : {},
+      projects: new Map(),
+      secrets: new Map(),
+      environment: () => undefined,
+      ...(servers.unreadable
+        ? {
+            unreadable: [
+              { kind: "mcpServer", from: { kind: "machine" }, what: "Codex's MCP config" },
+            ],
+          }
+        : {}),
+    }) as NukoToolInventory;
+  it.effect.each([
+    {
+      // Round 5: Julio puts behest back on the machine; Nuko's settings keep their copy.
+      case: "the source named has it again",
+      saved: [fromMachine],
+      named: "machine",
+      before: sources({ nuko: true }),
+      after: sources({ machine: true, nuko: true }),
+      tools: [fromMachine],
+      told: ["[Tool change saved differently]", "It saved: add MCP server behest from machine."],
     },
-  );
+    {
+      // Round 6: as above, and the copy it was moving to is gone, so the move would lose it.
+      case: "the source named has it again and the other lost it",
+      saved: [fromMachine],
+      named: "machine",
+      before: sources({ nuko: true }),
+      after: sources({ machine: true }),
+      tools: [fromMachine],
+      told: ["[Tool change saved differently]", "It saved: add MCP server behest from machine."],
+    },
+    {
+      // Round 7: the only definition is deleted while the change waits.
+      case: "the name disappears from every source",
+      saved: [],
+      named: "nuko",
+      before: sources({ nuko: true }),
+      after: sources({}),
+      tools: [behest],
+      told: ["[Tool change saved differently]", "shown as missing: MCP server behest from nuko."],
+    },
+    {
+      case: "a source that may hold it can no longer be read",
+      saved: [fromMachine],
+      named: "machine",
+      before: sources({ nuko: true }),
+      after: sources({ nuko: true, unreadable: true }),
+      tools: [fromMachine],
+      told: ["[Tool change not saved]", "Nuko can't read Codex's MCP config"],
+    },
+  ] as const)("decides a waiting add when it saves, and tells the chief when $case", (row) => {
+    let inventory: NukoToolInventory = row.before;
+    const { orchestration, update, provide, settle, sent } = chain({
+      placed: (tools) => nukoPlaceBotTools(tools, inventory),
+    });
+    const report = orchestration.threads.get(reportId)!;
+    report.botConfig = {
+      ...report.botConfig!,
+      ...(row.saved.length === 0 ? {} : { tools: { mcpServers: [...row.saved] } }),
+    };
+    report.activeRunId = RunId.make("run-report");
+    return provide(
+      Effect.gen(function* () {
+        const result = yield* update(chiefId, reportId, "add", "unused", {
+          mcpServers: [{ name: "behest", from: row.named }],
+        });
+        assert.isTrue(result.appliesAfterThisTurn);
+        inventory = row.after;
+        report.activeRunId = null;
+        yield* settle(reportId);
+        assert.deepStrictEqual(report.botConfig?.tools?.mcpServers ?? [], row.tools);
+        assert.lengthOf(sent, 1);
+        assert.strictEqual(sent[0]!.threadId, chiefId);
+        for (const line of row.told) assert.include(sent[0]!.text, line);
+      }),
+    );
+  });
+
+  it.effect("moves a pick off a deleted project to where it is now, in one call", () => {
+    const gone = { environmentId: here, projectId: ProjectId.make("project:gone") };
+    const fromGone = { name: "behest", from: { kind: "project", project: gone } } as const;
+    // This harness has no projects at all, so only a name still under the project checks it.
+    const { orchestration, update, provide } = chain({
+      placed: () => ({ ...movedToNuko, moved: [] }),
+    });
+    const report = orchestration.threads.get(reportId)!;
+    report.botConfig = { ...report.botConfig!, tools: { mcpServers: [fromGone] } };
+    return provide(
+      Effect.gen(function* () {
+        yield* update(chiefId, reportId, "add", "unused", {
+          mcpServers: [{ name: "behest", from: "project", projectId: gone.projectId }],
+        });
+        assert.deepStrictEqual(report.botConfig?.tools, { mcpServers: [behest] });
+      }),
+    );
+  });
+
+  it.effect("tells nobody when a waiting add saves as its call showed", () => {
+    const { orchestration, update, provide, settle, sent } = chain({ placed: () => movedToNuko });
+    const report = orchestration.threads.get(reportId)!;
+    report.botConfig = { ...report.botConfig!, tools: { mcpServers: [fromMachine] } };
+    report.activeRunId = RunId.make("run-report");
+    return provide(
+      Effect.gen(function* () {
+        yield* update(chiefId, reportId, "add", "unused", {
+          mcpServers: [{ name: "behest", from: "machine" }],
+        });
+        report.activeRunId = null;
+        yield* settle(reportId);
+        assert.deepStrictEqual(report.botConfig?.tools, { mcpServers: [behest] });
+        assert.deepStrictEqual(sent, []);
+      }),
+    );
+  });
 
   it.effect("tells the chief when its waiting change is refused after its call returned", () => {
     const { orchestration, update, provide, deferred, settle, sent } = chain();

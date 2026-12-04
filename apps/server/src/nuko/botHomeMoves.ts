@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
@@ -88,6 +89,9 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
   const homeSkills = yield* nukoHomeSkillsHere(
     Option.isSome(environment) ? yield* environment.value.getEnvironmentId : undefined,
   );
+  // A save reads sources that can be slow, such as a stalled mount, so it runs off the wake
+  // stream: other Bots' wakes never wait on it. Saves of one Bot still run one at a time.
+  const saving = new Set<Fiber.Fiber<void>>();
   const applyTools = (threadId: ThreadId) =>
     deferredTools.queued(threadId).length === 0
       ? Effect.void
@@ -108,7 +112,18 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
               ? {}
               : { place: (given, home) => tools.place!(threadId, given, home) }),
           })
-          .pipe(Effect.ignoreCause({ log: true }));
+          .pipe(
+            Effect.ignoreCause({ log: true }),
+            Effect.forkDetach,
+            Effect.flatMap((fiber) =>
+              Effect.sync(() => {
+                saving.add(fiber);
+                fiber.addObserver(() => saving.delete(fiber));
+              }),
+            ),
+          );
+  /** Waits for the tool saves started so far. */
+  const toolSaves = Effect.suspend(() => Fiber.awaitAll([...saving])).pipe(Effect.asVoid);
   const onRunSettled = (event: MilestoneEvent) =>
     event.type !== "thread.run_settled" || event.threadId === null
       ? Effect.void
@@ -132,7 +147,7 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
 
   const events = yield* Effect.serviceOption(OrchestrationEventStore.OrchestrationEventStore);
   if (Option.isNone(events) || Option.isNone(environment))
-    return { follow: Effect.void, onRunSettled, onDomainEvent, endSessions };
+    return { follow: Effect.void, onRunSettled, onDomainEvent, endSessions, toolSaves };
   const here = yield* environment.value.getEnvironmentId;
   const afterSequence = yield* events.value.latestApplicationSequence.pipe(
     Effect.orElseSucceed(() => 0),
@@ -151,5 +166,5 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
     events.value.streamApplicationEvents({ afterSequence }),
     (event) => onEvent(event).pipe(Effect.ignoreCause({ log: true })),
   ).pipe(Effect.ignoreCause({ log: true }));
-  return { follow, onRunSettled, onDomainEvent, endSessions };
+  return { follow, onRunSettled, onDomainEvent, endSessions, toolSaves };
 });

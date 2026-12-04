@@ -1055,6 +1055,8 @@ export interface NukoPlacedBotTools {
    * source that may have it can't be read. Null when every name is placed; nothing saves otherwise.
    */
   readonly refusal: string | null;
+  /** Names no source here has, kept under the source given; they show as missing once saved. */
+  readonly nowhere: NukoBotTools;
 }
 
 /**
@@ -1069,6 +1071,14 @@ export function nukoPlaceBotTools(
 ): NukoPlacedBotTools {
   const moved: Array<NukoPlacedBotTools["moved"][number]> = [];
   const refusals: string[] = [];
+  const nowhere = { skills: [] as NukoBotToolRef[], mcpServers: [] as NukoBotToolRef[] };
+  const homeFrom =
+    inventory.homeProjectId === undefined
+      ? undefined
+      : ({
+          kind: "project",
+          project: { environmentId: inventory.environmentId, projectId: inventory.homeProjectId },
+        } as NukoBotToolSource);
   const projects = [...inventory.projects].flatMap(([key, project]) => {
     if (project == null) return [];
     const [environmentId, projectId] = splitKey(key);
@@ -1134,6 +1144,20 @@ export function nukoPlaceBotTools(
           refusals.push(
             `Nuko can't tell where the ${what} ${ref.name} is: it is not in ${labelOf(ref.from)} as far as Nuko can read, and Nuko can't read ${blockers.join("; ")}, which may have it. Fix ${blockers.length === 1 ? "that" : "those"} and add it again.`,
           );
+        } else if (
+          found.length === 1 &&
+          kind === "skill" &&
+          homeFrom !== undefined &&
+          nukoSameToolRef(
+            { name: ref.name, from: found[0]! },
+            { name: ref.name, from: homeFrom },
+          ) &&
+          isSkillDisabled(inventory.disabledSkills ?? [], ref.name)
+        ) {
+          // The Bot would get the home copy by itself, but the project's settings switch it off.
+          refusals.push(
+            `The skill ${ref.name} is only in ${labelOf(found[0]!)}, this Bot's home project, and that project's skill settings switch it off, so the Bot would not get it. Switch it on there, or leave it out.`,
+          );
         } else if (found.length === 1) {
           placed = { name: ref.name, from: found[0]! };
           const where = `It is not in ${labelOf(ref.from)}; it is in ${labelOf(placed.from)}`;
@@ -1148,6 +1172,8 @@ export function nukoPlaceBotTools(
           refusals.push(
             `The ${what} ${ref.name} is not in ${labelOf(ref.from)}, and more than one other place has it: ${found.map(labelOf).join("; ")}. Name the one you mean with from (and projectId for a project).`,
           );
+        } else {
+          nowhere[kind === "skill" ? "skills" : "mcpServers"].push(ref);
         }
       }
       if (!out.some((listed) => nukoSameToolRef(listed, placed))) out.push(placed);
@@ -1164,6 +1190,10 @@ export function nukoPlaceBotTools(
     },
     moved,
     refusal: refusals.length === 0 ? null : refusals.join("\n"),
+    nowhere: {
+      ...(nowhere.skills.length === 0 ? {} : { skills: nowhere.skills }),
+      ...(nowhere.mcpServers.length === 0 ? {} : { mcpServers: nowhere.mcpServers }),
+    },
   };
 }
 

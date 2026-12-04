@@ -11,6 +11,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -59,7 +60,11 @@ const event = (
   }) as unknown as ApplicationStoredEvent;
 
 /** Follows `events`; `busy` Bots refuse, as one in the middle of a turn does. */
-const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<string>()) =>
+const follow = (
+  events: ReadonlyArray<ApplicationStoredEvent>,
+  busy = new Set<string>(),
+  tools?: Parameters<typeof nukoFollowHomeMoves>[2],
+) =>
   Effect.gen(function* () {
     const sent: Array<OrchestrationV2Command> = [];
     const dispatch = ((command: OrchestrationV2Command) =>
@@ -68,7 +73,7 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
         : Effect.sync(() => {
             sent.push(command);
           })) as unknown as Orchestrator.OrchestratorV2["Service"]["dispatch"];
-    const moves = yield* nukoFollowHomeMoves(projections, dispatch).pipe(
+    const moves = yield* nukoFollowHomeMoves(projections, dispatch, tools).pipe(
       Effect.provide(
         Layer.mergeAll(
           Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
@@ -106,6 +111,7 @@ const follow = (events: ReadonlyArray<ApplicationStoredEvent>, busy = new Set<st
       onRunSettled: moves.onRunSettled,
       onDomainEvent: moves.onDomainEvent,
       endSessions: moves.endSessions,
+      toolSaves: moves.toolSaves,
     };
   });
 
@@ -202,14 +208,38 @@ it.effect("saves a Bot's waiting tool change once its turn settles, as names to 
       Effect.provideService(NukoDeferredBotTools, deferred),
     );
     yield* moves.onRunSettled(settled("bot:scratch"));
+    yield* moves.toolSaves;
     // Still in a turn: it waits.
     assert.lengthOf(deferred.queued("bot:scratch"), 1);
     busy.delete("bot:scratch");
     yield* moves.onRunSettled(settled("bot:scratch"));
+    yield* moves.toolSaves;
     assert.lengthOf(deferred.queued("bot:scratch"), 0);
     // Sent as the names alone, never as a whole set built from an earlier read.
     assert.deepStrictEqual(moves.changes(), [
       { threadId: ThreadId.make("bot:scratch"), toolsChange: { add: land } },
     ]);
+  }),
+);
+
+it.effect("saves tools off the wake stream, so a slow lookup holds up no wake", () =>
+  Effect.gen(function* () {
+    const deferred = makeNukoDeferredBotTools();
+    const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
+    const scratch = ThreadId.make("bot:scratch");
+    deferred.add(scratch, { add: land }, scratch, { given: land });
+    // The lookup of where `land` is hangs, as on a stalled mount, until the gate opens.
+    const gate = yield* Deferred.make<void>();
+    const moves = yield* follow([], new Set(), {
+      tell: () => Effect.void,
+      place: (_threadId, given) =>
+        Deferred.await(gate).pipe(Effect.as({ change: { add: given }, moved: [], nowhere: {} })),
+    }).pipe(Effect.provideService(NukoDeferredBotTools, deferred));
+    // The settle returns, so the stream moves on to the next Bot's wake.
+    yield* moves.onRunSettled(settled("bot:scratch"));
+    assert.deepStrictEqual(moves.changes(), []);
+    yield* Deferred.succeed(gate, undefined);
+    yield* moves.toolSaves;
+    assert.deepStrictEqual(moves.changes(), [{ threadId: scratch, toolsChange: { add: land } }]);
   }),
 );

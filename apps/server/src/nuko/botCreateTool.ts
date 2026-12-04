@@ -18,6 +18,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { nukoCheckProjectExists } from "./botProjectsTool.ts";
 import {
   NukoBotToolNamesParameters,
+  nukoCheckToolProjects,
   nukoNoteMovedChecks,
   nukoRefuseHomeSkillClash,
   nukoToolNamesFromParameters,
@@ -113,11 +114,12 @@ export const nukoBotCreateAction = Effect.fn("Nuko.botCreate")(function* (
       : { environmentId: scope.environmentId, projectId: input.homeProjectId };
   if (homeProject !== undefined) yield* nukoCheckProjectExists(scope, homeProject);
   const placed = yield* nukoPlaceToolNames(
-    yield* nukoToolNamesFromParameters(scope, input, true),
+    yield* nukoToolNamesFromParameters(scope, input),
     { modelSelection: caller.modelSelection, homeProject },
     homeProject,
   );
   const toolNames = placed.tools;
+  yield* nukoCheckToolProjects(scope, toolNames);
   yield* nukoRefuseHomeSkillClash(scope, homeProject, undefined, toolNames);
   const instructions = [
     input.job.trim(),

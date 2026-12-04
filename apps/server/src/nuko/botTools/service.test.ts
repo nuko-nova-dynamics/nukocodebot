@@ -800,6 +800,25 @@ it.effect.each([
   ),
 );
 
+it.effect("refuses a new Bot a skill its home project has only switched off", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* homeProject([[".claude/skills", "off-at-home"]], undefined);
+        // A Bot not created yet: its home comes with the names, not from a thread.
+        const placed = yield* service.placeNames(
+          { skills: [{ name: "off-at-home", from: { kind: "machine" } }] },
+          {
+            modelSelection: on(claudeA),
+            homeProject: { environmentId: "local", projectId: "app" },
+          } as never,
+        );
+        assert.include(placed.refusal ?? "", "skill settings switch it off");
+      }),
+    ),
+  ),
+);
+
 it.effect(
   "switches a Bot's skills with its home project's settings, not the scratch project's",
   () =>

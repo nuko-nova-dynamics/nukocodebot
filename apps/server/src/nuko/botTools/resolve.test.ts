@@ -144,13 +144,19 @@ describe("nukoPlaceBotTools", () => {
     );
   });
 
-  it("leaves names that are where they say, or found nowhere", () => {
+  it("leaves names that are where they say, or found nowhere, and lists the latter", () => {
     const tools: NukoBotTools = { skills: [{ name: "nowhere", from: { kind: "machine" } }] };
-    expect(nukoPlaceBotTools(tools, inventory())).toEqual({ tools, moved: [], refusal: null });
+    expect(nukoPlaceBotTools(tools, inventory())).toEqual({
+      tools,
+      moved: [],
+      refusal: null,
+      nowhere: tools,
+    });
     expect(nukoPlaceBotTools(everything, inventory())).toEqual({
       tools: everything,
       moved: [],
       refusal: null,
+      nowhere: {},
     });
   });
 
@@ -237,6 +243,25 @@ describe("nukoPlaceBotTools", () => {
       }
     },
   );
+
+  it("refuses a skill only its home project has when that project switches it off", () => {
+    const home = inventory({ homeProjectId: app.projectId, disabledSkills: ["deploy"] });
+    const placed = nukoPlaceBotTools(
+      { skills: [{ name: "deploy", from: { kind: "machine" } }] },
+      home,
+    );
+    expect(placed.moved).toEqual([]);
+    expect(placed.refusal).toBe(
+      "The skill deploy is only in project acme/app (projectId app), this Bot's home project, and that project's skill settings switch it off, so the Bot would not get it. Switch it on there, or leave it out.",
+    );
+    // Switched on, it is left to the home project as before.
+    expect(
+      nukoPlaceBotTools(
+        { skills: [{ name: "deploy", from: { kind: "machine" } }] },
+        inventory({ homeProjectId: app.projectId }),
+      ).refusal,
+    ).toBeNull();
+  });
 
   it("still places a name its own source has, or one no unreadable source of its kind may hold", () => {
     const here = inventory({
