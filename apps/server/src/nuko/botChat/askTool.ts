@@ -14,6 +14,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoGuardSendToUser } from "../botCompaction.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
 const AskOption = NukoBotQuestionOption.annotate({
@@ -63,6 +64,8 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       message: "Only a Bot asks Julio with a question card.",
     });
   }
+  // A pre-compaction flush turn is silent: it posts no card, as it sends no message.
+  yield* nukoGuardSendToUser;
   const chat = yield* Effect.serviceOption(NukoBotChat);
   if (Option.isNone(chat)) return yield* failure("This server cannot show question cards.");
   const options = input.options.map((option) => ({

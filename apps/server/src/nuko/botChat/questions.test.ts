@@ -26,6 +26,7 @@ import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
 import { nukoBotAskAction } from "./askTool.ts";
 import * as NukoBotChat from "./BotChatService.ts";
 import {
@@ -660,7 +661,7 @@ it.effect("an answer waiting behind a running turn has no deadline", () =>
   }).pipe(Effect.provide(chatLayer())),
 );
 
-const toolWorld = (isBot: boolean) => {
+const toolWorld = (isBot: boolean, messages: ReadonlyArray<object> = []) => {
   const orchestration = makeOrchestration();
   const bot = orchestration.addThread(botId, {
     ...(isBot ? { botConfig: {} as ThreadBotConfig } : {}),
@@ -668,7 +669,7 @@ const toolWorld = (isBot: boolean) => {
   });
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
     getThreadShell: () => Effect.succeed({ ...bot } as never),
-    getThreadRecords: () => Effect.succeed({ messages: [] } as never),
+    getThreadRecords: () => Effect.succeed({ messages } as never),
   });
   return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
@@ -688,6 +689,28 @@ const toolWorld = (isBot: boolean) => {
       provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
     );
 };
+
+// Codex round 19: a silent pre-compaction flush turn posted a card, and the card alerted the phone.
+it.effect("t3_bot_ask posts no card during a silent pre-compaction flush", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const flush = {
+      id: `pre-compact-flush:${botId}:run-1`,
+      role: "user",
+      runId: "run-1",
+      text: NUKO_PRE_COMPACTION_FLUSH_TEXT,
+      createdBy: "agent",
+      creationSource: "server",
+    };
+    const refused = yield* toolWorld(true, [flush])(nukoBotAskAction({ question, options })).pipe(
+      Effect.flip,
+    );
+    assert.isTrue("code" in refused && refused.code === "capability_denied");
+    const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+    if (state._tag !== "Some") throw new Error("Expected the Bot's chat state");
+    assert.lengthOf(state.value.questions ?? [], 0);
+  }).pipe(Effect.provide(chatLayer())),
+);
 
 it.effect("t3_bot_ask posts a card in the Bot's chat, and only a Bot can ask", () =>
   Effect.gen(function* () {

@@ -8,6 +8,7 @@ import type {
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import { ensureMessageSeenTable } from "./seen.ts";
 
 /**
@@ -292,6 +293,20 @@ export const insertQuestion = (
 export const findQuestion = (sql: SqlClient.SqlClient, questionId: string) =>
   sql<QuestionRow>`SELECT * FROM nuko_bot_questions WHERE question_id = ${questionId}`.pipe(
     Effect.map((rows) => rows[0] ?? null),
+  );
+
+/** The answer messages that reached the Bot: each delivered card's current attempt. */
+export const deliveredAnswerMessageIds = (sql: SqlClient.SqlClient, bot: ThreadId) =>
+  sql<{ question_id: string; delivery_attempt: number }>`
+    SELECT question_id, delivery_attempt FROM nuko_bot_questions
+    WHERE bot_thread_id = ${bot} AND status = 'answered' AND delivery = 'delivered'
+  `.pipe(
+    Effect.map(
+      (rows) =>
+        new Set<string>(
+          rows.map((row) => nukoQuestionAnswerMessageId(row.question_id, row.delivery_attempt)),
+        ),
+    ),
   );
 
 /** The Bot's open card with this exact question and options, if it already asked it. */
