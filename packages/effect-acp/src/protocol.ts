@@ -561,12 +561,15 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     }).pipe(Effect.asVoid);
 
   // A pipe can close without process exit; use a live-clock diagnostic grace period.
-  const preferProcessExit = (fallback: AcpError.AcpError): Effect.Effect<AcpError.AcpError> =>
+  const preferProcessExit = (
+    fallback: AcpError.AcpError,
+    accept: (error: AcpError.AcpError) => boolean = () => true,
+  ): Effect.Effect<AcpError.AcpError> =>
     options.terminationError
       ? options.terminationError.pipe(
           Effect.timeoutOption("250 millis"),
           Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
-          Effect.map(Option.getOrElse(() => fallback)),
+          Effect.map((error) => Option.getOrElse(Option.filter(error, accept), () => fallback)),
         )
       : Effect.succeed(fallback);
 
@@ -976,7 +979,10 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
               Cause.hasInterruptsOnly(cause)
                 ? Effect.void
                 : // An agent that exits before reading stdin fails the first write with EPIPE.
-                  handleTermination(() => preferProcessExit(error)),
+                  // Keep the write error unless an exit was actually observed.
+                  handleTermination(() =>
+                    preferProcessExit(error, (exit) => exit._tag === "AcpProcessExitedError"),
+                  ),
             ),
           );
         },
