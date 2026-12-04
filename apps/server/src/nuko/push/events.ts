@@ -41,6 +41,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
+import { shouldSuppressForDesktopActive } from "./desktopPresence.ts";
 import { RoutineEvents } from "../routines/RoutineEvents.ts";
 import {
   findRoutineOwner,
@@ -285,10 +286,11 @@ function deliveryFor(
   environmentId: EnvironmentId,
   now: number,
   until: number,
+  desktopActive = false,
 ): NukoPushEventDelivery | null {
   const level = notificationLevel(item, now);
   if (level === "off") return null;
-  if (level === "list") {
+  if (level === "list" || (desktopActive && shouldSuppressForDesktopActive(item))) {
     return {
       kind: "background",
       expiration: Math.floor(until / 1_000),
@@ -342,6 +344,9 @@ function deliveryFor(
 // The subscription is long-lived. Current-state reads and handling are traced per item.
 export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
   deliver: (item: NukoPushEventItem) => Effect.Effect<void, never, R>,
+  options?: {
+    readonly isDesktopActive?: (botThreadId: ThreadId, nowMs: number) => boolean;
+  },
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
   const threads = yield* Orchestrator.OrchestratorV2;
@@ -535,7 +540,13 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
           const at = yield* Clock.currentTimeMillis;
           return current === null || current.bot.id !== item.bot.id || at >= until
             ? null
-            : deliveryFor(current, environmentId, at, until);
+            : deliveryFor(
+                current,
+                environmentId,
+                at,
+                until,
+                options?.isDesktopActive?.(current.bot.id, at) ?? false,
+              );
         }).pipe(Effect.orElseSucceed(() => null)),
       });
     },
