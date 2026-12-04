@@ -54,15 +54,21 @@ const claudeAdapter = {
   openSession: () => Effect.die("No provider process needed for metadata controls"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 const layerDatabase = SqlitePersistence.layerMemory;
+const layerServerSettings = ServerSettings.layerTest();
 const layerTest = Layer.mergeAll(
   layerDatabase,
+  layerServerSettings,
   ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
   EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "nuko-bot-chain" },
     ProviderAdapterRegistry.layerFromAdapters([adapter, claudeAdapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    {
+      databaseLayer: layerDatabase,
+      serverSettingsLayer: layerServerSettings,
+      runEffectWorker: false,
+    },
   ),
 );
 
