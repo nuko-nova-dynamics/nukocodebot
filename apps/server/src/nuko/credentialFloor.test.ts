@@ -147,6 +147,7 @@ const cases: Record<string, { readonly refused: string[]; readonly allowed: stri
       "ls ~/.t3/userdata/secrets",
       "cat ~/.nuko/userdata/secrets/github",
       "sqlite3 ~/.nuko/userdata/server-browser/profiles/bot-1/Default/Cookies .dump",
+      "cat ~/.nuko/userdata/server-browser/profiles/bot-1/Local State",
       "tar czf p.tgz ~/.t3/userdata/server-browser",
     ],
     allowed: ["ls ~/.nuko/dev/logs", "rg server-browser apps/server/src"],
@@ -203,5 +204,17 @@ describe("credential floor", () => {
     expect(
       credentialFloorMatch(["Run the setup check", "needs to read ~/.aws/credentials"]),
     ).toBeDefined();
+    expect(
+      credentialFloorMatch(
+        ["sqlite3 /Volumes/My\\ Drive/bot-1/Default/Cookies .dump"],
+        ["/Volumes/My Drive/bot-1"],
+      ),
+    )?.toMatchObject({ family: "app-secrets" });
+    expect(
+      credentialFloorMatch(
+        ['cat "/Volumes/My Drive/bot-1/Local State"'],
+        ["/Volumes/My Drive/bot-1"],
+      ),
+    )?.toMatchObject({ family: "app-secrets" });
   });
 });

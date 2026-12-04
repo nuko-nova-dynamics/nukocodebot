@@ -14908,5 +14908,11 @@
     ]
   ],
   "fff1c3d17603f394": "Ten dostawca przyjmuje identyfikator recenzenta, ale nie może wyświetlić listy kandydatów.",
-  "fffee9da1a1944db": "Preferencja urządzenia została zapisana. Zaktualizuj starsze serwery środowisk, aby zastosować tam to ustawienie."
+  "fffee9da1a1944db": "Preferencja urządzenia została zapisana. Zaktualizuj starsze serwery środowisk, aby zastosować tam to ustawienie.",
+  "d425262d855b9ed5": "Aktywny",
+  "a5b516d712bdb348": "Heartbeat",
+  "87d28fe3444aaa5e": ["Oczekuje na ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Kryteria: ", ["criteria"]],
+  "9e82734d98f6ac72": ["Weryfikuj: ", ["command"]],
+  "b5d2f6fad832aa9a": "Usuń blokadę"
 }

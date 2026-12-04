@@ -22,10 +22,12 @@ import type * as ProjectService from "../../project/ProjectService.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { heartbeatMaintenanceResults, type NukoMaintenanceResult } from "../maintenanceStatus.ts";
+import { maskSecretsIn } from "../memory/secrets.ts";
 import { openPullRequests, type OpenPullRequest } from "../pullRequests/github.ts";
 
 // Each line of the snapshot is cut here, so one long title cannot crowd out the rest.
 const LINE_MAX_CHARS = 200;
+const GOAL_META_MAX_CHARS = 120;
 const OPEN_WORK_MAX_LINES = 15;
 const GOALS_MAX_LINES = 10;
 const GOAL_STALE_DAYS = 7;
@@ -34,6 +36,13 @@ const PULL_REQUEST_MAX_LINES = 10;
 const oneLine = (text: string) => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length <= LINE_MAX_CHARS ? line : `${line.slice(0, LINE_MAX_CHARS - 1)}…`;
+};
+
+const shortGoalMeta = (text: string) => {
+  const clean = maskSecretsIn(text).text.replace(/\s+/gu, " ").trim();
+  return clean.length <= GOAL_META_MAX_CHARS
+    ? clean
+    : `${clean.slice(0, GOAL_META_MAX_CHARS - 1)}…`;
 };
 
 export interface HeartbeatSnapshot {
@@ -125,34 +134,79 @@ const goalLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
         : 0;
     const overdue = goal.due !== undefined && goal.due < today;
     const stale = ageDays >= GOAL_STALE_DAYS;
-    const tier = overdue ? 0 : stale ? 1 : 2;
-    return { goal, index, ageDays, overdue, stale, tier };
+    const blocked = goal.waitingOn !== undefined;
+    // Rank actionable overdue, blocked overdue, stale actionable, and active goals ahead of
+    // passive or blocked goals so the display cap focuses heartbeat on work that can move.
+    const tier = overdue
+      ? blocked
+        ? 1
+        : 0
+      : blocked
+        ? stale
+          ? 5
+          : 6
+        : stale
+          ? 2
+          : goal.cadence === "active"
+            ? 3
+            : 4;
+    return { goal, index, ageDays, overdue, stale, blocked, tier };
   });
-  // Rank overdue and stale goals ahead of the display cap so future high-priority goals cannot hide them.
-  scored.sort((a, b) => {
+  const compareScored = (a: (typeof scored)[number], b: (typeof scored)[number]) => {
     if (a.tier !== b.tier) return a.tier - b.tier;
     if (a.overdue && b.overdue && a.goal.due !== b.goal.due) {
       return (a.goal.due ?? "").localeCompare(b.goal.due ?? "");
     }
     if (a.stale && b.stale && a.ageDays !== b.ageDays) return b.ageDays - a.ageDays;
     return a.index - b.index;
-  });
-  const shown = scored.slice(0, GOALS_MAX_LINES);
+  };
+  scored.sort(compareScored);
+  // Reserve half the cap for actionable goals when both exist, so ten overdue blockers cannot hide
+  // every goal that can move forward now.
+  const actionable = scored.filter((entry) => !entry.blocked);
+  const reservedActionable =
+    actionable.length > 0 && actionable.length < scored.length
+      ? actionable.slice(0, Math.ceil(GOALS_MAX_LINES / 2))
+      : [];
+  const reservedSet = new Set(reservedActionable);
+  const rest = scored.filter((entry) => !reservedSet.has(entry));
+  const shown = [
+    ...reservedActionable,
+    ...rest.slice(0, GOALS_MAX_LINES - reservedActionable.length),
+  ].sort(compareScored);
   const hidden = scored.length - shown.length;
   return [
     [
       "- Standing goals (open):",
       ...shown.map(({ goal, ageDays, overdue, stale }) => {
+        const verifyFlag = (() => {
+          if (goal.verifyCommand === undefined) return undefined;
+          const masked = maskSecretsIn(goal.verifyCommand);
+          // Preserve single-line verification commands verbatim (up to the 240-char contract cap) so
+          // heartbeat never runs a whitespace-altered or truncated command.
+          return masked.masked > 0 || /[\r\n]/u.test(masked.text)
+            ? "verify: see t3_bot_memory_read"
+            : `verify: ${masked.text}`;
+        })();
         const flags = [
           goal.priority === "high" ? "high priority" : undefined,
+          goal.cadence !== undefined && goal.cadence !== "manual"
+            ? `${goal.cadence} cadence`
+            : undefined,
           goal.due === undefined
             ? undefined
             : overdue
               ? `overdue, due ${goal.due}`
               : `due ${goal.due}`,
           stale ? `no update in ${ageDays} days` : undefined,
+          goal.waitingOn === undefined
+            ? undefined
+            : `blocked, waiting on: ${shortGoalMeta(goal.waitingOn)}`,
+          goal.criteria === undefined ? undefined : `criteria: ${shortGoalMeta(goal.criteria)}`,
+          verifyFlag,
         ].filter((flag): flag is string => flag !== undefined);
-        return `  - "${oneLine(goal.text)}"${flags.length === 0 ? "" : ` (${flags.join("; ")})`}`;
+        const safeText = oneLine(maskSecretsIn(goal.text).text);
+        return `  - "${safeText}"${flags.length === 0 ? "" : ` (${flags.join("; ")})`}`;
       }),
       ...(hidden > 0 ? [`  - and ${hidden} more`] : []),
     ].join("\n"),

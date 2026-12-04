@@ -1,3 +1,4 @@
+import type { MenuAction } from "@react-native-menu/menu";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -14,13 +15,14 @@ import {
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react-native";
 import { useRef, useState } from "react";
-import { Pressable } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
-import { ListRow } from "../../components/ui/ListRow";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
+import { Menu } from "../../components/ui/Menu";
 import { m } from "../../i18n/messages";
 import { useNowMinuteMs } from "../../lib/clock";
 import { uuidv4 } from "../../lib/uuid";
@@ -37,6 +39,24 @@ const dueLabel = (due: string, today: string) =>
     day: "numeric",
     ...(due.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }),
   });
+
+const CLEAR_BLOCKER_PREFIX = "clear-blocker:";
+const encodeClearBlockerAction = (revision: number, waitingOn: string) =>
+  `${CLEAR_BLOCKER_PREFIX}${revision}|${waitingOn}`;
+const decodeClearBlockerAction = (
+  event: string,
+): { readonly expectedRevision: number; readonly expectedWaitingOn: string } | null => {
+  if (!event.startsWith(CLEAR_BLOCKER_PREFIX)) return null;
+  const payload = event.slice(CLEAR_BLOCKER_PREFIX.length);
+  const separator = payload.indexOf("|");
+  if (separator === -1) return null;
+  const revisionText = payload.slice(0, separator);
+  if (!/^\d+$/.test(revisionText)) return null;
+  return {
+    expectedRevision: Number(revisionText),
+    expectedWaitingOn: payload.slice(separator + 1),
+  };
+};
 
 function GoalRow(props: {
   readonly goal: NukoBotGoal;
@@ -57,37 +77,87 @@ function GoalRow(props: {
       : goal.state === "done"
         ? gt({ context: "goal state" })`Done`
         : gt({ context: "goal state" })`Dropped`,
+    open && goal.cadence === "active"
+      ? gt({ context: "goal cadence" })`Active`
+      : open && goal.cadence === "heartbeat"
+        ? gt({ context: "goal cadence" })`Heartbeat`
+        : null,
     open && goal.due !== undefined
       ? goal.due < props.today
         ? gt`Overdue since ${{ date: dueLabel(goal.due, props.today) }}`
         : gt`Due ${{ date: dueLabel(goal.due, props.today) }}`
       : null,
+    open && goal.waitingOn !== undefined ? gt`Waiting on ${{ blocker: goal.waitingOn }}` : null,
+    goal.criteria !== undefined ? gt`Criteria: ${{ criteria: goal.criteria }}` : null,
+    goal.verifyCommand !== undefined ? gt`Verify: ${{ command: goal.verifyCommand }}` : null,
     goal.setBy === "julio"
       ? gt({ context: "who set a Bot's goal" })`Set by you`
       : gt({ context: "who set a Bot's goal" })`Set by the Bot`,
   ].filter((part) => part !== null);
   const change = (state: NukoBotGoal["state"]) =>
     void props.save({ changeGoal: { id: goal.id, state, changedAt: new Date().toISOString() } });
-  return (
-    <ListRow
-      icon={open ? "circle" : "checkmark.circle"}
-      label={goal.text}
-      description={details.join(" · ")}
-      disabled={!props.canWrite}
-      onPress={() =>
-        Dialog.alert(goal.text, undefined, [
-          open
-            ? { text: gt`Mark done`, onPress: () => change("done") }
-            : { text: gt`Reopen`, onPress: () => change("open") },
+  const clearBlocker = (expectedRevision: number, expectedWaitingOn: string) =>
+    void props.save({
+      changeGoal: {
+        id: goal.id,
+        waitingOn: null,
+        expectedWaitingOn,
+        expectedRevision,
+        changedAt: new Date().toISOString(),
+      },
+    });
+  const actions: MenuAction[] = [
+    ...(open && goal.waitingOn !== undefined
+      ? [
           {
-            text: gt`Remove goal`,
-            style: "destructive",
-            onPress: () => void props.save({ removeGoal: goal.id }),
+            id: encodeClearBlockerAction(goal.revision ?? 0, goal.waitingOn),
+            title: gt`Clear blocker`,
           },
-          { text: m(msg("Cancel")), style: "cancel" },
-        ])
-      }
-    />
+        ]
+      : []),
+    open ? { id: "done", title: gt`Mark done` } : { id: "open", title: gt`Reopen` },
+    { id: "remove", title: gt`Remove goal`, attributes: { destructive: true } },
+  ];
+  const description = details.join(" · ");
+  const row = (
+    <View className="bg-grouped-card">
+      <ListRowLayout
+        icon={open ? "circle" : "checkmark.circle"}
+        label={goal.text}
+        description={description}
+        disabled={!props.canWrite}
+        accessory={
+          props.canWrite ? (
+            <SymbolView
+              name="chevron.right"
+              size={16}
+              tintColorClassName="accent-chevron"
+              type="monochrome"
+              weight="semibold"
+            />
+          ) : undefined
+        }
+      />
+    </View>
+  );
+  if (!props.canWrite) return row;
+  return (
+    <Menu
+      key={`${goal.id}:${goal.revision ?? 0}:${goal.waitingOn ?? ""}`}
+      title={goal.text}
+      accessibilityLabel={[goal.text, description].filter(Boolean).join(", ")}
+      actions={actions}
+      onPressAction={({ nativeEvent }) => {
+        const clear = decodeClearBlockerAction(nativeEvent.event);
+        if (clear !== null) {
+          clearBlocker(clear.expectedRevision, clear.expectedWaitingOn);
+        } else if (nativeEvent.event === "done") change("done");
+        else if (nativeEvent.event === "open") change("open");
+        else if (nativeEvent.event === "remove") void props.save({ removeGoal: goal.id });
+      }}
+    >
+      {row}
+    </Menu>
   );
 }
 

@@ -13899,5 +13899,11 @@
     ]
   ],
   "fff1c3d17603f394": "Ce fournisseur accepte un ID de relecteur mais ne peut pas lister les candidats.",
-  "fffee9da1a1944db": "La préférence de l’appareil a été enregistrée. Mettez à jour les anciens serveurs d’environnement pour l’y appliquer."
+  "fffee9da1a1944db": "La préférence de l’appareil a été enregistrée. Mettez à jour les anciens serveurs d’environnement pour l’y appliquer.",
+  "d425262d855b9ed5": "Actif",
+  "a5b516d712bdb348": "Heartbeat",
+  "87d28fe3444aaa5e": ["En attente de ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Critères : ", ["criteria"]],
+  "9e82734d98f6ac72": ["Vérifier : ", ["command"]],
+  "b5d2f6fad832aa9a": "Lever le blocage"
 }

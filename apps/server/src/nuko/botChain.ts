@@ -4,6 +4,7 @@ import {
   type NukoBotProject,
   type NukoNamedChainBot,
   nukoBotChainRefusal,
+  nukoBotGoalsListRefusal,
   nukoBotGoalsRefusal,
   nukoBotToolsRefusal,
   nukoChainOfConfig,
@@ -27,11 +28,12 @@ import {
   type ThreadBotConfig,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import type * as BotService from "../bots/BotService.ts";
+import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -49,8 +51,13 @@ import {
   nukoToolsAfterUpdate,
 } from "./botHome.ts";
 import { nukoBotRoster } from "./botRoster.ts";
-import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
+import {
+  NukoMemoryReadGoalFields,
+  nukoGoalSecretRefusal,
+  nukoMemoryReadGoals,
+} from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
+import { resolveServerProtectedFolders } from "./fileRead/serverProtectedFolders.ts";
 import { nukoReadVoice } from "./voice/store.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
@@ -316,6 +323,19 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     remove: settings.removeGoal,
   });
   if (goalsRefusal !== null) return yield* Effect.fail(goalsRefusal);
+  if (settings.addGoal !== undefined || settings.changeGoal !== undefined) {
+    const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const protectedPaths = Option.isSome(serverConfig)
+      ? yield* Effect.promise(() => resolveServerProtectedFolders(serverConfig.value))
+      : [];
+    const goalSecretRefusal =
+      settings.addGoal !== undefined
+        ? nukoGoalSecretRefusal(settings.addGoal, protectedPaths)
+        : settings.changeGoal !== undefined
+          ? nukoGoalSecretRefusal(settings.changeGoal, protectedPaths)
+          : null;
+    if (goalSecretRefusal !== null) return yield* Effect.fail(goalSecretRefusal);
+  }
   // A turn that has started keeps the folder it resolved, even before its session is recorded.
   if (nukoHomeSessionsEnd(thread, settings)) {
     const { runs } = yield* projectionStore
@@ -401,6 +421,18 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
       return yield* Effect.fail(
         "Only a device that can manage providers and secrets can give a Bot secret names.",
       );
+  }
+  if (command.botConfig?.goals !== undefined) {
+    const listRefusal = nukoBotGoalsListRefusal(command.botConfig.goals);
+    if (listRefusal !== null) return yield* Effect.fail(listRefusal);
+    const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+    const protectedPaths = Option.isSome(serverConfig)
+      ? yield* Effect.promise(() => resolveServerProtectedFolders(serverConfig.value))
+      : [];
+    for (const goal of command.botConfig.goals) {
+      const secretRefusal = nukoGoalSecretRefusal(goal, protectedPaths);
+      if (secretRefusal !== null) return yield* Effect.fail(secretRefusal);
+    }
   }
   let commitGuard: NukoCommitGuard | undefined;
   if (command.botConfig?.tools !== undefined) {

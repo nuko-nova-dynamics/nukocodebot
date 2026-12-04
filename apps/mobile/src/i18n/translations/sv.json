@@ -13719,5 +13719,11 @@
     ]
   ],
   "fff1c3d17603f394": "Leverantören accepterar ett granskar-id men kan inte lista kandidater.",
-  "fffee9da1a1944db": "Enhetsinställningen sparades. Uppdatera äldre miljöservrar för att tillämpa inställningen där."
+  "fffee9da1a1944db": "Enhetsinställningen sparades. Uppdatera äldre miljöservrar för att tillämpa inställningen där.",
+  "d425262d855b9ed5": "Aktiv",
+  "a5b516d712bdb348": "Heartbeat",
+  "87d28fe3444aaa5e": ["Väntar på ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Kriterier: ", ["criteria"]],
+  "9e82734d98f6ac72": ["Verifiera: ", ["command"]],
+  "b5d2f6fad832aa9a": "Rensa blockering"
 }
