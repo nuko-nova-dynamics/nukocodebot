@@ -17,6 +17,8 @@ export interface MemoryMatch {
   readonly text: string;
   /** Set when the line no longer describes now; turns leave it out, a search ranks it last. */
   readonly stale?: Staleness | undefined;
+  /** When this line stops being true, in epoch ms (`null` = explicitly permanent). */
+  readonly expiresAt?: number | null | undefined;
 }
 
 export interface EngineRecall {
@@ -26,6 +28,24 @@ export interface EngineRecall {
   readonly unavailable: ReadonlyArray<string>;
   /** Nothing in this engine answered. */
   readonly down: boolean;
+}
+
+// Monotonic invalidation counters bumped on memory mutations so cached wake recalls stay fresh.
+let sharedMemoryGeneration = 0;
+const botMemoryGeneration = new Map<ThreadId, number>();
+
+export function invalidateTurnRecallCache(
+  botThreadId: ThreadId,
+  scope: "own" | "shared" | "both",
+): void {
+  if (scope === "shared" || scope === "both") sharedMemoryGeneration += 1;
+  if (scope === "own" || scope === "both") {
+    botMemoryGeneration.set(botThreadId, (botMemoryGeneration.get(botThreadId) ?? 0) + 1);
+  }
+}
+
+export function turnRecallGeneration(threadId: ThreadId): string {
+  return `${sharedMemoryGeneration}:${botMemoryGeneration.get(threadId) ?? 0}`;
 }
 
 export interface RecallScope {
@@ -80,6 +100,7 @@ export interface MemoryEngine {
         text: string,
         botName?: string,
         saveId?: string,
+        until?: string,
       ) => Effect.Effect<void>)
     | undefined;
   /** Removes what one save added, found again from what was saved. Never fails. */
@@ -137,8 +158,8 @@ export function guardSecrets(engine: MemoryEngine): MemoryEngine {
       }),
     save:
       save &&
-      ((bot, memory, text, botName, saveId) =>
-        holdsSecret(text) ? Effect.void : save(bot, memory, text, botName, saveId)),
+      ((bot, memory, text, botName, saveId, until) =>
+        holdsSecret(text) ? Effect.void : save(bot, memory, text, botName, saveId, until)),
     retire:
       retire &&
       ((bot, memory, text, reason) =>

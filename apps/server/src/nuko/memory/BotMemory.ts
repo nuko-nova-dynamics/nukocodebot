@@ -1,6 +1,7 @@
 import { nukoBotRoster } from "../botRoster.ts";
 import { nukoIsBot } from "@t3tools/contracts";
 import { type ThreadBotConfig, ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,16 +12,20 @@ import type { MemorySettings } from "./config.ts";
 import {
   type EngineName,
   guardSecrets,
+  invalidateTurnRecallCache,
   type MemoryEngine,
   mergeRecalls,
   type RecallResult,
   type RecallScope,
 } from "./engines.ts";
-import { graphitiEngine } from "./graphiti.ts";
+import { recordMemoryExpiry } from "./expiries.ts";
+import { graphitiEngine, graphitiSaveEpisodeId } from "./graphiti.ts";
+import { isoDayEndMs } from "./hygiene.ts";
 import {
+  hindsightDocumentId,
   hindsightEngine,
   hindsightSaveDocumentId,
-  type MemoryUnavailable,
+  MemoryUnavailable,
   retain,
   retireInBank,
 } from "./hindsight.ts";
@@ -67,11 +72,13 @@ export class BotMemory extends Context.Service<
       caller: ThreadId,
       text: string,
       saveId?: string,
+      until?: string,
     ) => Effect.Effect<SaveReceipt, MemoryError>;
     readonly share: (
       caller: ThreadId,
       text: string,
       saveId?: string,
+      until?: string,
     ) => Effect.Effect<SaveReceipt, MemoryError>;
     /**
      * Stops recalling what says nearly the same as `text` in the caller's own and the shared
@@ -194,23 +201,35 @@ export function make(
       (engine) => engine.recall(scope, query, EXPLICIT_BUDGET),
       { concurrency: "unbounded" },
     );
-    return mergeRecalls(recalls);
+    const merged = mergeRecalls(recalls);
+    return {
+      matches: merged.matches.map(({ expiresAt: _expiresAt, ...match }) => match),
+      unavailable: merged.unavailable,
+    };
   });
 
   /**
    * Every check runs before any engine gets the text. Hindsight then saves before the tool
    * answers; the other engines learn it in the background.
    */
+  let episodeSaveSeq = 0;
   const save = Effect.fn("BotMemory.save")(function* (
     caller: ThreadId,
     memory: "own" | "shared",
     text: string,
     saveId?: string,
+    until?: string,
   ) {
     yield* authorize(caller);
     if (holdsSecret(text)) {
       return yield* new BankDenied({
         message: "Memory does not keep text that looks like a credential.",
+      });
+    }
+    const expiresAtMs = until === undefined ? undefined : isoDayEndMs(until);
+    if (until !== undefined && expiresAtMs === undefined) {
+      return yield* new BankDenied({
+        message: "`until` must be a valid YYYY-MM-DD date.",
       });
     }
     const hindsightBank =
@@ -229,31 +248,91 @@ export function make(
             }
             return { config: banks.config, bank };
           });
+    episodeSaveSeq += 1;
+    const saverSaveId =
+      saveId ??
+      (savers.length > 0 && expiresAtMs !== undefined
+        ? `exp-${yield* Clock.currentTimeMillis}-${episodeSaveSeq}`
+        : undefined);
+    const episodeId =
+      saverSaveId === undefined ? undefined : graphitiSaveEpisodeId(caller, saverSaveId);
+    const hindsightDocument =
+      hindsightBank === undefined
+        ? undefined
+        : saveId === undefined
+          ? yield* hindsightDocumentId(hindsightBank.bank, text)
+          : hindsightSaveDocumentId(saveId);
+    // Persist new/updated expiry metadata before publishing to any engine so a SQLite failure
+    // cannot leave an unexpiring engine copy or fail before the Undo receipt is created.
+    if (expiresAtMs !== undefined) {
+      yield* recordMemoryExpiry({
+        bot: caller,
+        memory,
+        text,
+        expiresAtMs,
+        documentId: hindsightDocument,
+        episodeId,
+        saveId,
+      }).pipe(Effect.mapError(() => new MemoryUnavailable()));
+    }
+    if (hindsightBank !== undefined) {
+      yield* retain(hindsightBank.config, hindsightBank.bank, text, hindsightDocument, until).pipe(
+        Effect.tapError(() =>
+          expiresAtMs === undefined
+            ? Effect.void
+            : recordMemoryExpiry({
+                bot: caller,
+                memory,
+                text,
+                expiresAtMs: undefined,
+                documentId: hindsightDocument,
+                episodeId,
+                saveId,
+              }).pipe(Effect.ignore),
+        ),
+      );
+    }
+    if (
+      expiresAtMs === undefined &&
+      (saveId !== undefined || hindsightDocument !== undefined || episodeId !== undefined)
+    ) {
+      yield* recordMemoryExpiry({
+        bot: caller,
+        memory,
+        text,
+        expiresAtMs: undefined,
+        documentId: hindsightDocument,
+        episodeId,
+        saveId,
+      }).pipe(Effect.ignoreCause({ log: true }));
+    }
     if (savers.length > 0) {
       const name = yield* botName(caller);
       yield* background(
-        Effect.forEach(savers, (saveTo) => saveTo(caller, memory, text, name, saveId), {
+        Effect.forEach(savers, (saveTo) => saveTo(caller, memory, text, name, saverSaveId, until), {
           concurrency: "unbounded",
           discard: true,
         }),
       );
     }
+    invalidateTurnRecallCache(caller, memory);
     if (hindsightBank === undefined) {
       return { hindsightBank: undefined, destinations: saverNames } satisfies SaveReceipt;
     }
-    const documentId = yield* retain(
-      hindsightBank.config,
-      hindsightBank.bank,
-      text,
-      saveId === undefined ? undefined : hindsightSaveDocumentId(saveId),
-    );
     // Hindsight merges facts only within a save, so an older save in the same words is retired.
     // Not when Julio can Undo this save: Undo must leave the earlier one standing.
-    if (saveId === undefined) {
+    if (saveId === undefined && hindsightDocument !== undefined) {
       yield* background(
         retireInBank(hindsightBank.config, hindsightBank.bank, text, REPLACED, {
-          document: documentId,
-        }).pipe(Effect.ignore),
+          document: hindsightDocument,
+        }).pipe(
+          Effect.tap(({ retired }) =>
+            retired.length > 0
+              ? Effect.sync(() => invalidateTurnRecallCache(caller, memory))
+              : Effect.void,
+          ),
+          Effect.ignore,
+        ),
       );
     }
     return {
@@ -262,10 +341,10 @@ export function make(
     } satisfies SaveReceipt;
   });
 
-  const remember = (caller: ThreadId, text: string, saveId?: string) =>
-    save(caller, "own", text, saveId);
-  const share = (caller: ThreadId, text: string, saveId?: string) =>
-    save(caller, "shared", text, saveId);
+  const remember = (caller: ThreadId, text: string, saveId?: string, until?: string) =>
+    save(caller, "own", text, saveId, until);
+  const share = (caller: ThreadId, text: string, saveId?: string, until?: string) =>
+    save(caller, "shared", text, saveId, until);
 
   const forget = Effect.fn("BotMemory.forget")(function* (
     caller: ThreadId,
@@ -289,6 +368,9 @@ export function make(
       (run) => run,
       { concurrency: "unbounded" },
     );
+    if (results.some(({ result }) => result.retired.length > 0)) {
+      invalidateTurnRecallCache(caller, "both");
+    }
     return {
       forgotten: results.flatMap(({ name, memory, result }) =>
         result.retired.map((line) => ({ engine: name, memory, text: line })),

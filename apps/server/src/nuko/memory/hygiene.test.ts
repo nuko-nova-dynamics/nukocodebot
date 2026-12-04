@@ -1,6 +1,12 @@
 import { expect, it } from "@effect/vitest";
 
-import { nearDuplicate, staleness } from "./hygiene.ts";
+import {
+  expiryFromText,
+  formatWithUntil,
+  isoDayEndMs,
+  nearDuplicate,
+  staleness,
+} from "./hygiene.ts";
 
 const now = Date.parse("2026-11-30T12:00:00Z");
 
@@ -123,4 +129,27 @@ it("marks a fact that ended, and a status said more than a day ago", () => {
   ]) {
     expect(staleness({ text, said: "2026-10-01T00:00:00Z" }, now)).toBeUndefined();
   }
+});
+
+it("handles temporary fact expiry tags without breaking duplicate detection", () => {
+  expect(isoDayEndMs("2026-11-29")).toBe(Date.parse("2026-11-30T12:00:00Z"));
+  expect(isoDayEndMs("2026-02-30")).toBeUndefined();
+  expect(formatWithUntil("Freeze deploys.", "2026-12-10")).toBe(
+    "Freeze deploys. (until 2026-12-10)",
+  );
+  expect(formatWithUntil("Freeze deploys. (until 2026-12-10)", "2026-12-10")).toBe(
+    "Freeze deploys. (until 2026-12-10)",
+  );
+  expect(formatWithUntil("Freeze deploys.", "2026-02-30")).toBeUndefined();
+  expect(expiryFromText("Freeze deploys (until 2026-11-29)")).toBe(
+    Date.parse("2026-11-30T12:00:00Z"),
+  );
+  expect(staleness({ text: "Freeze deploys (until 2026-11-29)" }, now)).toBe("ended");
+  // Ordinary parenthetical dates in the body are not treated as an expiry suffix.
+  expect(staleness({ text: "Freeze deploys (ends 2026-11-29) for billing" }, now)).toBeUndefined();
+  expect(
+    staleness({ text: "Freeze deploys", expiresAtMs: Date.parse("2026-11-30T12:00:00Z") }, now),
+  ).toBe("ended");
+  expect(staleness({ text: "Freeze deploys (until 2026-11-30)" }, now)).toBeUndefined();
+  expect(nearDuplicate("Freeze deploys (until 2026-12-10).", "Freeze deploys.")).toBe(true);
 });
