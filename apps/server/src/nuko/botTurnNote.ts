@@ -15,6 +15,7 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { McpSchema } from "effect/ai";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,7 +28,12 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { holdsSecretValue } from "./memory/secrets.ts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { nukoImageResult } from "./fileRead/imageResult.ts";
-import { nukoCallArrival, nukoCallRun, nukoTrackBotCall } from "./botCallsInFlight.ts";
+import {
+  nukoCallArrival,
+  nukoCallRun,
+  nukoProviderTurnStamp,
+  nukoTrackBotCall,
+} from "./botCallsInFlight.ts";
 
 const jsonLine = (value: unknown): string =>
   JSON.stringify(value).replace(
@@ -663,6 +669,15 @@ const nukoPriorBotText = Effect.fn("Nuko.priorBotText")(function* (
   return precedingBotMessage(prior?.messages ?? [], starter);
 });
 
+// The call's own `_meta`: a stateful session's client carries it, while a stateless request's
+// context does. A stateful request context holds the initialize request's instead.
+const callMetadata = Effect.gen(function* () {
+  const client = yield* Effect.serviceOption(McpSchema.McpServerClient);
+  if (client._tag === "Some") return client.value.requestMetadata;
+  const request = yield* Effect.serviceOption(McpSchema.McpRequestContext);
+  return request._tag === "Some" ? request.value.requestMetadata : undefined;
+});
+
 export const nukoCaptureBotTurn = Effect.gen(function* () {
   const service = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
   return nukoCaptureWithThreads(service._tag === "Some" ? service.value : undefined);
@@ -683,8 +698,9 @@ export const nukoCaptureWithThreads = (threads: BotTurnThreads | undefined) =>
       const scope = context.value;
       const threadId = context.value.thread.threadId;
       const enteredAt = yield* Clock.currentTimeMillis;
+      const stamp = nukoProviderTurnStamp(yield* callMetadata);
       const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-      const runId = nukoCallRun(threadId, scope.nukoArrival ?? entered, shell?.activeRunId);
+      const runId = nukoCallRun(threadId, scope.nukoArrival ?? entered, shell?.activeRunId, stamp);
       return yield* nukoTrackBotCall(
         threadId,
         runId,

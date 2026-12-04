@@ -69,8 +69,11 @@ import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nu
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
 import {
-  nukoProviderOutput,
-  nukoProviderTurnEnded,
+  type NukoSession,
+  nukoOpenSession,
+  nukoProviderEndedTurn,
+  nukoSessionClosed,
+  nukoTurnHanded,
   nukoTurnTaken,
 } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
@@ -376,11 +379,8 @@ interface LiveSessionEntry {
   readonly openGeneration: number;
   readonly idleGeneration: number;
   readonly busyTurns: ReadonlySet<string>;
-  /**
-   * nuko: busy turns the provider itself has not ended. Unlike `busyTurns`, a Force stop that keeps
-   * the session for a follow-up does not drop them, since the provider may still run them.
-   */
-  readonly nukoUnendedTurns: ReadonlySet<string>;
+  /** nuko: which session a Bot's turns were handed to, until its scope has closed. */
+  readonly nukoSession: NukoSession;
   readonly idleFiber: Fiber.Fiber<void, never> | null;
   readonly pinnedSinceMs: number | null;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
@@ -2207,7 +2207,6 @@ export const layerWithOptions = (
               updated.set(key, {
                 ...entry,
                 busyTurns: new Set(entry.busyTurns).add(turnKey),
-                nukoUnendedTurns: new Set(entry.nukoUnendedTurns).add(turnKey), // nuko:
                 idleFiber: null,
                 pinnedSinceMs: null,
               });
@@ -2218,24 +2217,6 @@ export const layerWithOptions = (
             return true;
           }),
         );
-
-      // nuko: whether the provider has yet to end a turn before `runOrdinal` on its provider thread.
-      const nukoEarlierTurnRunning =
-        (providerSessionId: ProviderSessionId, providerThreadId: ProviderThreadId) =>
-        (runOrdinal: number) =>
-          Ref.get(sessions).pipe(
-            Effect.map((current) => {
-              const own = {
-                providerThreadIds: [providerThreadId],
-                throughRunOrdinal: runOrdinal - 1,
-              };
-              const entry = current.get(sessionKey(providerSessionId));
-              return (
-                entry !== undefined &&
-                [...entry.nukoUnendedTurns].some((turnKey) => isOwnBusyTurn(turnKey, own))
-              );
-            }),
-          );
 
       const markIdle = (
         providerSessionId: ProviderSessionId,
@@ -2253,21 +2234,13 @@ export const layerWithOptions = (
               }
               const busyTurns = new Set(entry.busyTurns);
               busyTurns.delete(busyTurnKey(providerThreadId, runOrdinal));
-              const nukoUnendedTurns = new Set(entry.nukoUnendedTurns); // nuko:
-              nukoUnendedTurns.delete(busyTurnKey(providerThreadId, runOrdinal));
               const updated = new Map(current);
               updated.set(key, {
                 ...entry,
                 busyTurns,
-                nukoUnendedTurns,
               });
               return updated;
             });
-            yield* nukoProviderTurnEnded(
-              providerThreadId,
-              runOrdinal,
-              nukoEarlierTurnRunning(providerSessionId, providerThreadId),
-            ); // nuko:
             yield* scheduleIdleReleaseInternal(providerSessionId);
             yield* scheduleThreadUnload(providerSessionId, providerThreadId);
           }),
@@ -2750,6 +2723,7 @@ export const layerWithOptions = (
         eventSubscribers: Ref.Ref<
           ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
         >,
+        nukoSession: NukoSession, // nuko:
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
         const subscribeEvents = makeEventSubscription(eventSubscribers);
@@ -2820,17 +2794,15 @@ export const layerWithOptions = (
                 // that comes during any wait before that is an earlier run's.
                 () =>
                   nukoIsBot(input.appThread, true)
-                    ? run().pipe(
+                    ? nukoTurnHanded(
+                        nukoSession,
+                        input.threadId,
+                        input.providerThread.id,
+                        input.runOrdinal,
+                      ).pipe(
+                        Effect.andThen(run()),
                         Effect.tap(() =>
-                          nukoTurnTaken(
-                            input.providerThread.id,
-                            {
-                              threadId: input.threadId,
-                              runId: input.runId,
-                              runOrdinal: input.runOrdinal,
-                            },
-                            nukoEarlierTurnRunning(providerSessionId, input.providerThread.id),
-                          ),
+                          nukoTurnTaken(input.threadId, input.runId, input.runOrdinal),
                         ),
                       )
                     : run(),
@@ -3357,10 +3329,14 @@ export const layerWithOptions = (
                   : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
             ).pipe(
               Effect.andThen(armRetryStall),
-              // nuko: a Bot run waiting behind an unended turn goes live on its own model output.
+              // nuko: only the provider's own end of a turn lets a Bot's next run go live.
               Effect.andThen(
-                event.type === "turn_item.updated"
-                  ? nukoProviderOutput(event.turnItem)
+                event.type === "turn.terminal" && event.nukoProviderEnded === true
+                  ? nukoProviderEndedTurn(
+                      entry.nukoSession,
+                      event.providerThreadId,
+                      event.runOrdinal,
+                    )
                   : Effect.void,
               ),
               Effect.andThen(
@@ -3638,6 +3614,9 @@ export const layerWithOptions = (
               // Added before the adapter's finalizers so it runs after them: the pump drains shutdown events first.
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
+              // nuko: also after them, so a Bot's turns end only once the provider process has.
+              const nukoSession = nukoOpenSession();
+              yield* Scope.addFinalizer(sessionScope, nukoSessionClosed(nukoSession));
               yield* agentScope.clear(input.threadId);
               const nukoRules = yield* nukoSessionRulesFor(input.threadId, nukoFindThread); // nuko:
               const runtime = yield* installationGate
@@ -3698,7 +3677,7 @@ export const layerWithOptions = (
               const eventSubscribers = yield* Ref.make<
                 ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
               >(new Map());
-              const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
+              const exposedRuntime = decorateRuntime(runtime, eventSubscribers, nukoSession);
               const entry: LiveSessionEntry = {
                 attachedThreadIds: new Set([input.threadId]),
                 loadedProviderThreadKeyByThread: new Map(),
@@ -3719,7 +3698,7 @@ export const layerWithOptions = (
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
                 idleGeneration: 0,
                 busyTurns: new Set(),
-                nukoUnendedTurns: new Set(), // nuko:
+                nukoSession, // nuko:
                 idleFiber: null,
                 pinnedSinceMs: null,
                 idleThreadUnloads: new Map(),

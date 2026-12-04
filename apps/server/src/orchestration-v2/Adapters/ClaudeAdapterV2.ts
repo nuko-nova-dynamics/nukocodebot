@@ -831,6 +831,8 @@ export interface ClaudeAgentSdkQueryOpenInput {
 
 export interface ClaudeAgentSdkQuerySession {
   readonly messages: Stream.Stream<SDKMessage, ClaudeAgentSdkQueryRunnerError>;
+  /** nuko: settles once the CLI's process has exited, or at once when none was started. */
+  readonly nukoProcessExited?: Effect.Effect<void>;
   readonly offer: (
     message: SDKUserMessage,
     onQueued?: () => void,
@@ -2281,6 +2283,7 @@ export const layerQueryRunner: Layer.Layer<
             }),
           ),
         ),
+        nukoProcessExited: Effect.promise(() => processExit ?? Promise.resolve()),
         // A job started since the last poll is recorded before the CLI is told to exit.
         close: Effect.suspend(() =>
           processExited || descendants === undefined ? Effect.void : descendants.refresh,
@@ -10550,6 +10553,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               status: "completed",
               completedAt: yield* DateTime.now,
               result: context.heldResult,
+              providerEnded: true, // nuko:
             });
           }
         });
@@ -10564,6 +10568,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly failure?: OrchestrationV2ProviderFailure;
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
+          /** nuko: Claude itself ended the turn, by its result or by its process exiting. */
+          readonly providerEnded?: true;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
@@ -10802,6 +10808,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         retryStartedAt: providerRetry.startedAt,
                       }),
                   threadDisposition,
+                  ...(input.providerEnded ? { nukoProviderEnded: true as const } : {}), // nuko:
                 }
               : {
                   type: "turn.terminal",
@@ -10812,6 +10819,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   status: input.status,
                   failure: null,
                   threadDisposition,
+                  ...(input.providerEnded ? { nukoProviderEnded: true as const } : {}), // nuko:
                 };
           yield* Effect.all(
             [
@@ -11071,6 +11079,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const finalizeActiveTurnAfterQueryExit = Effect.fnUntraced(function* (
           closedQuery: ClaudeLiveQueryContext,
           cause?: Cause.Cause<ClaudeAgentSdkQueryRunnerError>,
+          // nuko: the CLI's message stream ended, not a close T3 gave up waiting on.
+          streamEnded = false,
         ) {
           yield* reportCliGone;
           const current = yield* Ref.get(activeTurn);
@@ -11087,6 +11097,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context,
               status: interrupted ? "interrupted" : "failed",
               completedAt: yield* DateTime.now,
+              ...(streamEnded ? { providerEnded: true as const } : {}), // nuko:
               ...(interrupted
                 ? {}
                 : {
@@ -13521,6 +13532,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               completedAt,
               result: message,
               ...(terminalFailure === null ? {} : { failure: terminalFailure }),
+              providerEnded: true, // nuko:
             });
           }
         });
@@ -13708,6 +13720,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   class: "provider_error",
                   message: "Claude acknowledged the message but never started a turn for it.",
                 }),
+                providerEnded: true, // nuko: Claude reported the prompt complete.
               });
               return;
             }
@@ -14992,6 +15005,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   yield* finalizeActiveTurnAfterQueryExit(
                     context,
                     exit._tag === "Failure" ? exit.cause : undefined,
+                    // nuko: the process exits right after its stream ends; a wait past that is
+                    // not proof the CLI stopped.
+                    querySession.nukoProcessExited === undefined
+                      ? exit._tag === "Success" ||
+                          claudeProcessExitFailure(exit.cause) !== undefined
+                      : Option.isSome(
+                          yield* querySession.nukoProcessExited.pipe(
+                            Effect.timeoutOption("2 seconds"),
+                          ),
+                        ),
                   );
                   yield* endSubagentCallsOfClosedQuery(
                     context.nativeThreadId,

@@ -38,6 +38,7 @@ import {
   nukoBeginBotCall,
   nukoCallArrival,
   nukoCallRun,
+  nukoProviderTurnStampOf,
   nukoReleaseAfterStream,
 } from "../botCallsInFlight.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
@@ -237,14 +238,18 @@ const handler = Effect.gen(function* () {
   const threadId = scope.thread.threadId;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const enteredAt = yield* Clock.currentTimeMillis;
+  // A POST is read whole before it is passed on: a Codex call names its own turn in the body.
+  const body = request.method === "POST" ? new Uint8Array(yield* request.arrayBuffer) : undefined;
+  const stamp =
+    body === undefined ? undefined : nukoProviderTurnStampOf(new TextDecoder().decode(body));
   const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
-  const runId = shell?.botConfig == null ? null : nukoCallRun(threadId, arrival, shell.activeRunId);
+  const runId =
+    shell?.botConfig == null ? null : nukoCallRun(threadId, arrival, shell.activeRunId, stamp);
   const run = runId === null ? null : { id: runId, enteredAt };
   // A POST carries a call, in flight until Behest's whole answer has streamed back. A GET is the
   // session's event stream, which outlives every turn.
-  const release =
-    request.method === "POST" ? yield* nukoBeginBotCall(threadId, runId) : Effect.void;
-  return yield* proxied(request, threadId, run, release).pipe(Effect.onError(() => release));
+  const release = body === undefined ? Effect.void : yield* nukoBeginBotCall(threadId, runId);
+  return yield* proxied(request, body, threadId, run, release).pipe(Effect.onError(() => release));
 }).pipe(
   Effect.catchCause(() =>
     Effect.succeed(HttpServerResponse.text("Behest did not answer.", { status: 502 })),
@@ -253,6 +258,7 @@ const handler = Effect.gen(function* () {
 
 const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
   request: HttpServerRequest.HttpServerRequest,
+  body: Uint8Array | undefined,
   threadId: ThreadId,
   run: { readonly id: RunId; readonly enteredAt: number } | null,
   release: Effect.Effect<void>,
@@ -302,20 +308,22 @@ const proxied = Effect.fn("BehestMcpProxy.proxied")(function* (
       HttpClientRequest.setHeaders(headers),
       method === "GET" || method === "HEAD" || method === "DELETE"
         ? (self) => self
-        : HttpClientRequest.bodyStream(request.stream, {
-            contentType: request.headers["content-type"],
-          }),
+        : body !== undefined
+          ? HttpClientRequest.bodyUint8Array(body, request.headers["content-type"])
+          : HttpClientRequest.bodyStream(request.stream, {
+              contentType: request.headers["content-type"],
+            }),
     ),
   );
   const responseHeaders: Record<string, string> = {};
   for (const [name, value] of Object.entries(response.headers)) {
     if (!DROPPED_RESPONSE_HEADERS.has(name) && value !== undefined) responseHeaders[name] = value;
   }
-  const body =
+  const answer =
     method === "POST"
       ? yield* nukoReleaseAfterStream(response.stream, release, STREAM_HOLD_LIMIT)
       : response.stream;
-  return HttpServerResponse.stream(body, {
+  return HttpServerResponse.stream(answer, {
     status: response.status,
     headers: responseHeaders,
     ...(responseHeaders["content-type"] ? { contentType: responseHeaders["content-type"] } : {}),

@@ -7,7 +7,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
-import { nukoDrainBotCalls, nukoReleaseAfterStream, nukoTrackBotCall } from "./botCallsInFlight.ts";
+import {
+  nukoDrainBotCalls,
+  nukoProviderTurnStampOf,
+  nukoReleaseAfterStream,
+  nukoTrackBotCall,
+} from "./botCallsInFlight.ts";
 
 const bot = ThreadId.make("nico");
 const previous = RunId.make("previous");
@@ -64,3 +69,14 @@ it.effect("stops the fallback timer once the answer has streamed back", () =>
     expect(releases).toBe(1);
   }),
 );
+
+it("reads Codex's turn id from a tools/call body and from nothing else", () => {
+  const body = (method: string, meta: unknown) =>
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { name: "probe", _meta: meta } });
+  const stamped = { "x-codex-turn-metadata": { session_id: "s", turn_id: "turn-1" } };
+  expect(nukoProviderTurnStampOf(body("tools/call", stamped))).toBe("turn-1");
+  expect(nukoProviderTurnStampOf(body("tools/list", stamped))).toBeUndefined();
+  const claude = body("tools/call", { "claudecode/toolUseId": "toolu_1" });
+  expect(nukoProviderTurnStampOf(claude)).toBeUndefined();
+  expect(nukoProviderTurnStampOf('{"x-codex-turn-metadata": ')).toBeUndefined();
+});

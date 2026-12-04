@@ -20,7 +20,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ProviderSessionId,
+  ProviderSessionId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -55,7 +55,8 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts"; // nuko:
 import { nukoCaptureWithThreads } from "../nuko/botTurnNote.ts"; // nuko:
-import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoBindProviderTurn, nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
+import { McpSchema } from "effect/ai"; // nuko:
 import {
   CodexProviderCapabilitiesV2,
   normalizeCodexThreadLoadModelSelection,
@@ -6830,6 +6831,151 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
   }),
 );
 
+// nuko: a Bot thread whose turns a test starts and ends on sessions it opens, and its MCP calls.
+const botTurns = (state: Ref.Ref<TestProviderRuntimeState>, bot: ThreadId) =>
+  Effect.gen(function* () {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    yield* eventSink.write({
+      events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: bot, now })],
+    });
+    const appThread = {
+      ...(yield* projectionStore.getThreadProjection(bot)).thread,
+      botConfig: { enabled: true as const, muteChildren: false },
+    };
+    const runOf = (ordinal: number) => idAllocator.derive.run({ threadId: bot, ordinal });
+    const open = (providerSessionId: ProviderSessionId, nativeThreadId = "native-thread") =>
+      Effect.gen(function* () {
+        const runtime = yield* manager.open({
+          threadId: bot,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId: bot,
+          providerSessionId,
+          now,
+          nativeThreadId,
+        });
+        const startTurn = (ordinal: number) =>
+          Effect.gen(function* () {
+            const runId = runOf(ordinal);
+            return yield* runtime.startTurn({
+              appThread,
+              threadId: bot,
+              runId,
+              runOrdinal: ordinal,
+              providerTurnOrdinal: ordinal,
+              attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+              rootNodeId: idAllocator.derive.rootNode({ runId }),
+              providerThread,
+              message: {
+                createdBy: "user",
+                creationSource: "web",
+                messageId: yield* idAllocator.allocate.message({ threadId: bot, ordinal }),
+                text: "turn",
+                attachments: [],
+              },
+              modelSelection,
+              runtimePolicy,
+            });
+          });
+        // A provider event; a fresh subscriber sees it only once the manager has handled it.
+        const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          Effect.gen(function* () {
+            const subscription = yield* runtime.subscribeEvents!;
+            const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+            yield* Queue.offer(events, event);
+            yield* subscription.events.pipe(
+              Stream.filter((seen) => seen.type === event.type),
+              Stream.runHead,
+            );
+          });
+        /** `byProvider`: the provider's own end message, not the adapter settling it alone. */
+        const endTurn = (ordinal: number, byProvider: boolean) =>
+          emit({
+            type: "turn.terminal",
+            driver: CODEX_DRIVER,
+            providerThreadId: providerThread.id,
+            providerTurnId: idAllocator.derive.providerTurn({
+              driver: CODEX_DRIVER,
+              nativeTurnId: `native-bot-turn-${ordinal}`,
+            }),
+            runOrdinal: ordinal,
+            status: byProvider ? "completed" : "interrupted",
+            failure: null,
+            threadDisposition: "reusable",
+            ...(byProvider ? { nukoProviderEnded: true as const } : {}),
+          });
+        /** A reply in the run's turn, such as the one Codex makes up itself for a bare `/goal`. */
+        const reply = (ordinal: number) =>
+          Effect.gen(function* () {
+            const messageId = yield* idAllocator.allocate.message({ threadId: bot, ordinal: 100 });
+            yield* emit({
+              type: "turn_item.updated",
+              driver: CODEX_DRIVER,
+              turnItem: {
+                id: idAllocator.derive.turnItemFromProviderItem({
+                  driver: CODEX_DRIVER,
+                  nativeItemId: `bot-turn-${ordinal}-reply`,
+                }),
+                threadId: bot,
+                runId: runOf(ordinal),
+                nodeId: idAllocator.derive.rootNode({ runId: runOf(ordinal) }),
+                providerThreadId: providerThread.id,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "assistant_message",
+                messageId,
+                text: "No goal is set.",
+                streaming: false,
+              },
+            });
+          });
+        return { providerSessionId, providerThread, startTurn, endTurn, reply };
+      });
+    const scope = {
+      environmentId: EnvironmentId.make("environment-bot-live"),
+      capabilities: new Set<never>(),
+      issuedAt: 0,
+      requestNamespace: "test",
+      thread: { bot: true, threadId: bot, providerSessionId: "mcp", providerInstanceId: "codex" },
+      client: undefined,
+    } as unknown as McpInvocationContext["Service"];
+    /**
+     * A Bot's MCP call, as the intake runs it, while `active` is the thread's active run. `stamp`
+     * is the provider turn id the call carries, as Codex sends it.
+     */
+    const callIn = (active: RunId, stamp?: string) =>
+      nukoCaptureWithThreads({
+        getThreadShell: () => Effect.succeed({ activeRunId: active }),
+      } as unknown as Parameters<typeof nukoCaptureWithThreads>[0])(
+        "t3_thread_send",
+        Effect.serviceOption(McpInvocationContext).pipe(
+          Effect.map((context) => Option.getOrUndefined(context)?.nukoCallerRun?.id ?? null),
+        ),
+      ).pipe(
+        Effect.provideService(McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, {
+          requestMetadata:
+            stamp === undefined ? {} : { "x-codex-turn-metadata": { turn_id: stamp } },
+        } as unknown as McpSchema.McpServerClient["Service"]),
+      );
+    return { manager, runOf, open, callIn };
+  });
+
 // nuko: a Bot's call is its run's only once the adapter has handed the provider the turn.
 it.effect("credits a Bot's call to a run only once its provider has the turn", () =>
   Effect.gen(function* () {
@@ -6850,116 +6996,26 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
         ),
       );
     yield* Effect.gen(function* () {
-      const eventSink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-      const now = yield* DateTime.now;
       const bot = ThreadId.make("thread-provider-session-manager-bot-live");
-      const providerSessionId = idAllocator.derive.providerSession({
-        providerInstanceId: modelSelection.instanceId,
-      });
-      yield* eventSink.write({
-        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId: bot, now })],
-      });
-      const runtime = yield* manager.open({
-        threadId: bot,
-        providerSessionId,
-        modelSelection,
-        runtimePolicy,
-      });
-      const appThread = {
-        ...(yield* projectionStore.getThreadProjection(bot)).thread,
-        botConfig: { enabled: true as const, muteChildren: false },
-      };
-      const providerThreadOfBot = makeProviderThread({
-        idAllocator,
-        threadId: bot,
-        providerSessionId,
-        now,
-      });
-      const runOf = (ordinal: number) => idAllocator.derive.run({ threadId: bot, ordinal });
-      const startTurn = (ordinal: number) =>
-        Effect.gen(function* () {
-          const runId = runOf(ordinal);
-          return yield* runtime.startTurn({
-            appThread,
-            threadId: bot,
-            runId,
-            runOrdinal: ordinal,
-            providerTurnOrdinal: ordinal,
-            attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
-            rootNodeId: idAllocator.derive.rootNode({ runId }),
-            providerThread: providerThreadOfBot,
-            message: {
-              createdBy: "user",
-              creationSource: "web",
-              messageId: yield* idAllocator.allocate.message({ threadId: bot, ordinal }),
-              text: "turn",
-              attachments: [],
-            },
-            modelSelection,
-            runtimePolicy,
-          });
-        });
-      const scope = {
-        environmentId: EnvironmentId.make("environment-bot-live"),
-        capabilities: new Set<never>(),
-        issuedAt: 0,
-        requestNamespace: "test",
-        thread: { bot: true, threadId: bot, providerSessionId, providerInstanceId: "codex" },
-        client: undefined,
-      } as unknown as McpInvocationContext["Service"];
-      // A Bot's MCP call, as the intake runs it, while `active` is the thread's active run.
-      const callIn = (active: RunId) =>
-        nukoCaptureWithThreads({
-          getThreadShell: () => Effect.succeed({ activeRunId: active }),
-        } as unknown as Parameters<typeof nukoCaptureWithThreads>[0])(
-          "t3_thread_send",
-          Effect.serviceOption(McpInvocationContext).pipe(
-            Effect.map((context) => Option.getOrUndefined(context)?.nukoCallerRun?.id ?? null),
-          ),
-        ).pipe(Effect.provideService(McpInvocationContext, scope));
+      const { manager, runOf, open, callIn } = yield* botTurns(state, bot);
+      const session = yield* open(
+        idAllocator.derive.providerSession({ providerInstanceId: modelSelection.instanceId }),
+      );
 
-      // A provider event; a fresh subscriber sees it only once the manager has handled it.
-      const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
-        Effect.gen(function* () {
-          const subscription = yield* runtime.subscribeEvents!;
-          const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
-          yield* Queue.offer(events, event);
-          yield* subscription.events.pipe(
-            Stream.filter((seen) => seen.type === event.type),
-            Stream.runHead,
-          );
-        });
-      const endTurn = (ordinal: number) =>
-        emit({
-          type: "turn.terminal",
-          driver: CODEX_DRIVER,
-          providerThreadId: providerThreadOfBot.id,
-          providerTurnId: idAllocator.derive.providerTurn({
-            driver: CODEX_DRIVER,
-            nativeTurnId: `native-bot-turn-${ordinal}`,
-          }),
-          runOrdinal: ordinal,
-          status: "completed",
-          failure: null,
-          threadDisposition: "reusable",
-        });
-
-      yield* startTurn(1);
+      yield* session.startTurn(1);
       assert.equal(yield* callIn(runOf(1)), runOf(1));
       for (const [ordinal, at] of [
         [2, "settings"],
         [3, "adapter"],
       ] as const) {
-        yield* endTurn(ordinal - 1);
+        yield* session.endTurn(ordinal - 1, true);
         const reached = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
         yield* Ref.set(holds, { at, reached, release });
         // As the turn start does right before it starts a Bot's run.
         yield* nukoDrainBotCalls(bot, runOf(ordinal));
-        const starting = yield* startTurn(ordinal).pipe(Effect.forkChild);
+        const starting = yield* session.startTurn(ordinal).pipe(Effect.forkChild);
         yield* Deferred.await(reached);
         // The new run is active, but its provider has no turn yet: this call is the last run's.
         assert.isNull(yield* callIn(runOf(ordinal)), at);
@@ -6968,53 +7024,22 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
         assert.equal(yield* callIn(runOf(ordinal)), runOf(ordinal), at);
       }
       // Turn 3 has not ended when turn 4 is taken, so the provider queues 4 behind it.
-      yield* startTurn(4);
+      yield* session.startTurn(4);
       assert.isNull(yield* callIn(runOf(4)), "queued");
-      yield* endTurn(3);
+      yield* session.endTurn(3, true);
       assert.equal(yield* callIn(runOf(4)), runOf(4), "queued");
       // Force stop keeps the session for Julio's follow-up without the provider ending turn 4.
       yield* manager.releaseUnlessBusy({
-        providerSessionId,
-        ownProviderThreadIds: [providerThreadOfBot.id],
+        providerSessionId: session.providerSessionId,
+        ownProviderThreadIds: [session.providerThread.id],
         throughRunOrdinal: 4,
         keepIf: Effect.succeed(true),
         reason: "manual_shutdown",
       });
-      yield* startTurn(5);
+      yield* session.startTurn(5);
       assert.isNull(yield* callIn(runOf(5)), "force stopped");
-      yield* endTurn(4);
+      yield* session.endTurn(4, true);
       assert.equal(yield* callIn(runOf(5)), runOf(5), "force stopped");
-      // Turn 5 never ends where the session hears it, as when a Force stop detached the thread
-      // from a shared session; turn 6 goes live on its own model output.
-      yield* startTurn(6);
-      assert.isNull(yield* callIn(runOf(6)), "abandoned");
-      yield* emit({
-        type: "turn_item.updated",
-        driver: CODEX_DRIVER,
-        turnItem: {
-          id: idAllocator.derive.turnItemFromProviderItem({
-            driver: CODEX_DRIVER,
-            nativeItemId: "bot-turn-6-reasoning",
-          }),
-          threadId: bot,
-          runId: runOf(6),
-          nodeId: idAllocator.derive.rootNode({ runId: runOf(6) }),
-          providerThreadId: providerThreadOfBot.id,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: 1,
-          status: "completed",
-          title: null,
-          startedAt: now,
-          completedAt: now,
-          updatedAt: now,
-          type: "reasoning",
-          text: "Reading the inbox.",
-          streaming: false,
-        },
-      });
-      assert.equal(yield* callIn(runOf(6)), runOf(6), "abandoned");
     }).pipe(
       Effect.provide(
         layerTest({
@@ -7034,4 +7059,97 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
       ),
     );
   }),
+);
+
+// nuko: regression: a bare `/goal` on Codex answers with a reply Codex makes up itself, which put
+// Julio's run live after a Force stop while the stopped turn still ran.
+it.effect("keeps a Bot run unattested through its own reply while an earlier turn runs", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const bot = ThreadId.make("thread-provider-session-manager-bot-goal");
+      const { manager, runOf, open, callIn } = yield* botTurns(state, bot);
+      const session = yield* open(
+        idAllocator.derive.providerSession({ providerInstanceId: modelSelection.instanceId }),
+      );
+      yield* session.startTurn(1);
+      // Force stop: the session stays for Julio's `/goal`, and Codex still runs turn 1.
+      yield* manager.releaseUnlessBusy({
+        providerSessionId: session.providerSessionId,
+        ownProviderThreadIds: [session.providerThread.id],
+        throughRunOrdinal: 1,
+        keepIf: Effect.succeed(true),
+        reason: "manual_shutdown",
+      });
+      yield* session.startTurn(2);
+      yield* session.reply(2);
+      assert.isNull(yield* callIn(runOf(2)), "reply");
+      // Codex stamps each call with the turn id it answered that run's turn/start with, so turn
+      // 1's call cannot pass for run 2's.
+      yield* nukoBindProviderTurn(bot, runOf(1), "codex-turn-1");
+      assert.isNull(yield* callIn(runOf(2), "codex-turn-1"), "stamped by turn 1");
+      // Codex answered run 2's turn/start with its own turn id, which its calls carry.
+      yield* nukoBindProviderTurn(bot, runOf(2), "codex-turn-2");
+      assert.equal(yield* callIn(runOf(2), "codex-turn-2"), runOf(2), "stamped by turn 2");
+      yield* session.endTurn(1, true);
+      assert.equal(yield* callIn(runOf(2)), runOf(2), "turn 1 ended");
+    }).pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
+// nuko: regression: Codex can finalize a turn it was told to stop as interrupted on a timer, without
+// Codex ending it, which let Julio's next run go live while the turn still ran.
+it.effect("keeps a Bot run unattested behind a turn its adapter settled alone", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const bot = ThreadId.make("thread-provider-session-manager-bot-settled");
+      const { manager, runOf, open, callIn } = yield* botTurns(state, bot);
+      const first = yield* open(ProviderSessionId.make("bot-settled-session-1"));
+      yield* first.startTurn(1);
+      yield* first.endTurn(1, false);
+      yield* first.startTurn(2);
+      assert.isNull(yield* callIn(runOf(2)), "settled without the provider");
+      yield* nukoBindProviderTurn(bot, runOf(1), "codex-turn-1");
+      assert.isNull(yield* callIn(runOf(2), "codex-turn-1"), "stamped by turn 1");
+      // Only the session's close, its process with it, ends turn 1 for sure.
+      yield* manager.close(first.providerSessionId);
+      const second = yield* open(ProviderSessionId.make("bot-settled-session-2"));
+      yield* second.startTurn(3);
+      assert.equal(yield* callIn(runOf(3)), runOf(3), "after the close");
+    }).pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
+// nuko: regression: a turn the provider has not ended stays tracked until the provider ends it or
+// its session closes, in whichever session of the thread it runs, and nothing else clears it.
+it.effect(
+  "clears a Bot's abandoned turn only when its provider ends it or its session closes",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const bot = ThreadId.make("thread-provider-session-manager-bot-abandoned");
+        const { manager, runOf, open, callIn } = yield* botTurns(state, bot);
+        const first = yield* open(ProviderSessionId.make("bot-abandoned-session-1"), "native-1");
+        yield* first.startTurn(1);
+        // Run 2 starts on another session while the first still runs turn 1.
+        const second = yield* open(ProviderSessionId.make("bot-abandoned-session-2"), "native-2");
+        yield* second.startTurn(2);
+        yield* second.reply(2);
+        assert.isNull(yield* callIn(runOf(2)), "turn 1 runs in another session");
+        yield* manager.close(first.providerSessionId);
+        assert.equal(yield* callIn(runOf(2)), runOf(2), "its session closed");
+        // Run 3 waits on run 2's turn until the provider itself ends it, then needs nothing more.
+        yield* second.startTurn(3);
+        yield* second.reply(3);
+        assert.isNull(yield* callIn(runOf(3)), "turn 2 runs");
+        yield* second.endTurn(2, true);
+        assert.equal(yield* callIn(runOf(3)), runOf(3), "turn 2 ended");
+        yield* second.endTurn(3, true);
+        yield* second.startTurn(4);
+        assert.equal(yield* callIn(runOf(4)), runOf(4), "nothing left behind");
+      }).pipe(Effect.provide(layerTest({ state })));
+    }),
 );

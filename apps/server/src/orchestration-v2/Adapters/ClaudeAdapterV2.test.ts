@@ -15466,6 +15466,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.code, "api_error_503");
       assert.equal(terminal.retry?.attempt, response === "late-retry" ? 2 : 1);
+      // nuko: T3 settled the turn; Claude never ended it, so a Bot's next run may not go live.
+      assert.isUndefined(terminal.nukoProviderEnded);
       assert.lengthOf(harness.terminalEvents(), 1);
       assert.isTrue(yield* Deferred.isDone(closeRequested), "the query must be closed");
     }).pipe(
@@ -15628,6 +15630,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           terminal.failure.code,
           terminalReason === "overloaded_status" ? "api_error_529" : terminalReason,
         );
+        // nuko: Claude's own result ended the turn.
+        assert.isTrue(terminal.nukoProviderEnded);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

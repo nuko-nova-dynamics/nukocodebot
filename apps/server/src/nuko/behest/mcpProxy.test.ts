@@ -29,7 +29,7 @@ import {
   routeLayer,
 } from "./mcpProxy.ts";
 import { OWNER_INSTRUCTION_LIFETIME_MS, ownerInstructionKeyFromSeed } from "./ownerInstruction.ts";
-import { nukoDrainBotCalls, nukoRunLive } from "../botCallsInFlight.ts";
+import { nukoBindProviderTurn, nukoDrainBotCalls, nukoRunLive } from "../botCallsInFlight.ts";
 
 const SEED = new Uint8Array(32).fill(7);
 const PUBLIC_KEY = ownerInstructionKeyFromSeed(SEED).publicKey;
@@ -142,10 +142,20 @@ const fixture = (input: {
     { endpoint: "http://127.0.0.1:4773/mcp", authorizationHeader: `Bearer ${SESSION_TOKEN}` },
   );
   const sessionUrl = (session.tools!.servers[0]!.transport as { readonly url: string }).url;
-  const upstream: Array<{ url: string; headers: Readonly<Record<string, string>> }> = [];
+  const upstream: Array<{
+    url: string;
+    headers: Readonly<Record<string, string>>;
+    body?: string;
+  }> = [];
   const client = HttpClient.make((request) =>
     Effect.sync(() => {
-      upstream.push({ url: request.url, headers: request.headers });
+      upstream.push({
+        url: request.url,
+        headers: request.headers,
+        ...(request.body._tag === "Uint8Array"
+          ? { body: new TextDecoder().decode(request.body.body) }
+          : {}),
+      });
       if (input.runChangesDuringLookup === true && request.url.endsWith("/api/v1/me"))
         activeRunId = RunId.make("next");
       return HttpClientResponse.fromWeb(
@@ -226,8 +236,8 @@ const fixture = (input: {
     { disableLogger: true },
   );
   disposers.push(dispose);
-  /** The session's own proxy URL, or `path` in its place. */
-  const call = (path?: string) =>
+  /** The session's own proxy URL, or `path` in its place; `stamp` is Codex's turn id for it. */
+  const call = (path?: string, stamp?: string) =>
     handler(
       new Request(path === undefined ? sessionUrl : `http://127.0.0.1:4773${path}`, {
         method: "POST",
@@ -241,7 +251,13 @@ const fixture = (input: {
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "postmaster", arguments: { args: ["reply", "thr_1", "--text", "Yes"] } },
+          params: {
+            name: "postmaster",
+            arguments: { args: ["reply", "thr_1", "--text", "Yes"] },
+            ...(stamp === undefined
+              ? {}
+              : { _meta: { "x-codex-turn-metadata": { turn_id: stamp } } }),
+          },
         }),
       }),
     );
@@ -380,6 +396,26 @@ describe("Behest MCP proxy", () => {
         expect(yield* drainNow).toBe(false);
         yield* Effect.promise(() => Promise.all([events.body?.cancel(), answer.body?.cancel()]));
       }),
+  );
+
+  effectIt.effect("signs a Codex call only when it names the turn Codex gave Julio's run", () =>
+    Effect.gen(function* () {
+      const { call, upstream } = fixture({});
+      yield* nukoBindProviderTurn(bot, runId, "julio-turn");
+      const signed = (stamp: string) =>
+        Effect.promise(() => call(undefined, stamp)).pipe(
+          Effect.map((response) => {
+            expect(response.status).toBe(200);
+            const forwarded = upstream.findLast(({ url }) => url === "https://atmybehest.com/mcp")!;
+            const sent = JSON.parse(forwarded.body!).params._meta["x-codex-turn-metadata"];
+            expect(sent.turn_id).toBe(stamp);
+            return forwarded.headers["x-postmaster-owner-instruction"] !== undefined;
+          }),
+        );
+      // The run is live, but this call names the turn a Stop left running.
+      expect(yield* signed("turn-before-the-stop")).toBe(false);
+      expect(yield* signed("julio-turn")).toBe(true);
+    }),
   );
 
   it("looks the agent up once for calls with the same token", async () => {

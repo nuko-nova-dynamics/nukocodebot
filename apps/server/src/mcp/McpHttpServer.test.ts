@@ -1,7 +1,7 @@
 import { PeerMcpClient } from "../peer/PeerMcpClient.ts"; // nuko:
 import * as PeerForwarding from "../peer/PeerForwarding.ts"; // nuko:
 import { OpenWork } from "../nuko/openWork/OpenWorkService.ts"; // nuko:
-import { nukoRunLive } from "../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoBindProviderTurn, nukoRunLive } from "../nuko/botCallsInFlight.ts"; // nuko:
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -1771,6 +1771,149 @@ it.effect("credits a Bot's call only to a run live when the call reached /mcp", 
       expect((yield* probe).status).toBe(200);
       expect((yield* probe).status).toBe(200);
       expect(stamped).toEqual([null, julios]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// nuko: a Codex Bot's call names its own turn, which counts only if Codex gave it to the active run.
+it.effect("credits a Bot's stamped call only to the run whose turn it names", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const bot = ThreadId.make("thread-mcp-bot-stamped");
+      const julios = RunId.make("run-mcp-bot-stamped-julios");
+      const token = "botStampedProviderToken";
+      // The run is live, so only the stamp can tell the calls apart.
+      yield* nukoRunLive(bot, julios);
+      yield* nukoBindProviderTurn(bot, julios, "julio-turn");
+      const botScope: McpInvocationContext.McpInvocationScope = {
+        environmentId,
+        requestNamespace: "bot-stamped-session",
+        thread: {
+          threadId: bot,
+          providerSessionId: "bot-stamped-session",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          bot: true,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const credited: Array<string | null> = [];
+      const ProbeToolkit = Toolkit.make(
+        Tool.make("probe", {
+          description: "Reports the run the call was credited to.",
+          success: Schema.Struct({ ok: Schema.Boolean }),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+          dependencies: [McpInvocationContext.McpInvocationContext],
+        }),
+      );
+      const serverLayer = McpHttpServer.layerMcpTransport(
+        McpHttpServer.toolkitRegistration(
+          ProbeToolkit,
+          McpToolAccess.toLayer(ProbeToolkit, {
+            probe: McpToolAccess.reads(() =>
+              McpInvocationContext.McpInvocationContext.pipe(
+                Effect.tap((scope) =>
+                  Effect.sync(() => credited.push(scope.nukoCallerRun?.id ?? null)),
+                ),
+                Effect.as({ ok: true }),
+              ),
+            ),
+          }),
+        ),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed({ activeRunId: julios } as never),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+            resolve: (presented) =>
+              Effect.succeed(
+                presented === token
+                  ? (botScope as McpInvocationContext.McpThreadInvocationScope)
+                  : undefined,
+              ),
+          }),
+        ),
+        Layer.provide(ServerHttp.layerBrowserApiCors),
+        Layer.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-bot-stamp-test-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      );
+      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.build,
+      );
+      const httpClient = yield* HttpClient.HttpClient;
+      const headers = {
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+      };
+      const turnMeta = (turnId: string) => ({
+        "x-codex-turn-metadata": { session_id: "codex-session", turn_id: turnId },
+      });
+      const initialize = yield* httpClient.post("/mcp", {
+        headers,
+        body: HttpBody.text(
+          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"codex","version":"1.0.0"}}}`,
+          "application/json",
+        ),
+      });
+      expect(initialize.status).toBe(200);
+      const sessionCall = (turnId: string) =>
+        httpClient.post("/mcp", {
+          headers: {
+            ...headers,
+            "mcp-session-id": initialize.headers["mcp-session-id"]!,
+            "mcp-protocol-version": "2025-06-18",
+          },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 2,
+              method: "tools/call",
+              params: { name: "probe", arguments: {}, _meta: turnMeta(turnId) },
+            }),
+            "application/json",
+          ),
+        });
+      const statelessCall = (turnId: string) =>
+        httpClient.post("/mcp", {
+          headers: {
+            ...headers,
+            "mcp-method": "tools/call",
+            "mcp-name": "probe",
+            "mcp-protocol-version": "2026-07-28",
+          },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: {
+                name: "probe",
+                arguments: {},
+                _meta: {
+                  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                  "io.modelcontextprotocol/clientCapabilities": {},
+                  "io.modelcontextprotocol/clientInfo": { name: "codex", version: "1.0.0" },
+                  ...turnMeta(turnId),
+                },
+              },
+            }),
+            "application/json",
+          ),
+        });
+      for (const call of [sessionCall, statelessCall]) {
+        expect((yield* call("turn-before-the-stop")).status).toBe(200);
+        expect((yield* call("julio-turn")).status).toBe(200);
+      }
+      expect(credited).toEqual([null, julios, null, julios]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

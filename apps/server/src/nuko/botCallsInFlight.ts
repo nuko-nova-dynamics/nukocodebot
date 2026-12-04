@@ -3,6 +3,7 @@ import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Predicate from "effect/Predicate";
 import * as Stream from "effect/Stream";
 
 /** How long a Bot's next turn waits for the last run's calls to finish before it starts. */
@@ -10,103 +11,170 @@ const NUKO_DRAIN_CAP_MS = 2_000;
 
 type InFlight = { readonly runId: RunId | null; readonly done: Deferred.Deferred<void> };
 
-// Provider MCP clients live for the whole session, so a call says nothing about its run but when
-// it arrived.
+// Calls in flight by thread, with the run each was credited to.
 const calls = new Map<ThreadId, Set<InFlight>>();
-// Each live mark takes the next number, and a call notes the latest one before it awaits anything:
-// the order of the two, not when the call gets around to checking, decides its run.
+// A call counts for a Bot's run only on proof: the provider's own turn id bound to the run, or,
+// unstamped, arrival after the run went live. Each live mark takes the next number, and a call
+// notes the latest before it awaits anything, so arrival order, not check time, decides its run.
 let marks = 0;
 const live = new Map<ThreadId, { readonly runId: RunId; readonly since: number }>();
 
 /** When a Bot's call arrived, among the live marks. Read it before the call awaits anything. */
 export const nukoCallArrival = () => marks;
 
-/**
- * The provider has taken the run's turn, so calls from now on can be its own. Until then a call is
- * an earlier run's, even once this run is the thread's active one.
- */
+/** The run's unstamped calls from now on are its own. */
 export const nukoRunLive = (threadId: ThreadId, runId: RunId) =>
-  Effect.sync(() => {
-    if (live.get(threadId)?.runId !== runId) live.set(threadId, { runId, since: ++marks });
-  });
+  Effect.sync(() => goLive(threadId, runId));
 
-type TakenRun = { readonly threadId: ThreadId; readonly runId: RunId; readonly runOrdinal: number };
-// A provider queues a turn behind one it has not ended, as after a Stop the server settled before
-// the provider did, so a Bot run whose adapter took the turn then waits here by provider thread.
-const waiting = new Map<ProviderThreadId, TakenRun>();
+const goLive = (threadId: ThreadId, runId: RunId) => {
+  if (live.get(threadId)?.runId !== runId) live.set(threadId, { runId, since: ++marks });
+};
 
-const goLiveUnlessQueued = Effect.fn("Nuko.goLiveUnlessQueued")(function* (
-  providerThreadId: ProviderThreadId,
-  earlierTurnRunning: (runOrdinal: number) => Effect.Effect<boolean>,
-) {
-  const run = waiting.get(providerThreadId);
-  if (run === undefined || (yield* earlierTurnRunning(run.runOrdinal))) return;
-  if (waiting.get(providerThreadId) === run) waiting.delete(providerThreadId);
-  yield* nukoRunLive(run.threadId, run.runId);
-});
+/** A provider session, from its open until its scope, the adapter's process included, has closed. */
+export type NukoSession = number;
+let sessions = 0;
+export const nukoOpenSession = (): NukoSession => ++sessions;
 
-/**
- * The adapter has taken a Bot run's turn. It goes live now, or once its provider has ended every
- * earlier turn on the provider thread, which `earlierTurnRunning` reads.
- */
-export const nukoTurnTaken = (
-  providerThreadId: ProviderThreadId,
-  run: TakenRun,
-  earlierTurnRunning: (runOrdinal: number) => Effect.Effect<boolean>,
-) =>
-  Effect.sync(() => waiting.set(providerThreadId, run)).pipe(
-    Effect.andThen(goLiveUnlessQueued(providerThreadId, earlierTurnRunning)),
-  );
+// Turns handed to a provider that it has not ended, by app thread. A Force stop, a Stop the server
+// settled on a timer, or an adapter that finalized a turn on its own leaves one here, since the
+// provider may still run it.
+type HandedTurn = {
+  readonly session: NukoSession;
+  readonly providerThreadId: ProviderThreadId;
+  readonly runOrdinal: number;
+  count: number;
+};
+const handed = new Map<ThreadId, Map<string, HandedTurn>>();
+const turnKey = (session: NukoSession, providerThreadId: ProviderThreadId, runOrdinal: number) =>
+  `${session}\u0000${providerThreadId}\u0000${runOrdinal}`;
+// The run whose turn the adapter has taken, waiting for the thread's earlier turns to end.
+const waiting = new Map<ThreadId, { readonly runId: RunId; readonly runOrdinal: number }>();
 
-/** A provider turn ended: the run waiting behind it on its provider thread may now be live. */
-export const nukoProviderTurnEnded = (
+const recheck = (threadId: ThreadId) => {
+  const run = waiting.get(threadId);
+  if (run === undefined) return;
+  const turns = [...(handed.get(threadId)?.values() ?? [])];
+  // Its own turn ended or its session closed: it has nothing left to put live.
+  if (!turns.some((turn) => turn.runOrdinal === run.runOrdinal)) {
+    waiting.delete(threadId);
+    return;
+  }
+  if (turns.some((turn) => turn.runOrdinal !== run.runOrdinal)) return;
+  waiting.delete(threadId);
+  goLive(threadId, run.runId);
+};
+
+/** The adapter is handing a Bot run's turn to the provider, which may queue it behind another. */
+export const nukoTurnHanded = (
+  session: NukoSession,
+  threadId: ThreadId,
   providerThreadId: ProviderThreadId,
   runOrdinal: number,
-  earlierTurnRunning: (runOrdinal: number) => Effect.Effect<boolean>,
 ) =>
-  Effect.suspend(() => {
-    if (waiting.get(providerThreadId)?.runOrdinal !== runOrdinal)
-      return goLiveUnlessQueued(providerThreadId, earlierTurnRunning);
-    waiting.delete(providerThreadId);
-    return Effect.void;
+  Effect.sync(() => {
+    const turns = handed.get(threadId) ?? new Map<string, HandedTurn>();
+    const key = turnKey(session, providerThreadId, runOrdinal);
+    const turn = turns.get(key);
+    if (turn === undefined) turns.set(key, { session, providerThreadId, runOrdinal, count: 1 });
+    else turn.count += 1;
+    handed.set(threadId, turns);
   });
 
-// Only the model's own turn produces these. A provider runs one turn at a time on a thread, so once
-// a waiting run's own output comes, every earlier turn there is over, even one whose end the
-// session never heard, as after a Force stop that detached the thread from a shared session.
-const MODEL_OUTPUT = new Set([
-  "assistant_message",
-  "reasoning",
-  "command_execution",
-  "file_change",
-  "file_search",
-  "web_search",
-  "dynamic_tool",
-]);
-
-/** A turn item from the provider: a waiting run's own model output puts it live. */
-export const nukoProviderOutput = (item: {
-  readonly type: string;
-  readonly runId?: RunId | null | undefined;
-  readonly providerThreadId?: ProviderThreadId | null | undefined;
-  readonly parentItemId?: string | null | undefined;
-}) =>
-  Effect.suspend(() => {
-    if (waiting.size === 0 || item.providerThreadId == null || item.parentItemId != null)
-      return Effect.void;
-    const run = waiting.get(item.providerThreadId);
-    if (run === undefined || run.runId !== item.runId || !MODEL_OUTPUT.has(item.type))
-      return Effect.void;
-    waiting.delete(item.providerThreadId);
-    return nukoRunLive(run.threadId, run.runId);
+/**
+ * The adapter has handed the provider a Bot run's turn. It goes live now, or once the thread's
+ * earlier turns have ended.
+ */
+export const nukoTurnTaken = (threadId: ThreadId, runId: RunId, runOrdinal: number) =>
+  Effect.sync(() => {
+    // A start that returns late must not take the place of a newer run's.
+    if ((waiting.get(threadId)?.runOrdinal ?? -Infinity) > runOrdinal) return;
+    waiting.set(threadId, { runId, runOrdinal });
+    recheck(threadId);
   });
 
-/** The run a call that arrived at `arrival` belongs to: the one live then, while it is the active one. */
+/** The provider itself ended a turn: its own end message, or its process exited. */
+export const nukoProviderEndedTurn = (
+  session: NukoSession,
+  providerThreadId: ProviderThreadId,
+  runOrdinal: number,
+) =>
+  Effect.sync(() => {
+    const key = turnKey(session, providerThreadId, runOrdinal);
+    for (const [threadId, turns] of handed) {
+      const turn = turns.get(key);
+      if (turn === undefined) continue;
+      turn.count -= 1;
+      if (turn.count > 0) return;
+      turns.delete(key);
+      if (turns.size === 0) handed.delete(threadId);
+      recheck(threadId);
+      return;
+    }
+  });
+
+/** The session's scope has closed, its adapter's process with it, so none of its turns runs on. */
+export const nukoSessionClosed = (session: NukoSession) =>
+  Effect.sync(() => {
+    for (const [threadId, turns] of handed) {
+      for (const [key, turn] of turns) if (turn.session === session) turns.delete(key);
+      if (turns.size === 0) handed.delete(threadId);
+      recheck(threadId);
+    }
+  });
+
+// The provider turn ids a Bot's active run was given, by app thread.
+const providerTurns = new Map<ThreadId, { readonly runId: RunId; readonly ids: Set<string> }>();
+
+/**
+ * The provider answered the request that started a Bot run's turn with this turn id. Only that
+ * answer binds an id: a turn the provider starts by itself, as a goal continuation does, is no
+ * run's.
+ */
+export const nukoBindProviderTurn = (threadId: ThreadId, runId: RunId, providerTurnId: string) =>
+  Effect.sync(() => {
+    const current = providerTurns.get(threadId);
+    if (current?.runId === runId) current.ids.add(providerTurnId);
+    else providerTurns.set(threadId, { runId, ids: new Set([providerTurnId]) });
+  });
+
+const TURN_METADATA_KEY = "x-codex-turn-metadata";
+
+/** The provider's own turn id in a call's `_meta`: Codex sends it as `x-codex-turn-metadata`. */
+export const nukoProviderTurnStamp = (meta: unknown): string | undefined => {
+  const turn = Predicate.isReadonlyObject(meta) ? meta[TURN_METADATA_KEY] : undefined;
+  const id = Predicate.isReadonlyObject(turn) ? turn.turn_id : undefined;
+  return typeof id === "string" && id !== "" ? id : undefined;
+};
+
+/** The stamp on a raw MCP `tools/call` body, parsed only when it can hold one. */
+export const nukoProviderTurnStampOf = (text: string): string | undefined => {
+  if (!text.includes(TURN_METADATA_KEY)) return undefined;
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!Predicate.isReadonlyObject(body) || body.method !== "tools/call") return undefined;
+  const params = body.params;
+  return nukoProviderTurnStamp(Predicate.isReadonlyObject(params) ? params._meta : undefined);
+};
+
+/**
+ * The run a call belongs to, or null: by its stamp when its provider stamped it, else the run live
+ * when it arrived at `arrival`. Either way only while that run is the thread's active one.
+ */
 export const nukoCallRun = (
   threadId: ThreadId,
   arrival: number,
   activeRunId: RunId | null | undefined,
+  stamp?: string,
 ) => {
+  if (activeRunId == null) return null;
+  if (stamp !== undefined) {
+    const bound = providerTurns.get(threadId);
+    return bound?.runId === activeRunId && bound.ids.has(stamp) ? activeRunId : null;
+  }
   const current = live.get(threadId);
   return current !== undefined && current.since <= arrival && current.runId === activeRunId
     ? current.runId
