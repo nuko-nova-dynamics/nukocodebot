@@ -1038,6 +1038,8 @@ interface ActiveCursorTurn {
   readonly prompt: string | undefined;
   readonly message: string | SDKUserMessage;
   readonly runtimeInstructions: string | undefined;
+  /** nuko: this run's message carried a Bot's rules. */
+  readonly nukoRules?: boolean;
   compacted: boolean;
   interrupted: boolean;
   finalized: boolean;
@@ -1145,6 +1147,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           readonly device: boolean;
           readonly backgroundWait: boolean;
           readonly runtime: string | undefined;
+          readonly nukoRules?: boolean; // nuko:
         } | null>(null);
         // Servers the team MCP policy rejected, left out of later turns so they skip the failed start.
         const blockedMcpServers = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -1155,6 +1158,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           readonly text: string;
           readonly message: string | SDKUserMessage;
           readonly runtimeInstructions: string | undefined;
+          readonly nukoRules?: boolean; // nuko:
         } | null>(null);
         // A native resume's own run may stop before it checkpoints; the request is still in history.
         const resumedAgent = yield* Ref.make<string | null>(null);
@@ -2789,6 +2793,13 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 : current,
             );
           }
+          // nuko: a prompt Cursor dropped took a Bot's rules with it, when it carried them.
+          if (promptDropped && input.context.nukoRules === true)
+            yield* Ref.update(told, (current) =>
+              current?.agent === input.context.run.agentId
+                ? { ...current, nukoRules: false }
+                : current,
+            );
           if (input.status === "interrupted" && input.context.prompt !== undefined) {
             yield* Ref.set(interruptedPrompt, {
               agent: input.context.run.agentId,
@@ -2798,6 +2809,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               runtimeInstructions: input.context.compacted
                 ? undefined
                 : input.context.runtimeInstructions,
+              ...(input.context.nukoRules === true ? { nukoRules: true } : {}), // nuko:
             });
           }
           yield* Ref.update(activeTurn, (current) =>
@@ -2977,6 +2989,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             readonly device: boolean;
             readonly backgroundWait: boolean;
             readonly runtime: string | undefined;
+            readonly nukoRules?: boolean; // nuko:
           },
           interrupted: string | undefined,
         ) {
@@ -3000,6 +3013,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             deviceInstructionsDelivered: delivered.device,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
+            // nuko: a Bot's rules, tracked apart from the orchestration text.
+            nukoSessionInstructions: turnInput.nukoSessionInstructions,
+            nukoSessionInstructionsDelivered: delivered.nukoRules === true,
           });
           const userText =
             interrupted === undefined
@@ -3091,6 +3107,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     device: false,
                     backgroundWait: false,
                     runtime: undefined,
+                    nukoRules: false, // nuko: told again, once per process
                   };
             const interrupted = yield* Ref.get(interruptedPrompt);
             const runCheckpointed = (runId?: string) =>
@@ -3149,7 +3166,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                         turnInput,
                         mcpServers,
                         hasDeviceTools,
-                        delivered,
+                        // nuko: a stopped request quoted here already carries the Bot's rules.
+                        dropped?.nukoRules === true ? { ...delivered, nukoRules: true } : delivered,
                         dropped?.text,
                       );
               const compacted = resume === undefined && prompt === undefined;
@@ -3247,6 +3265,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
                 runtime: compacted ? undefined : delivered.runtime,
+                // nuko: a conversation this process has not told yet gets the Bot's rules once more.
+                // A /compress keeps them until its summary lands (summary-completed resets `told`).
+                nukoRules: compacted
+                  ? delivered.nukoRules === true
+                  : delivered.nukoRules === true || turnInput.nukoSessionInstructions !== undefined,
               });
             }
             if (!compacted && resume !== "native") {
@@ -3255,6 +3278,15 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             if (!compacted) {
               yield* Ref.set(resumedAgent, resume === "native" ? agent.nativeThreadId : null);
             }
+            // nuko: a new message carries the rules until told; a replay or wrapped stopped request
+            // carries them when the stopped one did.
+            const nukoRules =
+              !compacted &&
+              resume !== "native" &&
+              ((resume === undefined &&
+                delivered.nukoRules !== true &&
+                turnInput.nukoSessionInstructions !== undefined) ||
+                dropped?.nukoRules === true);
             const startedAt = yield* DateTime.now;
             const completed = yield* Deferred.make<void, never>();
             const providerTurnId = idAllocator.derive.providerTurn({
@@ -3282,6 +3314,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               prompt,
               message,
               runtimeInstructions,
+              nukoRules, // nuko:
               compacted,
               interrupted: false,
               finalized: false,

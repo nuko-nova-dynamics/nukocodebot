@@ -5393,6 +5393,162 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  // nuko: a Bot's rules live in the additional context, so a compaction cannot drop them.
+  it.effect("restores a Bot's rules after compaction", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "bot-rules-thread";
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const nativeTurnId = "bot-rules-turn";
+      // An explicit Standard must reach Codex, or Codex falls back to Daybreak.
+      const modelSelection = {
+        ...CODEX_TEST_MODEL_SELECTION,
+        options: [{ id: "cyberAccessProgram", value: "standard" }],
+      };
+      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId,
+        codexInput: [{ type: "text", text: "work" }],
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection,
+        hasT3Mcp: true,
+        cyberAccess: { defaultProgram: "daybreakBlue" },
+        nukoSessionInstructions: rules,
+      });
+      assert.equal(params.additionalContext?.nuko_bot_rules_01?.value, rules);
+      const entries = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "work" });
+      const transcript = makeCodexReplayTranscript({
+        scenario: "restore-bot-rules",
+        entries: [
+          ...entries.slice(0, 5),
+          {
+            type: "expect_outbound",
+            label: "context turn",
+            frame: { id: 3, method: "turn/start", params },
+          },
+          ...entries.slice(6),
+          {
+            type: "emit_inbound",
+            label: "compacted",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                item: { type: "contextCompaction", id: "compact-context" },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            label: "done",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+              },
+            },
+          },
+          {
+            type: "expect_outbound",
+            label: "restore context",
+            frame: {
+              id: 4,
+              method: "thread/inject_items",
+              params: {
+                threadId: nativeThreadId,
+                items: Object.entries(params.additionalContext ?? {}).map(([key, entry]) => ({
+                  type: "message",
+                  role: "developer",
+                  content: [{ type: "input_text", text: `<${key}>${entry.value}</${key}>` }],
+                })),
+              },
+            },
+          },
+          { type: "emit_inbound", label: "restored", frame: { id: 4, result: {} } },
+        ],
+      });
+      // Codex queues items injected mid-turn as pending input and samples again.
+      const wireOrder: Array<string> = [];
+      const restoreRequested = yield* Deferred.make<void>();
+      const harness = yield* makeCodexReplayHarness(
+        transcript,
+        undefined,
+        (method) =>
+          method === "thread/inject_items"
+            ? Effect.sync(() => wireOrder.push(method)).pipe(
+                Effect.andThen(Deferred.succeed(restoreRequested, undefined)),
+              )
+            : Effect.void,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        (method) =>
+          Effect.sync(() => {
+            if (method === "item/completed" || method === "turn/completed") wireOrder.push(method);
+          }),
+        Effect.succeed<ReadonlyArray<ServerProviderModel>>([
+          {
+            slug: modelSelection.model,
+            name: modelSelection.model,
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "cyberAccessProgram",
+                  label: "Cyber Access",
+                  type: "select",
+                  options: [
+                    { id: "standard", label: "Standard" },
+                    { id: "daybreakBlue", label: "Daybreak Blue", isDefault: true },
+                  ],
+                  currentValue: "daybreakBlue",
+                },
+              ],
+            },
+          },
+        ]),
+      );
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("test"),
+        threadId: harness.threadId,
+        providerSessionId: "bot-rules-session",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: true,
+      });
+      yield* harness.runtime.startTurn({
+        ...makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("bot-rules-attempt"),
+          text: "work",
+        }),
+        modelSelection,
+        nukoSessionInstructions: rules,
+      });
+      yield* harness.firstTerminal;
+      yield* Deferred.await(restoreRequested);
+      assert.equal(harness.terminalEvents()[0]?.status, "completed");
+      assert.deepEqual(
+        wireOrder,
+        ["item/completed", "turn/completed", "thread/inject_items"],
+        "restored T3 context while the compacting native turn was still running",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   // Codex 0.171 keeps additionalContext in the compacted history, so a restore sends it twice.
   it.effect("does not restore T3 context that Codex kept through compaction", () =>
     Effect.gen(function* () {

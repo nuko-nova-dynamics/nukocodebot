@@ -373,7 +373,7 @@ Limits: the shell is simulated, so a CLI's output is the simulator's reading of 
 
 ## Bot cases
 
-`cases/bots.ndjson` runs a Bot thread (`setup.bot: true`). T3 lists the Bot tools and `t3_workflow` to it, and the eval appends `withBotInstructions` from `apps/server/src/bots/botInstructions.ts` to the prompt, as each Bot turn does.
+`cases/bots.ndjson` runs a Bot thread (`setup.bot: true`). T3 lists the Bot tools and `t3_workflow` to it, and the eval puts `botSessionInstructions` from `apps/server/src/bots/botInstructions.ts` where each Bot session gets it: the system prompt for Claude and the additional context for Codex.
 
 | Case                       | Kind  | What it checks                                                                                  |
 | -------------------------- | ----- | ----------------------------------------------------------------------------------------------- |

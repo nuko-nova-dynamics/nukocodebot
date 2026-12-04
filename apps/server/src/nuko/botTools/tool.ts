@@ -8,12 +8,13 @@ import {
   NukoBotToolChoice,
   type NukoBotToolRef,
   type NukoBotTools,
-  nukoBotToolsAfter,
-  nukoBotToolsEmpty,
-  nukoBotToolsRefusal,
+  type NukoBotToolsChange,
   nukoIsBot,
+  nukoReportsUpTo,
+  nukoSameToolRef,
   OrchestratorMcpFailure,
   ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -27,9 +28,14 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCheckProjectExists } from "../botProjectsTool.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
-import { nukoSameTools } from "../botHome.ts";
-import { NukoDeferredBotTools } from "./deferred.ts";
-import { nukoHomeSkillClash } from "./resolve.ts";
+import {
+  NukoDeferredBotTools,
+  nukoHomeSkillsHere,
+  nukoToolsRefusalTeller,
+  nukoToolsWithQueued,
+} from "./deferred.ts";
+import { nukoPlaceAdd } from "./place.ts";
+import { nukoHomeSkillClash, nukoProjectKey } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 
 const ToolRefParameter = Schema.Struct({
@@ -67,7 +73,7 @@ export const NukoBotToolNamesParameters = {
 const failure = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
-/** The names as a Bot stores them, each project checked to exist on this machine. */
+/** The names as a Bot stores them. */
 export const nukoToolNamesFromParameters = Effect.fn("Nuko.toolNamesFromParameters")(function* (
   scope: McpInvocationContext.McpInvocationScope,
   input: {
@@ -75,9 +81,7 @@ export const nukoToolNamesFromParameters = Effect.fn("Nuko.toolNamesFromParamete
     readonly mcpServers?: ReadonlyArray<ToolRefParameter> | undefined;
     readonly secrets?: ReadonlyArray<string> | undefined;
   },
-  checkProjects: boolean,
 ) {
-  const checked = new Set<string>();
   const refs = Effect.fn("Nuko.toolRefs")(function* (
     kind: "skill" | "MCP server",
     list: ReadonlyArray<ToolRefParameter> | undefined,
@@ -90,10 +94,6 @@ export const nukoToolNamesFromParameters = Effect.fn("Nuko.toolNamesFromParamete
             `The ${kind} ${ref.name} comes from a project: give its projectId.`,
           );
         const project = { environmentId: scope.environmentId, projectId: ref.projectId };
-        if (checkProjects && !checked.has(ref.projectId)) {
-          yield* nukoCheckProjectExists(scope, project);
-          checked.add(ref.projectId);
-        }
         out.push({ name: ref.name, from: { kind: "project", project } });
       } else if (ref.from === "nuko" && kind === "skill") {
         return yield* failure(`Skills come from machine or project, not nuko (${ref.name}).`);
@@ -111,6 +111,22 @@ export const nukoToolNamesFromParameters = Effect.fn("Nuko.toolNamesFromParamete
     ...(mcpServers.length === 0 ? {} : { mcpServers }),
     ...(secrets.length === 0 ? {} : { secrets }),
   } satisfies NukoBotTools;
+});
+
+/**
+ * Fails when a name to save still comes from a project that is not on this machine. Checked after
+ * placement, so a pick under a deleted project can move to the source that has it in one call.
+ */
+export const nukoCheckToolProjects = Effect.fn("Nuko.checkToolProjects")(function* (
+  scope: McpInvocationContext.McpInvocationScope,
+  tools: NukoBotTools,
+) {
+  const checked = new Set<string>();
+  for (const ref of [...(tools.skills ?? []), ...(tools.mcpServers ?? [])]) {
+    if (ref.from.kind !== "project" || checked.has(nukoProjectKey(ref.from.project))) continue;
+    checked.add(nukoProjectKey(ref.from.project));
+    yield* nukoCheckProjectExists(scope, ref.from.project);
+  }
 });
 
 /** Fails when `after` adds a skill its home project already has, which the Bot gets by itself. */
@@ -132,11 +148,37 @@ export const nukoRefuseHomeSkillClash = Effect.fn("Nuko.refuseHomeSkillClash")(f
   if (clash !== null) return yield* failure(clash);
 });
 
+/** Checks for moved names, each saying where it was found. */
+export const nukoNoteMovedChecks = (
+  checks: ReadonlyArray<NukoBotToolCheck>,
+  moved: ReadonlyArray<{
+    readonly kind: string;
+    readonly name: string;
+    readonly from: NukoBotToolRef["from"];
+    readonly note: string;
+  }>,
+): ReadonlyArray<NukoBotToolCheck> =>
+  checks.map((check) => {
+    const entry = moved.find(
+      (one) =>
+        one.kind === check.kind &&
+        check.from !== undefined &&
+        nukoSameToolRef({ name: one.name, from: one.from }, { name: check.name, from: check.from }),
+    );
+    return entry === undefined ? check : { ...check, detail: `${entry.note} ${check.detail}` };
+  });
+
 const ToolsUpdateParameters = Schema.Struct({
   action: Schema.Literals(["check", "add", "remove"]).annotate({
     description:
       "check: see whether each name is on this machine, and what you can pick. add or remove: only when Julio asks, in a turn his own message started.",
   }),
+  botThreadId: Schema.optional(
+    ThreadId.annotate({
+      description:
+        "A Bot that reports to you, directly or through others, such as one you just created: change its tools instead of yours.",
+    }),
+  ),
   ...NukoBotToolNamesParameters,
 });
 
@@ -144,7 +186,7 @@ const ToolsUpdateSuccess = Schema.Struct({
   checks: Schema.Array(NukoBotToolCheck),
   /** What a session would show; null when every name is ready. */
   refusal: Schema.NullOr(Schema.String),
-  /** The names checked are a change saved for when your current turn ends. */
+  /** The names checked are a change saved for when the Bot's current turn ends. */
   appliesAfterThisTurn: Schema.optional(Schema.Literal(true)),
   /** Only for check: names without descriptions, since a machine can hold hundreds of skills. */
   choices: Schema.optional(
@@ -165,7 +207,7 @@ export const NukoBotToolsUpdate = Tool.make("t3_bot_tools_update", {
     BotService.BotService,
   ],
   description:
-    "Check, add or remove your own skills, MCP servers and secret names. Your sessions get them on top of this machine's; one missing here is left out, and your turn says so. A change applies once you have no turn running.",
+    "Check, add or remove your own skills, MCP servers and secret names, or with botThreadId those of a Bot that reports to you. Its sessions get them on top of this machine's; one missing here is left out, and its turn says so. A name not under the from you gave is saved from the one other place that has it. A change applies once the Bot has no turn running.",
   parameters: ToolsUpdateParameters,
   success: ToolsUpdateSuccess,
 })
@@ -180,83 +222,143 @@ const notFromJulio = failure(
   "Only a turn Julio's own message started can change a Bot's skills and tools. Ask Julio, and change them when he says so.",
 );
 
-export const nukoBotToolsUpdateHandler = McpToolAccess.actsAsCaller(
-  (input: typeof ToolsUpdateParameters.Type) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const bots = yield* BotService.BotService;
-      const threads = yield* ThreadManagementService.ThreadManagementService;
-      const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
-      if (callerId === undefined || !(yield* bots.isBot(callerId)))
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: "Only a Bot has its own skills and tools.",
-        });
-      const service = yield* Effect.serviceOption(NukoBotToolsService);
-      if (Option.isNone(service))
-        return yield* failure("This server can't look up a Bot's skills and tools.");
-      const unreadable = () => failure("Your thread could not be read.");
+/** Whether `botId` reports to `managerId`, directly or through other Bots. */
+const reportsUpTo = Effect.fn("Nuko.reportsUpTo")(function* (
+  botId: ThreadId,
+  managerId: ThreadId,
+  bots: BotService.BotService["Service"],
+  threads: ThreadManagementService.ThreadManagementService["Service"],
+) {
+  const others = yield* bots.otherBots(managerId);
+  const shells = yield* Effect.forEach(
+    [managerId, ...others.map((other) => other.threadId)],
+    (id) => threads.getThreadShell(id).pipe(Effect.orElseSucceed(() => null)),
+    { concurrency: 8 },
+  );
+  const roster = shells.filter((shell) => nukoIsBot(shell));
+  return nukoReportsUpTo(botId, managerId, roster);
+});
 
-      // A session keeps its tools, so a change waits for this turn to settle (botHomeMoves.ts).
-      const deferred = yield* NukoDeferredBotTools;
-      let draft: NukoBotTools | undefined;
-      if (input.action !== "check") {
-        const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
-        if (caller === null || !nukoIsBot(caller)) return yield* unreadable();
-        if (caller.activeRunId === null) return yield* notFromJulio;
-        const { messages } = yield* threads
-          .getThreadRecords(callerId, ["messages"], {
-            messageRunIds: [caller.activeRunId],
-            messageRoles: ["user"],
-          })
-          .pipe(Effect.mapError(unreadable));
-        if (messages.length === 0 || !messages.every(nukoIsJulioMessage))
-          return yield* notFromJulio;
-        const names = yield* nukoToolNamesFromParameters(scope, input, input.action === "add");
-        const saved = caller.botConfig.tools ?? null;
-        const pending = deferred.get(callerId);
-        // A change made on tools Julio has since replaced is stale; start from his save.
-        const queued =
-          pending !== undefined && nukoSameTools(pending.base, saved) ? pending : undefined;
-        const tools = nukoBotToolsAfter(
-          queued === undefined ? caller.botConfig.tools : (queued.next ?? undefined),
-          input.action === "add" ? { add: names } : { remove: names },
-        );
-        const refusal = nukoBotToolsRefusal(tools);
-        if (refusal !== null) return yield* failure(refusal);
-        yield* nukoRefuseHomeSkillClash(
-          scope,
-          caller.botConfig.homeProject,
-          caller.botConfig.tools,
-          tools,
-        );
-        deferred.set(callerId, {
-          base: queued === undefined ? saved : queued.base,
-          next: nukoBotToolsEmpty(tools) ? null : tools,
-        });
-        draft = tools;
-      } else {
-        const queued = deferred.get(callerId);
-        if (queued !== undefined) draft = queued.next ?? {};
-      }
+export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(function* (
+  input: typeof ToolsUpdateParameters.Type,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const bots = yield* BotService.BotService;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
+  if (callerId === undefined || !(yield* bots.isBot(callerId)))
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only a Bot has its own skills and tools.",
+    });
+  const service = yield* Effect.serviceOption(NukoBotToolsService);
+  if (Option.isNone(service))
+    return yield* failure("This server can't look up a Bot's skills and tools.");
+  const unreadable = () => failure("Your thread could not be read.");
+  const targetId = input.botThreadId ?? callerId;
+  if (targetId !== callerId && !(yield* reportsUpTo(targetId, callerId, bots, threads)))
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `Bot ${targetId} does not report to you, so you can't change its tools. Ask Julio to change them on its page.`,
+    });
 
-      const inspection = yield* service.value
-        .inspect({ threadId: callerId }, draft)
-        .pipe(Effect.mapError((error) => failure(error.message)));
-      const bare = (choices: ReadonlyArray<NukoBotToolChoice>) =>
-        choices.map(({ name, from }) => ({ name, from }));
-      return {
-        checks: inspection.checks,
-        refusal: inspection.refusal,
-        ...(draft === undefined ? {} : { appliesAfterThisTurn: true as const }),
-        ...(input.action === "check"
-          ? {
-              choices: {
-                skills: bare(inspection.choices.skills),
-                mcpServers: bare(inspection.choices.mcpServers),
-              },
-            }
-          : {}),
-      };
-    }),
-);
+  // A session keeps its tools, so a change waits for the Bot's turn to settle (botHomeMoves.ts).
+  const deferred = yield* NukoDeferredBotTools;
+  let draft: NukoBotTools | undefined;
+  let moved: ReadonlyArray<Parameters<typeof nukoNoteMovedChecks>[1][number]> = [];
+  let stopped: Effect.Effect<void> | undefined;
+  // The tools as the Bot will have them once what waits is saved, for the checks it shows.
+  const willHave = threads.getThreadShell(targetId).pipe(
+    Effect.map((thread) =>
+      thread !== null && nukoIsBot(thread)
+        ? nukoToolsWithQueued(thread.botConfig.tools, deferred.queued(targetId))
+        : undefined,
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
+  if (input.action !== "check") {
+    const caller = yield* threads.getThreadShell(callerId).pipe(Effect.mapError(unreadable));
+    if (caller === null || !nukoIsBot(caller)) return yield* unreadable();
+    if (caller.activeRunId === null) return yield* notFromJulio;
+    const { messages } = yield* threads
+      .getThreadRecords(callerId, ["messages"], {
+        messageRunIds: [caller.activeRunId],
+        messageRoles: ["user"],
+      })
+      .pipe(Effect.mapError(unreadable));
+    if (messages.length === 0 || !messages.every(nukoIsJulioMessage)) return yield* notFromJulio;
+    const target =
+      targetId === callerId
+        ? caller
+        : yield* threads.getThreadShell(targetId).pipe(Effect.mapError(unreadable));
+    if (target === null || !nukoIsBot(target))
+      return yield* failure(`Bot ${targetId} could not be read.`);
+    const given = yield* nukoToolNamesFromParameters(scope, input);
+    let edit: NukoBotToolsChange = { remove: given };
+    let asked = {};
+    if (input.action === "add") {
+      // Placed now against the Bot's staged tools to refuse early and show where each name comes
+      // from; the save places again and tells this Bot if that comes out otherwise once this returns.
+      const placed = yield* nukoPlaceAdd(
+        { threadId: targetId, saved: yield* willHave },
+        given,
+        target.botConfig.homeProject,
+      );
+      yield* nukoCheckToolProjects(scope, placed.change.add ?? {});
+      moved = placed.moved;
+      edit = placed.change;
+      asked = { given, nowhere: placed.nowhere };
+    }
+    // Queued before the save is tried, so a turn that ends at any point from here finds it. The
+    // save checks it against the Bot as saved then, and a Bot in a turn saves it when that ends.
+    const { item, refused, saved } = yield* deferred.request(targetId, edit, callerId, asked, {
+      dispatch: threads.dispatch,
+      read: threads.getThreadShell(targetId).pipe(
+        Effect.map((thread) =>
+          thread === null || thread.deletedAt !== null || !nukoIsBot(thread)
+            ? null
+            : { tools: thread.botConfig.tools, home: thread.botConfig.homeProject },
+        ),
+        Effect.orElseSucceed(() => undefined),
+      ),
+      homeSkills: yield* nukoHomeSkillsHere(scope.environmentId),
+      tell: nukoToolsRefusalTeller(threads),
+      place: (names, home, savedTools) =>
+        nukoPlaceAdd({ threadId: targetId, saved: savedTools }, names, home).pipe(
+          Effect.catch((error) => Effect.succeed(error.message)),
+        ),
+      canChange: (requestedBy) =>
+        reportsUpTo(targetId, requestedBy, bots, threads).pipe(Effect.orElseSucceed(() => true)),
+    });
+    if (refused !== undefined) return yield* failure(refused);
+    if (saved !== undefined) moved = saved.moved;
+    const notice = deferred.noticeFor(targetId, item);
+    if (notice !== undefined) stopped = nukoToolsRefusalTeller(threads)(notice);
+    if (deferred.queued(targetId).includes(item)) draft = (yield* willHave) ?? {};
+  } else if (deferred.queued(targetId).length > 0) {
+    draft = yield* willHave;
+  }
+
+  const inspection = yield* service.value.inspect({ threadId: targetId }, draft).pipe(
+    Effect.mapError((error) => failure(error.message)),
+    // Stopped after its save, this call never reports it; the Bot hears it as a notice instead.
+    Effect.onInterrupt(() => (stopped === undefined ? Effect.void : stopped)),
+  );
+  const bare = (choices: ReadonlyArray<NukoBotToolChoice>) =>
+    choices.map(({ name, from }) => ({ name, from }));
+  return {
+    checks: nukoNoteMovedChecks(inspection.checks, moved),
+    refusal: inspection.refusal,
+    ...(draft === undefined ? {} : { appliesAfterThisTurn: true as const }),
+    ...(input.action === "check"
+      ? {
+          choices: {
+            skills: bare(inspection.choices.skills),
+            mcpServers: bare(inspection.choices.mcpServers),
+          },
+        }
+      : {}),
+  };
+});
+
+export const nukoBotToolsUpdateHandler = McpToolAccess.actsAsCaller(nukoBotToolsUpdateAction);

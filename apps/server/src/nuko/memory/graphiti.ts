@@ -9,6 +9,7 @@ import {
   type ChatLine,
   type EngineRecall,
   type ForgetResult,
+  invalidateTurnRecallCache,
   type MemoryEngine,
   type MemoryMatch,
   type RecallBudget,
@@ -17,8 +18,9 @@ import {
   type SavedMemory,
   withinDeadline,
 } from "./engines.ts";
+import { expiryForEpisodes, expiryForRecalledMemory } from "./expiries.ts";
 import { sendJson } from "./http.ts";
-import { nearDuplicate, staleness } from "./hygiene.ts";
+import { formatWithUntil, nearDuplicate, staleness, stalenessDeadlineMs } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
 
 const Facts = Schema.Struct({
@@ -31,6 +33,8 @@ const Facts = Schema.Struct({
       invalid_at: Schema.NullOr(Schema.String),
       created_at: Schema.String,
       authors: Schema.optional(Schema.Array(Schema.String)),
+      /** Supporting episode ids (`nuko:` prefix stripped); absent on older Graphiti servers. */
+      episodes: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
 });
@@ -54,7 +58,8 @@ const botGroup = (bot: ThreadId) =>
   ("nuko-bot-" + bot.replace(/[^A-Za-z0-9_-]/gu, "-")).slice(0, 100);
 const saveGroup = (bot: ThreadId, memory: "own" | "shared") =>
   memory === "own" ? botGroup(bot) : SHARED_GROUP;
-const savedEpisodeId = (bot: ThreadId, saveId: string) => `saved-${bot}-${saveId}`;
+export const graphitiSaveEpisodeId = (bot: ThreadId, saveId: string) => `saved-${bot}-${saveId}`;
+const savedEpisodeId = graphitiSaveEpisodeId;
 const SHARED_SAYS = "shared this with every bot: ";
 // The name may hold quotes of its own, so the prefix ends at the first closing quote before it.
 const SHARED_PREFIX = /^(?:A Nuko bot|The Nuko bot “.*?”) shared this with every bot: /su;
@@ -128,17 +133,47 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
       matches.push(
         result.value.facts.map((fact) => {
           const bot = label.bot ?? fact.authors?.[0];
-          const stale = staleness(
+          const botId = bot === undefined ? undefined : ThreadId.make(bot);
+          let storedExpiry: number | null | undefined;
+          if (fact.episodes !== undefined) {
+            const resolved = expiryForEpisodes({
+              memory: label.memory,
+              bot: botId,
+              episodeIds: fact.episodes,
+            });
+            storedExpiry =
+              resolved.kind === "expires"
+                ? resolved.expiresAtMs
+                : resolved.kind === "permanent"
+                  ? null
+                  : undefined;
+          } else {
+            storedExpiry = expiryForRecalledMemory({
+              memory: label.memory,
+              bot: botId,
+              text: fact.fact,
+            });
+          }
+          const stalenessInput = {
             // A status ages from when it was reported, not from when the work began.
-            { text: fact.fact, said: fact.created_at, ended: fact.invalid_at },
-            now,
-          );
+            text: fact.fact,
+            said: fact.created_at,
+            ended: fact.invalid_at,
+            ...(storedExpiry === undefined ? {} : { expiresAtMs: storedExpiry }),
+          };
+          const stale = staleness(stalenessInput, now);
+          const expiresAt = stalenessDeadlineMs(stalenessInput);
           return {
             engine: "graphiti" as const,
             memory: label.memory,
-            ...(bot === undefined ? {} : { bot: ThreadId.make(bot) }),
+            ...(botId === undefined ? {} : { bot: botId }),
             text: datedFact(fact),
             ...(stale === undefined ? {} : { stale }),
+            ...(stale === undefined && expiresAt !== undefined && expiresAt > now
+              ? { expiresAt }
+              : stale === undefined && storedExpiry === null
+                ? { expiresAt: null }
+                : {}),
           };
         }),
       );
@@ -162,6 +197,14 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         ? Effect.void
         : call("v1/episodes", { group, ...episode }, WRITE_TIMEOUT_MS).pipe(
             Effect.filterOrFail(isAdded, () => "unexpected response"),
+            Effect.tap(() =>
+              Effect.sync(() =>
+                invalidateTurnRecallCache(
+                  episode.author,
+                  group === SHARED_GROUP ? "shared" : "own",
+                ),
+              ),
+            ),
             Effect.asVoid,
           ),
   });
@@ -201,13 +244,26 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     text: string,
     botName?: string,
     saveId?: string,
+    until?: string,
   ) {
     const name = botName === undefined ? "A Nuko bot" : `The Nuko bot “${botName}”`;
     saves += 1;
+    const raw = memory === "own" ? text : `${name} ${SHARED_SAYS}${text}`;
+    const suffix = until === undefined ? "" : ` (until ${until.trim()})`;
+    let body: string;
+    if (suffix !== "") {
+      const base = raw.toLowerCase().endsWith(suffix.toLowerCase())
+        ? raw.slice(0, -suffix.length).trimEnd()
+        : raw.trimEnd();
+      body =
+        formatWithUntil(clip(base, LINE_LIMIT - suffix.length), until) ?? clip(raw, LINE_LIMIT);
+    } else {
+      body = clip(raw, LINE_LIMIT);
+    }
     yield* send(saveGroup(bot, memory), [
       {
         id: savedEpisodeId(bot, saveId ?? `${yield* Clock.currentTimeMillis}-${saves}`),
-        body: clip(memory === "own" ? text : `${name} ${SHARED_SAYS}${text}`, LINE_LIMIT),
+        body,
         source: "text",
         description: memory === "own" ? "A Nuko bot's note" : `Shared by ${name}`,
         author: bot,

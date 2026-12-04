@@ -357,6 +357,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       // Only idle host failures can be retried on this runtime.
       let relaunchable = false;
       let nativeSessionId: string | undefined;
+      // nuko: Muse has no session instructions, so a Bot's rules go with its first turn and after
+      // each compaction.
+      let nukoRulesSent = false;
       let thread: OrchestrationV2ProviderThread | undefined;
       let hasT3Mcp = false;
       let active: ActiveTurn | undefined;
@@ -861,6 +864,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         } else if (item.kind === "reasoning") {
           turnItem = { ...base, type: "reasoning", text, streaming };
         } else if (item.kind === "compaction") {
+          if (status === "completed") nukoRulesSent = false; // nuko:
           turnItem = {
             ...base,
             type: "compaction",
@@ -1950,6 +1954,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         let missingNativeSession = false;
         return yield* Effect.gen(function* () {
           nativeSessionId = requestedId ?? host.connection.mintCommandId();
+          nukoRulesSent = false; // nuko:
           const mcpSession = yield* mcpSessions.read(args.threadId);
           if (mcpSession && !host.initializeResult.grantedCapabilities.includes("sessionMcp"))
             return yield* protocolError(
@@ -2240,6 +2245,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                       runtimePolicy: turnInput.runtimePolicy,
                     }),
                   },
+                  ...(nukoRulesSent || turnInput.nukoSessionInstructions === undefined
+                    ? []
+                    : [{ type: "text" as const, text: turnInput.nukoSessionInstructions }]), // nuko:
                   ...parts,
                 ],
                 displayText: turnInput.message.text || "Image attachment",
@@ -2257,6 +2265,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
               );
               return yield* protocolError("Muse admitted the turn under an unexpected identity");
             }
+            if (turnInput.nukoSessionInstructions !== undefined) nukoRulesSent = true; // nuko:
           }
         }).pipe(
           Effect.onError((cause) => {

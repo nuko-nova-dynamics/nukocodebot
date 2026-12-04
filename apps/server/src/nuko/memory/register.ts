@@ -1,6 +1,7 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
@@ -10,6 +11,8 @@ import { memoryEngines } from "./BotMemory.ts";
 import type { BankDenied } from "./banks.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import type { MemoryUnavailable } from "./hindsight.ts";
+import { attachExpiryStore } from "./expiries.ts";
+import { formatWithUntil } from "./hygiene.ts";
 import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
 import { BotMemoryToolkit } from "./tools.ts";
 
@@ -40,22 +43,36 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
         .pipe(Effect.mapError(toolError));
     }),
   ),
-  t3_bot_remember: McpToolAccess.actsAsCaller(({ text }) =>
+  t3_bot_remember: McpToolAccess.actsAsCaller(({ text, until }) =>
     Effect.gen(function* () {
       const threadId = yield* caller;
+      const body = formatWithUntil(text, until);
+      if (body === undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "`until` must be a valid YYYY-MM-DD date.",
+        });
+      }
       const memory = yield* BotMemory.BotMemory;
-      const nukoChat = yield* nukoMemorySaved(threadId, "own", text, (saveId) =>
-        memory.remember(threadId, text, saveId).pipe(Effect.mapError(toolError)),
+      const nukoChat = yield* nukoMemorySaved(threadId, "own", body, (saveId) =>
+        memory.remember(threadId, body, saveId, until).pipe(Effect.mapError(toolError)),
       );
       return { saved: true as const, nukoChat };
     }),
   ),
-  t3_bot_share: McpToolAccess.actsAsCaller(({ text }) =>
+  t3_bot_share: McpToolAccess.actsAsCaller(({ text, until }) =>
     Effect.gen(function* () {
       const threadId = yield* caller;
+      const body = formatWithUntil(text, until);
+      if (body === undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "`until` must be a valid YYYY-MM-DD date.",
+        });
+      }
       const memory = yield* BotMemory.BotMemory;
-      const nukoChat = yield* nukoMemorySaved(threadId, "shared", text, (saveId) =>
-        memory.share(threadId, text, saveId).pipe(Effect.mapError(toolError)),
+      const nukoChat = yield* nukoMemorySaved(threadId, "shared", body, (saveId) =>
+        memory.share(threadId, body, saveId, until).pipe(Effect.mapError(toolError)),
       );
       return { saved: true as const, nukoChat };
     }),
@@ -86,5 +103,6 @@ export const memoryOutboxLayer = Layer.effectDiscard(
     // The engines' outboxes must exist before the store is handed out.
     memoryEngines(configuredSettings);
     yield* attachOutboxStore(yield* makeOutboxStore());
+    yield* attachExpiryStore(yield* SqlClient.SqlClient);
   }),
 );

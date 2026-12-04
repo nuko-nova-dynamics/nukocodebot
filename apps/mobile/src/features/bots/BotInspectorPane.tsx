@@ -102,6 +102,7 @@ export function BotInspectorPane(props: {
         threadRef={props.threadRef}
         open={openNote}
         notes={files.data?.notes ?? []}
+        takenNoteSlugs={files.data?.takenNoteSlugs}
         canWrite={canWrite}
         onClose={() => setOpenNote(null)}
       />
@@ -583,6 +584,7 @@ function NoteEditorPane(props: {
   readonly threadRef: ScopedThreadRef;
   readonly open: OpenNote;
   readonly notes: ReadonlyArray<BotNoteSummary>;
+  readonly takenNoteSlugs?: ReadonlyArray<string> | undefined;
   readonly canWrite: boolean;
   readonly onClose: () => void;
 }) {
@@ -615,7 +617,9 @@ function NoteEditorPane(props: {
       title={title}
       threadRef={props.threadRef}
       note={open.kind === "note" ? note.data : null}
-      takenSlugs={new Set(props.notes.map((entry) => entry.slug))}
+      takenSlugs={
+        new Set([...props.notes.map((entry) => entry.slug), ...(props.takenNoteSlugs ?? [])])
+      }
       canWrite={props.canWrite}
       onClose={props.onClose}
     />
@@ -661,6 +665,7 @@ function NoteEditor(props: {
           title: trimmedTitle,
           summary: summary.trim(),
           body,
+          ...(props.note?.until === undefined ? {} : { until: props.note.until }),
         },
       }),
     );

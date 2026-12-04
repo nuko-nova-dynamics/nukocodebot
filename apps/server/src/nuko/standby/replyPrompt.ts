@@ -1,10 +1,16 @@
 import type { NukoBotTools, StandbyExchange } from "@t3tools/contracts";
 
+import { isNoteExpired } from "../../bots/botNotes.ts";
+
 interface ReplyContext {
   readonly name: string;
   readonly preferences: string;
   readonly summary: string;
-  readonly notes: readonly { readonly title: string; readonly body: string }[];
+  readonly notes: readonly {
+    readonly title: string;
+    readonly body: string;
+    readonly until?: string | undefined;
+  }[];
   readonly workers: readonly unknown[];
   readonly botConfig?: { readonly tools?: NukoBotTools | undefined } | undefined;
 }
@@ -28,8 +34,11 @@ export const standbyReplyPrompt = (
   text: string,
   recalled: readonly { readonly text: string }[],
   memoryUnavailable: boolean,
+  nowMs?: number,
 ) => {
   const homeOnly = homeOnlyTools(copy.botConfig?.tools);
+  const activeNotes =
+    nowMs === undefined ? copy.notes : copy.notes.filter((note) => !isNoteExpired(note, nowMs));
   const context = {
     ...(homeOnly === undefined ? {} : { homeOnlyTools: homeOnly }),
     chatSummary: copy.summary,
@@ -37,7 +46,7 @@ export const standbyReplyPrompt = (
       message: entry.text.slice(0, 3000),
       reply: entry.reply?.slice(0, 3000) ?? null,
     })),
-    workingNotes: copy.notes
+    workingNotes: activeNotes
       .slice(0, 8)
       .map(({ title, body }) => ({ title, body: body.slice(0, 1200) })),
     memory: recalled.slice(0, 12).map((item) => item.text.slice(0, 400)),

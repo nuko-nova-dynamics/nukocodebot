@@ -216,6 +216,23 @@ export type BotNoteSlug = typeof BotNoteSlug.Type;
 
 const NoteTitle = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120));
 const NoteSummary = Schema.String.check(Schema.isMaxLength(300));
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/u;
+const isValidIsoDay = (value: string): boolean => {
+  const match = ISO_DAY.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
+  return day <= maxDay;
+};
+export const BotNoteUntil = Schema.String.check(
+  Schema.makeFilter(isValidIsoDay, {
+    message: "A note's `until` date must be a valid YYYY-MM-DD calendar date.",
+  }),
+);
 
 /** One line of a Bot's memory index: enough to decide whether to read the note. */
 export const BotNoteSummary = Schema.Struct({
@@ -223,6 +240,7 @@ export const BotNoteSummary = Schema.Struct({
   title: Schema.String,
   summary: Schema.String,
   updatedAt: IsoDateTime,
+  until: Schema.optional(BotNoteUntil),
 });
 export type BotNoteSummary = typeof BotNoteSummary.Type;
 
@@ -235,10 +253,12 @@ export type BotNote = typeof BotNote.Type;
 export const BotFilesReadInput = Schema.Struct({ threadId: ThreadId });
 export type BotFilesReadInput = typeof BotFilesReadInput.Type;
 
-/** `preferences` is the user's instructions; `notes` is the index of the Bot's notes. */
+/** `preferences` is the user's instructions; `notes` is the index of the Bot's active notes. */
 export const BotFilesReadResult = Schema.Struct({
   preferences: Schema.String,
   notes: Schema.Array(BotNoteSummary),
+  /** All stored note slugs (including expired ones), so new notes never collide with hidden files. */
+  takenNoteSlugs: Schema.optional(Schema.Array(BotNoteSlug)),
 });
 export type BotFilesReadResult = typeof BotFilesReadResult.Type;
 
@@ -256,6 +276,7 @@ export const BotNoteWriteFields = {
   title: NoteTitle,
   summary: NoteSummary,
   body: Schema.String.check(Schema.isMaxLength(BOT_FILE_MAX_CHARS)),
+  until: Schema.optional(Schema.NullOr(BotNoteUntil)),
 };
 export const BotNoteWriteInput = Schema.Struct({ threadId: ThreadId, ...BotNoteWriteFields });
 export type BotNoteWriteInput = typeof BotNoteWriteInput.Type;

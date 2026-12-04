@@ -75,7 +75,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
-import { parseNote, serializeNote } from "./botNotes.ts";
+import { isNoteExpired, parseNote, serializeNote } from "./botNotes.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
   readForkHistoryItems,
@@ -156,6 +156,7 @@ export class BotService extends Context.Service<
       readonly title: string;
       readonly summary: string;
       readonly body: string;
+      readonly until?: string | null | undefined;
     }) => Effect.Effect<void, BotError>;
     readonly deleteNote: (input: {
       readonly threadId: ThreadId;
@@ -536,7 +537,7 @@ const make = Effect.gen(function* () {
     return { slug, ...parsed, updatedAt: yield* modifiedAt(target) };
   });
 
-  const loadNotes = Effect.fn("BotService.loadNotes")(function* (threadId: ThreadId) {
+  const loadStoredNotes = Effect.fn("BotService.loadStoredNotes")(function* (threadId: ThreadId) {
     yield* migrateLegacyNotes(threadId);
     const names = yield* fileSystem.readDirectory(notesDirectory(threadId)).pipe(
       Effect.catchTags({
@@ -550,12 +551,19 @@ const make = Effect.gen(function* () {
       .filter((name) => name.endsWith(".md"))
       .map((name) => name.slice(0, -3))
       .filter((slug) => NOTE_SLUG.test(slug));
+    const nowMs = yield* Clock.currentTimeMillis;
     const notes = yield* Effect.forEach(slugs, (slug) => loadNote(threadId, slug), {
       concurrency: 8,
     });
-    return notes
-      .filter((note) => note !== null)
+    const present = notes.filter((note): note is NonNullable<typeof note> => note !== null);
+    const active = present
+      .filter((note) => !isNoteExpired(note, nowMs))
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    return { active, allSlugs: present.map((note) => note.slug) };
+  });
+
+  const loadNotes = Effect.fn("BotService.loadNotes")(function* (threadId: ThreadId) {
+    return (yield* loadStoredNotes(threadId)).active;
   });
 
   const isBot: BotService["Service"]["isBot"] = Effect.fn("BotService.isBot")(function* (threadId) {
@@ -594,15 +602,17 @@ const make = Effect.gen(function* () {
   const readFiles: BotService["Service"]["readFiles"] = Effect.fn("BotService.readFiles")(
     function* ({ threadId }) {
       const preferences = (yield* readText(threadId, preferencesPath(threadId))) ?? "";
-      const notes = yield* loadNotes(threadId);
+      const { active, allSlugs } = yield* loadStoredNotes(threadId);
       return {
         preferences,
-        notes: notes.map(({ slug, title, summary, updatedAt }) => ({
+        notes: active.map(({ slug, title, summary, updatedAt, until }) => ({
           slug,
           title,
           summary,
           updatedAt,
+          ...(until === undefined ? {} : { until }),
         })),
+        ...(allSlugs.length > active.length ? { takenNoteSlugs: allSlugs } : {}),
       };
     },
   );
@@ -631,7 +641,8 @@ const make = Effect.gen(function* () {
   }) {
     yield* migrateLegacyNotes(threadId);
     const note = yield* loadNote(threadId, slug);
-    if (note === null) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (note === null || isNoteExpired(note, nowMs)) {
       return yield* new BotError({
         threadId,
         reason: "note_not_found",
@@ -642,14 +653,17 @@ const make = Effect.gen(function* () {
   });
 
   const writeNote: BotService["Service"]["writeNote"] = Effect.fn("BotService.writeNote")(
-    function* ({ threadId, slug, title, summary, body }) {
+    function* ({ threadId, slug, title, summary, body, until }) {
       yield* requireBot(threadId);
       const target = yield* notePath(threadId, slug);
+      // Read the stored file unfiltered so editing an expired note without `until` cannot resurrect it.
+      const current = yield* loadNote(threadId, slug);
       const existing = yield* loadNotes(threadId);
       if (existing.length >= BOT_NOTE_MAX_COUNT && !existing.some((note) => note.slug === slug)) {
         return yield* new BotError({ threadId, reason: "too_many_notes" });
       }
-      yield* store(threadId, target, serializeNote({ title, summary, body }));
+      const nextUntil = until === null ? undefined : (until ?? current?.until);
+      yield* store(threadId, target, serializeNote({ title, summary, body, until: nextUntil }));
     },
     locked,
   );
