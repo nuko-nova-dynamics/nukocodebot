@@ -37,14 +37,29 @@ interface Session {
   cancelIdle: (() => void) | undefined;
 }
 
-/** The parts of a URL that can carry a credential: its path, query and each query value. */
+/** The parts of a URL that can carry a credential: its password, path, query and each query value. */
 const urlParts = (url: string) => {
   try {
     const parsed = new URL(url);
-    return [`${parsed.pathname}${parsed.search}`, parsed.search, ...parsed.searchParams.values()];
+    return [
+      parsed.password,
+      parsed.pathname,
+      `${parsed.pathname}${parsed.search}`,
+      parsed.search,
+      ...parsed.searchParams.values(),
+    ];
   } catch {
     return [];
   }
+};
+
+const valuePieces = (value: string) => {
+  const words = value.split(/\s+/u);
+  const assigned = words.flatMap((word) => {
+    const equals = word.indexOf("=");
+    return equals >= 0 ? [word.slice(equals + 1)] : [];
+  });
+  return [value, ...words, ...assigned];
 };
 
 /**
@@ -58,7 +73,7 @@ const hiddenValues = (server: NukoMachineMcpServer) => {
     transport.type === "stdio"
       ? [...transport.args, ...transport.env.map((variable) => variable.value)]
       : [transport.url, ...urlParts(transport.url), ...transport.headers.map((h) => h.value)];
-  return [...new Set(values.flatMap((value) => [value, ...value.split(/\s+/u)]))]
+  return [...new Set(values.flatMap(valuePieces))]
     .filter((value) => value.length >= 8)
     .toSorted((a, b) => b.length - a.length);
 };
@@ -69,9 +84,17 @@ const nukoHideServerValues = (server: NukoMachineMcpServer, text: string) => {
   return shown;
 };
 
+/** HTTP status on either SdkHttpError (`.status`) or SseError (numeric `.code`). */
+const httpStatusOf = (error: unknown) => {
+  const record = error as { status?: unknown; code?: unknown } | undefined;
+  if (typeof record?.status === "number") return record.status;
+  if (typeof record?.code === "number") return record.code;
+  return undefined;
+};
+
 const isUnauthorized = (error: unknown) => {
   if (UnauthorizedError[Symbol.hasInstance](error)) return true;
-  const status = (error as { status?: unknown; code?: unknown } | undefined)?.status;
+  const status = httpStatusOf(error);
   return status === 401 || status === 403 || /\b401\b|unauthori[sz]ed/iu.test(String(error));
 };
 
@@ -105,7 +128,10 @@ const scheduleTimer = (close: () => void, ms: number) => {
  */
 export class NukoMachineMcpPool {
   private readonly sessions = new Map<string, Session>();
-  private readonly starting = new Map<string, Promise<Session>>();
+  private readonly starting = new Map<
+    string,
+    { readonly key: string; readonly promise: Promise<Session> }
+  >();
   private readonly lastFailure = new Map<string, NukoMachineMcpError>();
 
   private readonly options: NukoMachineMcpPoolOptions;
@@ -151,21 +177,30 @@ export class NukoMachineMcpPool {
       if (server.transport?.type === "http" && isUnauthorized(error)) {
         const failure = signInError(server.name);
         this.lastFailure.set(server.name, failure);
-        if (this.sessions.get(server.name) === session) this.sessions.delete(server.name);
-        void this.close(session);
+        this.evict(server.name, session);
         throw failure;
       }
-      if (session.closed || code === "CONNECTION_CLOSED")
+      if (server.transport?.type === "http" && httpStatusOf(error) === 404) {
+        this.evict(server.name, session);
+        throw new NukoMachineMcpError(
+          "exited",
+          `${server.name}'s session expired, so it starts again on the next call.`,
+        );
+      }
+      if (session.closed || code === "CONNECTION_CLOSED") {
+        this.evict(server.name, session);
         throw new NukoMachineMcpError(
           "exited",
           `${server.name} exited during the call, so it may or may not have acted. It starts again on the next call.${this.stderrNote(server, session)}`,
         );
+      }
       throw new NukoMachineMcpError(
         "failed",
         nukoHideServerValues(server, `${tool} failed: ${errorText(error)}`),
       );
     } finally {
-      this.touch(server.name, session);
+      if (!session.closed && this.sessions.get(server.name) === session)
+        this.touch(server.name, session);
     }
   }
 
@@ -195,12 +230,15 @@ export class NukoMachineMcpPool {
       void this.close(live);
     }
     const pending = this.starting.get(server.name);
-    if (pending !== undefined) return pending;
-    const started = this.start(server, key, signal).finally(() =>
-      this.starting.delete(server.name),
-    );
-    this.starting.set(server.name, started);
-    return started;
+    if (pending !== undefined && pending.key === key) return pending.promise;
+    const entry = {
+      key,
+      promise: this.start(server, key, signal).finally(() => {
+        if (this.starting.get(server.name) === entry) this.starting.delete(server.name);
+      }),
+    };
+    this.starting.set(server.name, entry);
+    return entry.promise;
   }
 
   private transportFor(server: NukoMachineMcpServer, stderr: string[]): Transport {
@@ -256,17 +294,23 @@ export class NukoMachineMcpPool {
         session.cancelIdle?.();
         if (this.sessions.get(server.name) === session) this.sessions.delete(server.name);
       };
-      session.tools = (await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS })).tools;
+      session.tools = (
+        await client.listTools(undefined, {
+          timeout: CONNECT_TIMEOUT_MS,
+          ...(signal ? { signal } : {}),
+        })
+      ).tools;
     } catch (error) {
       session.closed = true;
       await client.close().catch(() => undefined);
-      const failure = isUnauthorized(error)
-        ? signInError(server.name)
-        : new NukoMachineMcpError(
-            "offline",
-            nukoHideServerValues(server, `${server.name} did not start: ${errorText(error)}`) +
-              this.stderrNote(server, session),
-          );
+      const failure =
+        server.transport.type === "http" && isUnauthorized(error)
+          ? signInError(server.name)
+          : new NukoMachineMcpError(
+              "offline",
+              nukoHideServerValues(server, `${server.name} did not start: ${errorText(error)}`) +
+                this.stderrNote(server, session),
+            );
       this.lastFailure.set(server.name, failure);
       throw failure;
     }
@@ -282,6 +326,11 @@ export class NukoMachineMcpPool {
       if (this.sessions.get(name) === session) this.sessions.delete(name);
       void this.close(session);
     }, this.options.idleMs ?? MACHINE_MCP_IDLE_MS);
+  }
+
+  private evict(name: string, session: Session) {
+    if (this.sessions.get(name) === session) this.sessions.delete(name);
+    void this.close(session);
   }
 
   private async close(session: Session) {

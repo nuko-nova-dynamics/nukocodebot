@@ -124,6 +124,12 @@ it.layer(layer)("a Bot's screenshot in its thread", (it) => {
             { type: "image", data: base64, mimeType: "image/png" },
           ],
         },
+        mcp__nuko__t3_bot_mcp_call: {
+          content: [
+            { type: "text", text: metadata },
+            { type: "image", data: base64, mimeType: "image/png" },
+          ],
+        },
       };
       const items = Object.entries(outputs).map(
         ([toolName, output], index): OrchestrationV2TurnItem => ({
@@ -159,7 +165,7 @@ it.layer(layer)("a Bot's screenshot in its thread", (it) => {
       const stored = yield* events
         .read({ threadId: created.threadId, eventType: "turn-item.updated" })
         .pipe(Stream.runCollect);
-      assert.equal(stored.length, 2);
+      assert.equal(stored.length, 3);
       assert.equal(JSON.stringify(Array.from(stored, (row) => row.event)).includes(base64), false);
       for (const item of items) {
         const projected = yield* projections.getTurnItem({

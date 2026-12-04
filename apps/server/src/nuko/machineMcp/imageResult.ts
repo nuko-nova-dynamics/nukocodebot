@@ -22,11 +22,17 @@ export const nukoMachineMcpImages = Effect.fn("Nuko.machineMcpImages")(function*
   if (!blocks.some((block) => block.type === "image" && typeof block.data === "string"))
     return result;
   const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-  if (Option.isNone(scope) || scope.value.thread === undefined) return result;
   const metadata = {
     ...part,
     content: blocks.map(({ data: _data, ...block }) => block),
   };
+  if (Option.isNone(scope) || scope.value.thread === undefined) {
+    return new McpSchema.CallToolResult({
+      isError: false,
+      structuredContent: metadata,
+      content: [{ type: "text", text: encodeJson(part) }],
+    });
+  }
   return new McpSchema.CallToolResult({
     isError: false,
     structuredContent: metadata,

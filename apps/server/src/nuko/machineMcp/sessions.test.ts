@@ -219,4 +219,135 @@ describe("NukoMachineMcpPool", () => {
     expect(refused.kind).toBe("needs-sign-in");
     expect(pool.state("remote").state).toBe("needs-sign-in");
   });
+
+  it("evicts an expired HTTP session on 404 and reconnects on the next call", async () => {
+    let sessionCount = 0;
+    let expired = false;
+    const http = NodeHttp.createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        if (expired && request.headers["mcp-session-id"] === "sess-1") {
+          response.writeHead(404, { "content-type": "text/plain" });
+          return response.end("Session not found");
+        }
+        const message = JSON.parse(body || "{}");
+        if (message.id === undefined) {
+          response.writeHead(202);
+          return response.end();
+        }
+        const sessionId =
+          message.method === "initialize"
+            ? `sess-${++sessionCount}`
+            : String(request.headers["mcp-session-id"]);
+        const result =
+          message.method === "initialize"
+            ? {
+                protocolVersion: message.params.protocolVersion,
+                capabilities: { tools: {} },
+                serverInfo: { name: "remote", version: "1" },
+              }
+            : message.method === "tools/list"
+              ? { tools: [{ name: "ping", inputSchema: { type: "object" } }] }
+              : { content: [{ type: "text", text: sessionId }] };
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": sessionId,
+        });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+      });
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const port = (http.address() as { port: number }).port;
+    const schedulesBefore = idleClosers.length;
+    const pool = makePool();
+    const server: NukoMachineMcpServer = {
+      name: "restarting",
+      source: "test",
+      transport: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: [] },
+    };
+    const first = await pool.call(server, "ping", {}, 10_000);
+    expect((first.content[0] as { text: string }).text).toBe("sess-1");
+    expired = true;
+    const schedulesAfterFirst = idleClosers.length;
+    const failed = await pool.call(server, "ping", {}, 10_000).catch((error) => error);
+    expect(failed).toBeInstanceOf(NukoMachineMcpError);
+    expect(failed.kind).toBe("exited");
+    expect(pool.state("restarting").state).toBe("idle");
+    // Only the initial touch before the call ran; finally did not reschedule on the evicted session.
+    expect(idleClosers.length).toBe(schedulesAfterFirst + 1);
+    expect(schedulesAfterFirst).toBeGreaterThan(schedulesBefore);
+    const second = await pool.call(server, "ping", {}, 10_000);
+    http.close();
+    expect((second.content[0] as { text: string }).text).toBe("sess-2");
+  });
+
+  it("marks an SSE server answering 403 as needing a sign-in", async () => {
+    const http = NodeHttp.createServer((_request, response) => {
+      response.writeHead(403, { "content-type": "text/plain" });
+      response.end("forbidden");
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const port = (http.address() as { port: number }).port;
+    const pool = makePool();
+    const refused = await pool
+      .tools({
+        name: "notes-sse",
+        source: "test",
+        sse: true,
+        transport: {
+          type: "http",
+          url: `http://127.0.0.1:${port}/sse`,
+          headers: [{ name: "Authorization", value: "Bearer sse-secret-token", sensitive: false }],
+        },
+      })
+      .catch((error) => error);
+    http.close();
+    expect(refused.kind).toBe("needs-sign-in");
+    expect(pool.state("notes-sse").state).toBe("needs-sign-in");
+    expect(refused.message).not.toContain("sse-secret-token");
+  });
+
+  it("hides URL path when a query is present, URL password, and flag-assigned stdio tokens", async () => {
+    const http = NodeHttp.createServer((request, response) => {
+      const pathOnly = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+      response.writeHead(500, { "content-type": "text/plain" });
+      response.end(`failed ${pathOnly} supersecretpass`);
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const port = (http.address() as { port: number }).port;
+    const httpFailed = await makePool()
+      .tools({
+        name: "queried",
+        source: "test",
+        transport: {
+          type: "http",
+          url: `http://user:supersecretpass@127.0.0.1:${port}/path-secret-998877/mcp?v=2`,
+          headers: [],
+        },
+      })
+      .catch((error) => error);
+    http.close();
+    expect(httpFailed.message).not.toContain("path-secret-998877");
+    expect(httpFailed.message).not.toContain("supersecretpass");
+
+    const stdioFailed = await makePool()
+      .tools({
+        name: "flagged",
+        source: "test",
+        transport: {
+          type: "stdio",
+          command: process.execPath,
+          args: [
+            "-e",
+            'process.stderr.write("bad cli-secret-445566\\n"); process.exit(1);',
+            "--api-key=cli-secret-445566",
+          ],
+          env: [],
+        },
+      })
+      .catch((error) => error);
+    expect(stdioFailed.kind).toBe("offline");
+    expect(stdioFailed.message).not.toContain("cli-secret-445566");
+  });
 });
