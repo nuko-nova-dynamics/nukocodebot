@@ -13,15 +13,18 @@ const decodedLength = (encoded: string) => {
   return Math.floor((length * 3) / 4);
 };
 
-/** `imagesOnly`: an MCP tool's result, where only an image block's bytes are an image. */
-const strip = (value: unknown, depth: number, imagesOnly: boolean): unknown => {
+/**
+ * `imagesOnly`: an MCP tool's result, where only an image block's bytes are an image, including
+ * bytes nested under it (`{ type: "image", source: { type: "base64", data } }`).
+ */
+const strip = (value: unknown, depth: number, imagesOnly: boolean, inImage = false): unknown => {
   if (depth > MAX_DEPTH || typeof value !== "object" || value === null) return value;
   if (Array.isArray(value)) {
-    const next = value.map((entry) => strip(entry, depth + 1, imagesOnly));
+    const next = value.map((entry) => strip(entry, depth + 1, imagesOnly, inImage));
     return next.some((entry, index) => entry !== value[index]) ? next : value;
   }
   const record = value as Record<string, unknown>;
-  const image = !imagesOnly || record.type === "image";
+  const image = !imagesOnly || inImage || record.type === "image";
   let next: Record<string, unknown> | undefined;
   for (const [key, entry] of Object.entries(record)) {
     if (
@@ -36,7 +39,7 @@ const strip = (value: unknown, depth: number, imagesOnly: boolean): unknown => {
       next.sizeBytes = decodedLength(entry);
       continue;
     }
-    const stripped = strip(entry, depth + 1, imagesOnly);
+    const stripped = strip(entry, depth + 1, imagesOnly, image);
     if (stripped !== entry) {
       next ??= { ...record };
       next[key] = stripped;

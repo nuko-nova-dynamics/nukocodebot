@@ -190,7 +190,10 @@ it("keeps an MCP tool's non-image data in the thread and strips only its image b
     toolName: "mcp__t3-code__t3_bot_mcp_call",
     output: {
       structuredContent: { content: [{ type: "text", text: "ok" }], data: bytes },
-      content: [{ type: "image", data: bytes, mimeType: "image/png" }],
+      content: [
+        { type: "image", data: bytes, mimeType: "image/png" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: bytes } },
+      ],
     },
   } as unknown as OrchestrationV2TurnItem;
   const stored = nukoWithoutBotImageBytes(item) as unknown as {
@@ -204,5 +207,9 @@ it("keeps an MCP tool's non-image data in the thread and strips only its image b
     type: "image",
     mimeType: "image/png",
     sizeBytes: 150,
+  });
+  assert.deepStrictEqual(stored.output.content[1], {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", sizeBytes: 150 },
   });
 });
