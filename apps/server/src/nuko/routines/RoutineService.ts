@@ -5,6 +5,9 @@ import {
   type ModelSelection,
   type OrchestrationV2Notification,
   type OrchestrationV2Run,
+  NUKO_DREAM_CHECKLIST,
+  NUKO_DREAM_TIME,
+  NUKO_DREAM_TITLE,
   NUKO_HEARTBEAT_CHECKLIST,
   NUKO_HEARTBEAT_TITLE,
   type ProjectId,
@@ -54,6 +57,17 @@ import { forkParked } from "../../serverActivation.ts";
 import { nukoBotRoster } from "../botRoster.ts";
 import { catchUpRoutinePrompt } from "../catchUpRoutinePrompt.ts";
 import { recordCatchUpRoutineFailure } from "../maintenanceStatus.ts";
+import {
+  DREAM_FAILED_TEXT,
+  DREAM_MANAGED_HOOKS_REASON,
+  DREAM_NEEDS_CLAUDE_REASON,
+  ensureDreamTable,
+  findDreamRun,
+  verifyDreamReply,
+} from "../memory/dream.ts";
+import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
+import { markToolFreeThread } from "../promises/toolFree.ts";
+import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ensureVoiceCheck, ensureVoiceCheckTable, isVoiceCheck } from "../voice/check.ts";
 import {
   ensureMorningBrief,
@@ -61,6 +75,7 @@ import {
   isMorningBrief,
   morningBriefText,
   morningBriefWakeText,
+  nukoBriefReadsMail,
 } from "../morningBrief.ts";
 import * as ServerConfig from "../../config.ts";
 import { failureSignature, routineParts, stripWebhookData } from "./checklist.ts";
@@ -257,8 +272,21 @@ const make = Effect.gen(function* () {
     fs: yield* Effect.serviceOption(FileSystem.FileSystem),
     path: yield* Effect.serviceOption(Path.Path),
   });
+  const providers = yield* Effect.serviceOption(ProviderRegistry);
+  const hookFiles = Option.all({
+    fs: yield* Effect.serviceOption(FileSystem.FileSystem),
+    path: yield* Effect.serviceOption(Path.Path),
+  });
+  const managedHooks = Option.isNone(hookFiles)
+    ? Effect.succeed(true)
+    : nukoClaudeManagedHooks().pipe(
+        Effect.provideService(FileSystem.FileSystem, hookFiles.value.fs),
+        Effect.provideService(Path.Path, hookFiles.value.path),
+        Effect.orElseSucceed(() => true),
+      );
 
   yield* ensureRoutineTables(sql);
+  yield* ensureDreamTable(sql);
   yield* ensureMorningBriefTable(sql);
   yield* ensureVoiceCheckTable(sql);
   yield* pruneRoutineOwners(sql).pipe(
@@ -378,7 +406,9 @@ const make = Effect.gen(function* () {
       }
     }
     const heartbeat = existing === null && request.kind === "heartbeat";
-    if (heartbeat) {
+    const dream = existing === null && request.kind === "dream";
+    if (heartbeat || dream) {
+      const targetKind = heartbeat ? "heartbeat" : "dream";
       const owners = yield* listRoutineOwners(sql).pipe(
         Effect.mapError(() => fail("Could not read routines.")),
       );
@@ -386,19 +416,23 @@ const make = Effect.gen(function* () {
       const current = owners.find(
         (candidate) =>
           candidate.botThreadId === request.botThreadId &&
-          candidate.kind === "heartbeat" &&
+          candidate.kind === targetKind &&
           tasks.some((task) => task.id === candidate.taskId),
       );
       if (current !== undefined)
         return yield* fail(
-          `This Bot already has a heartbeat (routineId ${current.taskId}). Change or resume that one.`,
+          `This Bot already has a ${targetKind === "heartbeat" ? "heartbeat" : "nightly dream"} (routineId ${current.taskId}). Change or resume that one.`,
           current.taskId,
         );
     }
     const title =
-      request.title ?? existing?.title ?? (heartbeat ? NUKO_HEARTBEAT_TITLE : undefined);
+      request.title ??
+      existing?.title ??
+      (heartbeat ? NUKO_HEARTBEAT_TITLE : dream ? NUKO_DREAM_TITLE : undefined);
     const prompt =
-      request.prompt ?? existing?.prompt ?? (heartbeat ? NUKO_HEARTBEAT_CHECKLIST : undefined);
+      request.prompt ??
+      existing?.prompt ??
+      (heartbeat ? NUKO_HEARTBEAT_CHECKLIST : dream ? NUKO_DREAM_CHECKLIST : undefined);
     // A Bot never grants its own outside-event runs its servers and secrets.
     if (request.botServers !== undefined && actor.kind === "bot")
       return yield* fail(
@@ -441,12 +475,30 @@ const make = Effect.gen(function* () {
     const live = existing?.schedule;
     const schedule: ScheduledTaskUpsertSchedule =
       request.schedule ??
-      (live === undefined || (isFasterThanHourly(live) && !intervalApproved(approved, live))
-        ? DEFAULT_ROUTINE_SCHEDULE
-        : live);
-    // The task's own on/off changes only when the save says so. A waiting request keeps the
-    // intended one: a new routine's task is held off only until the user decides.
-    const liveEnabled = request.enabled ?? existing?.enabled ?? true;
+      (dream
+        ? { type: "fixed_time", timeOfDay: NUKO_DREAM_TIME }
+        : live === undefined || (isFasterThanHourly(live) && !intervalApproved(approved, live))
+          ? DEFAULT_ROUTINE_SCHEDULE
+          : live);
+    // A Bot can never enable its own nightly dream routine (neither on create nor on resume).
+    if (
+      actor.kind === "bot" &&
+      (dream || owner?.kind === "dream") &&
+      request.enabled === true &&
+      existing?.enabled !== true
+    ) {
+      return yield* fail(
+        "Only the user can turn on a Bot's nightly dream routine, on the Routines tab.",
+        request.id,
+      );
+    }
+    // The task's own on/off changes only when the save says so. A new dream routine starts off by
+    // default so it is opt-in per Bot, and a Bot cannot turn its own dream on without the user.
+    const liveEnabled = dream
+      ? actor.kind === "user"
+        ? (request.enabled ?? false)
+        : false
+      : (request.enabled ?? existing?.enabled ?? true);
     const enabled = request.enabled ?? owner?.pendingChange?.enabled ?? liveEnabled;
     const scratch = Effect.map(managedFolders.ensureScratchProject, ({ projectId }) => projectId);
     const projectId =
@@ -542,7 +594,7 @@ const make = Effect.gen(function* () {
         sql,
         id,
         request.botThreadId,
-        heartbeat ? "heartbeat" : null,
+        heartbeat ? "heartbeat" : dream ? "dream" : null,
         ownModel,
       ).pipe(Effect.mapError(() => fail("Could not save the routine.")));
     }
@@ -979,6 +1031,7 @@ const make = Effect.gen(function* () {
     }
     const classified = withModelFallback(rawClassified, runPromptText);
     // Julio gets a brief every day, even a run that found nothing; a failed one keeps the gaps.
+    // A dream run verifies the full unclipped reply against persisted launch evidence and never leaks raw failures.
     const result: RoutineRunOutcome = brief
       ? {
           kind: classified.kind === "failed" ? "failed" : "attention",
@@ -987,7 +1040,18 @@ const make = Effect.gen(function* () {
             prompts.find((message) => message.scheduledTaskId !== undefined)?.text,
           ),
         }
-      : classified;
+      : owner?.kind === "dream"
+        ? classified.kind === "failed"
+          ? { kind: "failed", text: DREAM_FAILED_TEXT }
+          : classified.kind === "nothing"
+            ? { kind: "nothing", text: "" }
+            : verifyDreamReply(
+                finalReply ?? "",
+                yield* findDreamRun(sql, occurrence.occurrenceId).pipe(
+                  Effect.orElseSucceed(() => null),
+                ),
+              )
+        : classified;
     const title = shell?.title ?? "A routine";
     // What a Bot raises on its own waits on Julio's list unless the run says he is needed now. A
     // heartbeat that fails is a failure too, but only its first failure in a row interrupts him.
@@ -1048,7 +1112,8 @@ const make = Effect.gen(function* () {
                 : result.kind === "failed"
                   ? `Routine ${title} failed`
                   : `Routine ${title} needs attention`,
-          listOnly: text !== null && heartbeat === "listOnly",
+          listOnly: text !== null && (heartbeat === "listOnly" || owner?.kind === "dream"),
+          dream: owner?.kind === "dream",
           failureSig,
           autoPauseAt: !isBuiltIn && owner !== null ? ROUTINE_AUTO_PAUSE_FAILURES : null,
         });
@@ -1242,6 +1307,9 @@ const make = Effect.gen(function* () {
 
   /** Pauses a Bot's routines while it is archived, and turns them off once it or the project is gone. */
   const reconcileOwners = Effect.fn("RoutineService.reconcileOwners")(function* () {
+    yield* pruneRoutineOwners(sql).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("Could not prune routine owners", { cause })),
+    );
     const { tasks } = yield* scheduledTasks.list();
     const byId = new Map(tasks.map((task) => [task.id, task]));
     for (const owner of yield* listRoutineOwners(sql)) {
@@ -1330,6 +1398,54 @@ const make = Effect.gen(function* () {
                   taskId: task.id,
                 })
               : null;
+          // One-time dream recovery reuses the persisted launch decision and enforces tool-free isolation fail-closed.
+          let dreamRecovery:
+            | { readonly builtIn: string; readonly modelSelection: ModelSelection }
+            | { readonly abandonReason: string }
+            | null = null;
+          if (owner?.kind === "dream") {
+            const persisted = yield* findDreamRun(sql, occurrence.occurrenceId).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (
+              persisted === null ||
+              persisted.skipReason !== null ||
+              persisted.builtInText === null ||
+              persisted.modelSelection === null
+            ) {
+              dreamRecovery = {
+                abandonReason: persisted?.skipReason ?? "Dream launch snapshot is missing.",
+              };
+            } else {
+              const onClaude =
+                Option.isSome(providers) &&
+                nukoBriefReadsMail(yield* providers.value.getProviders, persisted.modelSelection);
+              if (!onClaude) {
+                dreamRecovery = { abandonReason: DREAM_NEEDS_CLAUDE_REASON };
+              } else if (yield* managedHooks) {
+                dreamRecovery = { abandonReason: DREAM_MANAGED_HOOKS_REASON };
+              } else {
+                const marked = yield* markToolFreeThread(
+                  sql,
+                  occurrence.threadId,
+                  task.id,
+                  persisted.modelSelection.instanceId,
+                ).pipe(
+                  Effect.as(true),
+                  Effect.catchCause(() => Effect.succeed(false)),
+                );
+                dreamRecovery = marked
+                  ? {
+                      builtIn: persisted.builtInText,
+                      modelSelection: persisted.modelSelection,
+                    }
+                  : {
+                      abandonReason:
+                        "Could not enforce tool-free isolation for the nightly dream run.",
+                    };
+              }
+            }
+          }
           const relaunchParts =
             owner === null || owner.kind !== null || task.prompt === catchUpRoutinePrompt
               ? []
@@ -1340,51 +1456,64 @@ const make = Effect.gen(function* () {
               Effect.ignoreCause({ log: true }),
             );
           }
+          const builtInLaunch =
+            dreamRecovery !== null && "builtIn" in dreamRecovery ? dreamRecovery : heartbeat;
           const relaunched =
-            owner === null || bot === null
-              ? false
-              : yield* launches
-                  .launch(
-                    routineLaunchInput(
-                      {
-                        commandId: CommandId.make(occurrence.occurrenceId),
-                        projectId: task.projectId,
-                        title: task.title,
-                        titleRenamed: true,
-                        modelSelection:
-                          heartbeat?.modelSelection ??
-                          (owner.ownModel === false && nukoIsBot(bot)
-                            ? bot.modelSelection
-                            : task.modelSelection),
-                        runtimeMode: task.runtimeMode,
-                        interactionMode: task.interactionMode,
-                        workspaceStrategy: task.workspaceStrategy,
-                        initialMessage: {
-                          messageId: MessageId.make(occurrence.messageId),
-                          scheduledTaskId: task.id,
-                          text: task.prompt,
-                          attachments: [],
+            dreamRecovery !== null && "abandonReason" in dreamRecovery
+              ? yield* markOccurrence(
+                  sql,
+                  occurrence.occurrenceId,
+                  "abandoned",
+                  dreamRecovery.abandonReason,
+                ).pipe(Effect.as(false))
+              : owner === null || bot === null
+                ? false
+                : yield* launches
+                    .launch(
+                      routineLaunchInput(
+                        {
+                          commandId: CommandId.make(occurrence.occurrenceId),
+                          projectId: task.projectId,
+                          title: task.title,
+                          titleRenamed: true,
+                          modelSelection:
+                            builtInLaunch?.modelSelection ??
+                            (owner.ownModel === false && nukoIsBot(bot)
+                              ? bot.modelSelection
+                              : task.modelSelection),
+                          runtimeMode: task.runtimeMode,
+                          interactionMode: task.interactionMode,
+                          workspaceStrategy: task.workspaceStrategy,
+                          initialMessage: {
+                            messageId: MessageId.make(occurrence.messageId),
+                            scheduledTaskId: task.id,
+                            text: task.prompt,
+                            attachments: [],
+                          },
+                          createdBy: task.createdBy,
+                          creationSource: task.creationSource,
                         },
-                        createdBy: task.createdBy,
-                        creationSource: task.creationSource,
-                      },
-                      {
-                        threadId: occurrence.threadId,
-                        botThreadId: owner.botThreadId,
-                        botName: bot.title,
-                        builtIn: heartbeat?.builtIn,
-                        checklistParts: relaunchParts,
-                      },
-                    ),
-                  )
-                  .pipe(
-                    Effect.as(true),
-                    Effect.catchCause((cause) =>
-                      markOccurrence(sql, occurrence.occurrenceId, "abandoned", String(cause)).pipe(
-                        Effect.as(false),
+                        {
+                          threadId: occurrence.threadId,
+                          botThreadId: owner.botThreadId,
+                          botName: bot.title,
+                          builtIn: builtInLaunch?.builtIn,
+                          checklistParts: relaunchParts,
+                          structuredJsonOnly: owner.kind === "dream",
+                        },
                       ),
-                    ),
-                  );
+                    )
+                    .pipe(
+                      Effect.as(true),
+                      Effect.catchCause((cause) =>
+                        markOccurrence(
+                          sql,
+                          occurrence.occurrenceId,
+                          "abandoned",
+                          String(cause),
+                        ).pipe(Effect.as(false)),
+                      ),
+                    );
           if (relaunched) yield* markOccurrence(sql, occurrence.occurrenceId, "running");
         } else if (shell === null) {
           yield* markOccurrence(

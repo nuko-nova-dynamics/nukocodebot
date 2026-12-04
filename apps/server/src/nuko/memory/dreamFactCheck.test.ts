@@ -1,0 +1,335 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  checkDreamShrinkGuard,
+  formatVerifiedDreamSummary,
+  parseDreamProposals,
+  statedInOwnerMessage,
+  verifyDreamClaim,
+} from "./dreamFactCheck.ts";
+
+describe("dreamFactCheck", () => {
+  const ownerMessages = [
+    "My deployment budget is 250. Notes live in /work/Nuko.md and https://example.test/ops.",
+    "I always want PR summaries under 100 words.",
+    "Suppose we used port 9090? Wait, did I say I prefer Rust?",
+  ];
+
+  it("verifies declarative owner quotes and fails closed on questions, conditionals, and truncations", () => {
+    expect(statedInOwnerMessage(ownerMessages[0]!, "My deployment budget is 250")).toBe(true);
+    expect(statedInOwnerMessage(ownerMessages[1]!, "PR summaries under 100 words")).toBe(true);
+    expect(statedInOwnerMessage("We use Acme Inc. Our rate is $49.", "Our rate is $49")).toBe(true);
+    expect(statedInOwnerMessage(ownerMessages[2]!, "port 9090")).toBe(false);
+    expect(statedInOwnerMessage(ownerMessages[2]!, "I prefer Rust")).toBe(false);
+    expect(statedInOwnerMessage("Wait should we use Rust？", "use Rust")).toBe(false);
+    // Embedded punctuation, paths, decimals, abbreviations, and blank lines never detach a claim from `?` or conditionals.
+    expect(statedInOwnerMessage("Should we move /work/nuko.md to v2?", "move /work/nuko")).toBe(
+      false,
+    );
+    expect(statedInOwnerMessage("Should we use v1.5 or v2.0?", "use v1")).toBe(false);
+    expect(statedInOwnerMessage("Should we use e.g. Rust?", "use e.g")).toBe(false);
+    expect(
+      statedInOwnerMessage("Should we expand to the U.S. next year?", "expand to the U.S"),
+    ).toBe(false);
+    expect(
+      statedInOwnerMessage(
+        "Quick question: is our $49 rate still valid for U.S. East?",
+        "our $49 rate",
+      ),
+    ).toBe(false);
+    expect(statedInOwnerMessage("Is our rate $49 for Yahoo! users?", "our rate $49")).toBe(false);
+    expect(
+      statedInOwnerMessage('If the client says "Approved!", our rate is $49.', "our rate is $49"),
+    ).toBe(false);
+    expect(
+      statedInOwnerMessage(
+        "If Acme renews, use these terms:\n\n- Our rate is $49.",
+        "Our rate is $49",
+      ),
+    ).toBe(false);
+    expect(
+      statedInOwnerMessage("If Acme Pty. Ltd. approves, the rate is $49.", "the rate is $49"),
+    ).toBe(false);
+    expect(statedInOwnerMessage("If we expand, the rate in U.S. East is $49.", "East is $49")).toBe(
+      false,
+    );
+    // Mixed question or conditional messages fail closed at the message level.
+    expect(statedInOwnerMessage("We use Acme Inc. Any concerns?", "We use Acme Inc.")).toBe(false);
+    expect(
+      statedInOwnerMessage("We can sign if we use Acme Inc. Our rate is $49.", "Our rate is $49"),
+    ).toBe(false);
+    // Standing instructions and declarative statements pass through to Bot review without
+    // brittle English grammar heuristics; explicit conditional/hedged phrasing fails closed.
+    expect(statedInOwnerMessage("Do all releases on Fridays.", "releases on Fridays")).toBe(true);
+    expect(statedInOwnerMessage("Do not deploy on Fridays.", "deploy on Fridays")).toBe(true);
+    expect(statedInOwnerMessage("May is our annual renewal month.", "annual renewal month")).toBe(
+      true,
+    );
+    expect(statedInOwnerMessage("Will is our release manager.", "release manager")).toBe(true);
+    expect(statedInOwnerMessage("Subject to approval, our rate is $49.", "our rate is $49")).toBe(
+      false,
+    );
+    // Truncated messages ending in ellipsis cannot verify declarative intent.
+    expect(statedInOwnerMessage("Should we always deploy at noon…", "always deploy at noon")).toBe(
+      false,
+    );
+    expect(
+      statedInOwnerMessage("Should we always deploy at noon...", "always deploy at noon"),
+    ).toBe(false);
+  });
+
+  it("enforces grounded numbers (with sign), case-sensitive paths, relative paths, and URLs", () => {
+    expect(
+      verifyDreamClaim({
+        text: "Julio's deployment budget is 250 and ops notes live in /work/Nuko.md and https://example.test/ops.",
+        evidence: [ownerMessages[0]!],
+        from: [1],
+        ownerMessages,
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      verifyDreamClaim({
+        text: "Julio's deployment budget is 251.",
+        evidence: [ownerMessages[0]!],
+        from: [1],
+        ownerMessages,
+      }).ok,
+    ).toBe(false);
+
+    // Sign flip (-5 vs 5) is rejected.
+    expect(
+      verifyDreamClaim({
+        text: "Offset is 5 degrees.",
+        evidence: ["Offset is -5 degrees."],
+        from: [1],
+        ownerMessages: ["Offset is -5 degrees."],
+      }).ok,
+    ).toBe(false);
+
+    // Case-sensitive path mismatch is rejected.
+    expect(
+      verifyDreamClaim({
+        text: "Notes live in /work/nuko.md.",
+        evidence: [ownerMessages[0]!],
+        from: [1],
+        ownerMessages,
+      }).ok,
+    ).toBe(false);
+
+    // Uncited relative path is rejected.
+    expect(
+      verifyDreamClaim({
+        text: "Config lives in src/app.ts.",
+        evidence: ["Keep config tidy."],
+        from: [1],
+        ownerMessages: ["Keep config tidy."],
+      }).ok,
+    ).toBe(false);
+
+    // Cited relative path is accepted.
+    expect(
+      verifyDreamClaim({
+        text: "Config lives in src/app.ts.",
+        evidence: ["Config lives in src/app.ts."],
+        from: [1],
+        ownerMessages: ["Config lives in src/app.ts."],
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      verifyDreamClaim({
+        text: "Ops page is https://example.test/other.",
+        evidence: [ownerMessages[0]!],
+        from: [1],
+        ownerMessages,
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("refuses shared memory auto-writes, secrets, and negative tool hoarding claims", () => {
+    expect(
+      verifyDreamClaim({
+        text: "Julio always wants PR summaries under 100 words.",
+        evidence: [ownerMessages[1]!],
+        from: [2],
+        ownerMessages,
+        shared: true,
+      }).ok,
+    ).toBe(false);
+
+    const secretMsg = "My API key is sk-ant-api03-1234567890abcdefghijklmnop";
+    expect(
+      verifyDreamClaim({
+        text: secretMsg,
+        evidence: [secretMsg],
+        from: [1],
+        ownerMessages: [secretMsg],
+      }).ok,
+    ).toBe(false);
+
+    const toolFail = "The github MCP server is unavailable right now.";
+    expect(
+      verifyDreamClaim({
+        text: toolFail,
+        evidence: [toolFail],
+        from: [1],
+        ownerMessages: [toolFail],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("enforces the 25% shrink guard on consolidated note/preference rewrites", () => {
+    const before = "a".repeat(100);
+    expect(checkDreamShrinkGuard(before, "a".repeat(80)).ok).toBe(true);
+    expect(checkDreamShrinkGuard(before, "a".repeat(75)).ok).toBe(true);
+    expect(checkDreamShrinkGuard(before, "a".repeat(74)).ok).toBe(false);
+  });
+
+  it("validates citations, confidence bounds, outdated targets, and labels verified quotes vs unverified proposals", () => {
+    const raw = JSON.stringify({
+      learned: [
+        {
+          text: "Julio wants PR summaries under 100 words.",
+          from: [2],
+          evidence: ["I always want PR summaries under 100 words."],
+          confidence: 0.9,
+        },
+        {
+          text: "Confidence above 1 should fail.",
+          from: [2],
+          evidence: ["I always want PR summaries under 100 words."],
+          confidence: 2,
+        },
+        {
+          text: "Duplicate citations should fail.",
+          from: [2, 2],
+          evidence: [
+            "I always want PR summaries under 100 words.",
+            "I always want PR summaries under 100 words.",
+          ],
+          confidence: 0.9,
+        },
+        {
+          text: "Shared fact that should be blocked.",
+          from: [2],
+          evidence: ["I always want PR summaries under 100 words."],
+          shared: true,
+          confidence: 0.9,
+        },
+      ],
+      outdated: [
+        {
+          target: "preferences.md",
+          now: "Deployment budget is 250.",
+          from: [1],
+          evidence: ["My deployment budget is 250."],
+        },
+        {
+          target: "ops-runbook",
+          now: "Deployment budget is 250.",
+          from: [1],
+          evidence: ["My deployment budget is 250."],
+        },
+        {
+          target: "unknown-note",
+          now: "Deployment budget is 250.",
+          from: [1],
+          evidence: ["My deployment budget is 250."],
+        },
+        {
+          target: "sk-ant-api03-1234567890abcdefghijklmnop",
+          now: "Deployment budget is 250.",
+          from: [1],
+          evidence: ["My deployment budget is 250."],
+        },
+      ],
+      ideas: [
+        { text: "Set up a daily PR summary routine.", from: [1, 2] },
+        { text: "Single-citation idea should fail.", from: [1] },
+      ],
+    });
+    const parsed = parseDreamProposals(raw, ownerMessages, new Set(["ops-runbook"]))!;
+    expect(parsed.learned).toHaveLength(1);
+    expect(parsed.outdated).toHaveLength(2);
+    expect(parsed.ideas).toHaveLength(1);
+    expect(parsed.rejected).toHaveLength(6);
+    const summary = formatVerifiedDreamSummary(parsed)!;
+    expect(summary).toContain("Full attested messages from Julio:");
+    expect(summary).not.toContain("Verified owner quote:");
+    expect(summary).toContain("Unverified proposal:");
+    expect(summary).toContain('- [1] "My deployment budget is 250.');
+    expect(summary).toContain('- [2] "I always want PR summaries under 100 words."');
+    expect(summary).toContain(
+      "Cites [2] | Unverified proposal: Julio wants PR summaries under 100 words.",
+    );
+    expect(summary).toContain("Target: ops-runbook | Cites [1]");
+    expect(summary).toContain("Cites [1], [2] | Set up a daily PR summary routine.");
+    expect(summary).not.toContain("unknown-note");
+    expect(summary).not.toContain("Single-citation idea");
+
+    // Idea-only wakes still carry their cited full attested messages, and drop clipped citations.
+    const ideaOnly = parseDreamProposals(
+      JSON.stringify({
+        ideas: [
+          { text: "Automate weekly ops digests.", from: [1, 2] },
+          { text: "Should drop clipped citation.", from: [1, 4] },
+        ],
+      }),
+      [...ownerMessages, "Long message whose closing caveat was clipped…"],
+      new Set(),
+    )!;
+    expect(ideaOnly.ideas).toHaveLength(1);
+    expect(ideaOnly.rejected).toHaveLength(1);
+    const ideaOnlySummary = formatVerifiedDreamSummary(ideaOnly)!;
+    expect(ideaOnlySummary).toContain("Full attested messages from Julio:");
+    expect(ideaOnlySummary).toContain('- [1] "My deployment budget is 250.');
+    expect(ideaOnlySummary).toContain('- [2] "I always want PR summaries under 100 words."');
+    expect(ideaOnlySummary).toContain("Cites [1], [2] | Automate weekly ops digests.");
+    expect(ideaOnlySummary).not.toContain("closing caveat was clipped");
+
+    // 12 long messages cited across 11 proposals are deduplicated and stay well below the 120k cap.
+    const longMessages = Array.from(
+      { length: 12 },
+      (_, idx) => `Project note ${idx + 1} stays concise. ${"details ".repeat(140)}`,
+    );
+    const allIndices = longMessages.map((_, idx) => idx + 1);
+    const allQuotes = longMessages.map((_, idx) => `Project note ${idx + 1} stays concise.`);
+    const bulkParsed = parseDreamProposals(
+      JSON.stringify({
+        learned: Array.from({ length: 6 }, (_, idx) => ({
+          text: `Learned summary ${idx + 1} from project notes.`,
+          from: allIndices,
+          evidence: allQuotes,
+          confidence: 0.9,
+        })),
+        outdated: Array.from({ length: 5 }, (_, idx) => ({
+          target: "preferences.md",
+          now: `Updated note ${idx + 1} from project notes.`,
+          from: allIndices,
+          evidence: allQuotes,
+        })),
+      }),
+      longMessages,
+      new Set(),
+    )!;
+    expect(bulkParsed.learned).toHaveLength(6);
+    expect(bulkParsed.outdated).toHaveLength(5);
+    const bulkSummary = formatVerifiedDreamSummary(bulkParsed)!;
+    expect(bulkSummary.length).toBeLessThan(80_000);
+    expect(bulkSummary.split("Project note 1 stays concise.").length - 1).toBe(1);
+
+    // Prose wrapping an example JSON object must be rejected (strict JSON-only contract).
+    expect(
+      parseDreamProposals(
+        `Here is an example JSON object:\n${raw}`,
+        ownerMessages,
+        new Set(["ops-runbook"]),
+      ),
+    ).toBeNull();
+    // A standalone fenced JSON block with no surrounding prose is accepted.
+    expect(
+      parseDreamProposals(`\`\`\`json\n${raw}\n\`\`\``, ownerMessages, new Set(["ops-runbook"])),
+    ).not.toBeNull();
+  });
+});

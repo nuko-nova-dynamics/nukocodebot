@@ -9593,6 +9593,8 @@
     ". Sprawdź tor aktualizacji w Ustawieniach, aby zakończyć przełączanie."
   ],
   "da7dbb06eb0521bc": "Aktualne",
+  "1d45e88138b4a837": "Aktualizacja gotowa do pobrania",
+  "f44a122983fb1952": "Aktualizacja gotowa do instalacji",
   "5393e2234c10b15e": [
     "Zainstalować aktualizację ",
     ["version"],
@@ -20564,6 +20566,7 @@
   "75824e151ce4baeb": "Czcionka promptu",
   "116978c1acb7c03c": "Czcionka kodu",
   "4cd47a014ad813a1": "Czcionka terminala",
+  "00a02d9f361fedee": "Wygładzanie czcionek",
   "0379c50b189c248a": "Viewport przeglądarki",
   "16e9aabb21d65288": "Zoom przeglądarki",
   "f8117eec5bb99dd1": "Wygląd przeglądarki",
@@ -20642,6 +20645,7 @@
   "d5110e041bd41b25": "Opcje uśpienia",
   "ce4c1599719b5fd0": "Zawijanie wierszy",
   "50ae4184e50fc9f0": "Kontekst composera",
+  "5b0e2687bc15a535": "Wiersze wątków na pasku bocznym",
   "7ab7e47220db2448": "Domyślny stan pliku w diffach",
   "705185649eb930eb": "Zmiany białych znaków w diffach",
   "462923364881e9ec": "Proaktywnie otwieraj panele pull requestów i zmian",
@@ -22270,7 +22274,6 @@
   "5d3d77350b09e739": "Rozmiar czcionki terminala",
   "c5523964c6410c74": "Użyj cieńszego wygładzania tekstu w skali szarości zamiast domyślnego z macOS.",
   "72459557623bb3a4": "Zresetuj wygładzanie czcionek do domyślnego",
-  "00a02d9f361fedee": "Wygładzanie czcionek",
   "59fc7da969abeb76": "Domyślnie zawijaj długie wiersze w blokach kodu, diffach i podglądach plików.",
   "2f235e2cee4e0fa0": "Zresetuj zawijanie wierszy do domyślnego",
   "dd67785d7253cec3": "Domyślnie zawijaj kod, diffy i podglądy plików",
@@ -22677,7 +22680,6 @@
   "a85e5014889a9732": "szeroki pełna szerokość kolumnowy układ wiadomości composer monitor",
   "43641551d79f7e37": "szeroko pełna szerokość w linii strona renderowanie wykres kokpit artefakt wyśrodkowany",
   "817c75fd131771b6": "dostosuj pokaż ukryj panel karta środowisko edytor skrypty gałąź pull request zmiany gita serwery automatyzacje pochodzenie limity użycia 5 godzin tygodniowy limit tokeny okno kontekstowe",
-  "5b0e2687bc15a535": "Wiersze wątków na pasku bocznym",
   "b5c67211f1634ede": "dostosuj układ pasek boczny wątek wiersz karta linia gałąź worktree środowisko maszyna projekt pull request zgłoszenia terminale agenci ukryj przenieś",
   "a9c3ac6e1ee4a822": "wnioskowanie wysiłek myślenie słupki wykres słowo etykieta poziom composer",
   "d588ba32a73e7116": "latex tex katex równania wzory markdown",
@@ -23353,6 +23355,18 @@
     ]
   ],
   "14eb31f3eb6dda11": "Aktualizuj",
+  "c8bac68c57d8335f": [
+    "Serwery do",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
   "3d9a2f6b9c114039": "Dostawcy",
   "f4baf8deafbb227d": "Pominięte",
   "f938bb483eb3d189": "uruchamia się ponownie jako ostatni",
@@ -24020,8 +24034,8 @@
   "4d5b104acfa26dae": "Otwórz jako pełny wątek",
   "e9fa2a9e07bc739a": "Otwórz na osobnej stronie",
   "8d190462c2dd9550": "Zamknij panel",
-  "c39d3d15fe08b066": "To uruchomienie już go nie listuje.",
   "cfb5a6c51e948b3f": "Ten link nie wskazuje, z którego uruchomienia to pochodzi.",
+  "c39d3d15fe08b066": "To uruchomienie już go nie listuje.",
   "a7cada74ffde72c4": [
     [
       "count",
@@ -24666,6 +24680,8 @@
   "674fece548820818": "Routines are standing jobs this Bot runs by itself, on a clock or a webhook.",
   "1a9297f7010b87fd": "Turn on heartbeat",
   "4612820b58f52558": "An hourly look around this Bot's area that only speaks up when something changed.",
+  "6a2f5e716c96b358": "Włącz nocny sen",
+  "8828c905524dfa11": "Nocny przegląd ostatnich czatów w trybie tylko do odczytu, który proponuje aktualizacje pamięci, gdy zaszło wystarczająco zmian.",
   "479009453306303a": [["name"], " asks to run ", ["title"], " more often"],
   "43e8e4b37c1213d1": [
     "Run ",
@@ -24977,19 +24993,5 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
-  "1d45e88138b4a837": "Aktualizacja gotowa do pobrania",
-  "f44a122983fb1952": "Aktualizacja gotowa do instalacji",
-  "c8bac68c57d8335f": [
-    "Serwery do",
-    " ",
-    {
-      "t": "span",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ]
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
 }

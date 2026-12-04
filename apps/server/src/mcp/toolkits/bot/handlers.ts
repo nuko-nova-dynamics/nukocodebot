@@ -11,6 +11,7 @@ import * as BotService from "../../../bots/BotService.ts";
 import { nukoMemoryReadChain } from "../../../nuko/botChain.ts"; // nuko:
 import { nukoSettleInstructionCards } from "../../../nuko/botChat/BotChatService.ts"; // nuko:
 import { nukoBotHandlers } from "../../../nuko/botTools.ts"; // nuko:
+import { nukoGuardDreamNoteDelete, nukoGuardDreamNoteWrite } from "../../../nuko/memory/dream.ts"; // nuko:
 import { readingBotOf } from "../../../nuko/routines/heartbeatCaller.ts"; // nuko:
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts"; // nuko:
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -110,6 +111,7 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
   t3_bot_note_write: McpToolAccess.actsAsCaller((note) =>
     Effect.gen(function* () {
       const { bots, threadId } = yield* callerBot;
+      yield* nukoGuardDreamNoteWrite(bots, threadId, note); // nuko:
       yield* bots.writeNote({ threadId, ...note }).pipe(Effect.mapError(botFailure));
       return { saved: true };
     }),
@@ -117,6 +119,7 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
   t3_bot_note_delete: McpToolAccess.actsAsCaller(({ slug }) =>
     Effect.gen(function* () {
       const { bots, threadId } = yield* callerBot;
+      yield* nukoGuardDreamNoteDelete(bots, threadId, slug); // nuko:
       yield* bots.deleteNote({ threadId, slug }).pipe(Effect.mapError(botFailure));
       return { saved: true };
     }),

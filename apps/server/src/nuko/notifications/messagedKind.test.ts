@@ -1,8 +1,12 @@
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, it } from "@effect/vitest";
+import { RunId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { expect } from "vite-plus/test";
 
 import {
   NUKO_LIST_ONLY_MESSAGE_PREFIX,
   nukoMessagedKind,
+  nukoRunContinuationChain,
   nukoShownText,
   nukoStoredPreview,
 } from "./messagedKind.ts";
@@ -32,6 +36,11 @@ describe("nukoMessagedKind priority", () => {
     const steered = nukoMessagedKind(heartbeat, null, false, true).nukoBotChain;
     expect(steered.messagedPriority).toBe("reply");
     expect(steered.messagedListOnly).toBe(true);
+    // A nightly dream wake stays list-only even if the Bot tried to mark a message urgent.
+    const dreamWake = { id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:1` } as never;
+    const dreamMsg = nukoMessagedKind(dreamWake, null, true, false).nukoBotChain;
+    expect(dreamMsg.messagedListOnly).toBe(true);
+    expect(dreamMsg.messagedPriority).toBeNull();
   });
 });
 
@@ -76,4 +85,40 @@ describe("nukoStoredPreview", () => {
       "Added the key to ~/.ssh/authorized_keys and updated .env.",
     );
   });
+});
+
+describe("nukoRunContinuationChain", () => {
+  it.effect("queries only the active run and its restart-continuation ancestors via runIds", () =>
+    Effect.gen(function* () {
+      const requestedRunIds: Array<ReadonlyArray<RunId> | undefined> = [];
+      const run1 = RunId.make("run-root");
+      const run2 = RunId.make("run-cont");
+      const runs = new Map<RunId, { id: RunId; restartContinuationOfRunId?: RunId }>([
+        [run1, { id: run1 }],
+        [run2, { id: run2, restartContinuationOfRunId: run1 }],
+      ]);
+      const records = {
+        getThreadRecords: (
+          _threadId: ThreadId,
+          _fields: ReadonlyArray<string>,
+          filter?: { runIds?: ReadonlyArray<RunId> },
+        ) => {
+          requestedRunIds.push(filter?.runIds);
+          const ids = filter?.runIds ?? [];
+          return Effect.succeed({
+            runs: ids.flatMap((id) => {
+              const found = runs.get(id);
+              return found === undefined ? [] : [found];
+            }),
+          }) as never;
+        },
+      };
+      const chain = yield* nukoRunContinuationChain(records as never, ThreadId.make("bot-1"), run2);
+      assert.deepStrictEqual(
+        chain.map((r) => r.id),
+        [run2, run1],
+      );
+      assert.deepStrictEqual(requestedRunIds, [[run2], [run1]]);
+    }),
+  );
 });

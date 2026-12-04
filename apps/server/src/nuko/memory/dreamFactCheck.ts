@@ -1,0 +1,468 @@
+import { holdsSecret } from "./secrets.ts";
+
+/**
+ * Deterministic provenance and safety guards for nightly dream consolidation proposals:
+ * enforces verbatim quotes from attested owner messages (pre-filtered for question marks,
+ * truncation, and explicit conditional keywords), grounded numbers/paths/URLs, secret/hoarding
+ * bans, and <=25% shrink.
+ */
+
+const QUESTION_MARK = /[?？¿]/u;
+const HYPOTHETICAL =
+  /\b(?:suppose|imagine|what\s+if|if|hypothetically|pretend|assume\s+for\s+a\s+second|for\s+example|say\s+we|unless|assuming|in\s+case|provided\s+that|subject\s+to|contingent\s+(?:on|upon)|pending\s+(?:approval|confirmation|review|sign-?off)|depending\s+on|barring)\b/iu;
+const LOCATION_PATTERN =
+  /https?:\/\/[^\s<>[\]()]+|(?:~\/|\.\.?\/|(?<![\p{L}\p{N}_-])\/[\p{L}\p{N}_.]|[A-Za-z]:\\)[^\s<>[\](),;]*|(?<![\p{L}\p{N}_/@:-])(?:[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+)*\/[\p{L}\p{N}_-]+\.[A-Za-z0-9]{1,8}|[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+){2,})/gu;
+const NUMBER_PATTERN = /(?:(?<![\p{L}\p{N}_])-)?\p{N}+(?:[.,:/-]\p{N}+)*%?/gu;
+const NEGATIVE_TOOL_CLAIM =
+  /\b(?:tool|mcp|server|plugin|integration|connector)\b.{0,40}\b(?:unavailable|missing|failed|broken|offline|disabled|cannot\s+access|no\s+access|not\s+configured|permission\s+denied)\b|\b(?:cannot|can't|unable\s+to|does\s+not\s+have|lacks?)\s+(?:access|permission|connect|reach|call|run)\b.{0,40}\b(?:tool|mcp|api|server|github|behest|calendar|mail|browser)\b/iu;
+
+const MAX_LEARNED = 6;
+const MAX_OUTDATED = 5;
+const MAX_IDEAS = 3;
+const MAX_CLAIM_CHARS = 300;
+const MAX_SUMMARY_CHARS = 80_000;
+const DREAM_MIN_CONFIDENCE = 0.7;
+
+export interface DreamLearnedClaim {
+  readonly text: string;
+  readonly from: ReadonlyArray<number>;
+  readonly evidence: ReadonlyArray<string>;
+  readonly messages: ReadonlyArray<string>;
+  readonly shared?: boolean;
+  readonly confidence?: number;
+}
+
+export interface DreamOutdatedClaim {
+  readonly target: string;
+  readonly now: string;
+  readonly from: ReadonlyArray<number>;
+  readonly evidence: ReadonlyArray<string>;
+  readonly messages: ReadonlyArray<string>;
+}
+
+export interface DreamIdea {
+  readonly text: string;
+  readonly from: ReadonlyArray<number>;
+  readonly messages: ReadonlyArray<string>;
+}
+
+export interface DreamVerifiedProposals {
+  readonly learned: ReadonlyArray<DreamLearnedClaim>;
+  readonly outdated: ReadonlyArray<DreamOutdatedClaim>;
+  readonly ideas: ReadonlyArray<DreamIdea>;
+  readonly rejected: ReadonlyArray<{ readonly text: string; readonly reason: string }>;
+}
+
+export type DreamCheckResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string };
+
+const extractTokens = (
+  text: string,
+  pattern: RegExp,
+  preserveCase: boolean,
+): ReadonlyArray<string> =>
+  Array.from(text.matchAll(pattern), (match) => {
+    const cleaned = match[0].replace(/[.,:;!?'"]+$/u, "");
+    return preserveCase ? cleaned : cleaned.toLowerCase();
+  });
+
+const cleanSentence = (raw: unknown): string =>
+  typeof raw === "string"
+    ? raw
+        .replace(/\s+/gu, " ")
+        .replace(/^\s*(?:[-*•]|\d+[.)])\s+/u, "")
+        .trim()
+        .slice(0, MAX_CLAIM_CHARS)
+    : "";
+
+const isTruncatedMessage = (text: string): boolean => {
+  const trimmed = text.trim();
+  return trimmed.endsWith("…") || trimmed.endsWith("...");
+};
+
+/**
+ * Deterministic provenance and punctuation/conditional pre-filter for a quote inside an attested
+ * owner message. Unpunctuated questions and subtler caveats are judged by the Bot from Julio's
+ * full attested message included in the wake summary.
+ */
+export function statedInOwnerMessage(ownerMessage: string, quote: string): boolean {
+  const trimmed = quote.trim();
+  const message = ownerMessage.trim();
+  if (trimmed.length < 3 || !message.includes(trimmed)) return false;
+  if (isTruncatedMessage(message)) return false;
+  return !QUESTION_MARK.test(message) && !HYPOTHETICAL.test(message);
+}
+
+/**
+ * Verifies a single dream claim against attested owner messages, secret guards, anti-hoarding
+ * rules, and grounded numbers/paths/URLs (preserving sign and path case).
+ */
+export function verifyDreamClaim(input: {
+  readonly text: string;
+  readonly evidence: ReadonlyArray<string> | undefined;
+  readonly from?: ReadonlyArray<number> | undefined;
+  readonly ownerMessages: ReadonlyArray<string>;
+  readonly shared?: boolean | undefined;
+}): DreamCheckResult {
+  const text = input.text.trim();
+  if (text === "") return { ok: false, reason: "Claim is empty." };
+  if (input.shared === true) {
+    return { ok: false, reason: "Dream runs never auto-write shared memory." };
+  }
+  if (holdsSecret(text)) {
+    return { ok: false, reason: "Claim contains a secret or credential." };
+  }
+  if (NEGATIVE_TOOL_CLAIM.test(text)) {
+    return {
+      ok: false,
+      reason: "Negative tool or capability failure claims are not durable memories.",
+    };
+  }
+  const evidence = input.evidence;
+  if (evidence === undefined || evidence.length === 0) {
+    return { ok: false, reason: "Claim has no verbatim owner evidence." };
+  }
+  if (input.from !== undefined && input.from.length !== evidence.length) {
+    return { ok: false, reason: "Evidence quotes must match cited message indices one-to-one." };
+  }
+  for (let index = 0; index < evidence.length; index += 1) {
+    const quote = evidence[index]?.trim() ?? "";
+    if (quote === "") return { ok: false, reason: "Evidence quote is empty." };
+    if (holdsSecret(quote)) {
+      return { ok: false, reason: "Evidence quote contains a secret or credential." };
+    }
+    const candidates =
+      input.from !== undefined
+        ? (() => {
+            const msgIndex = input.from[index];
+            if (msgIndex === undefined || !Number.isInteger(msgIndex)) return [];
+            const msg = input.ownerMessages[msgIndex - 1];
+            return msg === undefined ? [] : [msg];
+          })()
+        : input.ownerMessages;
+    if (!candidates.some((msg) => statedInOwnerMessage(msg, quote))) {
+      return {
+        ok: false,
+        reason: "Evidence quote was not stated declaratively by the owner in the cited message.",
+      };
+    }
+  }
+  const combinedEvidence = evidence.join("\n");
+  for (const [pattern, preserveCase] of [
+    [NUMBER_PATTERN, false],
+    [LOCATION_PATTERN, true],
+  ] as const) {
+    const allowed = new Set(extractTokens(combinedEvidence, pattern, preserveCase));
+    for (const token of extractTokens(text, pattern, preserveCase)) {
+      if (!allowed.has(token)) {
+        return {
+          ok: false,
+          reason: `Detail "${token}" does not appear in the cited owner quotes.`,
+        };
+      }
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Prevents catastrophic truncation when consolidating preferences.md or Bot notes: refuses rewrites
+ * that drop more than `maxLossRatio` (default 25%) of non-whitespace content in a single pass.
+ */
+export function checkDreamShrinkGuard(
+  before: string,
+  after: string,
+  maxLossRatio = 0.25,
+): DreamCheckResult {
+  const beforeLen = before.replace(/\s+/gu, "").length;
+  if (beforeLen === 0) return { ok: true };
+  const afterLen = after.replace(/\s+/gu, "").length;
+  const lossRatio = (beforeLen - afterLen) / beforeLen;
+  if (lossRatio > maxLossRatio) {
+    return {
+      ok: false,
+      reason: `Rewrite drops ${Math.round(lossRatio * 100)}% of content (max allowed ${Math.round(maxLossRatio * 100)}%).`,
+    };
+  }
+  return { ok: true };
+}
+
+const extractJsonObject = (raw: string): Record<string, unknown> | null => {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  if (!candidate.startsWith("{") || !candidate.endsWith("}")) return null;
+  try {
+    const parsed: unknown = JSON.parse(candidate);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+const strictCitedIndices = (
+  raw: unknown,
+  max: number,
+  min: number,
+): ReadonlyArray<number> | null => {
+  if (!Array.isArray(raw) || raw.length < min) return null;
+  const seen = new Set<number>();
+  const result: Array<number> = [];
+  for (const item of raw) {
+    const value =
+      typeof item === "string" && /^\d+$/u.test(item.trim()) ? Number(item.trim()) : item;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {
+      return null;
+    }
+    if (seen.has(value)) return null;
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
+};
+
+const stringArray = (raw: unknown): ReadonlyArray<string> | undefined =>
+  Array.isArray(raw) && raw.every((item) => typeof item === "string") ? raw : undefined;
+
+const validOutdatedTarget = (target: string, allowedNoteSlugs?: ReadonlySet<string>): boolean => {
+  if (target === "" || holdsSecret(target)) return false;
+  if (target === "preferences.md") return true;
+  if (allowedNoteSlugs === undefined) return false;
+  return allowedNoteSlugs.has(target);
+};
+
+/**
+ * Parses a structured JSON dream reply and filters every item through deterministic checks.
+ * Returns `null` when the reply is not a structured JSON dream payload.
+ */
+export function parseDreamProposals(
+  raw: string,
+  ownerMessages: ReadonlyArray<string>,
+  allowedNoteSlugs?: ReadonlySet<string>,
+): DreamVerifiedProposals | null {
+  const parsed = extractJsonObject(raw);
+  if (parsed === null) return null;
+  if (
+    !Array.isArray(parsed["learned"]) &&
+    !Array.isArray(parsed["outdated"]) &&
+    !Array.isArray(parsed["ideas"])
+  ) {
+    return null;
+  }
+  const learned: Array<DreamLearnedClaim> = [];
+  const outdated: Array<DreamOutdatedClaim> = [];
+  const ideas: Array<DreamIdea> = [];
+  const rejected: Array<{ readonly text: string; readonly reason: string }> = [];
+
+  for (const item of Array.isArray(parsed["learned"]) ? parsed["learned"] : []) {
+    if (learned.length >= MAX_LEARNED || item === null || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const text = cleanSentence(record["text"]);
+    const from = strictCitedIndices(record["from"], ownerMessages.length, 1);
+    const evidence = stringArray(record["evidence"]);
+    const rawConfidence = record["confidence"];
+    const shared = record["shared"] === true || record["aboutUser"] === true;
+    if (text === "") continue;
+    if (rawConfidence !== undefined) {
+      if (
+        typeof rawConfidence !== "number" ||
+        !Number.isFinite(rawConfidence) ||
+        rawConfidence < DREAM_MIN_CONFIDENCE ||
+        rawConfidence > 1
+      ) {
+        rejected.push({
+          text,
+          reason: `Confidence ${String(rawConfidence)} must be between ${DREAM_MIN_CONFIDENCE} and 1.`,
+        });
+        continue;
+      }
+    }
+    if (from === null) {
+      rejected.push({ text, reason: "Invalid or duplicate owner message citations." });
+      continue;
+    }
+    const check = verifyDreamClaim({ text, evidence, from, ownerMessages, shared });
+    if (!check.ok) {
+      rejected.push({ text, reason: check.reason });
+      continue;
+    }
+    learned.push({
+      text,
+      from,
+      evidence: evidence!,
+      messages: from.map((idx) => ownerMessages[idx - 1]!),
+      ...(rawConfidence === undefined ? {} : { confidence: rawConfidence }),
+    });
+  }
+
+  for (const item of Array.isArray(parsed["outdated"]) ? parsed["outdated"] : []) {
+    if (outdated.length >= MAX_OUTDATED || item === null || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const target = cleanSentence(record["target"]);
+    const now = cleanSentence(record["now"]);
+    const from = strictCitedIndices(record["from"], ownerMessages.length, 1);
+    const evidence = stringArray(record["evidence"]);
+    if (target === "" || now === "") continue;
+    if (!validOutdatedTarget(target, allowedNoteSlugs)) {
+      rejected.push({
+        text: now,
+        reason: `Target "${holdsSecret(target) ? "[redacted]" : target}" is not preferences.md or an active note from the snapshot.`,
+      });
+      continue;
+    }
+    if (from === null) {
+      rejected.push({ text: now, reason: "Invalid or duplicate owner message citations." });
+      continue;
+    }
+    const check = verifyDreamClaim({ text: now, evidence, from, ownerMessages });
+    if (!check.ok) {
+      rejected.push({ text: now, reason: check.reason });
+      continue;
+    }
+    outdated.push({
+      target,
+      now,
+      from,
+      evidence: evidence!,
+      messages: from.map((idx) => ownerMessages[idx - 1]!),
+    });
+  }
+
+  for (const item of Array.isArray(parsed["ideas"]) ? parsed["ideas"] : []) {
+    if (ideas.length >= MAX_IDEAS || item === null || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const text = cleanSentence(record["text"]);
+    const from = strictCitedIndices(record["from"], ownerMessages.length, 2);
+    if (text === "") continue;
+    if (from === null) {
+      rejected.push({
+        text,
+        reason: "Recurring ideas must cite at least 2 distinct owner messages.",
+      });
+      continue;
+    }
+    if (holdsSecret(text) || NEGATIVE_TOOL_CLAIM.test(text)) {
+      rejected.push({ text, reason: "Idea failed secret or anti-hoarding check." });
+      continue;
+    }
+    const citedMessages = from.map((idx) => ownerMessages[idx - 1]!);
+    if (citedMessages.some(isTruncatedMessage)) {
+      rejected.push({ text, reason: "Idea cites a truncated owner message." });
+      continue;
+    }
+    ideas.push({ text, from, messages: citedMessages });
+  }
+
+  return { learned, outdated, ideas, rejected };
+}
+
+const formatCitationRefs = (from: ReadonlyArray<number>): string =>
+  from.map((idx) => `[${idx}]`).join(", ");
+
+const formatAttestedMessageLine = (idx: number, message: string): string =>
+  `- [${idx}] "${message.trim()}"`;
+
+/**
+ * Formats filtered dream proposals for the Bot's wake turn; null when nothing survived checks.
+ * Includes each cited attested message from Julio once (referenced by index) and keeps total
+ * output well below the 120,000-char orchestrator message cap without truncating messages.
+ */
+export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): string | null {
+  if (
+    proposals.learned.length === 0 &&
+    proposals.outdated.length === 0 &&
+    proposals.ideas.length === 0
+  ) {
+    return null;
+  }
+  const intro =
+    "Each item below cites unclipped attested message(s) sent by Julio. Candidate memories and outdated-entry proposals are pre-filtered for question marks, truncation, and common conditional wording; recurring ideas cite unclipped messages without conditional filtering. Read Julio's full message(s) below to confirm they state a settled fact rather than a question, condition, or caveat before saving. Dream summaries and ideas are unverified model proposals; never write shared memory during a dream wake.";
+
+  const includedMessages = new Map<number, string>();
+  const keptLearned: Array<DreamLearnedClaim> = [];
+  const keptOutdated: Array<DreamOutdatedClaim> = [];
+  const keptIdeas: Array<DreamIdea> = [];
+
+  // Reserve space for section headings and separators.
+  let usedChars = intro.length + 512;
+
+  const tryAddCited = (
+    from: ReadonlyArray<number>,
+    messages: ReadonlyArray<string>,
+    lineCost: number,
+  ): boolean => {
+    let addedCost = lineCost;
+    const pending = new Map<number, string>();
+    from.forEach((idx, pos) => {
+      const msg = messages[pos];
+      if (msg === undefined || includedMessages.has(idx) || pending.has(idx)) return;
+      pending.set(idx, msg);
+      addedCost += formatAttestedMessageLine(idx, msg).length + 1;
+    });
+    if (usedChars + addedCost > MAX_SUMMARY_CHARS) return false;
+    for (const [idx, msg] of pending) includedMessages.set(idx, msg);
+    usedChars += addedCost;
+    return true;
+  };
+
+  for (const item of proposals.learned) {
+    const line = `- Cites ${formatCitationRefs(item.from)} | Unverified proposal: ${item.text}`;
+    if (tryAddCited(item.from, item.messages, line.length + 1)) keptLearned.push(item);
+  }
+  for (const item of proposals.outdated) {
+    const line = `- Target: ${item.target} | Cites ${formatCitationRefs(item.from)} | Unverified proposal: ${item.now}`;
+    if (tryAddCited(item.from, item.messages, line.length + 1)) keptOutdated.push(item);
+  }
+  for (const item of proposals.ideas) {
+    const line = `- Cites ${formatCitationRefs(item.from)} | ${item.text}`;
+    if (tryAddCited(item.from, item.messages, line.length + 1)) keptIdeas.push(item);
+  }
+
+  if (keptLearned.length === 0 && keptOutdated.length === 0 && keptIdeas.length === 0) {
+    return null;
+  }
+
+  const sections: Array<string> = [intro];
+  if (includedMessages.size > 0) {
+    const sorted = Array.from(includedMessages.entries()).toSorted((a, b) => a[0] - b[0]);
+    sections.push(
+      [
+        "Full attested messages from Julio:",
+        ...sorted.map(([idx, msg]) => formatAttestedMessageLine(idx, msg)),
+      ].join("\n"),
+    );
+  }
+  if (keptLearned.length > 0) {
+    sections.push(
+      [
+        "Candidate memories (check Julio's full message above before saving):",
+        ...keptLearned.map(
+          (item) => `- Cites ${formatCitationRefs(item.from)} | Unverified proposal: ${item.text}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  if (keptOutdated.length > 0) {
+    sections.push(
+      [
+        "Possibly outdated preferences or notes (check Julio's full message above before editing):",
+        ...keptOutdated.map(
+          (item) =>
+            `- Target: ${item.target} | Cites ${formatCitationRefs(item.from)} | Unverified proposal: ${item.now}`,
+        ),
+      ].join("\n"),
+    );
+  }
+  if (keptIdeas.length > 0) {
+    sections.push(
+      [
+        "Unverified recurring workflow ideas (propose to Julio only if helpful):",
+        ...keptIdeas.map((item) => `- Cites ${formatCitationRefs(item.from)} | ${item.text}`),
+      ].join("\n"),
+    );
+  }
+  return sections.join("\n\n");
+}

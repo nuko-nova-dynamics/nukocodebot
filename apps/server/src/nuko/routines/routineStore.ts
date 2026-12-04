@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
+import { DREAM_WAKE_ID_PREFIX, pruneDreamRuns } from "../memory/dream.ts";
 
 /**
  * Which Bot owns each routine, its last result and its approvals, and one row per occurrence of
@@ -189,7 +190,7 @@ const fromRow = (row: RoutineRow): RoutineOwnerRow => ({
   approval: row.approval_json === null ? null : Option.getOrNull(decodeApproval(row.approval_json)),
   disabledReason: row.disabled_reason,
   pausedWithBot: row.paused_with_bot === 1,
-  kind: row.kind === "heartbeat" ? "heartbeat" : null,
+  kind: row.kind === "heartbeat" || row.kind === "dream" ? row.kind : null,
   ownModel: row.own_model === null ? null : row.own_model === 1,
   botServers: row.bot_servers === 1,
   consecutiveFailures: row.consecutive_failures ?? 0,
@@ -368,6 +369,20 @@ export const pruneRoutineOwners = Effect.fn("RoutineStore.prune")(function* (
 ) {
   yield* sql`DELETE FROM nuko_routines WHERE task_id NOT IN (SELECT task_id FROM scheduled_tasks)`;
   yield* sql`DELETE FROM nuko_routine_runs WHERE task_id NOT IN (SELECT task_id FROM nuko_routines)`;
+  yield* pruneDreamRuns(sql);
+});
+
+/** Deletes routine owner, occurrence, and dream snapshot rows for one deleted task only. */
+export const deleteRoutineOwner = Effect.fn("RoutineStore.deleteOwner")(function* (
+  sql: SqlClient.SqlClient,
+  taskId: ScheduledTaskId,
+) {
+  yield* sql`DELETE FROM nuko_routine_runs WHERE task_id = ${taskId}`;
+  yield* sql`DELETE FROM nuko_routines WHERE task_id = ${taskId}`;
+  yield* sql`DELETE FROM nuko_dream_runs WHERE task_id = ${taskId}`.pipe(
+    Effect.asVoid,
+    Effect.ignore,
+  );
 });
 
 // One row per time a routine came due, written before its worker launches.
@@ -500,7 +515,7 @@ const pruneOccurrences = (
       WHERE task_id = ${taskId} AND ${startedWorker(sql)}
       ORDER BY started_at DESC LIMIT 1
     )
-  `.pipe(Effect.asVoid);
+  `.pipe(Effect.andThen(pruneDreamRuns(sql, taskId)), Effect.asVoid);
 
 export const findOccurrence = (sql: SqlClient.SqlClient, occurrenceId: string) =>
   sql<OccurrenceRow>`SELECT * FROM nuko_routine_runs WHERE occurrence_id = ${occurrenceId}`.pipe(
@@ -591,6 +606,8 @@ export const settleOccurrence = (
     readonly wakeSummary: string | null;
     /** The wake's message starts the Bot's turn as one whose message only goes on the list. */
     readonly listOnly?: boolean;
+    /** Marks a nightly dream wake with a durable server-attested prefix. */
+    readonly dream?: boolean;
     /** Normalized failure signature for countable failures; null for non-failures/interruptions. */
     readonly failureSig?: string | null;
     /** Auto-pause threshold for custom routines; null/undefined for built-in routines. */
@@ -600,6 +617,17 @@ export const settleOccurrence = (
   sql.withTransaction(
     Effect.gen(function* () {
       const listOnlyPrefix = result.listOnly === true ? NUKO_LIST_ONLY_MESSAGE_PREFIX : "";
+      const dreamWakeId =
+        result.dream === true ? `${DREAM_WAKE_ID_PREFIX}${occurrence.occurrenceId}` : null;
+      const explicitWakeId =
+        dreamWakeId ??
+        (result.listOnly === true
+          ? `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}`
+          : null);
+      const replacedWakeId =
+        dreamWakeId !== null
+          ? `${dreamWakeId}:${result.runOrdinal}`
+          : `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}:${result.runOrdinal}`;
       const failureSig = result.kind === "failed" ? (result.failureSig ?? null) : null;
       const settled = yield* sql<{ occurrence_id: string }>`
         UPDATE nuko_routine_runs
@@ -611,8 +639,8 @@ export const settleOccurrence = (
             handled_at = NULL,
             -- A replaced result's wake is a new message; the first one's id is already used.
             wake_id = CASE WHEN state = 'settled'
-              THEN ${`${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}:${result.runOrdinal}`}
-              ELSE COALESCE(${result.listOnly === true ? `${listOnlyPrefix}routine-wake:${occurrence.occurrenceId}` : null}, wake_id) END
+              THEN ${replacedWakeId}
+              ELSE COALESCE(${explicitWakeId}, wake_id) END
         WHERE occurrence_id = ${occurrence.occurrenceId}
           AND (state IN ('launching', 'running')
             -- A result recorded before turns were numbered came from the first turn.
@@ -881,7 +909,8 @@ export const recentRunThreadIds = (sql: SqlClient.SqlClient, since: string) =>
 export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ bot_thread_id: string; bot_servers: number; occurrence_id: string; brief: number }>`
     SELECT r.bot_thread_id, r.bot_servers, o.occurrence_id,
-      (EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id)
+      (r.kind = 'dream'
+        OR EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id)
         OR EXISTS (SELECT 1 FROM nuko_voice_check v WHERE v.task_id = o.task_id)) AS brief
     FROM nuko_routine_runs o
     JOIN nuko_routines r ON r.task_id = o.task_id
@@ -893,8 +922,8 @@ export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
         ? null
         : {
             botThreadId: ThreadId.make(rows[0].bot_thread_id),
-            // The morning brief and the voice check get their mail from the server and need no tool
-            // that could act on it.
+            // Morning brief, voice check, and nightly dream runs are read-only reflections from
+            // server-assembled snapshots and need no MCP server.
             servers:
               rows[0].brief !== 1 &&
               (!rows[0].occurrence_id.includes(":webhook:") || rows[0].bot_servers === 1),
@@ -903,15 +932,17 @@ export const routineRunOwner = (sql: SqlClient.SqlClient, threadId: string) =>
   );
 
 /**
- * A morning-brief or voice-check run's worker thread: it gets Julio's mail from the server and no
- * MCP server at all.
+ * A morning-brief, voice-check, or nightly-dream run's worker thread: it reads a server-assembled
+ * snapshot and gets no MCP server at all.
  */
 export const isMorningBriefRun = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ brief: number }>`
     SELECT 1 AS brief
     FROM nuko_routine_runs o
+    JOIN nuko_routines r ON r.task_id = o.task_id
     WHERE o.thread_id = ${threadId}
-      AND (EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id)
+      AND (r.kind = 'dream'
+        OR EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id)
         OR EXISTS (SELECT 1 FROM nuko_voice_check v WHERE v.task_id = o.task_id))
     LIMIT 1
   `.pipe(Effect.map((rows) => rows.length > 0));

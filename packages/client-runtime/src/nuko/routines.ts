@@ -1,5 +1,8 @@
 import {
   type EnvironmentId,
+  NUKO_DREAM_CHECKLIST,
+  NUKO_DREAM_TIME,
+  NUKO_DREAM_TITLE,
   NUKO_HEARTBEAT_CHECKLIST,
   NUKO_HEARTBEAT_TITLE,
   NUKO_ROUTINE_WS_METHODS,
@@ -212,6 +215,23 @@ export function heartbeatSaveInput(
     schedule: { type: "interval", everyMs: ROUTINE_UNAPPROVED_MIN_INTERVAL_MS },
     projectId: null,
     kind: "heartbeat",
+  };
+}
+
+/** Turns on a Bot's nightly dream reflection; null once it has one. */
+export function dreamSaveInput(
+  botThreadId: RoutineSaveInput["botThreadId"],
+  routines: ReadonlyArray<Routine>,
+): RoutineSaveInput | null {
+  if (routines.some((routine) => routine.kind === "dream")) return null;
+  return {
+    botThreadId,
+    title: NUKO_DREAM_TITLE,
+    prompt: NUKO_DREAM_CHECKLIST,
+    enabled: true,
+    schedule: { type: "fixed_time", timeOfDay: NUKO_DREAM_TIME },
+    projectId: null,
+    kind: "dream",
   };
 }
 

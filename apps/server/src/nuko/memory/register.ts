@@ -12,6 +12,7 @@ import type { BankDenied } from "./banks.ts";
 import { configuredSettings, type MemorySettings } from "./config.ts";
 import type { MemoryUnavailable } from "./hindsight.ts";
 import { attachExpiryStore } from "./expiries.ts";
+import { nukoGuardDreamSharedWrite, nukoIsDreamWakeTurn } from "./dream.ts";
 import { formatWithUntil } from "./hygiene.ts";
 import { attachOutboxStore, makeOutboxStore } from "./outbox.ts";
 import { BotMemoryToolkit } from "./tools.ts";
@@ -63,6 +64,7 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
   t3_bot_share: McpToolAccess.actsAsCaller(({ text, until }) =>
     Effect.gen(function* () {
       const threadId = yield* caller;
+      yield* nukoGuardDreamSharedWrite(threadId);
       const body = formatWithUntil(text, until);
       if (body === undefined) {
         return yield* new OrchestratorMcpFailure({
@@ -80,8 +82,11 @@ const handlers = McpToolAccess.toLayer(BotMemoryToolkit, {
   t3_bot_forget: McpToolAccess.actsAsCaller(({ text, reason }) =>
     Effect.gen(function* () {
       const threadId = yield* caller;
+      const ownOnly = yield* nukoIsDreamWakeTurn(threadId);
       const memory = yield* BotMemory.BotMemory;
-      return yield* memory.forget(threadId, text, reason).pipe(Effect.mapError(toolError));
+      return yield* memory
+        .forget(threadId, text, reason, ownOnly ? { ownOnly: true } : undefined)
+        .pipe(Effect.mapError(toolError));
     }),
   ),
 });

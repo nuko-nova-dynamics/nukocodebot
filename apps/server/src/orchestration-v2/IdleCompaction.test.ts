@@ -539,8 +539,45 @@ describe("IdleCompactionService on a Bot", () => {
         };
         yield* Queue.offer(events, completed(wakeRun));
         yield* TestClock.adjust(29 * MINUTE_MS);
+        // The Bot runs a silent pre-compaction flush at the kept deadline, then compacts immediately.
+        const flushMessageId = MessageId.make("pre-compact-flush:idle-thread:wake-run");
+        const flushRun = {
+          ...base.runs[0]!,
+          id: RunId.make("flush-run"),
+          ordinal: 3,
+          userMessageId: flushMessageId,
+          completedAt: at(59 * MINUTE_MS),
+        };
+        const flushMessage = {
+          ...base.messages[0]!,
+          id: flushMessageId,
+          runId: flushRun.id,
+          text: "[Pre-compaction memory flush, from Nuko]\nThis chat is about to compact while the prompt cache is warm. Save any durable facts, decisions, or preferences from recent turns using t3_bot_remember or t3_bot_note_write (skip secrets and ephemeral details). Do not call send_to_user or message Julio. When done, reply FLUSHED.",
+          createdBy: "agent" as const,
+          creationSource: "server" as const,
+        };
+        data = {
+          ...data,
+          runs: [julioRun, wakeRun, flushRun],
+          messages: [...data.messages, flushMessage],
+          // Even when the flush turn's usage omits promptCacheExpiresAt, /compact still fires while warm.
+          providerTurns: [
+            {
+              ...base.providerTurns[0]!,
+              tokenUsage: {
+                usedTokens: base.providerTurns[0]!.tokenUsage!.usedTokens,
+                updatedAt: DateTime.formatIso(at(59 * MINUTE_MS)),
+              },
+            },
+          ],
+        };
+        yield* Queue.offer(events, completed(flushRun));
+        yield* TestClock.adjust(1);
       }).pipe(Effect.provide(dependencies));
-      expect(dispatched).toEqual(["server:idle-compact:idle-thread:wake-run"]);
+      expect(dispatched).toEqual([
+        "server:pre-compact-flush:idle-thread:wake-run",
+        "server:idle-compact:idle-thread:flush-run",
+      ]);
     }),
   );
 });

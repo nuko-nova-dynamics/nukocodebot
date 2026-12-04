@@ -13287,8 +13287,10 @@
   "b872215d11b12de0": "Nuko n’a pas pu confirmer votre réponse. Consultez la conversation.",
   "be691f88e60df391": "Cet environnement n’est plus enregistré sur cet iPhone.",
   "5b4a59b1f2e1e85a": "Could not turn on the heartbeat",
+  "bfdc321d49e28a9f": "Impossible d’activer le rêve nocturne",
   "e319176249df9062": "New routine",
   "78e6ed0c789a766c": "Turn on heartbeat",
+  "a8c9a30a814d7ead": "Activer le rêve nocturne",
   "f49ac312658a3561": "Opens the run",
   "bcf926cc605e7520": ["Earlier runs of ", ["title"]],
   "7c9dedec4484cac1": "Could not update routine",
@@ -13310,6 +13312,7 @@
   "e61a65e6f53a2a78": "No routines yet. A routine runs a check for this Bot on a timer or a webhook, and tells the Bot only when something needs it.",
   "d4c17049a7443af1": "The routine that line opened no longer exists.",
   "4612820b58f52558": "An hourly look around this Bot's area that only speaks up when something changed.",
+  "8828c905524dfa11": "Une revue nocturne en lecture seule des discussions récentes qui propose des mises à jour de mémoire lorsque suffisamment de choses ont changé.",
   "78a456b973e04b4c": [
     "History (",
     {

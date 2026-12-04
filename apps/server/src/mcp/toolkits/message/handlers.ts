@@ -1,15 +1,18 @@
 import * as Effect from "effect/Effect";
 
+import { nukoGuardSendToUser } from "../../../nuko/botCompaction.ts"; // nuko:
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { MessageToolkit } from "./tools.ts";
 
 const handlers = {
   send_to_user: McpToolAccess.actsAsCaller((input) =>
-    Effect.succeed({
-      sentMessage: input.message,
-      message: "Shown to the user. Don't repeat it.",
-      ...(input.urgent === true ? { urgent: true as const } : {}),
-    }),
+    nukoGuardSendToUser.pipe(
+      Effect.map(({ suppressUrgent }) => ({
+        sentMessage: input.message,
+        message: "Shown to the user. Don't repeat it.",
+        ...(input.urgent === true && !suppressUrgent ? { urgent: true as const } : {}),
+      })),
+    ),
   ),
 } satisfies McpToolAccess.Handlers<typeof MessageToolkit.tools>;
 

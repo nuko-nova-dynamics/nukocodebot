@@ -73,6 +73,8 @@ export const RoutineSummary = Schema.Struct({
   watcher: Schema.optional(RoutineWatcher),
   /** Your heartbeat: its prompt is your checklist. */
   heartbeat: Schema.optional(Schema.Literal(true)),
+  /** Your nightly dream reflection routine (off by default). */
+  dream: Schema.optional(Schema.Literal(true)),
   /** The model this routine keeps whatever yours is. Absent: each run uses your model. */
   ownModel: Schema.optional(ModelSelection),
 });
@@ -130,6 +132,12 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
       Schema.Literal(true).annotate({
         description:
           "Create your heartbeat: an hourly look around your area that reports only what needs doing or telling. Title, checklist prompt and model have defaults; you have at most one.",
+      }),
+    ),
+    dream: Schema.optional(
+      Schema.Literal(true).annotate({
+        description:
+          "Create your nightly dream reflection routine (off by default, runs at 02:30 when Julio sent at least 3 messages). Title, prompt and schedule have defaults; you have at most one.",
       }),
     ),
     projectId: Schema.optional(
