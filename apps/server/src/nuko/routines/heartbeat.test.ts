@@ -265,6 +265,123 @@ it("uses the local calendar day for due dates and ranks overdue or stale goals a
   assert.include(text, "and 3 more");
 });
 
+it("ranks actionable goals ahead of blocked ones, surfaces criteria/verify/cadence, and masks secrets", () => {
+  const text = heartbeatRunText({
+    at: "2026-12-04T12:00:00.000Z",
+    today: "2026-12-04",
+    openWork: [],
+    openWorkHidden: 0,
+    goals: [
+      {
+        id: "blocked-fresh",
+        text: "Wait on vendor invoice",
+        priority: "high",
+        state: "open",
+        setBy: "julio",
+        waitingOn: "Sarah reply token=supersecret123",
+        createdAt: "2026-12-03T10:00:00.000Z",
+        changedAt: "2026-12-03T10:00:00.000Z",
+      },
+      {
+        id: "active-ready",
+        text: "Keep nightly evals green",
+        priority: "normal",
+        state: "open",
+        setBy: "bot",
+        cadence: "active",
+        criteria: "All eval suites pass",
+        verifyCommand: "vp test run apps/server/src/nuko/promptSurface.test.ts",
+        createdAt: "2026-12-03T10:00:00.000Z",
+        changedAt: "2026-12-03T10:00:00.000Z",
+      },
+      {
+        id: "overdue-blocked",
+        text: "Ship billing migration",
+        priority: "normal",
+        state: "open",
+        setBy: "julio",
+        due: "2026-12-01",
+        waitingOn: "PR #281 merge",
+        createdAt: "2026-11-30T10:00:00.000Z",
+        changedAt: "2026-12-03T10:00:00.000Z",
+      },
+    ],
+    projects: [],
+    routines: [],
+    lastHeartbeat: null,
+    nuko: null,
+  });
+  const overdueBlockedPos = text.indexOf('"Ship billing migration"');
+  const activeReadyPos = text.indexOf('"Keep nightly evals green"');
+  const blockedFreshPos = text.indexOf('"Wait on vendor invoice"');
+  assert.isAbove(overdueBlockedPos, -1);
+  assert.isAbove(activeReadyPos, overdueBlockedPos);
+  assert.isAbove(blockedFreshPos, activeReadyPos);
+  assert.include(
+    text,
+    '"Keep nightly evals green" (active cadence; criteria: All eval suites pass; verify: vp test run apps/server/src/nuko/promptSurface.test.ts)',
+  );
+  assert.include(
+    text,
+    '"Wait on vendor invoice" (high priority; blocked, waiting on: Sarah reply [secret withheld])',
+  );
+  assert.notInclude(text, "supersecret123");
+});
+
+it("reserves heartbeat slots for actionable goals even behind ten overdue blockers and keeps verifyCommand verbatim", () => {
+  const exactVerifyCommand =
+    'rg "two  spaces" apps/server/src/nuko/routines/heartbeat.ts && vp test run apps/server/src/nuko/routines/heartbeat.test.ts --reporter=verbose --pool=forks';
+  assert.isAbove(exactVerifyCommand.length, 120);
+  const goals = [
+    ...Array.from({ length: 10 }, (_, index) => ({
+      id: `overdue-blocked-${index}`,
+      text: `Blocked overdue ${index + 1}`,
+      priority: "high" as const,
+      state: "open" as const,
+      setBy: "julio" as const,
+      due: `2026-11-${String(index + 10).padStart(2, "0")}`,
+      waitingOn: `Vendor #${index + 1}`,
+      createdAt: "2026-11-01T00:00:00.000Z",
+      changedAt: "2026-12-03T00:00:00.000Z",
+    })),
+    {
+      id: "active-unblocked",
+      text: "Verify exact command",
+      priority: "normal" as const,
+      state: "open" as const,
+      setBy: "bot" as const,
+      cadence: "active" as const,
+      verifyCommand: exactVerifyCommand,
+      createdAt: "2026-12-03T10:00:00.000Z",
+      changedAt: "2026-12-03T10:00:00.000Z",
+    },
+    {
+      id: "multiline-verify",
+      text: "Multiline command goal",
+      priority: "normal" as const,
+      state: "open" as const,
+      setBy: "bot" as const,
+      verifyCommand: "echo one\necho two",
+      createdAt: "2026-12-03T11:00:00.000Z",
+      changedAt: "2026-12-03T11:00:00.000Z",
+    },
+  ];
+  const text = heartbeatRunText({
+    at: "2026-12-04T12:00:00.000Z",
+    today: "2026-12-04",
+    openWork: [],
+    openWorkHidden: 0,
+    goals,
+    projects: [],
+    routines: [],
+    lastHeartbeat: null,
+    nuko: null,
+  });
+  assert.include(text, `"Verify exact command" (active cadence; verify: ${exactVerifyCommand})`);
+  assert.include(text, '"Multiline command goal" (verify: see t3_bot_memory_read)');
+  assert.include(text, "and 2 more");
+});
+
 it.effect("a heartbeat's finding waits on Julio's list unless it says he is needed now", () => {
   const world = makeRoutineWorld();
   return run(

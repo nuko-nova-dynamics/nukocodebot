@@ -335,7 +335,7 @@ it.effect("keeps a Bot's goals one change at a time and refuses a change to a mi
     yield* t.chain(named("ada"), { changeGoal: { id: "g1", state: "done", changedAt } });
     assert.deepEqual(yield* t.configOf(named("ada")), {
       ...bot,
-      goals: [{ ...goal, state: "done", changedAt }],
+      goals: [{ ...goal, state: "done", revision: 1, changedAt }],
     });
     assert.isTrue(
       yield* t
@@ -345,6 +345,52 @@ it.effect("keeps a Bot's goals one change at a time and refuses a change to a mi
     assert.isTrue(yield* t.chain(named("ada"), { addGoal: goal }).pipe(Effect.isFailure));
     yield* t.chain(named("ada"), { removeGoal: "g1" });
     assert.deepEqual(yield* t.configOf(named("ada")), bot);
+    assert.isTrue(
+      yield* t
+        .chain(named("ada"), {
+          addGoal: {
+            ...goal,
+            id: "g-secret",
+            text: "Use ghp_abcdefghijklmnop1234567890",
+          },
+        })
+        .pipe(Effect.isFailure),
+    );
+    assert.isTrue(
+      yield* t
+        .chain(named("ada"), {
+          addGoal: {
+            ...goal,
+            id: "g-cred-cmd",
+            verifyCommand: "cat ~/.ssh/id_rsa",
+          },
+        })
+        .pipe(Effect.isFailure),
+    );
+    assert.isTrue(
+      yield* t
+        .create(named("bad-goals"), {
+          ...bot,
+          goals: [{ ...goal, id: "g-create-secret", criteria: "token=supersecret123" }],
+        })
+        .pipe(Effect.isFailure),
+    );
+    assert.isTrue(
+      yield* t
+        .create(named("dup-goals"), {
+          ...bot,
+          goals: [goal, goal],
+        })
+        .pipe(Effect.isFailure),
+    );
+    assert.isTrue(
+      yield* t
+        .create(named("many-goals"), {
+          ...bot,
+          goals: Array.from({ length: 21 }, (_, index) => ({ ...goal, id: `g-${index}` })),
+        })
+        .pipe(Effect.isFailure),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

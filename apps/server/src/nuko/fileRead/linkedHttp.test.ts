@@ -76,7 +76,12 @@ const serve = (scope: McpInvocationContext.McpInvocationScope, isBot: boolean) =
     ).pipe(
       Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
       Layer.provide(Layer.mock(BotService.BotService)({ isBot: () => Effect.succeed(isBot) })),
-      Layer.provide(Layer.mock(ServerConfig.ServerConfig)({ secretsDir: "/nonexistent" } as never)),
+      Layer.provide(
+        Layer.mock(ServerConfig.ServerConfig)({
+          secretsDir: "/nonexistent/secrets",
+          stateDir: "/nonexistent",
+        } as never),
+      ),
       Layer.provide(
         Layer.mock(McpSessionRegistry.McpSessionRegistry)({ resolve: () => Effect.undefined }),
       ),
