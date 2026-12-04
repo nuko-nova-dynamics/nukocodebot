@@ -1,12 +1,24 @@
 import type { T3McpToolDefinition } from "../t3McpToolPresentation.ts";
 
-/** Nuko's Bot tools that clients label like upstream's t3_bot_ tools. */
+/** Nuko's tools that clients label like upstream's t3_bot_ tools. */
 export const NUKO_T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_bot_instructions: {
     displayName: "Change its instructions",
     labels: ["Change", "Changing", "Changed", "its instructions"],
     icon: "t3-code",
     summaryAction: "bot-preference-save",
+  },
+  t3_bot_message: {
+    displayName: "Message a Bot",
+    labels: ["Message", "Messaging", "Messaged", "a Bot"],
+    icon: "t3-code",
+    summaryAction: "thread-send",
+  },
+  t3_bot_list: {
+    displayName: "List Bots",
+    labels: ["List", "Listing", "Listed", "Bots"],
+    icon: "t3-code",
+    summaryAction: "thread-list",
   },
 };
 

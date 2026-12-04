@@ -1943,7 +1943,8 @@ export const layer = layerMcpTransport(
   Layer.mergeAll(
     layerTools,
     layerToolSearch,
-    layerBotTools,
+    // nuko: t3_bot_message sends as t3_thread_send does; the same layer, so one shared service.
+    layerBotTools.pipe(Layer.provide(OrchestratorMcpService.layer)),
     // nuko: a Bot's routine tools, listed only to Bots like upstream's Bot tools.
     toolkitRegistration(NukoRoutineTools.RoutineToolkit, NukoRoutineTools.routineToolHandlers),
     layerMilestoneEvents,

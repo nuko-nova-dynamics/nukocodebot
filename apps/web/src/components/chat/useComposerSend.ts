@@ -1690,7 +1690,7 @@ export function useComposerSend(input: ComposerSendInput) {
         turnStartSucceeded = true;
         // nuko: each @mentioned Bot also gets the person's words from this client, as their own.
         for (const mention of nukoBotMentionSends({
-          records: composerThreadContextsSnapshot,
+          records: outgoingMessageContext?.records,
           shellOf: (mentionEnvironmentId, mentionThreadId) =>
             readThreadShell(scopeThreadRef(mentionEnvironmentId, mentionThreadId)),
           from: { environmentId, threadId: threadIdForSend, title: activeThread.title },
@@ -1705,7 +1705,7 @@ export function useComposerSend(input: ComposerSendInput) {
                 messageId: mention.messageId,
                 role: "user",
                 attachments: [],
-                text: mention.text,
+                ...withMessageContext({ text: mention.text, context: mention.context }),
               },
               runtimeMode: mention.runtimeMode,
               interactionMode: mention.interactionMode,

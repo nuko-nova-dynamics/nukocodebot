@@ -6,7 +6,6 @@ import {
   EventId,
   isRuntimeModeAbove,
   MessageId,
-  OrchestratorMcpFailure,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -748,17 +747,21 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
   });
   const withLinkedSender = <A, E, R>(
     effect: Effect.Effect<A, E, R>,
-    send: (reply: NukoLinkedBotReply) => Effect.Effect<void, OrchestratorMcpFailure>,
+    send: (reply: NukoLinkedBotReply) => Effect.Effect<void>,
+    ownWorker?: ThreadId,
   ) =>
     Effect.gen(function* () {
       const holder = yield* NukoLinkedBotReplyHolder;
       const before = { ...holder };
       holder.send = send;
+      holder.ownsLinkedWorker = (_bot, environmentId, threadId) =>
+        Effect.succeed(environmentId === mac && threadId === ownWorker);
       holder.environmentId = home;
       return yield* effect.pipe(
         Effect.ensuring(
           Effect.sync(() => {
             delete holder.send;
+            delete holder.ownsLinkedWorker;
             delete holder.environmentId;
             Object.assign(holder, before);
           }),
@@ -804,7 +807,7 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     );
   });
 
-  it.effect("leaves a linked Bot to its watch, and gives up when the link refuses", () => {
+  it.effect("leaves a linked Bot to its watch and the Bot's own linked worker to the Bot", () => {
     const linkedBot = world({
       messages: [
         fromLinked({
@@ -813,25 +816,57 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
         answer("Done."),
       ],
     });
-    const refused = world({ messages: [fromLinked(), answer("Done.")] });
+    const ownWorker = world({ messages: [fromLinked(), answer("Done.")] });
     let calls = 0;
     return withLinkedSender(
       Effect.gen(function* () {
         yield* reply(linkedBot.threads);
+        yield* reply(ownWorker.threads);
         assert.strictEqual(calls, 0);
-        yield* reply(refused.threads);
-        assert.strictEqual(calls, 1);
       }),
-      () =>
-        Effect.suspend(() => {
-          calls += 1;
-          return Effect.fail(
-            new OrchestratorMcpFailure({
-              code: "capability_denied",
-              message: "Link is read-only.",
-            }),
-          );
-        }),
+      () => Effect.sync(() => void (calls += 1)),
+      macThread,
+    );
+  });
+
+  it.effect("sends nothing to a thread above the Bot's modes, where it would start a turn", () => {
+    const { threads, sent } = world({
+      messages: [fromBot(filmThread), answer("Done.")],
+      reportMode: "auto",
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(sent, []);
+    });
+  });
+
+  it.effect("skips a thread the Bot already answered by name or naming this machine", () => {
+    const byName = world({
+      messages: [fromBot(filmThread), answer("Done.")],
+      toolCalls: [
+        {
+          toolName: "t3_bot_message",
+          input: { bot: "Launch film", message: "Done." },
+          output: { structuredContent: { threadId: filmThread } },
+        },
+      ],
+    });
+    const namingHere = world({
+      messages: [fromBot(filmThread), answer("Done.")],
+      toolCalls: [
+        {
+          toolName: "t3_thread_send",
+          input: { threadId: filmThread, environmentId: home, message: "Done." },
+        },
+      ],
+    });
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(byName.threads);
+        yield* reply(namingHere.threads);
+        assert.deepStrictEqual([...byName.sent, ...namingHere.sent], []);
+      }),
+      () => Effect.void,
     );
   });
 

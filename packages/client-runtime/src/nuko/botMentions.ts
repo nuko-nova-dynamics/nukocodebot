@@ -2,15 +2,30 @@ import {
   type EnvironmentId,
   MessageId,
   nukoIsBot,
+  type OrchestrationMessageContext,
   type ProviderInteractionMode,
   type RuntimeMode,
   type ThreadId,
   ThreadContextRecord,
+  EnvironmentContextRecord,
 } from "@t3tools/contracts";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Schema from "effect/Schema";
 
 const isThreadRecord = Schema.is(ThreadContextRecord);
+
+// The chips that name threads and machines carry over, so the Bot's copy shows them as sent.
+// Other records point at files and attachments of the original send.
+const isEnvironmentRecord = Schema.is(EnvironmentContextRecord);
+const carriedRecords = (records: ReadonlyArray<unknown>) => [
+  ...new Map(
+    records.flatMap((record) =>
+      isThreadRecord(record) || isEnvironmentRecord(record)
+        ? [[record.contextId, record] as const]
+        : [],
+    ),
+  ).values(),
+];
 
 interface MentionShell {
   readonly id: ThreadId;
@@ -30,6 +45,7 @@ export interface NukoBotMentionSend {
   readonly text: string;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly context?: OrchestrationMessageContext;
 }
 
 /**
@@ -51,6 +67,9 @@ export function nukoBotMentionSends(input: {
   readonly text: string;
 }): ReadonlyArray<NukoBotMentionSend> {
   const sends = new Map<string, NukoBotMentionSend>();
+  const carried = carriedRecords(input.records ?? []);
+  const context: OrchestrationMessageContext | undefined =
+    carried.length === 0 ? undefined : { version: 1, records: carried };
   for (const record of input.records ?? []) {
     if (!isThreadRecord(record)) continue;
     if (
@@ -75,6 +94,7 @@ export function nukoBotMentionSends(input: {
       text: `Mentioned you in ${link}:\n\n${input.text}`,
       runtimeMode: shell.runtimeMode,
       interactionMode: shell.interactionMode,
+      ...(context === undefined ? {} : { context }),
     });
   }
   return [...sends.values()];

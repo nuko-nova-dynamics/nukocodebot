@@ -19,6 +19,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import { interactionModeRank, runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import { assertSameLink } from "../mcp/linkOrigin.ts";
 import { assertTargetWithinLimits, loadCaller, unavailable } from "../mcp/threadAccess.ts";
 import {
@@ -90,6 +91,7 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
     McpInvocationContext.McpInvocationContext,
     Threads.ThreadManagementService,
     BotService.BotService,
+    OrchestratorMcpService.OrchestratorMcpService,
   ],
   description:
     "Message any of the user's Bots by its name, on this machine or a linked one. It arrives as a message from this thread, never as the user's. The Bot's answer comes back to this thread as a message, so end your turn instead of waiting. `machine` (a machine's name or environmentId) picks one when two Bots share a name.",
@@ -106,6 +108,8 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
     ...OrchestratorMcpThreadSendResult.fields,
     bot: Schema.String,
     environmentId: EnvironmentId,
+    /** When the answer may not come back here by itself, where to read it. */
+    note: Schema.optional(Schema.String),
   }),
 })
   .annotate(Tool.Title, "Message a Bot by name")
@@ -258,13 +262,10 @@ const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
     return yield* failure("thread_not_found", `The Bot's thread ${threadId} was not found.`);
   yield* assertTargetWithinLimits(caller.limits, target);
   yield* assertSameLink(caller, target);
-  // Looked up here: the CLI builds this toolkit without the orchestrator's MCP service.
-  const service = yield* Effect.serviceOption(OrchestratorMcpService.OrchestratorMcpService);
-  if (Option.isNone(service))
-    return yield* failure("orchestration_error", "This server cannot send messages to threads.");
+  const service = yield* OrchestratorMcpService.OrchestratorMcpService;
   const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
   const send = { threadId, message: input.message, mode: input.mode ?? "auto" } as const;
-  const sent = yield* service.value
+  const sent = yield* service
     .sendToThread(scope, {
       ...send,
       ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
@@ -286,7 +287,11 @@ const sendHere = Effect.fn("Nuko.botMessageHere")(function* (
         ),
       ),
     );
-  return yield* nukoMarkHandoff(send, sent);
+  const broader =
+    runtimeModeRank(caller.limits.runtimeMode) > runtimeModeRank(target.runtimeMode) ||
+    interactionModeRank(caller.limits.interactionMode) >
+      interactionModeRank(target.interactionMode);
+  return { sent: yield* nukoMarkHandoff(send, sent), broader };
 });
 
 /** t3_bot_message after its caller checks: finds the Bot, then sends as t3_thread_send would. */
@@ -294,9 +299,18 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const bot = yield* findBot(scope, input.bot, input.machine);
   const target = PeerForwarding.remoteTarget(scope, bot.environmentId);
+  const read = `read ${bot.name}'s answer with t3_thread_read, threadId ${bot.threadId}`;
   if (target === undefined) {
-    const sent = yield* sendHere(scope, bot.threadId, input);
-    return { ...sent, bot: bot.name, environmentId: bot.environmentId };
+    const { sent, broader } = yield* sendHere(scope, bot.threadId, input);
+    return {
+      ...sent,
+      bot: bot.name,
+      environmentId: bot.environmentId,
+      // A Bot's answer never starts a turn above its own modes, so this thread is not sent it.
+      ...(broader
+        ? { note: `${bot.name} runs in narrower modes than this thread, so ${read}.` }
+        : {}),
+    };
   }
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
   if (Option.isNone(forwarding))
@@ -309,7 +323,12 @@ export const nukoSendToBot = Effect.fn("Nuko.sendToBot")(function* (input: SendI
     mode: input.mode ?? "auto",
     ...(input.clientRequestId === undefined ? {} : { clientRequestId: input.clientRequestId }),
   });
-  return { ...sent, bot: bot.name, environmentId: bot.environmentId };
+  return {
+    ...sent,
+    bot: bot.name,
+    environmentId: bot.environmentId,
+    note: `${bot.name} is on ${bot.machine}. Its answer comes back here when that machine links back to this one; otherwise ${read}, environmentId ${bot.environmentId}.`,
+  };
 });
 
 export const nukoBotMessageHandler = McpToolAccess.actsAsCaller(nukoSendToBot);

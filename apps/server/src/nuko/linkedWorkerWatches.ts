@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -26,7 +27,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
-import { NukoLinkedBotReplyHolder } from "./botChat/linkedReply.ts";
+import { NUKO_BOT_REPLY_NAMESPACE, NukoLinkedBotReplyHolder } from "./botChat/linkedReply.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
@@ -465,6 +466,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       // launches' wrapper: an answer is not a task, so it opens no watch and no open work.
       const linkedReply = yield* NukoLinkedBotReplyHolder;
       linkedReply.environmentId = yield* environment.getEnvironmentId;
+      const replyScope = yield* Effect.scope;
       linkedReply.send = (reply) =>
         forwarding
           .call(
@@ -474,7 +476,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                 reply.botThreadId,
                 reply.providerInstanceId,
               ),
-              requestNamespace: `nuko-bot-reply:${reply.botThreadId}`,
+              requestNamespace: `${NUKO_BOT_REPLY_NAMESPACE}${reply.botThreadId}`,
             },
             OrchestratorToolkit.tools.t3_thread_send,
             reply.environmentId,
@@ -485,10 +487,42 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
               clientRequestId: reply.requestId,
             },
           )
-          .pipe(Effect.asVoid);
+          .pipe(
+            // Only an unreachable machine is worth asking again; its fixed request id makes a
+            // repeat one message there.
+            Effect.retry({
+              while: (error) => error.code === "orchestration_error",
+              schedule: Schedule.exponential("10 seconds"),
+              times: 8,
+            }),
+            Effect.catch((error) =>
+              Effect.logWarning("A Bot's answer did not reach a thread on a linked machine.", {
+                environmentId: reply.environmentId,
+                threadId: reply.threadId,
+                error: error.message,
+              }),
+            ),
+            Effect.forkIn(replyScope),
+            Effect.asVoid,
+          );
+      linkedReply.ownsLinkedWorker = (botThreadId, environmentId, threadId) =>
+        bots
+          .watches(botThreadId)
+          .pipe(
+            Effect.map((watches) =>
+              watches.some(
+                (watch) =>
+                  "threadId" in watch &&
+                  watch.threadId === threadId &&
+                  "environmentId" in watch &&
+                  watch.environmentId === environmentId,
+              ),
+            ),
+          );
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           delete linkedReply.send;
+          delete linkedReply.ownsLinkedWorker;
         }),
       );
       const retries = new Map<string, { since: number; delay: number; next: number }>();

@@ -58,6 +58,10 @@ describe("nukoBotMentionSends", () => {
         text: "Mentioned you in [Launch film](t3-thread://v2/env-mac/thread-film):\n\n[Nico](t3-context://v1/thread/bot-nico) can the GPU box render tonight?",
         runtimeMode: "full-access",
         interactionMode: "default",
+        context: {
+          version: 1,
+          records: [record(hermes, nico, "Nico"), record(mac, reviewThread, "Review")],
+        },
       },
     ]);
   });
