@@ -92,6 +92,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.terminalAttach
   | typeof WS_METHODS.terminalObserve
   | typeof NUKO_BOT_CHAT_WS_METHODS.subscribe // nuko: a Bot's chat cards
+  | typeof NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals // nuko: a Bot's proactive proposals
   | typeof NUKO_BOT_CHAT_WS_METHODS.sidebarLayout // nuko: the Bot roster layout
   // nuko: the routine list.
   | typeof NUKO_ROUTINE_WS_METHODS.routinesSubscribe;

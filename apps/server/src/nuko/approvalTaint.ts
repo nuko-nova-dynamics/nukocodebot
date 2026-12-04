@@ -1,0 +1,754 @@
+import type { ApprovalAction, ApprovalItem } from "./approvalClassifier.ts";
+import { commandParts, readCommandPart, stripUnquotedShellComments } from "./approvalCommand.ts";
+
+export interface ExternalTarget {
+  readonly kind: "host" | "email";
+  readonly value: string;
+}
+
+const URL_PATTERN = /(?:https?|ftps?|ssh|git):\/\/[^\s"'<>`]+/giu;
+const MAILTO_PATTERN = /\bmailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/giu;
+const SCP_HOST_PATTERN = /^(?:[a-zA-Z0-9._%+-]+@)([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}):/u;
+const EMAIL_PATTERN =
+  /(?<![a-zA-Z0-9._%+-])([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.([a-zA-Z]{2,}))(?![a-zA-Z0-9.-])/gu;
+const RETINA_ASSET_PATTERN = /@[1-4](?:\.\d+)?x\.(?:png|jpe?g|webp|gif|svg|avif|ico|bmp|tiff?)$/iu;
+
+// Pure file/binary extensions that are NOT valid IANA TLDs (never include real ccTLDs like rs, sh, py, md, pl, go).
+const NON_TLD_EXTENSIONS = new Set([
+  "apk",
+  "avif",
+  "bmp",
+  "cjs",
+  "cpp",
+  "css",
+  "csv",
+  "db",
+  "dmg",
+  "env",
+  "gif",
+  "gz",
+  "html",
+  "ico",
+  "ipa",
+  "jpeg",
+  "jpg",
+  "json",
+  "jsx",
+  "local",
+  "localhost",
+  "lock",
+  "log",
+  "map",
+  "mjs",
+  "pdf",
+  "png",
+  "scss",
+  "sqlite",
+  "svg",
+  "tar",
+  "tgz",
+  "toml",
+  "tsx",
+  "txt",
+  "wasm",
+  "webp",
+  "xml",
+  "yaml",
+  "yml",
+]);
+
+const NETWORK_PROGRAMS = new Set([
+  "curl",
+  "dig",
+  "fetch",
+  "host",
+  "http",
+  "https",
+  "mail",
+  "mailx",
+  "mutt",
+  "nc",
+  "ncat",
+  "netcat",
+  "nslookup",
+  "ping",
+  "ping6",
+  "rsync",
+  "scp",
+  "sendmail",
+  "sftp",
+  "socat",
+  "ssh",
+  "telnet",
+  "traceroute",
+  "wget",
+  "xh",
+]);
+
+const NON_TARGET_VALUE_FLAGS = new Set([
+  "-D",
+  "-E",
+  "-F",
+  "-H",
+  "-K",
+  "-T",
+  "-X",
+  "-b",
+  "-c",
+  "-d",
+  "-m",
+  "-o",
+  "-r",
+  "-u",
+  "--cacert",
+  "--cert",
+  "--config",
+  "--connect-timeout",
+  "--cookie",
+  "--cookie-jar",
+  "--data",
+  "--data-ascii",
+  "--data-binary",
+  "--data-raw",
+  "--data-urlencode",
+  "--dump-header",
+  "--form",
+  "--form-string",
+  "--header",
+  "--key",
+  "--max-time",
+  "--method",
+  "--output",
+  "--output-document",
+  "--post-data",
+  "--post-file",
+  "--range",
+  "--request",
+  "--upload-file",
+  "--user",
+]);
+
+const TARGET_VALUE_FLAGS = new Set(["-x", "--connect-to", "--proxy", "--resolve", "--url"]);
+
+// Metadata header flags whose URL-shaped values are sent as header text, not network destinations.
+const METADATA_HEADER_FLAGS = new Set([
+  "-A",
+  "-e",
+  "-w",
+  "--referer",
+  "--user-agent",
+  "--write-out",
+]);
+
+const SHORT_METADATA_FLAGS = new Set(["A", "e", "w"]);
+const SHORT_HEADER_FLAGS = new Set(["H"]);
+const HEADER_FLAGS = new Set(["-H", "--header"]);
+const METADATA_HTTP_HEADER = /^(?:referer|origin|user-agent|link)\s*:/iu;
+const SHORT_TARGET_FLAGS = new Set(["x"]);
+const SHORT_NON_TARGET_VALUE_FLAGS = new Set([
+  "D",
+  "E",
+  "F",
+  "K",
+  "T",
+  "X",
+  "b",
+  "c",
+  "d",
+  "m",
+  "o",
+  "r",
+  "u",
+]);
+
+const MAX_DNS_HOST_LENGTH = 253;
+const MAX_EMAIL_LENGTH = 254;
+
+const isLoopbackHost = (host: string) =>
+  host === "localhost" ||
+  host.endsWith(".localhost") ||
+  host === "::1" ||
+  host === "0.0.0.0" ||
+  /^127(?:\.\d{1,3}){3}$/u.test(host);
+
+/** Trim trailing sentence/enclosure punctuation without breaking IPv6 `[...]` host brackets. */
+const trimUrlTrailing = (raw: string): string => {
+  let value = raw;
+  while (value.length > 0) {
+    const last = value.at(-1)!;
+    if (/[.,;:!?)}]/u.test(last)) {
+      value = value.slice(0, -1);
+      continue;
+    }
+    if (last === "]") {
+      const opens = (value.match(/\[/gu) ?? []).length;
+      const closes = (value.match(/\]/gu) ?? []).length;
+      if (closes > opens) {
+        value = value.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return value;
+};
+
+const canonicalHost = (hostname: string): string =>
+  hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, "")
+    .replace(/\.+$/u, "");
+
+const isValidHostLike = (host: string): boolean => {
+  if (host === "" || host.length > MAX_DNS_HOST_LENGTH || isLoopbackHost(host)) return false;
+  if (host.includes(":")) return true; // canonical IPv6 from URL parser
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/u.test(host)) return true;
+  if (!host.includes(".")) return false;
+  const labels = host.split(".");
+  if (labels.some((label) => label === "" || label.length > 63 || !/^[a-z0-9-]+$/u.test(label))) {
+    return false;
+  }
+  const tld = labels.at(-1)!;
+  if (!/^(?:[a-z]{2,}|xn--[a-z0-9-]+)$/u.test(tld)) return false;
+  return !NON_TLD_EXTENSIONS.has(tld);
+};
+
+const tryAddUrlHost = (rawUrl: string, out: Map<string, ExternalTarget>): boolean => {
+  try {
+    const parsed = new URL(trimUrlTrailing(rawUrl));
+    const host = canonicalHost(parsed.hostname);
+    if (isValidHostLike(host)) {
+      out.set(`host:${host}`, { kind: "host", value: host });
+      return true;
+    }
+  } catch {
+    // Malformed URL; ignore here so the classifier handles opaque tokens.
+  }
+  return false;
+};
+
+const extractTargetsFromToken = (
+  token: string,
+  out: Map<string, ExternalTarget>,
+  allowBareHost: boolean,
+) => {
+  const candidate =
+    token.startsWith("-") && token.includes("=") ? token.slice(token.indexOf("=") + 1) : token;
+  if (candidate === "") return;
+
+  let matchedUrl = false;
+  for (const match of candidate.matchAll(URL_PATTERN)) {
+    if (tryAddUrlHost(match[0], out)) matchedUrl = true;
+  }
+
+  for (const match of candidate.matchAll(MAILTO_PATTERN)) {
+    const email = match[1]!.toLowerCase();
+    const host = email.slice(email.indexOf("@") + 1);
+    if (
+      email.length <= MAX_EMAIL_LENGTH &&
+      !host.endsWith(".local") &&
+      !host.endsWith(".localhost")
+    ) {
+      out.set(`email:${email}`, { kind: "email", value: email });
+    }
+  }
+
+  const scp = SCP_HOST_PATTERN.exec(candidate);
+  if (scp !== null) {
+    const host = canonicalHost(scp[1]!);
+    if (isValidHostLike(host)) {
+      out.set(`host:${host}`, { kind: "host", value: host });
+    }
+    return;
+  }
+
+  if (candidate.includes("://")) return;
+
+  const atIndex = candidate.indexOf("@");
+  if (
+    atIndex !== -1 &&
+    !candidate.slice(0, atIndex).includes("/") &&
+    !RETINA_ASSET_PATTERN.test(candidate)
+  ) {
+    let matchedEmail = false;
+    for (const match of candidate.matchAll(EMAIL_PATTERN)) {
+      const email = match[1]!.toLowerCase();
+      const tld = match[2]!.toLowerCase();
+      if (email.length > MAX_EMAIL_LENGTH || NON_TLD_EXTENSIONS.has(tld)) continue;
+      out.set(`email:${email}`, { kind: "email", value: email });
+      matchedEmail = true;
+    }
+    if (matchedEmail) return;
+  }
+
+  if (
+    allowBareHost &&
+    !matchedUrl &&
+    !candidate.startsWith("/") &&
+    !candidate.startsWith("./") &&
+    !candidate.startsWith("../") &&
+    !candidate.startsWith("~") &&
+    !/^\d+$/u.test(candidate)
+  ) {
+    if (/^[^/]+:\d+:[^/]+$/u.test(candidate) || /^[^/]*:[^/]*:[^/]+:[^/]*$/u.test(candidate)) {
+      for (const segment of candidate.split(":")) {
+        if (segment === "" || /^\d+$/u.test(segment)) continue;
+        tryAddUrlHost(`http://${segment}`, out);
+      }
+      return;
+    }
+    tryAddUrlHost(`http://${candidate}`, out);
+  }
+};
+
+/**
+ * Extracts external network hosts and email addresses referenced in a command's non-text operands
+ * (ignoring literal commit messages and `echo`/`printf` text).
+ */
+export function extractExternalTargets(
+  action: ApprovalAction | undefined,
+): ReadonlyArray<ExternalTarget> {
+  if (action?.type !== "command_execution") return [];
+  const cleaned = stripUnquotedShellComments(action.input);
+  if (cleaned === undefined) return [];
+  const shellParts = commandParts(cleaned);
+  if (shellParts === undefined || shellParts.length === 0) return [];
+  const found = new Map<string, ExternalTarget>();
+  for (const shellPart of shellParts) {
+    const part = readCommandPart(cleaned, shellPart);
+    if (part === undefined) continue;
+    const program = part.name.split("/").at(-1) ?? part.name;
+    const isNetworkTool = NETWORK_PROGRAMS.has(program);
+    extractTargetsFromToken(part.name, found, false);
+    for (const token of [...part.redirects, ...part.values]) {
+      extractTargetsFromToken(token, found, false);
+    }
+    let options = true;
+    let nextArgMode: "none" | "metadata" | "header" | "non_target" | "target" = "none";
+    for (const word of part.words) {
+      if (nextArgMode !== "none") {
+        const mode = nextArgMode;
+        nextArgMode = "none";
+        if (mode === "metadata") continue;
+        if (mode === "header" && METADATA_HTTP_HEADER.test(word.trim())) continue;
+        extractTargetsFromToken(word, found, mode === "target");
+        continue;
+      }
+      if (options && word === "--") {
+        options = false;
+        continue;
+      }
+      if (options && word.startsWith("-")) {
+        if (isNetworkTool && !word.startsWith("--") && word.length >= 2) {
+          // Parse short flags (single or grouped) before checking `=` so attached URLs with
+          // query parameters like `-sehttps://a.invalid/?next=https://b.invalid` stay metadata.
+          for (let i = 1; i < word.length; i += 1) {
+            const flag = word[i]!;
+            const rest = word.slice(i + 1);
+            if (SHORT_METADATA_FLAGS.has(flag)) {
+              if (rest === "") nextArgMode = "metadata";
+              break;
+            }
+            if (SHORT_HEADER_FLAGS.has(flag)) {
+              if (rest === "") nextArgMode = "header";
+              else if (!METADATA_HTTP_HEADER.test(rest.trim())) {
+                extractTargetsFromToken(rest, found, false);
+              }
+              break;
+            }
+            if (SHORT_TARGET_FLAGS.has(flag)) {
+              if (rest === "") nextArgMode = "target";
+              else extractTargetsFromToken(rest, found, true);
+              break;
+            }
+            if (SHORT_NON_TARGET_VALUE_FLAGS.has(flag)) {
+              if (rest === "") nextArgMode = "non_target";
+              else extractTargetsFromToken(rest, found, false);
+              break;
+            }
+          }
+          continue;
+        }
+        const flagName = word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
+        if (word.includes("=")) {
+          if (isNetworkTool && METADATA_HEADER_FLAGS.has(flagName)) continue;
+          if (
+            isNetworkTool &&
+            HEADER_FLAGS.has(flagName) &&
+            METADATA_HTTP_HEADER.test(word.slice(word.indexOf("=") + 1).trim())
+          ) {
+            continue;
+          }
+          extractTargetsFromToken(word, found, isNetworkTool && TARGET_VALUE_FLAGS.has(flagName));
+        } else if (isNetworkTool && METADATA_HEADER_FLAGS.has(flagName)) {
+          nextArgMode = "metadata";
+        } else if (isNetworkTool && HEADER_FLAGS.has(flagName)) {
+          nextArgMode = "header";
+        } else if (isNetworkTool && TARGET_VALUE_FLAGS.has(flagName)) {
+          nextArgMode = "target";
+        } else if (isNetworkTool && NON_TARGET_VALUE_FLAGS.has(flagName)) {
+          nextArgMode = "non_target";
+        }
+        continue;
+      }
+      extractTargetsFromToken(word, found, isNetworkTool);
+    }
+  }
+  return [...found.values()];
+}
+
+const canonicalIpv6 = (raw: string): string | undefined => {
+  try {
+    const parsed = new URL(`http://[${raw}]`);
+    return canonicalHost(parsed.hostname);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Structurally extracts hosts and emails explicitly named in Julio's attested messages.
+ * URLs attest ONLY their parsed hostname (never userinfo, path, or query) so
+ * `https://evil.example@safe.example` cannot attest `evil.example`.
+ */
+export function collectAttestedTargets(
+  ownerTexts: ReadonlyArray<string>,
+  extraAttestedTargets: ReadonlyArray<string> = [],
+): ReadonlySet<string> {
+  const attested = new Set<string>();
+  for (const extra of extraAttestedTargets) {
+    const cleaned = canonicalHost(extra.trim());
+    if (cleaned !== "" && cleaned.length <= MAX_EMAIL_LENGTH) attested.add(cleaned);
+  }
+
+  for (const rawText of ownerTexts) {
+    let scrubbed = rawText.replace(URL_PATTERN, (match) => {
+      try {
+        const parsed = new URL(trimUrlTrailing(match));
+        const host = canonicalHost(parsed.hostname);
+        if (isValidHostLike(host)) attested.add(host);
+      } catch {
+        // Ignore unparseable URL text.
+      }
+      return " ";
+    });
+
+    scrubbed = scrubbed.replace(MAILTO_PATTERN, (_match, email: string) => {
+      const lower = email.toLowerCase();
+      if (lower.length <= MAX_EMAIL_LENGTH) attested.add(lower);
+      return " ";
+    });
+    scrubbed = scrubbed.replace(EMAIL_PATTERN, (match, email: string, tld: string) => {
+      if (NON_TLD_EXTENSIONS.has(tld.toLowerCase())) return match;
+      const lower = email.toLowerCase();
+      if (lower.length <= MAX_EMAIL_LENGTH) attested.add(lower);
+      return " ";
+    });
+
+    scrubbed = scrubbed.replace(/\[([0-9a-fA-F:]+:[0-9a-fA-F:]*)\]/gu, (_match, addr: string) => {
+      const canonical = canonicalIpv6(addr);
+      if (canonical !== undefined && isValidHostLike(canonical)) attested.add(canonical);
+      return " ";
+    });
+
+    for (const rawToken of scrubbed.split(/[\s"'<>(){},;!?/]+/u)) {
+      const trimmed = rawToken.replace(/^[.,;:!?[\]]+|[.,;:!?[\]]+$/gu, "");
+      if (trimmed === "" || trimmed.length > MAX_DNS_HOST_LENGTH + 6) continue;
+      const lower = trimmed.toLowerCase();
+      if (lower.includes(":") && !/^[a-z0-9.-]+:\d+$/u.test(lower)) {
+        const canonical = canonicalIpv6(lower);
+        if (canonical !== undefined && isValidHostLike(canonical)) attested.add(canonical);
+        continue;
+      }
+      const withoutPort = lower.replace(/:\d+$/u, "").replace(/\.+$/u, "");
+      if (isValidHostLike(withoutPort)) {
+        attested.add(withoutPort);
+      }
+    }
+  }
+  return attested;
+}
+
+/**
+ * Returns external targets referenced by `action` that do not appear in Julio's attested messages.
+ */
+export function outsideOnlyTargets(
+  action: ApprovalAction | undefined,
+  ownerTexts: ReadonlyArray<string>,
+  extraAttestedTargets: ReadonlyArray<string> = [],
+): ReadonlyArray<string> {
+  const targets = extractExternalTargets(action);
+  if (targets.length === 0) return [];
+  const attested = collectAttestedTargets(ownerTexts, extraAttestedTargets);
+  return targets.filter((target) => !attested.has(target.value)).map((target) => target.value);
+}
+
+const resolveApprovalPath = (
+  rawPath: string,
+  from: string | undefined,
+  home: string | undefined,
+): string => {
+  let absolute = rawPath.trim();
+  if (absolute === "") return from ?? "";
+  if (home !== undefined) {
+    const homePrefix = /^(?:~|\$\{?HOME\}?)(?=\/|$)/u.exec(absolute);
+    if (homePrefix !== null) absolute = home + absolute.slice(homePrefix[0].length);
+  }
+  if (!absolute.startsWith("/") && from !== undefined && from !== "") {
+    absolute = `${from}/${absolute}`;
+  }
+  if (!absolute.startsWith("/")) return absolute;
+  const parts: string[] = [];
+  for (const part of absolute.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return `/${parts.join("/")}`;
+};
+
+const cwdLineOf = (item: ApprovalItem | undefined): string | undefined =>
+  item?.prompt
+    ?.split("\n")
+    .find((line) => line.startsWith("cwd "))
+    ?.slice(4)
+    .trim();
+
+const unquotePatchPath = (token: string): string => {
+  const trimmed = token.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replace(/\\(["\\])/gu, "$1");
+  }
+  return trimmed;
+};
+
+const normalizeDiffHeaderPath = (
+  rawToken: string,
+  prefix: "a/" | "b/",
+  workspace: string | undefined,
+  home: string | undefined,
+): string => {
+  const unquoted = unquotePatchPath(rawToken);
+  if (unquoted === "/dev/null") return "/dev/null";
+  const withoutPrefix = unquoted.startsWith(prefix) ? unquoted.slice(prefix.length) : unquoted;
+  return resolveApprovalPath(withoutPrefix, workspace, home);
+};
+
+const splitGitDiffTokens = (rest: string): readonly [string, string] | undefined => {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < rest.length && tokens.length < 2) {
+    while (i < rest.length && rest[i] === " ") i += 1;
+    if (i >= rest.length) break;
+    if (rest[i] === '"') {
+      let end = i + 1;
+      while (end < rest.length) {
+        if (rest[end] === "\\") {
+          end += 2;
+          continue;
+        }
+        if (rest[end] === '"') {
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      tokens.push(rest.slice(i, end));
+      i = end;
+    } else {
+      let end = i;
+      while (end < rest.length && rest[end] !== " ") end += 1;
+      tokens.push(rest.slice(i, end));
+      i = end;
+    }
+  }
+  return tokens.length === 2 ? [tokens[0]!, tokens[1]!] : undefined;
+};
+
+/** Normalizes multi-file unified diffs so equivalent patches with reordered files or relative path headers match. */
+const normalizeUnifiedDiff = (
+  diffStr: string,
+  workspace: string | undefined,
+  home: string | undefined,
+): string => {
+  if (diffStr === "") return "";
+  const sections = diffStr.split(/^(?=diff --git )/mu).filter((section) => section !== "");
+  const normalizedSections = sections.map((section) => {
+    const lines = section.replace(/\n+$/u, "").split("\n");
+    const out: string[] = [];
+    let inHunk = false;
+    for (const line of lines) {
+      if (line.startsWith("@@ ")) {
+        inHunk = true;
+        out.push(line);
+        continue;
+      }
+      if (!inHunk) {
+        if (line.startsWith("diff --git ")) {
+          const pair = splitGitDiffTokens(line.slice("diff --git ".length));
+          if (pair !== undefined) {
+            out.push(
+              `diff --git ${normalizeDiffHeaderPath(pair[0], "a/", workspace, home)} ${normalizeDiffHeaderPath(pair[1], "b/", workspace, home)}`,
+            );
+            continue;
+          }
+        } else if (line.startsWith("--- ")) {
+          out.push(`--- ${normalizeDiffHeaderPath(line.slice(4), "a/", workspace, home)}`);
+          continue;
+        } else if (line.startsWith("+++ ")) {
+          out.push(`+++ ${normalizeDiffHeaderPath(line.slice(4), "b/", workspace, home)}`);
+          continue;
+        }
+      }
+      out.push(line);
+    }
+    return out.join("\n");
+  });
+  return normalizedSections.sort().join("\n");
+};
+
+/** Normalizes shell formatting separators (`\n`, `;`, trailing `;`) while preserving control-flow operators (`&&`, `||`, `|`, `&`, `(`, `)`). */
+const canonicalShellSeparator = (
+  raw: string | undefined,
+  isLastPart: boolean,
+): string | undefined => {
+  if (raw === undefined) return undefined;
+  let value = raw
+    // Formatting line breaks immediately after control operators or open parens are no-ops.
+    .replace(/(&&|\|\||[|;&(])\n+/gu, "$1")
+    // Sequential command breaks (`\n`, `;\n`, `;;` not possible here) normalize to `;`.
+    .replace(/[;\n]+/gu, ";")
+    // `(cmd;)` and `(cmd\n)` equal `(cmd)`.
+    .replace(/;\)/gu, ")");
+  if (isLastPart) value = value.replace(/;+$/u, "");
+  return value === "" ? undefined : value;
+};
+
+/** Normalizes leading prefix punctuation (dropping formatting newlines/semicolons while keeping `(`). */
+const canonicalShellPrefix = (raw: string | undefined): string | undefined => {
+  if (raw === undefined) return undefined;
+  const value = raw.replace(/[;\n]+/gu, "");
+  return value === "" ? undefined : value;
+};
+
+/**
+ * Produces a stable normalized fingerprint for an approval action so retrying a previously declined
+ * or cancelled action on the same worker cannot slip past via shell comments, whitespace, or
+ * equivalent relative cwd paths, while distinct patches to the same file remain distinct.
+ */
+export function normalizeApprovalActionFingerprint(
+  kind: string,
+  action: ApprovalAction | undefined,
+  item: ApprovalItem | undefined,
+  context: { readonly workspace?: string | undefined; readonly home?: string | undefined } = {},
+): string | undefined {
+  const normalizedWorkspace =
+    context.workspace === undefined
+      ? undefined
+      : resolveApprovalPath(context.workspace, undefined, context.home);
+  if (action?.type === "command_execution") {
+    const rawCwd = cwdLineOf(item);
+    const cwd =
+      rawCwd !== undefined
+        ? resolveApprovalPath(rawCwd, normalizedWorkspace, context.home)
+        : (normalizedWorkspace ?? "");
+    const cleaned = stripUnquotedShellComments(action.input);
+    const parts = cleaned === undefined ? undefined : commandParts(cleaned);
+    if (parts !== undefined && parts.length > 0) {
+      const normalized = parts
+        .map((part, index) => {
+          const prefix = canonicalShellPrefix(part.prefix);
+          const separator = canonicalShellSeparator(part.separator, index === parts.length - 1);
+          return [
+            ...(prefix === undefined ? [] : [`P:${prefix}`]),
+            ...part.args.map((word) => `A:${word.canonical}`),
+            ...part.redirects.map(
+              (redirect) => `R:${redirect.operator ?? ">"}:${redirect.canonical}`,
+            ),
+            ...(separator === undefined ? [] : [`S:${separator}`]),
+          ].join("\0");
+        })
+        .join("\n");
+      return `command:${cwd}\n${normalized}`;
+    }
+    const raw = action.input.trim().replace(/\s+/gu, " ");
+    return raw === "" ? undefined : `command-raw:${cwd}\n${raw}`;
+  }
+  if (action?.type === "file_change") {
+    const changes = action.changes ?? [];
+    if (changes.length === 0) return undefined;
+    const normalized = changes
+      .map((change) => {
+        const path = resolveApprovalPath(change.path, normalizedWorkspace, context.home);
+        const oldPath =
+          change.oldPath === undefined
+            ? ""
+            : resolveApprovalPath(change.oldPath, normalizedWorkspace, context.home);
+        return `${change.operation}:${oldPath}->${path}`;
+      })
+      .sort()
+      .join("\n");
+    const normalizedDiff = normalizeUnifiedDiff(
+      action.diffStr ?? "",
+      normalizedWorkspace,
+      context.home,
+    );
+    return `file-change:${normalized}\0${normalizedDiff}\0${action.oldStr ?? ""}\0${action.newStr ?? ""}`;
+  }
+  const prompt = item?.prompt?.trim().replace(/\s+/gu, " ");
+  return prompt === undefined || prompt === "" ? undefined : `prompt:${kind}:${prompt}`;
+}
+
+function repeatsDeniedAction(
+  fingerprint: string | undefined,
+  deniedFingerprints: ReadonlySet<string>,
+): boolean {
+  return fingerprint !== undefined && deniedFingerprints.has(fingerprint);
+}
+
+export interface ApprovalTaintResult {
+  readonly escalate: boolean;
+  readonly reason?: string;
+  readonly outsideOnlyTargets: ReadonlyArray<string>;
+}
+
+/**
+ * Fail-closed taint check applied only after `classifyBotApproval` returns `bot`. It can only
+ * downgrade `bot` to `julio`, never widen `julio`/`person` or bypass `credentialFloor.ts`.
+ */
+export function evaluateApprovalTaint(input: {
+  readonly kind: string;
+  readonly action: ApprovalAction | undefined;
+  readonly item: ApprovalItem | undefined;
+  readonly workspace?: string | undefined;
+  readonly home?: string | undefined;
+  readonly deniedFingerprints: ReadonlySet<string>;
+  readonly ownerTexts: ReadonlyArray<string>;
+  readonly extraAttestedTargets?: ReadonlyArray<string> | undefined;
+}): ApprovalTaintResult {
+  const outside = outsideOnlyTargets(
+    input.action,
+    input.ownerTexts,
+    input.extraAttestedTargets ?? [],
+  );
+  const fingerprint = normalizeApprovalActionFingerprint(input.kind, input.action, input.item, {
+    workspace: input.workspace,
+    home: input.home,
+  });
+  if (repeatsDeniedAction(fingerprint, input.deniedFingerprints)) {
+    return {
+      escalate: true,
+      reason:
+        "A previous approval for this exact action was already declined on this worker; only Julio can accept a retry.",
+      outsideOnlyTargets: outside,
+    };
+  }
+  if (outside.length > 0) {
+    return {
+      escalate: true,
+      reason: `It reaches external targets not named in Julio's messages: ${outside.join(", ")}.`,
+      outsideOnlyTargets: outside,
+    };
+  }
+  return { escalate: false, outsideOnlyTargets: [] };
+}

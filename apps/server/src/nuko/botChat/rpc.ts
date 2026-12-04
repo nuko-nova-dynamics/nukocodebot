@@ -12,6 +12,9 @@ import {
   type NukoMessageSeenInput,
   type NukoMemoryUndoInput,
   type NukoOpenWorkDismissInput,
+  type NukoProactiveProposalDecideInput,
+  type NukoProactiveProposalGetInput,
+  type NukoProactiveProposalsListInput,
   type NukoProposalDecideInput,
   type NukoSidebarLayout,
 } from "@t3tools/contracts";
@@ -25,6 +28,7 @@ import { BotService } from "../../bots/BotService.ts";
 import { NukoOtherMachines } from "../botTools/otherMachines.ts";
 import { NukoBotToolsService } from "../botTools/tag.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
+import { ProposalService } from "../proposals/ProposalService.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
 /** The other-machines service, which only the routes get, for each connection's handlers. */
@@ -44,6 +48,7 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
   // Optional, so servers and tests built without it still serve every other RPC.
   const service = yield* Effect.serviceOption(NukoBotChat);
   const openWork = yield* Effect.serviceOption(OpenWork);
+  const proposals = yield* Effect.serviceOption(ProposalService);
   const bots = yield* Effect.serviceOption(BotService);
   const botTools = yield* Effect.serviceOption(NukoBotToolsService);
   const otherMachines = yield* Effect.serviceOption(NukoOtherMachines);
@@ -80,6 +85,78 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
       Option.isNone(service) ? Stream.fail(unavailable) : service.value.subscribe(input.threadId),
     [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: (input: NukoProposalDecideInput) =>
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.decide(input),
+    [NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals]: (input: NukoProactiveProposalsListInput) =>
+      Option.isNone(proposals)
+        ? Stream.succeed({ proposals: [], truncated: false })
+        : proposals.value.subscribe(input.threadId, input.includeDecided === true).pipe(
+            Stream.map((page) => ({
+              proposals: page.proposals.map((row) => ({
+                proposalId: row.proposalId,
+                dedupKey: row.dedupKey,
+                title: row.title,
+                rationale: row.rationale,
+                proposedAction: row.proposedAction,
+                state: row.state,
+                createdAt: row.createdAt,
+                decidedAt: row.decidedAt,
+              })),
+              truncated: page.truncated,
+            })),
+            Stream.mapError((error) => new NukoBotChatError({ message: error.message })),
+          ),
+    [NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal]: (input: NukoProactiveProposalGetInput) =>
+      Option.isNone(proposals)
+        ? Effect.succeed({ proposal: null })
+        : proposals.value.get(input.threadId, input.proposalId).pipe(
+            Effect.map((row) => ({
+              proposal:
+                row === null
+                  ? null
+                  : {
+                      proposalId: row.proposalId,
+                      dedupKey: row.dedupKey,
+                      title: row.title,
+                      rationale: row.rationale,
+                      proposedAction: row.proposedAction,
+                      state: row.state,
+                      createdAt: row.createdAt,
+                      decidedAt: row.decidedAt,
+                    },
+            })),
+            Effect.mapError((error) => new NukoBotChatError({ message: error.message })),
+          ),
+    [NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]: (input: NukoProactiveProposalDecideInput) =>
+      Option.isNone(proposals)
+        ? Effect.fail(new NukoBotChatError({ message: "This server has no proactive proposals." }))
+        : (Option.isNone(bots) ? Effect.succeed(true) : bots.value.isBot(input.threadId)).pipe(
+            Effect.flatMap((isBot) =>
+              isBot
+                ? (input.decision === "accept"
+                    ? proposals.value.accept(input.threadId, input.proposalId)
+                    : proposals.value.dismiss(input.threadId, input.proposalId)
+                  ).pipe(
+                    Effect.map((result) => ({
+                      proposalId: result.proposalId,
+                      state:
+                        input.decision === "accept"
+                          ? ("accepted" as const)
+                          : ("dismissed" as const),
+                      proposals: result.proposals.map((row) => ({
+                        proposalId: row.proposalId,
+                        dedupKey: row.dedupKey,
+                        title: row.title,
+                        rationale: row.rationale,
+                        proposedAction: row.proposedAction,
+                        state: row.state,
+                        createdAt: row.createdAt,
+                        decidedAt: row.decidedAt,
+                      })),
+                    })),
+                    Effect.mapError((error) => new NukoBotChatError({ message: error.message })),
+                  )
+                : Effect.fail(new NukoBotChatError({ message: "That thread is not a Bot." })),
+            ),
+          ),
     [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: (input: NukoMemoryUndoInput) =>
       Option.isNone(service) ? Effect.fail(unavailable) : service.value.undo(input),
     [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: (input: NukoOpenWorkDismissInput) =>

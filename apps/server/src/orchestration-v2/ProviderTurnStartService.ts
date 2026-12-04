@@ -77,7 +77,7 @@ import {
 } from "./ContextHandoffDelivery.ts";
 import { prepareStandbyDelivery } from "../nuko/standby/handBackDelivery.ts"; // nuko:
 import { recentMessagesBefore } from "../nuko/memory/recentMessages.ts"; // nuko:
-import { nukoTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoPrepareTurnPrompt } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { nukoDrainBotCalls } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
@@ -1409,13 +1409,19 @@ export const layer: Layer.Layer<
         run.modelSelection,
         providerSessions.isLive(providerSessionId),
       );
-      const userText = yield* nukoTurnPrompt(
+      const {
+        text: userText,
+        hasStandingIntents: nukoHasStandingIntents,
+        onTurnAccepted: nukoTurnAccepted,
+        onTurnDropped: nukoTurnDropped,
+      } = yield* nukoPrepareTurnPrompt(
         projection.thread,
         plainCommand,
         providerMessage,
         recentMessagesBefore(sql, projection.thread.id, providerMessage.id),
         promptText,
         nukoToolsNote,
+        sql,
       ); // nuko:
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
@@ -2694,6 +2700,7 @@ export const layer: Layer.Layer<
               yield* Effect.forEach(
                 [
                   delivery.delivered,
+                  ...(turnInput.resume && !prompted ? [] : [nukoTurnAccepted]), // nuko: commit standing intent fires only after provider accepts prompted turn
                   ...(sideChatContext === "" ||
                   sideChatHandoff === undefined ||
                   nativeThreadId == null
@@ -2843,8 +2850,10 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = standbyDelivery.session(session, carriesPendingContext, () =>
-        makeDeliverySession(session, startWithHandoffs),
+      const deliverySession = standbyDelivery.session(
+        session,
+        carriesPendingContext || nukoHasStandingIntents,
+        () => makeDeliverySession(session, startWithHandoffs),
       ); // nuko:
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
@@ -2887,8 +2896,9 @@ export const layer: Layer.Layer<
         hasWorkspaceMoved: runControls.hasWorkspaceMoved,
         loadDroppedInlineHandoffs: () =>
           inlineDeliveryLock.withPermits(1)(
-            Effect.sync(() => {
+            Effect.gen(function* () {
               promptDroppedOnTerminal = true;
+              yield* nukoTurnDropped; // nuko: restore standing intent fire if provider dropped the prompt
               return inlineDeliveredHandoffs;
             }),
           ),

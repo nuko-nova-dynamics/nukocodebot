@@ -22537,6 +22537,12 @@
   "41b680486d9a3d52": "A rule for every Bot: Update also saves it to shared memory.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Update",
+  "1c8ead535ab5d4ef": "That did not go through, or its result is unknown. It shows here once Nuko answers again.",
+  "0d520df40c9252a9": "Accept",
+  "68965c391101effe": "Dismiss",
+  "c063e1b40127540e": "Accepted.",
+  "c3a3d14746c44590": "Dismissed. This suggestion will not be proposed again.",
+  "a68459ba97a35dbb": "Withdrawn.",
   "870af6b844cabc9f": [
     "Asked ",
     {

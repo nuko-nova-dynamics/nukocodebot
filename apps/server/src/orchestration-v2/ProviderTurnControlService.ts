@@ -16,11 +16,17 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
-import { nukoObserveSteered } from "../nuko/memory/turnMemory.ts"; // nuko:
+import {
+  nukoBeginDeferredSteerCommit,
+  nukoDropPendingSteerCommit,
+  nukoFinishDeferredSteerOffer,
+  nukoPrepareSteerPrompt,
+} from "../nuko/memory/turnMemory.ts"; // nuko:
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -126,6 +132,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient); // nuko:
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -449,11 +456,33 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
-          yield* nukoObserveSteered(projections, input.threadId, message); // nuko:
+          const nukoSteer = yield* nukoPrepareSteerPrompt(
+            projections,
+            input.threadId,
+            message,
+            withMessageSenderNote(
+              message,
+              projectComposerContextForProvider({
+                text: message.text,
+                records: message.context?.records ?? [],
+              }),
+            ),
+            Option.getOrUndefined(sqlOption),
+          ); // nuko:
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
           );
+          const deferNukoSteerCommit =
+            nukoSteer.hasStandingIntents && loaded.providerThread.driver === "claudeAgent"; // nuko:
+          if (deferNukoSteerCommit) {
+            yield* nukoBeginDeferredSteerCommit(
+              input.threadId,
+              message.id,
+              nukoSteer.onSteerAccepted,
+              nukoSteer.onSteerCancelled,
+            );
+          }
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -466,13 +495,7 @@ export const layer: Layer.Layer<
               ...(appContext.length === 0 ? {} : { appContext }),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
-                  message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
-                ),
+                text: nukoSteer.text,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
@@ -485,6 +508,16 @@ export const layer: Layer.Layer<
               },
             })
             .pipe(
+              Effect.tap(() =>
+                deferNukoSteerCommit
+                  ? nukoFinishDeferredSteerOffer(input.threadId, message.id)
+                  : nukoSteer.onSteerAccepted,
+              ), // nuko: commit standing intent fires only after provider acknowledges steer
+              Effect.onError(() =>
+                deferNukoSteerCommit
+                  ? nukoDropPendingSteerCommit(input.threadId, message.id)
+                  : nukoSteer.onSteerCancelled,
+              ),
               Effect.catchTags({
                 ProviderAdapterSteerDeclinedError: (cause) =>
                   Effect.fail(

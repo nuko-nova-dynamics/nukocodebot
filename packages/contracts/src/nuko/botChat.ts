@@ -7,7 +7,13 @@ import {
   AuthProvidersManageScope,
   EnvironmentAuthorizationError,
 } from "../auth.ts";
-import { IsoDateTime, ScheduledTaskId, ThreadId, TurnItemId } from "../baseSchemas.ts";
+import {
+  IsoDateTime,
+  ScheduledTaskId,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TurnItemId,
+} from "../baseSchemas.ts";
 import { BOT_FILE_MAX_CHARS } from "../bots.ts";
 import {
   NukoBotSecretAddInput,
@@ -72,6 +78,15 @@ export const NukoBotChatEvent = Schema.Union([
     forAllBots: Schema.optional(Schema.Boolean),
     /** A change to Julio's voice profile, which every Bot reads, instead of the Bot's instructions. */
     target: Schema.optional(Schema.Literal("voice")),
+  }),
+  /** A proactive suggestion the Bot queued for Julio's Accept or Dismiss. */
+  Schema.Struct({
+    kind: Schema.Literal("proactive_proposal"),
+    proposalId: TrimmedNonEmptyString,
+    dedupKey: Line,
+    title: Line,
+    rationale: Schema.String.check(Schema.isMaxLength(600)),
+    proposedAction: Schema.String.check(Schema.isMaxLength(500)),
   }),
 ]);
 export type NukoBotChatEvent = typeof NukoBotChatEvent.Type;
@@ -233,6 +248,37 @@ export function compareNukoSidebarLayouts(a: NukoSidebarLayout, b: NukoSidebarLa
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+export const NukoProactiveProposal = Schema.Struct({
+  proposalId: Schema.String,
+  dedupKey: Schema.String,
+  title: Schema.String,
+  rationale: Schema.String,
+  proposedAction: Schema.String,
+  state: Schema.Literals(["pending", "accepted", "dismissed", "withdrawn"]),
+  createdAt: Schema.String,
+  decidedAt: Schema.NullOr(Schema.String),
+});
+export type NukoProactiveProposal = typeof NukoProactiveProposal.Type;
+
+export const NukoProactiveProposalsListInput = Schema.Struct({
+  threadId: ThreadId,
+  includeDecided: Schema.optional(Schema.Boolean),
+});
+export type NukoProactiveProposalsListInput = typeof NukoProactiveProposalsListInput.Type;
+
+export const NukoProactiveProposalGetInput = Schema.Struct({
+  threadId: ThreadId,
+  proposalId: TrimmedNonEmptyString,
+});
+export type NukoProactiveProposalGetInput = typeof NukoProactiveProposalGetInput.Type;
+
+export const NukoProactiveProposalDecideInput = Schema.Struct({
+  threadId: ThreadId,
+  proposalId: TrimmedNonEmptyString,
+  decision: Schema.Literals(["accept", "dismiss"]),
+});
+export type NukoProactiveProposalDecideInput = typeof NukoProactiveProposalDecideInput.Type;
+
 export class NukoBotChatError extends Schema.TaggedError<NukoBotChatError>()("NukoBotChatError", {
   message: Schema.String,
 }) {}
@@ -240,6 +286,9 @@ export class NukoBotChatError extends Schema.TaggedError<NukoBotChatError>()("Nu
 export const NUKO_BOT_CHAT_WS_METHODS = {
   subscribe: "nuko.botChat.subscribe",
   decideProposal: "nuko.botChat.decideProposal",
+  listProactiveProposals: "nuko.botChat.listProactiveProposals",
+  getProactiveProposal: "nuko.botChat.getProactiveProposal",
+  decideProactiveProposal: "nuko.botChat.decideProactiveProposal",
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
   recordSeen: "nuko.botChat.recordSeen",
@@ -266,6 +315,31 @@ export const NUKO_BOT_CHAT_RPCS = [
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.decideProposal, {
     payload: NukoProposalDecideInput,
     success: NukoInstructionsProposal,
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals, {
+    payload: NukoProactiveProposalsListInput,
+    success: Schema.Struct({
+      proposals: Schema.Array(NukoProactiveProposal),
+      truncated: Schema.Boolean,
+    }),
+    error,
+    stream: true,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal, {
+    payload: NukoProactiveProposalGetInput,
+    success: Schema.Struct({
+      proposal: Schema.NullOr(NukoProactiveProposal),
+    }),
+    error,
+  }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal, {
+    payload: NukoProactiveProposalDecideInput,
+    success: Schema.Struct({
+      proposals: Schema.Array(NukoProactiveProposal),
+      proposalId: Schema.String,
+      state: Schema.Literals(["accepted", "dismissed"]),
+    }),
     error,
   }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.undoMemory, {
@@ -337,6 +411,7 @@ export const NUKO_BOT_CHAT_RPCS = [
 
 export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
   // Anyone who can read the chat can say they saw it.
@@ -349,6 +424,8 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
 
 export const NUKO_BOT_CHAT_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.subscribe]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals]: AuthOrchestrationReadScope,
+  [NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.inspectTools]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.workerTools]: AuthOrchestrationReadScope,
@@ -361,6 +438,9 @@ export const NUKO_BOT_CHAT_RPC_SCOPES = {
 export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.subscribe]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.decideProposal]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: "nukoBotChat",

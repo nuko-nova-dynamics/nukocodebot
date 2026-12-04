@@ -4,7 +4,13 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 
-import { commandParts, readCommandPart } from "./approvalCommand.ts";
+import {
+  commandParts,
+  parseCurlShortHeaderOption,
+  readCommandPart,
+  SAFE_HTTP_METADATA_HEADER,
+  stripUnquotedShellComments,
+} from "./approvalCommand.ts";
 import { credentialFloorMatch, namesCredentialFile } from "./credentialFloor.ts";
 
 export { commandWords } from "./approvalCommand.ts";
@@ -278,12 +284,14 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       );
     const cwd = cwdLine === undefined ? workspace : resolvePath(cwdLine, workspace, facts.home);
     if (cwd === undefined) return julio("Its working directory cannot be placed.");
-    const shellParts = commandParts(action.input);
+    const strippedInput = stripUnquotedShellComments(action.input);
+    if (strippedInput === undefined) return julio("Its command cannot be read reliably.");
+    const shellParts = commandParts(strippedInput);
     if (shellParts === undefined || shellParts.length === 0)
       return julio("Its command cannot be read reliably.");
     const parts = [];
     for (const shellPart of shellParts) {
-      const part = readCommandPart(action.input, shellPart);
+      const part = readCommandPart(strippedInput, shellPart);
       if (part === undefined) return julio("Its command cannot be read reliably.");
       parts.push(part);
     }
@@ -291,10 +299,10 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
     let cursor = 0;
     const commandChunks = [];
     for (const { start, end } of parts.flatMap((part) => part.text)) {
-      commandChunks.push(action.input.slice(cursor, start), " ".repeat(end - start));
+      commandChunks.push(strippedInput.slice(cursor, start), " ".repeat(end - start));
       cursor = end;
     }
-    commandChunks.push(action.input.slice(cursor));
+    commandChunks.push(strippedInput.slice(cursor));
     const commandText = commandChunks.join("");
     const matched =
       floor([commandText, prompt]) ??
@@ -335,7 +343,8 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
       const operands = [];
       const flags = [];
       let options = true;
-      for (const word of args) {
+      for (let i = 0; i < args.length; i += 1) {
+        const word = args[i]!;
         if (options && word === "--") {
           options = false;
           continue;
@@ -343,7 +352,29 @@ export function classifyBotApproval(facts: BotApprovalFacts): BotApprovalVerdict
         let path = word;
         if (options && word.startsWith("-")) {
           flags.push(word);
+          if (program === "curl" || program === "wget") {
+            const shortHeader =
+              program === "curl"
+                ? parseCurlShortHeaderOption(word)
+                : ({ kind: "none", consumesNext: false } as const);
+            const isSeparateHeaderFlag = word === "--header" || shortHeader.kind === "next";
+            if (isSeparateHeaderFlag && SAFE_HTTP_METADATA_HEADER.test(args[i + 1] ?? "")) {
+              i += 1;
+              continue;
+            }
+            const attachedHeader = word.startsWith("--header=")
+              ? word.slice("--header=".length)
+              : shortHeader.kind === "attached"
+                ? shortHeader.value
+                : undefined;
+            if (attachedHeader !== undefined && SAFE_HTTP_METADATA_HEADER.test(attachedHeader)) {
+              continue;
+            }
+          }
           if (!/[/=]/u.test(word)) continue;
+          if (program === "curl" && /^-[A-Za-z]*[eA][a-z][a-z0-9+.-]*:\/\/.+$/iu.test(word)) {
+            continue;
+          }
           const value = optionPath(program, word);
           if (value === undefined)
             return julio("It has an option whose path the server cannot place.");
