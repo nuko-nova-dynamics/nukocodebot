@@ -1042,7 +1042,7 @@ describe("CursorAdapterV2", () => {
         deletedAt: null,
       };
       // Each run fails; Cursor keeps its prompt only when the run checkpointed.
-      const runTurn = (ordinal: number, kept: boolean) =>
+      const runTurn = (ordinal: number, kept: boolean, text = `Message ${ordinal}`) =>
         Effect.gen(function* () {
           if (kept) checkpointedRuns.add(`native-cursor-bot-rules-run-${ordinal}`);
           yield* runtime.startTurn({
@@ -1060,7 +1060,7 @@ describe("CursorAdapterV2", () => {
               messageId: MessageId.make(`cursor-bot-rules-message-${ordinal}`),
               createdBy: "user",
               creationSource: "web",
-              text: `Message ${ordinal}`,
+              text,
               attachments: [],
             },
             nukoSessionInstructions: rules,
@@ -1076,6 +1076,9 @@ describe("CursorAdapterV2", () => {
       assert.isTrue(yield* runTurn(2, true), "Cursor dropped the first one with the rules");
       assert.isFalse(yield* runTurn(3, false), "the kept second message holds them");
       assert.isFalse(yield* runTurn(4, true), "the dropped third message did not carry them");
+      // A /compress whose summary never lands leaves the history, rules included, in place.
+      assert.isFalse(yield* runTurn(5, false, "/compress"));
+      assert.isFalse(yield* runTurn(6, true), "the failed /compress kept the rules");
     }).pipe(
       Effect.scoped,
       Effect.provide(

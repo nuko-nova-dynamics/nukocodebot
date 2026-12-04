@@ -93,7 +93,12 @@ export function t3AcpPromptWithInstructions(input: {
   readonly previousState?: T3AcpInstructionState;
 }): string {
   // Native slash commands must remain at the start of the prompt.
-  if (input.prompt.trimStart().startsWith("/")) return input.prompt;
+  if (input.prompt.trimStart().startsWith("/"))
+    // nuko: a Bot's rules not yet sent follow the command as its arguments.
+    return input.state.nukoSessionInstructions === undefined ||
+      input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions
+      ? input.prompt
+      : `${input.prompt}\n\n${input.state.nukoSessionInstructions}`;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&

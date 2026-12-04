@@ -3265,9 +3265,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
                 runtime: compacted ? undefined : delivered.runtime,
                 // nuko: a conversation this process has not told yet gets the Bot's rules once more.
-                nukoRules:
-                  !compacted &&
-                  (delivered.nukoRules === true || turnInput.nukoSessionInstructions !== undefined),
+                // A /compress keeps them until its summary lands (summary-completed resets `told`).
+                nukoRules: compacted
+                  ? delivered.nukoRules === true
+                  : delivered.nukoRules === true || turnInput.nukoSessionInstructions !== undefined,
               });
             }
             if (!compacted && resume !== "native") {

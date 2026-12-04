@@ -7220,8 +7220,8 @@ describe("PiAdapterV2", () => {
         runtimePolicy,
       });
       const path = fake.lastSpawn().env[T3_PI_SESSION_INSTRUCTIONS_ENV];
-      assert.isString(path);
-      assert.isFalse(yield* fileSystem.exists(path!));
+      if (typeof path !== "string") return assert.fail("Pi started without a rules file path.");
+      assert.isFalse(yield* fileSystem.exists(path));
 
       // A skill expands only when it leads the prompt, so the rules must not follow its words.
       const text = "/skill:triage inbox";
@@ -7238,7 +7238,7 @@ describe("PiAdapterV2", () => {
         rules,
       );
       assert.equal((yield* fake.takeRequest("prompt"))["message"], text);
-      assert.equal(yield* fileSystem.readFileString(path!), rules);
+      assert.equal(yield* fileSystem.readFileString(path), rules);
       yield* fake.emit({ type: "agent_start" });
       yield* fake.emit({ type: "agent_settled" });
       yield* fake.takeRequest("get_state");
@@ -7246,7 +7246,7 @@ describe("PiAdapterV2", () => {
 
       yield* startTurn(runtime, providerThread, "default", [], "Plain thread", undefined, 2);
       assert.equal((yield* fake.takeRequest("prompt"))["message"], "Plain thread");
-      assert.isFalse(yield* fileSystem.exists(path!));
+      assert.isFalse(yield* fileSystem.exists(path));
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

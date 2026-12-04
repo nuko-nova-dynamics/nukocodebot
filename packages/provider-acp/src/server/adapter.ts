@@ -10725,7 +10725,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           return {
             prompt,
-            instructionState: text === messageText ? undefined : instructionState,
+            // nuko: a slash command carries at most a Bot's rules, so T3's notes are still unsent.
+            instructionState:
+              isNativeSlashCommand || text === messageText ? undefined : instructionState,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
             appContextEntries,
             compactionMarker,

@@ -149,6 +149,15 @@ describe("T3 device instructions", () => {
     });
     assert.include(planned, "interaction mode: Plan");
     assert.notInclude(planned, rules);
+    // A slash command must lead, so unsent rules follow it as its arguments.
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "/review staged", state }),
+      `/review staged\n\n${rules}`,
+    );
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "/review staged", state, previousState: state }),
+      "/review staged",
+    );
 
     // Cursor tracks the rules apart from its orchestration text.
     const told = (orchestrationDelivered: boolean, nukoSessionInstructionsDelivered: boolean) =>
