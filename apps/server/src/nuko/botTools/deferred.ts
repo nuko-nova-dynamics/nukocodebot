@@ -62,10 +62,15 @@ type Dispatch<E> = (
 
 /** Why the save refused the names for good; undefined when the Bot is busy or the save failed. */
 const refusedForGood = (error: unknown) => {
-  const cause =
-    typeof error === "object" && error !== null && "cause" in error ? error.cause : undefined;
-  return typeof cause === "string" && cause.startsWith(NUKO_TOOLS_CHANGE_REFUSED)
-    ? cause.slice(NUKO_TOOLS_CHANGE_REFUSED.length)
+  if (typeof error !== "object" || error === null) return undefined;
+  const text =
+    "cause" in error && typeof error.cause === "string"
+      ? error.cause
+      : "detail" in error && typeof error.detail === "string"
+        ? error.detail
+        : undefined;
+  return text !== undefined && text.startsWith(NUKO_TOOLS_CHANGE_REFUSED)
+    ? text.slice(NUKO_TOOLS_CHANGE_REFUSED.length)
     : undefined;
 };
 

@@ -97,6 +97,7 @@ import {
   nukoNewToolNotices,
   nukoPlaceBotTools,
   nukoProjectServerChoices,
+  nukoSkillLinkFolderKey,
   nukoUnavailableToolsNote,
 } from "./resolve.ts";
 
@@ -621,18 +622,36 @@ export const layer = Layer.effect(
       }
       yield* fileSystem.makeDirectory(skillsDir, { recursive: true });
       const existing = yield* fileSystem.readDirectory(skillsDir);
+      const existingSet = new Set(existing);
+      const kept = new Set<string>();
       for (const name of existing) {
+        const entryPath = path.join(skillsDir, name);
         const target = yield* fileSystem
-          .readLink(path.join(skillsDir, name))
+          .readLink(entryPath)
           .pipe(Effect.orElseSucceed(() => undefined));
-        const wanted = links.find((link) => link.folder === name);
-        if (wanted === undefined || wanted.target !== target)
-          yield* fileSystem.remove(path.join(skillsDir, name), { recursive: true });
+        const key = nukoSkillLinkFolderKey(name);
+        const wanted = links.find((link) => nukoSkillLinkFolderKey(link.folder) === key);
+        const matchesWanted =
+          wanted !== undefined &&
+          wanted.target === target &&
+          !kept.has(key) &&
+          wanted.folder.normalize("NFC") === name.normalize("NFC") &&
+          (wanted.folder === name ||
+            (!existingSet.has(wanted.folder) &&
+              (yield* fileSystem
+                .readLink(path.join(skillsDir, wanted.folder))
+                .pipe(Effect.orElseSucceed(() => undefined))) === wanted.target));
+        if (matchesWanted) {
+          kept.add(key);
+        } else {
+          yield* fileSystem.remove(entryPath, { recursive: true });
+        }
       }
       for (const link of links) {
-        const at = path.join(skillsDir, link.folder);
-        const present = yield* fileSystem.exists(at);
-        if (!present) yield* fileSystem.symlink(link.target, at);
+        const key = nukoSkillLinkFolderKey(link.folder);
+        if (kept.has(key)) continue;
+        kept.add(key);
+        yield* fileSystem.symlink(link.target, path.join(skillsDir, link.folder));
       }
       return root;
     });
@@ -1046,10 +1065,12 @@ export const layer = Layer.effect(
         const keptServers = new Map(
           (kept?.unreported ?? [])
             .filter((check) => check.kind === "mcpServer")
-            .map((check) => [check.name, check]),
+            .map((check) => [encodeKey([check.name, check.from ?? null]), check]),
         );
         const unreported = prepared.unreported.map((check) =>
-          check.kind === "mcpServer" ? (keptServers.get(check.name) ?? check) : check,
+          check.kind === "mcpServer"
+            ? (keptServers.get(encodeKey([check.name, check.from ?? null])) ?? check)
+            : check,
         );
         const current = nukoApplyServerReports(
           unreported,
@@ -1172,12 +1193,26 @@ export const layer = Layer.effect(
     ) =>
       Effect.suspend(() => {
         // Only a Bot's session opens through `sessionTools`, so other threads keep nothing here.
-        if (!opened.has(threadId)) return Effect.void;
-        const from = opened
-          .get(threadId)
-          ?.unreported.find(
-            (check) => check.kind === "mcpServer" && check.name === report.server,
-          )?.from;
+        const open = opened.get(threadId);
+        if (open === undefined) return Effect.void;
+        // Take the source from the pick that actually launched (a ready session server over a
+        // provider-loaded one, never an earlier missing pick with the same name).
+        const launched =
+          open.unreported.find(
+            (check) =>
+              check.kind === "mcpServer" &&
+              check.name === report.server &&
+              check.status === "ready" &&
+              check.arrives === "session",
+          ) ??
+          open.unreported.find(
+            (check) =>
+              check.kind === "mcpServer" &&
+              check.name === report.server &&
+              check.status === "ready",
+          );
+        if (launched === undefined) return Effect.void;
+        const from = launched.from;
         const reported = reportsOf(threadId, instanceId)?.get(report.server);
         // A count from a pick of the same name elsewhere says nothing about this one.
         const previous =

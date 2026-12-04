@@ -304,6 +304,72 @@ describe("nukoPlaceBotTools", () => {
     ).toBeNull();
   });
 
+  it("catches case-insensitive and Unicode NFC/NFD link folder clashes across picks and home skills", () => {
+    const withHome = (pickFolder: string, homeFolder: string) =>
+      inventory({
+        homeProjectId: app.projectId,
+        projects: new Map([
+          [
+            nukoProjectKey(lib),
+            {
+              ...libInventory,
+              skills: [
+                {
+                  name: "lint",
+                  folder: pickFolder,
+                  path: `/work/lib/.claude/skills/${pickFolder}`,
+                },
+              ],
+            },
+          ],
+          [
+            nukoProjectKey(app),
+            {
+              ...appInventory,
+              skills: [
+                {
+                  name: "review",
+                  folder: homeFolder,
+                  path: `/work/app/.agents/skills/${homeFolder}`,
+                },
+              ],
+            },
+          ],
+        ]),
+      });
+    // Case-insensitive clash (macOS APFS/HFS+ default).
+    const cased = withHome("Review", "review");
+    expect(nukoPlaceBotTools({ skills: [{ name: "lint", from: fromLib }] }, cased).refusal).toBe(
+      "Adding these names would stop the home project's skill review from loading. Another picked skill already uses the folder name review. Leave out the name that clashes with it.",
+    );
+    const resolvedCased = nukoResolveBotTools({ skills: [{ name: "lint", from: fromLib }] }, cased);
+    expect(resolvedCased.skillLinks.map((link) => link.folder)).toEqual(["Review"]);
+    expect(
+      resolvedCased.checks.find((check) => check.homeProject === true && check.name === "review")
+        ?.state,
+    ).toBe("cantRun");
+
+    // Unicode NFC vs NFD clash (and combined case + NFD).
+    const nfc = "caf\u00e9";
+    const nfd = "cafe\u0301";
+    const upperNfd = "CAFE\u0301";
+    for (const [pickFolder, homeFolder] of [
+      [nfd, nfc],
+      [nfc, nfd],
+      [upperNfd, nfc],
+    ] as const) {
+      const unicode = withHome(pickFolder, homeFolder);
+      expect(
+        nukoPlaceBotTools({ skills: [{ name: "lint", from: fromLib }] }, unicode).refusal,
+      ).toContain("stop the home project's skill review from loading");
+      const resolvedUnicode = nukoResolveBotTools(
+        { skills: [{ name: "lint", from: fromLib }] },
+        unicode,
+      );
+      expect(resolvedUnicode.skillLinks).toHaveLength(1);
+    }
+  });
+
   it("refuses a name from a deleted project that no other place has, and moves one another has", () => {
     // Gone from the store, so read as nothing, not as unreadable.
     const gone = inventory({ projects: withLib(null) });

@@ -4,23 +4,29 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   type NukoBotChainUpdate,
+  type NukoBotTools,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-import { makeNukoDeferredBotTools } from "./botTools/deferred.ts";
+import { makeNukoDeferredBotTools, type NukoToolsNotice } from "./botTools/deferred.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -37,6 +43,7 @@ const adapter = {
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
+  ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
   EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
@@ -523,5 +530,163 @@ it.effect("marks a Bot named once its title changes, and only then", () =>
       title: "Bookkeeper",
       named: true,
     });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("refuses saving a queued pick whose project is deleted while another add is placed", () =>
+  Effect.gen(function* () {
+    const t = yield* harness;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    const now = yield* DateTime.now;
+    const here = EnvironmentId.make("env:here");
+    const first = ProjectId.make("project:first");
+    const second = ProjectId.make("project:second");
+    const occurredAt = DateTime.formatIso(now);
+    const addProject = (projectId: ProjectId, title: string, workspaceRoot: string) => {
+      const commandId = CommandId.make(`create:${projectId}`);
+      return eventSink.commitProjectCommand({
+        commandId,
+        projectId,
+        commandType: "project.create",
+        acceptedAt: now,
+        event: {
+          eventId: EventId.make(`evt-create:${projectId}`),
+          type: "project.created",
+          aggregateKind: "project",
+          aggregateId: projectId,
+          occurredAt,
+          commandId,
+          causationEventId: null,
+          correlationId: commandId,
+          metadata: {},
+          payload: {
+            projectId,
+            title,
+            workspaceRoot,
+            defaultModelSelection: null,
+            faviconPath: null,
+            projectIcon: null,
+            scripts: [],
+            createdAt: occurredAt,
+            updatedAt: occurredAt,
+          },
+        },
+      });
+    };
+    const deleteProject = (projectId: ProjectId) => {
+      const commandId = CommandId.make(`delete:${projectId}`);
+      return eventSink.commitProjectCommand({
+        commandId,
+        projectId,
+        commandType: "project.delete",
+        acceptedAt: now,
+        event: {
+          eventId: EventId.make(`evt-delete:${projectId}`),
+          type: "project.deleted",
+          aggregateKind: "project",
+          aggregateId: projectId,
+          occurredAt,
+          commandId,
+          causationEventId: null,
+          correlationId: commandId,
+          metadata: {},
+          payload: { projectId, deletedAt: occurredAt },
+        },
+      });
+    };
+    yield* addProject(first, "acme/first", "/work/first");
+    yield* addProject(second, "acme/second", "/work/second");
+
+    const id = named("report-del-project");
+    const chief = named("chief-del-project");
+    yield* t.create(id, bot);
+    const linear = {
+      name: "linear",
+      from: { kind: "project" as const, project: { environmentId: here, projectId: first } },
+    };
+    const sentry = {
+      name: "sentry",
+      from: { kind: "project" as const, project: { environmentId: here, projectId: second } },
+    };
+
+    const deferred = makeNukoDeferredBotTools();
+    const notices: Array<NukoToolsNotice> = [];
+    let deletedFirst = false;
+    const firstItem = deferred.add(id, { add: { mcpServers: [linear] } }, chief, {
+      given: { mcpServers: [linear] },
+    });
+    const secondItem = deferred.add(id, { add: { mcpServers: [sentry] } }, chief, {
+      given: { mcpServers: [sentry] },
+    });
+    yield* deferred.save(id, {
+      dispatch: orchestrator.dispatch,
+      read: t.configOf(id).pipe(
+        Effect.map((config) => ({ tools: config?.tools, home: config?.homeProject })),
+        Effect.orElseSucceed(() => undefined),
+      ),
+      homeSkills: () => Effect.succeed([]),
+      tell: (notice) => Effect.sync(() => void notices.push(notice)),
+      place: (given: NukoBotTools) =>
+        Effect.gen(function* () {
+          const ref = given.mcpServers?.[0];
+          if (
+            ref !== undefined &&
+            ref.from.kind === "project" &&
+            ref.from.project.projectId === second &&
+            !deletedFirst
+          ) {
+            deletedFirst = true;
+            // The first add's project is deleted while the second add's sources are read.
+            yield* deleteProject(first);
+          }
+          if (ref !== undefined && ref.from.kind === "project") {
+            const row = yield* projects.get(ref.from.project.projectId);
+            if (Option.isNone(row)) {
+              return `Project ${ref.from.project.projectId} is no longer on this machine, so names from it can't be saved.`;
+            }
+          }
+          return { change: { add: given }, moved: [], nowhere: {} };
+        }).pipe(Effect.orDie),
+    });
+
+    // Only the live project's pick saves; the deleted project's pick is refused and reported.
+    assert.deepEqual((yield* t.configOf(id))?.tools, { mcpServers: [sentry] });
+    assert.include(firstItem.refused ?? "", "no longer on this machine");
+    assert.isUndefined(secondItem.refused);
+    assert.lengthOf(notices, 1);
+    assert.strictEqual(notices[0]!.requestedBy, chief);
+    // Creating a new Bot with a deleted project's pick is refused by the orchestrator too.
+    assert.isFalse(
+      yield* t.created(named("born-gone"), { ...bot, tools: { mcpServers: [linear] } }),
+    );
+    // Keeping an already-saved pick after its project is deleted still allows other tool edits.
+    yield* deleteProject(second);
+    const nukoServer = { name: "behest", from: { kind: "nuko" as const } };
+    yield* t.chain(id, { toolsChange: { add: { mcpServers: [nukoServer] } } });
+    assert.sameDeepMembers(
+      [...((yield* t.configOf(id))?.tools?.mcpServers ?? [])],
+      [sentry, nukoServer],
+    );
+    // Even if a project is deleted after planning, EventSink rejects inside the write transaction.
+    const commitRejection = yield* eventSink.commitCommand({
+      commandId: CommandId.make("tx-deleted-project"),
+      threadId: id,
+      commandType: "thread.metadata.update",
+      acceptedAt: now,
+      events: [],
+      effects: [],
+      nukoRequireProjects: {
+        projectIds: [first],
+        refusalPrefix: "The tools change was refused: ",
+      },
+    });
+    assert.strictEqual(commitRejection.receipt.status, "rejected");
+    assert.isFalse(commitRejection.committed);
+    assert.include(
+      commitRejection.receipt.error ?? "",
+      "The tools change was refused: Project project:first is no longer on this machine",
+    );
   }).pipe(Effect.provide(layerTest)),
 );

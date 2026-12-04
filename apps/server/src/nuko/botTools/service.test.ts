@@ -267,6 +267,69 @@ it.effect("forgets a server's failures when its pick moves to a same-named serve
   ),
 );
 
+it.effect(
+  "tags a server's failure with the ready pick that launched, not an earlier missing pick",
+  () =>
+    withService((service) =>
+      Effect.gen(function* () {
+        // Earlier pick is missing on the machine; later pick from Nuko's settings actually launches.
+        const both = bot({
+          mcpServers: [
+            { name: "github", from: { kind: "machine" } },
+            { name: "github", from: { kind: "nuko" } },
+          ],
+        });
+        current = both;
+        yield* service.sessionTools(both.id, EMPTY_MCP_PROVIDER_SESSION_TOOLS, claudeA);
+        for (let start = 0; start < NUKO_SERVER_FAILED_STARTS_MAX; start += 1)
+          yield* service.observeServerStatus(both.id, claudeA, failedStart);
+
+        const prepared = yield* service.prepare(both, on(claudeA));
+        // After three failed starts, the launched pick is left out and marked failing.
+        assert.deepStrictEqual(prepared.servers, []);
+        const machineCheck = prepared.checks.find(
+          (check) => check.kind === "mcpServer" && check.from?.kind === "machine",
+        );
+        const nukoCheck = prepared.checks.find(
+          (check) => check.kind === "mcpServer" && check.from?.kind === "nuko",
+        );
+        assert.strictEqual(machineCheck?.state, "notFound");
+        assert.strictEqual(nukoCheck?.state, "failing");
+        assert.include(nukoCheck?.detail ?? "", "failed to start 3 times in a row");
+        // In a live turn, both picks keep their own status rather than collapsing by name.
+        const liveTurn = yield* service.turn(both, on(claudeA), Effect.succeed(true));
+        assert.include(liveTurn.note ?? "", "failed to start 3 times in a row");
+        assert.include(liveTurn.note ?? "", "No provider's config on this machine");
+      }),
+    ),
+);
+
+it.effect("reconciles case- and Unicode-colliding symlinks when linking Bot skills", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const { root } = yield* homeProject([[".agents/skills", "caf\u00e9"]], undefined);
+        const first = yield* service.prepare(current, on(claudeA));
+        assert.isDefined(first.skillsRoot);
+        const skillsDir = `${first.skillsRoot}/.claude/skills`;
+        // Plant stale case- and NFD-colliding entries (including a dangling symlink).
+        yield* fileSystem.symlink(`${root}/.agents/skills/caf\u00e9`, `${skillsDir}/cafe\u0301`);
+        yield* fileSystem.symlink(`${root}/missing-target`, `${skillsDir}/CAF\u00c9`);
+        yield* TestClock.adjust("31 seconds");
+        const next = yield* service.prepare(current, on(claudeA));
+        assert.isNull(next.refusal);
+        const entries = yield* fileSystem.readDirectory(skillsDir);
+        assert.deepStrictEqual(entries, ["caf\u00e9"]);
+        assert.strictEqual(
+          yield* fileSystem.readLink(`${skillsDir}/caf\u00e9`),
+          `${root}/.agents/skills/caf\u00e9`,
+        );
+      }),
+    ),
+  ),
+);
+
 it.effect("changes the revision when a status changes at the same count", () =>
   withService((service) =>
     Effect.gen(function* () {

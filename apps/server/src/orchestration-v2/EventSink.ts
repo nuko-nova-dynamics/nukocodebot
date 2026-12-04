@@ -39,6 +39,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { nukoDeletedProjectsRefusal, type NukoRequiredProjects } from "../nuko/botChain.ts"; // nuko:
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
@@ -222,6 +223,8 @@ export interface EventSinkV2Shape {
     };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** nuko: active local projects that must still exist inside this write transaction. */
+    readonly nukoRequireProjects?: NukoRequiredProjects;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -849,6 +852,43 @@ const layerBase: Layer.Layer<
                   cancelledEffectIds: [],
                 };
               }
+            }
+          }
+
+          // nuko: Planning does not hold ProjectService's lock, so a project deleted concurrently
+          // must still block saving new Bot tool picks that point at it.
+          if (
+            input.nukoRequireProjects !== undefined &&
+            input.nukoRequireProjects.projectIds.length > 0
+          ) {
+            const active = yield* sql<{ readonly project_id: string }>`
+              SELECT project_id FROM projection_projects
+              WHERE ${sql.in("project_id", input.nukoRequireProjects.projectIds)}
+                AND deleted_at IS NULL
+            `;
+            const live = new Set(active.map((row) => row.project_id));
+            const gone = input.nukoRequireProjects.projectIds.filter((id) => !live.has(id));
+            if (gone.length > 0) {
+              const reason = nukoDeletedProjectsRefusal(gone);
+              const receipt: CommandReceiptStore.CommandReceiptV2 = {
+                commandId: input.commandId,
+                threadId: input.threadId,
+                commandType: input.commandType,
+                acceptedAt: input.acceptedAt,
+                resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+                status: "rejected",
+                error:
+                  input.nukoRequireProjects.refusalPrefix === undefined
+                    ? reason
+                    : `${input.nukoRequireProjects.refusalPrefix}${reason}`,
+              };
+              yield* commandReceipts.upsert(receipt);
+              return {
+                receipt,
+                storedEvents: [],
+                committed: false as const,
+                cancelledEffectIds: [],
+              };
             }
           }
 

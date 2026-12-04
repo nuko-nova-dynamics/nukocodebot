@@ -238,10 +238,12 @@ import {
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts"; // nuko:
 import * as ServerSettings from "../serverSettings.ts";
 import { BOT_RELEASED_QUESTION_ANSWER } from "../bots/botInstructions.ts";
 import {
   NUKO_ORGANIZE_ONLY_KEYS,
+  type NukoRequiredProjects,
   nukoBotConfigPatch,
   nukoCheckBotCreate,
   nukoCheckUpdate,
@@ -1802,6 +1804,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const path = yield* Path.Path;
   // nuko: a Bot's page save refuses a skill its home project already has.
   const nukoScanContext = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const nukoEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const nukoLocalEnvironmentId = Option.isNone(nukoEnvironment)
+    ? Effect.succeed<string | undefined>(undefined)
+    : nukoEnvironment.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => undefined));
+  const nukoProjectExists = (projectId: ProjectId) =>
+    projects.get(projectId).pipe(
+      Effect.map(Option.isSome),
+      Effect.mapError(() => "Projects could not be read."),
+    );
   const nukoHomeSkillNames = (projectId: ProjectId) =>
     projects.get(projectId).pipe(
       Effect.flatMap((row) =>
@@ -4347,7 +4358,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
       });
     }
-    yield* nukoCheckBotCreate(command, projectionStore).pipe(mapDispatchError(command)); // nuko:
+    const nukoRequireProjects = yield* nukoCheckBotCreate(
+      command,
+      projectionStore,
+      nukoProjectExists,
+      yield* nukoLocalEnvironmentId,
+    ).pipe(mapDispatchError(command)); // nuko:
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -4446,6 +4462,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
+    return nukoRequireProjects; // nuko:
   });
 
   const dispatchThreadVisit = Effect.fn("orchestrationV2.dispatch.threadVisit")(function* (
@@ -4847,6 +4864,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Thread ${command.threadId} is no longer empty.`,
         });
     }
+    let nukoRequireProjects: NukoRequiredProjects | undefined; // nuko:
     if (command.type === "thread.metadata.update") {
       const refuse = (cause: string) =>
         new OrchestratorDispatchError({
@@ -4862,9 +4880,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ) {
         return yield* refuse(`Thread ${command.threadId} is not a Bot.`);
       }
-      yield* nukoCheckUpdate(command, thread, projectionStore, nukoHomeSkillNames).pipe(
-        Effect.mapError(refuse),
-      ); // nuko:
+      nukoRequireProjects = yield* nukoCheckUpdate(
+        command,
+        thread,
+        projectionStore,
+        nukoHomeSkillNames,
+        nukoProjectExists,
+        yield* nukoLocalEnvironmentId,
+      ).pipe(Effect.mapError(refuse)); // nuko:
       const leaderId = command.groupedUnderThreadId;
       if (leaderId != null && leaderId !== thread.groupedUnderThreadId) {
         if (leaderId === command.threadId) {
@@ -6369,6 +6392,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }
+    return nukoRequireProjects; // nuko:
   });
 
   const dispatchProviderSessionDetach = Effect.fn("orchestrationV2.dispatch.providerSessionDetach")(
@@ -16986,6 +17010,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly reason: string;
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
+      readonly nukoRequireProjects?: NukoRequiredProjects; // nuko:
     },
     OrchestratorV2Error
   > {
@@ -17004,9 +17029,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    let nukoRequireProjects: NukoRequiredProjects | undefined; // nuko:
     switch (command.type) {
       case "thread.create": {
-        yield* dispatchThreadCreate(command, events);
+        nukoRequireProjects = yield* dispatchThreadCreate(command, events); // nuko:
         const initialMessage = threadCreateInitialMessage(command);
         if (initialMessage !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(
@@ -17199,7 +17225,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const thread = yield* refuseNativeSubagentMessage(command);
           yield* refuseMovedThread(command, thread.handoff);
         }
-        yield* dispatchThreadMutation(command, events, effects);
+        nukoRequireProjects = yield* dispatchThreadMutation(command, events, effects); // nuko:
         if (continuation !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(continuation, events, effects);
           yield* recordSubagentFollowup(continuation, events).pipe(mapDispatchError(command));
@@ -17503,6 +17529,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
+      ...(nukoRequireProjects === undefined ? {} : { nukoRequireProjects }), // nuko:
     };
   });
 
@@ -17770,6 +17797,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(plan.nukoRequireProjects === undefined
+          ? {}
+          : { nukoRequireProjects: plan.nukoRequireProjects }), // nuko:
       })
       .pipe(
         Effect.mapError(

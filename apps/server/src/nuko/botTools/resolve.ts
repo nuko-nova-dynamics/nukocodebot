@@ -166,6 +166,10 @@ export const nukoProjectKey = (project: {
   readonly projectId: string;
 }) => `${project.environmentId}/${project.projectId}`;
 
+/** Link folder key matching case-insensitive, Unicode-normalizing disks (macOS). */
+export const nukoSkillLinkFolderKey = (folder: string) =>
+  folder.normalize("NFC").toLowerCase().normalize("NFC");
+
 const isServerName = Schema.is(McpServerName);
 
 /**
@@ -348,7 +352,8 @@ export function nukoResolveBotTools(
       );
       return;
     }
-    if (skillLinks.some((link) => link.folder === skill.folder)) {
+    const folderKey = nukoSkillLinkFolderKey(skill.folder);
+    if (skillLinks.some((link) => nukoSkillLinkFolderKey(link.folder) === folderKey)) {
       missing(
         "skill",
         ref,
