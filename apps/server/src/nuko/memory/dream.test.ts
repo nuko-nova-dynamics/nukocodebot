@@ -5,6 +5,7 @@ import {
   NUKO_DREAM_TIME,
   NUKO_DREAM_TITLE,
   ProviderInstanceId,
+  ROUTINE_NOTHING_TO_REPORT,
   RunId,
   type ModelSelection,
   type ThreadId,
@@ -623,4 +624,634 @@ describe("nightly dream routine", () => {
         yield* runWithThreads(nukoGuardDreamNoteDelete(fakeBots, botId, "ops"));
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+});
+
+const dreamTestLayer = (world: ReturnType<typeof makeRoutineWorld>) =>
+  world.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        makeProvidersLayer(),
+        makeNoHooksFsLayer(),
+        Layer.succeed(ServerActivation, Effect.never),
+        SqlitePersistence.layerMemory,
+      ),
+    ),
+  );
+
+let projectionRunOrdinal = 0;
+
+/** Stores one projected run on the Bot thread; `completedAt` null leaves it still going. */
+const insertProjectionRun = (
+  sql: SqlClient.SqlClient,
+  run: {
+    readonly id: string;
+    readonly status: string;
+    readonly completedAt: string | null;
+    readonly restartContinuationOfRunId?: string;
+  },
+) => {
+  projectionRunOrdinal += 1;
+  const payload = JSON.stringify(
+    run.restartContinuationOfRunId === undefined
+      ? {}
+      : { restartContinuationOfRunId: run.restartContinuationOfRunId },
+  );
+  return sql`
+    INSERT INTO orchestration_v2_projection_runs
+      (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+    VALUES (${run.id}, ${botId}, ${projectionRunOrdinal}, 'fixture', ${run.status},
+      '2026-12-03T00:00:00.000Z', ${run.completedAt}, ${payload})
+  `.pipe(Effect.asVoid);
+};
+
+let projectionTurnItemOrdinal = 0;
+
+/** Stores one projected turn item: an assistant message with its phase, or a tool call. */
+const insertProjectionTurnItem = (
+  sql: SqlClient.SqlClient,
+  item: {
+    readonly id: string;
+    readonly runId: string;
+    readonly at: string;
+    readonly message?: { readonly id: string; readonly text: string; readonly phase?: string };
+  },
+) => {
+  projectionTurnItemOrdinal += 1;
+  const type = item.message === undefined ? "command_execution" : "assistant_message";
+  const payload = JSON.stringify({
+    id: item.id,
+    threadId: botId,
+    runId: item.runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: projectionTurnItemOrdinal,
+    status: "completed",
+    title: null,
+    startedAt: item.at,
+    completedAt: item.at,
+    updatedAt: item.at,
+    type,
+    ...(item.message === undefined
+      ? { input: "ls" }
+      : {
+          messageId: item.message.id,
+          text: item.message.text,
+          streaming: false,
+          ...(item.message.phase === undefined ? {} : { phase: item.message.phase }),
+        }),
+  });
+  return sql`
+    INSERT INTO orchestration_v2_projection_turn_items
+      (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+    VALUES (${item.id}, ${botId}, ${item.runId}, ${projectionTurnItemOrdinal}, ${type},
+      'completed', ${item.at}, ${payload})
+  `.pipe(Effect.asVoid);
+};
+
+/** One run Julio started on the Bot, with its reply. */
+const insertJulioRun = Effect.fn("DreamTest.insertJulioRun")(function* (
+  sql: SqlClient.SqlClient,
+  run: {
+    readonly id: string;
+    readonly status: string;
+    readonly at: string;
+    readonly completedAt: string | null;
+    readonly ask: string;
+    readonly reply: string;
+  },
+) {
+  yield* insertProjectionRun(sql, run);
+  yield* insertProjectionMessage(sql, {
+    id: `${run.id}:ask`,
+    threadId: botId,
+    role: "user",
+    runId: run.id,
+    text: run.ask,
+    createdAt: run.at,
+  });
+  yield* insertProjectionMessage(sql, {
+    id: `${run.id}:reply`,
+    threadId: botId,
+    role: "assistant",
+    runId: run.id,
+    text: run.reply,
+    createdAt: run.completedAt ?? run.at,
+  });
+});
+
+const startDreamRoutine = Effect.gen(function* () {
+  const routines = yield* RoutineService.RoutineService;
+  const created = yield* routines.save(
+    { botThreadId: botId, kind: "dream", modelSelection: claudeModel, enabled: true },
+    { kind: "user" },
+  );
+  return created.task.id;
+});
+
+const dreamPrompt = (world: ReturnType<typeof makeRoutineWorld>) =>
+  world.launched.at(-1)?.initialMessage?.text ?? "";
+
+describe("nightly dream snapshot", () => {
+  it.effect("leaves out the replies of runs that failed, were rewound or are still running", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      const runs = [
+        ["run:done", "completed", "Done, the report is in the drive."],
+        ["run:failed", "failed", "Half a report from a failed run."],
+        ["run:rewound", "rolled_back", "A reply Julio rewound."],
+        ["run:live", "running", "Still writing this one."],
+      ] as const;
+      for (const [index, [id, status, reply]] of runs.entries()) {
+        yield* insertJulioRun(sql, {
+          id,
+          status,
+          at: `2026-12-03T1${index}:00:00.000Z`,
+          completedAt: status === "running" ? null : `2026-12-03T1${index}:05:00.000Z`,
+          ask: `Request number ${index + 1} from Julio.`,
+          reply,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      const prompt = dreamPrompt(world);
+      assert.include(prompt, "Scout: Done, the report is in the drive.");
+      assert.notInclude(prompt, "Half a report from a failed run.");
+      assert.notInclude(prompt, "A reply Julio rewound.");
+      assert.notInclude(prompt, "Still writing this one.");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+
+  it.effect("reads the run's answer, not commentary or progress text before a tool call", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      // Labelled turn: the final answer comes before a closing commentary note.
+      yield* insertJulioRun(sql, {
+        id: "run:labelled",
+        status: "completed",
+        at: "2026-12-03T10:00:00.000Z",
+        completedAt: "2026-12-03T10:05:00.000Z",
+        ask: "Summarize the deploy log for me.",
+        reply: "The deploy log is clean.",
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:labelled-final",
+        runId: "run:labelled",
+        at: "2026-12-03T10:05:00.000Z",
+        message: {
+          id: "run:labelled:reply",
+          text: "The deploy log is clean.",
+          phase: "final_answer",
+        },
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:labelled:note",
+        threadId: botId,
+        role: "assistant",
+        runId: "run:labelled",
+        text: "Commentary: tidying up the scratch files.",
+        createdAt: "2026-12-03T10:06:00.000Z",
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:labelled-note",
+        runId: "run:labelled",
+        at: "2026-12-03T10:06:00.000Z",
+        message: {
+          id: "run:labelled:note",
+          text: "Commentary: tidying up the scratch files.",
+          phase: "commentary",
+        },
+      });
+      // Unlabelled turn: its only text is a progress update that a tool call follows.
+      yield* insertJulioRun(sql, {
+        id: "run:unlabelled",
+        status: "completed",
+        at: "2026-12-03T11:00:00.000Z",
+        completedAt: "2026-12-03T11:05:00.000Z",
+        ask: "Clean up the old branches.",
+        reply: "Let me list the branches first.",
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:unlabelled-progress",
+        runId: "run:unlabelled",
+        at: "2026-12-03T11:01:00.000Z",
+        message: { id: "run:unlabelled:reply", text: "Let me list the branches first." },
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:unlabelled-tool",
+        runId: "run:unlabelled",
+        at: "2026-12-03T11:02:00.000Z",
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "m-third",
+        threadId: botId,
+        role: "user",
+        text: "Keep the main branch protected.",
+        createdAt: "2026-12-03T12:00:00.000Z",
+      });
+      yield* scheduled.runNow({ id: taskId });
+      const prompt = dreamPrompt(world);
+      assert.include(prompt, "Scout: The deploy log is clean.");
+      assert.notInclude(prompt, "tidying up the scratch files");
+      assert.notInclude(prompt, "Let me list the branches first.");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+
+  it.effect(
+    "keeps the reply of a run that completed after the last dream when Julio asked before it",
+    () => {
+      const world = makeRoutineWorld();
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+        const sql = yield* SqlClient.SqlClient;
+        const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+        const routines = yield* RoutineService.RoutineService;
+        const taskId = yield* startDreamRoutine;
+        for (const [index, text] of [
+          "Use tabs.",
+          "Write tests first.",
+          "Ship on Mondays.",
+        ].entries()) {
+          yield* insertProjectionMessage(sql, {
+            id: `m-night1-${index}`,
+            threadId: botId,
+            role: "user",
+            text,
+            createdAt: `2026-12-03T1${index}:00:00.000Z`,
+          });
+        }
+        // Julio asks shortly before the first dream; the run is still going when it starts.
+        yield* insertProjectionRun(sql, { id: "run:long", status: "running", completedAt: null });
+        yield* insertProjectionMessage(sql, {
+          id: "run:long:ask",
+          threadId: botId,
+          role: "user",
+          runId: "run:long",
+          text: "Run the database migration tonight.",
+          createdAt: "2026-12-04T02:20:00.000Z",
+        });
+        yield* scheduled.runNow({ id: taskId });
+        assert.strictEqual(world.launched.length, 1);
+        const first = world.launched[0]!;
+        const settled = world.finishRun(first.threadId!, "completed", ROUTINE_NOTHING_TO_REPORT);
+        yield* routines.handleRunSettled({
+          threadId: first.threadId!,
+          runId: settled.id,
+          outcome: "completed",
+        });
+
+        // The run completes after the first dream started.
+        yield* TestClock.setTime(Date.parse("2026-12-05T02:30:00.000Z"));
+        yield* sql`
+          UPDATE orchestration_v2_projection_runs
+          SET status = 'completed', completed_at = '2026-12-04T04:00:00.000Z'
+          WHERE run_id = 'run:long'
+        `;
+        yield* insertProjectionMessage(sql, {
+          id: "run:long:reply",
+          threadId: botId,
+          role: "assistant",
+          runId: "run:long",
+          text: "The migration finished without errors.",
+          createdAt: "2026-12-04T04:00:00.000Z",
+        });
+        for (const [index, text] of [
+          "Use spaces.",
+          "Review on Fridays.",
+          "Keep PRs small.",
+        ].entries()) {
+          yield* insertProjectionMessage(sql, {
+            id: `m-night2-${index}`,
+            threadId: botId,
+            role: "user",
+            text,
+            createdAt: `2026-12-04T1${index}:00:00.000Z`,
+          });
+        }
+        yield* scheduled.runNow({ id: taskId });
+        assert.strictEqual(world.launched.length, 2);
+        const prompt = dreamPrompt(world);
+        assert.include(prompt, "Scout: The migration finished without errors.");
+        assert.notInclude(prompt, "Run the database migration tonight.");
+      }).pipe(Effect.provide(dreamTestLayer(world)));
+    },
+  );
+
+  it.effect("leaves out the answer of an automated run that Julio steered", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      yield* insertProjectionRun(sql, {
+        id: "run:wake",
+        status: "completed",
+        completedAt: "2026-12-03T10:30:00.000Z",
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:wake:open",
+        threadId: botId,
+        role: "user",
+        runId: "run:wake",
+        text: "Routine finished",
+        createdAt: "2026-12-03T10:00:00.000Z",
+        createdBy: "agent",
+        creationSource: "server",
+        notification: { source: { kind: "routine" }, outcome: "completed", summary: "ok" },
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:wake:steer",
+        threadId: botId,
+        role: "user",
+        runId: "run:wake",
+        text: "Also check the staging logs.",
+        createdAt: "2026-12-03T10:10:00.000Z",
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:wake:reply",
+        threadId: botId,
+        role: "assistant",
+        runId: "run:wake",
+        text: "Routine report: two flaky tests.",
+        createdAt: "2026-12-03T10:30:00.000Z",
+      });
+      for (const [index, text] of ["Use tabs.", "Write tests first."].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `m-extra-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-03T1${index + 1}:00:00.000Z`,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      const prompt = dreamPrompt(world);
+      assert.include(prompt, "Julio: Also check the staging logs.");
+      assert.notInclude(prompt, "Routine report: two flaky tests.");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+  it.effect("keeps out the answer of a turn whose message held a secret the Bot may repeat", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      yield* insertJulioRun(sql, {
+        id: "run:secret",
+        status: "completed",
+        at: "2026-12-03T10:00:00.000Z",
+        completedAt: "2026-12-03T10:05:00.000Z",
+        ask: "Staging password: hunter2-blue",
+        reply: "Saved hunter2-blue for staging.",
+      });
+      for (const [index, text] of [
+        "Use tabs.",
+        "Write tests first.",
+        "Ship on Mondays.",
+      ].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `m-plain-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-03T1${index + 1}:00:00.000Z`,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      const prompt = dreamPrompt(world);
+      assert.include(prompt, "Julio: Ship on Mondays.");
+      assert.notInclude(prompt, "hunter2-blue");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+
+  it.effect("reads the answer of Julio's turn that a restart resumed", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      yield* insertJulioRun(sql, {
+        id: "run:cut",
+        status: "interrupted",
+        at: "2026-12-03T10:00:00.000Z",
+        completedAt: "2026-12-03T10:05:00.000Z",
+        ask: "Rebuild the search index.",
+        reply: "Rebuilding the index now.",
+      });
+      yield* insertProjectionRun(sql, {
+        id: "run:resumed",
+        status: "completed",
+        completedAt: "2026-12-03T10:30:00.000Z",
+        restartContinuationOfRunId: "run:cut",
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:resumed:prompt",
+        threadId: botId,
+        role: "user",
+        runId: "run:resumed",
+        text: "Continue the turn the restart interrupted.",
+        createdAt: "2026-12-03T10:10:00.000Z",
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:resumed:reply",
+        threadId: botId,
+        role: "assistant",
+        runId: "run:resumed",
+        text: "The search index is rebuilt.",
+        createdAt: "2026-12-03T10:30:00.000Z",
+      });
+      for (const [index, text] of ["Use tabs.", "Write tests first."].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `m-plain-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-03T1${index + 1}:00:00.000Z`,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      const prompt = dreamPrompt(world);
+      assert.include(prompt, "Scout: The search index is rebuilt.");
+      assert.notInclude(prompt, "Rebuilding the index now.");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+
+  it.effect("keeps the answer a Claude Stop hook continued past", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      yield* insertJulioRun(sql, {
+        id: "run:hook",
+        status: "completed",
+        at: "2026-12-03T10:00:00.000Z",
+        completedAt: "2026-12-03T10:05:00.000Z",
+        ask: "Watch the deploy folder.",
+        reply: "The watch was refused.",
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:hook-final",
+        runId: "run:hook",
+        at: "2026-12-03T10:05:00.000Z",
+        message: { id: "run:hook:reply", text: "The watch was refused.", phase: "final_answer" },
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:hook-tool",
+        runId: "run:hook",
+        at: "2026-12-03T10:06:00.000Z",
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:hook:after",
+        threadId: botId,
+        role: "assistant",
+        runId: "run:hook",
+        text: "The tests pass.",
+        createdAt: "2026-12-03T10:07:00.000Z",
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:hook-after",
+        runId: "run:hook",
+        at: "2026-12-03T10:07:00.000Z",
+        message: { id: "run:hook:after", text: "The tests pass." },
+      });
+      for (const [index, text] of ["Use tabs.", "Write tests first."].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `m-plain-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-03T1${index + 1}:00:00.000Z`,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      assert.include(dreamPrompt(world), "Scout: The watch was refused. The tests pass.");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+
+  it.effect("reads a run that completed after a dream started in the next dream only", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const routines = yield* RoutineService.RoutineService;
+      const taskId = yield* startDreamRoutine;
+      for (const [index, text] of [
+        "Use tabs.",
+        "Write tests first.",
+        "Ship on Mondays.",
+      ].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `m-night1-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-03T1${index}:00:00.000Z`,
+        });
+      }
+      // Completes just after the first dream recorded its start, before its snapshot was read.
+      yield* insertJulioRun(sql, {
+        id: "run:edge",
+        status: "completed",
+        at: "2026-12-04T02:00:00.000Z",
+        completedAt: "2026-12-04T02:30:00.001Z",
+        ask: "Check the backups.",
+        reply: "The backups are fine.",
+      });
+      yield* scheduled.runNow({ id: taskId });
+      assert.notInclude(dreamPrompt(world), "The backups are fine.");
+      const first = world.launched[0]!;
+      const settled = world.finishRun(first.threadId!, "completed", ROUTINE_NOTHING_TO_REPORT);
+      yield* routines.handleRunSettled({
+        threadId: first.threadId!,
+        runId: settled.id,
+        outcome: "completed",
+      });
+
+      yield* TestClock.setTime(Date.parse("2026-12-05T02:30:00.000Z"));
+      for (const [index, text] of [
+        "Use spaces.",
+        "Review on Fridays.",
+        "Keep PRs small.",
+      ].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `m-night2-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-04T1${index}:00:00.000Z`,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      assert.strictEqual(world.launched.length, 2);
+      assert.include(dreamPrompt(world), "Scout: The backups are fine.");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
+  it.effect("keeps the end of a long answer, where a Stop hook's follow-up sits", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      const long = `The audit found these issues: ${"one more issue, ".repeat(40)}and that is all.`;
+      yield* insertJulioRun(sql, {
+        id: "run:long-hook",
+        status: "completed",
+        at: "2026-12-03T10:00:00.000Z",
+        completedAt: "2026-12-03T10:05:00.000Z",
+        ask: "Audit the deploy scripts.",
+        reply: long,
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:long-final",
+        runId: "run:long-hook",
+        at: "2026-12-03T10:05:00.000Z",
+        message: { id: "run:long-hook:reply", text: long, phase: "final_answer" },
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:long-hook:after",
+        threadId: botId,
+        role: "assistant",
+        runId: "run:long-hook",
+        text: "The fixes are pushed.",
+        createdAt: "2026-12-03T10:07:00.000Z",
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:long-after",
+        runId: "run:long-hook",
+        at: "2026-12-03T10:07:00.000Z",
+        message: { id: "run:long-hook:after", text: "The fixes are pushed." },
+      });
+      for (const [index, text] of ["Use tabs.", "Write tests first."].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `m-plain-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-03T1${index + 1}:00:00.000Z`,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      const prompt = dreamPrompt(world);
+      assert.include(prompt, "Scout: The audit found these issues:");
+      assert.include(prompt, "and that is all. The fixes are pushed.");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
 });

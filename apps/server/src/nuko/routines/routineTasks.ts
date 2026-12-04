@@ -534,6 +534,7 @@ export const routineLaunches = Layer.effect(
                   modelSelection,
                   taskId,
                   occurrenceId: input.commandId,
+                  startedAt,
                   onClaude,
                   managedHooks,
                 }),
