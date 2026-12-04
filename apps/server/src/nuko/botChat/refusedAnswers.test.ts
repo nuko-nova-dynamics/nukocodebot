@@ -151,33 +151,47 @@ it.effect("keeps an answer the first attempt took when the restart's attempt was
   }),
 );
 
-// The card followed the run that continued a cut answer turn; rebuilt history did not, and
-// the continuation's own message has no text, so the answer was lost from history.
-it.effect("keeps an answer a run continuing its cut turn carried, or may still carry", () =>
+// The card followed the run that continued a cut answer turn; rebuilt history did not, and the
+// continuation's own message has no text, so a fresh session lost an answer the card called
+// delivered.
+const continued = () =>
+  world(
+    [
+      // Cut before a provider took it, then carried by the backup model's continuation.
+      { id: "run-cut", status: "failed", activeAttempt: 1 },
+      { id: "run-backup", status: "completed", activeAttempt: 1, continues: "run-cut" },
+      // Cut, and Resume is still starting: it sends the answer as its own prompt.
+      { id: "run-cut-2", status: "interrupted", activeAttempt: 1 },
+      { id: "run-resume", status: "starting", activeAttempt: 1, continues: "run-cut-2" },
+      // Cut, and the run continuing it was cut too before a provider took it.
+      { id: "run-cut-3", status: "failed", activeAttempt: 1 },
+      { id: "run-cut-again", status: "failed", activeAttempt: 1, continues: "run-cut-3" },
+    ],
+    [attempt("run-backup", 1)],
+  );
+const continuedItems = [
+  message("item-carried", "run-cut", answer("carried")),
+  message("item-starting", "run-cut-2", answer("starting")),
+  message("item-lost", "run-cut-3", answer("lost")),
+];
+
+it.effect("keeps an answer a continuing run took, for a session that lacks the thread", () =>
   Effect.gen(function* () {
-    const records = world(
-      [
-        // Cut before a provider took it, then carried by the backup model's continuation.
-        { id: "run-cut", status: "failed", activeAttempt: 1 },
-        { id: "run-backup", status: "completed", activeAttempt: 1, continues: "run-cut" },
-        // Cut, and Resume is still running: it may carry the answer yet.
-        { id: "run-cut-2", status: "interrupted", activeAttempt: 1 },
-        { id: "run-resume", status: "running", activeAttempt: 1, continues: "run-cut-2" },
-        // Cut, and the run continuing it was cut too before a provider took it.
-        { id: "run-cut-3", status: "failed", activeAttempt: 1 },
-        { id: "run-cut-again", status: "failed", activeAttempt: 1, continues: "run-cut-3" },
-      ],
-      [attempt("run-backup", 1)],
-    );
-    const items = [
-      message("item-carried", "run-cut", answer("carried")),
-      message("item-waiting", "run-cut-2", answer("waiting")),
-      message("item-lost", "run-cut-3", answer("lost")),
-    ];
-    const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items);
+    const kept = yield* nukoWithoutRefusedAnswers(continued(), threadId, continuedItems);
     assert.deepStrictEqual(
       kept.map((item) => item.id),
-      ["item-carried", "item-waiting"],
+      ["item-carried"],
     );
+  }),
+);
+
+// Codex on the first version of this fix: the session that ran the continuation already got the
+// answer as that turn's prompt, and its next turn's missed input handed it over again.
+it.effect("leaves a carried answer out of the missed input of the session that ran it", () =>
+  Effect.gen(function* () {
+    const kept = yield* nukoWithoutRefusedAnswers(continued(), threadId, continuedItems, {
+      sameSession: true,
+    });
+    assert.deepStrictEqual(kept, []);
   }),
 );
