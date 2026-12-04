@@ -31,6 +31,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
@@ -7209,18 +7210,24 @@ describe("PiAdapterV2", () => {
 
   // nuko: Pi takes no system prompt over RPC. Its base prompt, which every run and wake rebuilds
   // from, appends a Bot's rules, unless that would hide a project's APPEND_SYSTEM.md.
-  it.effect.each(["none", "global", "project"] as const)(
+  it.effect.each(["none", "global", "project", "profile"] as const)(
     "launches a Bot's Pi with its rules in the system prompt, APPEND_SYSTEM.md=%s",
     (appendSystem) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-home-" });
         const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-workspace-" });
-        const globalAppend = `${home}/.pi/agent/APPEND_SYSTEM.md`;
+        const profile = path.join(home, "work-profile");
+        const globalAppend = path.join(
+          appendSystem === "profile" ? profile : path.join(home, ".pi", "agent"),
+          "APPEND_SYSTEM.md",
+        );
         if (appendSystem !== "none") {
-          const dir = appendSystem === "global" ? `${home}/.pi/agent` : `${workspace}/.pi`;
+          const dir =
+            appendSystem === "project" ? path.join(workspace, ".pi") : path.dirname(globalAppend);
           yield* fileSystem.makeDirectory(dir, { recursive: true });
-          yield* fileSystem.writeFileString(`${dir}/APPEND_SYSTEM.md`, "Mine.");
+          yield* fileSystem.writeFileString(path.join(dir, "APPEND_SYSTEM.md"), "Mine.");
         }
         const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           ...runtimePolicy,
@@ -7228,7 +7235,11 @@ describe("PiAdapterV2", () => {
         });
         const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
         const fake = yield* makeFakePi;
-        const adapter = yield* makeAdapter(fake);
+        // Pi 1.7's --agent-dir picks the profile whose APPEND_SYSTEM.md Pi would read.
+        const adapter = yield* makeAdapter(
+          fake,
+          appendSystem === "profile" ? `--agent-dir ${profile}` : "",
+        );
         const runtime = yield* adapter
           .openSession({
             threadId: THREAD_ID,
@@ -7259,9 +7270,9 @@ describe("PiAdapterV2", () => {
           appended,
           appendSystem === "none"
             ? [rulesFile]
-            : appendSystem === "global"
-              ? [globalAppend, rulesFile]
-              : [],
+            : appendSystem === "project"
+              ? []
+              : [globalAppend, rulesFile],
         );
 
         // A skill expands only when it leads the prompt, so the prompt stays as typed.

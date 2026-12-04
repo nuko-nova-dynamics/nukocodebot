@@ -10680,14 +10680,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             deliveredContext,
             isNativeSlashCommand,
           );
-          const previousState =
-            previousInstructionState === undefined || compactionMarker !== undefined
-              ? undefined
-              : previousInstructionState;
           const text = t3AcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
-            ...(previousState === undefined ? {} : { previousState }),
+            ...(previousInstructionState === undefined || compactionMarker !== undefined
+              ? {}
+              : { previousState: previousInstructionState }),
           });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
@@ -10727,18 +10725,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           return {
             prompt,
+            // nuko: an agent may run a slash command itself (Gemini's /about), so rules it carried
+            // count as delivered only once a message reaches the model.
             instructionState:
-              text === messageText
-                ? undefined
-                : isNativeSlashCommand
-                  ? // nuko: a slash command carried only a Bot's rules; T3's notes are still unsent.
-                    {
-                      ...(previousState ?? { ...instructionState, nukoRulesOnly: true as const }),
-                      ...(instructionState.nukoSessionInstructions === undefined
-                        ? {}
-                        : { nukoSessionInstructions: instructionState.nukoSessionInstructions }),
-                    }
-                  : instructionState,
+              isNativeSlashCommand || text === messageText ? undefined : instructionState,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
             appContextEntries,
             compactionMarker,

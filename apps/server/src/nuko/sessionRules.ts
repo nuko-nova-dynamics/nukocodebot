@@ -10,11 +10,12 @@ const FORK_NOTE =
   "[Nuko Bot rules] If earlier context in this conversation holds Bot rules or T3 Bot instructions, they no longer apply: this thread is a fork of that conversation and is not a Bot.";
 
 type SessionRulesThread = Pick<OrchestrationV2AppThread, "botConfig" | "lineage" | "forkedFrom">;
+type FindThread<E> = (threadId: ThreadId) => Effect.Effect<SessionRulesThread | null, E>;
 
 /** A fork or side chat whose chain of fork sources reaches a Bot; a fork's parent is its source. */
-const forkOfBot = Effect.fn("Nuko.forkOfBot")(function* (
+const forkOfBot = Effect.fn("Nuko.forkOfBot")(function* <E>(
   thread: SessionRulesThread,
-  findThread: (threadId: ThreadId) => Effect.Effect<SessionRulesThread | null, unknown>,
+  findThread: FindThread<E>,
 ) {
   let current = thread;
   for (let depth = 0; depth < 32 && current.forkedFrom?.type === "run"; depth += 1) {
@@ -33,9 +34,9 @@ const forkOfBot = Effect.fn("Nuko.forkOfBot")(function* (
  * A fork of a Bot gets a note instead. A node child gets nothing: a delegated worker starts fresh,
  * and a native subagent does the Bot's errand, keeping the rules as it keeps T3's own context.
  */
-export const nukoWithSessionRules = <I extends { readonly appThread: SessionRulesThread }>(
+export const nukoWithSessionRules = <I extends { readonly appThread: SessionRulesThread }, E>(
   input: I,
-  findThread: (threadId: ThreadId) => Effect.Effect<SessionRulesThread | null, unknown>,
+  findThread: FindThread<E>,
 ): Effect.Effect<I & { readonly nukoSessionInstructions?: string }> =>
   nukoIsBot(input.appThread, true)
     ? Effect.succeed({ ...input, nukoSessionInstructions: botSessionInstructions() })
@@ -44,15 +45,15 @@ export const nukoWithSessionRules = <I extends { readonly appThread: SessionRule
       );
 
 /** The rules a thread's turns will carry, for a provider that needs them when its session opens. */
-export const nukoSessionRulesFor = (
+export const nukoSessionRulesFor = <E>(
   threadId: ThreadId,
-  findThread: (threadId: ThreadId) => Effect.Effect<SessionRulesThread | null, unknown>,
+  findThread: FindThread<E>,
 ): Effect.Effect<string | undefined> =>
   findThread(threadId).pipe(
     Effect.orElseSucceed(() => null),
     Effect.flatMap((appThread) =>
       appThread === null
-        ? Effect.succeed(undefined)
+        ? Effect.undefined
         : nukoWithSessionRules({ appThread }, findThread).pipe(
             Effect.map((ruled) => ruled.nukoSessionInstructions),
           ),

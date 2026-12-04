@@ -160,20 +160,6 @@ describe("T3 device instructions", () => {
     );
     for (const control of ["/compact", " /Logout ", "/goal ship it"])
       assert.equal(t3AcpPromptWithInstructions({ prompt: control, state }), control);
-    // After a slash command sent only the rules, the next command skips them, and the next
-    // message brings T3's own notes without another copy.
-    const rulesOnly = { ...state, nukoRulesOnly: true } as const;
-    assert.equal(
-      t3AcpPromptWithInstructions({ prompt: "/review again", state, previousState: rulesOnly }),
-      "/review again",
-    );
-    const afterCommand = t3AcpPromptWithInstructions({
-      prompt: "Check the inbox.",
-      state,
-      previousState: rulesOnly,
-    });
-    assert.include(afterCommand, "interaction mode: Default");
-    assert.notInclude(afterCommand, rules);
 
     // Cursor tracks the rules apart from its orchestration text.
     const told = (orchestrationDelivered: boolean, nukoSessionInstructionsDelivered: boolean) =>

@@ -2948,9 +2948,9 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
-  // nuko: a slash command must lead, so a Bot's unsent rules follow it; T3's own notes wait for
-  // the next message, which must not repeat the rules.
-  it.live("sends a Bot's rules once across slash commands and the next message", () =>
+  // nuko: a slash command must lead, so a Bot's unsent rules follow it. The agent may answer a
+  // command itself, so only a message that reaches the model marks the rules delivered.
+  it.live("keeps a Bot's rules on slash commands until a message delivers them", () =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
@@ -3025,14 +3025,15 @@ describe("AcpAdapterV2", () => {
         }
       });
 
-      const review = yield* sentPrompt(0, "/review staged");
-      assert.isTrue(review.startsWith("/review staged"));
+      const review = yield* sentPrompt(0, "/about");
+      assert.isTrue(review.startsWith("/about"));
       assert.include(review, rules);
       assert.notInclude(review, "<t3_code_instructions>");
-      assert.notInclude(yield* sentPrompt(1, "/review again"), rules);
-      const message = yield* sentPrompt(2, "Check the inbox.");
+      const message = yield* sentPrompt(1, "Check the inbox.");
       assert.include(message, "T3 Code interaction mode: Default");
-      assert.notInclude(message, rules);
+      assert.include(message, rules);
+      assert.notInclude(yield* sentPrompt(2, "/review staged"), rules);
+      assert.equal(yield* sentPrompt(3, "And the calendar."), "And the calendar.");
     }).pipe(Effect.provide(layerTest)),
   );
 
