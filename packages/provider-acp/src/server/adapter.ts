@@ -1931,6 +1931,9 @@ interface ActiveTextSegment {
   // Text changed since the last emission; a delayed flush is scheduled.
   dirty: boolean;
   finalAnswer?: boolean;
+  // A root tool call, subagent launch or todo update started after its last chunk, so it is a
+  // progress update; a later chunk makes it eligible to be the answer again.
+  commentary?: boolean;
 }
 
 interface ActiveTextStream {
@@ -4053,7 +4056,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       completedAt: completed ? now : null,
                       updatedAt: now,
                       type: "assistant_message",
-                      ...(segment.finalAnswer === true ? { phase: "final_answer" as const } : {}),
+                      ...(segment.finalAnswer === true
+                        ? { phase: "final_answer" as const }
+                        : segment.commentary === true
+                          ? { phase: "commentary" as const }
+                          : {}),
                       messageId,
                       text,
                       streaming: !completed,
@@ -4135,7 +4142,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         // still an answer; only the run's last reply would survive the fold otherwise.
         const markClosingAssistantSegments = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           for (const segment of context.closingAssistantSegments.slice(0, -1)) {
-            if (segment.finalAnswer === true) continue;
+            if (segment.finalAnswer === true || segment.commentary === true) continue;
             segment.finalAnswer = true;
             yield* textEmissionPermit.withPermit(
               writeTextSegment(context, "assistant", segment, true),
@@ -4149,6 +4156,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* closeTextStream(context, "assistant");
         });
 
+        // Text written before a root tool call, subagent launch or todo update is a progress
+        // update, like Codex's commentary. A segment kept open across the call is marked too, and a
+        // later chunk clears it.
+        const endTextBeforeToolCall = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          const open = textStreamFor(context, "assistant").current;
+          if (open !== null && open.finalAnswer !== true) open.commentary = true;
+          for (const segment of context.closingAssistantSegments) {
+            if (segment.finalAnswer === true || segment.commentary === true) continue;
+            segment.commentary = true;
+            yield* textEmissionPermit.withPermit(
+              writeTextSegment(context, "assistant", segment, true),
+            );
+          }
+          context.closingAssistantSegments.length = 0;
+        });
+
         const closeTextStreamsForNewTool = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           for (const kind of ["assistant", "reasoning"] as const) {
             const segment = textStreamFor(context, kind).current;
@@ -4160,7 +4183,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
           }
           yield* closeTextStream(context, "user");
-          context.closingAssistantSegments.length = 0;
+          yield* endTextBeforeToolCall(context);
         });
 
         const openTextSegment = Effect.fnUntraced(function* (
@@ -4219,6 +4242,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             segment.sourceMessageId = sourceMessageId;
           }
           segment.text += text;
+          segment.commentary = false;
           yield* publishTextSegment(context, kind);
         });
 
@@ -4237,6 +4261,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             segment = yield* openTextSegment(context, kind, messageId);
           }
           segment.text = text;
+          segment.commentary = false;
           yield* publishTextSegment(context, kind);
         });
 
@@ -6458,6 +6483,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionScoped: boolean,
         ) {
           yield* closeTextStreams(context);
+          if (update.kind === "items") yield* endTextBeforeToolCall(context);
           let plans = sessionScoped ? plansBySessionId.get(context.nativeThreadId) : context.plans;
           if (plans === undefined) {
             plans = new Map();

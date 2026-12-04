@@ -474,6 +474,29 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
+  // The provider labels a progress update itself, so an answer it left unlabelled stays one.
+  it.effect("trusts the labels of a turn its provider labelled", () => {
+    const { threads, sent } = world({
+      messages: [
+        fromBot(chief),
+        answer("Checking the routine.", "message-update"),
+        answer("The watch was refused.", "message-final"),
+      ],
+      toolCalls: [
+        { type: "assistant_message", messageId: "message-update", phase: "commentary", ordinal: 1 },
+        { type: "assistant_message", messageId: "message-final", ordinal: 2 },
+        { toolName: "t3_bot_note_write", input: { slug: "watch" }, ordinal: 3 },
+      ],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(
+        sent.map((send) => send.text),
+        ["SH AHF's answer to your message:\n\nThe watch was refused."],
+      );
+    });
+  });
+
   it.effect("does not send an update a subagent launch followed as the answer", () => {
     const { threads, sent } = world({
       messages: [fromBot(chief), answer("I'll ask a subagent.", "message-update")],

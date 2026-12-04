@@ -3748,7 +3748,10 @@ describe("AcpAdapterV2", () => {
   });
   type ScriptedTextStep = EffectAcpSchema.SessionUpdate | { readonly advance: Duration.Input };
 
-  const runScriptedTextTurn = Effect.fnUntraced(function* (steps: ReadonlyArray<ScriptedTextStep>) {
+  const runScriptedTextTurn = Effect.fnUntraced(function* (
+    steps: ReadonlyArray<ScriptedTextStep>,
+    subagents: Pick<Parameters<typeof makeAcpAdapterV2>[0]["flavor"], "extractSubagentUpdate"> = {},
+  ) {
     type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
     let handler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
     const instanceId = ProviderInstanceId.make("acp-named-text-resume");
@@ -3758,6 +3761,7 @@ describe("AcpAdapterV2", () => {
       flavor: {
         driver: ACP_TEST_DRIVER,
         capabilities: AcpProviderCapabilitiesV2,
+        ...subagents,
         makeRuntime: makeMockRuntime({
           childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
           mockAgentPath: yield* bundledMockAgentPath,
@@ -3809,6 +3813,100 @@ describe("AcpAdapterV2", () => {
       Stream.runCollect,
     );
   });
+
+  const toolCall = (toolCallId: string) => ({
+    sessionUpdate: "tool_call" as const,
+    toolCallId,
+    title: "ls -la ./config",
+    kind: "execute" as const,
+    status: "completed" as const,
+    rawInput: { command: "ls -la ./config" },
+  });
+  // A Bot's answer goes back to the Bot that asked; an update written before a tool call must not.
+  it.effect.each([
+    {
+      label: "a named update a tool call follows, with nothing after it",
+      steps: [answer("update", "I'll check the routine."), toolCall("tool-1")],
+      expected: [["I'll check the routine.", "commentary"]],
+    },
+    {
+      label: "an update a tool call follows, then the answer",
+      steps: [
+        answer(undefined, "Checking the routine."),
+        toolCall("tool-1"),
+        answer(undefined, "The watch was refused."),
+      ],
+      expected: [
+        ["Checking the routine.", "commentary"],
+        ["The watch was refused.", undefined],
+      ],
+    },
+    {
+      label: "an answer a tool call interrupts inside code",
+      steps: [
+        answer(undefined, "Keep `umask 0"),
+        toolCall("tool-1"),
+        answer(undefined, "27` for the keyring."),
+      ],
+      expected: [["Keep `umask 027` for the keyring.", undefined]],
+    },
+    {
+      label: "a named answer that continues after a tool call",
+      steps: [answer("reply", "The watch "), toolCall("tool-1"), answer("reply", "was refused.")],
+      expected: [["The watch was refused.", undefined]],
+    },
+    {
+      label: "an update a subagent launch follows",
+      steps: [answer(undefined, "I'll ask a subagent."), toolCall("subagent-1")],
+      expected: [["I'll ask a subagent.", "commentary"]],
+    },
+    {
+      label: "an update a todo list follows",
+      steps: [
+        answer(undefined, "Planning the check."),
+        {
+          sessionUpdate: "plan" as const,
+          entries: [
+            {
+              content: "Check the routine",
+              priority: "medium" as const,
+              status: "pending" as const,
+            },
+          ],
+        },
+      ],
+      expected: [["Planning the check.", "commentary"]],
+    },
+  ] as ReadonlyArray<{
+    readonly label: string;
+    readonly steps: ReadonlyArray<ScriptedTextStep>;
+    readonly expected: ReadonlyArray<readonly [string, string | undefined]>;
+  }>)("marks the phase of $label", ({ steps, expected }) =>
+    Effect.gen(function* () {
+      const events = yield* runScriptedTextTurn(steps, {
+        extractSubagentUpdate: (tool) =>
+          tool.toolCallId === "subagent-1"
+            ? {
+                nativeTaskId: "task-subagent-1",
+                prompt: "Check the routine",
+                title: "Check the routine",
+                model: null,
+                status: "completed",
+                childSessionId: null,
+                result: null,
+                suppressNormalTool: true,
+              }
+            : undefined,
+      });
+      const assistants = new Map<string, readonly [string, string | undefined]>();
+      for (const event of events) {
+        if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message") {
+          assistants.set(event.turnItem.id, [event.turnItem.text, event.turnItem.phase]);
+        }
+      }
+      assert.deepEqual([...assistants.values()], expected);
+    }).pipe(Effect.provide(layerTest)),
+  );
 
   it.effect.each([
     {

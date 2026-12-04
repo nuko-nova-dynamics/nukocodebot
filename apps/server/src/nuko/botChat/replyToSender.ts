@@ -239,18 +239,27 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         : undefined;
     const startedBy =
       starter !== undefined && isHandoff(bot.id, starter) ? starter.senderThreadId : undefined;
-    // Most providers mark no phase, so text a tool call follows in the turn is a progress update
-    // unless the provider called it the final answer. Text still being written after the call
-    // started, as an ACP message kept open across it, is not followed by it.
-    const lastToolCall = turnItems
-      .filter(
-        (item) =>
-          item.runId === run.id && (TOOL_CALLS as ReadonlyArray<string>).includes(item.type),
-      )
-      .reduce<OrchestrationV2TurnItem | undefined>(
-        (last, item) => (last === undefined || item.ordinal > last.ordinal ? item : last),
-        undefined,
-      );
+    const assistantItems = turnItems.filter(
+      (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+        item.type === "assistant_message",
+    );
+    // Codex, Claude and ACP label a progress update commentary, so a labelled turn is trusted. A
+    // turn with no label may come from a provider that labels nothing: there, text a tool call
+    // follows is an update, unless it was still being written after the call started.
+    const labelled = assistantItems.some(
+      (item) => item.runId === run.id && item.phase !== undefined,
+    );
+    const lastToolCall = labelled
+      ? undefined
+      : turnItems
+          .filter(
+            (item) =>
+              item.runId === run.id && (TOOL_CALLS as ReadonlyArray<string>).includes(item.type),
+          )
+          .reduce<OrchestrationV2TurnItem | undefined>(
+            (last, item) => (last === undefined || item.ordinal > last.ordinal ? item : last),
+            undefined,
+          );
     const followedByToolCall = (item: OrchestrationV2TurnItem) =>
       lastToolCall !== undefined &&
       item.ordinal < lastToolCall.ordinal &&
@@ -262,12 +271,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // Commentary, a partial answer, a mid-turn note or text a steer cut off is not the turn's
     // answer, as for Codex.
     const notAnswers = new Set(
-      turnItems.flatMap((item) =>
-        item.type === "assistant_message" &&
-        (item.status !== "completed" ||
-          (item.phase !== undefined && item.phase !== "final_answer") ||
-          item.delivery === "async" ||
-          (item.phase !== "final_answer" && followedByToolCall(item)))
+      assistantItems.flatMap((item) =>
+        item.status !== "completed" ||
+        (item.phase !== undefined && item.phase !== "final_answer") ||
+        item.delivery === "async" ||
+        followedByToolCall(item)
           ? [item.messageId]
           : [],
       ),
