@@ -35,6 +35,7 @@ import {
   nukoTrackBotCall,
 } from "./botCallsInFlight.ts";
 import { nukoMachineMcpImages } from "./machineMcp/imageResult.ts";
+import { NUKO_BOT_REPLY_NAMESPACE } from "./botChat/linkedReply.ts";
 
 const jsonLine = (value: unknown): string =>
   JSON.stringify(value).replace(
@@ -289,8 +290,11 @@ export const nukoForwardBotTurn = Effect.fn("Nuko.forwardBotTurn")(function* (
   caller: BotCaller,
   tool: string,
   args?: Readonly<Record<string, unknown>>,
+  scope?: Pick<McpInvocationContext.McpInvocationScope, "requestNamespace">,
 ) {
   if (!nukoIsBot(caller, true)) return {};
+  // An automatic answer is the Bot's text, not a turn of its, so it carries no standing authority.
+  if (scope?.requestNamespace.startsWith(NUKO_BOT_REPLY_NAMESPACE) === true) return {};
   if (
     tool === "t3_thread_launch" ||
     tool === "t3_thread_send" ||
