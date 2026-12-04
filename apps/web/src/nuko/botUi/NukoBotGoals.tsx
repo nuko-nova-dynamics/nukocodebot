@@ -14,7 +14,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
-import { CheckIcon, CircleIcon, PlusIcon, RotateCcwIcon, XIcon } from "lucide-react";
+import { CheckIcon, CircleIcon, PlayIcon, PlusIcon, RotateCcwIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { ThreadDetailsControl } from "~/components/chat/ThreadDetailsControl";
@@ -95,6 +95,18 @@ function GoalRow(props: {
   const open = goal.state === "open";
   const change = (state: NukoBotGoal["state"]) =>
     void props.save({ changeGoal: { id: goal.id, state, changedAt: new Date().toISOString() } });
+  const clearBlocker = () => {
+    if (goal.waitingOn === undefined) return;
+    void props.save({
+      changeGoal: {
+        id: goal.id,
+        waitingOn: null,
+        expectedWaitingOn: goal.waitingOn,
+        expectedRevision: goal.revision ?? 0,
+        changedAt: new Date().toISOString(),
+      },
+    });
+  };
   const overdue = open && goal.due !== undefined && goal.due < props.today;
   const details = [
     open
@@ -104,6 +116,11 @@ function GoalRow(props: {
       : goal.state === "done"
         ? gt({ context: "goal state" })`Done`
         : gt({ context: "goal state" })`Dropped`,
+    open && goal.cadence === "active"
+      ? gt({ context: "goal cadence" })`Active`
+      : open && goal.cadence === "heartbeat"
+        ? gt({ context: "goal cadence" })`Heartbeat`
+        : null,
     open && goal.due !== undefined
       ? overdue
         ? gt`Overdue since ${{ date: dueLabel(goal.due, props.today) }}`
@@ -149,9 +166,29 @@ function GoalRow(props: {
             </>
           )}
         </span>
+        {open && goal.waitingOn !== undefined ? (
+          <span className="text-2xs break-words text-warning">
+            {gt`Waiting on ${{ blocker: goal.waitingOn }}`}
+          </span>
+        ) : null}
+        {goal.criteria !== undefined ? (
+          <span className="text-2xs break-words text-muted-foreground">
+            {gt`Criteria: ${{ criteria: goal.criteria }}`}
+          </span>
+        ) : null}
+        {goal.verifyCommand !== undefined ? (
+          <span className="font-mono text-2xs break-all text-muted-foreground">
+            {gt`Verify: ${{ command: goal.verifyCommand }}`}
+          </span>
+        ) : null}
       </div>
       {props.canWrite ? (
         <div className="flex shrink-0 items-center">
+          {open && goal.waitingOn !== undefined ? (
+            <IconAction label={gt`Clear blocker`} onClick={clearBlocker}>
+              <PlayIcon className="size-3.5" />
+            </IconAction>
+          ) : null}
           {open ? (
             <IconAction label={gt`Mark done`} onClick={() => change("done")}>
               <CheckIcon className="size-3.5" />

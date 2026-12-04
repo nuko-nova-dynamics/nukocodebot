@@ -81,8 +81,26 @@ const isWithin = (parent: string, child: string) => {
 };
 
 /**
+ * Extra server-owned secret and browser-session folders that may live outside `~/.nuko` / `~/.t3`
+ * when a custom `stateDir` / `secretsDir` is configured.
+ */
+export const serverProtectedFolders = (config: {
+  readonly secretsDir?: unknown;
+  readonly stateDir?: unknown;
+}): ReadonlyArray<string> => {
+  const folders: Array<string> = [];
+  if (typeof config.secretsDir === "string" && config.secretsDir !== "") {
+    folders.push(config.secretsDir);
+  }
+  if (typeof config.stateDir === "string" && config.stateDir !== "") {
+    folders.push(NodePath.join(config.stateDir, "server-browser"));
+  }
+  return folders;
+};
+
+/**
  * Why `absolutePath` is refused, or undefined when it may be read. `extraFolders` are this
- * server's own secrets folder, which may live outside `~/.nuko`.
+ * server's own secrets and browser-session folders, which may live outside `~/.nuko`.
  */
 export const refusedPathReason = (
   absolutePath: string,

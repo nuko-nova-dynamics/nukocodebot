@@ -13895,5 +13895,11 @@
     ]
   ],
   "fff1c3d17603f394": "Dieser Anbieter akzeptiert eine Reviewer-ID, kann aber keine Kandidaten auflisten.",
-  "fffee9da1a1944db": "Die Geräteeinstellung wurde gespeichert. Aktualisiere ältere Umgebungsserver, um die Einstellung auch dort anzuwenden."
+  "fffee9da1a1944db": "Die Geräteeinstellung wurde gespeichert. Aktualisiere ältere Umgebungsserver, um die Einstellung auch dort anzuwenden.",
+  "d425262d855b9ed5": "Aktiv",
+  "a5b516d712bdb348": "Heartbeat",
+  "87d28fe3444aaa5e": ["Wartet auf ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Kriterien: ", ["criteria"]],
+  "9e82734d98f6ac72": ["Prüfen: ", ["command"]],
+  "b5d2f6fad832aa9a": "Blockierung aufheben"
 }

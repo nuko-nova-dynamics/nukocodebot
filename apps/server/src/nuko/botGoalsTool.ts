@@ -3,11 +3,15 @@ import {
   type NukoBotChainUpdate,
   type NukoBotGoal,
   NukoBotGoal as NukoBotGoalSchema,
+  NukoBotGoalCadence,
   type NukoBotGoalChange,
+  NukoBotGoalCriteria,
   NukoBotGoalDue,
   NukoBotGoalId,
   NukoBotGoalPriority,
   NukoBotGoalText,
+  NukoBotGoalVerifyCommand,
+  NukoBotGoalWaitingOn,
   nukoBotGoalsInOrder,
   nukoIsBot,
   OrchestratorMcpFailure,
@@ -15,14 +19,18 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
 
 import * as BotService from "../bots/BotService.ts";
+import * as ServerConfig from "../config.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { nukoGoalSecretRefusal } from "./botGoals.ts";
 import { nukoCallerTurn } from "./callerTurn.ts";
+import { resolveServerProtectedFolders } from "./fileRead/serverProtectedFolders.ts";
 
 const GoalsUpdateParameters = Schema.Struct({
   action: Schema.Literals(["add", "update", "complete", "remove"]),
@@ -39,6 +47,27 @@ const GoalsUpdateParameters = Schema.Struct({
   state: Schema.optional(
     Schema.Literals(["open", "dropped"]).annotate({
       description: "For update: dropped gives a goal up, open reopens it.",
+    }),
+  ),
+  criteria: Schema.optional(
+    Schema.NullOr(NukoBotGoalCriteria).annotate({
+      description: "What done looks like; null clears it.",
+    }),
+  ),
+  verifyCommand: Schema.optional(
+    Schema.NullOr(NukoBotGoalVerifyCommand).annotate({
+      description:
+        "Command a worker runs to verify completion before marking done; null clears it.",
+    }),
+  ),
+  cadence: Schema.optional(
+    Schema.NullOr(NukoBotGoalCadence).annotate({
+      description: "manual, heartbeat, or active; null clears it.",
+    }),
+  ),
+  waitingOn: Schema.optional(
+    Schema.NullOr(NukoBotGoalWaitingOn).annotate({
+      description: "External blocker (thread, wait, person) for an open goal; null clears it.",
     }),
   ),
 });
@@ -80,11 +109,15 @@ export function nukoBotGoalToolEdit(input: {
   readonly mixed?: boolean;
   readonly at: string;
   readonly newId: string;
+  readonly protectedPaths?: ReadonlyArray<string> | undefined;
 }): NukoBotChainUpdate | string {
   const { params, at } = input;
+  const protectedPaths = input.protectedPaths ?? [];
   if (params.action === "add") {
     if (params.text === undefined) return "Give the goal's text.";
     if (params.state !== undefined) return "A new goal is open. Leave out state.";
+    const secretRefusal = nukoGoalSecretRefusal(params, protectedPaths);
+    if (secretRefusal !== null) return secretRefusal;
     if (input.mixed === true)
       return "This turn holds Julio's message and another thread's, so it cannot tell who set the goal. Ask Julio to add it on your page or in a message of his own.";
     return {
@@ -93,6 +126,10 @@ export function nukoBotGoalToolEdit(input: {
         text: params.text,
         priority: params.priority ?? "normal",
         ...(params.due == null ? {} : { due: params.due }),
+        ...(params.criteria == null ? {} : { criteria: params.criteria }),
+        ...(params.verifyCommand == null ? {} : { verifyCommand: params.verifyCommand }),
+        ...(params.cadence == null ? {} : { cadence: params.cadence }),
+        ...(params.waitingOn == null ? {} : { waitingOn: params.waitingOn }),
         state: "open",
         setBy: input.byJulio ? "julio" : "bot",
         createdAt: at,
@@ -119,10 +156,23 @@ export function nukoBotGoalToolEdit(input: {
           ...(params.priority === undefined ? {} : { priority: params.priority }),
           ...(params.due === undefined ? {} : { due: params.due }),
           ...(params.state === undefined ? {} : { state: params.state }),
+          ...(params.criteria === undefined ? {} : { criteria: params.criteria }),
+          ...(params.verifyCommand === undefined ? {} : { verifyCommand: params.verifyCommand }),
+          ...(params.cadence === undefined ? {} : { cadence: params.cadence }),
+          ...(params.waitingOn === undefined ? {} : { waitingOn: params.waitingOn }),
           changedAt: at,
         };
-  if (params.action === "update" && Object.keys(change).length === 2)
-    return "Say what to change: text, priority, due or state.";
+  if (params.action === "update") {
+    if (Object.keys(change).length === 2) {
+      return "Say what to change: text, priority, due, state, criteria, verifyCommand, cadence or waitingOn.";
+    }
+    const secretRefusal = nukoGoalSecretRefusal(change, protectedPaths);
+    if (secretRefusal !== null) return secretRefusal;
+    const nextState = change.state ?? goal.state;
+    if (nextState !== "open" && change.waitingOn != null) {
+      return "Only an open goal can have a blocker (waitingOn).";
+    }
+  }
   if (goal.setBy === "julio" && !input.byJulio && params.action !== "complete") {
     return "Julio set this goal, so only a turn his own message started can change, drop or reopen it. You may complete it once it is met.";
   }
@@ -150,6 +200,10 @@ export const nukoBotGoalsUpdateAction = Effect.fn("Nuko.botGoalsUpdate")(functio
     Effect.provide(SecureRandom.layerWebCrypto),
   );
   const newId = uuid.slice(0, 8);
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const protectedPaths = Option.isSome(serverConfig)
+    ? yield* Effect.promise(() => resolveServerProtectedFolders(serverConfig.value))
+    : [];
   const edit = nukoBotGoalToolEdit({
     params,
     goals: shell.botConfig.goals ?? [],
@@ -157,6 +211,7 @@ export const nukoBotGoalsUpdateAction = Effect.fn("Nuko.botGoalsUpdate")(functio
     mixed: turn.someByJulio && !turn.byJulio,
     at,
     newId,
+    protectedPaths,
   });
   if (typeof edit === "string") return yield* failure(edit);
   yield* threads

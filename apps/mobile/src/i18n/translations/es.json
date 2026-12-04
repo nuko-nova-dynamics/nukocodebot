@@ -13854,5 +13854,11 @@
     ]
   ],
   "fff1c3d17603f394": "Este proveedor acepta un ID de revisor, pero no puede listar candidatos.",
-  "fffee9da1a1944db": "Se guardó la preferencia del dispositivo. Actualiza los servidores de entornos antiguos para aplicarles la preferencia."
+  "fffee9da1a1944db": "Se guardó la preferencia del dispositivo. Actualiza los servidores de entornos antiguos para aplicarles la preferencia.",
+  "d425262d855b9ed5": "Activo",
+  "a5b516d712bdb348": "Heartbeat",
+  "87d28fe3444aaa5e": ["Esperando a ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Criterios: ", ["criteria"]],
+  "9e82734d98f6ac72": ["Verificar: ", ["command"]],
+  "b5d2f6fad832aa9a": "Quitar bloqueo"
 }
