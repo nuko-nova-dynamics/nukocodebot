@@ -1810,6 +1810,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     contextIds: string[],
     textChanged: boolean,
     fromHistory = false,
+    restoredNukoAnswer?: NukoDraftAnswerBinding | null,
   ) => {
     refreshWorkspaceSnapshotOnTyping();
     if (textChanged) nukoNotifyComposerTyping(activeThreadId); // nuko: the Bot's avatar looks over
@@ -1833,8 +1834,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onTypingGuardDraftChange();
     if (textChanged) pendingPromptHistoryRef.current = null;
     promptRef.current = nextPrompt;
-    // History undo must not bind restored text from an empty composer to whatever card now waits.
-    setPrompt(nextPrompt, fromHistory ? null : (nukoAnswerOnStart ?? null));
+    if (fromHistory) {
+      // History undo/redo restores the draft's recorded card binding instead of rebinding to
+      // whatever card happens to be open now.
+      setPrompt(nextPrompt, restoredNukoAnswer ?? null);
+      if (nextPrompt.trim() !== "") {
+        useComposerDraftStore
+          .getState()
+          .setNukoAnswer(composerDraftTarget, restoredNukoAnswer ?? null);
+      }
+    } else {
+      setPrompt(nextPrompt, nukoAnswerOnStart ?? null);
+    }
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
       promptHistoryPositionRef.current = null;
     }
@@ -4222,6 +4233,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   <ComposerPromptEditor
                     draftKey={composerDraftTargetKey}
                     answeringQuestion={activePendingProgress !== null}
+                    nukoAnswer={activePendingProgress ? null : (composerDraft.nukoAnswer ?? null)}
+                    nukoAnswerOnStart={activePendingProgress ? undefined : nukoAnswerOnStart}
                     // Switching threads lands focus here, so the label names the thread.
                     ariaLabel={
                       activeThread

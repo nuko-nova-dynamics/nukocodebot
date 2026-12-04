@@ -27,6 +27,7 @@ import {
   insertComposerDraftText,
   rememberComposerDraftSelection,
   setComposerDraftContext,
+  setComposerDraftNukoAnswer,
   setComposerContextImporting,
   useComposerDraft,
   useComposerDraftResetGeneration,
@@ -84,11 +85,15 @@ export function ComposerEditor({
     const restored = contextHistory.restore(
       text,
       draftKey ? getComposerDraftSnapshot(draftKey) : draft,
+      readResetGeneration(),
     );
     props.onChangeText(text);
     if (draftKey) {
       setComposerDraftContext(draftKey, restored.context);
       appendComposerDraftAttachments(draftKey, restored.attachments, { restore: true });
+      if (restored.nukoAnswer !== undefined) {
+        setComposerDraftNukoAnswer(draftKey, restored.nukoAnswer.binding ?? undefined);
+      }
     }
   };
   const [selected, setSelected] = useState<{ source: string; start: number; end: number } | null>(

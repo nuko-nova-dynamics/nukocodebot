@@ -315,13 +315,41 @@ type ComposerDraftContextHistoryFiles = Map<
 // A native cut leaves its file only in undo history; a paste must still find it there.
 const contextHistoryFiles = new Set<ComposerDraftContextHistoryFiles>();
 
-/** Retains file bytes while native text undo can restore their references. */
+const MAX_DELETED_NUKO_ANSWERS = 16;
+
+/** Retains file bytes and card bindings while native text undo can restore them. */
 export function createComposerDraftContextHistory() {
   const restoreContext = createComposerContextHistory();
   const files: ComposerDraftContextHistoryFiles = new Map();
+  const deletedNukoAnswers = new Map<string, NukoDraftAnswerBinding | null>();
+  let lastResetGeneration: number | null = null;
   contextHistoryFiles.add(files);
   return {
-    restore(text: string, draft: ComposerDraft) {
+    restore(text: string, draft: ComposerDraft, resetGeneration?: number) {
+      if (
+        resetGeneration !== undefined &&
+        lastResetGeneration !== null &&
+        resetGeneration !== lastResetGeneration
+      ) {
+        deletedNukoAnswers.clear();
+      }
+      if (resetGeneration !== undefined) lastResetGeneration = resetGeneration;
+
+      const prevTrimmed = draft.text.trim();
+      const nextTrimmed = text.trim();
+      if (prevTrimmed.length > 1 && text.length < draft.text.length) {
+        deletedNukoAnswers.delete(prevTrimmed);
+        deletedNukoAnswers.set(prevTrimmed, draft.nukoAnswer ?? null);
+        while (deletedNukoAnswers.size > MAX_DELETED_NUKO_ANSWERS) {
+          const oldest = deletedNukoAnswers.keys().next().value!;
+          deletedNukoAnswers.delete(oldest);
+        }
+      }
+      const nukoAnswer =
+        prevTrimmed === "" && nextTrimmed.length > 1 && deletedNukoAnswers.has(nextTrimmed)
+          ? { binding: deletedNukoAnswers.get(nextTrimmed) ?? null }
+          : undefined;
+
       for (const attachment of draft.attachments) {
         if (attachment.type !== "file") continue;
         const previous = files.get(attachment.id);
@@ -358,11 +386,12 @@ export function createComposerDraftContextHistory() {
           ? [{ ...saved, uploadedAttachmentId: undefined, uploadEnvironmentId: undefined }]
           : [];
       });
-      return { context, attachments };
+      return { context, attachments, nukoAnswer };
     },
     dispose() {
       for (const file of files.values()) file.release();
       files.clear();
+      deletedNukoAnswers.clear();
       contextHistoryFiles.delete(files);
     },
   };

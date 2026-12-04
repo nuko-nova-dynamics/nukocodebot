@@ -17,6 +17,7 @@ import { appAtomRegistry } from "../../../state/atom-registry";
 import {
   clearComposerDraftContent,
   composerDraftsLoadedAtom,
+  createComposerDraftContextHistory,
   ensureComposerDraftsLoaded,
   getComposerDraftSnapshot,
   resetComposerDraftsLoadState,
@@ -589,6 +590,83 @@ describe("Bot question card draft targeting on mobile", () => {
       });
       container.remove();
       vi.unstubAllGlobals();
+    }
+  });
+
+  // Native delete + undo on iPhone must restore card A's binding whether A stays open or closed
+  // elsewhere while B waits.
+  it("preserves card A's binding across native delete and undo on iPhone", async () => {
+    const threadId = ThreadId.make("bot-mobile-undo");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const cardB = makeCard("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = makeCard("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [cardB, cardA] });
+
+    const ui = mountComposer(threadId);
+    const history = createComposerDraftContextHistory();
+    const changeText = (text: string) => {
+      const restored = history.restore(text, getComposerDraftSnapshot(draftKey));
+      setComposerDraftText(draftKey, text, {
+        nukoAnswerOnStart: nukoAnswerOnDraftStart(ui.target()),
+      });
+      if (restored.nukoAnswer !== undefined) {
+        setComposerDraftNukoAnswer(draftKey, restored.nukoAnswer.binding ?? undefined);
+      }
+    };
+
+    try {
+      // 1. Undo while card A is still open restores A's binding and answers A.
+      act(() => {
+        changeText("O");
+        changeText("Only after the release.");
+        changeText("");
+      });
+      act(() => {
+        changeText("Only after the release.");
+      });
+      expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-a" });
+      expect(ui.container.textContent).toContain("Answering: Ship tonight?");
+
+      // 2. Delete again, close card A elsewhere while B waits, then undo -> holds A, never binds B.
+      act(() => {
+        changeText("");
+      });
+      mocks.setLiveState({
+        threadId,
+        proposals: [],
+        saves: [],
+        questions: [
+          cardB,
+          {
+            ...cardA,
+            status: "answered",
+            answer: { option: 0 },
+            answeredAt: "2026-12-04T02:01:00.000Z",
+            delivery: "delivered",
+          },
+        ],
+      });
+      ui.rerender();
+      expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-b" });
+
+      act(() => {
+        changeText("Only after the release.");
+      });
+      expect(ui.target()).toMatchObject({
+        kind: "answered",
+        questionId: "card-a",
+        question: "Ship tonight?",
+        next: { questionId: "card-b", question: "Use staging?" },
+      });
+      expect(ui.container.textContent).toContain("Already answered: Ship tonight?");
+      expect(ui.container.textContent).toContain("Answer next");
+      expect(ui.container.textContent).toContain("Send a message instead");
+    } finally {
+      history.dispose();
+      act(() => {
+        clearComposerDraftContent(draftKey);
+      });
+      ui.unmount();
     }
   });
 });

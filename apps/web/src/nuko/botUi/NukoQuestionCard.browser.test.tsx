@@ -346,8 +346,9 @@ describe("Bot question card draft targeting on web", () => {
     }
   });
 
-  // Codex round 1 Blocker 1: undoing a deleted answer for A after A closed must not bind it to B.
-  it("does not bind restored text to card B when undoing a deleted draft for card A", async () => {
+  // Undo keeps the draft's card binding, holding Send with "Already answered: <A>" when A closed
+  // while the box was empty and never binding to B on its own.
+  it("restores card A's binding on undo after A closed elsewhere, holding Send instead of binding to B", async () => {
     const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
     const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
     const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
@@ -371,15 +372,56 @@ describe("Bot question card draft targeting on web", () => {
     ]);
     await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
 
-    // Undo restores A's deleted words; they must NOT bind to card B.
+    // Undo restores A's deleted words with A's binding -> "Already answered: Ship tonight?" and
+    // Send held, never binding to card B or sending an ordinary message unasked.
     await userEvent.keyboard(`{${mod}>}z{/${mod}}`);
     await expect.element(ctx.editor).toHaveTextContent("Only after the release.");
+    await expect.element(page.getByText("Already answered: Ship tonight?")).toBeVisible();
     await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Answer next" })).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Send a message instead" }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "This question was already answered" }))
+      .toBeDisabled();
+    expect(ctx.answers).toEqual([]);
+    expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(0);
+
+    // Explicit choice still works: "Send a message instead" unlocks ordinary Send.
+    await userEvent.click(page.getByRole("button", { name: "Send a message instead" }));
     await userEvent.click(page.getByRole("button", { name: "Submit message" }));
     await vi.waitFor(() =>
       expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(1),
     );
     expect(ctx.answers).toEqual([]);
+  });
+
+  // Undo while A is still open restores A's binding so Send answers A.
+  it("restores card A's binding on undo while card A is still open so Send answers A", async () => {
+    const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
+    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    await using ctx = await openBotChat("bot-undo-while-open", [cardB, cardA]);
+
+    await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
+    await userEvent.click(ctx.editor);
+    await userEvent.type(ctx.editor, "Only after the release.");
+    await userEvent.keyboard(`{${mod}>}a{/${mod}}{Backspace}`);
+
+    await userEvent.keyboard(`{${mod}>}z{/${mod}}`);
+    await expect.element(ctx.editor).toHaveTextContent("Only after the release.");
+    await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+    await vi.waitFor(() =>
+      expect(ctx.answers).toEqual([
+        expect.objectContaining({
+          questionId: "card-a",
+          answer: { text: "Only after the release." },
+        }),
+      ]),
+    );
+    expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(0);
   });
 
   // Codex round 1 Blocker 5: stashing A's draft preserves A's binding on empty restore and never
