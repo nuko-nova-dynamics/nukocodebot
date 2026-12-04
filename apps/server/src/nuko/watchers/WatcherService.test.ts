@@ -877,3 +877,338 @@ it.effect("names a refused token in the watcher's error without printing it", ()
     }),
   );
 });
+
+it.effect(
+  "http fingerprinted watcher ignores unchanged/304 polls, triggers only on hash change, and rejects private URLs",
+  () => {
+    const world = makeRoutineWorld();
+    let httpResponse = {
+      status: 200,
+      etag: '"v1"',
+      lastModified: null as string | null,
+      body: "release v1.0",
+      truncated: false,
+    };
+    let lastEtag: string | null | undefined;
+    const runner = Layer.succeed(WatcherService.WatchRunner)({
+      run: () => Effect.succeed("[]"),
+      behestEvents: () => Effect.succeed('{"events":[],"cursor":0}'),
+      httpGet: (_url, opts) =>
+        Effect.sync(() => {
+          lastEtag = opts?.etag;
+          return httpResponse;
+        }),
+    });
+    return Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const routine = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Status page",
+          prompt: "Handle {{body}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+
+      // Private/loopback URL is rejected at save time.
+      const ssrf = yield* watchers
+        .save({
+          taskId: routine.task.id,
+          botThreadId: botId,
+          source: { type: "http", url: "http://127.0.0.1:8080/health" },
+        })
+        .pipe(Effect.flip);
+      assert.include(ssrf.message, "Private");
+
+      // Save captures initial baseline; unchanged poll and 304 do NOT start a run.
+      yield* watchers.save({
+        taskId: routine.task.id,
+        botThreadId: botId,
+        source: { type: "http", url: "https://status.example.com/feed?token=secret-signed-val" },
+      });
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.strictEqual(lastEtag, '"v1"');
+      assert.lengthOf(world.launched, 0);
+
+      httpResponse = { status: 304, etag: '"v1"', lastModified: null, body: "", truncated: false };
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.lengthOf(world.launched, 0);
+
+      // Validator-only churn (ETag/Last-Modified changing with identical full body) must NOT fire a run.
+      httpResponse = {
+        status: 200,
+        etag: '"v1-revalidated"',
+        lastModified: "Wed, 02 Dec 2026 00:00:00 GMT",
+        body: "release v1.0",
+        truncated: false,
+      };
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.lengthOf(world.launched, 0);
+
+      // Body change produces a new SHA-256 -> starts one routine run and strips query token from event URL.
+      httpResponse = {
+        status: 200,
+        etag: '"v2"',
+        lastModified: null,
+        body: "release v2.0 shipped",
+        truncated: false,
+      };
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.lengthOf(world.launched, 1);
+      assert.include(world.launched[0]!.initialMessage!.text, "release v2.0 shipped");
+      assert.include(world.launched[0]!.initialMessage!.text, "https://status.example.com/feed");
+      assert.notInclude(world.launched[0]!.initialMessage!.text, "secret-signed-val");
+
+      // Settle first run, then test binary non-UTF-8 responses whose decoded strings both collapse to
+      // "\uFFFD" while raw byte digests differ (`bodySha256`), plus truncated validator change.
+      yield* settleLastRun(world);
+      yield* TestClock.adjust("1 hour");
+      yield* watchers.pollDue(); // settles pending -> commits v2 cursor
+      httpResponse = {
+        status: 200,
+        etag: '"bin-1"',
+        lastModified: null,
+        body: "\uFFFD",
+        bodySha256: "raw-sha-0x80",
+        truncated: false,
+      } as typeof httpResponse;
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.lengthOf(world.launched, 2);
+
+      yield* settleLastRun(world);
+      yield* TestClock.adjust("1 hour");
+      yield* watchers.pollDue();
+      httpResponse = {
+        status: 200,
+        etag: '"bin-1"',
+        lastModified: null,
+        body: "\uFFFD",
+        bodySha256: "raw-sha-0x81",
+        truncated: false,
+      } as typeof httpResponse;
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.lengthOf(world.launched, 3);
+
+      yield* settleLastRun(world);
+      yield* TestClock.adjust("1 hour");
+      yield* watchers.pollDue();
+      httpResponse = {
+        status: 200,
+        etag: '"v3"',
+        lastModified: null,
+        body: "\uFFFD",
+        bodySha256: "raw-sha-0x81",
+        truncated: true,
+      } as typeof httpResponse;
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.lengthOf(world.launched, 4);
+    }).pipe(
+      Effect.provide(
+        WatcherService.layer.pipe(
+          Layer.provide(runner),
+          Layer.provide(Layer.succeed(NukoRestartPause)(Effect.succeed(false))),
+          Layer.provideMerge(world.layer),
+        ),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
+);
+
+it.effect(
+  "files fingerprinted watcher emits created/modified/deleted on hash change and refuses credential paths",
+  () => {
+    const world = makeRoutineWorld();
+    const watchedPath = "/tmp/nuko-watched-report.txt";
+    let fileState = {
+      path: watchedPath,
+      exists: true,
+      size: 10,
+      mtimeMs: 1_000,
+      sha256: "aaaa1111aaaa1111",
+    };
+    const runner = Layer.succeed(WatcherService.WatchRunner)({
+      run: () => Effect.succeed("[]"),
+      behestEvents: () => Effect.succeed('{"events":[],"cursor":0}'),
+      probeFile: () => Effect.sync(() => fileState),
+    });
+    return Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const routine = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Report watch",
+          prompt: "Handle {{body}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+
+      // Refused credential path is rejected at save time.
+      const refused = yield* watchers
+        .save({
+          taskId: routine.task.id,
+          botThreadId: botId,
+          source: { type: "files", paths: ["~/.aws/credentials"] },
+        })
+        .pipe(Effect.flip);
+      assert.include(refused.message, "Refused path");
+
+      yield* watchers.save({
+        taskId: routine.task.id,
+        botThreadId: botId,
+        source: { type: "files", paths: [watchedPath] },
+      });
+
+      // Unchanged poll -> no launch.
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.lengthOf(world.launched, 0);
+
+      // Modified file -> triggers launch with `modified` event.
+      fileState = {
+        path: watchedPath,
+        exists: true,
+        size: 20,
+        mtimeMs: 2_000,
+        sha256: "bbbb2222bbbb2222",
+      };
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.lengthOf(world.launched, 1);
+      assert.include(world.launched[0]!.initialMessage!.text, '"type":"modified"');
+    }).pipe(
+      Effect.provide(
+        WatcherService.layer.pipe(
+          Layer.provide(runner),
+          Layer.provide(Layer.succeed(NukoRestartPause)(Effect.succeed(false))),
+          Layer.provideMerge(world.layer),
+        ),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
+);
+
+it.effect(
+  "preserves an observed http snapshot batch across skipped launches and transient SQLite write failures without duplicating runs",
+  () => {
+    const world = makeRoutineWorld();
+    let httpResponse = {
+      status: 200,
+      etag: '"v1"',
+      lastModified: null as string | null,
+      body: "release v1.0",
+      truncated: false,
+    };
+    const runner = Layer.succeed(WatcherService.WatchRunner)({
+      run: () => Effect.succeed("[]"),
+      behestEvents: () => Effect.succeed('{"events":[],"cursor":0}'),
+      httpGet: () => Effect.sync(() => httpResponse),
+    });
+    return Effect.gen(function* () {
+      const { routines, watchers } = yield* services;
+      const sql = yield* SqlClient.SqlClient;
+      const routine = yield* routines.save(
+        {
+          botThreadId: botId,
+          title: "Durable HTTP",
+          prompt: "Handle {{body}}",
+          schedule: { type: "webhook" },
+        },
+        { kind: "bot" },
+      );
+      yield* watchers.save({
+        taskId: routine.task.id,
+        botThreadId: botId,
+        source: { type: "http", url: "https://status.example.com/durable" },
+      });
+
+      // Block the initial launch by archiving the Bot, observe a transient v2 change, then revert to v1.
+      world.bot.archivedAt = "1970-01-01T00:00:00.000Z";
+      httpResponse = {
+        status: 200,
+        etag: '"v2"',
+        lastModified: null,
+        body: "transient v2 outage",
+        truncated: false,
+      };
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue();
+      assert.lengthOf(world.launched, 0);
+
+      // Source reverts back to v1 before the Bot is unarchived.
+      httpResponse = {
+        status: 200,
+        etag: '"v1"',
+        lastModified: null,
+        body: "release v1.0",
+        truncated: false,
+      };
+      yield* TestClock.adjust("1 minute");
+      yield* watchers.pollDue(); // settles skipped occurrence -> re-queues preserved snapshot batch
+      assert.lengthOf(world.launched, 0);
+
+      // Inject a transient SQLite failure when updating pending to dispatched=true, while still
+      // allowing triggerWebhook itself to succeed.
+      world.bot.archivedAt = null;
+      yield* sql.unsafe(`
+        CREATE TEMP TRIGGER fail_dispatched_update
+        BEFORE UPDATE ON nuko_watchers
+        WHEN NEW.pending_json LIKE '%"dispatched":true%'
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated sqlite busy');
+        END;
+      `);
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.lengthOf(world.launched, 1);
+      assert.include(world.launched[0]!.initialMessage!.text, "transient v2 outage");
+
+      // Clear the transient SQLite failure and poll again: must settle the single launched run
+      // without duplicating it.
+      yield* sql.unsafe("DROP TRIGGER fail_dispatched_update;");
+      yield* settleLastRun(world);
+      yield* TestClock.adjust("1 hour");
+      yield* watchers.pollDue();
+      assert.lengthOf(world.launched, 1);
+
+      // Removing a watcher while its retained snapshot exists fails cleanly if DELETE aborts
+      // without losing the retained snapshot, and succeeds cleanly once unblocked.
+      yield* sql.unsafe(`
+        CREATE TEMP TRIGGER fail_watcher_delete
+        BEFORE DELETE ON nuko_watchers
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated delete error');
+        END;
+      `);
+      const deleteErr = yield* watchers
+        .remove({ taskId: routine.task.id, botThreadId: botId })
+        .pipe(Effect.flip);
+      assert.include(deleteErr.message, "Could not remove");
+      yield* sql.unsafe("DROP TRIGGER fail_watcher_delete;");
+      yield* watchers.remove({ taskId: routine.task.id, botThreadId: botId });
+      assert.lengthOf(yield* watchers.list(), 0);
+    }).pipe(
+      Effect.provide(
+        WatcherService.layer.pipe(
+          Layer.provide(runner),
+          Layer.provide(Layer.succeed(NukoRestartPause)(Effect.succeed(false))),
+          Layer.provideMerge(world.layer),
+        ),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    );
+  },
+);
