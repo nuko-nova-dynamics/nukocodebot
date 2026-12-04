@@ -458,7 +458,13 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
       McpHttpServer.layerMessageToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provideMerge(McpProviderSessions.layer),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        // nuko: send_to_user reads the caller's run chain and messages, as a real thread answers.
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+            getThreadRecords: () => Effect.succeed({ runs: [], messages: [] } as never),
+          }),
+        ),
       ),
     ),
   ),

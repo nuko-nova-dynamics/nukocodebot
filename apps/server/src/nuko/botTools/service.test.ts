@@ -1329,6 +1329,8 @@ it.effect("reads a Bot's turn from a fresh lookup, not the set its open session 
   ),
 );
 
+// nuko: regression: joining the routine row to recognize dream runs gave a brief run with no
+// routine row the Settings servers.
 it.effect("gives a morning-brief run no MCP server, even one enabled in Settings", () =>
   withService((service) =>
     Effect.gen(function* () {
@@ -1351,6 +1353,29 @@ it.effect("gives a morning-brief run no MCP server, even one enabled in Settings
       assert.strictEqual(brief.nukoStrictMcpConfig, true);
       assert.strictEqual(brief.nukoNoFolderServers, true);
       assert.strictEqual(brief.nukoNoTools, true);
+    }),
+  ),
+);
+
+it.effect("gives a nightly dream run no MCP server", () =>
+  withService((service) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureRoutineTables(sql);
+      yield* ensureMorningBriefTable(sql);
+      yield* ensureVoiceCheckTable(sql);
+      yield* sql`INSERT INTO nuko_routines (task_id, bot_thread_id, kind) VALUES ('task-dream', 'bot-dreamer', 'dream')`;
+      yield* sql`
+        INSERT INTO nuko_routine_runs (occurrence_id, task_id, thread_id, state, started_at)
+        VALUES ('occ-dream', 'task-dream', 'thread-dream-run', 'running', '2026-12-02T03:00:00.000Z')
+      `;
+      const behest = {
+        ...EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+        servers: [{ name: "behest" } as never],
+      };
+      const dream = yield* service.sessionTools("thread-dream-run" as ThreadId, behest, claudeA);
+      assert.deepStrictEqual(dream.servers, []);
+      assert.strictEqual(dream.nukoNoTools, true);
     }),
   ),
 );
