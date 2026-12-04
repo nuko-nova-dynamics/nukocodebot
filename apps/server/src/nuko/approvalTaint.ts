@@ -673,6 +673,8 @@ const isOpaqueLongDestinationFlag = (program: string, flagName: string): boolean
 const isOpaqueShortDestinationFlag = (program: string, flag: string): boolean =>
   (program === "wget" && flag === "i") || (program === "curl" && flag === "K");
 
+const OPAQUE_WGETRC_KEYS = new Set(["config", "input", "inputfile", "inputmetalink", "useaskpass"]);
+
 const extractTargetsFromToken = (
   token: string,
   out: Map<string, ExternalTarget>,
@@ -685,12 +687,12 @@ const extractTargetsFromToken = (
 
   const hasLeadingScheme = HAS_LEADING_SCHEME.test(candidate);
   if (allowBareHost) {
-    const configAssignment = /^([a-zA-Z][a-zA-Z0-9._-]*)\s*=\s*(.+)$/u.exec(candidate);
+    const configAssignment = /^([a-zA-Z_-][a-zA-Z0-9._-]*)\s*=\s*(.+)$/u.exec(candidate);
     if (configAssignment !== null) {
       const key = configAssignment[1]!;
       const value = configAssignment[2]!.trim();
       if (NO_PROXY_ENV_NAME.test(key)) return;
-      if (/^(?:input|config)$/iu.test(key)) {
+      if (OPAQUE_WGETRC_KEYS.has(key.replace(/[_-]/gu, "").toLowerCase())) {
         out.set("opaque:url-file", OPAQUE_URL_FILE_TARGET);
       }
       extractTargetsFromToken(value, out, true, allowScpBareHost);

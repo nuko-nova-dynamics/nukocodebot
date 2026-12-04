@@ -184,6 +184,26 @@ const WGET_SHORT_VALUE_FLAGS = new Set([
   "w",
 ]);
 
+const OPAQUE_WGETRC_KEYS = new Set([
+  "bodydata",
+  "bodyfile",
+  "config",
+  "header",
+  "input",
+  "inputfile",
+  "inputmetalink",
+  "method",
+  "postdata",
+  "postfile",
+  "useaskpass",
+]);
+
+function isOpaqueWgetExecuteValue(value: string): boolean {
+  const match = /^\s*([a-zA-Z0-9_.-]+)\s*=/u.exec(value);
+  if (match === null) return false;
+  return OPAQUE_WGETRC_KEYS.has(match[1]!.replace(/[_-]/gu, "").toLowerCase());
+}
+
 function hasWgetOpaqueDestinationOption(words: ReadonlyArray<string>): boolean {
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index]!;
@@ -212,11 +232,7 @@ function hasWgetOpaqueDestinationOption(words: ReadonlyArray<string>): boolean {
       }
       if (opt.startsWith("--exe") && "--execute".startsWith(opt)) {
         const value = eq === -1 ? (words[index + 1] ?? "") : word.slice(eq + 1);
-        if (
-          /^\s*(?:input|config|post_data|post_file|body_data|body_file|use_askpass)\s*=/iu.test(
-            value,
-          )
-        ) {
+        if (isOpaqueWgetExecuteValue(value)) {
           return true;
         }
         if (eq === -1) index += 1;
@@ -229,11 +245,7 @@ function hasWgetOpaqueDestinationOption(words: ReadonlyArray<string>): boolean {
       if (ch === "i") return true;
       if (ch === "e") {
         const value = rest === "" ? (words[index + 1] ?? "") : rest;
-        if (
-          /^\s*(?:input|config|post_data|post_file|body_data|body_file|use_askpass)\s*=/iu.test(
-            value,
-          )
-        ) {
+        if (isOpaqueWgetExecuteValue(value)) {
           return true;
         }
         if (rest === "") index += 1;
