@@ -113,4 +113,66 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
+
+  // nuko: a Bot's rules ride with the orchestration text, so they come back after compaction.
+  it("send a Bot's rules on the first prompt and after compaction, not on every turn", () => {
+    const rules = "[Nuko Bot rules] Ask Julio first.";
+    const cursor = (orchestrationDelivered: boolean, hasT3Mcp = true) =>
+      t3OrchestrationPrompt({
+        prompt: "Check the inbox.",
+        hasT3Mcp,
+        hasDeviceTools: false,
+        orchestrationDelivered,
+        deviceInstructionsDelivered: false,
+        nukoSessionInstructions: rules,
+      });
+    assert.include(cursor(false), rules);
+    assert.equal(cursor(true), "Check the inbox.");
+    assert.include(cursor(false, false), rules);
+
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      nukoSessionInstructions: rules,
+    } as const;
+    assert.include(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), rules);
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
+      "Again.",
+    );
+    // A mode switch resends the mode text, not another copy of the rules.
+    const planned = t3AcpPromptWithInstructions({
+      prompt: "Plan it.",
+      state: { ...state, interactionMode: "plan" },
+      previousState: state,
+    });
+    assert.include(planned, "interaction mode: Plan");
+    assert.notInclude(planned, rules);
+    // A slash command must lead, so unsent rules follow it as its arguments.
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "/review staged", state }),
+      `/review staged\n\n${rules}`,
+    );
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt: "/review staged", state, previousState: state }),
+      "/review staged",
+    );
+    for (const control of ["/compact", "/compact keep the plan", " /Logout ", "/goal ship it"])
+      assert.equal(t3AcpPromptWithInstructions({ prompt: control, state }), control);
+
+    // Cursor tracks the rules apart from its orchestration text.
+    const told = (orchestrationDelivered: boolean, nukoSessionInstructionsDelivered: boolean) =>
+      t3OrchestrationPrompt({
+        prompt: "Check the inbox.",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        orchestrationDelivered,
+        deviceInstructionsDelivered: false,
+        nukoSessionInstructions: rules,
+        nukoSessionInstructionsDelivered,
+      });
+    assert.include(told(true, false), rules);
+    assert.notInclude(told(false, true), rules);
+  });
 });

@@ -10661,6 +10661,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(turnInput.nukoSessionInstructions === undefined
+              ? {}
+              : { nukoSessionInstructions: turnInput.nukoSessionInstructions }), // nuko:
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
@@ -10739,7 +10742,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           return {
             prompt,
-            instructionState: text === messageText ? undefined : instructionState,
+            // nuko: an agent may run a slash command itself (Gemini's /about), so rules it carried
+            // count as delivered only once a message reaches the model.
+            instructionState:
+              isNativeSlashCommand || text === messageText ? undefined : instructionState,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
             appContextEntries,
             compactionMarker,
