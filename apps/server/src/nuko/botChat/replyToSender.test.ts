@@ -259,27 +259,31 @@ describe("nukoDeliverBotReply", () => {
     });
   });
 
-  it.effect("leaves out a steer the turn ended before reading; the next turn answers it", () => {
-    const { threads, sent } = world({
-      messages: [fromBot(chief), fromBot(peer, { id: "message-steer" }), answer("Done.")],
-      toolCalls: [
-        {
-          type: "user_message",
-          status: "pending",
-          messageId: "message-steer",
-          inputIntent: "steer",
-        },
-      ],
-    });
-    return Effect.gen(function* () {
-      yield* reply(threads);
-      // Nico's message alone made the turn, so Nico gets the whole answer and Peer nothing yet.
-      assert.deepStrictEqual(
-        sent.map((send) => [send.threadId, send.text]),
-        [[chief, "SH AHF's answer to your message:\n\nDone."]],
-      );
-    });
-  });
+  // Unread, the next turn answers it; cancelled by Stop, the provider never received it.
+  it.effect.each(["pending", "cancelled"])(
+    "leaves out a steer the turn did not read (%s)",
+    (status) => {
+      const { threads, sent } = world({
+        messages: [fromBot(chief), fromBot(peer, { id: "message-steer" }), answer("Done.")],
+        toolCalls: [
+          {
+            type: "user_message",
+            status,
+            messageId: "message-steer",
+            inputIntent: "steer",
+          },
+        ],
+      });
+      return Effect.gen(function* () {
+        yield* reply(threads);
+        // Nico's message alone made the turn, so Nico gets the whole answer and Peer nothing yet.
+        assert.deepStrictEqual(
+          sent.map((send) => [send.threadId, send.text]),
+          [[chief, "SH AHF's answer to your message:\n\nDone."]],
+        );
+      });
+    },
+  );
 
   it.effect("sends the answer as data when the asker's live turn started in broader modes", () => {
     // Nico's thread was lowered to auto, but the turn it is still in started at full access.
@@ -616,6 +620,30 @@ it.effect.each([
           "SH AHF finished the turn your message joined. It also answered other requests in it, so read it with t3_thread_read, threadId bot-ahf.",
         ],
       ],
+    );
+  });
+});
+
+it.effect("answers the Bot that asked after the turn was stopped and resumed many times", () => {
+  const resumes = Array.from({ length: 10 }, (_, index) => RunId.make(`run-ahf-resume-${index}`));
+  const last = resumes[resumes.length - 1]!;
+  const { threads, sent } = world({
+    messages: [fromBot(chief), answer("The watch was refused.", "message-final", last)],
+    runs: [
+      { id: runId, status: "interrupted", userMessageId: ask },
+      ...resumes.map((id, index) => ({
+        id,
+        status: index === resumes.length - 1 ? "completed" : "interrupted",
+        userMessageId: `message-resume-${index}`,
+        manualContinuationOfRunId: index === 0 ? runId : resumes[index - 1],
+      })),
+    ],
+  });
+  return Effect.gen(function* () {
+    yield* reply(threads, last);
+    assert.deepStrictEqual(
+      sent.map((send) => [send.threadId, send.text]),
+      [[chief, "SH AHF's answer to your message:\n\nThe watch was refused."]],
     );
   });
 });

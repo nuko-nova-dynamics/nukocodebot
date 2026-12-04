@@ -29,8 +29,6 @@ import type {
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 
 const REPLY_TEXT_MAX = 20_000;
-/** A turn plus the continuations that resumed it after a restart, failure or usage limit. */
-const CHAIN_MAX = 8;
 const WRITES_TO_A_THREAD = new Set(["t3_thread_send", "t3_thread_send_attachments"]);
 
 type Threads = Pick<
@@ -168,8 +166,12 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // A continuation's own message only resumes the turn, so what was asked, and by whom, is in
     // the turns it resumed.
     const chain: Array<OrchestrationV2Run> = [];
-    for (let next: RunId | undefined = runId; next !== undefined && chain.length < CHAIN_MAX;) {
+    // Stop and Resume can repeat without limit, so it walks back to the first turn; a run seen
+    // twice ends the walk.
+    const seen = new Set<RunId>();
+    for (let next: RunId | undefined = runId; next !== undefined && !seen.has(next);) {
       const wanted: RunId = next;
+      seen.add(wanted);
       const { runs } = yield* threads.getThreadRecords(bot.id, ["runs"], { runIds: [wanted] });
       const found = runs.find((candidate) => candidate.id === wanted);
       // A turn that completed answered its own askers.
@@ -186,11 +188,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       turnItemTypes: ["dynamic_tool", "user_message", "assistant_message"],
     });
     const { turnItems } = records;
-    // A steer the turn ended before reading moves to the next turn, which answers it.
+    // A steer the turn ended before reading, or one Stop cancelled, is not a request it answered.
     const unread = new Set(
       turnItems.flatMap((item) =>
         item.type === "user_message" &&
-        item.status === "pending" &&
+        item.status !== "completed" &&
         (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
           ? [item.messageId]
           : [],
