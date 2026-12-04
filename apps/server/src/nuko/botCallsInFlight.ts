@@ -124,15 +124,36 @@ export const nukoSessionClosed = (session: NukoSession) =>
 
 // The provider turn ids a Bot's active run was given, by app thread.
 const providerTurns = new Map<ThreadId, { readonly runId: RunId; readonly ids: Set<string> }>();
+// The run each provider turn of a Bot thread first served, newest last, so an id never moves.
+const turnOwners = new Map<ThreadId, Map<string, RunId>>();
+const MAX_TURN_OWNERS = 256;
+
+const ownerOf = (threadId: ThreadId, providerTurnId: string, runId: RunId) => {
+  const owners = turnOwners.get(threadId) ?? new Map<string, RunId>();
+  turnOwners.set(threadId, owners);
+  const owner = owners.get(providerTurnId);
+  if (owner !== undefined) return owner;
+  owners.set(providerTurnId, runId);
+  if (owners.size > MAX_TURN_OWNERS) owners.delete(owners.keys().next().value!);
+  return runId;
+};
+
+/** The adapter registered a turn of a Bot's run, however it started: its id stays that run's. */
+export const nukoProviderTurnSeen = (threadId: ThreadId, runId: RunId, providerTurnId: string) =>
+  Effect.sync(() => void ownerOf(threadId, providerTurnId, runId));
 
 /**
  * The provider answered the request that started a Bot run's turn with this turn id. Only that
  * answer binds an id: a turn the provider starts by itself, as a goal continuation does, is no
- * run's.
+ * run's. Codex can answer with a turn it already runs for an earlier run, which binds to none.
  */
 export const nukoBindProviderTurn = (threadId: ThreadId, runId: RunId, providerTurnId: string) =>
   Effect.sync(() => {
     const current = providerTurns.get(threadId);
+    if (ownerOf(threadId, providerTurnId, runId) !== runId) {
+      current?.ids.delete(providerTurnId);
+      return;
+    }
     if (current?.runId === runId) current.ids.add(providerTurnId);
     else providerTurns.set(threadId, { runId, ids: new Set([providerTurnId]) });
   });

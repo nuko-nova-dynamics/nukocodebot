@@ -1,4 +1,4 @@
-import { nukoBindProviderTurn } from "../../nuko/botCallsInFlight.ts"; // nuko:
+import { nukoBindProviderTurn, nukoProviderTurnSeen } from "../../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import { pipe } from "effect/Function";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -3009,6 +3009,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             driver: CODEX_PROVIDER,
             nativeTurnId: input.nativeTurnId,
           });
+          if (nukoIsBot(input.turnInput.appThread, true)) {
+            yield* nukoProviderTurnSeen(
+              input.turnInput.threadId,
+              input.turnInput.runId,
+              input.nativeTurnId,
+            ); // nuko:
+          }
           const context: ActiveCodexTurnContext = {
             ...(input.waitForNativeStart ? { nativeStartReady: yield* Deferred.make<void>() } : {}),
             ...(input.hasPrompt ? { promptPending: true } : {}),

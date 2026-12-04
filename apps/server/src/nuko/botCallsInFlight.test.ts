@@ -8,7 +8,10 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
 import {
+  nukoBindProviderTurn,
+  nukoCallRun,
   nukoDrainBotCalls,
+  nukoProviderTurnSeen,
   nukoProviderTurnStampOf,
   nukoReleaseAfterStream,
   nukoTrackBotCall,
@@ -80,3 +83,19 @@ it("reads Codex's turn id from a tools/call body and from nothing else", () => {
   expect(nukoProviderTurnStampOf(claude)).toBeUndefined();
   expect(nukoProviderTurnStampOf('{"x-codex-turn-metadata": ')).toBeUndefined();
 });
+
+it.effect("never binds a turn id an earlier run had to a later run", () =>
+  Effect.gen(function* () {
+    const thread = ThreadId.make("codex-bot-reused-turn");
+    yield* nukoBindProviderTurn(thread, previous, "turn-1");
+    // Codex answers the next run's turn/start with the turn it still runs.
+    yield* nukoBindProviderTurn(thread, next, "turn-1");
+    expect(nukoCallRun(thread, 0, next, "turn-1")).toBeNull();
+    // The same holds for a turn the adapter only saw, such as one Codex started by itself.
+    yield* nukoProviderTurnSeen(thread, previous, "goal-turn");
+    yield* nukoBindProviderTurn(thread, next, "goal-turn");
+    expect(nukoCallRun(thread, 0, next, "goal-turn")).toBeNull();
+    yield* nukoBindProviderTurn(thread, next, "turn-2");
+    expect(nukoCallRun(thread, 0, next, "turn-2")).toBe(next);
+  }),
+);
