@@ -4,6 +4,7 @@ import {
   type MilestoneEvent,
   type OrchestrationV2DomainEvent,
   nukoIsBot,
+  nukoReportsUpTo,
   nukoSameProject,
   type ProjectId,
   type ThreadId,
@@ -108,9 +109,14 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
         ),
         homeSkills,
         tell: tools.tell,
+        canChange: (requestedBy) =>
+          nukoBotRoster(projections).pipe(
+            Effect.map((roster) => nukoReportsUpTo(threadId, requestedBy, roster)),
+            Effect.orElseSucceed(() => true),
+          ),
         ...(tools.place === undefined
           ? {}
-          : { place: (given, home) => tools.place!(threadId, given, home) }),
+          : { place: (given, home, saved) => tools.place!(threadId, given, home, saved) }),
       })
       .pipe(
         Effect.ignoreCause({ log: true }),

@@ -59,6 +59,9 @@ export const NUKO_TOOLS_CHANGE_REFUSED = "The tools change was refused: ";
 export const NUKO_TOOLS_HOME_CHANGED =
   "The Bot's home project changed while its tools were being changed. Check its tools and try again.";
 
+/** Prefix of the orchestrator's refusal when a Bot is in a turn, so callers tell it from errors. */
+export const NUKO_TOOLS_BOT_BUSY_PREFIX = "Stop the Bot's current turn, then change ";
+
 /** Whether `next` gives a Bot other skills, MCP servers or secret names than it has. */
 const nukoBotToolsChange = (thread: HomeCandidate, next: NukoBotTools | null | undefined) =>
   next !== undefined &&

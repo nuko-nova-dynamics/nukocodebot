@@ -167,7 +167,7 @@ export class NukoBotToolsService extends Context.Service<
     readonly placeNames: (
       tools: NukoBotTools,
       bot:
-        | { readonly threadId: ThreadId }
+        | { readonly threadId: ThreadId; readonly saved?: NukoBotTools | undefined }
         | {
             readonly modelSelection: ModelSelection;
             readonly homeProject?: NukoBotProject | undefined;

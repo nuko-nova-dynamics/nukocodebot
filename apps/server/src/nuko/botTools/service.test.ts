@@ -2,11 +2,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type ModelSelection,
   type NukoBotToolCheck,
   type NukoBotToolSource,
   type NukoBotToolsNeedYou,
   type OrchestrationV2AppThread,
+  ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -17,6 +19,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -32,7 +35,9 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as NukoBotTools from "./service.ts";
 import { NukoBotToolsService } from "./tag.ts";
-import { NUKO_SERVER_FAILED_STARTS_MAX } from "./resolve.ts";
+import { NUKO_SERVER_FAILED_STARTS_MAX, nukoSkillLinkFolderKey } from "./resolve.ts";
+import { makeNukoDeferredBotTools } from "./deferred.ts";
+import { nukoPlaceAdd } from "./place.ts";
 
 import { ensureMorningBriefTable } from "../morningBrief.ts";
 import { ensureVoiceCheckTable } from "../voice/check.ts";
@@ -304,7 +309,7 @@ it.effect(
     ),
 );
 
-it.effect("reconciles case- and Unicode-colliding symlinks when linking Bot skills", () =>
+it.effect("reconciles wrong-case and dangling symlinks when linking Bot skills", () =>
   withService((service) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -313,18 +318,319 @@ it.effect("reconciles case- and Unicode-colliding symlinks when linking Bot skil
         const first = yield* service.prepare(current, on(claudeA));
         assert.isDefined(first.skillsRoot);
         const skillsDir = `${first.skillsRoot}/.claude/skills`;
-        // Plant stale case- and NFD-colliding entries (including a dangling symlink).
-        yield* fileSystem.symlink(`${root}/.agents/skills/caf\u00e9`, `${skillsDir}/cafe\u0301`);
+        // Replace with a wrong-case dangling symlink (works on case-insensitive volumes too).
+        yield* fileSystem.remove(`${skillsDir}/caf\u00e9`, { recursive: true });
         yield* fileSystem.symlink(`${root}/missing-target`, `${skillsDir}/CAF\u00c9`);
         yield* TestClock.adjust("31 seconds");
         const next = yield* service.prepare(current, on(claudeA));
         assert.isNull(next.refusal);
         const entries = yield* fileSystem.readDirectory(skillsDir);
-        assert.deepStrictEqual(entries, ["caf\u00e9"]);
+        assert.strictEqual(entries.length, 1);
         assert.strictEqual(
-          yield* fileSystem.readLink(`${skillsDir}/caf\u00e9`),
+          nukoSkillLinkFolderKey(entries[0]!),
+          nukoSkillLinkFolderKey("caf\u00e9"),
+        );
+        assert.strictEqual(
+          yield* fileSystem.readLink(`${skillsDir}/${entries[0]!}`),
           `${root}/.agents/skills/caf\u00e9`,
         );
+      }),
+    ),
+  ),
+);
+
+it.effect(
+  "reconciles coexisting folded aliases and retains HFS+ NFD-normalized links without churn",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        const home = yield* baseFs.makeTempDirectoryScoped({ prefix: "t3-nuko-vfs-" });
+        const root = yield* baseFs.makeTempDirectoryScoped({ prefix: "t3-nuko-vfs-home-" });
+        yield* baseFs.makeDirectory(`${root}/.agents/skills/caf\u00e9`, { recursive: true });
+        yield* baseFs.writeFileString(
+          `${root}/.agents/skills/caf\u00e9/SKILL.md`,
+          "---\nname: caf\u00e9\n---\nBrew.\n",
+        );
+        projectRows.set("app", {
+          projectId: "app",
+          title: "acme/app",
+          workspaceRoot: root,
+        } as never);
+        current = {
+          ...bot({}),
+          modelSelection: on(claudeA),
+          botConfig: {
+            enabled: true,
+            muteChildren: false,
+            tools: {},
+            homeProject: { environmentId: "local", projectId: "app" },
+          },
+        } as unknown as OrchestrationV2AppThread;
+
+        const targetPath = `${root}/.agents/skills/caf\u00e9`;
+        const links = new Map<string, string>([
+          ["caf\u00e9", targetPath],
+          ["cafe\u0301", targetPath],
+          ["CAF\u00c9", `${root}/missing`],
+        ]);
+        let hfsNormalize = false;
+        let removed: string[] = [];
+        let created: string[] = [];
+        const isSkillsPath = (p: string) =>
+          p.includes("/bot-tools/") && p.includes("/.claude/skills");
+        const entryOf = (p: string) => p.slice(p.lastIndexOf("/") + 1);
+        const vfs = {
+          ...baseFs,
+          makeDirectory: (p: string, opts?: unknown) =>
+            isSkillsPath(p) ? Effect.void : baseFs.makeDirectory(p, opts as never),
+          readDirectory: (p: string, opts?: unknown) =>
+            isSkillsPath(p)
+              ? Effect.sync(() => [...links.keys()])
+              : baseFs.readDirectory(p, opts as never),
+          readLink: (p: string) =>
+            isSkillsPath(p)
+              ? Effect.suspend(() => {
+                  const name = entryOf(p);
+                  const direct = links.get(name);
+                  if (direct !== undefined) return Effect.succeed(direct);
+                  if (hfsNormalize) {
+                    const match = [...links.entries()].find(
+                      ([existing]) => existing.normalize("NFC") === name.normalize("NFC"),
+                    );
+                    if (match !== undefined) return Effect.succeed(match[1]);
+                  }
+                  return baseFs.readLink(`${home}/nonexistent-link`);
+                })
+              : baseFs.readLink(p),
+          remove: (p: string, opts?: unknown) =>
+            isSkillsPath(p)
+              ? Effect.sync(() => {
+                  const name = entryOf(p);
+                  removed.push(name);
+                  links.delete(name);
+                })
+              : baseFs.remove(p, opts as never),
+          symlink: (from: string, to: string) =>
+            isSkillsPath(to)
+              ? Effect.sync(() => {
+                  const name = entryOf(to);
+                  created.push(name);
+                  links.set(name, from);
+                })
+              : baseFs.symlink(from, to),
+        } as unknown as FileSystem.FileSystem;
+
+        const pathService = yield* Path.Path;
+        const serviceLayer = NukoBotTools.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(FileSystem.FileSystem, vfs),
+              Layer.succeed(Path.Path, pathService),
+              Layer.mock(ServerConfig.ServerConfig)({ baseDir: home } as never),
+              Layer.mock(ProjectStore.ProjectStoreV2)({
+                get: (id) => Effect.succeed(Option.fromUndefinedOr(projectRows.get(id))),
+              }),
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                findThread: (id) => Effect.succeed(id === current.id ? current : null),
+              }),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({
+                getProviders: Effect.succeed([
+                  { instanceId: claudeA, driver: "claudeAgent", skills: [] } as never,
+                ]),
+              }),
+              Layer.mock(ServerSettings.ServerSettingsService)({
+                getSettings: Effect.succeed({
+                  mcpServers: {},
+                  providerInstances: {},
+                  projectSettingsOverrides: {},
+                } as never),
+                fromUnparsedFile: () => false,
+              }),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* NukoBotToolsService;
+          // Case 1: coexisting folded aliases on a case-sensitive volume -> keeps only exact "café".
+          yield* service.prepare(current, on(claudeA));
+          assert.deepStrictEqual([...links.keys()], ["caf\u00e9"]);
+          assert.sameMembers(removed, ["cafe\u0301", "CAF\u00c9"]);
+          assert.deepStrictEqual(created, []);
+
+          // Case 2: macOS HFS+ normalizing volume returns NFD "cafe\u0301" -> retained without churn.
+          links.clear();
+          links.set("cafe\u0301", targetPath);
+          hfsNormalize = true;
+          removed = [];
+          created = [];
+          yield* TestClock.adjust("31 seconds");
+          yield* service.prepare(current, on(claudeA));
+          assert.deepStrictEqual([...links.keys()], ["cafe\u0301"]);
+          assert.deepStrictEqual(removed, []);
+          assert.deepStrictEqual(created, []);
+        }).pipe(
+          Effect.provide(serviceLayer),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Environment, { HOME: home }),
+        );
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "does not let a native provider server's connect or failure clear an omitted override's failures",
+  () =>
+    withService((service) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const home = yield* HostProcess.HomeDirectory;
+          // Codex's own config has a native `linear`; the home project also defines `linear`.
+          yield* fileSystem.makeDirectory(`${home}/.codex`, { recursive: true });
+          yield* fileSystem.writeFileString(
+            `${home}/.codex/config.toml`,
+            '[mcp_servers.linear]\nurl = "https://native.linear.app/mcp"\n',
+          );
+          const fromApp = {
+            kind: "project" as const,
+            project: { environmentId: "local", projectId: "app" },
+          };
+          yield* homeProject(
+            [],
+            linearMcpJson,
+            {
+              mcpServers: [
+                { name: "linear", from: { kind: "machine" } },
+                { name: "linear", from: fromApp },
+              ],
+            },
+            codexInstance,
+          );
+          // Session 1: project override is admitted and fails three starts.
+          const firstSession = yield* service.sessionTools(
+            current.id,
+            EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+            codexInstance,
+          );
+          assert.deepStrictEqual(
+            firstSession.servers.map((server) => server.name),
+            ["linear"],
+          );
+          for (let start = 0; start < NUKO_SERVER_FAILED_STARTS_MAX; start += 1) {
+            yield* service.observeServerStatus(current.id, codexInstance, {
+              server: "linear",
+              status: "failed",
+              error: "override crashed",
+              failedStart: true,
+            });
+          }
+          // Session 2: project override is omitted; native linear connects (and later fails).
+          const secondSession = yield* service.sessionTools(
+            current.id,
+            EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+            codexInstance,
+          );
+          assert.deepStrictEqual(secondSession.servers, []);
+          yield* service.observeServerStatus(current.id, codexInstance, {
+            server: "linear",
+            status: "connected",
+          });
+          // The omitted project override must stay failing and omitted on session 3.
+          const afterConnect = yield* service.prepare(current, on(codexInstance));
+          assert.deepStrictEqual(afterConnect.servers, []);
+          assert.strictEqual(
+            afterConnect.checks.find(
+              (check) => check.kind === "mcpServer" && check.from?.kind === "project",
+            )?.state,
+            "failing",
+          );
+          assert.strictEqual(
+            afterConnect.checks.find(
+              (check) => check.kind === "mcpServer" && check.from?.kind === "machine",
+            )?.state,
+            "ready",
+          );
+          // Even a failure on the native server stays scoped to machine and never resets project.
+          yield* service.observeServerStatus(current.id, codexInstance, {
+            server: "linear",
+            status: "failed",
+            error: "native blip",
+            failedStart: true,
+          });
+          const afterNativeFail = yield* service.prepare(current, on(codexInstance));
+          assert.deepStrictEqual(afterNativeFail.servers, []);
+          assert.strictEqual(
+            afterNativeFail.checks.find(
+              (check) => check.kind === "mcpServer" && check.from?.kind === "project",
+            )?.state,
+            "failing",
+          );
+          assert.include(
+            afterNativeFail.checks.find(
+              (check) => check.kind === "mcpServer" && check.from?.kind === "machine",
+            )?.detail ?? "",
+            "native blip",
+          );
+        }),
+      ),
+    ),
+);
+
+it.effect("uses earlier staged edits in a batch when placing a later queued add", () =>
+  withService((service) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const libRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-nuko-batch-lib-" });
+        for (const name of ["lint", "review"]) {
+          yield* fileSystem.makeDirectory(`${libRoot}/.claude/skills/${name}`, { recursive: true });
+          yield* fileSystem.writeFileString(
+            `${libRoot}/.claude/skills/${name}/SKILL.md`,
+            `---\nname: ${name}\n---\nDo ${name}.\n`,
+          );
+        }
+        projectRows.set("lib", {
+          projectId: "lib",
+          title: "acme/lib",
+          workspaceRoot: libRoot,
+        } as never);
+        current = bot({});
+        const fromLib = {
+          kind: "project" as const,
+          project: { environmentId: EnvironmentId.make("local"), projectId: ProjectId.make("lib") },
+        };
+        const queue = makeNukoDeferredBotTools();
+        let savedTools: { skills?: ReadonlyArray<{ name: string; from: unknown }> } | undefined;
+        queue.add(current.id, { add: { skills: [{ name: "lint", from: fromLib }] } }, current.id, {
+          given: { skills: [{ name: "lint", from: fromLib }] },
+        });
+        // Second add names `review` from `machine`; `lib` is not listed on the Bot yet, only added
+        // by the first queued edit in the same batch.
+        queue.add(
+          current.id,
+          { add: { skills: [{ name: "review", from: { kind: "machine" } }] } },
+          current.id,
+          { given: { skills: [{ name: "review", from: { kind: "machine" } }] } },
+        );
+        yield* queue.save(current.id, {
+          dispatch: (command) =>
+            Effect.sync(() => {
+              savedTools = command.nukoBotChain?.toolsChange?.add as never;
+            }),
+          read: Effect.succeed({ tools: undefined, home: undefined }),
+          homeSkills: () => Effect.succeed([]),
+          tell: () => Effect.void,
+          place: (given, home, staged) =>
+            nukoPlaceAdd({ threadId: current.id, saved: staged }, given, home).pipe(
+              Effect.provideService(NukoBotToolsService, service),
+              Effect.catch((error) => Effect.succeed(error.message)),
+            ),
+        });
+        assert.deepStrictEqual(savedTools?.skills, [
+          { name: "lint", from: fromLib },
+          { name: "review", from: fromLib },
+        ]);
       }),
     ),
   ),

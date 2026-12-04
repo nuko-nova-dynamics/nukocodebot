@@ -12,6 +12,7 @@ import {
   nukoDirectReports,
   nukoNotificationsRefusal,
   nukoReportsTo,
+  nukoReportsUpTo,
   nukoRestoreRepair,
   nukoSameProject,
   nukoSameToolRef,
@@ -40,6 +41,7 @@ import {
   NukoSecretReferenceEditor,
 } from "./actsForMe.ts";
 import {
+  NUKO_TOOLS_BOT_BUSY_PREFIX,
   NUKO_TOOLS_CHANGE_REFUSED,
   NUKO_TOOLS_HOME_CHANGED,
   nukoHomeSessionsEnd,
@@ -49,14 +51,18 @@ import {
 import { nukoBotRoster } from "./botRoster.ts";
 import { NukoMemoryReadGoalFields, nukoMemoryReadGoals } from "./botGoals.ts";
 import { NukoMemoryReadProjectFields, nukoMemoryReadProjects } from "./botProjects.ts";
-import { nukoHomeSkillClash } from "./botTools/resolve.ts";
 import { nukoReadVoice } from "./voice/store.ts";
 
 type MetadataUpdate = Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>;
 type ThreadCreate = Extract<OrchestrationV2Command, { readonly type: "thread.create" }>;
 type Store = ProjectionStore.ProjectionStoreV2["Service"];
-/** The skill names in a project's folders on this machine; none when it can't be read. */
-export type NukoProjectSkillNames = (projectId: ProjectId) => Effect.Effect<ReadonlyArray<string>>;
+/** Checks whether `after`'s skills clash with `home`'s skills by name or normalized link folder. */
+export type NukoHomeSkillClashCheck = (input: {
+  readonly home: NukoBotProject;
+  readonly providerInstanceId: string;
+  readonly before: NukoBotTools | null | undefined;
+  readonly after: NukoBotTools | null | undefined;
+}) => Effect.Effect<string | null>;
 /** Whether a local project row still exists and is not deleted. */
 export type NukoProjectExists = (projectId: ProjectId) => Effect.Effect<boolean, string>;
 
@@ -134,9 +140,9 @@ const liveRoster = (projection: Store) =>
  */
 const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   command: MetadataUpdate,
-  thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
+  thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage" | "modelSelection">,
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
-  projectSkillNames: NukoProjectSkillNames,
+  homeSkillClash: NukoHomeSkillClashCheck,
   projectExists: NukoProjectExists,
   localEnvironmentId: string | undefined,
 ) {
@@ -153,6 +159,19 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "None" || !editor.value)
       return yield* Effect.fail("Only Julio can change Acts for me from the Bot page.");
+  }
+  const managers = (update.toolsChange?.requestedBy ?? []).filter(
+    (managerId) => managerId !== command.threadId,
+  );
+  if (managers.length > 0) {
+    const bots = yield* liveRoster(projectionStore);
+    for (const managerId of managers) {
+      if (!nukoReportsUpTo(command.threadId, managerId, bots)) {
+        return yield* refusedForGood(
+          `Bot ${command.threadId} no longer reports to ${managerId}, so its tool change was not saved.`,
+        );
+      }
+    }
   }
   // Its names pick vault items and servers; a client needs the settings grant. Server-side
   // callers (the Bot's own tool, in Julio's turn) carry no grant at all.
@@ -198,11 +217,12 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
       const home =
         update.homeProject === undefined ? thread.botConfig.homeProject : update.homeProject;
       if (home != null && (tools?.skills ?? []).length > 0) {
-        const clash = nukoHomeSkillClash(
-          yield* projectSkillNames(home.projectId),
-          thread.botConfig.tools,
-          tools,
-        );
+        const clash = yield* homeSkillClash({
+          home,
+          providerInstanceId: thread.modelSelection.instanceId,
+          before: thread.botConfig.tools,
+          after: tools,
+        });
         if (clash !== null) return yield* refusedForGood(clash);
       }
     }
@@ -298,8 +318,8 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
     if (runs.length > 0)
       return yield* Effect.fail(
         tools !== undefined && settings.homeProject === undefined
-          ? "Stop the Bot's current turn, then change its skills and tools."
-          : "Stop the Bot's current turn, then change its home project.",
+          ? `${NUKO_TOOLS_BOT_BUSY_PREFIX}its skills and tools.`
+          : `${NUKO_TOOLS_BOT_BUSY_PREFIX}its home project.`,
       );
   }
   // Notification settings, goals and the message mark do not touch the chain, so no roster is read.
@@ -324,9 +344,9 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
  */
 export const nukoCheckUpdate = Effect.fn("Nuko.checkUpdate")(function* (
   command: MetadataUpdate,
-  thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage">,
+  thread: Pick<OrchestrationV2AppThread, "botConfig" | "lineage" | "modelSelection">,
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
-  projectSkillNames: NukoProjectSkillNames,
+  homeSkillClash: NukoHomeSkillClashCheck,
   projectExists: NukoProjectExists,
   localEnvironmentId: string | undefined,
 ) {
@@ -346,7 +366,7 @@ export const nukoCheckUpdate = Effect.fn("Nuko.checkUpdate")(function* (
     command,
     thread,
     projectionStore,
-    projectSkillNames,
+    homeSkillClash,
     projectExists,
     localEnvironmentId,
   );
@@ -356,6 +376,7 @@ export const nukoCheckUpdate = Effect.fn("Nuko.checkUpdate")(function* (
 export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
   command: ThreadCreate,
   projectionStore: Store,
+  homeSkillClash: NukoHomeSkillClashCheck,
   projectExists: NukoProjectExists,
   localEnvironmentId: string | undefined,
 ) {
@@ -378,17 +399,28 @@ export const nukoCheckBotCreate = Effect.fn("Nuko.checkBotCreate")(function* (
     const editor = yield* Effect.serviceOption(NukoAuthorityEditor);
     if (editor._tag === "Some" && !editor.value)
       return yield* Effect.fail("Only a device that can change settings can give a Bot tools.");
-    if (command.botConfig.standbyOf === undefined) {
-      const projectIds = requiredLocalToolProjects(
-        undefined,
-        command.botConfig.tools,
-        localEnvironmentId,
-      );
-      if (projectIds.length > 0) {
-        const gone = yield* checkProjectsExist(projectIds, projectExists);
-        if (gone.length > 0) return yield* Effect.fail(nukoDeletedProjectsRefusal(gone));
-        requiredProjects = { projectIds };
-      }
+  }
+  if (command.botConfig !== undefined && command.botConfig.standbyOf === undefined) {
+    const home = command.botConfig.homeProject;
+    if (home !== undefined && (command.botConfig.tools?.skills ?? []).length > 0) {
+      const clash = yield* homeSkillClash({
+        home,
+        providerInstanceId: command.modelSelection.instanceId,
+        before: undefined,
+        after: command.botConfig.tools,
+      });
+      if (clash !== null) return yield* Effect.fail(clash);
+    }
+    const projectIds = requiredLocalToolProjects(
+      undefined,
+      command.botConfig.tools,
+      localEnvironmentId,
+      home,
+    );
+    if (projectIds.length > 0) {
+      const gone = yield* checkProjectsExist(projectIds, projectExists);
+      if (gone.length > 0) return yield* Effect.fail(nukoDeletedProjectsRefusal(gone));
+      requiredProjects = { projectIds };
     }
   }
   const update = command.botConfig === undefined ? null : nukoChainOfConfig(command.botConfig);

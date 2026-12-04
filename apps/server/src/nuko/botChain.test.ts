@@ -1,5 +1,6 @@
 import { nukoClientAuthorityEditor } from "./actsForMe.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -16,6 +17,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -32,10 +34,19 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
+const claudeInstanceId = ProviderInstanceId.make("claude");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
+const claudeModelSelection = { instanceId: claudeInstanceId, model: "claude-sonnet-4-5" };
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+  openSession: () => Effect.die("No provider process needed for metadata controls"),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+const claudeAdapter = {
+  instanceId: claudeInstanceId,
+  driver: ProviderDriverKind.make("claudeAgent"),
   getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed for metadata controls"),
@@ -48,7 +59,7 @@ const layerTest = Layer.mergeAll(
   EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "nuko-bot-chain" },
-    ProviderAdapterRegistry.layerFromAdapters([adapter]),
+    ProviderAdapterRegistry.layerFromAdapters([adapter, claudeAdapter]),
     { databaseLayer: layerDatabase, runEffectWorker: false },
   ),
 );
@@ -137,14 +148,14 @@ const harness = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   let commands = 0;
   const id = () => CommandId.make(`nuko:${(commands += 1)}`);
-  const create = (threadId: ThreadId, botConfig: ThreadBotConfig) =>
+  const create = (threadId: ThreadId, botConfig: ThreadBotConfig, selection = modelSelection) =>
     orchestrator.dispatch({
       type: "thread.create",
       commandId: id(),
       threadId,
       projectId: ProjectId.make("project:scratch"),
       title: threadId,
-      modelSelection,
+      modelSelection: selection,
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
@@ -155,8 +166,8 @@ const harness = Effect.gen(function* () {
     });
   return {
     create,
-    created: (threadId: ThreadId, botConfig: ThreadBotConfig) =>
-      Effect.exit(create(threadId, botConfig)).pipe(Effect.map(Exit.isSuccess)),
+    created: (threadId: ThreadId, botConfig: ThreadBotConfig, selection = modelSelection) =>
+      Effect.exit(create(threadId, botConfig, selection)).pipe(Effect.map(Exit.isSuccess)),
     chain: (threadId: ThreadId, nukoBotChain: NukoBotChainUpdate) =>
       orchestrator.dispatch({
         type: "thread.metadata.update",
@@ -372,8 +383,10 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
   Effect.gen(function* () {
     const t = yield* harness;
     const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const chiefId = ThreadId.make("chief");
     const id = named("report");
-    yield* t.create(id, bot);
+    yield* t.create(chiefId, { ...bot, chief: true });
+    yield* t.create(id, { ...bot, reportsTo: chiefId });
     const server = (name: string) => ({ name, from: { kind: "nuko" as const } });
     yield* t.chain(id, { tools: { mcpServers: [server("linear")] } });
     // The Bot's own change, its chief's and a removal, each made on the same saved set.
@@ -601,7 +614,8 @@ it.effect("refuses saving a queued pick whose project is deleted while another a
 
     const id = named("report-del-project");
     const chief = named("chief-del-project");
-    yield* t.create(id, bot);
+    yield* t.create(chief, { ...bot, chief: true });
+    yield* t.create(id, { ...bot, reportsTo: chief });
     const linear = {
       name: "linear",
       from: { kind: "project" as const, project: { environmentId: here, projectId: first } },
@@ -688,5 +702,173 @@ it.effect("refuses saving a queued pick whose project is deleted while another a
       commitRejection.receipt.error ?? "",
       "The tools change was refused: Project project:first is no longer on this machine",
     );
+    // Creating a Bot with a deleted local homeProject is refused even when its tools set is empty.
+    assert.isFalse(
+      yield* t.created(named("born-home-gone"), {
+        ...bot,
+        homeProject: { environmentId: here, projectId: first },
+      }),
+    );
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "refuses a former manager's queued tool edit after the report moves under another Bot",
+  () =>
+    Effect.gen(function* () {
+      const t = yield* harness;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const chief = named("chain-chief");
+      const managerA = named("manager-a");
+      const managerB = named("manager-b");
+      const report = named("moved-report");
+      yield* t.create(chief, { ...bot, chief: true });
+      yield* t.create(managerA, { ...bot, reportsTo: chief });
+      yield* t.create(managerB, { ...bot, reportsTo: chief });
+      yield* t.create(report, { ...bot, reportsTo: managerA });
+
+      const linear = { name: "linear", from: { kind: "nuko" as const } };
+      const sentry = { name: "sentry", from: { kind: "nuko" as const } };
+      const deferred = makeNukoDeferredBotTools();
+      const notices: Array<NukoToolsNotice> = [];
+      const fromA = deferred.add(report, { add: { mcpServers: [linear] } }, managerA);
+      // Julio moves the report under managerB before the queued edit saves.
+      yield* t.chain(report, { reportsTo: managerB });
+      const fromB = deferred.add(report, { add: { mcpServers: [sentry] } }, managerB);
+
+      // Without canChange, the orchestrator itself refuses under nukoWithChainLock; with canChange,
+      // only the former manager's edit is dropped and the new manager's edit still saves.
+      const refusedDirect = yield* Effect.flip(
+        t.chain(report, {
+          toolsChange: { add: { mcpServers: [linear] }, requestedBy: [managerA] },
+        }),
+      );
+      assert.include(
+        String((refusedDirect as { readonly cause?: unknown }).cause),
+        `no longer reports to ${managerA}`,
+      );
+
+      let reportManager: ThreadId = managerB;
+      yield* deferred.save(report, {
+        dispatch: orchestrator.dispatch,
+        read: t.configOf(report).pipe(
+          Effect.map((config) => ({ tools: config?.tools, home: config?.homeProject })),
+          Effect.orElseSucceed(() => undefined),
+        ),
+        homeSkills: () => Effect.succeed([]),
+        tell: (notice) => Effect.sync(() => void notices.push(notice)),
+        canChange: (requestedBy) =>
+          Effect.succeed(requestedBy === reportManager || requestedBy === chief),
+      });
+      assert.deepEqual((yield* t.configOf(report))?.tools, { mcpServers: [sentry] });
+      assert.include(fromA.refused ?? "", `no longer reports to ${managerA}`);
+      assert.isUndefined(fromB.refused);
+      assert.lengthOf(notices, 1);
+      assert.strictEqual(notices[0]!.requestedBy, managerA);
+      reportManager = managerA;
+      assert.isDefined(reportManager);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "refuses page saves and Bot creation that displace a Claude home skill by link folder",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const t = yield* harness;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const now = yield* DateTime.now;
+        const occurredAt = DateTime.formatIso(now);
+        const here = EnvironmentId.make("env:here");
+        const homeRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-chain-home-" });
+        const libRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-chain-lib-" });
+        const writeSkill = (dir: string, name: string) =>
+          fileSystem
+            .makeDirectory(dir, { recursive: true })
+            .pipe(
+              Effect.andThen(
+                fileSystem.writeFileString(
+                  `${dir}/SKILL.md`,
+                  `---\nname: ${name}\n---\nDo ${name}.\n`,
+                ),
+              ),
+            );
+        // Non-native home skill on Claude (.agents/skills) linked by folder name.
+        yield* writeSkill(`${homeRoot}/.agents/skills/review`, "review");
+        yield* writeSkill(`${homeRoot}/.agents/skills/caf\u00e9`, "cafe-home");
+        // Picked skills in another project whose folders clash case-insensitively and by NFC/NFD.
+        yield* writeSkill(`${libRoot}/.claude/skills/Review`, "lint");
+        yield* writeSkill(`${libRoot}/.claude/skills/cafe\u0301`, "brew");
+
+        const register = (projectId: ProjectId, title: string, workspaceRoot: string) => {
+          const commandId = CommandId.make(`create:${projectId}`);
+          return eventSink.commitProjectCommand({
+            commandId,
+            projectId,
+            commandType: "project.create",
+            acceptedAt: now,
+            event: {
+              eventId: EventId.make(`evt-create:${projectId}`),
+              type: "project.created",
+              aggregateKind: "project",
+              aggregateId: projectId,
+              occurredAt,
+              commandId,
+              causationEventId: null,
+              correlationId: commandId,
+              metadata: {},
+              payload: {
+                projectId,
+                title,
+                workspaceRoot,
+                defaultModelSelection: null,
+                faviconPath: null,
+                projectIcon: null,
+                scripts: [],
+                createdAt: occurredAt,
+                updatedAt: occurredAt,
+              },
+            },
+          });
+        };
+        const homeId = ProjectId.make("project:claude-home");
+        const libId = ProjectId.make("project:claude-lib");
+        yield* register(homeId, "acme/home", homeRoot);
+        yield* register(libId, "acme/lib", libRoot);
+
+        const homeProject = { environmentId: here, projectId: homeId };
+        const fromLib = {
+          kind: "project" as const,
+          project: { environmentId: here, projectId: libId },
+        };
+        const id = named("claude-bot");
+        yield* t.create(id, { ...bot, homeProject }, claudeModelSelection);
+
+        // Page save adding a case-colliding folder is refused under the command lock.
+        const caseRefusal = yield* Effect.flip(
+          t.chain(id, { tools: { skills: [{ name: "lint", from: fromLib }] } }),
+        );
+        assert.include(
+          String((caseRefusal as { readonly cause?: unknown }).cause),
+          "stop the home project's skill review from loading",
+        );
+        // Page save adding a Unicode NFC/NFD-colliding folder is refused too.
+        const nfdRefusal = yield* Effect.flip(
+          t.chain(id, { tools: { skills: [{ name: "brew", from: fromLib }] } }),
+        );
+        assert.include(
+          String((nfdRefusal as { readonly cause?: unknown }).cause),
+          "stop the home project's skill cafe-home from loading",
+        );
+        // Creating a new Claude Bot with a folder-colliding pick is refused too.
+        assert.isFalse(
+          yield* t.created(
+            named("claude-bot-clash"),
+            { ...bot, homeProject, tools: { skills: [{ name: "lint", from: fromLib }] } },
+            claudeModelSelection,
+          ),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.merge(layerTest, NodeFileSystem.layer))),
 );

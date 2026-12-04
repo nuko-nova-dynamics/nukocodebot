@@ -303,10 +303,10 @@ describe("t3_bot_tools_update with botThreadId", () => {
         assert.deepStrictEqual(
           sentChanges(orchestration),
           moment === "as its save is refused"
-            ? [{ toolsChange: { add: { mcpServers: [sentry, behest] } } }]
+            ? [{ toolsChange: { add: { mcpServers: [sentry, behest] }, requestedBy: [chiefId] } }]
             : [
                 { toolsChange: { add: { mcpServers: [sentry] } } },
-                { toolsChange: { add: { mcpServers: [behest] } } },
+                { toolsChange: { add: { mcpServers: [behest] }, requestedBy: [chiefId] } },
               ],
         );
       }),
@@ -326,7 +326,7 @@ describe("t3_bot_tools_update with botThreadId", () => {
         yield* settle(reportId);
         // One command, which never adds behest, so no turn ever has it.
         assert.deepStrictEqual(sentChanges(orchestration), [
-          { toolsChange: { remove: { mcpServers: [behest] } } },
+          { toolsChange: { remove: { mcpServers: [behest] }, requestedBy: [chiefId] } },
         ]);
         assert.isUndefined(orchestration.threads.get(reportId)?.botConfig?.tools);
         assert.deepStrictEqual(deferred.queued(reportId), []);
@@ -396,6 +396,7 @@ describe("t3_bot_tools_update with botThreadId", () => {
             toolsChange: {
               remove: { skills: [{ name: "deploy", from: { kind: "machine" } }] },
               whenHome: home,
+              requestedBy: [chiefId],
             },
           },
         ]);
@@ -449,7 +450,13 @@ describe("t3_bot_tools_update with botThreadId", () => {
           mcpServers: [{ name: "behest", from: "machine" }],
         });
         assert.deepStrictEqual(sentChanges(orchestration), [
-          { toolsChange: { add: { mcpServers: [behest] }, remove: { mcpServers: [fromMachine] } } },
+          {
+            toolsChange: {
+              add: { mcpServers: [behest] },
+              remove: { mcpServers: [fromMachine] },
+              requestedBy: [chiefId],
+            },
+          },
         ]);
         assert.deepStrictEqual(orchestration.threads.get(reportId)?.botConfig?.tools, {
           mcpServers: [behest],
@@ -681,7 +688,13 @@ describe("t3_bot_tools_update with botThreadId", () => {
         assert.strictEqual(late.refused, "A Bot names at most 20 MCP servers.");
         // sentry was never saved, so no turn could open with it.
         assert.deepStrictEqual(sentChanges(orchestration), [
-          { toolsChange: { add: { mcpServers: [behest] }, remove: { mcpServers: [sentry] } } },
+          {
+            toolsChange: {
+              add: { mcpServers: [behest] },
+              remove: { mcpServers: [sentry] },
+              requestedBy: [chiefId],
+            },
+          },
         ]);
         assert.deepStrictEqual(orchestration.threads.get(reportId)?.botConfig?.tools, {
           mcpServers: [behest],
@@ -715,7 +728,13 @@ describe("t3_bot_tools_update with botThreadId", () => {
           assert.isUndefined(current.refused);
           assert.strictEqual(old.refused, NUKO_TOOLS_HOME_CHANGED);
           assert.deepStrictEqual(sentChanges(orchestration), [
-            { toolsChange: { add: { mcpServers: [behest] }, whenHome: home("new") } },
+            {
+              toolsChange: {
+                add: { mcpServers: [behest] },
+                whenHome: home("new"),
+                requestedBy: [chiefId],
+              },
+            },
           ]);
         }),
       );

@@ -79,6 +79,11 @@ export const NukoBotToolsChange = Schema.Struct({
    * unless the Bot's home project is still this one (null: none).
    */
   whenHome: Schema.optional(Schema.NullOr(NukoBotProject)),
+  /**
+   * Only the server sets it: managers that requested queued edits in this save, revalidated under
+   * the chain lock so a former manager's queued edit cannot land after the Bot is moved.
+   */
+  requestedBy: Schema.optional(Schema.Array(ThreadId)),
 });
 export type NukoBotToolsChange = typeof NukoBotToolsChange.Type;
 

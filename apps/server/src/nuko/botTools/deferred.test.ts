@@ -129,4 +129,70 @@ describe("a tool change request", () => {
       ]);
     }),
   );
+
+  it.effect(
+    "refuses and removes an item on transient read or dispatch errors instead of stranding an idle Bot",
+    () =>
+      Effect.gen(function* () {
+        const queue = makeNukoDeferredBotTools();
+        const report = ThreadId.make("bot:idle");
+        const chief = ThreadId.make("bot:chief");
+
+        // Persistent unreadable projection: fails and leaves nothing queued.
+        const unreadable = yield* queue.request(
+          report,
+          { add: { mcpServers: [server("behest")] } },
+          chief,
+          {},
+          {
+            dispatch: () => Effect.void,
+            read: Effect.undefined,
+            homeSkills: () => Effect.succeed([]),
+            tell: () => Effect.void,
+          },
+        );
+        assert.include(unreadable.refused ?? "", "could not save the Bot's tools right now");
+        assert.deepStrictEqual(queue.queued(report), []);
+
+        // Transient non-busy dispatch error: fails and leaves nothing queued.
+        const failedDispatch = yield* queue.request(
+          report,
+          { add: { mcpServers: [server("behest")] } },
+          chief,
+          {},
+          {
+            dispatch: () => Effect.fail({ cause: "database is locked" }),
+            read: Effect.succeed({ tools: undefined, home: undefined }),
+            homeSkills: () => Effect.succeed([]),
+            tell: () => Effect.void,
+          },
+        );
+        assert.include(failedDispatch.refused ?? "", "could not save the Bot's tools right now");
+        assert.deepStrictEqual(queue.queued(report), []);
+
+        // Single transient read glitch recovers on retry and saves cleanly.
+        let reads = 0;
+        let savedTools: NukoBotTools | undefined;
+        const recovered = yield* queue.request(
+          report,
+          { add: { mcpServers: [server("behest")] } },
+          chief,
+          {},
+          {
+            dispatch: (command) =>
+              Effect.sync(() => {
+                savedTools = nukoBotToolsAfter(savedTools, command.nukoBotChain!.toolsChange!);
+              }),
+            read: Effect.sync(() =>
+              (reads += 1) === 1 ? undefined : { tools: savedTools, home: undefined },
+            ),
+            homeSkills: () => Effect.succeed([]),
+            tell: () => Effect.void,
+          },
+        );
+        assert.isUndefined(recovered.refused);
+        assert.deepStrictEqual(savedTools, { mcpServers: [server("behest")] });
+        assert.deepStrictEqual(queue.queued(report), []);
+      }),
+  );
 });

@@ -267,6 +267,21 @@ export function nukoDirectReports<T extends NukoChainBot>(
   return bots.filter((other) => other.id !== bot.id && nukoReportsTo(other, bots)?.id === bot.id);
 }
 
+/** Whether `botId` reports to `managerId` among `bots`, directly or through others. */
+export function nukoReportsUpTo<T extends NukoChainBot>(
+  botId: string,
+  managerId: string,
+  bots: ReadonlyArray<T>,
+): boolean {
+  let current = bots.find((bot) => bot.id === botId);
+  for (let step = 0; current !== undefined && step < bots.length; step += 1) {
+    const manager = nukoReportsTo(current, bots);
+    if (manager?.id === managerId) return true;
+    current = manager;
+  }
+  return false;
+}
+
 export interface NukoBotTreeEntry<T> {
   readonly bot: T;
   /** 0 for a Bot that reports to no one listed. */

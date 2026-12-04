@@ -289,14 +289,13 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
   } satisfies NukoProjectInventory & { readonly unreadable: typeof unreadable };
 });
 
-/** The names of the skills in a project's folders, which a Bot with it as home gets by itself. */
-export const nukoProjectSkillNames = Effect.fn("Nuko.projectSkillNames")(function* (root: string) {
+/** The skills in a project's folders, which a Bot with it as home gets by itself. */
+export const nukoProjectSkills = Effect.fn("Nuko.projectSkills")(function* (root: string) {
   const path = yield* Path.Path;
-  const names: string[] = [];
+  const skills: NukoFoundSkill[] = [];
   for (const folder of [".claude/skills", ".agents/skills"])
-    for (const skill of (yield* scanSkillRoot(path.join(root, folder), false)).skills)
-      names.push(skill.name);
-  return names;
+    skills.push(...(yield* scanSkillRoot(path.join(root, folder), false)).skills);
+  return skills;
 });
 
 type ConfigServers = Map<string, McpServerTransport | { readonly unsupported: string }>;

@@ -80,8 +80,8 @@ const make = Effect.gen(function* () {
   // the Bot that asked hears when it is refused.
   const nukoHomeMoves = yield* nukoFollowHomeMoves(projections, engine.dispatch, {
     tell: nukoToolsRefusalTeller(yield* ThreadManagementService.ThreadManagementService),
-    place: (threadId, given, home) => {
-      const placed = nukoPlaceAdd({ threadId }, given, home).pipe(
+    place: (threadId, given, home, saved) => {
+      const placed = nukoPlaceAdd({ threadId, saved }, given, home).pipe(
         Effect.catch((error) => Effect.succeed(error.message)),
       );
       return Option.isNone(nukoBotTools)

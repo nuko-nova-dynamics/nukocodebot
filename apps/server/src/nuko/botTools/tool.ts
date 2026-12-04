@@ -10,7 +10,7 @@ import {
   type NukoBotTools,
   type NukoBotToolsChange,
   nukoIsBot,
-  nukoReportsTo,
+  nukoReportsUpTo,
   nukoSameToolRef,
   OrchestratorMcpFailure,
   ProjectId,
@@ -223,7 +223,7 @@ const notFromJulio = failure(
 );
 
 /** Whether `botId` reports to `managerId`, directly or through other Bots. */
-const nukoReportsUpTo = Effect.fn("Nuko.reportsUpTo")(function* (
+const reportsUpTo = Effect.fn("Nuko.reportsUpTo")(function* (
   botId: ThreadId,
   managerId: ThreadId,
   bots: BotService.BotService["Service"],
@@ -236,13 +236,7 @@ const nukoReportsUpTo = Effect.fn("Nuko.reportsUpTo")(function* (
     { concurrency: 8 },
   );
   const roster = shells.filter((shell) => nukoIsBot(shell));
-  let current = roster.find((bot) => bot.id === botId);
-  for (let step = 0; current !== undefined && step < roster.length; step += 1) {
-    const manager = nukoReportsTo(current, roster);
-    if (manager?.id === managerId) return true;
-    current = manager;
-  }
-  return false;
+  return nukoReportsUpTo(botId, managerId, roster);
 });
 
 export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(function* (
@@ -262,7 +256,7 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
     return yield* failure("This server can't look up a Bot's skills and tools.");
   const unreadable = () => failure("Your thread could not be read.");
   const targetId = input.botThreadId ?? callerId;
-  if (targetId !== callerId && !(yield* nukoReportsUpTo(targetId, callerId, bots, threads)))
+  if (targetId !== callerId && !(yield* reportsUpTo(targetId, callerId, bots, threads)))
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: `Bot ${targetId} does not report to you, so you can't change its tools. Ask Julio to change them on its page.`,
@@ -303,10 +297,10 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
     let edit: NukoBotToolsChange = { remove: given };
     let asked = {};
     if (input.action === "add") {
-      // Placed now to refuse early and to show where each name comes from; the save places the
-      // names again and tells this Bot if that comes out otherwise once this call has returned.
+      // Placed now against the Bot's staged tools to refuse early and show where each name comes
+      // from; the save places again and tells this Bot if that comes out otherwise once this returns.
       const placed = yield* nukoPlaceAdd(
-        { threadId: targetId },
+        { threadId: targetId, saved: yield* willHave },
         given,
         target.botConfig.homeProject,
       );
@@ -329,10 +323,12 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
       ),
       homeSkills: yield* nukoHomeSkillsHere(scope.environmentId),
       tell: nukoToolsRefusalTeller(threads),
-      place: (names, home) =>
-        nukoPlaceAdd({ threadId: targetId }, names, home).pipe(
+      place: (names, home, savedTools) =>
+        nukoPlaceAdd({ threadId: targetId, saved: savedTools }, names, home).pipe(
           Effect.catch((error) => Effect.succeed(error.message)),
         ),
+      canChange: (requestedBy) =>
+        reportsUpTo(targetId, requestedBy, bots, threads).pipe(Effect.orElseSucceed(() => true)),
     });
     if (refused !== undefined) return yield* failure(refused);
     if (saved !== undefined) moved = saved.moved;

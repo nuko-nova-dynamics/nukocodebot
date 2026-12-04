@@ -21,7 +21,12 @@ import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import type { ThreadManagementService } from "../../orchestration-v2/ThreadManagementService.ts";
-import { NUKO_TOOLS_CHANGE_REFUSED, NUKO_TOOLS_HOME_CHANGED, nukoSameTools } from "../botHome.ts";
+import {
+  NUKO_TOOLS_BOT_BUSY_PREFIX,
+  NUKO_TOOLS_CHANGE_REFUSED,
+  NUKO_TOOLS_HOME_CHANGED,
+  nukoSameTools,
+} from "../botHome.ts";
 import type { NukoPlacedAdd } from "./place.ts";
 import { nukoHomeSkillClash } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
@@ -60,18 +65,28 @@ type Dispatch<E> = (
   command: Extract<OrchestrationV2Command, { readonly type: "thread.metadata.update" }>,
 ) => Effect.Effect<unknown, E>;
 
-/** Why the save refused the names for good; undefined when the Bot is busy or the save failed. */
-const refusedForGood = (error: unknown) => {
+const errorText = (error: unknown): string | undefined => {
+  if (typeof error === "string") return error;
   if (typeof error !== "object" || error === null) return undefined;
-  const text =
-    "cause" in error && typeof error.cause === "string"
-      ? error.cause
-      : "detail" in error && typeof error.detail === "string"
-        ? error.detail
-        : undefined;
-  return text !== undefined && text.startsWith(NUKO_TOOLS_CHANGE_REFUSED)
-    ? text.slice(NUKO_TOOLS_CHANGE_REFUSED.length)
-    : undefined;
+  if ("cause" in error && typeof error.cause === "string") return error.cause;
+  if ("detail" in error && typeof error.detail === "string") return error.detail;
+  if ("message" in error && typeof error.message === "string") return error.message;
+  return undefined;
+};
+
+type SendOutcome =
+  | { readonly kind: "ok" }
+  | { readonly kind: "busy" }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "transient" };
+
+/** Classifies a save failure: busy waits for turn end, permanent refusal drops/retries, transient fails instead of stranding. */
+const classifySendError = (error: unknown): Exclude<SendOutcome, { readonly kind: "ok" }> => {
+  const text = errorText(error);
+  if (text !== undefined && text.startsWith(NUKO_TOOLS_CHANGE_REFUSED))
+    return { kind: "refused", reason: text.slice(NUKO_TOOLS_CHANGE_REFUSED.length) };
+  if (text !== undefined && text.startsWith(NUKO_TOOLS_BOT_BUSY_PREFIX)) return { kind: "busy" };
+  return { kind: "transient" };
 };
 
 /** `saved` with `changes` applied in order, as the Bot's tools will be. */
@@ -129,7 +144,13 @@ export const nukoCombineToolChanges = (
     return Object.keys(tools).length === 0 ? {} : { [which]: tools };
   };
   const whenHome = changes.find((change) => change.whenHome !== undefined)?.whenHome;
-  return { ...side("add"), ...side("remove"), ...(whenHome === undefined ? {} : { whenHome }) };
+  const requestedBy = [...new Set(changes.flatMap((change) => change.requestedBy ?? []))];
+  return {
+    ...side("add"),
+    ...side("remove"),
+    ...(whenHome === undefined ? {} : { whenHome }),
+    ...(requestedBy.length === 0 ? {} : { requestedBy }),
+  };
 };
 
 /** The Bot as saved now: its tools and home project. */
@@ -147,11 +168,14 @@ export interface NukoToolsSaveTarget<E> {
   readonly homeSkills: (home: NukoBotProject) => Effect.Effect<ReadonlyArray<string>>;
   /** Tells the Bot that asked, once its call has returned, that its change went otherwise. */
   readonly tell: (notice: NukoToolsNotice) => Effect.Effect<void>;
-  /** An add's names placed for the Bot's home as things are now, or why they can't be. */
+  /** An add's names placed for the Bot's home and staged tools as things are now, or why they can't be. */
   readonly place?: (
     given: NukoBotTools,
     home: NukoBotProject | undefined,
+    saved: NukoBotTools | undefined,
   ) => Effect.Effect<NukoPlacedAdd | string>;
+  /** Whether a manager that asked for a queued change still has this Bot reporting to it. */
+  readonly canChange?: (requestedBy: ThreadId) => Effect.Effect<boolean>;
 }
 
 /**
@@ -191,6 +215,9 @@ const changeRefusal = (
 };
 
 const GONE = (threadId: string) => `Bot ${threadId} no longer exists.`;
+const LOST_ACCESS = (threadId: string, requestedBy: string) =>
+  `Bot ${threadId} no longer reports to ${requestedBy}, so its tool change was not saved.`;
+const SAVE_UNAVAILABLE = "Nuko could not save the Bot's tools right now. Try again.";
 
 const sameNames = (left: NukoBotTools | undefined, right: NukoBotTools | undefined) =>
   nukoSameTools(
@@ -276,7 +303,9 @@ const make = () => {
     threadId: ThreadId,
     target: NukoToolsSaveTarget<E>,
   ) {
-    const send = Effect.fn("Nuko.sendToolChange")(function* (change: NukoBotToolsChange) {
+    const send = Effect.fn("Nuko.sendToolChange")(function* (
+      change: NukoBotToolsChange,
+    ): Effect.fn.Return<SendOutcome> {
       // A refused command id stays refused, so each try gets its own.
       const unique = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
         Effect.provide(SecureRandom.layerWebCrypto),
@@ -292,20 +321,25 @@ const make = () => {
           Effect.as(undefined),
           Effect.catch((cause) => Effect.succeed({ cause })),
         );
-      if (error === undefined) return undefined;
+      if (error === undefined) return { kind: "ok" };
       yield* Effect.logInfo("A Bot's tool change was not saved.", {
         threadId,
         error: error.cause,
       });
-      return refusedForGood(error.cause) ?? null;
+      return classifySendError(error.cause);
     });
     const untold: Array<NukoToolsNotice> = [];
     const run = Effect.gen(function* () {
       let tries = 0;
       for (let items = queued(threadId); items.length > 0; items = queued(threadId)) {
         const bot = yield* target.read;
-        // Unreadable now: the next turn end tries again.
-        if (bot === undefined) return;
+        if (bot === undefined) {
+          if ((tries += 1) >= SAVE_TRIES) {
+            done(threadId, items, SAVE_UNAVAILABLE, untold);
+            return;
+          }
+          continue;
+        }
         if (bot === null) return done(threadId, items, GONE(threadId), untold);
         const homeSkills = bot.home === undefined ? [] : yield* target.homeSkills(bot.home);
         let current = bot.tools;
@@ -315,12 +349,18 @@ const make = () => {
           readonly placed: NukoPlacedAdd | undefined;
         }> = [];
         for (const item of items) {
-          // Where an add's names come from is decided now, from the sources as they are, so a
-          // name is never saved from, or taken off, a source that changed since its call.
+          if (item.requestedBy !== threadId && target.canChange !== undefined) {
+            if (!(yield* target.canChange(item.requestedBy))) {
+              done(threadId, [item], LOST_ACCESS(threadId, item.requestedBy), untold);
+              continue;
+            }
+          }
+          // Where an add's names come from is decided now, from the sources and staged picks as
+          // they are, so a name is never saved from, or taken off, a source that changed since its call.
           let change = item.change;
           let placed: NukoPlacedAdd | undefined;
           if (item.given !== undefined && target.place !== undefined) {
-            const now = yield* target.place(item.given, bot.home);
+            const now = yield* target.place(item.given, bot.home, current);
             if (typeof now === "string") {
               done(threadId, [item], now, untold);
               continue;
@@ -337,21 +377,39 @@ const make = () => {
           accepted.push({ item, change, placed });
         }
         if (accepted.length === 0) continue;
-        const combined = nukoCombineToolChanges(accepted.map((one) => one.change));
+        const managers = [
+          ...new Set(
+            accepted
+              .map((one) => one.item.requestedBy)
+              .filter((requester) => requester !== threadId),
+          ),
+        ];
+        const combinedBase = nukoCombineToolChanges(accepted.map((one) => one.change));
+        const combined: NukoBotToolsChange =
+          managers.length === 0 ? combinedBase : { ...combinedBase, requestedBy: managers };
         // Each accepted whenHome matched the home read here, so the one it carries does too.
-        const failed = yield* send(combined);
+        const outcome = yield* send(combined);
         const acceptedItems = accepted.map((one) => one.item);
-        if (failed === undefined) {
+        if (outcome.kind === "ok") {
           for (const one of accepted) if (one.placed !== undefined) one.item.saved = one.placed;
           done(threadId, acceptedItems, undefined, untold);
           tries = 0;
-        } else if (failed === null) {
-          // Busy, or a failure another try may pass: it waits for the Bot's next turn end.
+        } else if (outcome.kind === "busy") {
+          // The Bot is genuinely in a turn: it waits for the Bot's next turn end.
           if ((yield* target.read) === null)
             done(threadId, queued(threadId), GONE(threadId), untold);
           return;
+        } else if (outcome.kind === "transient") {
+          if ((yield* target.read) === null) {
+            done(threadId, queued(threadId), GONE(threadId), untold);
+            return;
+          }
+          if ((tries += 1) >= SAVE_TRIES) {
+            done(threadId, acceptedItems, SAVE_UNAVAILABLE, untold);
+            return;
+          }
         } else if ((tries += 1) >= SAVE_TRIES) {
-          done(threadId, acceptedItems, failed, untold);
+          done(threadId, acceptedItems, outcome.reason, untold);
           tries = 0;
         }
       }

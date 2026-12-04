@@ -170,6 +170,12 @@ export const nukoProjectKey = (project: {
 export const nukoSkillLinkFolderKey = (folder: string) =>
   folder.normalize("NFC").toLowerCase().normalize("NFC");
 
+/** Key for a provider server report scoped to a specific source. */
+export const nukoServerReportKey = (name: string, from: NukoBotToolSource | undefined): string =>
+  from === undefined
+    ? name
+    : `${name}\0${from.kind === "project" ? `project:${from.project.environmentId}/${from.project.projectId}` : from.kind}`;
+
 const isServerName = Schema.is(McpServerName);
 
 /**
@@ -195,6 +201,9 @@ const LOADS_SESSION_MCP_SERVERS = new Set([
  * folders only from config, which its shared service would give every session, so Nuko carries.
  */
 const LOADS_ADDED_SKILL_FOLDERS = new Set(["claudeAgent"]);
+
+export const nukoLoadsAddedSkillFolders = (driver: string | null): boolean =>
+  driver !== null && LOADS_ADDED_SKILL_FOLDERS.has(driver);
 
 /**
  * Providers that run a personal skill over a project's of the same name: "personal over project"
@@ -758,6 +767,74 @@ export function nukoHomeSkillClash(
 }
 
 /**
+ * Why a save can't land `after`'s skills with `homeSkills`: either a new pick shares a home
+ * skill's name, or on a provider that links skill folders (`--add-dir`), the picks displace a
+ * working non-native home skill's normalized link folder.
+ */
+export function nukoHomeSkillLinkClash(input: {
+  readonly driver: string | null;
+  readonly homeSkills: ReadonlyArray<NukoFoundSkill>;
+  readonly projectSkills: ReadonlyMap<string, ReadonlyArray<NukoFoundSkill>>;
+  readonly nativeMachineSkills?: ReadonlyArray<string> | undefined;
+  readonly otherMachineSkills?: ReadonlyArray<NukoFoundSkill> | undefined;
+  readonly before: NukoBotTools | null | undefined;
+  readonly after: NukoBotTools | null | undefined;
+}): string | null {
+  const nameClash = nukoHomeSkillClash(
+    input.homeSkills.map((skill) => skill.name),
+    input.before,
+    input.after,
+  );
+  if (nameClash !== null) return nameClash;
+  if (!nukoLoadsAddedSkillFolders(input.driver)) return null;
+  const nativeFolders = NATIVE_PROJECT_SKILL_FOLDERS[input.driver ?? ""] ?? [];
+  const isNative = (skill: NukoFoundSkill) =>
+    nativeFolders.some((folder) => skill.path.replaceAll("\\", "/").includes(`/${folder}/skills/`));
+  const nativeMachine = new Set(
+    (input.nativeMachineSkills ?? []).map((name) => name.toLowerCase()),
+  );
+  const homeNames = new Set(input.homeSkills.map((skill) => skill.name.toLowerCase()));
+  const linkedFoldersOf = (picks: ReadonlyArray<NukoBotToolRef> | undefined) => {
+    const used = new Set<string>();
+    for (const ref of picks ?? []) {
+      const lower = ref.name.toLowerCase();
+      if (ref.from.kind === "machine") {
+        if (nativeMachine.has(lower)) continue;
+        if (homeNames.has(lower)) continue;
+        const other = (input.otherMachineSkills ?? []).find(
+          (skill) => skill.name.toLowerCase() === lower,
+        );
+        if (other !== undefined) used.add(nukoSkillLinkFolderKey(other.folder));
+        continue;
+      }
+      if (ref.from.kind !== "project") continue;
+      if (homeNames.has(lower)) continue;
+      const skills = input.projectSkills.get(ref.from.project.projectId);
+      if (skills === undefined) continue;
+      const candidates = skills.filter((candidate) => candidate.name === ref.name);
+      const skill = candidates.find(isNative) ?? candidates[0];
+      if (skill !== undefined) used.add(nukoSkillLinkFolderKey(skill.folder));
+    }
+    return used;
+  };
+  const beforeFolders = linkedFoldersOf(input.before?.skills);
+  const afterFolders = linkedFoldersOf(input.after?.skills);
+  const seen = new Set<string>();
+  for (const skill of input.homeSkills) {
+    const lower = skill.name.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    if (input.homeSkills.some((other) => other.name === skill.name && isNative(other))) continue;
+    if (PERSONAL_SKILLS_WIN.has(input.driver ?? "") && nativeMachine.has(lower)) continue;
+    const key = nukoSkillLinkFolderKey(skill.folder);
+    if (!beforeFolders.has(key) && afterFolders.has(key)) {
+      return `Adding these names would stop the home project's skill ${skill.name} from loading. Another picked skill already uses the folder name ${skill.folder}. Leave out the name that clashes with it.`;
+    }
+  }
+  return null;
+}
+
+/**
  * A name the user can act on: one of the Bot's own that is not ready. A home project skill that
  * can't come along is shown on the page, but only the project changes it.
  */
@@ -810,7 +887,9 @@ export function nukoApplyServerReports(
   const provider = PROVIDER_NAMES[driver ?? ""] ?? "this provider";
   const out = checks.map((check) => {
     const named =
-      check.kind === "mcpServer" && check.status === "ready" ? reports?.get(check.name) : undefined;
+      check.kind === "mcpServer" && check.status === "ready"
+        ? (reports?.get(nukoServerReportKey(check.name, check.from)) ?? reports?.get(check.name))
+        : undefined;
     // A report about a same-named server from another source says nothing about this one.
     const report =
       named?.from === undefined ||

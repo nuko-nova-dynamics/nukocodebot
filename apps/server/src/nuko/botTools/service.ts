@@ -10,7 +10,6 @@ import {
   NukoBotChatError,
   nukoBotToolsEmpty,
   nukoIsBot,
-  nukoSameToolRef,
   type OrchestrationV2AppThread,
   type ProjectId,
   type ServerSettings as ServerSettingsShape,
@@ -97,6 +96,7 @@ import {
   nukoNewToolNotices,
   nukoPlaceBotTools,
   nukoProjectServerChoices,
+  nukoServerReportKey,
   nukoSkillLinkFolderKey,
   nukoUnavailableToolsNote,
 } from "./resolve.ts";
@@ -249,10 +249,17 @@ export const layer = Layer.effect(
     const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
     const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
     const cache = new Map<string, { key: string; at: number; value: NukoPreparedBotTools }>();
-    // What each Bot's session opened with: a live session keeps its tools, so its turns say so.
-    const opened = new Map<string, NukoPreparedBotTools>();
-    // The provider's reports on each Bot's servers, by thread, provider instance and server name:
-    // a server failing on one provider can still start on another.
+    // What each Bot's session opened with, and which source actually launched for each server name:
+    // a live session keeps its tools, and provider reports only attribute to admitted sources.
+    const opened = new Map<
+      string,
+      {
+        readonly prepared: NukoPreparedBotTools;
+        readonly admittedServers: ReadonlyMap<string, NukoBotToolSource>;
+      }
+    >();
+    // The provider's reports on each Bot's servers, by thread, provider instance and (name, source):
+    // a server failing on one provider or source never clears or overwrites another.
     const reports = new Map<string, Map<string, Map<string, NukoServerReport>>>();
     const reportsOf = (threadId: string, instanceId: string) =>
       reports.get(threadId)?.get(instanceId);
@@ -285,17 +292,18 @@ export const layer = Layer.effect(
     const forgetRemovedServers = (threadId: string, tools: NukoBotTools) => {
       const byInstance = reports.get(threadId);
       if (byInstance === undefined) return;
+      const kept = new Set(
+        (tools.mcpServers ?? []).map((ref) => nukoServerReportKey(ref.name, ref.from)),
+      );
       for (const [instanceId, reported] of byInstance) {
-        for (const [server, report] of reported)
-          if (
-            !(tools.mcpServers ?? []).some(
-              (ref) =>
-                ref.name === server &&
-                (report.from === undefined ||
-                  nukoSameToolRef(ref, { name: server, from: report.from })),
-            )
-          )
-            reported.delete(server);
+        for (const [key, report] of reported) {
+          const name = key.includes("\0") ? key.slice(0, key.indexOf("\0")) : key;
+          const matches =
+            kept.has(key) ||
+            (report.from === undefined &&
+              (tools.mcpServers ?? []).some((ref) => ref.name === name));
+          if (!matches) reported.delete(key);
+        }
         if (reported.size === 0) byInstance.delete(instanceId);
       }
       if (byInstance.size === 0) reports.delete(threadId);
@@ -853,8 +861,36 @@ export const layer = Layer.effect(
             ? thread.modelSelection
             : ({ ...thread.modelSelection, instanceId: providerInstanceId } as ModelSelection);
         const prepared = yield* prepare(thread, modelSelection);
-        if (prepared === NUKO_NO_BOT_TOOLS) opened.delete(threadId);
-        else keepBounded(opened, threadId, prepared);
+        if (prepared === NUKO_NO_BOT_TOOLS) {
+          opened.delete(threadId);
+        } else {
+          // Record only the source actually admitted to this session: session overrides admitted
+          // in `prepared.servers` first, else a provider-loaded pick (never an omitted override).
+          const admittedServers = new Map<string, NukoBotToolSource>();
+          for (const server of prepared.servers) {
+            const check = prepared.unreported.find(
+              (entry) =>
+                entry.kind === "mcpServer" &&
+                entry.name === server.name &&
+                entry.status === "ready" &&
+                entry.arrives === "session" &&
+                entry.from !== undefined,
+            );
+            if (check?.from !== undefined) admittedServers.set(server.name, check.from);
+          }
+          for (const check of prepared.unreported) {
+            if (
+              check.kind === "mcpServer" &&
+              check.status === "ready" &&
+              check.arrives === "provider" &&
+              check.from !== undefined &&
+              !admittedServers.has(check.name)
+            ) {
+              admittedServers.set(check.name, check.from);
+            }
+          }
+          keepBounded(opened, threadId, { prepared, admittedServers });
+        }
         // The lookup can be up to CACHE_MS old, and a server added to `.mcp.json` since then
         // would start unless it is named here.
         const blocked =
@@ -977,13 +1013,12 @@ export const layer = Layer.effect(
           );
         if (thread === null || !nukoIsBot(thread, true))
           return yield* new NukoBotChatError({ message: `Thread ${bot.threadId} is not a Bot.` });
-        // The projects its saved picks come from are offered on its page too.
-        const picked = [
-          ...(thread.botConfig.tools?.skills ?? []),
-          ...(thread.botConfig.tools?.mcpServers ?? []),
-        ].flatMap((ref) => (ref.from.kind === "project" ? [ref.from.project] : []));
+        saved = bot.saved ?? thread.botConfig.tools;
+        // The projects its saved (or staged) picks come from are offered on its page too.
+        const picked = [...(saved?.skills ?? []), ...(saved?.mcpServers ?? [])].flatMap((ref) =>
+          ref.from.kind === "project" ? [ref.from.project] : [],
+        );
         inventory = yield* inventoryFor(thread, thread.modelSelection, names, true, picked);
-        saved = thread.botConfig.tools;
       } else {
         inventory = yield* inventoryFor(
           undefined,
@@ -1061,7 +1096,8 @@ export const layer = Layer.effect(
         // The latest lookup (cached briefly), which is what t3_bot_skill and the page read too.
         const prepared = yield* prepare(thread, modelSelection);
         // An open session keeps the servers it opened with; the provider's reports since apply.
-        const kept = live !== undefined && (yield* live) ? opened.get(thread.id) : undefined;
+        const kept =
+          live !== undefined && (yield* live) ? opened.get(thread.id)?.prepared : undefined;
         const keptServers = new Map(
           (kept?.unreported ?? [])
             .filter((check) => check.kind === "mcpServer")
@@ -1195,50 +1231,27 @@ export const layer = Layer.effect(
         // Only a Bot's session opens through `sessionTools`, so other threads keep nothing here.
         const open = opened.get(threadId);
         if (open === undefined) return Effect.void;
-        // Take the source from the pick that actually launched (a ready session server over a
-        // provider-loaded one, never an earlier missing pick with the same name).
-        const launched =
-          open.unreported.find(
-            (check) =>
-              check.kind === "mcpServer" &&
-              check.name === report.server &&
-              check.status === "ready" &&
-              check.arrives === "session",
-          ) ??
-          open.unreported.find(
-            (check) =>
-              check.kind === "mcpServer" &&
-              check.name === report.server &&
-              check.status === "ready",
-          );
-        if (launched === undefined) return Effect.void;
-        const from = launched.from;
-        const reported = reportsOf(threadId, instanceId)?.get(report.server);
-        // A count from a pick of the same name elsewhere says nothing about this one.
-        const previous =
-          reported?.from === undefined ||
-          from === undefined ||
-          nukoSameToolRef(
-            { name: report.server, from },
-            { name: report.server, from: reported.from },
-          )
-            ? reported
-            : undefined;
+        // Take the source from what was actually admitted to this session (never an earlier
+        // missing pick, and never an omitted override when a native server connects).
+        const from = open.admittedServers.get(report.server);
+        if (from === undefined) return Effect.void;
+        const key = nukoServerReportKey(report.server, from);
+        const previous = reportsOf(threadId, instanceId)?.get(key);
         if (report.status === "connected") {
-          if (reported === undefined) return Effect.void;
-          setReport(threadId, instanceId, report.server, undefined);
+          if (previous === undefined) return Effect.void;
+          setReport(threadId, instanceId, key, undefined);
         } else {
           const next: NukoServerReport =
             report.status === "failed"
               ? {
-                  ...(from === undefined ? {} : { from }),
+                  from,
                   status: "failed",
                   error: nukoErrorExcerpt(report.error),
                   // A server that started and then failed is failing, not another failed start.
                   failedStarts: (previous?.failedStarts ?? 0) + (report.failedStart ? 1 : 0),
                 }
               : {
-                  ...(from === undefined ? {} : { from }),
+                  from,
                   status: "needsSignIn",
                   failedStarts: previous?.failedStarts ?? 0,
                 };
@@ -1248,7 +1261,7 @@ export const layer = Layer.effect(
             previous.failedStarts === next.failedStarts
           )
             return Effect.void;
-          setReport(threadId, instanceId, report.server, next);
+          setReport(threadId, instanceId, key, next);
         }
         return statusesChanged(threadId);
       });
@@ -1256,12 +1269,16 @@ export const layer = Layer.effect(
     const forgetReports = (threadId: ThreadId, name: string, instanceId?: string) =>
       Effect.suspend(() => {
         const byInstance = reports.get(threadId);
-        for (const instance of byInstance?.keys() ?? [])
-          if (
-            (instanceId === undefined || instance === instanceId) &&
-            byInstance?.get(instance)?.has(name) === true
-          )
-            setReport(threadId, instance, name, undefined);
+        for (const instance of byInstance?.keys() ?? []) {
+          if (instanceId !== undefined && instance !== instanceId) continue;
+          const servers = byInstance?.get(instance);
+          if (servers === undefined) continue;
+          for (const key of servers.keys()) {
+            if (key === name || key.startsWith(`${name}\0`)) {
+              setReport(threadId, instance, key, undefined);
+            }
+          }
+        }
         // A failed lookup or link is cached briefly too; the next check reads again.
         cache.delete(threadId);
         latest.delete(threadId);
