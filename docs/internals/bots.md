@@ -166,7 +166,7 @@ the sender through `NukoLinkedBotReplyHolder`.
 An `@Bot` mention is a thread context record pointing at a Bot. The user's own client sends their
 words to that Bot as a second message
 ([`client-runtime/nuko/botMentions.ts`](../../packages/client-runtime/src/nuko/botMentions.ts)),
-with a link back to the thread it was written in. The client sends it, not the server, so it stays
+with a link back to the thread it was written in. In a Bot's own chat a mention only names another Bot for that Bot, unless the message opens with it. The client sends it, not the server, so it stays
 the user's attested message on whichever machine the Bot runs, and no link has to vouch for who
 typed it.
 

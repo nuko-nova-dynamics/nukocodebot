@@ -9,6 +9,7 @@ import {
   ThreadContextRecord,
   EnvironmentContextRecord,
 } from "@t3tools/contracts";
+import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Schema from "effect/Schema";
 
@@ -49,10 +50,9 @@ export interface NukoBotMentionSend {
 }
 
 /**
- * The messages a sent message makes for the Bots it mentions: each mentioned Bot, other than the
- * thread it was written in, gets the same words with a link back. The person's own client sends
- * them, as their own messages, so each Bot reads them as the person's request about that thread.
- * The id comes from the original message, so a retry sends each one once.
+ * Copies of a sent message for each Bot it mentions, sent by the person's own client as their own
+ * messages, with a link back; ids come from the original, so a retry sends each once. In a Bot's
+ * own chat a mention only names another Bot, unless the message opens with it.
  */
 export function nukoBotMentionSends(input: {
   /** The sent message's context records; a mention is a thread record. */
@@ -62,16 +62,22 @@ export function nukoBotMentionSends(input: {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly title: string;
+    /** The message was written in a Bot's own chat. */
+    readonly isBot?: boolean;
   };
   readonly messageId: string;
   readonly text: string;
 }): ReadonlyArray<NukoBotMentionSend> {
   const sends = new Map<string, NukoBotMentionSend>();
+  const opening = collectComposerContextReferences(input.text).find(
+    (reference) => input.text.slice(0, reference.start).trim() === "",
+  )?.contextId;
   const carried = carriedRecords(input.records ?? []);
   const context: OrchestrationMessageContext | undefined =
     carried.length === 0 ? undefined : { version: 1, records: carried };
   for (const record of input.records ?? []) {
     if (!isThreadRecord(record)) continue;
+    if (input.from.isBot === true && record.contextId !== opening) continue;
     if (
       record.environmentId === input.from.environmentId &&
       record.threadId === input.from.threadId

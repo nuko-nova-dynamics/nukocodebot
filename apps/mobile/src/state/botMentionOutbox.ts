@@ -1,6 +1,6 @@
 import { nukoBotMentionSends } from "@t3tools/client-runtime/nuko/bot-mentions";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { CommandId } from "@t3tools/contracts";
+import { CommandId, nukoIsBot } from "@t3tools/contracts";
 
 import { makeQueuedMessageMetadata } from "../lib/commandMetadata";
 import { readThreadShell } from "./entities";
@@ -15,11 +15,12 @@ export async function enqueueBotMentionCopies(
   sent: QueuedThreadMessage,
   threadTitle: string,
 ): Promise<ReadonlyArray<string>> {
+  const isBot = nukoIsBot(readThreadShell(scopeThreadRef(sent.environmentId, sent.threadId)));
   const failed: Array<string> = [];
   for (const mention of nukoBotMentionSends({
     records: sent.context?.records,
     shellOf: (environmentId, threadId) => readThreadShell(scopeThreadRef(environmentId, threadId)),
-    from: { environmentId: sent.environmentId, threadId: sent.threadId, title: threadTitle },
+    from: { environmentId: sent.environmentId, threadId: sent.threadId, title: threadTitle, isBot },
     messageId: sent.messageId,
     text: sent.text,
   })) {

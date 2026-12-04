@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { ComposerContextId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { describe, expect, it } from "vite-plus/test";
 
 import { nukoBotMentionSends } from "./botMentions.ts";
@@ -64,6 +65,24 @@ describe("nukoBotMentionSends", () => {
         },
       },
     ]);
+  });
+
+  it("in a Bot's chat, sends only to a Bot the message opens with", () => {
+    const send = (text: string) =>
+      nukoBotMentionSends({
+        records: [record(mac, jwc, "JWC")],
+        shellOf,
+        from: { environmentId: hermes, threadId: nico, title: "Nico", isBot: true },
+        messageId: "message-3",
+        text,
+      }).map((mention) => mention.threadId);
+    const chip = formatComposerContextReference({
+      kind: "thread",
+      contextId: ComposerContextId.make(`context-${jwc}`),
+      label: "JWC",
+    });
+    expect(send(`ask ${chip} to check the deploy`)).toEqual([]);
+    expect(send(`${chip} what's the deploy status?`)).toEqual([jwc]);
   });
 
   it("leaves out the Bot whose own chat the message was written in", () => {

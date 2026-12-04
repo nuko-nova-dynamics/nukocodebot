@@ -28,6 +28,7 @@ import {
   DEFAULT_MODEL,
   type EnvironmentId,
   type ModelSelection,
+  nukoIsBot,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
@@ -1693,7 +1694,12 @@ export function useComposerSend(input: ComposerSendInput) {
           records: outgoingMessageContext?.records,
           shellOf: (mentionEnvironmentId, mentionThreadId) =>
             readThreadShell(scopeThreadRef(mentionEnvironmentId, mentionThreadId)),
-          from: { environmentId, threadId: threadIdForSend, title: activeThread.title },
+          from: {
+            environmentId,
+            threadId: threadIdForSend,
+            title: activeThread.title,
+            isBot: nukoIsBot(readThreadShell(scopeThreadRef(environmentId, threadIdForSend))),
+          },
           messageId: messageIdForSend,
           text: outgoingMessageText,
         })) {

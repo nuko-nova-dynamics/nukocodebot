@@ -31,7 +31,9 @@ workers stay out of the thread list.
   message from a thread is never treated as yours.
 - Mention a Bot in a message by typing `@` and its name. The message goes to the thread as usual
   and also to that Bot, as your own request with a link to the thread. The Bot answers in the
-  thread, or in its own chat when it cannot post there.
+  thread, or in its own chat when it cannot post there. In a Bot's own chat, mentioning another
+  Bot just names it for the Bot you are talking to; start the message with the mention to send
+  it to that Bot too.
 - When the Bot saves something to memory in a turn you started, the line shows the text and
   **Undo**. Undo removes that save from Hindsight and Graphiti. It cannot take back what the Bot
   already told you or other Bots, and a fact Graphiti marked as no longer true because of the save
