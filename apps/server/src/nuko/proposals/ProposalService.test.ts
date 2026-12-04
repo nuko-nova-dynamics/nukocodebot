@@ -362,3 +362,21 @@ it.effect(
       }),
     ),
 );
+
+it.effect("refuses proposals that call owner-only Bot tools", () =>
+  run(
+    Effect.gen(function* () {
+      const proposals = yield* ProposalService.ProposalService;
+      const refused = yield* Effect.flip(
+        proposals.propose({
+          botThreadId: botId,
+          dedupKey: "spawn-helper-bot",
+          title: "Create a helper Bot",
+          rationale: "Need dedicated triage.",
+          proposedAction: "Call t3_bot_create to add a triage Bot.",
+        }),
+      );
+      assert.include(refused.message, "Owner-only Bot changes");
+    }),
+  ),
+);

@@ -7,7 +7,10 @@ export interface ExternalTarget {
 }
 
 const URL_PATTERN = /(?:https?|ftps?|sftp|scp|ssh|git|wss?|socks4a?|socks5h?):\/\/[^\s"'<>`]+/giu;
+const ANY_SCHEME_URL_PATTERN = /[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s"'<>`]+/gu;
 const HAS_LEADING_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//u;
+const SINGLE_SLASH_SCHEME_URL = /^([a-zA-Z][a-zA-Z0-9+-]+):[/\\]+(.+)$/u;
+const SPECIAL_NOSLASH_SCHEME_URL = /^(https?|ftps?|wss?):(?![/\\\d])(.+)$/iu;
 const URL_GLOB_CHARS = /[{}[\]]/u;
 const MAILTO_PATTERN = /\bmailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/giu;
 const SCP_HOST_PATTERN =
@@ -608,7 +611,7 @@ const extractTargetsFromToken = (
   }
 
   const hasLeadingScheme = HAS_LEADING_SCHEME.test(candidate);
-  for (const match of candidate.matchAll(URL_PATTERN)) {
+  for (const match of candidate.matchAll(ANY_SCHEME_URL_PATTERN)) {
     tryAddUrlHost(match[0], out, "explicit_url");
   }
 
@@ -686,6 +689,21 @@ const extractTargetsFromToken = (
     !candidate.startsWith("../") &&
     !candidate.startsWith("~")
   ) {
+    const singleSlash = SINGLE_SLASH_SCHEME_URL.exec(candidate);
+    if (singleSlash !== null) {
+      const normalizedScheme = singleSlash[1]!.toLowerCase();
+      if (normalizedScheme === "file") {
+        // `file:/etc/passwd` is local; only a host authority like `file://host/share` is remote.
+        return;
+      }
+      tryAddUrlHost(`${normalizedScheme}://${singleSlash[2]}`, out, "explicit_url");
+      return;
+    }
+    const noSlash = SPECIAL_NOSLASH_SCHEME_URL.exec(candidate);
+    if (noSlash !== null) {
+      tryAddUrlHost(`${noSlash[1]!.toLowerCase()}://${noSlash[2]}`, out, "explicit_url");
+      return;
+    }
     if (extractStructuredColonTarget(candidate, out)) return;
     if (!candidate.includes("/") && !URL_GLOB_CHARS.test(candidate) && candidate.includes(",")) {
       for (const item of splitOutsideBrackets(candidate, ",")) {

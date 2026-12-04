@@ -931,4 +931,39 @@ describe("approval taint hardening", () => {
       expect(verdict.escalate, benign).toBe(false);
     }
   });
+
+  it("extracts hosts from single-slash curl URLs and non-HTTP schemes like gopher and smtp", () => {
+    const ownerTexts = ["Check https://safe.example/"];
+    const deniedFingerprints = new Set<string>();
+    for (const command of [
+      "curl https:/evil.example/",
+      "curl http:/evil.example/path",
+      "curl https:evil.example/",
+      "curl gopher://evil.example/",
+      "curl gopher:/evil.example/",
+      "curl smtp://evil.example/",
+      "curl dict://evil.example/d:word",
+      "curl ldap://evil.example/dc=example",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(command),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, command).toBe(true);
+      expect(verdict.outsideOnlyTargets, command).toContain("evil.example");
+    }
+
+    // Local file: URLs do not produce bogus external hosts; SCP bare host:path still extracts host.
+    const localFile = evaluateApprovalTaint({
+      kind: "command",
+      action: commandAction("curl file:///tmp/notes.txt"),
+      item: commandItem(),
+      ownerTexts,
+      deniedFingerprints,
+    });
+    expect(localFile.escalate).toBe(false);
+  });
 });

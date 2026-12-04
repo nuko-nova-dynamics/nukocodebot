@@ -114,6 +114,9 @@ export class ProposalService extends Context.Service<
 
 // Validated strictly as ASCII before lowercasing so Unicode case-folding (e.g. U+212A `K` -> `k`) cannot collide.
 const ASCII_DEDUP_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{2,79}$/u;
+// Owner-only Bot tools require a turn started by Julio's own message, not an autonomous wake turn.
+const OWNER_ONLY_TOOL_PATTERN =
+  /\b(?:t3_bot_create|t3_bot_projects_update|t3_bot_tools_update|t3_bot_notifications_update)\b/iu;
 
 const PROPOSAL_WAKE_POLL_INTERVAL = "15 seconds" as const;
 
@@ -163,7 +166,7 @@ const make = Effect.gen(function* () {
       text: [
         `Proposal accepted. Julio clicked Accept on your proposal "${row.title}" (${row.proposalId}, key ${row.dedupKey}).`,
         `Proposed action: ${row.proposedAction}`,
-        "Carry out this proposed action now and report back to Julio if needed.",
+        "Carry out this proposed action now and report back to Julio if needed. Note: this wake does not grant owner-only privileges (creating Bots, changing Bot projects/tools/notifications, or setting a routine's model); if any step requires Julio's own message, ask him directly in chat instead.",
       ].join("\n"),
     });
     if (outcome === "sent" || outcome === "dropped") {
@@ -235,6 +238,11 @@ const make = Effect.gen(function* () {
         holdsSecret(proposedAction)
       ) {
         return yield* fail("Proposals must not contain secrets or credentials.");
+      }
+      if (OWNER_ONLY_TOOL_PATTERN.test(title) || OWNER_ONLY_TOOL_PATTERN.test(proposedAction)) {
+        return yield* fail(
+          "Owner-only Bot changes (creating Bots or changing Bot projects, tools, or notifications) require Julio's own message and cannot be queued as proactive proposals. Ask Julio directly in chat.",
+        );
       }
       const nowIso = DateTime.formatIso(yield* DateTime.now);
       const uuid = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
