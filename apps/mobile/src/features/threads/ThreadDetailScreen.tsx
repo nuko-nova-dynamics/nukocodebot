@@ -398,6 +398,7 @@ function ColumnWidth(props: { readonly width: number | null; readonly children: 
 const USAGE_LIMITS_PANEL_GAP = 12;
 const FEED_END_GAP = 12;
 const USAGE_LIMITS_PANEL_MIN_HEIGHT = 44;
+const NUKO_CARDS_GAP = 12; // nuko: between stranded question cards and the header
 
 const USER_INPUT_TOGGLE_TIMING = {
   duration: USER_INPUT_TOGGLE_DURATION_MS,
@@ -1171,10 +1172,29 @@ function ThreadDetailBody(
   // so typing in the composer does not re-render the screen.
   const usageLimitsOpen = usageLimitsReport !== null && activeUserInputRequestId === null;
   const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
+  // nuko: stranded question cards get the room the rest of the overlay leaves below the header.
+  // Measured only while cards show, so typing does not re-render the screen.
+  // The two layouts arrive in either order, so each handler reads the other's latest from a ref.
+  const [nukoCardsLayout, setNukoCardsLayout] = useState({ overlay: 0, cards: 0 });
+  const nukoLayoutRef = useRef({ overlay: 0, cards: 0 });
+  const commitNukoCardsLayout = () => {
+    const next = nukoLayoutRef.current;
+    setNukoCardsLayout((current) =>
+      current.overlay === next.overlay && current.cards === next.cards ? current : { ...next },
+    );
+  };
+  const handleNukoCardsLayout = (event: LayoutChangeEvent) => {
+    nukoLayoutRef.current = { ...nukoLayoutRef.current, cards: event.nativeEvent.layout.height };
+    commitNukoCardsLayout();
+  };
+  const nukoCardsRoom =
+    draftViewportHeight - (nukoCardsLayout.overlay - nukoCardsLayout.cards) - NUKO_CARDS_GAP;
   const handleComposerOverlayLayout = (event: LayoutChangeEvent) => {
     if (!questionInFlow) onComposerLayout(event);
-    if (!usageLimitsOpen) return;
     const overlay = event.nativeEvent.layout.height;
+    nukoLayoutRef.current = { ...nukoLayoutRef.current, overlay };
+    if (nukoLayoutRef.current.cards > 0) commitNukoCardsLayout(); // nuko:
+    if (!usageLimitsOpen) return;
     setUsageLimitsLayout((current) =>
       current.overlay === overlay ? current : { ...current, overlay },
     );
@@ -2056,6 +2076,8 @@ function ThreadDetailBody(
                         <NukoComposerQuestionCards
                           environmentId={props.environmentId}
                           botThreadId={props.selectedThread.id}
+                          room={nukoCardsRoom}
+                          onLayout={handleNukoCardsLayout}
                         />
                       ) : null}
                       {nukoAnswerTarget === null ? null : (

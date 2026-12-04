@@ -832,9 +832,10 @@ describe("Bot question card draft targeting on mobile", () => {
 });
 
 // PR review: several cards stranded above the message box (a rewind past their questions, or a
-// tool result never saved) pushed the older ones off the screen.
+// tool result never saved) pushed the older ones off the screen. Codex round 13: with large text
+// the message box below them can leave less room than that.
 describe("Bot question cards above the message box on mobile", () => {
-  it("scroll within 40% of the screen above the keyboard, as on web", () => {
+  const renderStranded = (room: number) => {
     const threadId = ThreadId.make("bot-mobile-stranded");
     const stranded = ["card-1", "card-2", "card-3"].map((questionId, index) =>
       makeCard(questionId, `Question ${index + 1}?`, `2026-12-04T0${index + 1}:00:00.000Z`, {
@@ -848,21 +849,37 @@ describe("Bot question cards above the message box on mobile", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
-    try {
-      act(() => {
-        root.render(
-          <RegistryContext.Provider value={appAtomRegistry}>
-            <NukoComposerQuestionCards environmentId={envId} botThreadId={threadId} />
-          </RegistryContext.Provider>,
-        );
-      });
-      const scroll = container.querySelector("[data-scroll-max-height]");
-      expect(scroll?.getAttribute("data-scroll-max-height")).toBe(String((800 - 300) * 0.4));
-      for (const card of stranded) expect(scroll?.textContent).toContain(card.question);
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-      vi.unstubAllGlobals();
-    }
+    act(() => {
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <NukoComposerQuestionCards
+            environmentId={envId}
+            botThreadId={threadId}
+            room={room}
+            onLayout={() => undefined}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+    return {
+      stranded,
+      scroll: container.querySelector("[data-scroll-max-height]"),
+      [Symbol.dispose]: () => {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+      },
+    };
+  };
+
+  it("scroll within 40% of the screen above the keyboard, as on web", () => {
+    using ui = renderStranded(1_000);
+    expect(ui.scroll?.getAttribute("data-scroll-max-height")).toBe(String((800 - 300) * 0.4));
+    for (const card of ui.stranded) expect(ui.scroll?.textContent).toContain(card.question);
+  });
+
+  it("never take more than the room the message box leaves below the header", () => {
+    using ui = renderStranded(85);
+    expect(ui.scroll?.getAttribute("data-scroll-max-height")).toBe("85");
   });
 });

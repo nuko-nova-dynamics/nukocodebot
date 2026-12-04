@@ -18,7 +18,14 @@ import {
 } from "@t3tools/shared/nuko/chatCards";
 import { T, useGT } from "gt-react-native";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, ScrollView, useWindowDimensions, View } from "react-native";
+import {
+  type LayoutChangeEvent,
+  Platform,
+  Pressable,
+  ScrollView,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -284,6 +291,9 @@ function QuestionCard(props: {
 export function NukoComposerQuestionCards(props: {
   readonly environmentId: EnvironmentId;
   readonly botThreadId: ThreadId;
+  /** Height between the header and what sits below the cards (the message box, the keyboard). */
+  readonly room: number;
+  readonly onLayout: (event: LayoutChangeEvent) => void;
 }) {
   const state = useEnvironmentQuery(
     botChatEnvironment.live({
@@ -296,26 +306,31 @@ export function NukoComposerQuestionCards(props: {
   const keyboard = useKeyboardState((keyboardState) =>
     keyboardState.isVisible ? keyboardState.height : 0,
   );
-  if (cards.length === 0) return null;
-  // As on web (40vh): several cards scroll instead of pushing the older ones off the screen.
+  // As on web (40vh), and never past the room the message box leaves: several cards scroll
+  // instead of pushing the older ones off the screen. With no cards the screen hears a zero height.
+  const maxHeight = Math.max(0, Math.min(props.room, (height - keyboard) * 0.4));
   return (
-    <ScrollView
-      className="bg-screen"
-      style={{ maxHeight: Math.max(0, height - keyboard) * 0.4 }}
-      contentContainerClassName="px-4 pt-2"
-      keyboardShouldPersistTaps="handled"
-    >
-      {cards.map((card) => (
-        <QuestionCard
-          key={card.questionId}
-          environmentId={props.environmentId}
-          botThreadId={props.botThreadId}
-          questionId={card.questionId}
-          question={card.question}
-          options={card.options}
-        />
-      ))}
-    </ScrollView>
+    <View onLayout={props.onLayout}>
+      {cards.length === 0 ? null : (
+        <ScrollView
+          className="bg-screen"
+          style={{ maxHeight }}
+          contentContainerClassName="px-4 pt-2"
+          keyboardShouldPersistTaps="handled"
+        >
+          {cards.map((card) => (
+            <QuestionCard
+              key={card.questionId}
+              environmentId={props.environmentId}
+              botThreadId={props.botThreadId}
+              questionId={card.questionId}
+              question={card.question}
+              options={card.options}
+            />
+          ))}
+        </ScrollView>
+      )}
+    </View>
   );
 }
 
