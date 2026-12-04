@@ -8,6 +8,34 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
+import { credentialFloorMatch } from "./credentialFloor.ts";
+import { holdsSecret, holdsSecretValue } from "./memory/secrets.ts";
+
+/** Refuses secret values in goal fields and credential-floor commands/paths in verifyCommand. */
+export function nukoGoalSecretRefusal(
+  fields: {
+    readonly text?: string | undefined;
+    readonly criteria?: string | null | undefined;
+    readonly verifyCommand?: string | null | undefined;
+    readonly waitingOn?: string | null | undefined;
+  },
+  protectedPaths: ReadonlyArray<string> = [],
+): string | null {
+  for (const value of [fields.text, fields.criteria, fields.waitingOn]) {
+    if (value != null && holdsSecretValue(value)) {
+      return "Goals cannot store secret values. Keep credentials in 1Password and describe the aim without secret values.";
+    }
+  }
+  if (
+    fields.verifyCommand != null &&
+    (holdsSecret(fields.verifyCommand) ||
+      credentialFloorMatch([fields.verifyCommand], protectedPaths) !== undefined)
+  ) {
+    return "A goal's verifyCommand cannot contain secrets or credential paths.";
+  }
+  return null;
+}
+
 /** What t3_bot_memory_read adds: the Bot's goals and the open goals of every Bot below it. */
 export const NukoMemoryReadGoalFields = {
   /** Open goals first, by priority then due date, then the few settled last. */

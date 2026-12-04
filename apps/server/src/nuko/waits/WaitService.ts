@@ -22,6 +22,7 @@ import {
   type FileProbeResult,
   probeSafeFile,
 } from "../fileProbe.ts";
+import { resolveServerProtectedFolders } from "../fileRead/serverProtectedFolders.ts";
 import {
   fetchPublicHttp,
   type SafeHttpError,
@@ -87,14 +88,19 @@ export const defaultProbesLayer = Layer.effect(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const sql = yield* SqlClient.SqlClient;
-    const extraRefusedFolders = [config.secretsDir];
     return WaitProbes.of({
       httpGet: fetchPublicHttp,
       checkFilePath: Effect.fn("WaitProbes.checkFilePath")(function* (path: string) {
         yield* ensureFileProbeRuntime();
+        const extraRefusedFolders = yield* Effect.promise(() =>
+          resolveServerProtectedFolders(config),
+        );
         yield* checkSafeFilePath(path, { extraRefusedFolders });
       }),
       probeFile: Effect.fn("WaitProbes.probeFile")(function* (path: string) {
+        const extraRefusedFolders = yield* Effect.promise(() =>
+          resolveServerProtectedFolders(config),
+        );
         return yield* probeSafeFile(path, { extraRefusedFolders });
       }),
       isProcessRunning: checkProcessRunning,

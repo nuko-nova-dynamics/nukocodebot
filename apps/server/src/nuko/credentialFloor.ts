@@ -184,16 +184,28 @@ export function credentialFloorMatch(
 ): CredentialPatternFamily | undefined {
   const text = texts.filter((part) => part !== undefined && part !== "").join("\n");
   if (text === "") return undefined;
-  if (extraPaths.some((path) => path !== "" && text.includes(path))) {
-    return CREDENTIAL_PATTERN_FAMILIES.find((family) => family.family === "app-secrets");
-  }
-  // A quoted or escaped path (`"~/.ssh/id_rsa"`, `~/.s\sh`) reads the same file once unquoted.
+  // A quoted or escaped path (`"~/.ssh/id_rsa"`, `~/.s\sh`, `/Volumes/My\ Drive/bot-1`) reads the same file once unquoted.
   const unquoted = unquoteCommand(text);
   // A Windows path (`C:\Users\j\.aws\credentials`, `%USERPROFILE%\.ssh`) names the same files.
   const slashed = text
     .replace(/["'`]/gu, "")
     .replace(/\\/gu, "/")
     .replace(/%USERPROFILE%|\$env:USERPROFILE|\$HOME/giu, "~");
+  const normalizedCandidates = [text, unquoted, slashed].map((candidate) =>
+    candidate.toLowerCase(),
+  );
+  if (
+    extraPaths.some((path) => {
+      if (path === "") return false;
+      const lower = path.toLowerCase();
+      const slashedLower = lower.replace(/\\/gu, "/");
+      return normalizedCandidates.some(
+        (candidate) => candidate.includes(lower) || candidate.includes(slashedLower),
+      );
+    })
+  ) {
+    return CREDENTIAL_PATTERN_FAMILIES.find((family) => family.family === "app-secrets");
+  }
   return CREDENTIAL_PATTERN_FAMILIES.find((family) =>
     family.patterns.some(
       (pattern) => pattern.test(text) || pattern.test(unquoted) || pattern.test(slashed),

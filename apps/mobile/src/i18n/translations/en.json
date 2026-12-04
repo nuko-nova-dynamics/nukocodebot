@@ -13646,5 +13646,11 @@
     ]
   ],
   "fff1c3d17603f394": "This provider accepts a reviewer ID but cannot list candidates.",
-  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there."
+  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there.",
+  "d425262d855b9ed5": "Active",
+  "a5b516d712bdb348": "Heartbeat",
+  "87d28fe3444aaa5e": ["Waiting on ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Criteria: ", ["criteria"]],
+  "9e82734d98f6ac72": ["Verify: ", ["command"]],
+  "b5d2f6fad832aa9a": "Clear blocker"
 }

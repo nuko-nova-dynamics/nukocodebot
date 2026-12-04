@@ -7,7 +7,20 @@ import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
-import { checkSafeFilePath, ensureFileProbeRuntime, probeSafeFile } from "./fileProbe.ts";
+import {
+  checkSafeFilePath,
+  ensureFileProbeRuntime,
+  probeSafeFile,
+  readOpenedDirectoryPage,
+  verifyOpenedFdPath,
+} from "./fileProbe.ts";
+
+const swapPythonPath = (next: string | undefined): string | undefined => {
+  const prev = process.env.PYTHONPATH;
+  if (next === undefined) delete process.env.PYTHONPATH;
+  else process.env.PYTHONPATH = next;
+  return prev;
+};
 
 it.effect(
   "refuses secrets accessed through a symlinked protected root and hashes regular files",
@@ -117,6 +130,40 @@ it.effect(
           ensureFileProbeRuntime().pipe(Effect.provideService(HostProcess.Platform, "win32")),
         );
         assert.include(unsupported.message, "unsupported");
+        assert.isTrue(unsupported.unavailable);
+
+        const unsupportedDir = yield* Effect.flip(
+          readOpenedDirectoryPage(0, 10, 0, 10).pipe(
+            Effect.provideService(HostProcess.Platform, "win32"),
+          ),
+        );
+        assert.include(unsupportedDir.message, "unsupported");
+        assert.isTrue(unsupportedDir.unavailable);
+
+        // Descriptor verification and directory listing stay isolated from PYTHONPATH shadowing.
+        const poisonedPyDir = NodePath.join(base, "poisoned-py");
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(poisonedPyDir, { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(poisonedPyDir, "fcntl.py"),
+            "raise RuntimeError('shadowed fcntl')\n",
+          );
+          await NodeFSP.writeFile(
+            NodePath.join(poisonedPyDir, "json.py"),
+            "raise RuntimeError('shadowed json')\n",
+          );
+        });
+        const prevPythonPath = swapPythonPath(poisonedPyDir);
+        const dirHandle = yield* Effect.promise(() => NodeFSP.open(base, 0));
+        try {
+          const verified = yield* verifyOpenedFdPath(dirHandle, base);
+          assert.isTrue(verified.ok);
+          const page = yield* readOpenedDirectoryPage(dirHandle.fd, 50, 0, 50);
+          assert.isAbove(page.entryCount, 0);
+        } finally {
+          yield* Effect.promise(() => dirHandle.close());
+          swapPythonPath(prevPythonPath);
+        }
       } finally {
         yield* Effect.promise(() => NodeFSP.rm(base, { recursive: true, force: true }));
       }

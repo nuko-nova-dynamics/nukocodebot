@@ -2,6 +2,11 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
+const menuCalls: Array<{
+  title?: string;
+  actions: ReadonlyArray<{ id?: string; title: string }>;
+  onPressAction: (event: { nativeEvent: { event: string } }) => void;
+}> = [];
 const saves: Array<{ resolve: (result: { _tag: string }) => void; input: unknown }> = [];
 
 vi.mock("react-native", () => ({
@@ -14,6 +19,7 @@ vi.mock("react-native", () => ({
       {props.children}
     </button>
   ),
+  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => [
@@ -39,6 +45,10 @@ vi.mock("@effect/atom-react", () => ({
             text: "Cut the 2.0 release",
             priority: "high",
             due: "2026-12-23",
+            cadence: "active",
+            waitingOn: "PR #281 merge",
+            criteria: "Green CI and changelog updated",
+            verifyCommand: "vp run check:changed",
             state: "open",
             setBy: "bot",
             createdAt: "2026-11-21T10:00:00.000Z",
@@ -78,11 +88,22 @@ vi.mock("../../components/ui/AppText", () => ({
   ),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: () => undefined }));
-vi.mock("../../components/ui/ListRow", () => ({
-  ListRow: (props: { label: string; description?: string; onPress: () => void }) => (
-    <button data-goal onClick={props.onPress}>
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: {
+    title?: string;
+    actions: ReadonlyArray<{ id?: string; title: string }>;
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+    children?: ReactNode;
+  }) => {
+    menuCalls.push(props);
+    return <div data-goal-menu>{props.children}</div>;
+  },
+}));
+vi.mock("../../components/ui/ListRowLayout", () => ({
+  ListRowLayout: (props: { label: string; description?: string }) => (
+    <div data-goal>
       {props.label} | {props.description}
-    </button>
+    </div>
   ),
 }));
 vi.mock("../../components/ui/ListSection", () => ({
@@ -118,9 +139,36 @@ it("lists goals in order, adds a goal once, and keeps a refused draft", async ()
       ),
     );
     expect([...container.querySelectorAll("[data-goal]")].map((row) => row.textContent)).toEqual([
-      "Cut the 2.0 release | High · Due Dec 23 · Set by the Bot",
+      "Cut the 2.0 release | High · Active · Due Dec 23 · Waiting on PR #281 merge · Criteria: Green CI and changelog updated · Verify: vp run check:changed · Set by the Bot",
       "Keep the changelog current | Set by you",
     ]);
+
+    const blockedMenu = menuCalls.find((call) => call.title === "Cut the 2.0 release");
+    expect(blockedMenu?.actions.map((action) => action.id)).toEqual([
+      "clear-blocker:0|PR #281 merge",
+      "done",
+      "remove",
+    ]);
+    act(() =>
+      blockedMenu!.onPressAction({
+        nativeEvent: { event: "clear-blocker:0|PR #281 merge" },
+      }),
+    );
+    expect(saves).toHaveLength(1);
+    expect(saves[0]!.input).toMatchObject({
+      input: {
+        threadId: "bot",
+        nukoBotChain: {
+          changeGoal: {
+            id: "g-high",
+            waitingOn: null,
+            expectedWaitingOn: "PR #281 merge",
+            expectedRevision: 0,
+          },
+        },
+      },
+    });
+    await act(async () => saves[0]!.resolve({ _tag: "Success" }));
 
     act(() => byLabel("Add a goal")!.click());
     const input = byLabel("Goal") as HTMLInputElement;
@@ -135,14 +183,14 @@ it("lists goals in order, adds a goal once, and keeps a refused draft", async ()
       byLabel("Done")!.click();
       byLabel("Done")!.click();
     });
-    expect(saves).toHaveLength(1);
+    expect(saves).toHaveLength(2);
 
-    await act(async () => saves[0]!.resolve({ _tag: "Failure" }));
+    await act(async () => saves[1]!.resolve({ _tag: "Failure" }));
     expect((byLabel("Goal") as HTMLInputElement).value).toBe("Ship it");
 
     act(() => byLabel("Done")!.click());
-    expect(saves).toHaveLength(2);
-    await act(async () => saves[1]!.resolve({ _tag: "Success" }));
+    expect(saves).toHaveLength(3);
+    await act(async () => saves[2]!.resolve({ _tag: "Success" }));
     expect(byLabel("Goal")).toBeNull();
   } finally {
     act(() => root.unmount());

@@ -31,7 +31,8 @@ const botId = ThreadId.make("bot-nico");
 const home = NodeFS.realpathSync(
   NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-file-read-")),
 );
-const secretsDir = NodePath.join(home, "custom-data", "secrets");
+const stateDir = NodePath.join(home, "custom-data");
+const secretsDir = NodePath.join(stateDir, "secrets");
 afterAll(() => NodeFS.rmSync(home, { recursive: true, force: true }));
 const write = (relative: string, content: string | Uint8Array) => {
   const path = NodePath.join(home, relative);
@@ -43,7 +44,7 @@ const write = (relative: string, content: string | Uint8Array) => {
 const services = (forwarding?: PeerForwarding["Service"]) =>
   Layer.mergeAll(
     Layer.mock(BotService.BotService)({ isBot: (threadId) => Effect.succeed(threadId === botId) }),
-    Layer.mock(ServerConfig.ServerConfig)({ secretsDir } as never),
+    Layer.mock(ServerConfig.ServerConfig)({ secretsDir, stateDir } as never),
     forwarding === undefined ? Layer.empty : Layer.succeed(PeerForwarding, forwarding),
   );
 
@@ -244,6 +245,9 @@ it.effect("refuses each class of credential store, also through a symlink", () =
       write(".nuko/userdata/server-browser/profiles/bot-1/Default/Cookies", "c"),
       write(".t3/userdata/server-browser/profiles/default/Default/Cookies", "c"),
       write("custom-data/secrets/token", "k"),
+      write("custom-data/server-browser/profiles/default/Default/Cookies", "c"),
+      write("custom-data/server-browser/profiles/default/Default/Login Data", "c"),
+      write("custom-data/server-browser/profiles/default/Local State", "c"),
       write("Library/Application Support/Google/Chrome/Default/Cookies", "c"),
       write(".mozilla/firefox/profile/logins.json", "c"),
     ];
@@ -255,6 +259,18 @@ it.effect("refuses each class of credential store, also through a symlink", () =
     NodeFS.symlinkSync(NodePath.join(home, ".ssh/id_ed25519"), NodePath.join(home, "innocent.txt"));
     const linked = yield* refusal(bot(), { path: "~/innocent.txt" });
     expect(linked.message).toContain("A Bot never reads credentials");
+
+    // A relocated browser profile symlinked outside server-browser is refused even when accessed by its relocated path.
+    const relocatedDir = NodePath.join(home, "relocated-profile");
+    NodeFS.mkdirSync(NodePath.join(relocatedDir, "Default"), { recursive: true });
+    const relocatedCookies = NodePath.join(relocatedDir, "Default", "Cookies");
+    NodeFS.writeFileSync(relocatedCookies, "c");
+    const profilesDir = NodePath.join(stateDir, "server-browser", "profiles");
+    NodeFS.mkdirSync(profilesDir, { recursive: true });
+    NodeFS.symlinkSync(relocatedDir, NodePath.join(profilesDir, "relocated-bot"));
+    const relocatedRefused = yield* refusal(bot(), { path: relocatedCookies });
+    expect(relocatedRefused.code).toBe("capability_denied");
+    expect(relocatedRefused.message).toContain("A Bot never reads credentials");
   }),
 );
 

@@ -91,4 +91,93 @@ describe("nukoBotGoalToolEdit", () => {
     expect(edit({ action: "complete", goalId: "nope" }, true)).toContain("No goal nope");
     expect(edit({ action: "update", goalId: "g1" }, true)).toContain("Say what to change");
   });
+
+  it("supports criteria, verifyCommand, cadence, and waitingOn while refusing secrets and settled blockers", () => {
+    const botGoal: NukoBotGoal = { ...julioGoal, id: "b1", setBy: "bot" };
+    const added = nukoBotGoalToolEdit({
+      params: {
+        action: "add",
+        text: "Keep CI green",
+        criteria: "All check:changed suites pass",
+        verifyCommand: "vp run check:changed",
+        cadence: "active",
+        waitingOn: "PR #281 merge",
+      },
+      goals: [botGoal],
+      byJulio: false,
+      at,
+      newId: "b2",
+    });
+    expect(added).toEqual({
+      addGoal: {
+        id: "b2",
+        text: "Keep CI green",
+        priority: "normal",
+        criteria: "All check:changed suites pass",
+        verifyCommand: "vp run check:changed",
+        cadence: "active",
+        waitingOn: "PR #281 merge",
+        state: "open",
+        setBy: "bot",
+        createdAt: at,
+        changedAt: at,
+      },
+    });
+
+    const cleared = nukoBotGoalToolEdit({
+      params: { action: "update", goalId: "b1", waitingOn: null, cadence: "heartbeat" },
+      goals: [{ ...botGoal, waitingOn: "review" }],
+      byJulio: false,
+      at,
+      newId: "b3",
+    });
+    expect(cleared).toEqual({
+      changeGoal: { id: "b1", waitingOn: null, cadence: "heartbeat", changedAt: at },
+    });
+
+    // Non-Julio turns still cannot mutate Julio-set goal metadata.
+    expect(edit({ action: "update", goalId: "g1", waitingOn: "blocked" }, false)).toContain(
+      "Julio set this goal",
+    );
+
+    // Settled goals cannot carry waitingOn.
+    expect(
+      nukoBotGoalToolEdit({
+        params: { action: "update", goalId: "b1", state: "dropped", waitingOn: "something" },
+        goals: [botGoal],
+        byJulio: false,
+        at,
+        newId: "b4",
+      }),
+    ).toContain("waitingOn");
+
+    // Secrets are refused in text/criteria/waitingOn, and credential paths/commands are refused in verifyCommand.
+    expect(
+      edit({ action: "add", text: "Rotate token ghp_abcdefghijklmnop1234567890" }, true),
+    ).toContain("secret values");
+    expect(
+      edit({ action: "add", text: "Audit keys", waitingOn: "password=supersecret123" }, true),
+    ).toContain("secret values");
+    expect(
+      edit({ action: "add", text: "Check auth", verifyCommand: "cat ~/.ssh/id_rsa" }, true),
+    ).toContain("verifyCommand");
+    // Custom protected server roots (e.g. custom secretsDir / stateDir/server-browser) are refused too.
+    expect(
+      nukoBotGoalToolEdit({
+        params: {
+          action: "add",
+          text: "Check cookies",
+          verifyCommand: "sqlite3 /srv/custom/server-browser/profiles/bot-1/Default/Cookies .dump",
+        },
+        goals: [julioGoal],
+        byJulio: true,
+        at,
+        newId: "b5",
+        protectedPaths: ["/srv/custom/secrets", "/srv/custom/server-browser"],
+      }),
+    ).toContain("verifyCommand");
+    // Naming a credential file in goal text (without a secret value) stays allowed.
+    const benign = edit({ action: "add", text: "Audit .env files across repos" }, true);
+    expect(typeof benign).toBe("object");
+  });
 });

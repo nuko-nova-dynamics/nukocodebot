@@ -13846,5 +13846,11 @@
     ]
   ],
   "fff1c3d17603f394": "Este provedor aceita um ID de revisor, mas não consegue listar candidatos.",
-  "fffee9da1a1944db": "A preferência do dispositivo foi salva. Atualize os servidores de ambientes antigos para aplicar a configuração neles."
+  "fffee9da1a1944db": "A preferência do dispositivo foi salva. Atualize os servidores de ambientes antigos para aplicar a configuração neles.",
+  "d425262d855b9ed5": "Ativo",
+  "a5b516d712bdb348": "Heartbeat",
+  "87d28fe3444aaa5e": ["Aguardando ", ["blocker"]],
+  "2e8fd6733e6d0962": ["Critérios: ", ["criteria"]],
+  "9e82734d98f6ac72": ["Verificar: ", ["command"]],
+  "b5d2f6fad832aa9a": "Remover bloqueio"
 }
