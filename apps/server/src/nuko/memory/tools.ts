@@ -49,7 +49,15 @@ const Recall = Tool.make("t3_bot_recall", {
 const write = {
   ...shared,
   dependencies: [...shared.dependencies, ThreadManagementService.ThreadManagementService],
-  parameters: Schema.Struct({ text: TrimmedNonEmptyString.check(Schema.isMaxLength(12_000)) }),
+  parameters: Schema.Struct({
+    text: TrimmedNonEmptyString.check(Schema.isMaxLength(12_000)),
+    until: Schema.optional(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(10)).annotate({
+        description:
+          "Optional YYYY-MM-DD date when this temporary fact stops being true; expired facts stop showing before turns.",
+      }),
+    ),
+  }),
   success: Schema.Struct({ saved: Schema.Literal(true), ...NukoChatOutputFields }),
 };
 

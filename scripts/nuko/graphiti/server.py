@@ -213,13 +213,19 @@ async def search(query: Query, client: Client):
     results = await client.search_(query.query, config=config, group_ids=[query.group])
     episodes = sorted({uuid for edge in results.edges for uuid in edge.episodes or []})
     authors: dict[str, str] = {}
+    episode_ids: dict[str, str] = {}
     if episodes:
         records, _, _ = await client.driver.clone(database=query.group).execute_query(
-            'MATCH (e:Episodic) WHERE e.uuid IN $uuids AND e.nuko_author IS NOT NULL '
-            'RETURN e.uuid AS uuid, e.nuko_author AS author',
+            'MATCH (e:Episodic) WHERE e.uuid IN $uuids '
+            'RETURN e.uuid AS uuid, e.nuko_author AS author, e.name AS name',
             uuids=episodes,
         )
-        authors = {record['uuid']: record['author'] for record in records or []}
+        for record in records or []:
+            if record.get('author') is not None:
+                authors[record['uuid']] = record['author']
+            name = record.get('name')
+            if isinstance(name, str) and name:
+                episode_ids[record['uuid']] = name[5:] if name.startswith('nuko:') else name
     return {
         'facts': [
             {
@@ -231,6 +237,9 @@ async def search(query: Query, client: Client):
                 'expired_at': iso(edge.expired_at),
                 'authors': sorted(
                     {authors[uuid] for uuid in edge.episodes or [] if uuid in authors}
+                ),
+                'episodes': sorted(
+                    {episode_ids[uuid] for uuid in edge.episodes or [] if uuid in episode_ids}
                 ),
             }
             for edge in results.edges

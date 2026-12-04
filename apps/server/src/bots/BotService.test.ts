@@ -216,6 +216,99 @@ it.effect("keeps a Bot's memory in its own folder and refuses writes from other 
   }).pipe(provideBots(orchestration));
 });
 
+it.effect("hides expired temporary notes from the index, search, and direct reads", () => {
+  const orchestration = makeOrchestration();
+  const botThread = orchestration.addThread("thread:bot-expiry", {
+    title: "Chief",
+    botConfig: bot,
+  });
+  return Effect.gen(function* () {
+    const bots = yield* BotService.BotService;
+    yield* TestClock.setTime(Date.parse("2026-12-05T10:00:00Z"));
+    yield* bots.writeNote({
+      threadId: botThread.id,
+      slug: "freeze",
+      title: "Launch freeze",
+      summary: "No merges during launch",
+      body: "Hold production deploys.",
+      until: "2026-12-05",
+    });
+
+    // Editing without specifying `until` (e.g. from web/mobile editors) preserves the existing expiry.
+    yield* bots.writeNote({
+      threadId: botThread.id,
+      slug: "freeze",
+      title: "Launch freeze updated",
+      summary: "No merges during launch",
+      body: "Hold production deploys until sign-off.",
+    });
+
+    const active = yield* bots.readFiles({ threadId: botThread.id });
+    assert.strictEqual(active.notes.length, 1);
+    assert.strictEqual(active.notes[0]?.until, "2026-12-05");
+    assert.strictEqual(
+      (yield* bots.searchNotes({ threadId: botThread.id, query: "production" })).length,
+      1,
+    );
+    assert.strictEqual(
+      (yield* bots.readNote({ threadId: botThread.id, slug: "freeze" })).until,
+      "2026-12-05",
+    );
+
+    // Passing `until: null` explicitly clears the expiry and makes the note permanent.
+    yield* bots.writeNote({
+      threadId: botThread.id,
+      slug: "freeze-permanent",
+      title: "Temporary then permanent",
+      summary: "Starts temporary",
+      body: "Body",
+      until: "2026-12-05",
+    });
+    yield* bots.writeNote({
+      threadId: botThread.id,
+      slug: "freeze-permanent",
+      title: "Now permanent",
+      summary: "Cleared expiry",
+      body: "Body",
+      until: null,
+    });
+    assert.strictEqual(
+      (yield* bots.readNote({ threadId: botThread.id, slug: "freeze-permanent" })).until,
+      undefined,
+    );
+
+    yield* TestClock.setTime(Date.parse("2026-12-06T12:00:00Z"));
+    const afterExpiry = yield* bots.readFiles({ threadId: botThread.id });
+    assert.deepStrictEqual(
+      afterExpiry.notes.map((note) => note.slug),
+      ["freeze-permanent"],
+    );
+    // Stored slugs include hidden expired notes so web/mobile new-note slug allocation never collides.
+    assert.deepStrictEqual(afterExpiry.takenNoteSlugs?.toSorted(), ["freeze", "freeze-permanent"]);
+    assert.strictEqual(
+      (yield* bots.searchNotes({ threadId: botThread.id, query: "production" })).length,
+      0,
+    );
+    const expired = yield* bots
+      .readNote({ threadId: botThread.id, slug: "freeze" })
+      .pipe(Effect.flip);
+    assert.strictEqual(expired.reason, "note_not_found");
+
+    // Editing an already-expired note without `until` must keep it expired rather than resurrecting it.
+    yield* bots.writeNote({
+      threadId: botThread.id,
+      slug: "freeze",
+      title: "Launch freeze edited after expiry",
+      summary: "Still expired",
+      body: "Updated body.",
+    });
+    const stillExpired = yield* bots
+      .readNote({ threadId: botThread.id, slug: "freeze" })
+      .pipe(Effect.flip);
+    assert.strictEqual(stillExpired.reason, "note_not_found");
+  }).pipe(provideBots(orchestration));
+});
+
 it.effect(
   "wakes a Bot when its workers or a watched run reaches a milestone, and not once it is archived",
   () => {

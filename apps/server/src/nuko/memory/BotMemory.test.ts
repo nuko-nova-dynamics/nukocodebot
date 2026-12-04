@@ -252,6 +252,7 @@ it.live("merges meaning-based recall from the bot, shared, and archive banks", (
           budget: "low",
           max_tokens: 600,
           prefer_observations: true,
+          include: { source_facts: { max_tokens: 4_096 } },
         },
       })),
     );
@@ -333,6 +334,7 @@ it.live(
           budget: "low",
           max_tokens: 250,
           prefer_observations: true,
+          include: { source_facts: { max_tokens: 4_096 } },
         })),
       );
     }),

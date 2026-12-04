@@ -3,6 +3,42 @@ const STATUS_LIFETIME_MS = 24 * 60 * 60 * 1_000;
 
 // Graphiti's dates, which `datedFact` appends, are not part of what a fact says.
 const DATE_SUFFIX = /\s*\((?:true from|true since|no longer true since|learned) [^)]*\)$/u;
+// Trailing temporary-fact expiry written by `t3_bot_remember` / `t3_bot_share`.
+const UNTIL_SUFFIX = /\s*\(until\s+(\d{4}-\d{2}-\d{2})\)\.?\s*$/iu;
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/u;
+
+/**
+ * End of `day` (`YYYY-MM-DD`) in `Etc/GMT+12` (UTC+12h into the next day), so no timezone
+ * prematurely expires a fact on its own end date. Returns undefined for invalid calendar dates.
+ */
+export function isoDayEndMs(day: string): number | undefined {
+  const match = ISO_DAY.exec(day.trim());
+  if (match === null) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = Number(match[3]);
+  if (month < 1 || month > 12 || date < 1) return undefined;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDay = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
+  if (date > maxDay) return undefined;
+  return Date.UTC(year, month - 1, date + 1, 12, 0, 0);
+}
+
+/** Trailing valid `(until YYYY-MM-DD)` expiry carried at the end of `text`, in epoch ms. */
+export function expiryFromText(text: string): number | undefined {
+  const stripped = text.replace(DATE_SUFFIX, "");
+  const match = UNTIL_SUFFIX.exec(stripped);
+  return match === null ? undefined : isoDayEndMs(match[1] ?? "");
+}
+
+/** Appends `(until YYYY-MM-DD)` when `until` is a valid ISO day not already carried in `text`. */
+export function formatWithUntil(text: string, until?: string | undefined): string | undefined {
+  if (until === undefined) return text;
+  const trimmed = until.trim();
+  if (isoDayEndMs(trimmed) === undefined) return undefined;
+  const tag = `(until ${trimmed})`;
+  return text.toLowerCase().includes(tag.toLowerCase()) ? text : `${text.trimEnd()} ${tag}`;
+}
 // Work in progress, which is true for hours, not days: the verb ends its clause ("the deletion is
 // running", "is waiting on approval"), unlike "is running PostgreSQL 16" or "is running on Linux".
 const STATUS =
@@ -28,6 +64,7 @@ export function factWords(text: string): ReadonlyArray<string> {
   return (
     text
       .replace(DATE_SUFFIX, "")
+      .replace(UNTIL_SUFFIX, "")
       // Markdown code marks only format a word.
       .replace(/`/gu, "")
       .toLowerCase()
@@ -86,22 +123,55 @@ export function sameWording(a: string, b: string) {
 
 export type Staleness = "ended" | "old status";
 
+export interface StalenessFact {
+  readonly text: string;
+  readonly said?: string | null | undefined;
+  readonly ended?: string | null | undefined;
+  /**
+   * Authoritative expiry timestamp (e.g. from Hindsight metadata or local expiry store).
+   * `null` means explicitly permanent (overrides any stale inline `(until ...)` suffix).
+   */
+  readonly expiresAtMs?: number | null | undefined;
+}
+
+const isStatusLine = (text: string): boolean =>
+  STATUS.test(text.replace(DATE_SUFFIX, "").replace(UNTIL_SUFFIX, ""));
+
+const effectiveUntil = (fact: StalenessFact): number | undefined =>
+  fact.expiresAtMs === null ? undefined : (fact.expiresAtMs ?? expiryFromText(fact.text));
+
+/**
+ * Earliest epoch ms at which `fact` stops being current (due to `ended`, explicit/text expiry, or
+ * a work-in-progress status line aging past 24 hours). Returns undefined when it does not age out.
+ */
+export function stalenessDeadlineMs(fact: StalenessFact): number | undefined {
+  let earliest: number | undefined;
+  const take = (at: number | undefined) => {
+    if (at !== undefined && Number.isFinite(at) && (earliest === undefined || at < earliest)) {
+      earliest = at;
+    }
+  };
+  if (fact.ended != null) take(Date.parse(fact.ended));
+  // Use the same expiry precedence as `staleness`: authoritative metadata overrides trailing text.
+  take(effectiveUntil(fact));
+  if (fact.said != null && isStatusLine(fact.text)) {
+    const said = Date.parse(fact.said);
+    if (Number.isFinite(said)) take(said + STATUS_LIFETIME_MS);
+  }
+  return earliest;
+}
+
 /**
  * Why a recalled line no longer describes now: the engine says it stopped being true, or it
  * reports work in progress and was said more than a day ago. Undated lines are kept.
  */
-export function staleness(
-  fact: {
-    readonly text: string;
-    readonly said?: string | null | undefined;
-    readonly ended?: string | null | undefined;
-  },
-  now: number,
-): Staleness | undefined {
+export function staleness(fact: StalenessFact, now: number): Staleness | undefined {
   const ended = fact.ended == null ? Number.NaN : Date.parse(fact.ended);
   if (ended <= now) return "ended";
+  const until = effectiveUntil(fact);
+  if (until !== undefined && until <= now) return "ended";
   const said = fact.said == null ? Number.NaN : Date.parse(fact.said);
-  if (now - said > STATUS_LIFETIME_MS && STATUS.test(fact.text.replace(DATE_SUFFIX, ""))) {
+  if (now - said >= STATUS_LIFETIME_MS && isStatusLine(fact.text)) {
     return "old status";
   }
   return undefined;
