@@ -9,6 +9,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
@@ -28,6 +29,7 @@ import type {
   EffectOutboxV2Shape,
   PendingOrchestrationEffectV2,
 } from "../../orchestration-v2/EffectOutbox.ts";
+import { runOutcome } from "../../orchestration-v2/RestartBackgroundNote.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 
 const REPLY_TEXT_MAX = 20_000;
@@ -185,13 +187,19 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
       seen.add(wanted);
       const { runs } = yield* threads.getThreadRecords(bot.id, ["runs"], { runIds: [wanted] });
       const found = runs.find((candidate) => candidate.id === wanted);
-      // A turn that completed answered its own askers.
-      if (found === undefined || (chain.length > 0 && found.status === "completed")) break;
+      // A turn that completed answered its own askers, unless a restart cut the background work it
+      // awaited: its continuation carries that work and the answer.
+      if (found === undefined || (chain.length > 0 && runOutcome(found) === "completed")) break;
       chain.push(found);
       next = continues(found);
     }
     const run = chain[0];
     if (run === undefined || run.status !== "completed") return;
+    // The turn ended but work it awaits goes on: the answer comes when that work ends, so the
+    // asker hears that, not that the turn is done.
+    const stillWorking =
+      runOutcome(run) !== "completed" ||
+      backgroundWorkHoldsCompletion(bot.pendingBackgroundTasks ?? []);
     const runIds = chain.map((candidate) => candidate.id);
     const records = yield* threads.getThreadRecords(bot.id, ["messages", "turnItems"], {
       messageRunIds: runIds,
@@ -313,6 +321,10 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // A turn of only tool calls still ends, and the Bot that asked still needs to hear it did.
     const textFor = (recipientId: ThreadId) => {
       const how = startedBy === recipientId ? "started" : "joined";
+      if (stillWorking)
+        return reply === undefined || ownedBy !== recipientId
+          ? `${bot.title} ended the turn your message ${how} while work it started still runs, so ${read} once that work is done.`
+          : `${bot.title} ended the turn your message started while work it started still runs. What it wrote so far:\n\n${reply.slice(0, REPLY_TEXT_MAX)}`;
       if (reply === undefined)
         return written.has(recipientId)
           ? `${bot.title} finished the turn your message ${how} with no written reply beyond what it sent you, so ${read}.`

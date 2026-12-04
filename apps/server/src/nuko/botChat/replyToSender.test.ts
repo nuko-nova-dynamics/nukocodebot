@@ -64,7 +64,11 @@ type Fake = Record<string, unknown>;
 const shell = (
   id: ThreadId,
   title: string,
-  fields: { readonly bot?: boolean; readonly runtimeMode?: RuntimeMode } = {},
+  fields: {
+    readonly bot?: boolean;
+    readonly runtimeMode?: RuntimeMode;
+    readonly background?: ReadonlyArray<Fake>;
+  } = {},
 ) => ({
   id,
   title,
@@ -76,6 +80,7 @@ const shell = (
   interactionMode: "default",
   archivedAt: null,
   deletedAt: null,
+  pendingBackgroundTasks: fields.background ?? [],
 });
 
 /** `report`'s runs held these messages and turn items; sends land in `sent`. */
@@ -89,13 +94,21 @@ const world = (input: {
   readonly failFor?: ThreadId;
   /** Reading this thread fails, as a busy database can. */
   readonly unreadable?: ThreadId;
+  /** Background work the answering Bot's thread still runs. */
+  readonly background?: ReadonlyArray<Fake>;
   /** The modes a live turn of this thread started with, which a limited send cannot steer. */
   readonly liveTurn?: { readonly threadId: ThreadId; readonly runtimeMode: RuntimeMode };
 }) => {
   const shells = new Map([
     [chief, shell(chief, "Nico")],
     [peer, shell(peer, "Peer")],
-    [report, shell(report, "SH AHF", { runtimeMode: input.reportMode ?? "full-access" })],
+    [
+      report,
+      shell(report, "SH AHF", {
+        runtimeMode: input.reportMode ?? "full-access",
+        background: input.background ?? [],
+      }),
+    ],
     [worker, shell(worker, "A worker", { bot: false })],
   ]);
   const runs = input.runs ?? [
@@ -767,6 +780,80 @@ it.effect("answers the Bot that asked after the turn was stopped and resumed man
     );
   });
 });
+
+// The turn ended while a subagent it awaits still ran; a restart cut the subagent, and recovery
+// continued the completed turn. The asker hears the work goes on, then the answer once.
+it.effect(
+  "answers through a continuation of a completed turn whose awaited work a restart cut",
+  () => {
+    const subagent = { taskId: "task-check", kind: "subagent", description: "Check the watch" };
+    const prompt = { ...continuePrompt, id: `message:restart-continuation:${runId}` };
+    const subagentTurn = (cut: boolean) =>
+      world({
+        messages: [
+          fromBot(chief),
+          answer("A subagent is checking the watch.", "message-interim"),
+          prompt,
+          answer("The watch was refused.", "message-final", continued),
+        ],
+        runs: [
+          {
+            id: runId,
+            status: "completed",
+            userMessageId: ask,
+            ...(cut ? { restartCancelledBackgroundWork: [subagent] } : {}),
+          },
+          {
+            id: continued,
+            status: "completed",
+            userMessageId: prompt.id,
+            restartContinuationOfRunId: runId,
+          },
+        ],
+        background: cut ? [] : [{ ...subagent, awaited: true }],
+      });
+    // Before the restart: the turn ended, the subagent still runs.
+    const live = subagentTurn(false);
+    // After it: recovery recorded the cut subagent and its continuation wrote the answer.
+    const restarted = subagentTurn(true);
+    return Effect.gen(function* () {
+      yield* reply(live.threads);
+      yield* reply(restarted.threads, continued);
+      assert.deepStrictEqual(
+        [...live.sent, ...restarted.sent].map((send) => [send.messageId, send.text]),
+        [
+          [
+            `nuko-bot-reply:${runId}:${chief}`,
+            "SH AHF ended the turn your message started while work it started still runs. What it wrote so far:\n\nA subagent is checking the watch.",
+          ],
+          [
+            `nuko-bot-reply:${continued}:${chief}`,
+            "SH AHF's answer to your message:\n\nThe watch was refused.",
+          ],
+        ],
+      );
+    });
+  },
+);
+
+it.effect(
+  "tells a Bot that joined the turn the work goes on when it ends with work running",
+  () => {
+    const { threads, sent } = world({
+      messages: [fromJulio, fromBot(chief, { id: "message-steer" })],
+      background: [{ taskId: "task-build", kind: "command", awaited: true }],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads);
+      assert.deepStrictEqual(
+        sent.map((send) => send.text),
+        [
+          "SH AHF ended the turn your message joined while work it started still runs, so read it with t3_thread_read, threadId bot-ahf once that work is done.",
+        ],
+      );
+    });
+  },
+);
 
 // As restart recovery continues a turn: a continuation that failed before its prompt is itself
 // continued, keyed by its own run, so the chain runs through a failed, unstarted run.
