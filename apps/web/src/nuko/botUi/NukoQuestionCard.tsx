@@ -1,0 +1,651 @@
+import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { AsyncResult } from "effect/reactivity";
+import {
+  type EnvironmentId,
+  NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+  type NukoBotChatEvent,
+  type NukoBotQuestionOption,
+  type ThreadId,
+} from "@t3tools/contracts";
+import {
+  type NukoAnswerChoice,
+  nukoComposerAnswerState,
+  nukoComposerQuestions,
+  nukoDraftAnswerMeta,
+  nukoDraftCanAnswerByText,
+  nukoOpenQuestionIds,
+  nukoOptionLetter,
+  nukoQuestionCardView,
+} from "@t3tools/shared/nuko/chatCards";
+import { nukoIsBot } from "@t3tools/contracts";
+import { T, useGT, useMessages } from "gt-react";
+import { MessageCircleQuestionIcon } from "lucide-react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
+
+import { Button } from "~/components/ui/button";
+
+import type { ComposerHandleRef } from "~/composerHandleContext";
+import {
+  type ComposerThreadTarget,
+  composerDraftHasUserContent,
+  useComposerDraftStore,
+} from "~/composerDraftStore";
+import { isElectron } from "~/env";
+import { cn } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { useEnvironmentQuery } from "~/state/query";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { botChatEnvironment } from "./state";
+
+const CLIENT = isElectron ? "desktop" : "web";
+
+// Per Bot chat: pre-typing choice for an empty composer (picked Something else, or detached).
+// Non-empty drafts store their persisted binding on the draft itself in `useComposerDraftStore`.
+const choices = new Map<string, NukoAnswerChoice>();
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+function setChoice(key: string, choice: NukoAnswerChoice) {
+  choices.set(key, choice);
+  for (const listener of listeners) listener();
+}
+
+/** A lettered row: one of the Bot's options, or "Something else". */
+function OptionRow(props: {
+  letter: string;
+  chosen?: boolean;
+  muted?: boolean;
+  disabled?: boolean;
+  onPick?: () => void;
+  children: ReactNode;
+}) {
+  const body = (
+    <>
+      <span
+        aria-hidden
+        className={cn(
+          "mt-px grid size-5 shrink-0 place-items-center rounded-md border text-2xs font-medium",
+          props.chosen
+            ? "border-primary bg-primary text-primary-foreground"
+            : "border-border text-muted-foreground",
+        )}
+      >
+        {props.letter}
+      </span>
+      <span className="min-w-0 flex-1">{props.children}</span>
+    </>
+  );
+  const className = cn(
+    "flex w-full min-w-0 items-start gap-3 rounded-lg px-2 py-1.5 text-left text-sm",
+    props.muted ? "text-muted-foreground" : "text-foreground",
+  );
+  if (props.onPick === undefined) {
+    return <div className={cn(className, props.chosen ? "" : "opacity-60")}>{body}</div>;
+  }
+  return (
+    <button
+      type="button"
+      disabled={props.disabled}
+      onClick={props.onPick}
+      className={cn(
+        className,
+        "outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60",
+      )}
+    >
+      {body}
+    </button>
+  );
+}
+
+/** Puts the caret in this chat's composer, where typed words answer the card Julio picked. */
+function focusComposer(from: Element | null) {
+  const column = from?.closest("[data-chat-column]");
+  const editor = column?.querySelector<HTMLElement>(
+    "[data-chat-composer-stack] [contenteditable=true]",
+  );
+  editor?.focus();
+}
+
+/**
+ * A Bot's question in its chat: the question, its lettered options, and "Something else", which
+ * moves to the composer. Every card stays answerable until Julio answers it; then it shows his
+ * choice or his words, and whether the Bot has them yet.
+ */
+export function NukoQuestionCard(props: {
+  environmentId: EnvironmentId;
+  botThreadId: ThreadId;
+  event: Extract<NukoBotChatEvent, { kind: "question" }>;
+}) {
+  return (
+    <QuestionCard
+      environmentId={props.environmentId}
+      botThreadId={props.botThreadId}
+      questionId={props.event.questionId}
+      question={props.event.question}
+      options={props.event.options}
+    />
+  );
+}
+
+function QuestionCard(props: {
+  environmentId: EnvironmentId;
+  botThreadId: ThreadId;
+  questionId: string;
+  question: string;
+  options: ReadonlyArray<NukoBotQuestionOption>;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const state = useEnvironmentQuery(
+    botChatEnvironment.live({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId },
+    }),
+    m,
+  ).data;
+  const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
+  const retry = useAtomCommand(botChatEnvironment.retryAnswer, { label: "question answer retry" });
+  const canOperate = useAtomValue(
+    botChatEnvironment.answerQuestion.permissionAtom(props.environmentId),
+  );
+  const [busy, setBusy] = useState(false);
+  const listed = state?.questions?.find((q) => q.questionId === props.questionId);
+  // The live state lists the newest answered cards only; an older one reads its own.
+  const older = useEnvironmentQuery(
+    state?.questions !== undefined && listed === undefined
+      ? botChatEnvironment.questionState({
+          environmentId: props.environmentId,
+          input: { threadId: props.botThreadId, questionId: props.questionId },
+        })
+      : null,
+    m,
+  ).data;
+  const question = listed ?? older ?? undefined;
+  const view = nukoQuestionCardView(question);
+  const open = view.status === "open";
+  const pick = (option: number) => {
+    setBusy(true);
+    void answer({
+      environmentId: props.environmentId,
+      input: {
+        threadId: props.botThreadId,
+        questionId: props.questionId,
+        answer: { option },
+        client: CLIENT,
+      },
+    }).finally(() => setBusy(false));
+  };
+  const sendAgain = () => {
+    setBusy(true);
+    void retry({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId, questionId: props.questionId },
+    }).finally(() => setBusy(false));
+  };
+  const otherLetter = nukoOptionLetter(props.options.length);
+  return (
+    <div
+      role="group"
+      aria-label={gt`Question: ${{ question: props.question }}`}
+      data-nuko-question-card={props.questionId}
+      className="flex w-full max-w-xl min-w-0 flex-col gap-1 rounded-2xl border border-border/70 bg-card px-2 pt-3 pb-2 shadow-xs/5"
+    >
+      <p className="px-2 pb-1 text-sm font-semibold whitespace-pre-line text-foreground">
+        {props.question}
+      </p>
+      {props.options.map((option, index) => (
+        <OptionRow
+          key={option.label}
+          letter={nukoOptionLetter(index)}
+          chosen={view.status === "answered" && view.option === index}
+          disabled={!canOperate || busy}
+          {...(open ? { onPick: () => pick(index) } : {})}
+        >
+          <span className="block">{option.label}</span>
+          {option.detail === undefined ? null : (
+            <span className="block text-xs text-muted-foreground">{option.detail}</span>
+          )}
+        </OptionRow>
+      ))}
+      {view.status === "answered" && view.text !== null ? (
+        <OptionRow letter={otherLetter} chosen>
+          <span className="block whitespace-pre-line">{view.text}</span>
+        </OptionRow>
+      ) : (
+        <OptionRow
+          letter={otherLetter}
+          muted
+          disabled={!canOperate}
+          {...(open
+            ? {
+                onPick: () => {
+                  const threadRef = scopeThreadRef(props.environmentId, props.botThreadId);
+                  setChoice(scopedThreadKey(threadRef), {
+                    kind: "card",
+                    questionId: props.questionId,
+                  });
+                  // Words already in the composer now answer this card.
+                  useComposerDraftStore.getState().setNukoAnswer(threadRef, {
+                    kind: "question",
+                    questionId: props.questionId,
+                    question: props.question,
+                  });
+                  focusComposer(
+                    document.querySelector(
+                      `[data-nuko-question-card="${CSS.escape(props.questionId)}"]`,
+                    ),
+                  );
+                },
+              }
+            : {})}
+        >
+          <T context="the last choice on a Bot's question card; it moves to the message box">
+            Something else
+          </T>
+        </OptionRow>
+      )}
+      {view.status === "answered" ? (
+        <div className="flex min-h-6 items-center gap-2 px-2 pt-0.5 text-2xs text-muted-foreground">
+          {view.delivery === "delivered" ? (
+            <T context="a Bot's question card that Julio answered">Answered</T>
+          ) : view.delivery === "waiting" ? (
+            <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
+              Answered. Waiting for the Bot.
+            </T>
+          ) : (
+            <>
+              <span className="text-warning-foreground">
+                <T context="a Bot's question card: Julio's answer did not reach the Bot">
+                  Your answer did not reach the Bot.
+                </T>
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canOperate || busy}
+                onClick={sendAgain}
+              >
+                <T context="button on a Bot's question card: send Julio's same answer to the Bot again">
+                  Send again
+                </T>
+              </Button>
+            </>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Cards the chat cannot draw at the Bot's tool result, because the server stopped before saving
+ * it: shown above the composer while they wait on Julio or on the Bot.
+ */
+export function NukoComposerQuestionCards(props: {
+  environmentId: EnvironmentId;
+  botThreadId: ThreadId;
+}) {
+  const m = useMessages();
+  const state = useEnvironmentQuery(
+    botChatEnvironment.live({
+      environmentId: props.environmentId,
+      input: { threadId: props.botThreadId },
+    }),
+    m,
+  ).data;
+  const cards = nukoComposerQuestions(state?.questions);
+  if (cards.length === 0) return null;
+  return (
+    <div className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto border-t border-border bg-background p-4">
+      {cards.map((card) => (
+        <QuestionCard
+          key={card.questionId}
+          environmentId={props.environmentId}
+          botThreadId={props.botThreadId}
+          questionId={card.questionId}
+          question={card.question}
+          options={card.options}
+        />
+      ))}
+    </div>
+  );
+}
+
+export type NukoAnswerTarget =
+  | {
+      readonly kind: "loading";
+      readonly questionId: string;
+      readonly question: string;
+      readonly error: string | null;
+      readonly retry: () => void;
+      readonly sendAsMessage: () => void;
+    }
+  | {
+      readonly kind: "answering";
+      readonly questionId: string;
+      readonly question: string;
+      /** Typed words go out as an ordinary message until a card not open now arrives. */
+      readonly sendAsMessage: () => void;
+    }
+  | {
+      readonly kind: "answered";
+      readonly questionId: string;
+      readonly question: string;
+      readonly next: { readonly questionId: string; readonly question: string } | null;
+      readonly sendAsMessage: () => void;
+      readonly answerNext: (() => void) | null;
+    };
+
+/**
+ * Single source of truth for both the composer's answer bar and Send: answering an open card,
+ * holding a draft whose card was answered elsewhere, or null for an ordinary message.
+ */
+export function useNukoAnswerTarget(
+  environmentId: EnvironmentId | null,
+  thread: (Parameters<typeof nukoIsBot>[0] & { readonly id: ThreadId }) | null | undefined,
+  freshSessionPending = false,
+): NukoAnswerTarget | null {
+  const m = useMessages();
+  const threadRef =
+    environmentId !== null && nukoIsBot(thread, true)
+      ? scopeThreadRef(environmentId, thread.id)
+      : null;
+  const key = threadRef === null ? null : scopedThreadKey(threadRef);
+  const query = useEnvironmentQuery(
+    threadRef === null
+      ? null
+      : botChatEnvironment.live({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId },
+        }),
+    m,
+  );
+  const state = query.data;
+  const choice = useSyncExternalStore(subscribe, () =>
+    key === null ? undefined : choices.get(key),
+  );
+  const draftSummary = useComposerDraftStore(
+    useShallow((store) => {
+      const draft = key === null ? undefined : store.draftsByThreadKey[key];
+      const meta = nukoDraftAnswerMeta({
+        text: draft?.prompt ?? "",
+        hasAttachmentsOrContext: composerDraftHasUserContent(
+          draft === undefined ? null : { ...draft, prompt: "" },
+        ),
+        freshContext: freshSessionPending,
+        maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+      });
+      return {
+        ...meta,
+        binding: draft?.nukoAnswer ?? null,
+      };
+    }),
+  );
+  if (threadRef === null || key === null) return null;
+  const resolved = nukoComposerAnswerState({
+    questions: state == null ? undefined : (state.questions ?? null),
+    choice,
+    meta: draftSummary,
+    binding: draftSummary.binding,
+  });
+  if (resolved.kind === "none") return null;
+  const sendAsMessage = () => {
+    setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) });
+    useComposerDraftStore.getState().setNukoAnswer(threadRef, { kind: "message" });
+  };
+  if (resolved.kind === "loading") {
+    return {
+      kind: "loading",
+      questionId: resolved.questionId,
+      question: resolved.question,
+      error: query.error,
+      retry: query.refresh,
+      sendAsMessage,
+    };
+  }
+  if (resolved.kind === "answering") {
+    return {
+      kind: "answering",
+      questionId: resolved.questionId,
+      question: resolved.question,
+      sendAsMessage,
+    };
+  }
+  const next = resolved.next;
+  return {
+    kind: "answered",
+    questionId: resolved.questionId,
+    question: resolved.question,
+    next,
+    sendAsMessage,
+    answerNext:
+      next === null
+        ? null
+        : () => {
+            setChoice(key, { kind: "card", questionId: next.questionId });
+            useComposerDraftStore.getState().setNukoAnswer(threadRef, {
+              kind: "question",
+              questionId: next.questionId,
+              question: next.question,
+            });
+          },
+  };
+}
+
+const NUKO_ANSWER_BANNER_ID = "nuko-question-answer";
+
+/** Above the composer while typed words target a card or wait for a choice after it closed. */
+export function useNukoAnswerBanner(target: NukoAnswerTarget | null) {
+  const gt = useGT();
+  if (target === null) return [];
+  if (target.kind === "loading") {
+    if (target.error === null) return [];
+    return [
+      {
+        id: NUKO_ANSWER_BANNER_ID,
+        variant: "warning" as const,
+        icon: <MessageCircleQuestionIcon />,
+        title: target.error,
+        actions: (
+          <>
+            <Button size="xs" variant="ghost" onClick={target.retry}>
+              {gt`Try again`}
+            </Button>
+            <Button size="xs" variant="ghost" onClick={target.sendAsMessage}>
+              {gt({
+                context: "type an ordinary message instead of answering a question card",
+              })`Send a message instead`}
+            </Button>
+          </>
+        ),
+      },
+    ];
+  }
+  if (target.kind === "answered") {
+    return [
+      {
+        id: NUKO_ANSWER_BANNER_ID,
+        variant: "warning" as const,
+        icon: <MessageCircleQuestionIcon />,
+        title: gt({
+          context:
+            "above the message box: the question card this draft was typed for is no longer open",
+        })`Already answered: ${{ question: target.question }}`,
+        actions: (
+          <>
+            {target.answerNext === null ? null : (
+              <Button size="xs" variant="ghost" onClick={target.answerNext}>
+                {gt({
+                  context: "switch the message box's draft to answer the next open question card",
+                })`Answer next`}
+              </Button>
+            )}
+            <Button size="xs" variant="ghost" onClick={target.sendAsMessage}>
+              {gt({
+                context: "type an ordinary message instead of answering a question card",
+              })`Send a message instead`}
+            </Button>
+          </>
+        ),
+      },
+    ];
+  }
+  return [
+    {
+      id: NUKO_ANSWER_BANNER_ID,
+      variant: "info" as const,
+      icon: <MessageCircleQuestionIcon />,
+      title: gt({
+        context: "above the message box: typed words answer this question card",
+      })`Answering: ${{ question: target.question }}`,
+      actions: (
+        <Button size="xs" variant="ghost" onClick={target.sendAsMessage}>
+          {gt({
+            context: "type an ordinary message instead of answering a question card",
+          })`Send a message instead`}
+        </Button>
+      ),
+    },
+  ];
+}
+
+/** The composer's line while a question card waits, as in Grok Bot's chat. */
+export function nukoQuestionPlaceholder(gt: ReturnType<typeof useGT>) {
+  return gt({
+    context: "composer placeholder while a Bot's question card waits for an answer",
+  })`Type your answer, or talk about something else`;
+}
+
+/** Sends typed words as the answer to a question card; true once the card holds them. */
+export function useNukoAnswerByText(environmentId: EnvironmentId | null, threadId: ThreadId) {
+  const answer = useAtomCommand(botChatEnvironment.answerQuestion, { label: "question answer" });
+  return async (questionId: string, text: string) => {
+    if (environmentId === null) return false;
+    const result = await answer({
+      environmentId,
+      input: { threadId, questionId, answer: { text }, client: CLIENT },
+    });
+    // Another device's answer won: the words stay in the composer.
+    return result._tag === "Success" && result.value.accepted;
+  };
+}
+
+/**
+ * Sends the composer's words as the answer to an open question card instead of a message, the
+ * way Grok Bot's composer does ("Type your answer, or talk about something else"): the Bot gets
+ * them quoted under the question and tells an answer from a new topic. A draft with attachments,
+ * a reply or a slash command goes out as an ordinary message.
+ */
+export async function nukoSendAsAnswer(input: {
+  readonly questionId: string;
+  readonly draftTarget: ComposerThreadTarget;
+  readonly promptRef: { current: string };
+  readonly composerRef: ComposerHandleRef;
+  readonly freshContext?: boolean;
+  readonly answer: (questionId: string, text: string) => Promise<boolean>;
+  readonly send: () => Promise<void> | void;
+  readonly event: { preventDefault: () => void } | undefined;
+}) {
+  const store = useComposerDraftStore.getState();
+  const hasContext = () => {
+    const draft = store.getComposerDraft(input.draftTarget);
+    return composerDraftHasUserContent(draft === null ? null : { ...draft, prompt: "" });
+  };
+  const prompt = input.promptRef.current;
+  const text = prompt.trim();
+  if (
+    text === "" ||
+    !nukoDraftCanAnswerByText({
+      text: prompt,
+      hasAttachmentsOrContext: hasContext(),
+      freshContext: input.freshContext === true,
+      maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+    })
+  ) {
+    return input.send();
+  }
+  const binding = store.getComposerDraft(input.draftTarget)?.nukoAnswer ?? null;
+  if (binding?.kind !== "question") return input.send();
+  // Stale closure guard: never answer a different card or silently send an ordinary message.
+  if (binding.questionId !== input.questionId) {
+    input.event?.preventDefault();
+    return;
+  }
+  input.event?.preventDefault();
+  if (!(await input.answer(input.questionId, text))) return;
+  // Keep the composer intact if the user edited, added context, or reassigned the draft while in flight.
+  const now = store.getComposerDraft(input.draftTarget);
+  if (
+    input.promptRef.current !== prompt ||
+    now?.prompt !== prompt ||
+    hasContext() ||
+    now.nukoAnswer?.kind !== "question" ||
+    now.nukoAnswer.questionId !== input.questionId
+  ) {
+    return;
+  }
+  store.clearComposerContent(input.draftTarget);
+  input.promptRef.current = "";
+  input.composerRef.current?.resetCursorState();
+}
+
+/**
+ * Handles a detached dictation-completed send for a Bot thread after navigation: answers the bound
+ * card if open, holds the draft if that card already closed, and sends a message only when unbound.
+ */
+export async function nukoDetachedSendAsAnswer(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly draftTarget: ComposerThreadTarget;
+  readonly prompt: string;
+  readonly promptRef?: { current: string };
+  readonly composerRef?: ComposerHandleRef;
+  readonly freshContext: boolean;
+  readonly explicitDispatch?: boolean;
+  readonly answer: (questionId: string, text: string) => Promise<boolean>;
+  readonly send: () => Promise<void> | void;
+  readonly event: { preventDefault: () => void } | undefined;
+}) {
+  if (input.prompt.trim() === "") return input.send();
+  const store = useComposerDraftStore.getState();
+  const draft = store.getComposerDraft(input.draftTarget);
+  const liveResult = appAtomRegistry.get(
+    botChatEnvironment.live({
+      environmentId: input.environmentId,
+      input: { threadId: input.threadId },
+    }),
+  );
+  const liveState = AsyncResult.getOrElse(liveResult, () => null);
+  const resolved = nukoComposerAnswerState({
+    questions: liveState === null ? undefined : (liveState.questions ?? null),
+    choice: undefined,
+    meta: nukoDraftAnswerMeta({
+      text: input.prompt,
+      hasAttachmentsOrContext: composerDraftHasUserContent(
+        draft === null ? null : { ...draft, prompt: "" },
+      ),
+      freshContext: input.freshContext,
+      maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+    }),
+    binding: draft?.nukoAnswer ?? null,
+  });
+  if (resolved.kind === "answered" || resolved.kind === "loading") {
+    input.event?.preventDefault();
+    return;
+  }
+  if (input.explicitDispatch || resolved.kind !== "answering") return input.send();
+  return nukoSendAsAnswer({
+    questionId: resolved.questionId,
+    draftTarget: input.draftTarget,
+    promptRef: input.promptRef ?? { current: input.prompt },
+    composerRef: input.composerRef ?? { current: null },
+    freshContext: input.freshContext,
+    answer: input.answer,
+    send: input.send,
+    event: input.event,
+  });
+}

@@ -16,8 +16,10 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import { nukoClip } from "../botChat/clip.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
 import { nukoBotCheckBackHandler } from "../checkBacks/tool.ts";
+import { nukoBotIntentHandler } from "../intents/tool.ts";
 import { heartbeatMaintenanceView } from "../maintenanceStatus.ts";
 import { nukoBotHistorySearchHandler } from "../memory/historySearch.ts";
+import { nukoBotProposeHandler } from "../proposals/tool.ts";
 import { nukoBotWaitHandler } from "../waits/tool.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import { readingBotOf } from "./heartbeatCaller.ts";
@@ -247,6 +249,8 @@ export const layer = McpToolAccess.toLayer(
     t3_bot_wait: nukoBotWaitHandler,
     t3_bot_check_back: nukoBotCheckBackHandler,
     t3_bot_history_search: nukoBotHistorySearchHandler,
+    t3_bot_intent: nukoBotIntentHandler,
+    t3_bot_propose: nukoBotProposeHandler,
   })),
 );
 

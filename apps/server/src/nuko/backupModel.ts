@@ -30,6 +30,8 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
+import { nukoAnswersHeldByStop } from "./botChat/stopHeld.ts";
 import { nukoCopyBotTurn } from "./botTurnNote.ts";
 
 const latestCheck = (providers: ReadonlyArray<ServerProvider>) =>
@@ -88,6 +90,13 @@ export const nukoRoutineModelFallback = (
 };
 
 const BACKUP_MESSAGE_PREFIX = "nuko-backup:";
+
+/** The message that continues a failed turn on the Bot's backup model. */
+const nukoBackupMessageId = (runId: string) => MessageId.make(`${BACKUP_MESSAGE_PREFIX}${runId}`);
+
+/** The backup's continuation is the server's, though it carries the failed turn's sender. */
+export const nukoIsBackupMessage = (messageId: string) =>
+  messageId.startsWith(BACKUP_MESSAGE_PREFIX);
 
 /** The command id of the backup's retry of `runId`, so a replayed settle retries once. */
 const nukoBackupRetryCommandId = (runId: string) => CommandId.make(`nuko-backup:${runId}`);
@@ -189,7 +198,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       type: "message.dispatch",
       commandId: nukoBackupRetryCommandId(runId),
       threadId,
-      messageId: MessageId.make(`${BACKUP_MESSAGE_PREFIX}${runId}`),
+      messageId: nukoBackupMessageId(runId),
       // It continues the same request: Julio's own stays his, and a turn a wake or routine
       // started stays out of the chat.
       ...nukoBackupStarterOrigin(run, messages),
@@ -287,11 +296,32 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     runId: OrchestrationV2Run["id"],
   ) {
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
-    if (runs[0]?.userMessageId.startsWith(BACKUP_MESSAGE_PREFIX) !== true) return;
+    const backupRun = runs[0];
+    if (backupRun?.userMessageId.startsWith(BACKUP_MESSAGE_PREFIX) !== true) return;
     const { runs: queued } = yield* projections.getThreadRecords(threadId, ["runs"], {
       runStatuses: ["queued"],
     });
-    if (!queued.some((candidate) => candidate.queueHeld === true)) return;
+    const held = queued.filter((candidate) => candidate.queueHeld === true);
+    if (held.length === 0) return;
+    // Send again starts one card alone past a queue Stop holds. Another card's answer that Stop
+    // holds is not the failure's, so the queue waits for Julio.
+    const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageIds: held.map((candidate) => candidate.userMessageId),
+    });
+    if ((yield* nukoAnswersHeldByStop(projections, threadId, messages)).size > 0) return;
+    // A card's answer starts alone past messages Julio held with Stop; those holds are his.
+    const continued =
+      backupRun.manualContinuationOfRunId === undefined
+        ? undefined
+        : (yield* projections.getThreadRecords(threadId, ["runs"], {
+            runIds: [backupRun.manualContinuationOfRunId],
+          })).runs[0];
+    if (
+      continued !== undefined &&
+      nukoIsQuestionAnswerMessage(continued.userMessageId) &&
+      held.some((candidate) => candidate.ordinal < continued.ordinal)
+    )
+      return;
     yield* dispatch({
       type: "queue.resume",
       commandId: CommandId.make(`nuko-backup-resume:${runId}`),

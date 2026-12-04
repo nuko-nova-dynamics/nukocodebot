@@ -169,7 +169,7 @@ const callerIsBot = Effect.gen(function* () {
 });
 
 const WAITS_FOR_JULIO =
-  "It waits for Julio. Ask him one Yes / No question: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until he says yes.";
+  "It waits for Julio. Ask him one Yes / No question with t3_bot_ask: what the pull request does, these reasons, and the proof. Do not merge or let a worker merge it until he says yes.";
 
 const ghFailure = (error: { readonly message: string }) =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });

@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
+import { ensureBotChatTables } from "../botChat/store.ts";
 import { HISTORY_SEARCH_MAX_CHARS, searchBotHistory } from "./HistorySearchService.ts";
 
 const botA = ThreadId.make("bot-hist-a");
@@ -444,5 +446,49 @@ it.effect("enforces the 2,000-character total snippet budget across many hits", 
     const totalChars = result.hits.reduce((sum, hit) => sum + hit.snippet.length, 0);
     assert.isAtMost(totalChars, HISTORY_SEARCH_MAX_CHARS);
     assert.isTrue(result.truncated);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+// Codex round 23: a card answer no provider took came back as Julio's words while its card offered
+// Send again.
+it.effect("finds a card answer only once it reached the Bot", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* ensureBotChatTables(sql);
+    yield* seedThread(sql, { threadId: botA, isBot: true });
+    const card = (questionId: string, delivery: string, attempt: number) => sql`
+      INSERT INTO nuko_bot_questions
+        (question_id, bot_thread_id, created_at, question, options_json, status, delivery,
+         delivery_attempt)
+      VALUES (${questionId}, ${botA}, '2026-12-02T09:00:00.000Z', 'Which vendor?', '[]',
+        'answered', ${delivery}, ${attempt})
+    `;
+    const answer = (questionId: string, attempt: number, text: string, createdAt: string) =>
+      seedMessage(sql, {
+        messageId: nukoQuestionAnswerMessageId(questionId, attempt),
+        threadId: botA,
+        runId: `run-${questionId}-${attempt}`,
+        role: "user",
+        text,
+        createdAt,
+      });
+    // Refused by a usage limit, and waiting on Send again.
+    yield* card("q-failed", "failed", 0);
+    yield* answer(
+      "q-failed",
+      0,
+      "Go with the Quokka vendor for refunds.",
+      "2026-12-02T10:00:00.000Z",
+    );
+    // Refused once, then sent again and delivered: only the second message reached the Bot.
+    yield* card("q-again", "delivered", 1);
+    yield* answer("q-again", 0, "Quokka vendor, first attempt.", "2026-12-02T11:00:00.000Z");
+    yield* answer("q-again", 1, "Quokka vendor, delivered attempt.", "2026-12-02T12:00:00.000Z");
+
+    const result = yield* searchBotHistory(sql, { botThreadId: botA, query: "Quokka vendor" });
+    assert.deepStrictEqual(
+      result.hits.map((hit) => hit.messageId),
+      [nukoQuestionAnswerMessageId("q-again", 1)],
+    );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -26,6 +26,8 @@ import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService
 import { ServerActivation } from "../../serverActivation.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "../botCompaction.ts";
+import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
+import { ensureBotChatTables } from "../botChat/store.ts";
 import { isToolFreeThread } from "../promises/toolFree.ts";
 import * as RoutineService from "../routines/RoutineService.ts";
 import { botId, makeRoutineWorld } from "../routines/RoutineTestkit.ts";
@@ -429,6 +431,82 @@ describe("nightly dream routine", () => {
       );
     },
   );
+
+  // Codex round 19: a card answer that never reached the Bot was read as Julio's words.
+  it.effect("reads a card answer as Julio's words only once it reached the Bot", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const routines = yield* RoutineService.RoutineService;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotChatTables(sql);
+      const created = yield* routines.save(
+        { botThreadId: botId, kind: "dream", modelSelection: claudeModel, enabled: true },
+        { kind: "user" },
+      );
+      const card = (questionId: string, delivery: string, attempt: number) => sql`
+        INSERT INTO nuko_bot_questions
+          (question_id, bot_thread_id, created_at, question, options_json, status, delivery,
+           delivery_attempt)
+        VALUES (${questionId}, ${botId}, '2026-12-03T09:00:00.000Z', 'Ship it?', '[]', 'answered',
+          ${delivery}, ${attempt})
+      `;
+      const answer = (questionId: string, attempt: number, text: string, createdAt: string) =>
+        insertProjectionMessage(sql, {
+          id: nukoQuestionAnswerMessageId(questionId, attempt),
+          threadId: botId,
+          role: "user",
+          runId: `run:${questionId}:${attempt}`,
+          text,
+          createdAt,
+        });
+      yield* insertProjectionMessage(sql, {
+        id: "m1",
+        threadId: botId,
+        role: "user",
+        text: "I prefer bullet summaries.",
+        createdAt: "2026-12-03T10:00:00.000Z",
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "m2",
+        threadId: botId,
+        role: "user",
+        text: "Never deploy on Fridays.",
+        createdAt: "2026-12-03T11:00:00.000Z",
+      });
+      // Refused, and waiting on Send again.
+      yield* card("q-failed", "failed", 0);
+      yield* answer("q-failed", 0, "Refused answer: hold the release.", "2026-12-03T12:00:00.000Z");
+      // Refused once, then sent again and delivered: only the second message reached the Bot.
+      yield* card("q-again", "delivered", 1);
+      yield* answer("q-again", 0, "First attempt: test it tonight.", "2026-12-03T12:30:00.000Z");
+      yield* Effect.ignore(scheduled.runNow({ id: created.task.id }));
+      assert.strictEqual(world.launched.length, 0);
+
+      yield* answer("q-again", 1, "Delivered answer: test it tonight.", "2026-12-03T13:00:00.000Z");
+      yield* TestClock.adjust("1 second");
+      yield* scheduled.runNow({ id: created.task.id });
+      assert.strictEqual(world.launched.length, 1);
+      const prompt = world.launched[0]!.initialMessage!.text;
+      assert.include(prompt, "[3] Julio: Delivered answer: test it tonight.");
+      assert.notInclude(prompt, "Refused answer");
+      assert.notInclude(prompt, "First attempt");
+    }).pipe(
+      Effect.provide(
+        world.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              makeProvidersLayer(),
+              makeNoHooksFsLayer(),
+              Layer.succeed(ServerActivation, Effect.never),
+              SqlitePersistence.layerMemory,
+            ),
+          ),
+        ),
+      ),
+    );
+  });
 
   it.effect("skips nightly dream when Claude managed hooks are active", () => {
     const world = makeRoutineWorld();

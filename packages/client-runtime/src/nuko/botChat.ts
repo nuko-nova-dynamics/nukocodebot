@@ -8,22 +8,25 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";
 import {
+  type AtomCommandResult,
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
+  isAtomCommandInterrupted,
   runAtomCommand,
+  squashAtomCommandFailure,
 } from "../state/runtime.ts";
 
 /**
  * The cards in a Bot's chat that wait on Julio, live, and his answers to them: Update or Not now
- * on a proposed change to its instructions, Undo on something it saved to memory, and Dismiss on
- * work it never reported.
+ * on a proposed change to its instructions, an answer to its question, Undo on something it saved
+ * to memory, and Dismiss on work it never reported.
  */
 export function createBotChatEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
@@ -42,6 +45,62 @@ export function createBotChatEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.proposalId]),
       },
+    }),
+    listProactiveProposals: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:list-proactive-proposals",
+      tag: NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
+    }),
+    getProactiveProposal: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:get-proactive-proposal",
+      tag: NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal,
+    }),
+    decideProactiveProposal: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:decide-proactive-proposal",
+      tag: NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.proposalId]),
+      },
+    }),
+    proactiveProposalCardStates: Atom.make<ReadonlyMap<string, NukoProactiveProposalCardState>>(
+      new Map(),
+    ).pipe(
+      Atom.keepAlive,
+      Atom.withLabel("environment-data:nuko:bot-chat:proactive-proposal-card-states"),
+    ),
+    /** Julio's answer to a question card: an option or his own words. */
+    answerQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:answer-question",
+      tag: NUKO_BOT_CHAT_WS_METHODS.answerQuestion,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        // Only the same answer joins a request in flight; another one gets its own outcome.
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.questionId, input.answer]),
+      },
+    }),
+    /** Send again, on a card whose answer did not reach the Bot: the stored answer goes out. */
+    retryAnswer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:retry-answer",
+      tag: NUKO_BOT_CHAT_WS_METHODS.retryAnswer,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    /** One card, for a card the chat shows that the live state no longer lists. */
+    questionState: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:question-state",
+      tag: NUKO_BOT_CHAT_WS_METHODS.questionState,
+      staleTimeMs: 60_000,
+    }),
+    /** Per Bot, its question cards that wait on the user, for Needs you. */
+    questionsWaiting: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:questions-waiting",
+      tag: NUKO_BOT_CHAT_WS_METHODS.questionsWaiting,
     }),
     undoMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:undo-memory",
@@ -206,4 +265,59 @@ export function createNukoDesktopPresenceReporter(input: {
       { reportFailure: false },
     );
   };
+}
+
+const MAX_PROPOSAL_CARD_STATES = 64;
+
+export type NukoProactiveProposalCardState =
+  | { readonly kind: "in_flight"; readonly decision: "accept" | "dismiss" }
+  | { readonly kind: "settled"; readonly state: "accepted" | "dismissed" }
+  | { readonly kind: "unknown"; readonly seen: unknown };
+
+export const proactiveProposalCardKey = (environmentId: EnvironmentId, proposalId: string) =>
+  `${environmentId}\0${proposalId}`;
+
+export function isUnknownProactiveProposalCommandOutcome(
+  result: AtomCommandResult<unknown, unknown>,
+): boolean {
+  if (result._tag !== "Failure") return false;
+  if (isAtomCommandInterrupted(result)) return true;
+  const error = squashAtomCommandFailure(result);
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    (error._tag === "RpcClientError" || error._tag === "EnvironmentRpcUnavailableError")
+  );
+}
+
+export function setProactiveProposalCardState(
+  registry: AtomRegistry.AtomRegistry,
+  atom: ReturnType<typeof createBotChatEnvironmentAtoms>["proactiveProposalCardStates"],
+  key: string,
+  state: NukoProactiveProposalCardState | null,
+): void {
+  const current = registry.get(atom);
+  const next = new Map(current);
+  if (state === null) {
+    if (!next.delete(key)) return;
+  } else {
+    next.delete(key);
+    if (next.size >= MAX_PROPOSAL_CARD_STATES) {
+      // Never evict an active in-flight lock; trim oldest settled/unknown entries only.
+      for (const [candidateKey, candidate] of next) {
+        if (next.size < MAX_PROPOSAL_CARD_STATES) break;
+        if (candidate.kind !== "in_flight") next.delete(candidateKey);
+      }
+    }
+    next.set(key, state);
+  }
+  registry.set(atom, next);
+}
+
+export function isProactiveProposalOutcomeUnknown(
+  cardState: NukoProactiveProposalCardState | undefined,
+  currentData: unknown,
+): boolean {
+  return cardState?.kind === "unknown" && (currentData === null || currentData === cardState.seen);
 }

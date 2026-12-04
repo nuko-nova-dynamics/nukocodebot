@@ -21,6 +21,8 @@ import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
+import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
+import { deliveredAnswerMessageIds } from "../botChat/store.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import {
   NUKO_LIST_ONLY_MESSAGE_PREFIX,
@@ -433,6 +435,14 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
     LIMIT ${DREAM_MAX_EXCHANGES * 4}
   `.pipe(Effect.orElseSucceed(() => []));
 
+  // A card answer counts once it reached the Bot. One that did not waits on Send again, and the
+  // dream reads each message once, so an answer still on its way is left to the Bot's own turn.
+  const deliveredAnswers = userRows.some((row) => nukoIsQuestionAnswerMessage(row.message_id))
+    ? yield* deliveredAnswerMessageIds(sql, botThreadId).pipe(
+        Effect.orElseSucceed(() => new Set<string>()),
+      )
+    : new Set<string>();
+
   const attestedUsers: Array<{
     readonly at: string;
     readonly messageId: string;
@@ -440,6 +450,9 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
   }> = [];
 
   for (const row of [...userRows].reverse()) {
+    if (nukoIsQuestionAnswerMessage(row.message_id) && !deliveredAnswers.has(row.message_id)) {
+      continue;
+    }
     const decoded = decodeMessage(row.payload_json);
     if (Option.isNone(decoded)) continue;
     const message = decoded.value;

@@ -134,6 +134,19 @@ history instead of in a deferred work batch. Clients accept the event only from 
 proposed instruction change and an undoable memory save keep their state in Nuko's own tables, and
 only client RPCs decide them, so a Bot cannot apply its own proposal.
 
+A question card (`t3_bot_ask`) is one row in `nuko_bot_questions`, and that row is the only record
+of the user's answer and of whether the Bot still has to get it: the answer and the intent to
+deliver it are written by one statement, and nothing else keeps a copy. The answer reaches the Bot
+as the user's own queued message, which
+[`questions.ts`](../../apps/server/src/nuko/botChat/questions.ts) sends and follows from what is
+stored (the row, the message and its run), never from what a send returned. It looks when an answer
+is recorded, when the Bot's thread changes, at startup and every 30 seconds, so a restart at any
+step resumes delivery; a wait that no stored event ends has a deadline, after which the card says
+the answer did not arrive and offers Send again. The card, its place in the chat and the Needs you
+entry are all read from the rows. Because a Bot treats the user's messages as approvals, nothing may
+change an answer's words once queued: the orchestrator refuses to edit an answer message, and
+`t3_queue` refuses an agent's edit of any queued message the user wrote.
+
 ## Who may act as a Bot
 
 - MCP scopes carry `bot`, fixed when the thread's credential is issued, since a thread never changes

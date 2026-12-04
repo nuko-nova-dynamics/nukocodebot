@@ -42,6 +42,7 @@ import { makeProviderFailureTurnItem } from "@t3tools/provider-core/server/failu
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { stripUnservedToolOutputImageBytes } from "./toolOutputImageBytes.ts";
 import { nukoWithoutBotImageBytes } from "../nuko/fileRead/storedImage.ts"; // nuko:
+import { nukoSettleSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 
 export class ProviderEventNormalizeError extends Schema.TaggedError<ProviderEventNormalizeError>()(
@@ -663,9 +664,17 @@ export const layer: Layer.Layer<
               if (
                 item?.type !== "user_message" ||
                 item.runId !== input.event.runId ||
-                item.status === input.event.status ||
                 (item.status !== "pending" && item.status !== "completed")
               ) {
+                return [];
+              }
+              yield* nukoSettleSteerCommit(
+                input.event.threadId,
+                input.event.messageId,
+                input.event.status,
+                input.event.unconfirmedCleanup === true,
+              ); // nuko:
+              if (item.status === input.event.status) {
                 return [];
               }
               const occurredAt = yield* DateTime.now;
