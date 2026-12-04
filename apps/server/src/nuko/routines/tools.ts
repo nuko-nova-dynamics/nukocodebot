@@ -165,13 +165,13 @@ const RoutineSave = Tool.make("t3_bot_routine_save", {
 const RoutineWatch = Tool.make("t3_bot_routine_watch", {
   ...shared,
   description:
-    "Start one of your webhook routines from outside events. Nuko's server polls the source about every minute in plain code, with no model turn: github (activity on issues and pull requests in the repos you name) or behest (your Behest agent's events: new mail, approvals, triage matches). Only events that match every filter start a run; one poll's matches start one run of up to 25 events, and a routine runs at most dailyCap times a day (default 12) and at most hourly unless the user allows more (minIntervalMinutes). The routine's prompt receives {source, events:[...]} as JSON where it says {{body}}. Filters test one event, such as {path:'body.type',op:'equals',value:'mail.arrived'}. GitHub events: type (issue or pull_request), repo, number, title, state, author, labels, url. Behest events: type, mailboxId, threadId, payload; any number of routines, yours or other Bots', can watch behest, and a filter on body.mailboxId keeps one mailbox. remove=true stops watching.",
+    "Start one of your webhook routines from outside events. Nuko's server polls the source about every minute in plain code, with no model turn: github (activity on issues and pull requests in the repos you name), behest (your Behest agent's events: new mail, approvals, triage matches), http (fingerprints a public http/https URL via ETag/Last-Modified + SHA-256 and emits a changed event only when content changes), or files (fingerprints 1-20 local file paths and emits created/modified/deleted events on change; credential paths are refused). Only events that match every filter start a run; one poll's matches start one run of up to 25 events, and a routine runs at most dailyCap times a day (default 12) and at most hourly unless the user allows more (minIntervalMinutes). The routine's prompt receives {source, events:[...]} as JSON where it says {{body}}. Filters test one event, such as {path:'body.type',op:'equals',value:'mail.arrived'}. GitHub events: type (issue or pull_request), repo, number, title, state, author, labels, url. Behest events: type, mailboxId, threadId, payload. HTTP events: type ('changed'), url, status, previousStatus, sha256, excerpt. Files events: type ('created'|'modified'|'deleted'), path, size, sha256. remove=true stops watching.",
   parameters: Schema.Struct({
     routineId: ScheduledTaskId,
     source: Schema.optional(
       WatchSource.annotate({
         description:
-          "{type:'github',repos:['owner/name']} or {type:'behest'}. Needed to start watching; a new source reads only what happens after it is saved.",
+          "{type:'github',repos:['owner/name']}, {type:'behest'}, {type:'http',url:'https://...'}, or {type:'files',paths:['/path/to/file']}. Needed to start watching; a new source reads only what happens after it is saved.",
       }),
     ),
     filters: Schema.optional(

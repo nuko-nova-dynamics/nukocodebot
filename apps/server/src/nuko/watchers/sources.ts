@@ -1,8 +1,14 @@
+// @effect-diagnostics nodeBuiltinImport:off - Pure SHA-256 fingerprinting for HTTP and file change watchers.
+import * as NodeCrypto from "node:crypto";
+
 import type { McpServerConfig, ScheduledTaskWebhookFilter } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import { findFailedWebhookFilter } from "../../scheduledTasks/webhookFilter.ts";
+import type { FileProbeResult } from "../fileProbe.ts";
+import { type SafeHttpResponse, sanitizeEventUrl } from "../httpSafety.ts";
+import { maskSecretsIn } from "../memory/secrets.ts";
 
 /** `owner/name`, checked before it reaches a command line. */
 export const GithubRepoName = Schema.String.check(
@@ -15,6 +21,16 @@ export const WatchSource = Schema.Union([
     repos: Schema.Array(GithubRepoName).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
   }),
   Schema.Struct({ type: Schema.Literal("behest") }),
+  Schema.Struct({
+    type: Schema.Literal("http"),
+    url: Schema.String.check(Schema.isMinLength(8), Schema.isMaxLength(2_000)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("files"),
+    paths: Schema.Array(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  }),
 ]);
 export type WatchSource = typeof WatchSource.Type;
 
@@ -25,6 +41,13 @@ export interface WatchEvent {
   readonly type: string;
   readonly at: string;
   readonly [field: string]: unknown;
+}
+
+export interface FileWatchEntry {
+  readonly exists: boolean;
+  readonly sha256: string | null;
+  readonly size: number | null;
+  readonly mtimeMs: number | null;
 }
 
 /**
@@ -38,7 +61,19 @@ export type WatchCursor =
         Record<string, { readonly since: string; readonly seen: ReadonlyArray<string> }>
       >;
     }
-  | { readonly type: "behest"; readonly after: number };
+  | { readonly type: "behest"; readonly after: number }
+  | {
+      readonly type: "http";
+      readonly url: string;
+      readonly sha256: string;
+      readonly status: number;
+      readonly etag: string | null;
+      readonly lastModified: string | null;
+    }
+  | {
+      readonly type: "files";
+      readonly entries: Readonly<Record<string, FileWatchEntry>>;
+    };
 
 /** What one poll read: events in order, each with the cursor that includes it. */
 export interface WatchRead {
@@ -238,6 +273,129 @@ export const readBehest = (stdout: string): WatchRead => {
     events.push({ event, cursor: { type: "behest", after: item.seq } });
   }
   return { events, cursor: { type: "behest", after: answer.cursor } };
+};
+
+/**
+ * Fingerprints an HTTP response by status + full body; when the response exceeds the 256 KiB cap
+ * (`truncated: true`), validators (`etag`, `lastModified`, `contentLength`) are also hashed so
+ * changes beyond the cap still trigger. Unchanged full bodies never fire solely on header churn.
+ */
+const hashHttpResponse = (response: SafeHttpResponse): string =>
+  NodeCrypto.createHash("sha256")
+    .update(
+      [
+        String(response.status),
+        response.truncated ? "truncated" : "full",
+        ...(response.truncated
+          ? [response.etag ?? "", response.lastModified ?? "", response.contentLength ?? ""]
+          : []),
+        response.body,
+      ].join("\0"),
+    )
+    .digest("hex");
+
+export const httpStartCursor = (url: string, response: SafeHttpResponse): WatchCursor => ({
+  type: "http",
+  url,
+  sha256: hashHttpResponse(response),
+  status: response.status,
+  etag: response.etag,
+  lastModified: response.lastModified,
+});
+
+export const readHttpChange = (
+  cursor: Extract<WatchCursor, { type: "http" }>,
+  url: string,
+  response: SafeHttpResponse,
+  atIso: string,
+): WatchRead => {
+  if (response.status === 304) {
+    const refreshed: WatchCursor = {
+      ...cursor,
+      etag: response.etag ?? cursor.etag,
+      lastModified: response.lastModified ?? cursor.lastModified,
+    };
+    return { events: [], cursor: refreshed };
+  }
+  const sha256 = hashHttpResponse(response);
+  const nextCursor: WatchCursor = {
+    type: "http",
+    url,
+    sha256,
+    status: response.status,
+    etag: response.etag,
+    lastModified: response.lastModified,
+  };
+  if (sha256 === cursor.sha256) {
+    return { events: [], cursor: nextCursor };
+  }
+  const safeExcerpt = maskSecretsIn(response.body.replace(/\s+/gu, " ").trim()).text;
+  const event = clip({
+    id: `http:${sha256.slice(0, 12)}@${atIso}`,
+    source: "http",
+    type: "changed",
+    at: atIso,
+    // Strip query string and fragment so signed URLs / query tokens never leak to routine workers.
+    url: sanitizeEventUrl(url),
+    status: response.status,
+    previousStatus: cursor.status,
+    sha256: sha256.slice(0, 16),
+    previousSha256: cursor.sha256.slice(0, 16),
+    truncated: response.truncated,
+    excerpt: safeExcerpt,
+  }) as WatchEvent;
+  return { events: [{ event, cursor: nextCursor }], cursor: nextCursor };
+};
+
+export const fileEntryFromProbe = (probe: FileProbeResult): FileWatchEntry => ({
+  exists: probe.exists,
+  sha256: probe.sha256,
+  size: probe.size,
+  mtimeMs: probe.mtimeMs,
+});
+
+export const readFilesChanges = (
+  cursor: Extract<WatchCursor, { type: "files" }>,
+  probes: ReadonlyArray<{ readonly rawPath: string; readonly probe: FileProbeResult }>,
+  atIso: string,
+): WatchRead => {
+  const events: Array<WatchRead["events"][number]> = [];
+  const nextEntries: Record<string, FileWatchEntry> = { ...cursor.entries };
+  for (const { rawPath, probe } of probes) {
+    const prev = cursor.entries[rawPath];
+    const next = fileEntryFromProbe(probe);
+    nextEntries[rawPath] = next;
+    if (prev === undefined) continue;
+    let changeType: "created" | "modified" | "deleted" | null = null;
+    if (!prev.exists && next.exists) {
+      changeType = "created";
+    } else if (prev.exists && !next.exists) {
+      changeType = "deleted";
+    } else if (
+      prev.exists &&
+      next.exists &&
+      (prev.sha256 !== next.sha256 ||
+        (prev.sha256 === null && (prev.size !== next.size || prev.mtimeMs !== next.mtimeMs)))
+    ) {
+      changeType = "modified";
+    }
+    if (changeType === null) continue;
+    const event = clip({
+      id: `files:${changeType}:${probe.path}@${next.sha256?.slice(0, 12) ?? next.mtimeMs ?? atIso}`,
+      source: "files",
+      type: changeType,
+      at: atIso,
+      path: probe.path,
+      size: next.size,
+      sha256: next.sha256?.slice(0, 16) ?? null,
+      previousSha256: prev.sha256?.slice(0, 16) ?? null,
+    }) as WatchEvent;
+    events.push({
+      event,
+      cursor: { type: "files", entries: { [rawPath]: next } },
+    });
+  }
+  return { events, cursor: { type: "files", entries: nextEntries } };
 };
 
 /** Whether every filter matches this event; paths read it as `body.<field>`. */
