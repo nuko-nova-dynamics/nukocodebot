@@ -10,6 +10,7 @@ import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards";
 import { RegistryContext } from "@effect/atom-react";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { type SharedValue, useSharedValue } from "react-native-reanimated";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { scopedThreadKey } from "../../../lib/scopedEntities";
@@ -128,8 +129,53 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
 
 // Shared and derived values read through on every access, so a test sees what the UI thread
 // would, and writing one re-renders nothing, as on device.
+// Like Reanimated's native mappers: a worklet runs on render and again when a shared value in its
+// own closure changes. Inputs are found in arrays and plain objects, never inside a function.
 vi.mock("react-native-reanimated", async () => {
   const { useRef } = await import("react");
+  const subscribers = Symbol("subscribers");
+  type Shared<T> = { value: T; set: (next: T) => void; [subscribers]: Set<() => void> };
+  const makeShared = <T,>(initial: T): Shared<T> => {
+    let current = initial;
+    const subs = new Set<() => void>();
+    const shared: Shared<T> = {
+      [subscribers]: subs,
+      get value() {
+        return current;
+      },
+      set value(next: T) {
+        current = next;
+        for (const run of subs) run();
+      },
+      set: (next: T) => {
+        shared.value = next;
+      },
+    };
+    return shared;
+  };
+  const inputsOf = (input: unknown, found: Array<Set<() => void>>) => {
+    if (Array.isArray(input)) {
+      for (const item of input) if (item) inputsOf(item, found);
+    } else if (typeof input === "object" && input !== null && subscribers in input) {
+      found.push((input as Shared<unknown>)[subscribers]);
+    } else if (typeof input === "object" && Object.getPrototypeOf(input) === Object.prototype) {
+      for (const item of Object.values(input as Record<string, unknown>)) {
+        if (item) inputsOf(item, found);
+      }
+    }
+    return found;
+  };
+  const useMapper = <T,>(updater: () => T, apply: (next: T) => void) => {
+    const stop = useRef<(() => void) | null>(null);
+    stop.current?.();
+    const inputs = inputsOf((updater as { __closure?: unknown }).__closure ?? [], []);
+    const run = () => apply(updater());
+    for (const subs of inputs) subs.add(run);
+    stop.current = () => {
+      for (const subs of inputs) subs.delete(run);
+    };
+    run();
+  };
   return {
     default: {
       View: (props: {
@@ -142,23 +188,23 @@ vi.mock("react-native-reanimated", async () => {
         </div>
       ),
     },
-    useAnimatedStyle: <T,>(style: () => T) => style(),
-    useDerivedValue: <T,>(derive: () => T) => ({
-      get value() {
-        return derive();
-      },
-    }),
+    useAnimatedStyle: <T extends object>(updater: () => T) => {
+      const style = useRef<T | null>(null);
+      style.current ??= {} as T;
+      const current = style.current;
+      useMapper(updater, (next) => Object.assign(current, next));
+      return current;
+    },
+    useDerivedValue: <T,>(updater: () => T) => {
+      const derived = useRef<Shared<T> | null>(null);
+      derived.current ??= makeShared(undefined as T);
+      const shared = derived.current;
+      useMapper(updater, (next) => shared.set(next));
+      return shared;
+    },
     useSharedValue: <T,>(initial: T) => {
-      const shared = useRef<{ value: T; set: (next: T) => void } | null>(null);
-      if (shared.current === null) {
-        const created = {
-          value: initial,
-          set: (next: T) => {
-            created.value = next;
-          },
-        };
-        shared.current = created;
-      }
+      const shared = useRef<Shared<T> | null>(null);
+      shared.current ??= makeShared(initial);
       return shared.current;
     },
   };
@@ -880,20 +926,21 @@ describe("Cards above the message box on mobile", () => {
 
   /** The screen as `ThreadDetailScreen` wires it: viewport 500, no header, keyboard closed. */
   const mountScreen = (input: { readonly slotHidden?: boolean } = {}) => {
-    const keyboardTranslation = { value: 0, set: () => undefined };
-    const keyboardProgress = { value: 0, set: () => undefined };
+    const keyboard: { translation?: SharedValue<number>; progress?: SharedValue<number> } = {};
     let renders = 0;
     let latest: ReturnType<typeof useNukoComposerCardsMaxHeight> | null = null;
     const props = { slotHidden: input.slotHidden ?? false };
     function Screen() {
       renders += 1;
+      keyboard.translation = useSharedValue(0);
+      keyboard.progress = useSharedValue(0);
       latest = useNukoComposerCardsMaxHeight({
         enabled: true,
         screenAreaHeight: 500,
         navigationHeaderHeight: 0,
         bottomInset: 0,
-        keyboardTranslation: keyboardTranslation as never,
-        keyboardProgress: keyboardProgress as never,
+        keyboardTranslation: keyboard.translation,
+        keyboardProgress: keyboard.progress,
         keyboardOffset: 0,
         keyboardStickyEnabled: true,
         initialBelowHeight: 100,
@@ -929,11 +976,14 @@ describe("Cards above the message box on mobile", () => {
       above: (height: number) => latest!.onAboveLayout(layout(height)),
       below: (height: number) => latest!.onBelowLayout(layout(height)),
       maxHeight: () => latest!.maxHeight.value,
-      /** The animated style as the next frame draws it; the mock hands back the plain style. */
-      slotMaxHeight: () => {
-        render();
-        return (latest!.slotStyle as unknown as { readonly maxHeight: number }).maxHeight;
+      /** A keyboard frame, as `useReanimatedKeyboardAnimation` reports it on the UI thread. */
+      keyboardFrame: (height: number, progress: number) => {
+        keyboard.translation!.set(-height);
+        keyboard.progress!.set(progress);
       },
+      /** The slot's style as the UI thread holds it; the mock hands back the plain style. */
+      slotMaxHeight: () =>
+        (latest!.slotStyle as unknown as { readonly maxHeight: number }).maxHeight,
       cardsClass: () =>
         container.querySelector("[data-max-height]")?.getAttribute("data-class") ?? "",
       drawnMaxHeight: () =>
@@ -1037,6 +1087,30 @@ describe("Cards above the message box on mobile", () => {
     // A stack below taller than the room keeps its height.
     screen.below(600);
     expect(screen.slotMaxHeight()).toBe(600);
+  });
+
+  // Codex round 17: the keyboard rose frame by frame while nothing re-rendered.
+  it("follows the keyboard frame by frame without a render", () => {
+    showCards(3);
+    using screen = mountScreen();
+    screen.above(40);
+    screen.below(100);
+    const before = screen.renders();
+    for (const [height, progress] of [
+      [0, 0],
+      [120, 0.35],
+      [240, 0.7],
+      [336, 1],
+      [120, 0.35],
+      [0, 0],
+    ] as const) {
+      screen.keyboardFrame(height, progress);
+      expect(screen.maxHeight()).toBeCloseTo(
+        Math.max(0, Math.min(500 - height - 40 - 100 - 12, (500 - height) * 0.4)),
+      );
+      expect(screen.slotMaxHeight()).toBe(Math.max(500 - height - 40 - 12, 100));
+    }
+    expect(screen.renders()).toBe(before);
   });
 
   it("re-renders nothing while the message box animates its height", () => {

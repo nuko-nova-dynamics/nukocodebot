@@ -320,9 +320,10 @@ export function useNukoComposerCardsMaxHeight(input: {
     keyboardStickyEnabled,
     composerSlotHidden,
   } = input;
-  const geometry = () => {
-    "worklet";
-    return {
+  // Reanimated re-runs a worklet only for shared values in its own closure: read each one here,
+  // never behind a helper function, or the keyboard and the measurements stop updating the room.
+  const room = useDerivedValue(() => {
+    const geometry = {
       screenAreaHeight,
       navigationHeaderHeight,
       bottomInset,
@@ -332,12 +333,14 @@ export function useNukoComposerCardsMaxHeight(input: {
       aboveHeight: aboveHeight.value,
       belowHeight: belowHeight.value,
     };
-  };
-  const maxHeight = useDerivedValue(() =>
-    enabled ? deriveNukoComposerCardsMaxHeight(geometry()) : 0,
-  );
+    return {
+      cards: enabled ? deriveNukoComposerCardsMaxHeight(geometry) : 0,
+      slot: deriveNukoComposerSlotMaxHeight(geometry),
+    };
+  });
+  const maxHeight = useDerivedValue(() => room.value.cards);
   const slotStyle = useAnimatedStyle(() => ({
-    maxHeight: deriveNukoComposerSlotMaxHeight(geometry()),
+    maxHeight: room.value.slot,
     justifyContent: "flex-end" as const,
   }));
   return {
