@@ -4,6 +4,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type ModelSelection,
   type NukoBotToolCheck,
+  type NukoBotToolSource,
   type NukoBotToolsNeedYou,
   type OrchestrationV2AppThread,
   ProviderInstanceId,
@@ -54,6 +55,7 @@ const githubOnly = bot({ mcpServers: [{ name: "github", from: { kind: "nuko" } }
 let current = githubOnly;
 // Servers added to this machine's settings after the fixture's own.
 let addedServers: Record<string, unknown> = {};
+let settingsFileUnreadable = false;
 // Threads other than `current` the store can find, such as a routine run.
 const others = new Map<string, OrchestrationV2AppThread>();
 // Projects the store can find, by id.
@@ -82,6 +84,7 @@ const layer = (home: string) =>
             },
             projectSettingsOverrides: { app: { disabledSkills: { "off-at-home": true } } },
           })),
+          fileUnreadable: Effect.sync(() => settingsFileUnreadable),
         } as unknown as ServerSettings.ServerSettingsService["Service"]),
         Layer.succeed(ProviderRegistry.ProviderRegistry, {
           getProviders: Effect.succeed([
@@ -108,6 +111,7 @@ const withService = <A, E>(
   Effect.gen(function* () {
     current = githubOnly;
     addedServers = {};
+    settingsFileUnreadable = false;
     others.clear();
     projectRows.clear();
     const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
@@ -747,17 +751,43 @@ it.effect("blocks a server added to the home .mcp.json after a cached lookup", (
   ),
 );
 
-it.effect("places no name while its home project's .mcp.json can't be read", () =>
+// linear is in the home project's .mcp.json, so each name below would move there if nothing
+// unreadable might hold it.
+it.effect.each([
+  {
+    source: "the home project's .mcp.json",
+    mcpJson: "{ not json",
+    from: { kind: "machine" },
+    what: "project acme/app's .mcp.json",
+  },
+  {
+    source: "a settings.json that did not parse",
+    unparsed: true,
+    from: { kind: "nuko" },
+    what: "Nuko's MCP settings",
+  },
+  {
+    source: "a project folder that is not there",
+    from: { kind: "project", project: { environmentId: "local", projectId: "gone" } },
+    what: "project acme/gone's folder",
+  },
+] as const)("places no name while $source can't be read", (row) =>
   withService((service) =>
     Effect.scoped(
       Effect.gen(function* () {
-        yield* homeProject([], "{ not json");
+        const { root } = yield* homeProject([], "mcpJson" in row ? row.mcpJson : linearMcpJson);
+        settingsFileUnreadable = "unparsed" in row;
+        projectRows.set("gone", {
+          projectId: "gone",
+          title: "acme/gone",
+          workspaceRoot: `${root}/gone`,
+        } as never);
         const placed = yield* service.placeNames(
-          { mcpServers: [{ name: "linear", from: { kind: "machine" } }] },
+          { mcpServers: [{ name: "linear", from: row.from as NukoBotToolSource }] },
           { threadId: current.id },
         );
         assert.deepStrictEqual(placed.moved, []);
-        assert.include(placed.refusal ?? "", "Nuko can't read project acme/app's .mcp.json");
+        assert.include(placed.refusal ?? "", `Nuko can't read ${row.what}`);
       }),
     ),
   ),

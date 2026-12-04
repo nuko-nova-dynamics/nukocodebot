@@ -412,6 +412,18 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
       [...((yield* t.configOf(id))?.tools?.mcpServers ?? [])],
       [server("sentry"), server("behest"), server("github")],
     );
+    // A page edit whose set would be over a limit sends the base alone, for an older server to
+    // refuse; this one saves the names.
+    yield* t
+      .chain(id, {
+        toolsChange: { add: { mcpServers: [server("jira")] } },
+        toolsBase: { mcpServers: [server("linear")] },
+      })
+      .pipe(nukoClientAuthorityEditor(["settings:write"]));
+    assert.sameDeepMembers(
+      [...((yield* t.configOf(id))?.tools?.mcpServers ?? [])],
+      [server("sentry"), server("behest"), server("github"), server("jira")],
+    );
     // One more server than a Bot may name is refused for good, with the reason, and not left queued.
     const tooMany = deferred.add(
       id,
@@ -421,7 +433,7 @@ it.effect("saves tool changes made at once by name, so neither undoes the other"
     yield* deferred.save(id, saveTarget);
     assert.strictEqual(tooMany.refused, "A Bot names at most 20 MCP servers.");
     assert.deepEqual(deferred.queued(id), []);
-    assert.lengthOf((yield* t.configOf(id))?.tools?.mcpServers ?? [], 3);
+    assert.lengthOf((yield* t.configOf(id))?.tools?.mcpServers ?? [], 4);
   }).pipe(Effect.provide(layerTest)),
 );
 

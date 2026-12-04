@@ -365,28 +365,34 @@ export const nukoToolsRefusalTeller =
       const unique = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
         Effect.provide(SecureRandom.layerWebCrypto),
       );
-      yield* threads.sendToThread({
-        projectId: asker.projectId,
-        commandId: CommandId.make(`nuko-tools-refused:${unique}`),
-        threadId: refusal.requestedBy,
-        messageId: MessageId.make(`nuko-tools-refused:${unique}`),
-        text: [
-          "[Tool change not saved]",
-          `Your change to ${own ? "your own skills and tools" : `the skills and tools of ${name} (botThreadId ${refusal.threadId})`} waited until ${own ? "your" : "its"} turn ended, and was then not saved: ${refusal.refused}`,
-          `It was: ${describeChange(refusal.change)}.`,
-          "Tell Julio what was not saved and why.",
-        ].join("\n"),
-        notification: {
-          source: { kind: "system" },
-          outcome: "failed",
-          summary: `A tool change for ${name} was not saved`,
-        },
-        attachments: [],
-        mode: "queue",
-        // The orchestrator shows only agent-created queued messages as notifications.
-        createdBy: "agent",
-        creationSource: "server",
-      });
+      yield* threads
+        .sendToThread({
+          projectId: asker.projectId,
+          commandId: CommandId.make(`nuko-tools-refused:${unique}`),
+          threadId: refusal.requestedBy,
+          messageId: MessageId.make(`nuko-tools-refused:${unique}`),
+          text: [
+            "[Tool change not saved]",
+            `Your change to ${own ? "your own skills and tools" : `the skills and tools of ${name} (botThreadId ${refusal.threadId})`} waited until ${own ? "your" : "its"} turn ended, and was then not saved: ${refusal.refused}`,
+            `It was: ${describeChange(refusal.change)}.`,
+            "Tell Julio what was not saved and why.",
+          ].join("\n"),
+          notification: {
+            source: { kind: "system" },
+            outcome: "failed",
+            summary: `A tool change for ${name} was not saved`,
+          },
+          attachments: [],
+          mode: "queue",
+          // The orchestrator shows only agent-created queued messages as notifications.
+          createdBy: "agent",
+          creationSource: "server",
+        })
+        .pipe(
+          // Raised after the notice is saved, when it started a turn as a notification rather than
+          // a user message.
+          Effect.catchTags({ ThreadManagementDurableRunProjectionError: () => Effect.void }),
+        );
     }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("A Bot was not told its waiting tool change was refused.", {

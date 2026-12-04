@@ -99,13 +99,11 @@ const nukoCheckBotChain = Effect.fn("Nuko.checkBotChain")(function* (
   }
   // Its names pick vault items and servers; a client needs the settings grant. Server-side
   // callers (the Bot's own tool, in Julio's turn) carry no grant at all.
-  if (update.toolsBase !== undefined) {
+  // With `toolsChange`, `tools` and `toolsBase` are only for an older server, which refuses a
+  // base without the set: a page sends that when the set would be over a limit.
+  if (update.toolsBase !== undefined && update.toolsChange === undefined) {
     if (update.tools === undefined) return yield* Effect.fail("A tools base needs the new tools.");
-    // With `toolsChange`, `tools` and `toolsBase` are only for an older server.
-    if (
-      update.toolsChange === undefined &&
-      !nukoSameTools(thread.botConfig.tools, update.toolsBase)
-    )
+    if (!nukoSameTools(thread.botConfig.tools, update.toolsBase))
       return yield* Effect.fail("A newer edit saved this Bot's tools.");
   }
   const whenHome = update.toolsChange?.whenHome;

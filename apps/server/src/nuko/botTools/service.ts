@@ -359,8 +359,12 @@ export const layer = Layer.effect(
             unreadable.push({ kind, from, what });
       };
       const machine = { kind: "machine" } as const;
-      // Its own servers and every project's MCP settings live there.
-      const settingsUnreadable = Option.isSome(settingsService) && settings === undefined;
+      // Its own servers and every project's MCP settings live there. A file that did not parse
+      // reads as defaults, which hold none of them.
+      const settingsUnreadable =
+        Option.isSome(settingsService) &&
+        (settings === undefined ||
+          (yield* settingsService.value.fileUnreadable ?? Effect.succeed(false)));
       if (settingsUnreadable) cantRead(["mcpServer"], { kind: "nuko" }, "Nuko's MCP settings");
       const inventories = new Map<string, NukoProjectInventory | null>();
       for (const [key, project] of wanted) {
@@ -374,19 +378,22 @@ export const layer = Layer.effect(
           cantRead(["skill", "mcpServer"], from, `project ${project.projectId}`);
           continue;
         }
-        // A deleted project, or one whose folder is gone, holds nothing.
+        // A deleted project holds nothing.
         if (Option.isNone(row)) continue;
         const read = yield* nukoProjectInventory(row.value, settings).pipe(
           Effect.provideContext(context),
           Effect.orElseSucceed(() => undefined),
         );
-        if (read === undefined)
+        // A folder that is not there may only be away for now, and Nuko's settings may still
+        // define the project's servers; either way, what it holds is unknown.
+        if (read == null) {
           cantRead(
             ["skill", "mcpServer"],
             from,
             `project ${row.value.title}'s folder ${row.value.workspaceRoot}`,
           );
-        if (read == null) continue;
+          continue;
+        }
         inventories.set(key, read);
         for (const part of read.unreadable) cantRead([part.kind], from, part.what);
         if (settingsUnreadable)

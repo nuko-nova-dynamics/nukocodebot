@@ -331,6 +331,9 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** nuko: settings.json is there but did not parse, so `getSettings` holds defaults, not its. */
+    readonly fileUnreadable?: Effect.Effect<boolean>;
+
     readonly updateSettings: (
       patch: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
@@ -1683,6 +1686,10 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    fileUnreadable: Cache.get(settingsCache, cacheKey).pipe(
+      Effect.map((loaded) => Option.isSome(loaded.parseFailure)),
+      Effect.orElseSucceed(() => true),
+    ),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
