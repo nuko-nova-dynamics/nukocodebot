@@ -21,15 +21,12 @@ export function fetchUpstream(repo: string, remote: string): UpstreamTips {
   return { main: git(repo, "rev-parse", ref) };
 }
 
-export function readAcceptance(repo: string, root: string) {
+function readTrackedAcceptance(repo: string) {
   const tracked = run(repo, "git", ["rev-parse", "--verify", trackingRef]);
   const ref = tracked.status === 0 ? tracked.stdout.trim() : undefined;
-  const file = NodePath.join(root, "catch-up", "accepted.json");
   const record: Acceptance | undefined = ref
     ? (JSON.parse(git(repo, "show", "-s", "--format=%B", ref)) as Acceptance)
-    : NodeFS.existsSync(file)
-      ? json<Acceptance>(file)
-      : undefined;
+    : undefined;
   if (record) {
     const sha = /^[a-f0-9]{40}$/;
     if (![record.commit, record.upstream?.main].every((value) => sha.test(value)))
@@ -39,6 +36,24 @@ export function readAcceptance(repo: string, root: string) {
   }
   return {
     ref,
+    record: record && { commit: record.commit, upstream: { main: record.upstream.main } },
+  };
+}
+
+export function readAcceptance(repo: string, root: string) {
+  const tracked = readTrackedAcceptance(repo);
+  if (tracked.ref) return tracked;
+  const file = NodePath.join(root, "catch-up", "accepted.json");
+  const record: Acceptance | undefined = NodeFS.existsSync(file)
+    ? json<Acceptance>(file)
+    : undefined;
+  if (record) {
+    const sha = /^[a-f0-9]{40}$/;
+    if (![record.commit, record.upstream?.main].every((value) => sha.test(value)))
+      throw new Error("The upstream acceptance record is invalid.");
+  }
+  return {
+    ref: undefined,
     record: record && { commit: record.commit, upstream: { main: record.upstream.main } },
   };
 }
@@ -68,13 +83,16 @@ export async function publishCatchUp(options: {
 }): Promise<
   { commit: string; tree: string; base: string } | { conflicts: readonly string[]; base: string }
 > {
-  const { cwd, upstreamMain, acceptance, maxMoves, beforePush, absorb } = options;
-  let { commit, base, moves } = options;
-  const fetchMain = () => {
-    gitFetch(cwd, "--no-tags", "origin", refspec("main"));
-    return git(cwd, "rev-parse", "refs/remotes/origin/main");
+  const { cwd, upstreamMain, maxMoves, beforePush, absorb } = options;
+  let { commit, base, moves, acceptance } = options;
+  const fetchRefs = () => {
+    gitFetch(cwd, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
+    return {
+      main: git(cwd, "rev-parse", "refs/remotes/origin/main"),
+      tracked: readTrackedAcceptance(cwd),
+    };
   };
-  let main = fetchMain();
+  let { main, tracked } = fetchRefs();
   for (;;) {
     if (main !== base) {
       if (!ancestor(cwd, base, main))
@@ -90,25 +108,29 @@ export async function publishCatchUp(options: {
         throw new Error("The verified commit does not contain Nuko main and upstream main.");
       commit = absorbed.commit;
       base = main;
-      main = fetchMain();
+      ({ main, tracked } = fetchRefs());
       continue;
     }
+    if (tracked.ref !== acceptance) {
+      if (acceptance && !tracked.ref)
+        throw new Error("The upstream acceptance ref disappeared from origin.");
+      if (tracked.record) {
+        if (!ancestor(cwd, tracked.record.commit, commit))
+          throw new Error(
+            `The upstream acceptance record moved to ${tracked.record.commit}, which is not in Nuko main ${base}.`,
+          );
+        if (!ancestor(cwd, tracked.record.upstream.main, upstreamMain))
+          throw new Error(
+            `A newer upstream main commit (${tracked.record.upstream.main}) was already accepted.`,
+          );
+      }
+      acceptance = tracked.ref;
+    }
     beforePush();
-    const tree = git(cwd, "rev-parse", `${commit}^{tree}`);
-    // Installed update timers still require `bots`. Both keys identify the same main tip.
-    const record = { commit, upstream: { main: upstreamMain, bots: upstreamMain } };
-    const accepted = git(
-      cwd,
-      "commit-tree",
-      tree,
-      "-p",
-      commit,
-      ...(acceptance ? ["-p", acceptance] : []),
-      "-m",
-      JSON.stringify(record),
-    );
+    const { tree, accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance);
     const args = [
       "push",
+      "--no-follow-tags",
       "--atomic",
       `--force-with-lease=refs/heads/main:${base}`,
       `--force-with-lease=${acceptanceRef}:${acceptance ?? ""}`,
@@ -118,11 +140,96 @@ export async function publishCatchUp(options: {
     ];
     const pushed = run(cwd, "git", args);
     if (pushed.status === 0) return { commit, tree, base };
-    // A lease goes stale when main moves between the fetch and the push.
-    main = fetchMain();
-    if (main === base) throw commandError(cwd, "git", args, pushed);
+    // A lease goes stale when main or the acceptance ref moves between the fetch and the push.
+    const next = fetchRefs();
+    if (next.main === base && next.tracked.ref === acceptance)
+      throw commandError(cwd, "git", args, pushed);
+    ({ main, tracked } = next);
   }
 }
+
+function acceptanceCommit(
+  cwd: string,
+  commit: string,
+  upstreamMain: string,
+  acceptance: string | undefined,
+) {
+  const tree = git(cwd, "rev-parse", `${commit}^{tree}`);
+  // Installed update timers still require `bots`. Both keys identify the same main tip.
+  const record = { commit, upstream: { main: upstreamMain, bots: upstreamMain } };
+  const accepted = git(
+    cwd,
+    "commit-tree",
+    tree,
+    "-p",
+    commit,
+    ...(acceptance ? ["-p", acceptance] : []),
+    "-m",
+    JSON.stringify(record),
+  );
+  return { tree, accepted };
+}
+
+/** Publishes the acceptance record for `commit`, already on Nuko main, without moving main. */
+export function publishAcceptance(
+  cwd: string,
+  commit: string,
+  upstreamMain: string,
+  acceptance: string | undefined,
+) {
+  const { accepted } = acceptanceCommit(cwd, commit, upstreamMain, acceptance);
+  const args = [
+    "push",
+    "--no-follow-tags",
+    `--force-with-lease=${acceptanceRef}:${acceptance ?? ""}`,
+    "origin",
+    `${accepted}:${acceptanceRef}`,
+  ];
+  const pushed = run(cwd, "git", args);
+  if (pushed.status !== 0) throw commandError(cwd, "git", args, pushed);
+}
+
+function mergeBases(repo: string, commit: string, upstreamMain: string) {
+  const common = run(repo, "git", ["merge-base", "--all", commit, upstreamMain]);
+  if (common.status === 1) return [];
+  if (common.status !== 0) throw new Error("Could not compare upstream main history.");
+  return common.stdout.trim().split("\n").filter(Boolean);
+}
+
+export function hasUnacceptedUpstream(
+  repo: string,
+  commit: string,
+  upstreamMain: string,
+  accepted: string,
+) {
+  return mergeBases(repo, commit, upstreamMain).some((sha) => !ancestor(repo, sha, accepted));
+}
+
+/**
+ * The upstream main commit to accept for Nuko main `commit`: the newest upstream main history it
+ * contains. Undefined when `accepted` already includes that history.
+ */
+export function containedUpstream(
+  repo: string,
+  commit: string,
+  upstreamMain: string,
+  accepted: string,
+) {
+  const bases = mergeBases(repo, commit, upstreamMain);
+  if (bases.every((sha) => ancestor(repo, sha, accepted))) return undefined;
+  if (bases.length !== 1)
+    throw new Error(
+      `Nuko main contains upstream main history with ${bases.length} merge bases. Let the nightly catch-up merge upstream main.`,
+    );
+  const newest = bases[0]!;
+  if (!ancestor(repo, accepted, newest))
+    throw new Error(
+      `Upstream main ${newest} in Nuko main does not include the last accepted commit ${accepted}.`,
+    );
+  return newest;
+}
+
+export const acceptCommand = "~/.nuko/maintenance/nightly.sh accept";
 
 export function verifyUpdate(
   repo: string,
@@ -130,12 +237,11 @@ export function verifyUpdate(
   tips: UpstreamTips,
   accepted: UpstreamTips,
 ) {
-  const common = run(repo, "git", ["merge-base", "--all", commit, tips.main]);
-  if (common.status === 1) return;
-  if (common.status !== 0) throw new Error("Could not compare upstream main history.");
-  for (const sha of common.stdout.trim().split("\n")) {
+  for (const sha of mergeBases(repo, commit, tips.main)) {
     if (!ancestor(repo, sha, accepted.main))
-      throw new Error(`Nuko main contains unaccepted upstream main commit ${sha}.`);
+      throw new Error(
+        `Nuko main contains unaccepted upstream main commit ${sha}. Run \`${acceptCommand}\` on a Nuko host to verify and accept it now; otherwise the nightly catch-up accepts it.`,
+      );
   }
 }
 

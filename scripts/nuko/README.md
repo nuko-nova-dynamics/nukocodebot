@@ -29,7 +29,7 @@ Use the same pinned Node as the service. The command publishes the loopback serv
 
 Results are in `~/.nuko/catch-up/last.json` and `~/.nuko/update/last.json`. Use `t3_bot_nuko_status` from a Bot to read them. Each result includes its log path.
 
-Run `nightly.sh --dry-run` to try the clean path in a disposable home without pushing, or `update.sh --dry-run` to test a build without switching links. Use `--sandbox /path/to/disposable-home --repo /path/to/checkout` for a complete rehearsal. Both remotes must be bare clones inside the sandbox. Combine `--dry-run` with `--sandbox` to run the catch-up phases separately without pushing. In sandbox mode an update can switch its test links without calling the host service manager.
+Run `nightly.sh --dry-run` to try the clean path in a disposable home without pushing, `nightly.sh accept --dry-run` to verify and rehearse accepting upstream commits already on `origin/main`, or `update.sh --dry-run` to test a build without switching links. Use `--sandbox /path/to/disposable-home --repo /path/to/checkout` for a complete rehearsal. Both remotes must be bare clones inside the sandbox. Combine `--dry-run` with `--sandbox` to run the catch-up phases separately without pushing. In sandbox mode an update can switch its test links without calling the host service manager.
 
 ## Bot memory servers (installed on hermes-home)
 
