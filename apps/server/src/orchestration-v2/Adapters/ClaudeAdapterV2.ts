@@ -5923,6 +5923,11 @@ interface ActiveClaudeTurnContext {
   promptStarted: boolean;
   nativeWakeStarted: boolean;
   gatedFramesBeforeEcho: number;
+  // nuko: the prompt was echoed by a frame that does not name the turn's opener; the turn's first
+  // root frame decides whether this run's own message opened it.
+  nukoOpenerPending: boolean;
+  // nuko: the process (query) the turn was attached to.
+  nukoQuery?: ClaudeAgentSdkQuerySession;
   readonly heldRootFrames: Array<SDKMessage>;
   // Steers Claude has not started or echoed yet, by prompt uuid. Claude holds
   // a steer behind a running foreground tool call without saying so, and Stop
@@ -6887,20 +6892,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
           });
         // nuko: Claude works on a turn no run handed it (a wake), or has ended it.
-        const nukoOwnTurn = (nativeThreadId: string, working: boolean) =>
-          Ref.get(lastTurnRouteByNativeThread).pipe(
-            Effect.flatMap((routes) => {
-              const route = routes.get(nativeThreadId);
-              return route === undefined
-                ? Effect.void
-                : nukoProviderOwnTurn(
-                    input.providerSessionId,
-                    route.threadId,
-                    route.providerThreadId,
-                    working,
-                  );
-            }),
-          );
+        // The processes (queries) working on such a turn, by native thread: a replacement process
+        // can resume the thread while the old one still works. The hold ends once every one has
+        // ended its turn or exited.
+        const nukoOwnTurnQueries = new Map<string, Set<ClaudeAgentSdkQuerySession>>();
+        const nukoOwnTurn = (
+          nativeThreadId: string,
+          working: boolean,
+          query: ClaudeAgentSdkQuerySession,
+        ) =>
+          Effect.suspend(() => {
+            const queries = nukoOwnTurnQueries.get(nativeThreadId) ?? new Set();
+            if (working) {
+              queries.add(query);
+              nukoOwnTurnQueries.set(nativeThreadId, queries);
+            } else {
+              if (!queries.delete(query) || queries.size > 0) return Effect.void;
+              nukoOwnTurnQueries.delete(nativeThreadId);
+            }
+            return Ref.get(lastTurnRouteByNativeThread).pipe(
+              Effect.flatMap((routes) => {
+                const route = routes.get(nativeThreadId);
+                return route === undefined
+                  ? Effect.void
+                  : nukoProviderOwnTurn(
+                      input.providerSessionId,
+                      route.threadId,
+                      route.providerThreadId,
+                      working,
+                    );
+              }),
+            );
+          });
         const pendingBackgroundTasksByNativeThread = yield* Ref.make(
           new Map<string, Map<string, OrchestrationV2PendingBackgroundTask>>(),
         );
@@ -10644,9 +10667,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
-          // nuko: Claude's own end of this native turn ends a wake it folded the prompt into.
-          if (input.providerEnded) yield* nukoOwnTurn(input.context.nativeThreadId, false);
-          else if (input.nukoRanNothing) yield* nukoNoTurnRan(input.context.input);
+          // nuko: Claude's own end of this native turn ends a wake its process folded the prompt
+          // into; another process's wake goes on.
+          if (input.providerEnded) {
+            if (input.context.nukoQuery !== undefined)
+              yield* nukoOwnTurn(input.context.nativeThreadId, false, input.context.nukoQuery);
+          } else if (input.nukoRanNothing) yield* nukoNoTurnRan(input.context.input);
           if ((yield* Ref.get(activeTurn))?.providerTurnId === input.context.providerTurnId) {
             yield* reportStartupPhase(undefined);
           }
@@ -11160,7 +11186,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           streamEnded = false,
         ) {
           yield* reportCliGone;
-          if (streamEnded) yield* nukoOwnTurn(closedQuery.nativeThreadId, false); // nuko:
+          if (streamEnded) yield* nukoOwnTurn(closedQuery.nativeThreadId, false, closedQuery.query); // nuko:
           const current = yield* Ref.get(activeTurn);
           // A replacement query can reuse the native thread id; only this query's turn is ours.
           const context = closedQuery.lastTurn;
@@ -11279,6 +11305,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const bufferWakeMessage = Effect.fnUntraced(function* (wakeInput: {
           readonly nativeThreadId: string;
           readonly message: SDKMessage;
+          /** nuko: the process that sent the frame. */
+          readonly query: ClaudeAgentSdkQuerySession;
         }) {
           const message = wakeInput.message;
           const isNotification =
@@ -11388,6 +11416,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             if (isClaudeEmptyTaskNotificationSuccess(message)) {
               yield* setRetiredLatch(wakeInput.nativeThreadId, "unopened");
             } else if (message.type === "result") {
+              yield* nukoOwnTurn(wakeInput.nativeThreadId, false, wakeInput.query); // nuko:
               yield* releaseContinuationLatch(wakeInput.nativeThreadId);
               yield* offerBufferedWake(wakeInput.nativeThreadId);
             } else if (isClaudeRootTurnFrame(message)) {
@@ -11433,9 +11462,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           if (isClaudeRootTurnFrame(message)) {
             yield* forgetAbsorbedWake(wakeInput.nativeThreadId);
-            yield* nukoOwnTurn(wakeInput.nativeThreadId, true); // nuko:
+            yield* nukoOwnTurn(wakeInput.nativeThreadId, true, wakeInput.query); // nuko:
           } else if (message.type === "result" && !isClaudeEmptyTaskNotificationSuccess(message)) {
-            yield* nukoOwnTurn(wakeInput.nativeThreadId, false); // nuko:
+            yield* nukoOwnTurn(wakeInput.nativeThreadId, false, wakeInput.query); // nuko:
           }
           if (
             isWakeTurnStart &&
@@ -12032,6 +12061,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               yield* bufferWakeMessage({
                 nativeThreadId: liveQuery.nativeThreadId,
                 message,
+                query: input.query,
               });
               return;
             }
@@ -12109,7 +12139,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             yield* applyWorkflowProgressWithoutTurn(message);
             // Buffer wake evidence before clearing the task from the roster.
             if (message.type === "system" && message.subtype === "task_notification") {
-              yield* bufferWakeMessage({ nativeThreadId: liveQuery.nativeThreadId, message });
+              yield* bufferWakeMessage({
+                nativeThreadId: liveQuery.nativeThreadId,
+                message,
+                query: input.query,
+              });
               yield* applyBackgroundTaskRosterMessage({
                 nativeThreadId: liveQuery.nativeThreadId,
                 message,
@@ -12152,7 +12186,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 message,
                 activeContext: null,
               });
-              yield* bufferWakeMessage({ nativeThreadId: liveQuery.nativeThreadId, message });
+              yield* bufferWakeMessage({
+                nativeThreadId: liveQuery.nativeThreadId,
+                message,
+                query: input.query,
+              });
             }
             return;
           }
@@ -13750,6 +13788,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
         });
 
+        // nuko: a prompt Claude folds into a turn this process opened by itself opened no turn,
+        // even when a later frame of that turn names it.
+        const nukoRunOpened = (
+          context: ActiveClaudeTurnContext,
+          liveQuery: ClaudeLiveQueryContext,
+        ) =>
+          nukoOwnTurnQueries.get(liveQuery.nativeThreadId)?.has(liveQuery.query) === true
+            ? Effect.void
+            : nukoProviderStartedRun(context.input.threadId, context.input.runId);
+
         const handleSdkMessage = Effect.fnUntraced(function* (input: {
           readonly query: ClaudeAgentSdkQuerySession;
           readonly message: SDKMessage;
@@ -13782,6 +13830,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             context.nativeWakeStarted = true;
           }
           if (
+            context?.nukoOpenerPending === true &&
+            liveQuery?.query === input.query &&
+            isClaudePromptEchoGatedFrame(message)
+          ) {
+            context.nukoOpenerPending = false;
+            if (
+              message.type !== "result" &&
+              Reflect.get(message, "user_message_uuid") === context.promptUuid
+            ) {
+              yield* nukoRunOpened(context, liveQuery);
+            }
+          }
+          if (
             context === null ||
             context.promptUuid === null ||
             context.promptEcho === "confirmed" ||
@@ -13793,12 +13854,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (claudeEchoedPromptUuids(message).includes(context.promptUuid)) {
             // nuko: the CLI names the message that opened a turn on its first frames, so a Bot's
             // run goes live only when its own message opened a turn with nothing before it.
-            if (
-              message.type !== "result" &&
-              Reflect.get(message, "user_message_uuid") === context.promptUuid &&
-              context.gatedFramesBeforeEcho === 0
-            ) {
-              yield* nukoProviderStartedRun(context.input.threadId, context.input.runId);
+            if (message.type !== "result" && context.gatedFramesBeforeEcho === 0) {
+              if (Reflect.get(message, "user_message_uuid") === context.promptUuid) {
+                yield* nukoRunOpened(context, liveQuery);
+              } else if (!isClaudePromptEchoGatedFrame(message)) {
+                // Claude Code 2.1.336 echoes the prompt first in a `status` frame that lists the
+                // request's messages, not the turn's opener. Its first root frame names that.
+                context.nukoOpenerPending = true;
+              }
             }
             if (
               liveQuery.promptEchoMode === "unknown" ||
@@ -13882,6 +13945,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 yield* bufferWakeMessage({
                   nativeThreadId: liveQuery.nativeThreadId,
                   message: frame,
+                  query: input.query,
                 });
               }
               return;
@@ -15138,6 +15202,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 } else {
                   yield* endSubagentsOfReplacedQuery(context);
                 }
+                // nuko: the process's own turn ends with the process, once its exit is proven.
+                const exited =
+                  querySession.nukoProcessExited ??
+                  (exit._tag === "Success" || claudeProcessExitFailure(exit.cause) !== undefined
+                    ? Effect.void
+                    : Effect.never);
+                yield* exited.pipe(
+                  Effect.andThen(nukoOwnTurn(context.nativeThreadId, false, querySession)),
+                  Effect.forkIn(sessionScope),
+                );
               }),
             ),
             Effect.ensuring(Deferred.succeed(closed, undefined)),
@@ -15354,6 +15428,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               promptStarted: false,
               nativeWakeStarted: false,
               gatedFramesBeforeEcho: 0,
+              nukoOpenerPending: false,
               heldRootFrames: [],
               pendingSteers: new Map(),
               steerUuids: new Set(),
@@ -15368,6 +15443,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   return [false, current];
                 }
                 querySession.lastTurn = context;
+                context.nukoQuery = querySession.query; // nuko:
                 return [true, current];
               });
               if (!attached) {

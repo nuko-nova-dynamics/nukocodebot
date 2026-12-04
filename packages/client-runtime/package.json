@@ -743,6 +743,10 @@
       "types": "./src/nuko/botChain.ts",
       "default": "./src/nuko/botChain.ts"
     },
+    "./nuko/bot-mentions": {
+      "types": "./src/nuko/botMentions.ts",
+      "default": "./src/nuko/botMentions.ts"
+    },
     "./nuko/bot-tools": {
       "types": "./src/nuko/botTools.ts",
       "default": "./src/nuko/botTools.ts"
