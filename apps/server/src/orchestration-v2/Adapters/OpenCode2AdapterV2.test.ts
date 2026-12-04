@@ -2749,6 +2749,52 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }),
   );
 
+  // nuko: a foreground subagent answering its background subagent's report after the turn ended
+  // still calls through the root's MCP server, so it holds runs back until its answer ends.
+  it.effect("holds runs back while a subagent of an ended turn answers its own subagent", () =>
+    Effect.gen(function* () {
+      const { runtime, thread } = yield* resumed([
+        ...nestedLaunch,
+        event("session.execution.succeeded", { sessionID: DEEP }),
+        deepReport("completed"),
+        event("session.execution.started", { sessionID: MIDDLE }),
+        event("session.text.ended", {
+          sessionID: MIDDLE,
+          assistantMessageID: "msg_assistant_answer",
+          ordinal: 0,
+          text: "Noted.",
+        }),
+        event("session.execution.succeeded", { sessionID: MIDDLE }),
+      ]);
+      const marks: Array<string> = [];
+      const answered = yield* Deferred.make<void>();
+      yield* runtime.events.pipe(
+        Stream.tap((event) =>
+          Effect.gen(function* () {
+            if (event.type === "nuko.own_work") marks.push(`own work ${event.working}`);
+            if (event.type !== "provider_turn.updated") return;
+            if (event.providerTurn.nativeTurnRef?.nativeId !== `${MIDDLE}:turn:2`) return;
+            const mark = `answer ${event.providerTurn.status}`;
+            if (marks.at(-1) !== mark) marks.push(mark);
+            if (event.providerTurn.status === "completed")
+              yield* Deferred.succeed(answered, undefined);
+          }),
+        ),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(withLineage(thread));
+      yield* Deferred.await(answered);
+      // It may stop between the report's arrival and the answer's start, when nothing runs.
+      assert.deepEqual(marks.slice(marks.indexOf("answer running") - 1), [
+        "own work true",
+        "answer running",
+        "own work false",
+        "answer completed",
+      ]);
+    }),
+  );
+
   const stopTimedOut: ReadonlyArray<ProviderReplayEntry> = [
     out("session.prompt", { sessionID: SESSION, text: "<any>" }),
     promptAccepted,

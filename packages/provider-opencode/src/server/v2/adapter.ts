@@ -3535,6 +3535,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         } else if (event.type === "unreadable.execution.ended" || executionEnd(event.type)) {
           busy.delete(sessionId);
         }
+        // nuko: a subagent's execution can outlast the turn that launched it.
+        const subagent = threads.get(sessionId);
+        const startOrEnd =
+          event.type === "session.execution.started" ||
+          event.type === "unreadable.execution.started" ||
+          event.type === "unreadable.execution.ended" ||
+          executionEnd(event.type);
+        if (startOrEnd && subagent?.subagent !== undefined)
+          yield* nukoSyncOwnWork(rootOf(subagent));
       }
       if (event.type === "session.created" && event.data.parentID !== undefined) {
         const strayCaller = strays.get(event.data.parentID);
@@ -3614,19 +3623,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
     });
 
-    // nuko: OpenCode works for no run while a background subagent an earlier turn launched still
-    // runs, since it calls through the root's MCP server, or once a turn's run lost its credit.
-    // Until it stops, no run of the thread goes live and the live one loses its credit.
+    // nuko: OpenCode works for no run while a subagent an earlier turn launched still runs or owes a
+    // background subagent, since they call through the root's MCP server, or once a turn's run
+    // lost its credit. Until it stops, no run of the thread goes live and the live one loses it.
     const nukoSyncOwnWork = Effect.fnUntraced(function* (root: ThreadState) {
       const active = root.active;
+      const launchedBy = (state: ThreadState) => callsAbove(state.sessionId).at(-1)?.turn;
       const working =
         active?.nukoWord === "revoked" ||
-        sessionsOf(root).some((state) =>
-          [...state.calls.values()].some(
-            (call) =>
-              call.background &&
-              (state === root ? call : callsAbove(state.sessionId).at(-1))?.turn !== active,
-          ),
+        sessionsOf(root).some(
+          (state) =>
+            (state !== root && busy.has(state.sessionId) && launchedBy(state) !== active) ||
+            [...state.calls.values()].some(
+              (call) =>
+                call.background && (state === root ? call.turn : launchedBy(state)) !== active,
+            ),
         );
       const threadId = root.providerThread.appThreadId;
       if (working === (root.nukoOwnWork !== undefined) || threadId === null) return;
