@@ -56,6 +56,24 @@ describe("makeLinkedReplyOutbox", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("keeps every answer when saves and failed tries overlap", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const outbox = yield* makeLinkedReplyOutbox(dir, () => Effect.fail(offline));
+      const replies = Array.from({ length: 20 }, (_, index) => ({
+        ...reply,
+        requestId: `${reply.requestId}:${index}`,
+      }));
+      yield* Effect.forEach(replies, (owed) => Effect.flatMap(outbox.send(owed), outbox.attempt), {
+        concurrency: "unbounded",
+        discard: true,
+      });
+      const reloaded = yield* makeLinkedReplyOutbox(dir, () => Effect.fail(offline));
+      assert.strictEqual(reloaded.pending().length, replies.length);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("drops an answer its machine refuses, and one that waited a day", () =>
     Effect.gen(function* () {
       const refusing = yield* makeLinkedReplyOutbox(undefined, () => Effect.fail(refused));

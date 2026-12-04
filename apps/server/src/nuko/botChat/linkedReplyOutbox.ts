@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import type { NukoLinkedBotReply } from "./linkedReply.ts";
 
@@ -69,12 +70,20 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     entries = next;
   }, Effect.uninterruptible);
 
-  const put = (key: string, entry: Entry | undefined) => {
-    const next = new Map(entries);
-    if (entry === undefined) next.delete(key);
-    else next.set(key, entry);
-    return save(next);
-  };
+  // One write at a time, each from the entries as they are then: two writes that each copied
+  // the map earlier would let the later one drop the other's answer.
+  const lock = yield* Semaphore.make(1);
+  const change = (key: string, update: (current: Entry | undefined) => Entry | undefined) =>
+    lock.withPermit(
+      Effect.suspend(() => {
+        const next = new Map(entries);
+        const entry = update(entries.get(key));
+        if (entry === undefined) next.delete(key);
+        else next.set(key, entry);
+        return save(next);
+      }),
+    );
+  const put = (key: string, entry: Entry | undefined) => change(key, () => entry);
 
   const attempt = Effect.fn("Nuko.deliverLinkedReply")(function* (key: string) {
     const entry = entries.get(key);
@@ -104,9 +113,10 @@ export const makeLinkedReplyOutbox = Effect.fn("Nuko.makeLinkedReplyOutbox")(fun
     /** Saves the answer, then tries it once; resolves once it is saved. */
     send: Effect.fn("Nuko.sendLinkedReply")(function* (reply: NukoLinkedBotReply) {
       const now = yield* Clock.currentTimeMillis;
-      const existing = entries.get(reply.requestId);
-      if (existing === undefined)
-        yield* put(reply.requestId, { ...reply, firstAt: now, attempts: 0, nextAt: now });
+      yield* change(
+        reply.requestId,
+        (existing) => existing ?? { ...reply, firstAt: now, attempts: 0, nextAt: now },
+      );
       return reply.requestId;
     }),
     attempt,
