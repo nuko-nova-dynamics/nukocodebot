@@ -47,10 +47,8 @@ const TOOL_CALLS = [
 
 export const nukoAnswerTurnItemTypes = [...TOOL_CALLS, "assistant_message"] as const;
 
-/**
- * Assistant message ids in one run that are not the turn's answer.
- */
-export const nukoNonAnswerMessageIds = (runTurnItems: ReadonlyArray<OrchestrationV2TurnItem>) => {
+/** Assistant message ids in one run that are not the turn's answer. */
+const nonAnswerMessageIds = (runTurnItems: ReadonlyArray<OrchestrationV2TurnItem>) => {
   const assistantItems = runTurnItems.filter(
     (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
       item.type === "assistant_message",
@@ -87,6 +85,41 @@ export const nukoNonAnswerMessageIds = (runTurnItems: ReadonlyArray<Orchestratio
         : [],
     ),
   );
+};
+
+/**
+ * What a completed run answered, from its messages in order and its own turn items. Text the
+ * provider marked final stays the answer when the turn went on past it, as after a Claude Stop
+ * hook, so the answer runs from the first such text to the end.
+ */
+export const nukoRunAnswerText = (
+  runId: RunId,
+  messages: ReadonlyArray<
+    Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "role" | "text">
+  >,
+  runTurnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) => {
+  const notAnswers = nonAnswerMessageIds(runTurnItems);
+  // The answer is what the turn that completed wrote, not text a cut-off turn left behind.
+  const answers = messages.filter(
+    (message) =>
+      message.runId === runId &&
+      message.role === "assistant" &&
+      message.text.trim() !== "" &&
+      !notAnswers.has(message.id),
+  );
+  const finals = new Set(
+    runTurnItems.flatMap((item) =>
+      item.type === "assistant_message" && item.phase === "final_answer" ? [item.messageId] : [],
+    ),
+  );
+  const firstFinal = answers.findIndex((message) => finals.has(message.id));
+  return firstFinal === -1
+    ? answers.at(-1)?.text
+    : answers
+        .slice(firstFinal)
+        .map((message) => message.text.trim())
+        .join("\n\n");
 };
 
 type Threads = Pick<
@@ -292,31 +325,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         : undefined;
     const startedBy =
       starter !== undefined && isHandoff(bot.id, starter) ? starter.senderThreadId : undefined;
-    const runTurnItems = turnItems.filter((item) => item.runId === run.id);
-    const notAnswers = nukoNonAnswerMessageIds(runTurnItems);
-    // The answer is what the turn that completed wrote, not text a cut-off turn left behind.
-    const answers = messages.filter(
-      (message) =>
-        message.runId === run.id &&
-        message.role === "assistant" &&
-        message.text.trim() !== "" &&
-        !notAnswers.has(message.id),
+    const reply = nukoRunAnswerText(
+      run.id,
+      messages,
+      turnItems.filter((item) => item.runId === run.id),
     );
-    // Text the provider marked final stays the answer when the turn went on past it, as after a
-    // Claude Stop hook, so the answer runs from the first such text to the end.
-    const finals = new Set(
-      runTurnItems.flatMap((item) =>
-        item.type === "assistant_message" && item.phase === "final_answer" ? [item.messageId] : [],
-      ),
-    );
-    const firstFinal = answers.findIndex((message) => finals.has(message.id));
-    const reply =
-      firstFinal === -1
-        ? answers.at(-1)?.text
-        : answers
-            .slice(firstFinal)
-            .map((message) => message.text.trim())
-            .join("\n\n");
     // What the Bot sent each thread itself; only a send that went through counts, since some
     // providers mark a refused call completed.
     const written = new Map<string, Array<string>>();

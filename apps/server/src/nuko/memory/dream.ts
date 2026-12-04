@@ -3,9 +3,8 @@ import {
   OrchestrationV2ConversationMessageJson,
   OrchestrationV2TurnItemJson,
   OrchestratorMcpFailure,
-  type OrchestrationV2TurnItem,
   ROUTINE_NOTHING_TO_REPORT,
-  type RunId,
+  RunId,
   type ScheduledTaskId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -20,7 +19,7 @@ import type * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoAnswerTurnItemTypes, nukoNonAnswerMessageIds } from "../botChat/replyToSender.ts";
+import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import {
@@ -259,101 +258,141 @@ const lastDreamAt = (sql: SqlClient.SqlClient, taskId: ScheduledTaskId) =>
     WHERE task_id = ${taskId} AND state = 'settled' AND result_kind <> 'failed'
   `.pipe(Effect.map((rows) => rows[0]?.started_at ?? null));
 
+/** A dream reads what happened after the last dream started and up to when this one started. */
+interface DreamWindow {
+  readonly since: string;
+  readonly until: string;
+}
+
+interface DreamRunLink {
+  readonly run_id: string;
+  readonly completed_at: string | null;
+  readonly continues: string | null;
+}
+
+const runLinkColumns = (sql: SqlClient.SqlClient) => sql`
+  run_id, completed_at, COALESCE(
+    json_extract(payload_json, '$.restartContinuationOfRunId'),
+    json_extract(payload_json, '$.usageLimitContinuationOfRunId'),
+    json_extract(payload_json, '$.manualContinuationOfRunId')
+  ) AS continues
+`;
+
 /**
- * The answer of each run Julio started that completed since `sinceIso`, even one he started
+ * The answer of each turn Julio started whose run completed in the window, even one he started
  * before it, since the last dream could not read a run still going. A failed or rewound run, an
- * automated run he steered, and commentary or progress text are not a reply to him.
+ * automated turn he steered, and commentary or progress text are not a reply to him. Reads go by
+ * run, so a Bot's older history is never scanned.
  */
 const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
-  sinceIso: string,
+  window: DreamWindow,
 ) {
-  const completed = (yield* sql<{ readonly run_id: string }>`
-    SELECT run_id FROM orchestration_v2_projection_runs
-    WHERE thread_id = ${botThreadId} AND status = 'completed' AND completed_at > ${sinceIso}
-  `).map((row) => row.run_id);
+  const completed = yield* sql<DreamRunLink>`
+    SELECT ${runLinkColumns(sql)} FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${botThreadId} AND status = 'completed'
+      AND completed_at > ${window.since} AND completed_at <= ${window.until}
+  `;
   if (completed.length === 0) return [];
-  const openers = yield* sql<{ readonly run_id: string; readonly payload_json: string }>`
-    SELECT run_id, payload_json FROM (
-      SELECT run_id, payload_json,
-        ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY created_at ASC, message_id ASC) AS rn
-      FROM orchestration_v2_projection_messages
-      WHERE thread_id = ${botThreadId} AND role = 'user' AND ${sql.in("run_id", completed)}
-    )
-    WHERE rn = 1
-  `;
-  const julioRuns = openers.flatMap((row) =>
-    Option.exists(decodeMessage(row.payload_json), isAttestedDreamOwnerMessage) ? [row.run_id] : [],
-  );
-  if (julioRuns.length === 0) return [];
-  const assistantItems = yield* sql<{ readonly payload_json: string }>`
-    SELECT payload_json FROM orchestration_v2_projection_turn_items
-    WHERE thread_id = ${botThreadId}
-      AND type = 'assistant_message'
-      AND ${sql.in("run_id", julioRuns)}
-  `;
-  // The not-an-answer rule reads only the last tool call of a run, so the rest stay unread.
-  const lastToolCalls = yield* sql<{ readonly payload_json: string }>`
-    SELECT payload_json FROM (
-      SELECT payload_json, ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY ordinal DESC) AS rn
-      FROM orchestration_v2_projection_turn_items
-      WHERE thread_id = ${botThreadId}
-        AND type <> 'assistant_message'
-        AND ${sql.in("type", nukoAnswerTurnItemTypes)}
-        AND ${sql.in("run_id", julioRuns)}
-    )
-    WHERE rn = 1
-  `;
-  const itemsByRun = new Map<string, Array<OrchestrationV2TurnItem>>();
-  for (const row of [...assistantItems, ...lastToolCalls]) {
-    const item = Option.getOrUndefined(decodeTurnItem(row.payload_json));
-    if (item?.runId == null) continue;
-    itemsByRun.set(item.runId, [...(itemsByRun.get(item.runId) ?? []), item]);
+  // A continuation's own message only resumes a turn, so who asked is in the run it resumed.
+  // Stop and Resume can repeat, so the walk goes back to the first run; a missing run ends it.
+  const links = new Map(completed.map((run) => [run.run_id, run.continues]));
+  let pending = completed.flatMap((run) => (run.continues === null ? [] : [run.continues]));
+  while (pending.length > 0) {
+    const wanted = [...new Set(pending)].filter((runId) => !links.has(runId));
+    if (wanted.length === 0) break;
+    const found = yield* sql<DreamRunLink>`
+      SELECT ${runLinkColumns(sql)} FROM orchestration_v2_projection_runs
+      WHERE ${sql.in("run_id", wanted)}
+    `;
+    for (const runId of wanted) links.set(runId, null);
+    for (const run of found) links.set(run.run_id, run.continues);
+    pending = found.flatMap((run) => (run.continues === null ? [] : [run.continues]));
   }
-  const notAnswers = new Set<string>(
-    [...itemsByRun.values()].flatMap((items) => [...nukoNonAnswerMessageIds(items)]),
-  );
-  const candidates = yield* sql<{ readonly message_id: string; readonly run_id: string }>`
-    SELECT message_id, run_id FROM orchestration_v2_projection_messages
-    WHERE thread_id = ${botThreadId}
-      AND role = 'assistant'
-      AND ${sql.in("run_id", julioRuns)}
-      AND length(trim(COALESCE(json_extract(payload_json, '$.text'), ''))) > 0
+  const turnOf = (runId: string) => {
+    const turn: Array<string> = [];
+    for (let next: string | null = runId; next !== null && !turn.includes(next);) {
+      turn.push(next);
+      next = links.get(next) ?? null;
+    }
+    return turn;
+  };
+  const turns = new Map(completed.map((run) => [run.run_id, turnOf(run.run_id)]));
+  const asked = new Map<string, Array<OrchestrationV2ConversationMessageJson>>();
+  const userRows = yield* sql<{ readonly run_id: string; readonly payload_json: string }>`
+    SELECT run_id, payload_json FROM orchestration_v2_projection_messages
+    WHERE ${sql.in("run_id", [...new Set([...turns.values()].flat())])} AND role = 'user'
     ORDER BY created_at ASC, message_id ASC
   `;
-  const answers = new Map<string, string>();
-  for (const row of candidates) {
-    if (!notAnswers.has(row.message_id)) answers.set(row.run_id, row.message_id);
+  for (const row of userRows) {
+    const message = Option.getOrUndefined(decodeMessage(row.payload_json));
+    if (message !== undefined) asked.set(row.run_id, [...(asked.get(row.run_id) ?? []), message]);
   }
-  if (answers.size === 0) return [];
-  const rows = yield* sql<{
-    readonly payload_json: string;
-    readonly created_at: string;
-    readonly message_id: string;
-  }>`
-    SELECT payload_json, created_at, message_id FROM orchestration_v2_projection_messages
-    WHERE thread_id = ${botThreadId} AND ${sql.in("message_id", [...answers.values()])}
+  // A secret anywhere in the turn keeps its answer out, since the Bot may repeat it bare.
+  const julioRuns = completed.filter((run) => {
+    const turn = turns.get(run.run_id) ?? [];
+    const starter = asked.get(turn.at(-1) ?? "")?.[0];
+    return (
+      starter !== undefined &&
+      isAttestedDreamOwnerMessage(starter) &&
+      !turn.some((runId) => (asked.get(runId) ?? []).some((message) => holdsSecret(message.text)))
+    );
+  });
+  if (julioRuns.length === 0) return [];
+  const runIds = julioRuns.map((run) => run.run_id);
+  // The not-an-answer rule reads only the last tool call of a run, so the rest stay unread.
+  const lastToolCallIds = yield* sql<{ readonly turn_item_id: string }>`
+    SELECT turn_item_id FROM (
+      SELECT turn_item_id, ROW_NUMBER() OVER (PARTITION BY run_id ORDER BY ordinal DESC) AS rn
+      FROM orchestration_v2_projection_turn_items
+      WHERE ${sql.in("run_id", runIds)}
+        AND type <> 'assistant_message'
+        AND ${sql.in("type", nukoAnswerTurnItemTypes)}
+    )
+    WHERE rn = 1
   `;
-  return rows.flatMap((row) => {
-    const decoded = decodeMessage(row.payload_json);
-    if (Option.isNone(decoded)) return [];
-    const text = cleanLine(decoded.value.text, DREAM_BOT_LINE_MAX_CHARS);
+  const itemRows = yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM orchestration_v2_projection_turn_items
+    WHERE ${sql.in("run_id", runIds)} AND type = 'assistant_message'
+    ${
+      lastToolCallIds.length === 0
+        ? sql``
+        : sql`UNION ALL SELECT payload_json FROM orchestration_v2_projection_turn_items
+            WHERE ${sql.in(
+              "turn_item_id",
+              lastToolCallIds.map((row) => row.turn_item_id),
+            )}`
+    }
+  `;
+  const items = itemRows.flatMap((row) => Option.toArray(decodeTurnItem(row.payload_json)));
+  const messages = (yield* sql<{ readonly payload_json: string }>`
+    SELECT payload_json FROM orchestration_v2_projection_messages
+    WHERE ${sql.in("run_id", runIds)} AND role = 'assistant'
+    ORDER BY created_at ASC, message_id ASC
+  `).flatMap((row) => Option.toArray(decodeMessage(row.payload_json)));
+  return julioRuns.flatMap((run) => {
+    const answer = nukoRunAnswerText(
+      RunId.make(run.run_id),
+      messages,
+      items.filter((item) => item.runId === run.run_id),
+    );
+    const text = cleanLine(answer ?? "", DREAM_BOT_LINE_MAX_CHARS);
     return text === "" || holdsSecret(text)
       ? []
-      : [{ at: row.created_at, messageId: row.message_id, text }];
+      : [{ at: run.completed_at ?? window.until, messageId: run.run_id, text }];
   });
 });
 
 /**
- * Reads attested Julio messages and final Bot replies on `botThreadId` since `sinceIso`,
+ * Reads attested Julio messages and final Bot replies on `botThreadId` in `window`,
  * querying user and final-per-run assistant rows separately so tool-heavy turns cannot crowd out
  * owner messages. Counts owner messages from the retained window.
  */
 const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
-  sinceIso: string,
+  window: DreamWindow,
 ) {
   const userRows = yield* sql<{
     readonly payload_json: string;
@@ -363,7 +402,8 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
     SELECT payload_json, created_at, message_id FROM orchestration_v2_projection_messages
     WHERE thread_id = ${botThreadId}
       AND role = 'user'
-      AND created_at > ${sinceIso}
+      AND created_at > ${window.since}
+      AND created_at <= ${window.until}
       AND json_extract(payload_json, '$.createdBy') = 'user'
       AND json_extract(payload_json, '$.creationSource') NOT IN ('server', 'mcp')
     ORDER BY created_at DESC, message_id DESC
@@ -387,7 +427,7 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
     attestedUsers.push({ at: row.created_at, messageId: row.message_id, text });
   }
 
-  const finalAssistants = yield* readDreamReplies(sql, botThreadId, sinceIso).pipe(
+  const finalAssistants = yield* readDreamReplies(sql, botThreadId, window).pipe(
     Effect.orElseSucceed(() => []),
   );
 
@@ -454,6 +494,8 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
   readonly projections: ProjectionStore.ProjectionStoreV2["Service"];
   readonly botThreadId: ThreadId;
   readonly taskId: ScheduledTaskId;
+  /** When this dream's routine run started; the next dream reads from here. */
+  readonly startedAt: string;
 }) {
   const now = yield* DateTime.now;
   const nowIso = DateTime.formatIso(now);
@@ -471,7 +513,7 @@ const dreamSnapshot = Effect.fn("Dream.snapshot")(function* (input: {
   const { ownerMessageCount, ownerMessages, exchanges } = yield* readDreamExchanges(
     input.sql,
     input.botThreadId,
-    since,
+    { since, until: input.startedAt },
   );
 
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
@@ -587,6 +629,7 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   readonly modelSelection: ModelSelection;
   readonly taskId: ScheduledTaskId;
   readonly occurrenceId: string;
+  readonly startedAt: string;
   readonly onClaude: boolean;
   readonly managedHooks: Effect.Effect<boolean>;
 }) {
