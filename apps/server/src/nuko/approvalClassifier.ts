@@ -163,17 +163,82 @@ function runsInlineCode(program: string, words: ReadonlyArray<string>) {
   );
 }
 
+const WGET_SHORT_VALUE_FLAGS = new Set([
+  "A",
+  "B",
+  "D",
+  "I",
+  "O",
+  "P",
+  "Q",
+  "R",
+  "T",
+  "U",
+  "X",
+  "a",
+  "e",
+  "i",
+  "l",
+  "o",
+  "t",
+  "w",
+]);
+
+function hasWgetOpaqueDestinationOption(words: ReadonlyArray<string>): boolean {
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]!;
+    if (word === "--") break;
+    if (!word.startsWith("-")) continue;
+    if (word.startsWith("--")) {
+      const eq = word.indexOf("=");
+      const opt = eq === -1 ? word : word.slice(0, eq);
+      if (
+        (opt.startsWith("--inp") &&
+          ("--input-file".startsWith(opt) || "--input-metalink".startsWith(opt))) ||
+        (opt.startsWith("--conf") && "--config".startsWith(opt))
+      ) {
+        return true;
+      }
+      if (opt.startsWith("--ex") && "--execute".startsWith(opt)) {
+        const value = eq === -1 ? (words[index + 1] ?? "") : word.slice(eq + 1);
+        if (/^\s*(?:input|config)\s*=/iu.test(value)) return true;
+        if (eq === -1) index += 1;
+      }
+      continue;
+    }
+    for (let j = 1; j < word.length; j += 1) {
+      const ch = word[j]!;
+      const rest = word.slice(j + 1);
+      if (ch === "i") return true;
+      if (ch === "e") {
+        const value = rest === "" ? (words[index + 1] ?? "") : rest;
+        if (/^\s*(?:input|config)\s*=/iu.test(value)) return true;
+        if (rest === "") index += 1;
+        break;
+      }
+      if (WGET_SHORT_VALUE_FLAGS.has(ch)) {
+        if (rest === "") index += 1;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
 function sendsData(program: string, words: ReadonlyArray<string>) {
   if (SEND_COMMANDS.has(program)) return true;
   if (program === "curl" || program === "wget") {
-    return words.some(
-      (word, index) =>
-        /^-[A-Za-z]*[TdFK]|^--(?:upload-file|data(?:-[a-z-]+)?|form(?:-string)?|post-(?:file|data)|body-(?:file|data)|config)(?:=|$)/u.test(
-          word,
-        ) ||
-        /^(?:-[A-Za-z]*X|--(?:request|method)=)(?:POST|PUT|PATCH)$/iu.test(word) ||
-        (/^(?:-[A-Za-z]*X|--request|--method)$/u.test(word) &&
-          /^(?:POST|PUT|PATCH)$/iu.test(words[index + 1] ?? "")),
+    return (
+      (program === "wget" && hasWgetOpaqueDestinationOption(words)) ||
+      words.some(
+        (word, index) =>
+          /^-[A-Za-z]*[TdFK]|^--(?:upload-file|data(?:-[a-z-]+)?|form(?:-string)?|post-(?:file|data)|body-(?:file|data)|config)(?:=|$)/u.test(
+            word,
+          ) ||
+          /^(?:-[A-Za-z]*X|--(?:request|method)=)(?:POST|PUT|PATCH)$/iu.test(word) ||
+          (/^(?:-[A-Za-z]*X|--request|--method)$/u.test(word) &&
+            /^(?:POST|PUT|PATCH)$/iu.test(words[index + 1] ?? "")),
+      )
     );
   }
   return (

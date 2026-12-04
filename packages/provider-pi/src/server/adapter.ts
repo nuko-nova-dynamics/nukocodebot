@@ -394,6 +394,7 @@ interface ActivePiTurn {
   activeProviderRetry: PiProviderRetryState | null;
   failure: ReturnType<typeof makeProviderFailure> | null;
   rejectedPromptFailure: ReturnType<typeof makeProviderFailure> | null;
+  promptDropped: boolean;
   /** Steers Pi queued in send order; it reads them at a step boundary, after running tools return. */
   readonly unreadSteers: Array<MessageId>;
   stopTreeRefs?: PiTurnTreeRefs | null;
@@ -2167,22 +2168,25 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             );
           }
         }
+        let droppedHeldTurnStart = false;
         for (let index = heldPrompts.length - 1; index >= 0; index -= 1) {
           const pending = heldPrompts[index]!;
-          if (
-            pending.providerTurnId === turn.providerTurn.id &&
-            pending.kind === "steer" &&
-            pending.messageId !== undefined
-          ) {
+          if (pending.providerTurnId === turn.providerTurn.id) {
             heldPrompts.splice(index, 1);
-            yield* emitSteerStatus(
-              turn,
-              pending.messageId,
-              interrupted ? "cancelled" : "completed",
-              true,
-            );
+            if (pending.kind === "steer" && pending.messageId !== undefined) {
+              yield* emitSteerStatus(
+                turn,
+                pending.messageId,
+                interrupted ? "cancelled" : "completed",
+                true,
+              );
+            } else if (pending.kind === "turn_start") {
+              droppedHeldTurnStart = true;
+            }
           }
         }
+        const promptDropped =
+          turn.promptDropped || (droppedHeldTurnStart && !turn.sawAgentActivity);
         const treeRefs =
           turn.stopTreeRefs !== undefined ? turn.stopTreeRefs : yield* captureTurnTreeRefs();
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
@@ -2200,6 +2204,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               : { nativeThreadRef: state.providerThread.nativeThreadRef }),
             status: interrupted ? "interrupted" : failure !== null ? "failed" : "completed",
             completedAt,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             ...(tokenUsage === undefined ? {} : { tokenUsage }),
             ...(turn.reportedModel === undefined ? {} : { model: turn.reportedModel }),
           },
@@ -2253,6 +2258,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             failureItemOrdinal: itemOrdinal(turn, failureItemId),
             status: "failed",
             failure,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             ...(!closed && [...piAsyncRuns.values()].some((run) => run.turn === turn)
               ? { childTurnsContinue: true }
               : {}),
@@ -2273,6 +2279,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             runOrdinal: turn.turnInput.runOrdinal,
             status: interrupted ? "interrupted" : "completed",
             failure: null,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             threadDisposition: "reusable",
           });
         }
@@ -2817,6 +2824,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 message: recordString(event, "error") ?? "Pi rejected the prompt.",
                 class: "provider_error",
               });
+              if (
+                (command === "prompt" && pendingPrompt?.kind === "turn_start") ||
+                !failedTurn.sawAgentActivity
+              ) {
+                failedTurn.promptDropped = true;
+              }
               if (failedTurn.adoptedWake && command === "prompt") {
                 failedTurn.rejectedPromptFailure = failure;
                 failedTurn.settleWhenIdle = true;
@@ -3674,6 +3687,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               activeProviderRetry: null,
               failure: null,
               rejectedPromptFailure: null,
+              promptDropped: false,
               unreadSteers: [],
             };
             // Lock only install/send/start events; correlated setup must leave the pump free for dialogs.

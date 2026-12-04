@@ -982,6 +982,45 @@ describe("approval taint hardening", () => {
     expect(
       classifyBotApproval(commandFacts("wget --head 'X-Trace: 1' https://safe.example/")).kind,
     ).toBe("julio");
+
+    // Wget URL-list / config inputs cannot have their destinations inspected and must escalate.
+    for (const urlListCmd of [
+      "wget -i fetched-urls.txt",
+      "wget -qi fetched-urls.txt",
+      "wget -ifetched-urls.txt",
+      "wget --input-file=fetched-urls.txt",
+      "wget --input-file fetched-urls.txt",
+      "wget --input-metalink=files.meta4",
+      "wget --inp=fetched-urls.txt",
+      "wget -e input=fetched-urls.txt",
+      "wget --execute=input=fetched-urls.txt",
+    ]) {
+      expect(classifyBotApproval(commandFacts(urlListCmd)).kind, urlListCmd).toBe("julio");
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(urlListCmd),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, urlListCmd).toBe(true);
+    }
+
+    // Output filenames containing `i` or `--continue` stay allowed on attested URLs.
+    for (const benignWget of [
+      "wget -Olist.txt https://safe.example/",
+      "wget --continue https://safe.example/",
+    ]) {
+      expect(classifyBotApproval(commandFacts(benignWget)).kind, benignWget).toBe("bot");
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(benignWget),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, benignWget).toBe(false);
+    }
   });
 
   it("escalates URL authorities where curl and WHATWG parse differently, plus non-special numeric/encoded hosts", () => {

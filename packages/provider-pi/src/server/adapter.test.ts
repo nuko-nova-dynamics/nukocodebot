@@ -926,6 +926,9 @@ describe("PiAdapterV2", () => {
         }
         const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
         assert.isTrue(terminal.type === "turn.terminal" && terminal.status === "failed");
+        if (terminal.type === "turn.terminal") {
+          assert.equal(terminal.promptDropped, failure === "rejected prompt" ? true : undefined);
+        }
         assert.deepInclude(runtime.providerSession, {
           status: "error",
           extensionStatuses: [{ key: "watch", text: "Watching 3 files" }],

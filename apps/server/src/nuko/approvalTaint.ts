@@ -624,6 +624,26 @@ const gitSubcommand = (words: ReadonlyArray<string>): string | undefined => {
   return undefined;
 };
 
+const OPAQUE_URL_FILE_TARGET: ExternalTarget = {
+  kind: "host",
+  value: "<uninspected-url-file>",
+};
+
+const isOpaqueLongDestinationFlag = (program: string, flagName: string): boolean => {
+  if (program === "curl") return flagName === "--config";
+  if (program === "wget") {
+    return (
+      (flagName.startsWith("--inp") &&
+        ("--input-file".startsWith(flagName) || "--input-metalink".startsWith(flagName))) ||
+      (flagName.startsWith("--conf") && "--config".startsWith(flagName))
+    );
+  }
+  return false;
+};
+
+const isOpaqueShortDestinationFlag = (program: string, flag: string): boolean =>
+  (program === "wget" && flag === "i") || (program === "curl" && flag === "K");
+
 const extractTargetsFromToken = (
   token: string,
   out: Map<string, ExternalTarget>,
@@ -641,6 +661,9 @@ const extractTargetsFromToken = (
       const key = configAssignment[1]!;
       const value = configAssignment[2]!.trim();
       if (NO_PROXY_ENV_NAME.test(key)) return;
+      if (/^(?:input|config)$/iu.test(key)) {
+        out.set("opaque:url-file", OPAQUE_URL_FILE_TARGET);
+      }
       extractTargetsFromToken(value, out, true, allowScpBareHost);
       return;
     }
@@ -788,6 +811,9 @@ export function extractExternalTargets(
       extractTargetsFromToken(token, found, false);
     }
     for (const { key, value } of part.assignments) {
+      if (/^(?:WGETRC|CURL_HOME)$/iu.test(key)) {
+        found.set("opaque:url-file", OPAQUE_URL_FILE_TARGET);
+      }
       const isProxyEnv = PROXY_ENV_NAME.test(key) && !NO_PROXY_ENV_NAME.test(key);
       extractTargetsFromToken(value, found, isProxyEnv);
     }
@@ -835,6 +861,12 @@ export function extractExternalTargets(
               else extractTargetsFromToken(rest, found, true, allowScpBareHost);
               break;
             }
+            if (isOpaqueShortDestinationFlag(program, flag)) {
+              found.set("opaque:url-file", OPAQUE_URL_FILE_TARGET);
+              if (rest === "") nextArgMode = "non_target";
+              else extractTargetsFromToken(rest, found, false);
+              break;
+            }
             if (optionSpec.shortNonTargetValue.has(flag)) {
               if (rest === "") nextArgMode = "non_target";
               else extractTargetsFromToken(rest, found, false);
@@ -844,6 +876,12 @@ export function extractExternalTargets(
           continue;
         }
         const flagName = word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
+        if (isOpaqueLongDestinationFlag(program, flagName)) {
+          found.set("opaque:url-file", OPAQUE_URL_FILE_TARGET);
+          if (!word.includes("=")) nextArgMode = "non_target";
+          else extractTargetsFromToken(word, found, false);
+          continue;
+        }
         if (word.includes("=")) {
           if (isNetworkTool && optionSpec.longMetadata.has(flagName)) continue;
           if (
