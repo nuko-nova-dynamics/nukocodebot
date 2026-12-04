@@ -21765,6 +21765,194 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  // nuko: regression: the wake mark of a Claude process whose exit was still being confirmed
+  // blocked the opener of the turn its replacement ran, so Julio's run stayed unattested.
+  it.effect(
+    "credits a run a replacement process opened while the old one's exit was unconfirmed",
+    () =>
+      Effect.gen(function* () {
+        const changes = yield* makeChangeSignal;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-v2-replaced-wake-",
+        });
+        const processQueues: Array<Queue.Queue<SDKMessage>> = [];
+        const offered: Array<SDKUserMessage> = [];
+        // The old process's stream ends first; its exit is confirmed only when the test says so.
+        const exitAsked = yield* Deferred.make<void>();
+        const exited = yield* Deferred.make<void>();
+        const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const continuationRequests: Array<ProviderContinuationRequests.ProviderContinuationRequest> =
+          [];
+        const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+          instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+          settings: DEFAULT_CLAUDE_SETTINGS,
+          environment: {},
+          attachmentsDir,
+          fileSystem,
+          path: yield* Path.Path,
+          random: yield* SecureRandom.SecureRandom,
+          idAllocator: yield* IdAllocator.IdAllocatorV2,
+          continuationRequests: {
+            offer: (request) =>
+              Effect.sync(() => {
+                continuationRequests.push(request);
+              }).pipe(Effect.andThen(changes.notify)),
+          },
+          queryRunner: {
+            allocateSessionId: Effect.succeed(WAKE_NATIVE_SESSION),
+            open: () =>
+              Effect.gen(function* () {
+                const sdkMessages = yield* Queue.unbounded<SDKMessage>();
+                const isFirstProcess = processQueues.length === 0;
+                processQueues.push(sdkMessages);
+                return {
+                  messages: Stream.fromQueue(sdkMessages),
+                  offer: (message: SDKUserMessage) =>
+                    Effect.sync(() => {
+                      offered.push(message);
+                    }).pipe(Effect.andThen(changes.notify)),
+                  setModel: () => Effect.void,
+                  applyFlagSettings: () => Effect.void,
+                  setPermissionMode: () => Effect.void,
+                  renameSession: () => Effect.void,
+                  backgroundTasks: () => Effect.succeed(false),
+                  mcpServerStatus: Effect.succeed([]),
+                  readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                  callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                  mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                  mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                  reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                  listPermissionRules: Effect.die("unexpected permission rules read"),
+                  stopTask: () => Effect.void,
+                  interrupt: Effect.void,
+                  close: Queue.shutdown(sdkMessages),
+                  ...(isFirstProcess
+                    ? {
+                        nukoProcessExited: Deferred.succeed(exitAsked, undefined).pipe(
+                          Effect.andThen(Deferred.await(exited)),
+                        ),
+                      }
+                    : {}),
+                };
+              }),
+            forkSession: () => Effect.die("unused forkSession"),
+            subagentLaunchToolUseId: () => Effect.succeed(null),
+            subagentModel: () => Effect.succeed(null),
+            assertComplete: Effect.void,
+          },
+        });
+        const threadId = ThreadId.make("thread-claude-replaced-wake");
+        const providerSessionId = ProviderSessionId.make("provider-session-claude-replaced-wake");
+        const session = nukoOpenSession(providerSessionId);
+        // The gate's state is module-wide: leave nothing behind for the next test.
+        yield* Effect.addFinalizer(() => nukoSessionClosed(session));
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId,
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+          runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+        });
+        yield* runtime.events.pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              events.push(event);
+            }).pipe(Effect.andThen(changes.notify)),
+          ),
+          Effect.forkScoped,
+        );
+        const terminals = () => events.filter((event) => event.type === "turn.terminal");
+        const now = yield* DateTime.now;
+
+        yield* runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId,
+            providerThread,
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-replaced-wake-a"),
+            text: "Run the build in the background.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(processQueues[0]!, wakeTaskStarted);
+        yield* Queue.offer(processQueues[0]!, turnOneResult);
+        yield* changes.until(() => terminals().length === 1);
+        yield* nukoProviderEndedTurn(session, providerThread.id, 1);
+        // The old process starts a wake turn of its own.
+        yield* Queue.offer(processQueues[0]!, wakeNotification);
+        yield* Queue.offer(processQueues[0]!, wakeTurnInit);
+        yield* Queue.offer(processQueues[0]!, wakeAssistant);
+        yield* changes.until(() => continuationRequests.length === 1);
+
+        yield* Queue.shutdown(processQueues[0]!);
+        yield* Deferred.await(exitAsked);
+
+        // Julio's turn runs on a replacement process while the old one's exit is unconfirmed.
+        const julio = {
+          ...makeClaudeTestTurnInput({
+            threadId,
+            providerThread: { ...providerThread, status: "active" },
+            now,
+            attemptId: RunAttemptId.make("attempt-claude-replaced-wake-b"),
+            text: "yes",
+            attachments: [],
+            providerTurnOrdinal: 2,
+          }),
+          runOrdinal: 2,
+        };
+        yield* nukoTurnHanded(session, threadId, providerThread.id, 2);
+        yield* runtime.startTurn(julio);
+        yield* nukoTurnTaken(threadId, julio.runId, 2);
+        assert.lengthOf(processQueues, 2);
+        const prompt = offered.at(-1)!.uuid!;
+        yield* Queue.offer(
+          processQueues[1]!,
+          requestingStatus("00000000-0000-4000-8000-000000003501", [prompt]),
+        );
+        yield* Queue.offer(
+          processQueues[1]!,
+          messageStart("00000000-0000-4000-8000-000000003502", prompt, [prompt]),
+        );
+        yield* Queue.offer(
+          processQueues[1]!,
+          claudeSdkFrame({
+            ...makeAssistantTextFrame({
+              uuid: "00000000-0000-4000-8000-000000003503",
+              text: "Creating it.",
+            }),
+            user_message_uuid: prompt,
+          }),
+        );
+        yield* changes.until(() =>
+          events.some(
+            (event) => event.type === "turn_item.updated" && event.turnItem.runId === julio.runId,
+          ),
+        );
+
+        assert.isNull(nukoCallRun(threadId, nukoCallArrival(), julio.runId), "the old wake works");
+        // The old process's exit is confirmed; its wake ended with it.
+        yield* Deferred.succeed(exited, undefined);
+        yield* changes.until(
+          () => nukoCallRun(threadId, nukoCallArrival(), julio.runId) === julio.runId,
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   // nuko: a start that failed before its prompt reached Claude ran no turn, so it must not keep
   // the next run from going live until the session closes.
   it.effect("lets a Bot's next run go live after a start whose prompt never reached Claude", () =>

@@ -6889,11 +6889,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
           });
         // nuko: Claude works on a turn no run handed it (a wake), or has ended it.
-        const nukoOwnTurnOpen = new Set<string>();
-        const nukoOwnTurn = (nativeThreadId: string, working: boolean) =>
-          Effect.sync(() =>
-            working ? nukoOwnTurnOpen.add(nativeThreadId) : nukoOwnTurnOpen.delete(nativeThreadId),
-          ).pipe(
+        // The query (CLI process) working on each such turn: a replacement query can resume the
+        // native thread while the old process's exit is still being confirmed.
+        const nukoOwnTurnQuery = new Map<string, ClaudeAgentSdkQuerySession>();
+        const nukoOwnTurn = (
+          nativeThreadId: string,
+          working: boolean,
+          query?: ClaudeAgentSdkQuerySession,
+        ) =>
+          Ref.get(queryContext).pipe(
+            Effect.map((live) => {
+              const owner = query ?? live?.query;
+              if (working) {
+                if (owner !== undefined) nukoOwnTurnQuery.set(nativeThreadId, owner);
+              } else if (query === undefined || nukoOwnTurnQuery.get(nativeThreadId) === query) {
+                nukoOwnTurnQuery.delete(nativeThreadId);
+              }
+            }),
             Effect.andThen(Ref.get(lastTurnRouteByNativeThread)),
             Effect.flatMap((routes) => {
               const route = routes.get(nativeThreadId);
@@ -11153,7 +11165,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           streamEnded = false,
         ) {
           yield* reportCliGone;
-          if (streamEnded) yield* nukoOwnTurn(closedQuery.nativeThreadId, false); // nuko:
+          if (streamEnded) yield* nukoOwnTurn(closedQuery.nativeThreadId, false, closedQuery.query); // nuko:
           const current = yield* Ref.get(activeTurn);
           // A replacement query can reuse the native thread id; only this query's turn is ours.
           const context = closedQuery.lastTurn;
@@ -13729,10 +13741,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
         });
 
-        // nuko: a prompt Claude folds into a turn it opened by itself opened no turn, even when a
-        // later frame of that turn names it.
-        const nukoRunOpened = (context: ActiveClaudeTurnContext, nativeThreadId: string) =>
-          nukoOwnTurnOpen.has(nativeThreadId)
+        // nuko: a prompt Claude folds into a turn this process opened by itself opened no turn,
+        // even when a later frame of that turn names it.
+        const nukoRunOpened = (
+          context: ActiveClaudeTurnContext,
+          liveQuery: ClaudeLiveQueryContext,
+        ) =>
+          nukoOwnTurnQuery.get(liveQuery.nativeThreadId) === liveQuery.query
             ? Effect.void
             : nukoProviderStartedRun(context.input.threadId, context.input.runId);
 
@@ -13777,7 +13792,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               message.type !== "result" &&
               Reflect.get(message, "user_message_uuid") === context.promptUuid
             ) {
-              yield* nukoRunOpened(context, liveQuery.nativeThreadId);
+              yield* nukoRunOpened(context, liveQuery);
             }
           }
           if (
@@ -13794,7 +13809,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             // run goes live only when its own message opened a turn with nothing before it.
             if (message.type !== "result" && context.gatedFramesBeforeEcho === 0) {
               if (Reflect.get(message, "user_message_uuid") === context.promptUuid) {
-                yield* nukoRunOpened(context, liveQuery.nativeThreadId);
+                yield* nukoRunOpened(context, liveQuery);
               } else if (!isClaudePromptEchoGatedFrame(message)) {
                 // Claude Code 2.1.336 echoes the prompt first in a `status` frame that lists the
                 // request's messages, not the turn's opener. Its first root frame names that.
