@@ -150,15 +150,19 @@ const raceAbort = async <A>(
     throw signal.reason ?? new Error("Aborted");
   }
   let abortListener: (() => void) | undefined;
+  let gaveUp = false;
   const aborted = new Promise<never>((_resolve, reject) => {
     abortListener = () => {
+      gaveUp = true;
       onAbort();
       reject(signal.reason ?? new Error("Aborted"));
     };
     signal.addEventListener("abort", abortListener, { once: true });
   });
   const work = run();
-  work.catch(() => undefined);
+  // The SDK step may still open a stream after the abort; close again once it settles.
+  const settle = () => gaveUp && onAbort();
+  work.then(settle, settle);
   try {
     return await Promise.race([work, aborted]);
   } finally {

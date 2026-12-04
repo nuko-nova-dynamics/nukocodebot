@@ -92,6 +92,8 @@ interface SignInRecord extends OAuthSlot {
   serverUrl: string;
   /** An in-flight sign-in, kept apart so re-signing in never disturbs an active grant. */
   pending?: OAuthSlot;
+  /** Which sign-in the active tokens belong to: a refresh begun before a new one cannot overwrite it. */
+  grant?: string;
 }
 
 /**
@@ -140,10 +142,13 @@ export class NukoMcpOAuthProvider implements OAuthClientProvider {
   private readonly serverUrl: string;
   private readonly slot: "active" | "pending";
 
+  private readonly grant: string | undefined;
+
   constructor(store: NukoMcpOAuthStore, serverUrl: string, slot: "active" | "pending" = "active") {
     this.store = store;
     this.serverUrl = serverUrl;
     this.slot = slot;
+    this.grant = this.record().grant;
   }
 
   private record(): SignInRecord {
@@ -155,8 +160,14 @@ export class NukoMcpOAuthProvider implements OAuthClientProvider {
     return this.slot === "pending" ? (record.pending ?? {}) : record;
   }
 
+  /** An active-slot write from before the latest sign-in, which must not touch its grant. */
+  private stale(record: SignInRecord) {
+    return this.slot === "active" && record.grant !== this.grant;
+  }
+
   private update(change: Partial<OAuthSlot>) {
     const record = this.record();
+    if (this.stale(record)) return;
     this.store.write(
       this.slot === "pending"
         ? { ...record, pending: { ...record.pending, ...change } }
@@ -230,6 +241,7 @@ export class NukoMcpOAuthProvider implements OAuthClientProvider {
 
   invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery") {
     const record = this.record();
+    if (this.stale(record)) return;
     const target = this.slot === "pending" ? { ...record.pending } : { ...record };
     if (scope === "all" || scope === "client") delete target.clientInformation;
     if (scope === "all" || scope === "tokens") delete target.tokens;
@@ -284,7 +296,7 @@ export const nukoFinishMcpSignIn = async (
     if (completed?.tokens === undefined)
       throw new Error("The sign-in did not finish: no tokens came back.");
     const { state: _state, codeVerifier: _verifier, ...signedIn } = completed;
-    store.write({ serverUrl, ...signedIn });
+    store.write({ serverUrl, ...signedIn, grant: NodeCrypto.randomUUID() });
     closePending(serverUrl);
   })();
   finishingSignIns.set(serverUrl, { key, promise: run });

@@ -9,7 +9,7 @@ import * as NodePath from "node:path";
 import { afterAll, expect, it } from "@effect/vitest";
 
 import type { NukoMachineMcpServer } from "./discovery.ts";
-import { NukoMcpOAuthStore } from "./oauth.ts";
+import { NukoMcpOAuthProvider, NukoMcpOAuthStore } from "./oauth.ts";
 import { NukoMachineMcpPool } from "./sessions.ts";
 
 const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-mcp-oauth-"));
@@ -265,4 +265,22 @@ it("returns the same link to a second sign-in start, and answers a malformed cal
     socket.on("close", () => resolve(text));
   });
   expect(answer).toMatch(/^HTTP\/1\.1 400/u);
+});
+
+it("drops a refresh that began before a newer sign-in instead of overwriting its grant", () => {
+  const url = "https://example.test/mcp";
+  store.write({
+    serverUrl: url,
+    grant: "first",
+    tokens: { access_token: "old-access-1", token_type: "Bearer" },
+  });
+  const before = new NukoMcpOAuthProvider(store, url);
+  store.write({
+    serverUrl: url,
+    grant: "second",
+    tokens: { access_token: "new-access-2", token_type: "Bearer" },
+  });
+  before.saveTokens({ access_token: "old-access-3", token_type: "Bearer" });
+  before.invalidateCredentials("tokens");
+  expect(store.read(url)?.tokens?.access_token).toBe("new-access-2");
 });
