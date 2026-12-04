@@ -7228,6 +7228,101 @@ it.effect("puts a Bot's run live on its adapter's word that the provider opened 
   }),
 );
 
+// nuko: words an adapter outside the server sends about a Bot's session, each handled before
+// the call that follows it: the session's reply in the run reaches a subscriber only after them.
+const adapterWords = (
+  state: Ref.Ref<TestProviderRuntimeState>,
+  bot: ThreadId,
+  runOf: (ordinal: number) => RunId,
+  session: Effect.Success<ReturnType<Effect.Success<ReturnType<typeof botTurns>>["open"]>>,
+) => {
+  const word = (event: ProviderAdapter.ProviderAdapterV2Event, ordinal: number) =>
+    Effect.gen(function* () {
+      const events = (yield* Ref.get(state)).eventQueues.get(String(session.providerSessionId))!;
+      yield* Queue.offer(events, event);
+      yield* session.reply(ordinal);
+    });
+  return {
+    opened: (ordinal: number) =>
+      word(
+        { type: "nuko.run_opened", driver: CODEX_DRIVER, threadId: bot, runId: runOf(ordinal) },
+        ordinal,
+      ),
+    ownWork: (working: boolean, ordinal: number) =>
+      word(
+        {
+          type: "nuko.own_work",
+          driver: CODEX_DRIVER,
+          threadId: bot,
+          providerThreadId: session.providerThread.id,
+          working,
+        },
+        ordinal,
+      ),
+  };
+};
+
+// nuko: regression: OpenCode's background subagents and the executions it starts by itself had no
+// way to hold a Bot's runs back, so their calls passed for the live run's.
+it.effect("takes a Bot run's credit while its adapter says the provider works for no run", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const bot = ThreadId.make("thread-provider-session-manager-bot-adapter-own-work");
+      const { runOf, open, callIn } = yield* botTurns(state, bot);
+      const session = yield* open(ProviderSessionId.make("bot-adapter-own-work-session"));
+      const { opened, ownWork } = adapterWords(state, bot, runOf, session);
+      yield* session.startTurn(1);
+      yield* opened(1);
+      assert.equal(yield* callIn(runOf(1)), runOf(1));
+      yield* ownWork(true, 1);
+      assert.isNull(yield* callIn(runOf(1)), "while the provider works for no run");
+      yield* ownWork(false, 1);
+      assert.isNull(yield* callIn(runOf(1)), "a run that lost its credit");
+      yield* session.endTurn(1, true);
+      yield* ownWork(true, 1);
+      yield* session.startTurn(2);
+      yield* opened(2);
+      assert.isNull(yield* callIn(runOf(2)), "the next run, while the provider works for no run");
+      yield* ownWork(false, 2);
+      assert.equal(yield* callIn(runOf(2)), runOf(2));
+    }).pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
+// nuko: regression: a turn its adapter knew ran nothing, such as a `/goal` read, held every later
+// run of the Bot back until its session closed.
+it.effect("frees a Bot's next run from a turn its adapter says ran nothing", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const bot = ThreadId.make("thread-provider-session-manager-bot-ran-nothing");
+      const { runOf, open, callIn } = yield* botTurns(state, bot);
+      const session = yield* open(ProviderSessionId.make("bot-ran-nothing-session"));
+      const { opened } = adapterWords(state, bot, runOf, session);
+      yield* session.startTurn(1);
+      yield* session.emit({
+        type: "turn.terminal",
+        driver: CODEX_DRIVER,
+        providerThreadId: session.providerThread.id,
+        providerTurnId: idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "native-bot-turn-1",
+        }),
+        runOrdinal: 1,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+        nukoRanNothing: true,
+      });
+      yield* session.startTurn(2);
+      yield* opened(2);
+      assert.equal(yield* callIn(runOf(2)), runOf(2));
+    }).pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
 // nuko: regression: when a stalled retry made the manager stop a turn, it rewrote the provider's
 // terminal as a failure and dropped the provider's word that the turn ended.
 it.effect("ends a Bot's stalled turn on the provider's word through the retry rewrite", () =>

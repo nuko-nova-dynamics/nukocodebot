@@ -229,6 +229,17 @@ export const ProviderAdapterV2Event = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
   }),
+  /**
+   * nuko: unpersisted: the provider works on something no run handed it, or (`working` false) has
+   * stopped. Until it stops, no run of the thread goes live, and the live one loses its credit.
+   */
+  Schema.Struct({
+    type: Schema.Literal("nuko.own_work"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    providerThreadId: ProviderThreadId,
+    working: Schema.Boolean,
+  }),
   Schema.Struct({
     type: Schema.Literal("runtime_request.updated"),
     driver: ProviderDriverKind,
@@ -254,6 +265,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     promptDropped: Schema.optional(Schema.Literal(true)),
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
     nukoProviderEnded: Schema.optional(Schema.Literal(true)), // nuko: see the failed variant
+    nukoRanNothing: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("turn.terminal"),
@@ -280,6 +292,8 @@ export const ProviderAdapterV2Event = Schema.Union([
      * run on the thread go live (`apps/server/src/nuko/botCallsInFlight.ts`).
      */
     nukoProviderEnded: Schema.optional(Schema.Literal(true)),
+    /** nuko: the provider ran nothing for this turn, so it no longer holds the next run back. */
+    nukoRanNothing: Schema.optional(Schema.Literal(true)),
   }),
 ]);
 export type ProviderAdapterV2Event = typeof ProviderAdapterV2Event.Type;
