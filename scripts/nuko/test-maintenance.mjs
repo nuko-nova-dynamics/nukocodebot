@@ -319,6 +319,9 @@ function catchUpSandbox({ conflict }) {
   }
   const repo = NodePath.join(sandbox, "checkout");
   git(sandbox, "clone", NodePath.join(sandbox, "origin.git"), repo);
+  // The catch-up merges in this checkout; a host without a git identity would refuse.
+  git(repo, "config", "user.name", "Nuko Test");
+  git(repo, "config", "user.email", "nuko@example.test");
   git(repo, "remote", "add", "upstream", NodePath.join(sandbox, "upstream.git"));
   NodeFS.mkdirSync(NodePath.join(sandbox, "catch-up"));
   NodeFS.writeFileSync(
