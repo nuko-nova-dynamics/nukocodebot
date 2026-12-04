@@ -31,6 +31,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
@@ -57,7 +58,10 @@ import {
 } from "./adapter.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "./rpc.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
-import { PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
+import {
+  PI_T3_SERVICE_TIER_COMMAND,
+  T3_PI_SESSION_INSTRUCTIONS_ENV,
+} from "./mcpExtensionSource.ts";
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 
 const layerTest = Layer.mergeAll(
@@ -659,6 +663,7 @@ const startTurn = Effect.fnUntraced(function* (
   runOrdinal = 1,
   threadId = THREAD_ID,
   continuation = false,
+  nukoSessionInstructions?: string,
 ) {
   const appThread = yield* makeAppThread(model, threadId);
   const runId = RunId.make(`run:${threadId}:${runOrdinal}`);
@@ -680,6 +685,7 @@ const startTurn = Effect.fnUntraced(function* (
     },
     modelSelection: selection ?? modelSelection(model),
     runtimePolicy,
+    ...(nukoSessionInstructions === undefined ? {} : { nukoSessionInstructions }),
   });
 });
 
@@ -7204,6 +7210,68 @@ describe("PiAdapterV2", () => {
             .filter((request) => request["type"] === "prompt").length,
           1,
         );
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  // nuko: Pi takes no system prompt over RPC, so T3's extension adds a Bot's rules at each agent
+  // start. Pi reads APPEND_SYSTEM.md only when no --append-system-prompt is given, so T3 passes
+  // none and leaves PI_CODING_AGENT_DIR, in any form Pi accepts, to Pi.
+  it.effect.each(["unset", "path", "file-url"] as const)(
+    "launches a Bot's Pi with its rules in T3's extension, PI_CODING_AGENT_DIR=%s",
+    (agentDirForm) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-profile-" });
+        yield* fileSystem.writeFileString(path.join(profile, "APPEND_SYSTEM.md"), "Mine.");
+        const agentDir =
+          agentDirForm === "unset"
+            ? undefined
+            : agentDirForm === "path"
+              ? profile
+              : (yield* path.toFileUrl(profile)).href;
+        const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+        const fake = yield* makeFakePi;
+        const adapter = yield* makePiAdapterV2({
+          instanceId: PI_INSTANCE_ID,
+          settings: { enabled: true, binaryPath: "pi", launchArgs: "", customModels: [] },
+          environment: agentDir === undefined ? {} : { PI_CODING_AGENT_DIR: agentDir },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, fake.spawner));
+        const runtime = yield* adapter.openSession({
+          threadId: THREAD_ID,
+          providerSessionId: SESSION_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+          nukoSessionInstructions: rules,
+        });
+        yield* runtime.events.pipe(Stream.runDrain, Effect.forkScoped);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy,
+        });
+        const { args, env } = fake.lastSpawn();
+        assert.notInclude(args, "--append-system-prompt");
+        assert.equal(env["PI_CODING_AGENT_DIR"], agentDir);
+        const rulesFile = env[T3_PI_SESSION_INSTRUCTIONS_ENV];
+        if (typeof rulesFile !== "string") return assert.fail("Pi started without the rules file.");
+        assert.equal(yield* fileSystem.readFileString(rulesFile), rules);
+
+        // A skill expands only when it leads the prompt, so the prompt stays as typed.
+        const text = "/skill:triage inbox";
+        yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          text,
+          undefined,
+          1,
+          THREAD_ID,
+          false,
+          rules,
+        );
+        assert.equal((yield* fake.takeRequest("prompt"))["message"], text);
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

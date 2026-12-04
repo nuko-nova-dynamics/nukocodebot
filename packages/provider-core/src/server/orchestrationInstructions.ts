@@ -1,5 +1,5 @@
 import { nukoWorkerTurnInstructions } from "../nuko/workerInstructions.ts"; // nuko:
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import { parseGoalCommand, type ProviderInteractionMode } from "@t3tools/contracts"; // nuko: parseGoalCommand
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
@@ -83,6 +83,7 @@ export interface T3AcpInstructionState {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
+  readonly nukoSessionInstructions?: string | undefined; // nuko:
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -92,12 +93,21 @@ export function t3AcpPromptWithInstructions(input: {
   readonly previousState?: T3AcpInstructionState;
 }): string {
   // Native slash commands must remain at the start of the prompt.
-  if (input.prompt.trimStart().startsWith("/")) return input.prompt;
+  if (input.prompt.trimStart().startsWith("/"))
+    // nuko: a Bot's rules not yet sent follow a command as its arguments; a control command
+    // (/compact with or without its preservation text, /logout, /goal) gets none, as before.
+    return input.state.nukoSessionInstructions === undefined ||
+      input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions ||
+      /^\/(compact|logout)(?:\s|$)/i.test(input.prompt.trim()) ||
+      parseGoalCommand({ text: input.prompt }) !== null
+      ? input.prompt
+      : `${input.prompt}\n\n${input.state.nukoSessionInstructions}`;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
-    input.previousState.toolExposure === input.state.toolExposure
+    input.previousState.toolExposure === input.state.toolExposure &&
+    input.previousState.nukoSessionInstructions === input.state.nukoSessionInstructions // nuko:
   ) {
     return input.prompt;
   }
@@ -116,6 +126,11 @@ export function t3AcpPromptWithInstructions(input: {
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
+    // nuko: a mode or tool change resends the rest, but the rules only when they are new.
+    ...(input.state.nukoSessionInstructions === undefined ||
+    input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions
+      ? []
+      : [input.state.nukoSessionInstructions]),
   ];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
@@ -139,8 +154,18 @@ export function t3OrchestrationPrompt(input: {
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
+  /** nuko: a Bot's rules, sent until the conversation has them. */
+  readonly nukoSessionInstructions?: string | undefined;
+  readonly nukoSessionInstructionsDelivered?: boolean;
 }): string {
-  if (!input.hasT3Mcp) return input.prompt;
+  const nukoRules =
+    (input.nukoSessionInstructionsDelivered ?? input.orchestrationDelivered)
+      ? undefined
+      : input.nukoSessionInstructions; // nuko:
+  if (!input.hasT3Mcp)
+    return nukoRules === undefined
+      ? input.prompt
+      : prependT3OrchestrationInstructions(input.prompt, nukoRules); // nuko:
   const instructions = [
     !input.orchestrationDelivered
       ? orchestrationInstructions(input.hasDeviceTools)
@@ -148,6 +173,7 @@ export function t3OrchestrationPrompt(input: {
         ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
         : undefined,
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
+    nukoRules, // nuko:
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
     ? input.prompt

@@ -519,6 +519,25 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       if (!resolvedLaunchArgs.ok) {
         return yield* protocolError(resolvedLaunchArgs.message);
       }
+      // nuko: Pi takes no system prompt over RPC. T3's extension adds a Bot's rules from this file
+      // at every agent start. Pi's --append-system-prompt would turn off its own APPEND_SYSTEM.md
+      // lookup. Pi before 1.2 skips the hook for a run an extension wakes; see the extension.
+      const sessionInstructionsPath =
+        input.nukoSessionInstructions === undefined
+          ? undefined
+          : `${(yield* provideCacheFs(
+              fileSystem
+                .makeTempDirectoryScoped({
+                  directory: host.paths.providerStatusCacheDir,
+                  prefix: "pi-session-",
+                })
+                .pipe(Effect.provideService(Scope.Scope, scope)),
+            )).replace(/\\/g, "/")}/instructions.md`;
+      let writtenSessionInstructions = input.nukoSessionInstructions;
+      if (sessionInstructionsPath !== undefined && writtenSessionInstructions !== undefined)
+        yield* provideCacheFs(
+          fileSystem.writeFileString(sessionInstructionsPath, writtenSessionInstructions),
+        );
       // A workspace handoff restarts Pi in a new cwd, but the session header still names the old one.
       const sessionHeaderNamesCwd = Effect.fnUntraced(function* (sessionFile: string) {
         const header = yield* fileSystem.stream(sessionFile).pipe(
@@ -549,6 +568,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             environment: { ...options.environment, T3CODE_THREAD_ID: input.threadId },
             mcpSession,
             extensionPath,
+            sessionInstructionsPath, // nuko:
             sessionPath,
             runtimeMode: input.runtimePolicy.runtimeMode,
           });
@@ -3522,6 +3542,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             if (!isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)) {
               return yield* protocolError("Pi turn requested for a different native session");
+            }
+            // nuko: T3's extension rereads this file at each agent start. The rules change
+            // mid-process only with 1Password access.
+            if (
+              sessionInstructionsPath !== undefined &&
+              turnInput.nukoSessionInstructions !== undefined &&
+              turnInput.nukoSessionInstructions !== writtenSessionInstructions
+            ) {
+              const staging = `${sessionInstructionsPath}.tmp`;
+              yield* fileSystem.writeFileString(staging, turnInput.nukoSessionInstructions).pipe(
+                Effect.andThen(fileSystem.rename(staging, sessionInstructionsPath)),
+                Effect.mapError((cause) =>
+                  protocolError("Could not write the Bot's rules for Pi", cause),
+                ),
+              );
+              writtenSessionInstructions = turnInput.nukoSessionInstructions;
             }
             // Fork adoption uses the orchestrator-allocated row; preserve that identity in later updates.
             const continuation =

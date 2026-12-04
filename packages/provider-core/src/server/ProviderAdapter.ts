@@ -590,6 +590,8 @@ export interface ProviderAdapterV2OpenSessionInput {
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;
+  /** nuko: the thread's Bot rules, for a provider that must know at launch whether it has them (Pi). */
+  readonly nukoSessionInstructions?: string;
 }
 
 export interface ProviderAdapterV2EnsureThreadInput {
@@ -626,6 +628,11 @@ export interface ProviderAdapterV2TurnInput {
     /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
     readonly updatedAt?: string;
   }>;
+  /**
+   * nuko: a Bot's standing rules. Adapters put them in the session's instruction channel, or in
+   * the prompt only on a conversation's first turn and after compaction.
+   */
+  readonly nukoSessionInstructions?: string;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<
