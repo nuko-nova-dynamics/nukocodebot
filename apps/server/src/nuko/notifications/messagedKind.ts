@@ -2,6 +2,7 @@ import {
   isBotChatMessage,
   nukoBotMessagePreview,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -140,6 +141,45 @@ export const nukoStoredPreview = (text: string | undefined): string | null =>
     ? null
     : nukoBotMessagePreview(text);
 
+const MAX_CONTINUATION_HOPS = 20;
+
+interface RunLookupRecords<E> {
+  readonly getThreadRecords: (
+    threadId: ThreadId,
+    fields: ReadonlyArray<"runs">,
+    filter: { readonly runIds: ReadonlyArray<RunId> },
+  ) => Effect.Effect<{ readonly runs: ReadonlyArray<OrchestrationV2Run> }, E>;
+}
+
+/**
+ * Resolves `runId` and its bounded restart-continuation ancestry by querying one run per hop
+ * (`runIds: [currentId]`) rather than loading the thread's full run history.
+ */
+export const nukoRunContinuationChain = Effect.fnUntraced(function* <E>(
+  records: RunLookupRecords<E>,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const chain: Array<OrchestrationV2Run> = [];
+  const visited = new Set<RunId>();
+  let currentId: RunId | undefined = runId;
+  while (
+    currentId !== undefined &&
+    !visited.has(currentId) &&
+    chain.length < MAX_CONTINUATION_HOPS
+  ) {
+    visited.add(currentId);
+    const loaded: { readonly runs?: ReadonlyArray<OrchestrationV2Run> } = yield* records
+      .getThreadRecords(threadId, ["runs"], { runIds: [currentId] })
+      .pipe(Effect.orElseSucceed(() => ({ runs: [] as ReadonlyArray<OrchestrationV2Run> })));
+    const run = (loaded.runs ?? []).find((candidate) => candidate.id === currentId);
+    if (run === undefined) break;
+    chain.push(run);
+    currentId = run.restartContinuationOfRunId;
+  }
+  return chain;
+});
+
 /** `nukoMessagedKind` with the start of the message the run showed Julio. */
 export const nukoMessaged = Effect.fnUntraced(function* (
   projectionStore: ProjectionStore.ProjectionStoreV2["Service"],
@@ -150,37 +190,19 @@ export const nukoMessaged = Effect.fnUntraced(function* (
   // If this run is a restart continuation, inherit its root wake message so list-only wakes stay list-only.
   let effectiveStartedBy = startedBy;
   if (startedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) !== true) {
-    const rootStartedBy = yield* projectionStore.getThreadRecords(threadId, ["runs"]).pipe(
-      Effect.flatMap(({ runs = [] }) => {
-        const visited = new Set<RunId>();
-        let current = runs.find((candidate) => candidate.id === runId);
-        let root = current;
-        while (
-          current?.restartContinuationOfRunId !== undefined &&
-          !visited.has(current.restartContinuationOfRunId) &&
-          visited.size < 20
-        ) {
-          visited.add(current.restartContinuationOfRunId);
-          const parent = runs.find(
-            (candidate) => candidate.id === current?.restartContinuationOfRunId,
-          );
-          if (parent === undefined) break;
-          root = parent;
-          current = parent;
-        }
-        if (root === undefined || root.id === runId) {
-          return Effect.succeed<OrchestrationV2ConversationMessage | undefined>(undefined);
-        }
-        return projectionStore
-          .getThreadRecords(threadId, ["messages"], {
-            messageIds: [root.userMessageId],
-          })
-          .pipe(
-            Effect.map(({ messages = [] }) => messages.find((m) => m.id === root.userMessageId)),
-          );
-      }),
-      Effect.orElseSucceed(() => undefined),
-    );
+    const chain = yield* nukoRunContinuationChain(projectionStore, threadId, runId);
+    const root = chain.at(-1);
+    const rootStartedBy =
+      root === undefined || root.id === runId
+        ? undefined
+        : yield* projectionStore
+            .getThreadRecords(threadId, ["messages"], {
+              messageIds: [root.userMessageId],
+            })
+            .pipe(
+              Effect.map(({ messages = [] }) => messages.find((m) => m.id === root.userMessageId)),
+              Effect.orElseSucceed(() => undefined),
+            );
     if (rootStartedBy?.id.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX) === true) {
       effectiveStartedBy = rootStartedBy;
     }

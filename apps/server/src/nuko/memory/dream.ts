@@ -20,7 +20,10 @@ import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
-import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
+import {
+  NUKO_LIST_ONLY_MESSAGE_PREFIX,
+  nukoRunContinuationChain,
+} from "../notifications/messagedKind.ts";
 import { isToolFreeThread } from "../promises/toolFree.ts";
 import { readBotCopyFiles } from "../standby/botFiles.ts";
 import {
@@ -648,18 +651,8 @@ const activeDreamWakeRunId = Effect.fn("Dream.activeWakeRunId")(
       .pipe(Effect.orElseSucceed(() => null));
     const activeRunId = shell?.activeRunId ?? null;
     if (activeRunId === null) return null;
-    const { runs = [] } = yield* threadsOpt.value
-      .getThreadRecords(botThreadId, ["runs"])
-      .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-    const chainIds: Array<RunId> = [];
-    const visited = new Set<RunId>();
-    let currentId: RunId | undefined = activeRunId;
-    while (currentId !== undefined && !visited.has(currentId) && chainIds.length < 20) {
-      visited.add(currentId);
-      chainIds.push(currentId);
-      const run = runs.find((candidate) => candidate.id === currentId);
-      currentId = run?.restartContinuationOfRunId;
-    }
+    const chain = yield* nukoRunContinuationChain(threadsOpt.value, botThreadId, activeRunId);
+    const chainIds = chain.length > 0 ? chain.map((run) => run.id) : [activeRunId];
     const rootRunId = chainIds.at(-1) ?? activeRunId;
     const { messages = [] } = yield* threadsOpt.value
       .getThreadRecords(botThreadId, ["messages"], {

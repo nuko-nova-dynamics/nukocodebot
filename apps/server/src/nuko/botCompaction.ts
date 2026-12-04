@@ -21,6 +21,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { IdleCompactionRecords } from "../orchestration-v2/IdleCompaction.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { nukoRunContinuationChain } from "./notifications/messagedKind.ts";
 
 // Claude Code reads text after `/compact` as instructions for its summary. The stored message
 // stays `/compact`, so every client and query that matches it exactly keeps seeing a compaction;
@@ -104,18 +105,8 @@ export const nukoGuardSendToUser = Effect.gen(function* () {
   const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
   const activeRunId = shell?.activeRunId ?? null;
   if (activeRunId === null) return { suppressUrgent: false };
-  const { runs = [] } = yield* threads
-    .getThreadRecords(threadId, ["runs"])
-    .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-  const chainIds: Array<RunId> = [];
-  const visited = new Set<RunId>();
-  let currentId: RunId | undefined = activeRunId;
-  while (currentId !== undefined && !visited.has(currentId) && chainIds.length < 20) {
-    visited.add(currentId);
-    chainIds.push(currentId);
-    const run = runs.find((candidate) => candidate.id === currentId);
-    currentId = run?.restartContinuationOfRunId;
-  }
+  const chain = yield* nukoRunContinuationChain(threads, threadId, activeRunId);
+  const chainIds = chain.length > 0 ? chain.map((run) => run.id) : [activeRunId];
   const { messages = [] } = yield* threads
     .getThreadRecords(threadId, ["messages"], { messageRunIds: chainIds, messageRoles: ["user"] })
     .pipe(Effect.orElseSucceed(() => ({ messages: [] })));
