@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import { nukoIsQuestionAnswerMessage } from "./answerMessage.ts";
-import { nukoAnswerTaken, nukoIsSteer } from "./answerTaken.ts";
+import { nukoAnswerTaken, nukoIsSteer, nukoRunPromptFate } from "./answerTaken.ts";
 
 const ENDED: ReadonlyArray<OrchestrationV2Run["status"]> = ["failed", "interrupted", "cancelled"];
 
@@ -33,9 +33,14 @@ export const nukoWithoutRefusedAnswers = Effect.fn("Nuko.withoutRefusedAnswers")
   for (const item of answers) {
     const run = runs.find((candidate) => candidate.id === item.runId);
     if (run === undefined) continue;
-    // A prompt is only history once its run ended; a steer is decided by its own item.
-    if (!nukoIsSteer(item) && !ENDED.includes(run.status)) continue;
-    if (!(yield* nukoAnswerTaken(projectionStore, threadId, item, run))) refused.add(item.id);
+    // A steer is decided by its own item.
+    if (nukoIsSteer(item)) {
+      if (!(yield* nukoAnswerTaken(projectionStore, threadId, item, run))) refused.add(item.id);
+      continue;
+    }
+    // A prompt is only history once its run ended, and a run continuing it may still carry it.
+    if (!ENDED.includes(run.status)) continue;
+    if ((yield* nukoRunPromptFate(projectionStore, threadId, run)) === "lost") refused.add(item.id);
   }
   return refused.size === 0 ? items : items.filter((item) => !refused.has(item.id));
 });

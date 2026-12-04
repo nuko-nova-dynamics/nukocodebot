@@ -21,6 +21,8 @@ interface Run {
   readonly id: string;
   readonly status: string;
   readonly activeAttempt: number | null;
+  /** The cut run this one continues (the backup model, a model switch, Resume). */
+  readonly continues?: string;
 }
 
 /** History and the records behind it: runs, their attempts and the provider turns that kept one. */
@@ -34,6 +36,9 @@ const world = (runs: ReadonlyArray<Run>, keptAttempts: ReadonlyArray<RunAttemptI
             id: RunId.make(run.id),
             status: run.status,
             activeAttemptId: run.activeAttempt === null ? null : attempt(run.id, run.activeAttempt),
+            ...(run.continues === undefined
+              ? {}
+              : { manualContinuationOfRunId: RunId.make(run.continues) }),
           })),
         attempts: runs.flatMap((run) =>
           run.activeAttempt === null
@@ -142,6 +147,37 @@ it.effect("keeps an answer the first attempt took when the restart's attempt was
     assert.deepStrictEqual(
       kept.map((item) => item.id),
       ["answer:restarted", "output:restarted", "restart:julio"],
+    );
+  }),
+);
+
+// The card followed the run that continued a cut answer turn; rebuilt history did not, and
+// the continuation's own message has no text, so the answer was lost from history.
+it.effect("keeps an answer a run continuing its cut turn carried, or may still carry", () =>
+  Effect.gen(function* () {
+    const records = world(
+      [
+        // Cut before a provider took it, then carried by the backup model's continuation.
+        { id: "run-cut", status: "failed", activeAttempt: 1 },
+        { id: "run-backup", status: "completed", activeAttempt: 1, continues: "run-cut" },
+        // Cut, and Resume is still running: it may carry the answer yet.
+        { id: "run-cut-2", status: "interrupted", activeAttempt: 1 },
+        { id: "run-resume", status: "running", activeAttempt: 1, continues: "run-cut-2" },
+        // Cut, and the run continuing it was cut too before a provider took it.
+        { id: "run-cut-3", status: "failed", activeAttempt: 1 },
+        { id: "run-cut-again", status: "failed", activeAttempt: 1, continues: "run-cut-3" },
+      ],
+      [attempt("run-backup", 1)],
+    );
+    const items = [
+      message("item-carried", "run-cut", answer("carried")),
+      message("item-waiting", "run-cut-2", answer("waiting")),
+      message("item-lost", "run-cut-3", answer("lost")),
+    ];
+    const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items);
+    assert.deepStrictEqual(
+      kept.map((item) => item.id),
+      ["item-carried", "item-waiting"],
     );
   }),
 );
