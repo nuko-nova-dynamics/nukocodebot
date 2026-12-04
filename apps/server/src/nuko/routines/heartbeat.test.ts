@@ -28,7 +28,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { NukoMaintenanceToolkit, nukoMaintenanceHandlers } from "../maintenanceStatus.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
-import { heartbeatModel } from "./heartbeat.ts";
+import { heartbeatModel, heartbeatRunText } from "./heartbeat.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
 import { RoutineToolkit, routineToolHandlers } from "./mcp.ts";
 import * as RoutineService from "./RoutineService.ts";
@@ -140,6 +140,126 @@ it.effect("a heartbeat runs from its checklist and a snapshot of the Bot's area"
       assert.include(next.initialMessage!.text, "Last heartbeat: nothing at");
     }),
   );
+});
+
+it.effect(
+  "a heartbeat surfaces open standing goals (overdue/stale) and repeated routine failures",
+  () => {
+    const world = makeRoutineWorld();
+    world.bot.botConfig = {
+      enabled: true,
+      muteChildren: false,
+      goals: [
+        {
+          id: "g-overdue",
+          text: "Ship invoice export",
+          priority: "high",
+          due: "2026-11-01",
+          state: "open",
+          setBy: "julio",
+          createdAt: "2026-10-01T00:00:00.000Z",
+          changedAt: "2026-10-01T00:00:00.000Z",
+        },
+        {
+          id: "g-done",
+          text: "Already finished goal",
+          priority: "normal",
+          state: "done",
+          setBy: "bot",
+          createdAt: "2026-10-01T00:00:00.000Z",
+          changedAt: "2026-10-02T00:00:00.000Z",
+        },
+      ],
+    };
+    return run(
+      world,
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-03T12:00:00.000Z"));
+        const { routines } = yield* services;
+        const flaky = yield* routines.save(
+          { botThreadId: botId, title: "Flaky feed", prompt: "Check feed." },
+          { kind: "user" },
+        );
+        yield* runOnce(world, flaky.task.id, "Feed timeout", "failed");
+        yield* runOnce(world, flaky.task.id, "Feed timeout", "failed");
+
+        const heartbeat = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "bot" },
+        );
+        const launch = yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
+        const text = launch.initialMessage!.text;
+        assert.include(text, "- Standing goals (open):");
+        assert.include(
+          text,
+          '"Ship invoice export" (high priority; overdue, due 2026-11-01; no update in 63 days)',
+        );
+        assert.notInclude(text, "Already finished goal");
+        assert.include(text, '"Flaky feed": failed at');
+        assert.include(text, "(2 identical failures in a row)");
+      }),
+    );
+  },
+);
+
+it("uses the local calendar day for due dates and ranks overdue or stale goals ahead of the display cap", () => {
+  // 2026-12-04T01:00:00Z is still 2026-12-03 in UTC-5 (e.g. Miami at 8 p.m.).
+  const goals = [
+    ...Array.from({ length: 10 }, (_, index) => ({
+      id: `hi-${index}`,
+      text: `Future high goal ${index + 1}`,
+      state: "open" as const,
+      priority: "high" as const,
+      setBy: "julio" as const,
+      due: "2026-12-20",
+      createdAt: "2026-12-03T10:00:00.000Z",
+      changedAt: "2026-12-03T10:00:00.000Z",
+    })),
+    {
+      id: "due-today-local",
+      text: "Due tonight local time",
+      state: "open" as const,
+      priority: "normal" as const,
+      setBy: "julio" as const,
+      due: "2026-12-03",
+      createdAt: "2026-12-03T10:00:00.000Z",
+      changedAt: "2026-12-03T10:00:00.000Z",
+    },
+    {
+      id: "overdue-normal",
+      text: "Overdue normal goal",
+      state: "open" as const,
+      priority: "normal" as const,
+      setBy: "julio" as const,
+      due: "2026-12-01",
+      createdAt: "2026-12-01T10:00:00.000Z",
+      changedAt: "2026-12-03T10:00:00.000Z",
+    },
+    {
+      id: "stale-normal",
+      text: "Stale normal goal",
+      state: "open" as const,
+      priority: "normal" as const,
+      setBy: "julio" as const,
+      createdAt: "2026-11-20T10:00:00.000Z",
+      changedAt: "2026-11-20T10:00:00.000Z",
+    },
+  ];
+  const text = heartbeatRunText({
+    at: "2026-12-04T01:00:00.000Z",
+    today: "2026-12-03",
+    openWork: [],
+    openWorkHidden: 0,
+    goals,
+    projects: [],
+    routines: [],
+    lastHeartbeat: null,
+    nuko: null,
+  });
+  assert.include(text, '"Overdue normal goal" (overdue, due 2026-12-01)');
+  assert.include(text, '"Stale normal goal" (no update in 13 days)');
+  assert.notInclude(text, '"Due tonight local time" (overdue');
+  assert.include(text, "and 3 more");
 });
 
 it.effect("a heartbeat's finding waits on Julio's list unless it says he is needed now", () => {
