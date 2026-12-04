@@ -31,7 +31,12 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
-import { nukoAnswerTaken, nukoIsSteer } from "./answerTaken.ts";
+import {
+  NUKO_ACTIVE_RUN_STATUSES,
+  nukoAnswerTaken,
+  nukoIsSteer,
+  nukoRunPromptFate,
+} from "./answerTaken.ts";
 import { nukoStopRequestedSince } from "./stopHeld.ts";
 import { NukoBotChat, type NukoStoredQuestion } from "./BotChatService.ts";
 
@@ -46,15 +51,6 @@ const SCAN_EVERY_MS = 30_000;
 const LOOK_SPACING_MS = 250;
 /** A card whose asking turn is unknown is drawn above the composer after this long. */
 const PLACE_WITHOUT_RUN_AFTER_MS = 2 * 60_000;
-/** A continuation starts while the cut run is the latest that ran, so it is among the newest. */
-const CONTINUATION_SCAN = 50;
-
-const ACTIVE: ReadonlyArray<OrchestrationV2Run["status"]> = [
-  "preparing",
-  "starting",
-  "running",
-  "waiting",
-];
 
 const quote = (text: string) =>
   text
@@ -147,37 +143,15 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
-    return yield* seeRun(threadId, run, new Set([run.id]));
+    return yield* seeRun(threadId, run);
   });
 
-  /**
-   * Whether a started run carried the answer to the Bot. Only an ended run says: a provider can
-   * still drop a prompt it reported taking until the turn ends (Codex, on Stop).
-   */
-  const seeRun = Effect.fnUntraced(function* (
-    threadId: ThreadId,
-    run: OrchestrationV2Run,
-    followed: ReadonlySet<string>,
-  ): Effect.fn.Return<Seen, ProjectionStore.ProjectionStoreV2Error> {
-    if (run.status === "queued" || ACTIVE.includes(run.status)) {
-      return { kind: "starting" } satisfies Seen;
-    }
-    if (run.status === "completed") return { kind: "delivered" } satisfies Seen;
-    if (yield* nukoAnswerTaken(projections, threadId, undefined, run)) {
-      return { kind: "delivered" } satisfies Seen;
-    }
-    // A cut turn can go on in a run that continues it (the backup model, a model switch, Resume),
-    // which sends the prompt the provider never took.
-    if (run.status === "failed" || run.status === "interrupted") {
-      const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
-        latestRunLimit: CONTINUATION_SCAN,
-      });
-      const next = runs.find((candidate) => candidate.manualContinuationOfRunId === run.id);
-      if (next !== undefined && !followed.has(next.id)) {
-        return yield* seeRun(threadId, next, new Set([...followed, next.id]));
-      }
-    }
-    return { kind: "dead" } satisfies Seen;
+  /** Whether a started run, or a run continuing it, carried the answer to the Bot. */
+  const seeRun = Effect.fnUntraced(function* (threadId: ThreadId, run: OrchestrationV2Run) {
+    const fate = yield* nukoRunPromptFate(projections, threadId, run);
+    return {
+      kind: fate === "taken" ? "delivered" : fate === "waiting" ? "starting" : "dead",
+    } satisfies Seen;
   });
 
   const send = (question: NukoStoredQuestion, answer: NukoBotQuestionAnswer) => {
@@ -201,12 +175,12 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   /** The Bot's running turn, if any, and the turn that ran last. */
   const turns = Effect.fn("Nuko.questionDelivery.turns")(function* (threadId: ThreadId) {
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
-      runStatuses: ACTIVE,
+      runStatuses: NUKO_ACTIVE_RUN_STATUSES,
       includeLatestExecutedRun: true,
     });
     const latest = latestExecutedRun(runs);
     return {
-      busy: runs.some((run) => ACTIVE.includes(run.status)),
+      busy: runs.some((run) => NUKO_ACTIVE_RUN_STATUSES.includes(run.status)),
       latest,
       // Restart recovery runs the cut turn first; an answer started before it would make the
       // continuation see a newer turn and skip the cut work.
@@ -334,7 +308,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return event?.kind === "question" && event.questionId === question.questionId;
     });
     if (drawn) return yield* chat.delivery.place(question, "timeline");
-    if (run === undefined || (run.status !== "queued" && !ACTIVE.includes(run.status))) {
+    if (
+      run === undefined ||
+      (run.status !== "queued" && !NUKO_ACTIVE_RUN_STATUSES.includes(run.status))
+    ) {
       yield* chat.delivery.place(question, "composer");
     }
   });

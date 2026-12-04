@@ -1637,6 +1637,7 @@ export const layer: Layer.Layer<
                   projectionStore,
                   input.threadId,
                   yield* projectionStore.getTurnStartHistory(input.threadId, [...missedRunIds]),
+                  { sameSession: true },
                 )).filter((item) => item.runId !== null && missedRunIds.has(item.runId)); // nuko:
           const missedItems = missedHistory.filter(
             (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
