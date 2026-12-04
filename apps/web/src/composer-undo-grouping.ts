@@ -1,6 +1,6 @@
 import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import type { Transaction } from "@tiptap/pm/state";
-import { ReplaceStep } from "@tiptap/pm/transform";
+import { DocAttrStep, ReplaceStep } from "@tiptap/pm/transform";
 
 // Whole-draft rewrites make all edits adjacent; explicit boundaries keep change kinds separate.
 export const COMPOSER_UNDO_GROUP_DELAY = 1000;
@@ -33,6 +33,7 @@ function changeKindOf(tr: Transaction): ComposerChangeKind | null {
   if (tr.getMeta("composition") != null || tr.getMeta(COMPOSITION_REPLACE_META)) return "insert";
   let kind: ComposerChangeKind | null = null;
   for (const step of tr.steps) {
+    if (step instanceof DocAttrStep) continue;
     if (!(step instanceof ReplaceStep)) return "other";
     const inserts = step.slice.size > 0;
     const deletes = step.to > step.from;
