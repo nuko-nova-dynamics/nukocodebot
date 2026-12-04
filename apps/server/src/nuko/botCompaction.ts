@@ -95,12 +95,13 @@ export const isServerPreCompactionFlushMessage = (message: {
 
 /**
  * Blocks `send_to_user` during a server-attested pre-compaction flush turn (including continuations),
- * and downgrades `urgent` to list-only during a nightly dream wake turn.
+ * and downgrades `urgent` to list-only during a nightly dream wake turn. Both happen only on a Bot's
+ * own thread, so any other caller's message goes out without reading its thread.
  */
 export const nukoGuardSendToUser = Effect.gen(function* () {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const threadId = scope.thread?.threadId;
-  if (threadId === undefined) return { suppressUrgent: false };
+  if (threadId === undefined || scope.thread?.bot !== true) return { suppressUrgent: false };
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
   const activeRunId = shell?.activeRunId ?? null;

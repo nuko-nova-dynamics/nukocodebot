@@ -939,11 +939,10 @@ export const isMorningBriefRun = (sql: SqlClient.SqlClient, threadId: string) =>
   sql<{ brief: number }>`
     SELECT 1 AS brief
     FROM nuko_routine_runs o
-    JOIN nuko_routines r ON r.task_id = o.task_id
     WHERE o.thread_id = ${threadId}
-      AND (r.kind = 'dream'
-        OR EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id)
-        OR EXISTS (SELECT 1 FROM nuko_voice_check v WHERE v.task_id = o.task_id))
+      AND (EXISTS (SELECT 1 FROM nuko_morning_brief b WHERE b.task_id = o.task_id)
+        OR EXISTS (SELECT 1 FROM nuko_voice_check v WHERE v.task_id = o.task_id)
+        OR EXISTS (SELECT 1 FROM nuko_routines r WHERE r.task_id = o.task_id AND r.kind = 'dream'))
     LIMIT 1
   `.pipe(Effect.map((rows) => rows.length > 0));
 

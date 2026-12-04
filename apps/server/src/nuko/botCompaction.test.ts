@@ -547,4 +547,20 @@ describe("Nuko Bot compaction", () => {
       yield* nukoGuardSendToUser.pipe(Effect.provide(Layer.merge(scopeLayer, normalThreadsLayer)));
     }),
   );
+
+  // nuko: regression: the guard read every caller's thread, so send_to_user on a thread that is
+  // not a Bot failed wherever those reads could not run.
+  it.effect("leaves send_to_user on a thread that is not a Bot without reading it", () =>
+    Effect.gen(function* () {
+      const scopeLayer = Layer.succeed(McpInvocationContext.McpInvocationContext, {
+        thread: { threadId },
+      } as never);
+      // Answers nothing, so any read fails the test.
+      const unreadThreadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({});
+      const allowed = yield* nukoGuardSendToUser.pipe(
+        Effect.provide(Layer.merge(scopeLayer, unreadThreadsLayer)),
+      );
+      expect(allowed).toEqual({ suppressUrgent: false });
+    }),
+  );
 });
