@@ -229,17 +229,23 @@ export const nukoMachineMcpServers = Effect.fn("Nuko.machineMcpServers")(functio
 ) {
   const path = yield* Path.Path;
   const servers = new Map<string, NukoMachineMcpServer>();
-  const seen = new Map<string, string>();
+  // Each listed name's config, so the same server found twice is listed once.
+  const shapes = new Map<string, string>();
   for (const found of yield* findAll(places)) {
     if (isNukoServer(found.name.replace(/^plugin:[^:]+:/u, ""))) continue;
     const shape = shapeOf(found);
+    const sameServer = [...shapes].some(
+      ([listed, other]) =>
+        other === shape && (listed === found.name || listed.startsWith(`${found.name}@`)),
+    );
+    if (sameServer) continue;
     let name = found.name;
-    if (seen.has(name)) {
-      if (seen.get(name) === shape) continue;
-      name = `${found.name}@${suffixOf(found.source, path)}`;
-      if (servers.has(name)) continue;
+    if (shapes.has(name)) {
+      const alias = `${found.name}@${suffixOf(found.source, path)}`;
+      name = alias;
+      for (let count = 2; shapes.has(name); count++) name = `${alias}-${count}`;
     }
-    seen.set(found.name, seen.get(found.name) ?? shape);
+    shapes.set(name, shape);
     const base = {
       name,
       source: found.source,

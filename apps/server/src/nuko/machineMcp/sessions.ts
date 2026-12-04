@@ -40,6 +40,8 @@ export class NukoMachineMcpError extends Error {
 
 interface Session {
   readonly key: string;
+  /** An HTTP server's URL, which its OAuth sign-in belongs to. */
+  readonly url: string | undefined;
   readonly client: Client;
   readonly stderr: string[];
   tools: ReadonlyArray<Tool>;
@@ -224,7 +226,7 @@ export class NukoMachineMcpPool {
       );
     const url = server.transport.url;
     try {
-      return await nukoStartMcpSignIn(store, url, () => this.signedInNow(server.name), {
+      return await nukoStartMcpSignIn(store, url, () => this.signedInNow(server.name, url), {
         sse: server.sse === true,
       });
     } catch (error) {
@@ -254,13 +256,17 @@ export class NukoMachineMcpPool {
         ),
       );
     }
-    this.signedInNow(server.name);
+    this.signedInNow(server.name, server.transport.url);
   }
 
-  private signedInNow(name: string) {
+  /** A new sign-in replaces the grant for its URL, so every session on that URL starts again. */
+  private signedInNow(name: string, url: string) {
     this.lastFailure.delete(name);
-    const live = this.sessions.get(name);
-    if (live !== undefined) this.evict(name, live);
+    for (const [other, live] of this.sessions) {
+      if (other !== name && live.url !== url) continue;
+      this.lastFailure.delete(other);
+      this.evict(other, live);
+    }
   }
 
   async tools(server: NukoMachineMcpServer, signal?: AbortSignal) {
@@ -402,6 +408,7 @@ export class NukoMachineMcpPool {
     const client = new Client({ name: "nuko-bot", version: "1.0.0" });
     const session: Session = {
       key,
+      url: server.transport.type === "http" ? server.transport.url : undefined,
       client,
       stderr,
       tools: [],

@@ -15,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../../config.ts";
+import { nukoWithoutBotImageBytes } from "./storedImage.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -180,4 +181,28 @@ it.layer(layer)("a Bot's screenshot in its thread", (it) => {
       }
     }),
   );
+});
+
+it("keeps an MCP tool's non-image data in the thread and strips only its image blocks", () => {
+  const bytes = "A".repeat(200);
+  const item = {
+    type: "dynamic_tool",
+    toolName: "mcp__t3-code__t3_bot_mcp_call",
+    output: {
+      structuredContent: { content: [{ type: "text", text: "ok" }], data: bytes },
+      content: [{ type: "image", data: bytes, mimeType: "image/png" }],
+    },
+  } as unknown as OrchestrationV2TurnItem;
+  const stored = nukoWithoutBotImageBytes(item) as unknown as {
+    output: {
+      structuredContent: { data: string };
+      content: ReadonlyArray<Record<string, unknown>>;
+    };
+  };
+  assert.strictEqual(stored.output.structuredContent.data, bytes);
+  assert.deepStrictEqual(stored.output.content[0], {
+    type: "image",
+    mimeType: "image/png",
+    sizeBytes: 150,
+  });
 });

@@ -12,12 +12,14 @@ import { nukoMachineMcpServers } from "./discovery.ts";
 
 const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-mcp-home-"));
 const project = NodePath.join(home, "code", "shop");
+const otherShop = NodePath.join(home, "clients", "shop");
 const write = (relative: string, value: unknown) => {
   const path = NodePath.join(home, relative);
   NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
   NodeFS.writeFileSync(path, typeof value === "string" ? value : JSON.stringify(value));
 };
 NodeFS.mkdirSync(project, { recursive: true });
+NodeFS.mkdirSync(otherShop, { recursive: true });
 
 write(".claude.json", {
   mcpServers: {
@@ -32,6 +34,7 @@ write(".claude.json", {
   },
   projects: {
     [project]: { mcpServers: { linear: { command: "linear-local" }, db: { command: "db-mcp" } } },
+    [otherShop]: { mcpServers: { linear: { command: "linear-other" } } },
     [NodePath.join(home, "gone")]: { mcpServers: { stale: { command: "x" } } },
   },
 });
@@ -112,6 +115,7 @@ it.effect(
           "iphone-use",
           "linear",
           "linear@shop",
+          "linear@shop-2",
           "notes",
           "plugin:cdx:computer-use",
           "plugin:cdx:desktop-cua",
