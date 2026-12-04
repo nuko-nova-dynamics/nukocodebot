@@ -982,6 +982,17 @@ export function collectAttestedTargets(
       tryAddUrlHost(match, urlTargets, "normal");
       return " ";
     });
+    // Also scrub single-slash scheme URLs (e.g. `https:/safe.example/evil.example`) before email/token scans.
+    scrubbed = scrubbed.replace(
+      /(?<=^|[\s"'<>(])([a-zA-Z][a-zA-Z0-9+-]+):[/\\]+([^\s"'<>`]+)/gu,
+      (_match, scheme: string, rest: string) => {
+        const lowerScheme = scheme.toLowerCase();
+        if (lowerScheme !== "file") {
+          tryAddUrlHost(`${lowerScheme}://${rest}`, urlTargets, "normal");
+        }
+        return " ";
+      },
+    );
     for (const target of urlTargets.values()) {
       attested.add(target.value);
     }
@@ -1004,10 +1015,13 @@ export function collectAttestedTargets(
       return " ";
     });
 
-    for (const rawToken of scrubbed.split(/[\s"'<>(){},;!?/]+/u)) {
-      const trimmed = rawToken.replace(/^[.,;:!?[\]]+|[.,;:!?[\]]+$/gu, "");
-      if (trimmed === "" || trimmed.length > MAX_DNS_HOST_LENGTH + 6) continue;
-      const lower = trimmed.toLowerCase();
+    for (const rawToken of scrubbed.split(/[\s"'<>(){},;!]+/u)) {
+      const trimmed = rawToken.replace(/^[.,;!?[\]]+|[.,;:!?[\]]+$/gu, "");
+      if (trimmed === "" || trimmed.startsWith("/")) continue;
+      // Schemeless URLs (`safe.example/evil.example`, `safe.example?evil.example`) attest only their host segment.
+      const hostSegment = trimmed.split(/[/?#]/u, 1)[0] ?? "";
+      if (hostSegment === "" || hostSegment.length > MAX_DNS_HOST_LENGTH + 6) continue;
+      const lower = hostSegment.toLowerCase();
       if (lower.includes(":") && !/^[a-z0-9.-]+:\d+$/u.test(lower)) {
         const canonical = canonicalIpv6(lower);
         if (canonical !== undefined && isValidHostLike(canonical)) attested.add(canonical);

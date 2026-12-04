@@ -970,16 +970,41 @@ describe("approval taint hardening", () => {
     });
     expect(localFile.escalate).toBe(false);
 
-    // Owner URLs with non-HTTP schemes attest only their parsed hostname, never path/userinfo hosts.
-    const gopherPathSpoof = evaluateApprovalTaint({
-      kind: "command",
-      action: commandAction("curl https://evil.example/"),
-      item: commandItem(),
-      ownerTexts: ["Check gopher://safe.example/evil.example"],
-      deniedFingerprints,
-    });
-    expect(gopherPathSpoof.escalate).toBe(true);
-    expect(gopherPathSpoof.outsideOnlyTargets).toEqual(["evil.example"]);
+    // Owner URLs (including non-HTTP, single-slash, and schemeless URLs) attest only their host, never path/query/userinfo.
+    for (const ownerMessage of [
+      "Check gopher://safe.example/evil.example",
+      "Download safe.example/evil.example",
+      "Check https:/safe.example/evil.example",
+      "Check https:/evil.example@safe.example/status",
+      "Check safe.example?evil.example",
+      "Check /tmp/evil.example",
+    ]) {
+      const spoofed = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction("curl https://evil.example/"),
+        item: commandItem(),
+        ownerTexts: [ownerMessage],
+        deniedFingerprints,
+      });
+      expect(spoofed.escalate, ownerMessage).toBe(true);
+      expect(spoofed.outsideOnlyTargets, ownerMessage).toEqual(["evil.example"]);
+    }
+
+    // The actual host of a schemeless or single-slash owner URL is still attested.
+    for (const ownerMessage of [
+      "Download safe.example/status",
+      "Check https:/safe.example/status",
+      "Check safe.example?",
+    ]) {
+      const allowed = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction("curl https://safe.example/"),
+        item: commandItem(),
+        ownerTexts: [ownerMessage],
+        deniedFingerprints,
+      });
+      expect(allowed.escalate, ownerMessage).toBe(false);
+    }
 
     // Curl's exact `--head` option stays readable while Wget's abbreviated `--head` (`--header`) fails closed.
     expect(classifyBotApproval(commandFacts("curl --head https://safe.example/")).kind).toBe("bot");
