@@ -489,6 +489,112 @@ it.effect("keeps a message Julio held when a card's answer continues on the back
   }).pipe(Effect.provide(layerTest)),
 );
 
+// A Codex review found the backup's queue release started another card's answer that Julio held
+// with Stop, after Send again started one card alone and its turn failed over.
+it.effect(
+  "keeps another card's answer Julio held with Stop when a sent-again card fails over",
+  () =>
+    Effect.gen(function* () {
+      const { orchestrator, projections, threadId, end, state } = yield* setup(
+        "thread:backup-stop",
+        backup,
+      );
+      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+        Effect.provide(registry({ signedIn: false })),
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`wake:${threadId}`),
+        threadId,
+        messageId: MessageId.make(`wake:${threadId}`),
+        text: "A worker finished.",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "system",
+        creationSource: "server",
+      });
+      const active = (yield* state).runs.at(-1)!;
+      const queueAnswer = (questionId: string) =>
+        Effect.gen(function* () {
+          const id = nukoQuestionAnswerMessageId(questionId, 0);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(id),
+            threadId,
+            messageId: id,
+            text: questionId,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            explicitQueue: true,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          return (yield* state).runs.find((run) => run.userMessageId === id)!;
+        });
+      const first = yield* queueAnswer("question-a");
+      const second = yield* queueAnswer("question-b");
+      // Julio presses Stop on the busy turn: it records his Stop and holds both answers.
+      const events = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make(`stop:${active.id}`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`stop:${active.id}`),
+              type: "run_interrupt_request",
+              threadId,
+              runId: active.id,
+              nodeId: active.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 3,
+              status: "completed",
+              title: "Interrupt requested",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              message: "Stopped by user",
+            },
+          },
+          ...[first, second].map((run) => ({
+            id: EventId.make(`hold:${run.id}`),
+            type: "run.updated" as const,
+            threadId,
+            occurredAt: now,
+            payload: { ...run, queueHeld: true },
+          })),
+        ],
+      });
+      yield* end("completed", "provider_error", active.id);
+      // Send again on the first card alone starts its held run; its main provider fails.
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make(`start:${first.id}`),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...first, queueHeld: false, status: "running" },
+          },
+        ],
+      });
+      const failed = yield* end("failed", "provider_error", first.id);
+      yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+      const retry = (yield* state).runs.find((run) => run.manualContinuationOfRunId === failed.id)!;
+      yield* end("completed", "provider_error", retry.id);
+      yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
+      const heldNow = (yield* state).runs.find((run) => run.id === second.id)!;
+      assert.strictEqual(heldNow.status, "queued");
+      assert.isTrue(heldNow.queueHeld);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("keeps another agent's message in the chat when its turn continues on the backup", () =>
   Effect.gen(function* () {
     const { orchestrator, projections, threadId, end, state } = yield* setup(
