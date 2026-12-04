@@ -163,5 +163,19 @@ export const layer = McpToolAccess.toLayer(BotToolkit, {
       return { watches };
     }),
   ),
+  t3_bot_watch_batch: McpToolAccess.actsAsCaller(({ workers }) =>
+    Effect.gen(function* () {
+      const { bots, threadId, environmentId } = yield* callerBot;
+      return yield* bots
+        .watchBatch(
+          threadId,
+          workers.map((worker) => ({
+            threadId: worker.threadId,
+            environmentId: worker.environmentId ?? environmentId,
+          })),
+        )
+        .pipe(Effect.mapError(botFailure));
+    }),
+  ),
   ...nukoBotHandlers, // nuko:
 });
