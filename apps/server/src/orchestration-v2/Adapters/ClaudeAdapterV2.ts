@@ -5925,6 +5925,8 @@ interface ActiveClaudeTurnContext {
   // nuko: the prompt was echoed by a frame that does not name the turn's opener; the turn's first
   // root frame decides whether this run's own message opened it.
   nukoOpenerPending: boolean;
+  // nuko: the process (query) the turn was attached to.
+  nukoQuery?: ClaudeAgentSdkQuerySession;
   readonly heldRootFrames: Array<SDKMessage>;
   // Steers Claude has not started or echoed yet, by prompt uuid. Claude holds
   // a steer behind a running foreground tool call without saying so, and Stop
@@ -6889,42 +6891,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             );
           });
         // nuko: Claude works on a turn no run handed it (a wake), or has ended it.
-        // The query (CLI process) working on each such turn: a replacement query can resume the
-        // native thread while the old process's exit is still being confirmed.
-        const nukoOwnTurnQuery = new Map<string, ClaudeAgentSdkQuerySession>();
+        // The processes (queries) working on such a turn, by native thread: a replacement process
+        // can resume the thread while the old one still works. The hold ends once every one has
+        // ended its turn or exited.
+        const nukoOwnTurnQueries = new Map<string, Set<ClaudeAgentSdkQuerySession>>();
         const nukoOwnTurn = (
           nativeThreadId: string,
           working: boolean,
-          query?: ClaudeAgentSdkQuerySession,
+          query: ClaudeAgentSdkQuerySession,
         ) =>
-          Ref.get(queryContext).pipe(
-            Effect.flatMap((live) => {
-              const owner = nukoOwnTurnQuery.get(nativeThreadId);
-              if (working) {
-                const by = query ?? live?.query;
-                if (by !== undefined) nukoOwnTurnQuery.set(nativeThreadId, by);
-              } else {
-                // Another process's turn ending says nothing about this process's wake.
-                if (query !== undefined && owner !== undefined && owner !== query) {
-                  return Effect.void;
-                }
-                nukoOwnTurnQuery.delete(nativeThreadId);
-              }
-              return Ref.get(lastTurnRouteByNativeThread);
-            }),
-            Effect.flatMap((routes) => {
-              if (routes === undefined) return Effect.void;
-              const route = routes.get(nativeThreadId);
-              return route === undefined
-                ? Effect.void
-                : nukoProviderOwnTurn(
-                    input.providerSessionId,
-                    route.threadId,
-                    route.providerThreadId,
-                    working,
-                  );
-            }),
-          );
+          Effect.suspend(() => {
+            const queries = nukoOwnTurnQueries.get(nativeThreadId) ?? new Set();
+            if (working) {
+              queries.add(query);
+              nukoOwnTurnQueries.set(nativeThreadId, queries);
+            } else {
+              if (!queries.delete(query) || queries.size > 0) return Effect.void;
+              nukoOwnTurnQueries.delete(nativeThreadId);
+            }
+            return Ref.get(lastTurnRouteByNativeThread).pipe(
+              Effect.flatMap((routes) => {
+                const route = routes.get(nativeThreadId);
+                return route === undefined
+                  ? Effect.void
+                  : nukoProviderOwnTurn(
+                      input.providerSessionId,
+                      route.threadId,
+                      route.providerThreadId,
+                      working,
+                    );
+              }),
+            );
+          });
         const pendingBackgroundTasksByNativeThread = yield* Ref.make(
           new Map<string, Map<string, OrchestrationV2PendingBackgroundTask>>(),
         );
@@ -10663,15 +10661,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
-          // nuko: Claude's own end of this native turn ends a wake it folded the prompt into, when
-          // the turn ran on the process that owns the wake.
+          // nuko: Claude's own end of this native turn ends a wake its process folded the prompt
+          // into; another process's wake goes on.
           if (input.providerEnded) {
-            const live = yield* Ref.get(queryContext);
-            yield* nukoOwnTurn(
-              input.context.nativeThreadId,
-              false,
-              live?.lastTurn === input.context ? live.query : undefined,
-            );
+            if (input.context.nukoQuery !== undefined)
+              yield* nukoOwnTurn(input.context.nativeThreadId, false, input.context.nukoQuery);
           } else if (input.nukoRanNothing) yield* nukoNoTurnRan(input.context.input);
           if ((yield* Ref.get(activeTurn))?.providerTurnId === input.context.providerTurnId) {
             yield* reportStartupPhase(undefined);
@@ -13772,7 +13766,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           context: ActiveClaudeTurnContext,
           liveQuery: ClaudeLiveQueryContext,
         ) =>
-          nukoOwnTurnQuery.get(liveQuery.nativeThreadId) === liveQuery.query
+          nukoOwnTurnQueries.get(liveQuery.nativeThreadId)?.has(liveQuery.query) === true
             ? Effect.void
             : nukoProviderStartedRun(context.input.threadId, context.input.runId);
 
@@ -15180,6 +15174,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 } else {
                   yield* endSubagentsOfReplacedQuery(context);
                 }
+                // nuko: the process's own turn ends with the process, once its exit is proven.
+                const exited =
+                  querySession.nukoProcessExited ??
+                  (exit._tag === "Success" || claudeProcessExitFailure(exit.cause) !== undefined
+                    ? Effect.void
+                    : Effect.never);
+                yield* exited.pipe(
+                  Effect.andThen(nukoOwnTurn(context.nativeThreadId, false, querySession)),
+                  Effect.forkIn(sessionScope),
+                );
               }),
             ),
             Effect.ensuring(Deferred.succeed(closed, undefined)),
@@ -15411,6 +15415,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   return [false, current];
                 }
                 querySession.lastTurn = context;
+                context.nukoQuery = querySession.query; // nuko:
                 return [true, current];
               });
               if (!attached) {
