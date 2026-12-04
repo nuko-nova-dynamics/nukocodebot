@@ -21765,11 +21765,12 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
-  // nuko: regression: the wake mark of a Claude process whose exit was still being confirmed
-  // blocked the opener of the turn its replacement ran, so Julio's run stayed unattested.
-  it.effect(
-    "credits a run a replacement process opened while the old one's exit was unconfirmed",
-    () =>
+  // nuko: regressions: the wake mark of a Claude process whose exit was still being confirmed
+  // blocked the opener of the turn its replacement ran, so Julio's run stayed unattested; and the
+  // end of that turn ended the old process's wake, so the run went live while it might still work.
+  it.effect.each([false, true])(
+    "credits a run a replacement process opened while the old one's exit was unconfirmed, its turn ended first: %s",
+    (endedFirst) =>
       Effect.gen(function* () {
         const changes = yield* makeChangeSignal;
         const fileSystem = yield* FileSystem.FileSystem;
@@ -21935,6 +21936,21 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         );
 
         assert.isNull(nukoCallRun(threadId, nukoCallArrival(), julio.runId), "the old wake works");
+        if (endedFirst) {
+          yield* Queue.offer(
+            processQueues[1]!,
+            makeResultFrame({
+              uuid: "00000000-0000-4000-8000-000000003504",
+              result: "Created it.",
+            }),
+          );
+          yield* changes.until(() => terminals().length === 2);
+          assert.isNull(
+            nukoCallRun(threadId, nukoCallArrival(), julio.runId),
+            "the old process may still work on its wake",
+          );
+          return;
+        }
         // The old process's exit is confirmed; its wake ended with it.
         yield* Deferred.succeed(exited, undefined);
         yield* changes.until(
