@@ -137,17 +137,21 @@ describe("tools that act only in a turn Julio's own message started", () => {
   );
 
   // A wake the server dispatched is the agent's message, so Julio's steer into it is not his turn.
-  it.effect("refuses each of them in a wake Julio steered", () =>
-    Effect.gen(function* () {
-      for (const change of [
-        nukoBotGoalsUpdateAction({ action: "update", goalId: "g1", text: "Ship v3" }),
-        nukoBotProjectsUpdateAction({ action: "remove", projectId: ProjectId.make("project:web") }),
-        nukoBotNotificationsAction({ message: "list" }),
-      ]) {
+  it.effect("refuses each of them in a wake Julio steered", () => {
+    const refusedInWake = <A, E, R>(change: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
         const steered = world("notification");
         yield* Effect.flip(steered.run(change));
         assert.lengthOf(steered.orchestration.dispatched, 0);
-      }
-    }),
-  );
+      });
+    return Effect.gen(function* () {
+      yield* refusedInWake(
+        nukoBotGoalsUpdateAction({ action: "update", goalId: "g1", text: "Ship v3" }),
+      );
+      yield* refusedInWake(
+        nukoBotProjectsUpdateAction({ action: "remove", projectId: ProjectId.make("project:web") }),
+      );
+      yield* refusedInWake(nukoBotNotificationsAction({ message: "list" }));
+    });
+  });
 });
