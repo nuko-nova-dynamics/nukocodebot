@@ -90,6 +90,10 @@ const NoteWrite = Tool.make("t3_bot_note_write", {
       description: "One line for the index: what is in it and when to read it.",
     }),
     body: BotNoteWriteFields.body.annotate({ description: "The whole Markdown note." }),
+    until: BotNoteWriteFields.until.annotate({
+      description:
+        "Optional YYYY-MM-DD date when this temporary note expires; omit to keep existing expiry or pass null to clear it.",
+    }),
   }),
   success: Saved,
 })

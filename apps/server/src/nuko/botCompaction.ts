@@ -13,6 +13,8 @@ export const NUKO_BOT_COMPACTION_INSTRUCTIONS = `This chat belongs to a Bot that
 - Approvals waiting on Julio, and what each one is for.
 - Every commitment you made to Julio, such as "I'll tell you when it finishes".
 - What Julio last asked for, in his words.
+- Exact identifiers still needed (PR numbers, commit SHAs, branch names, file paths, URLs).
+- Uncertain claims or working hypotheses under "## Unverified / Working Hypotheses" as "UNVERIFIED: <claim> (basis: <basis>)" (never state them as fact).
 Drop tool output and worker text that is already saved in notes or memory; keep only what you concluded from it.`;
 
 /** Claude Code takes the instructions as one prompt; keep it well under a screen of text. */

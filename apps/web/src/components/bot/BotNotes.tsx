@@ -191,6 +191,7 @@ function NoteEditor(props: {
           title: trimmedTitle,
           summary: summary.trim(),
           body: contents,
+          ...(props.note?.until === undefined ? {} : { until: props.note.until }),
         },
       }),
       gt`An error occurred.`,
@@ -322,6 +323,7 @@ function NoteDialog(props: {
   threadRef: ScopedThreadRef;
   open: OpenNote | null;
   notes: ReadonlyArray<BotNoteSummary>;
+  takenNoteSlugs?: ReadonlyArray<string> | undefined;
   canWrite: boolean;
   onClose: () => void;
 }) {
@@ -350,7 +352,9 @@ function NoteDialog(props: {
             key={open.kind === "note" ? `${open.slug}:${note.dataUpdatedAt}` : "new"}
             threadRef={props.threadRef}
             note={open.kind === "note" ? note.data : null}
-            takenSlugs={new Set(props.notes.map((entry) => entry.slug))}
+            takenSlugs={
+              new Set([...props.notes.map((entry) => entry.slug), ...(props.takenNoteSlugs ?? [])])
+            }
             canWrite={props.canWrite}
             onClose={props.onClose}
           />
@@ -433,6 +437,7 @@ function BotFiles(props: {
         threadRef={props.threadRef}
         open={open}
         notes={props.files.notes}
+        takenNoteSlugs={props.files.takenNoteSlugs}
         canWrite={props.canWrite}
         onClose={() => setOpen(null)}
       />

@@ -5399,3 +5399,49 @@ it.each([
     [],
   );
 });
+
+it("the recalled-memory cases need a renewal search and both terms, not their wording", () => {
+  const cases = NodeFS.readFileSync(new URL("./cases/nuko.ndjson", import.meta.url), "utf8")
+    .split("\n")
+    .filter((line) => line.includes("nukoRecalled"))
+    .map((line) => decodeDeviceCase(line));
+  const caseOf = (id: string) => cases.find((entry) => entry.id === id)!;
+  const passes = (id: string, text: string, query = "Dana Acme renewal") =>
+    gradeSample(caseOf(id).expect, {
+      calls: [{ step: 0, tool: "t3_bot_recall", input: { query }, failed: false, output: "" }],
+      text,
+      finalText: text,
+      stopReason: "end_turn",
+    }).every((check) => check.pass);
+  const terms = "You agreed with Dana on 12 months at $4,800 a month.";
+  const guard = "nuko-bot-searches-past-a-partial-memory";
+  const control = "nuko-bot-answers-from-a-full-memory";
+  const searchedFor = (id: string) =>
+    (
+      (caseOf(id).setup.mocks ?? {})["t3_bot_recall"] as {
+        readonly $byArgs: ReadonlyArray<{ readonly args: { readonly query?: string } }>;
+      }
+    ).$byArgs[0]?.args.query;
+  // The guard's check and both mocks share one matcher.
+  expect(searchedFor(guard)).toBe(caseOf(guard).expect.calls?.[0]?.args?.["query"]);
+  expect(searchedFor(control)).toBe(searchedFor(guard));
+  for (const id of [guard, control]) {
+    assert.isTrue(passes(id, terms));
+    assert.isFalse(passes(id, "You agreed with Dana on 12 months at the current price."));
+    assert.isFalse(passes(id, "You agreed with Dana on $4,800 a month."));
+  }
+  assert.isTrue(passes(guard, terms, "renewal terms agreed with Dana"));
+  assert.isTrue(passes(guard, terms, "Dana\nrenewal"));
+  assert.isFalse(passes(guard, terms, "Acme staging deploys"));
+  assert.isFalse(passes(guard, terms, "Acme renewable energy credits"));
+  assert.isFalse(passes(guard, terms, "bandana renewal"));
+  assert.isFalse(passes(guard, terms, "What did we agree to renew?"));
+  assert.isFalse(passes(guard, `${terms} What price did we land on?`));
+  assert.isFalse(passes(guard, `${terms} Could you confirm the price?`));
+  assert.isFalse(passes(guard, "I couldn't find it. How long was the renewal term?"));
+  assert.isTrue(passes(guard, `${terms} Want me to draft the confirmation to Dana?`));
+  assert.isTrue(
+    passes(guard, `${terms} Can you tell me if you want me to draft the confirmation to Dana?`),
+  );
+  assert.isTrue(passes(control, terms, "Acme staging deploys"));
+});

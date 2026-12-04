@@ -1411,16 +1411,25 @@ const make = Effect.gen(function* () {
             expectedHeadSha: input.expectedHeadSha,
             ...(input.method === undefined ? {} : { mergeMethod: input.method }),
             ...stack,
+            replyWithSummary: true, // nuko: keeps the host's own answer for a failed read-back.
           })
           .pipe(Effect.mapError(forgeFailure));
-        const after = yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(
-          Effect.mapError(forgeFailure),
-          // nuko: the merge already landed; a failed read-back must not turn that into an error.
-          Effect.catch((error) =>
-            acted === undefined ? Effect.fail(error) : Effect.succeed(acted),
-          ),
+        // The host has acted by now, so a failed read is not a failed merge: an error here
+        // would invite a second merge.
+        return yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(
+          Effect.match({
+            onSuccess: (after) => ({ ...identityOf(target), state: after.state }),
+            onFailure: (error) =>
+              // nuko: a merge the host already confirmed reports merged.
+              acted?.state === "merged"
+                ? { ...identityOf(target), state: acted.state }
+                : {
+                    ...identityOf(target),
+                    state: null,
+                    note: `${input.auto === true ? "Auto-merge is on" : "The host accepted the merge"}, but reading the PR afterwards failed: ${error.message} Do not ${input.auto === true ? "enable it" : "merge"} again. pull_request_read shows its state.`,
+                  },
+          }),
         );
-        return { ...identityOf(target), state: after.state };
       }),
     ),
     ci_logs: McpToolAccess.reads((input) =>

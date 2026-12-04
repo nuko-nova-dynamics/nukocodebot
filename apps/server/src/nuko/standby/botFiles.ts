@@ -5,6 +5,7 @@ import {
   BotNoteSlug,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -14,7 +15,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
 import { memoryFolderName } from "../../bots/BotService.ts";
-import { parseNote } from "../../bots/botNotes.ts";
+import { isNoteExpired, parseNote } from "../../bots/botNotes.ts";
 
 const isSlug = Schema.is(BotNoteSlug);
 const missing = (cause: unknown) =>
@@ -26,6 +27,7 @@ export const readBotCopyFiles = Effect.fn("Standby.readBotFiles")(function* (
   threadId: ThreadId,
 ) {
   const path = yield* Path.Path;
+  const nowMs = yield* Clock.currentTimeMillis;
   return yield* Effect.tryPromise({
     try: async () => {
       const base = await NodeFSP.realpath(baseDir);
@@ -87,11 +89,14 @@ export const readBotCopyFiles = Effect.fn("Standby.readBotFiles")(function* (
         .map((name) => name.slice(0, -3))
         .filter(isSlug)
         .sort();
-      if (slugs.length > BOT_NOTE_MAX_COUNT) throw new Error("Too many notes");
       const notes = [];
       for (const slug of slugs) {
         const file = await read(path.join(notesDirectory, slug + ".md"));
-        if (file) notes.push({ slug, ...parseNote(slug, file.text), updatedAt: file.updatedAt });
+        if (!file) continue;
+        const parsed = parseNote(slug, file.text);
+        if (isNoteExpired(parsed, nowMs)) continue;
+        notes.push({ slug, ...parsed, updatedAt: file.updatedAt });
+        if (notes.length > BOT_NOTE_MAX_COUNT) throw new Error("Too many notes");
       }
       const legacy = await read(path.join(directory, "notes.md"));
       if (legacy && legacy.text.trim() && !slugs.includes("notes")) {

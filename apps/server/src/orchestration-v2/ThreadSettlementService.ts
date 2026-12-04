@@ -589,6 +589,7 @@ export const make = Effect.gen(function* () {
         // Only matching PR links settle from this merge event; unrelated links require fresh lookup.
         const matchesMerge =
           mergedPullRequest !== null &&
+          mergedPullRequest.mergedAt !== null &&
           reference.projectId === mergedPullRequest.projectId &&
           reference.repository.toLowerCase() === mergedPullRequest.repository.toLowerCase() &&
           reference.number === mergedPullRequest.number;

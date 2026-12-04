@@ -686,20 +686,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     () =>
       Effect.gen(function* () {
         const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        // Google's linux-arm64 build aborts like this on Asahi and Raspberry Pi 5 kernels.
+        // Google's linux-arm64 build aborts like this on Asahi and Raspberry Pi 5 kernels, at
+        // startup. Hosts differ in whether stdout EOF or the EPIPE on writing `initialize`
+        // reaches T3 first; hiding EOF pins the write failure, the order that misreported.
         const spawner = ChildProcessSpawner.make((command) =>
           ChildProcess.isStandardCommand(command) &&
           String(command.command).endsWith(executableName)
-            ? realSpawner.spawn(
-                ChildProcess.make(
-                  "sh",
-                  [
-                    "-c",
-                    "echo 'F1111 11:50:12.383176 page-size.cc:19] Check failed: sysconf(_SC_PAGE_SIZE) == kPageSize (16384 vs. 4096) Compile-time page size does not match runtime page size' >&2; kill -ABRT $$",
-                  ],
-                  { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-                ),
-              )
+            ? realSpawner
+                .spawn(
+                  ChildProcess.make(
+                    "sh",
+                    [
+                      "-c",
+                      "echo 'F1111 11:50:12.383176 page-size.cc:19] Check failed: sysconf(_SC_PAGE_SIZE) == kPageSize (16384 vs. 4096) Compile-time page size does not match runtime page size' >&2; kill -ABRT $$",
+                    ],
+                    { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+                  ),
+                )
+                .pipe(
+                  Effect.tap((child) => Effect.exit(child.exitCode)),
+                  Effect.map((child) =>
+                    ChildProcessSpawner.makeHandle({ ...child, stdout: Stream.never }),
+                  ),
+                )
             : realSpawner.spawn(command),
         );
         const { installation } = yield* makeHarness({
