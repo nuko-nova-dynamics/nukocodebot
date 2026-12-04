@@ -560,6 +560,19 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
       }),
     }).pipe(Effect.asVoid);
 
+  // A pipe can close without process exit; use a live-clock diagnostic grace period.
+  const preferProcessExit = (
+    fallback: AcpError.AcpError,
+    accept: (error: AcpError.AcpError) => boolean = () => true,
+  ): Effect.Effect<AcpError.AcpError> =>
+    options.terminationError
+      ? options.terminationError.pipe(
+          Effect.timeoutOption("250 millis"),
+          Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+          Effect.map((error) => Option.getOrElse(Option.filter(error, accept), () => fallback)),
+        )
+      : Effect.succeed(fallback);
+
   const handleTermination = (classify: () => Effect.Effect<AcpError.AcpError>) =>
     Ref.modify(terminationHandled, (handled) => {
       if (handled) {
@@ -890,16 +903,7 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
         return handleTermination(() => Effect.succeed(normalized));
       },
       onSuccess: () =>
-        handleTermination(() => {
-          const ended = new AcpError.AcpInputStreamEndedError({});
-          if (!options.terminationError) return Effect.succeed(ended);
-          // Stdout can close without process exit; use a live-clock diagnostic grace period.
-          return options.terminationError.pipe(
-            Effect.timeoutOption("250 millis"),
-            Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
-            Effect.map(Option.getOrElse(() => ended)),
-          );
-        }),
+        handleTermination(() => preferProcessExit(new AcpError.AcpInputStreamEndedError({}))),
     }),
     Effect.forkScoped,
   );
@@ -974,7 +978,11 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
             Effect.andThen(
               Cause.hasInterruptsOnly(cause)
                 ? Effect.void
-                : handleTermination(() => Effect.succeed(error)),
+                : // An agent that exits before reading stdin fails the first write with EPIPE.
+                  // Keep the write error unless an exit was actually observed.
+                  handleTermination(() =>
+                    preferProcessExit(error, (exit) => exit._tag === "AcpProcessExitedError"),
+                  ),
             ),
           );
         },
