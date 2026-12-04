@@ -394,6 +394,7 @@ interface ActivePiTurn {
   activeProviderRetry: PiProviderRetryState | null;
   failure: ReturnType<typeof makeProviderFailure> | null;
   rejectedPromptFailure: ReturnType<typeof makeProviderFailure> | null;
+  promptDropped: boolean;
   /** Steers Pi queued in send order; it reads them at a step boundary, after running tools return. */
   readonly unreadSteers: Array<MessageId>;
   stopTreeRefs?: PiTurnTreeRefs | null;
@@ -769,6 +770,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         turn: ActivePiTurn,
         messageId: MessageId,
         status: "pending" | "completed" | "cancelled",
+        unconfirmedCleanup?: true,
       ) =>
         emit({
           type: "steer.updated",
@@ -777,6 +779,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           runId: turn.turnInput.runId,
           messageId,
           status,
+          ...(unconfirmedCleanup === true ? { unconfirmedCleanup: true as const } : {}),
         });
 
       const updateProviderSession =
@@ -2138,14 +2141,55 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           }
         }
         yield* cancelPendingPrompts(completedAt);
-        // Stop clears Pi's queue, so an unread steer was dropped; otherwise Pi read it before settling.
+        const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
+        // Stop clears Pi's queue, so an unread steer was dropped; a failed turn leaves delivery
+        // unconfirmed; otherwise Pi read it before settling.
         for (const messageId of turn.unreadSteers.splice(0)) {
-          yield* emitSteerStatus(turn, messageId, interrupted ? "cancelled" : "completed");
+          yield* emitSteerStatus(
+            turn,
+            messageId,
+            interrupted ? "cancelled" : "completed",
+            !interrupted && failure !== null ? true : undefined,
+          );
         }
+        // Any steer still awaiting its prompt response or held during compaction was never confirmed.
+        // Keep pendingPromptResponses intact so late ACKs still drain before the next turn starts.
+        for (const pending of pendingPromptResponses) {
+          if (
+            pending.providerTurnId === turn.providerTurn.id &&
+            pending.kind === "steer" &&
+            pending.messageId !== undefined
+          ) {
+            yield* emitSteerStatus(
+              turn,
+              pending.messageId,
+              interrupted ? "cancelled" : "completed",
+              true,
+            );
+          }
+        }
+        let droppedHeldTurnStart = false;
+        for (let index = heldPrompts.length - 1; index >= 0; index -= 1) {
+          const pending = heldPrompts[index]!;
+          if (pending.providerTurnId === turn.providerTurn.id) {
+            heldPrompts.splice(index, 1);
+            if (pending.kind === "steer" && pending.messageId !== undefined) {
+              yield* emitSteerStatus(
+                turn,
+                pending.messageId,
+                interrupted ? "cancelled" : "completed",
+                true,
+              );
+            } else if (pending.kind === "turn_start") {
+              droppedHeldTurnStart = true;
+            }
+          }
+        }
+        const promptDropped =
+          turn.promptDropped || (droppedHeldTurnStart && !turn.sawAgentActivity);
         const treeRefs =
           turn.stopTreeRefs !== undefined ? turn.stopTreeRefs : yield* captureTurnTreeRefs();
         const tokenUsage = readUsage ? yield* readTokenUsage(turn, completedAt) : undefined;
-        const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
         yield* emit({
           type: "provider_turn.updated",
           driver: PI_PROVIDER,
@@ -2160,6 +2204,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               : { nativeThreadRef: state.providerThread.nativeThreadRef }),
             status: interrupted ? "interrupted" : failure !== null ? "failed" : "completed",
             completedAt,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             ...(tokenUsage === undefined ? {} : { tokenUsage }),
             ...(turn.reportedModel === undefined ? {} : { model: turn.reportedModel }),
           },
@@ -2213,6 +2258,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             failureItemOrdinal: itemOrdinal(turn, failureItemId),
             status: "failed",
             failure,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             ...(!closed && [...piAsyncRuns.values()].some((run) => run.turn === turn)
               ? { childTurnsContinue: true }
               : {}),
@@ -2233,6 +2279,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             runOrdinal: turn.turnInput.runOrdinal,
             status: interrupted ? "interrupted" : "completed",
             failure: null,
+            ...(promptDropped ? { promptDropped: true as const } : {}),
             threadDisposition: "reusable",
           });
         }
@@ -2730,13 +2777,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 (pending) => pending.providerTurnId === responseTurn.providerTurn.id,
               );
             if (event["success"] === true) {
-              if (
-                pendingPrompt?.messageId !== undefined &&
-                responseTurn !== null &&
-                recordString(recordField(event, "data"), "disposition") === "queued"
-              ) {
-                responseTurn.unreadSteers.push(pendingPrompt.messageId);
-                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                if (recordString(recordField(event, "data"), "disposition") === "queued") {
+                  responseTurn.unreadSteers.push(pendingPrompt.messageId);
+                  yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+                } else if (pendingPrompt.kind === "steer") {
+                  yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "completed");
+                }
               }
               // Consumed input may emit no agent_settled; probe idle behind preceding native events.
               if (
@@ -2759,6 +2806,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
               });
+              if (pendingPrompt?.messageId !== undefined && responseTurn !== null) {
+                yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "completed", true);
+              }
               if (consumedInputIsIdleCandidate && responseTurn !== null)
                 yield* scheduleSettleProbe(responseTurn, responseTurn.settleWhenIdle);
               return;
@@ -2774,6 +2824,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 message: recordString(event, "error") ?? "Pi rejected the prompt.",
                 class: "provider_error",
               });
+              if (
+                (command === "prompt" && pendingPrompt?.kind === "turn_start") ||
+                !failedTurn.sawAgentActivity
+              ) {
+                failedTurn.promptDropped = true;
+              }
               if (failedTurn.adoptedWake && command === "prompt") {
                 failedTurn.rejectedPromptFailure = failure;
                 failedTurn.settleWhenIdle = true;
@@ -3631,6 +3687,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               activeProviderRetry: null,
               failure: null,
               rejectedPromptFailure: null,
+              promptDropped: false,
               unreadSteers: [],
             };
             // Lock only install/send/start events; correlated setup must leave the pump free for dialogs.
