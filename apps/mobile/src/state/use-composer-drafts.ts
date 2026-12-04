@@ -317,38 +317,80 @@ const contextHistoryFiles = new Set<ComposerDraftContextHistoryFiles>();
 
 const MAX_DELETED_NUKO_ANSWERS = 16;
 
+type ComposerHistoryAction = "undo" | "redo";
+
+interface DeletedNukoAnswerEntry {
+  readonly text: string;
+  readonly binding: NukoDraftAnswerBinding | null;
+}
+
 /** Retains file bytes and card bindings while native text undo can restore them. */
 export function createComposerDraftContextHistory() {
   const restoreContext = createComposerContextHistory();
   const files: ComposerDraftContextHistoryFiles = new Map();
-  const deletedNukoAnswers = new Map<string, NukoDraftAnswerBinding | null>();
+  const undoNukoAnswers: DeletedNukoAnswerEntry[] = [];
+  const redoNukoAnswers: DeletedNukoAnswerEntry[] = [];
   let lastResetGeneration: number | null = null;
   contextHistoryFiles.add(files);
+  const pushBounded = (stack: DeletedNukoAnswerEntry[], entry: DeletedNukoAnswerEntry) => {
+    stack.push(entry);
+    if (stack.length > MAX_DELETED_NUKO_ANSWERS) {
+      stack.splice(0, stack.length - MAX_DELETED_NUKO_ANSWERS);
+    }
+  };
+  const popMatching = (
+    stack: DeletedNukoAnswerEntry[],
+    targetText: string,
+  ): DeletedNukoAnswerEntry | undefined => {
+    for (let index = stack.length - 1; index >= 0; index -= 1) {
+      if (stack[index]?.text === targetText) {
+        const [match] = stack.splice(index);
+        return match;
+      }
+    }
+    return undefined;
+  };
   return {
-    restore(text: string, draft: ComposerDraft, resetGeneration?: number) {
+    restore(
+      text: string,
+      draft: ComposerDraft,
+      resetGeneration?: number,
+      historyAction?: ComposerHistoryAction,
+    ) {
       if (
         resetGeneration !== undefined &&
         lastResetGeneration !== null &&
         resetGeneration !== lastResetGeneration
       ) {
-        deletedNukoAnswers.clear();
+        undoNukoAnswers.length = 0;
+        redoNukoAnswers.length = 0;
       }
       if (resetGeneration !== undefined) lastResetGeneration = resetGeneration;
 
       const prevTrimmed = draft.text.trim();
       const nextTrimmed = text.trim();
-      if (prevTrimmed.length > 1 && text.length < draft.text.length) {
-        deletedNukoAnswers.delete(prevTrimmed);
-        deletedNukoAnswers.set(prevTrimmed, draft.nukoAnswer ?? null);
-        while (deletedNukoAnswers.size > MAX_DELETED_NUKO_ANSWERS) {
-          const oldest = deletedNukoAnswers.keys().next().value!;
-          deletedNukoAnswers.delete(oldest);
+      let nukoAnswer: { readonly binding: NukoDraftAnswerBinding | null } | undefined;
+      if (historyAction === "undo") {
+        if (prevTrimmed !== "" && nextTrimmed === "") {
+          pushBounded(redoNukoAnswers, { text: prevTrimmed, binding: draft.nukoAnswer ?? null });
+        } else if (prevTrimmed === "" && nextTrimmed !== "") {
+          const match = popMatching(undoNukoAnswers, nextTrimmed);
+          nukoAnswer = { binding: match?.binding ?? null };
+        }
+      } else if (historyAction === "redo") {
+        if (prevTrimmed !== "" && nextTrimmed === "") {
+          pushBounded(undoNukoAnswers, { text: prevTrimmed, binding: draft.nukoAnswer ?? null });
+        } else if (prevTrimmed === "" && nextTrimmed !== "") {
+          const match = popMatching(redoNukoAnswers, nextTrimmed);
+          nukoAnswer = { binding: match?.binding ?? null };
+        }
+      } else {
+        // Normal edits (typing, paste, delete, cut) invalidate redo and never match by text.
+        if (text !== draft.text) redoNukoAnswers.length = 0;
+        if (prevTrimmed !== "" && (nextTrimmed === "" || text.length < draft.text.length)) {
+          pushBounded(undoNukoAnswers, { text: prevTrimmed, binding: draft.nukoAnswer ?? null });
         }
       }
-      const nukoAnswer =
-        prevTrimmed === "" && nextTrimmed.length > 1 && deletedNukoAnswers.has(nextTrimmed)
-          ? { binding: deletedNukoAnswers.get(nextTrimmed) ?? null }
-          : undefined;
 
       for (const attachment of draft.attachments) {
         if (attachment.type !== "file") continue;
@@ -391,7 +433,8 @@ export function createComposerDraftContextHistory() {
     dispose() {
       for (const file of files.values()) file.release();
       files.clear();
-      deletedNukoAnswers.clear();
+      undoNukoAnswers.length = 0;
+      redoNukoAnswers.length = 0;
       contextHistoryFiles.delete(files);
     },
   };

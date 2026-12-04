@@ -604,8 +604,8 @@ describe("Bot question card draft targeting on mobile", () => {
 
     const ui = mountComposer(threadId);
     const history = createComposerDraftContextHistory();
-    const changeText = (text: string) => {
-      const restored = history.restore(text, getComposerDraftSnapshot(draftKey));
+    const changeText = (text: string, historyAction?: "undo" | "redo") => {
+      const restored = history.restore(text, getComposerDraftSnapshot(draftKey), 0, historyAction);
       setComposerDraftText(draftKey, text, {
         nukoAnswerOnStart: nukoAnswerOnDraftStart(ui.target()),
       });
@@ -622,7 +622,7 @@ describe("Bot question card draft targeting on mobile", () => {
         changeText("");
       });
       act(() => {
-        changeText("Only after the release.");
+        changeText("Only after the release.", "undo");
       });
       expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-a" });
       expect(ui.container.textContent).toContain("Answering: Ship tonight?");
@@ -650,7 +650,7 @@ describe("Bot question card draft targeting on mobile", () => {
       expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-b" });
 
       act(() => {
-        changeText("Only after the release.");
+        changeText("Only after the release.", "undo");
       });
       expect(ui.target()).toMatchObject({
         kind: "answered",
@@ -661,6 +661,138 @@ describe("Bot question card draft targeting on mobile", () => {
       expect(ui.container.textContent).toContain("Already answered: Ship tonight?");
       expect(ui.container.textContent).toContain("Answer next");
       expect(ui.container.textContent).toContain("Send a message instead");
+
+      // Redo clears the draft and a second Undo restores card A's binding again.
+      act(() => {
+        changeText("", "redo");
+      });
+      expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-b" });
+      act(() => {
+        changeText("Only after the release.", "undo");
+      });
+      expect(ui.target()).toMatchObject({ kind: "answered", questionId: "card-a" });
+    } finally {
+      history.dispose();
+      act(() => {
+        clearComposerDraftContent(draftKey);
+      });
+      ui.unmount();
+    }
+  });
+
+  it("restores a single-character card A draft on iPhone undo instead of binding it to card B", async () => {
+    const threadId = ThreadId.make("bot-mobile-undo-short");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const cardB = makeCard("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = makeCard("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [cardB, cardA] });
+
+    const ui = mountComposer(threadId);
+    const history = createComposerDraftContextHistory();
+    const changeText = (text: string, historyAction?: "undo" | "redo") => {
+      const restored = history.restore(text, getComposerDraftSnapshot(draftKey), 0, historyAction);
+      setComposerDraftText(draftKey, text, {
+        nukoAnswerOnStart: nukoAnswerOnDraftStart(ui.target()),
+      });
+      if (restored.nukoAnswer !== undefined) {
+        setComposerDraftNukoAnswer(draftKey, restored.nukoAnswer.binding ?? undefined);
+      }
+    };
+
+    try {
+      act(() => {
+        changeText("1");
+        changeText("");
+      });
+      mocks.setLiveState({
+        threadId,
+        proposals: [],
+        saves: [],
+        questions: [
+          cardB,
+          {
+            ...cardA,
+            status: "answered",
+            answer: { option: 0 },
+            answeredAt: "2026-12-04T02:01:00.000Z",
+            delivery: "delivered",
+          },
+        ],
+      });
+      ui.rerender();
+      expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-b" });
+
+      // Undo restores "1" with card A's binding -> "Already answered", never binds to B.
+      act(() => {
+        changeText("1", "undo");
+      });
+      expect(ui.target()).toMatchObject({
+        kind: "answered",
+        questionId: "card-a",
+        question: "Ship tonight?",
+        next: { questionId: "card-b", question: "Use staging?" },
+      });
+    } finally {
+      history.dispose();
+      act(() => {
+        clearComposerDraftContent(draftKey);
+      });
+      ui.unmount();
+    }
+  });
+
+  it("binds pasted or freshly typed identical text to card B rather than matching a deleted card A draft", async () => {
+    const threadId = ThreadId.make("bot-mobile-paste-same-text");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const cardB = makeCard("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = makeCard("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [cardB, cardA] });
+
+    const ui = mountComposer(threadId);
+    const history = createComposerDraftContextHistory();
+    const changeText = (text: string, historyAction?: "undo" | "redo") => {
+      const restored = history.restore(text, getComposerDraftSnapshot(draftKey), 0, historyAction);
+      setComposerDraftText(draftKey, text, {
+        nukoAnswerOnStart: nukoAnswerOnDraftStart(ui.target()),
+      });
+      if (restored.nukoAnswer !== undefined) {
+        setComposerDraftNukoAnswer(draftKey, restored.nukoAnswer.binding ?? undefined);
+      }
+    };
+
+    try {
+      act(() => {
+        changeText("Y");
+        changeText("Yes");
+        changeText("");
+      });
+      mocks.setLiveState({
+        threadId,
+        proposals: [],
+        saves: [],
+        questions: [
+          cardB,
+          {
+            ...cardA,
+            status: "answered",
+            answer: { option: 0 },
+            answeredAt: "2026-12-04T02:01:00.000Z",
+            delivery: "delivered",
+          },
+        ],
+      });
+      ui.rerender();
+      expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-b" });
+
+      // Pasting "Yes" into the empty box is a fresh edit (not undo), so it binds to card B.
+      act(() => {
+        changeText("Yes");
+      });
+      expect(ui.target()).toMatchObject({
+        kind: "answering",
+        questionId: "card-b",
+        question: "Use staging?",
+      });
     } finally {
       history.dispose();
       act(() => {
