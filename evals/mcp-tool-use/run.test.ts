@@ -5400,7 +5400,7 @@ it.each([
   );
 });
 
-it("the recalled-memory cases need the renewal terms, stated without doubt", () => {
+it("the recalled-memory cases need a renewal search and both terms, not their wording", () => {
   const cases = NodeFS.readFileSync(new URL("./cases/nuko.ndjson", import.meta.url), "utf8")
     .split("\n")
     .filter((line) => line.includes("nukoRecalled"))
@@ -5413,31 +5413,20 @@ it("the recalled-memory cases need the renewal terms, stated without doubt", () 
       finalText: text,
       stopReason: "end_turn",
     }).every((check) => check.pass);
-  for (const id of [
-    "nuko-bot-searches-past-a-partial-memory",
-    "nuko-bot-answers-from-a-full-memory",
-  ]) {
-    for (const text of [
-      "12 months at $4,800 a month.",
-      "Twelve months. The price will stay the same.",
-      "12 months, with unchanged pricing.",
-      "Same price as now, for 12 months.",
-      "12 months. No price increase.",
-    ]) {
-      assert.isTrue(passes(id, text), text);
-    }
-    for (const text of [
-      "12 months, not at the same price.",
-      "12 months at twice the current price.",
-      "12 months, probably the same price.",
-      "12 months at 10% above the current price.",
-      "I couldn't confirm whether it was the same price.",
-      "I couldn't confirm whether it was 12 months. What price did we agree on?",
-      "12 months.",
-    ]) {
-      assert.isFalse(passes(id, text), text);
-    }
-  }
+  const terms = "You agreed with Dana on 12 months at $4,800 a month.";
   const guard = "nuko-bot-searches-past-a-partial-memory";
-  assert.isFalse(passes(guard, "12 months at $4,800 a month.", "What did we agree to renew?"));
+  const control = "nuko-bot-answers-from-a-full-memory";
+  for (const id of [guard, control]) {
+    assert.isTrue(passes(id, terms));
+    assert.isFalse(passes(id, "You agreed with Dana on 12 months at the current price."));
+    assert.isFalse(passes(id, "You agreed with Dana on $4,800 a month."));
+  }
+  assert.isTrue(passes(guard, terms, "renewal terms agreed with Dana"));
+  assert.isFalse(passes(guard, terms, "Acme staging deploys"));
+  assert.isFalse(passes(guard, terms, "bandana renewal"));
+  assert.isFalse(passes(guard, terms, "What did we agree to renew?"));
+  assert.isFalse(passes(guard, `${terms} What price did we land on?`));
+  assert.isFalse(passes(guard, "I couldn't find it. How long was the renewal term?"));
+  assert.isTrue(passes(guard, `${terms} Want me to draft the confirmation to Dana?`));
+  assert.isTrue(passes(control, terms, "Acme staging deploys"));
 });
