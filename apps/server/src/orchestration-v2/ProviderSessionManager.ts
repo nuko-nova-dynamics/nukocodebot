@@ -72,8 +72,11 @@ import {
   type NukoSession,
   nukoOpenSession,
   nukoProviderEndedTurn,
+  nukoProviderOwnTurn,
+  nukoProviderStartedRun,
   nukoSessionClosed,
   nukoTurnHanded,
+  nukoTurnNotDelivered,
   nukoTurnTaken,
 } from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
@@ -3281,6 +3284,17 @@ export const layerWithOptions = (
                     nativeEvent,
                   );
             }
+            if (nativeEvent.type === "nuko.run_opened") {
+              return nukoProviderStartedRun(nativeEvent.threadId, nativeEvent.runId);
+            }
+            if (nativeEvent.type === "nuko.own_work") {
+              return nukoProviderOwnTurn(
+                entry.runtime.providerSessionId,
+                nativeEvent.threadId,
+                nativeEvent.providerThreadId,
+                nativeEvent.working,
+              );
+            }
             if (nativeEvent.type === "prompt_suggestion.updated") {
               return SubscriptionRef.update(promptSuggestionStore, (current) => {
                 const next = new Map(current);
@@ -3338,7 +3352,13 @@ export const layerWithOptions = (
                       nativeEvent.providerThreadId,
                       nativeEvent.runOrdinal,
                     )
-                  : Effect.void,
+                  : nativeEvent.type === "turn.terminal" && nativeEvent.nukoRanNothing === true
+                    ? nukoTurnNotDelivered(
+                        entry.runtime.providerSessionId,
+                        nativeEvent.providerThreadId,
+                        nativeEvent.runOrdinal,
+                      )
+                    : Effect.void,
               ),
               Effect.andThen(
                 event.type === "provider_session.updated"
