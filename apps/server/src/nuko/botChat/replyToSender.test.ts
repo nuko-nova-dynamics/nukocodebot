@@ -870,6 +870,21 @@ describe("nukoDeliverBotReply to threads that are not Bots", () => {
     );
   });
 
+  it.effect("still answers a linked thread after a send to a thread here with its id", () => {
+    const { threads } = world({
+      messages: [fromLinked(), answer("Done.")],
+      toolCalls: [{ toolName: "t3_thread_send", input: { threadId: macThread, message: "Done." } }],
+    });
+    const pushed: Array<NukoLinkedBotReply> = [];
+    return withLinkedSender(
+      Effect.gen(function* () {
+        yield* reply(threads);
+        assert.strictEqual(pushed.length, 1);
+      }),
+      (linkedReply) => Effect.sync(() => void pushed.push(linkedReply)),
+    );
+  });
+
   it.effect("fails so the outbox retries while linked sends are not ready yet", () => {
     const { threads } = world({ messages: [fromLinked(), answer("Done.")] });
     return Effect.gen(function* () {

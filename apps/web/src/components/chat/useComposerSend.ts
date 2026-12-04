@@ -1701,7 +1701,8 @@ export function useComposerSend(input: ComposerSendInput) {
             isBot: nukoIsBot(readThreadShell(scopeThreadRef(environmentId, threadIdForSend))),
           },
           messageId: messageIdForSend,
-          text: outgoingMessageText,
+          // What the person typed: the provider's effort prefix is for this thread's model only.
+          text: messageTextForSend,
         })) {
           void startThreadTurn({
             environmentId: mention.environmentId,

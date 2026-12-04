@@ -161,7 +161,9 @@ The Bot's answer goes back to every thread whose message started or joined the t
 workers, which it answers itself. A thread on a linked machine gets it pushed as a forwarded
 `t3_thread_send`; a linked Bot is left to the watch its own server keeps on the Bot. The outbox
 worker that delivers answers is built before peer forwarding, so the linked-worker layer hands it
-the sender through `NukoLinkedBotReplyHolder`.
+the sender through `NukoLinkedBotReplyHolder`. That sender saves each answer to
+`bots/linked-bot-replies.json` before it tries it, and retries from that file, so an offline
+machine never holds up the Bot's later effects and a restart does not lose the answer.
 
 An `@Bot` mention is a thread context record pointing at a Bot. The user's own client sends their
 words to that Bot as a second message

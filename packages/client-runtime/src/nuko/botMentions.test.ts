@@ -83,6 +83,12 @@ describe("nukoBotMentionSends", () => {
     });
     expect(send(`ask ${chip} to check the deploy`)).toEqual([]);
     expect(send(`${chip} what's the deploy status?`)).toEqual([jwc]);
+    const reply = formatComposerContextReference({
+      kind: "response",
+      contextId: ComposerContextId.make("context-reply"),
+      label: "Earlier answer",
+    });
+    expect(send(`${reply} ${chip} and you?`)).toEqual([jwc]);
   });
 
   it("leaves out the Bot whose own chat the message was written in", () => {

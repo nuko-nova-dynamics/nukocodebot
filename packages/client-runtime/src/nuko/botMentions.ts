@@ -69,15 +69,20 @@ export function nukoBotMentionSends(input: {
   readonly text: string;
 }): ReadonlyArray<NukoBotMentionSend> {
   const sends = new Map<string, NukoBotMentionSend>();
-  const opening = collectComposerContextReferences(input.text).find(
-    (reference) => input.text.slice(0, reference.start).trim() === "",
-  )?.contextId;
+  // The chips the message opens with, before any words: a reply card or several mentions.
+  const opening = new Set<string>();
+  let openingEnd = 0;
+  for (const reference of collectComposerContextReferences(input.text)) {
+    if (input.text.slice(openingEnd, reference.start).trim() !== "") break;
+    opening.add(reference.contextId);
+    openingEnd = reference.end;
+  }
   const carried = carriedRecords(input.records ?? []);
   const context: OrchestrationMessageContext | undefined =
     carried.length === 0 ? undefined : { version: 1, records: carried };
   for (const record of input.records ?? []) {
     if (!isThreadRecord(record)) continue;
-    if (input.from.isBot === true && record.contextId !== opening) continue;
+    if (input.from.isBot === true && !opening.has(record.contextId)) continue;
     if (
       record.environmentId === input.from.environmentId &&
       record.threadId === input.from.threadId

@@ -368,6 +368,8 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     // providers mark a refused call completed.
     const linked = yield* NukoLinkedBotReplyHolder;
     const written = new Map<string, Array<string>>();
+    // t3_bot_message's result names the thread but not its machine, so those sends are kept apart.
+    const writtenByName = new Map<string, Array<string>>();
     for (const item of turnItems) {
       if (
         item.type !== "dynamic_tool" ||
@@ -376,18 +378,18 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         compactDynamicToolOutput(item.output)?.isError === true
       )
         continue;
-      // t3_bot_message names a Bot, so where it went is the thread its result names.
-      const to =
-        resolveT3McpToolId(item.toolName) === "t3_bot_message"
-          ? compactDynamicToolOutput(item.output)?.threadId
-          : sentTo(item.input, linked.environmentId);
-      if (to !== undefined) written.set(to, [...(written.get(to) ?? []), sentText(item.input)]);
+      const byName = resolveT3McpToolId(item.toolName) === "t3_bot_message";
+      const to = byName
+        ? compactDynamicToolOutput(item.output)?.threadId
+        : sentTo(item.input, linked.environmentId);
+      const into = byName ? writtenByName : written;
+      if (to !== undefined) into.set(to, [...(into.get(to) ?? []), sentText(item.input)]);
     }
     // Skipped only when it sent the answer itself: an "I'm on it" earlier in the turn, or a send
     // that quotes the answer among other text, does not tell the asker the turn ended.
     const sentToAsker = (asker: Asker) => [
       ...(written.get(asker.key) ?? []),
-      ...(asker.key === asker.threadId ? [] : (written.get(asker.threadId) ?? [])),
+      ...(writtenByName.get(asker.threadId) ?? []),
     ];
     const alreadyTold = (asker: Asker) =>
       reply !== undefined && sentToAsker(asker).some((text) => plain(text) === plain(reply));

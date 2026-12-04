@@ -17,7 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Schedule from "effect/Schedule";
+import * as Path from "effect/Path";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -27,7 +27,14 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
-import { NUKO_BOT_REPLY_NAMESPACE, NukoLinkedBotReplyHolder } from "./botChat/linkedReply.ts";
+import {
+  NUKO_BOT_REPLY_NAMESPACE,
+  NukoLinkedBotReplyHolder,
+  NukoLinkedReplyNotSavedError,
+  nukoOwnsLinkedWorker,
+} from "./botChat/linkedReply.ts";
+import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
+import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
@@ -448,6 +455,9 @@ export const linkedReadEnded = (failure: OrchestratorMcpFailure) =>
     )) ||
   (failure.code === "capability_denied" && /^The link to .* expired\./u.test(failure.message));
 
+/** How often owed answers to linked threads are tried again, each on its own backoff. */
+const LINKED_REPLY_RETRY_EVERY = "30 seconds";
+
 const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerForwarding, E, R>) =>
   Layer.effect(
     PeerForwarding.PeerForwarding,
@@ -467,9 +477,12 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const linkedReply = yield* NukoLinkedBotReplyHolder;
       linkedReply.environmentId = yield* environment.getEnvironmentId;
       const replyScope = yield* Effect.scope;
-      linkedReply.send = (reply) =>
-        forwarding
-          .call(
+      const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig.ServerConfig));
+      const path = yield* Path.Path;
+      const replies = yield* makeLinkedReplyOutbox(
+        config === undefined ? undefined : path.resolve(config.baseDir, "bots"),
+        (reply) =>
+          forwarding.call(
             {
               ...linkedWorkerScope(
                 linkedReply.environmentId!,
@@ -480,45 +493,30 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
             },
             OrchestratorToolkit.tools.t3_thread_send,
             reply.environmentId,
+            // Its fixed request id makes a repeat one message there.
             {
               threadId: reply.threadId,
               message: reply.text,
               mode: "auto",
               clientRequestId: reply.requestId,
             },
-          )
-          .pipe(
-            // Only an unreachable machine is worth asking again; its fixed request id makes a
-            // repeat one message there.
-            Effect.retry({
-              while: (error) => error.code === "orchestration_error",
-              schedule: Schedule.exponential("10 seconds"),
-              times: 8,
-            }),
-            Effect.catch((error) =>
-              Effect.logWarning("A Bot's answer did not reach a thread on a linked machine.", {
-                environmentId: reply.environmentId,
-                threadId: reply.threadId,
-                error: error.message,
-              }),
-            ),
-            Effect.forkIn(replyScope),
-            Effect.asVoid,
-          );
+          ),
+      );
+      linkedReply.send = (reply) =>
+        replies.send(reply).pipe(
+          Effect.mapError(() => new NukoLinkedReplyNotSavedError({ threadId: reply.threadId })),
+          Effect.tap((key) =>
+            replies.attempt(key).pipe(Effect.ignoreCause, Effect.forkIn(replyScope)),
+          ),
+          Effect.asVoid,
+        );
+      yield* Effect.forever(
+        Effect.andThen(Effect.sleep(LINKED_REPLY_RETRY_EVERY), replies.retryDue()),
+      ).pipe(Effect.forkScoped);
       linkedReply.ownsLinkedWorker = (botThreadId, environmentId, threadId) =>
         bots
           .watches(botThreadId)
-          .pipe(
-            Effect.map((watches) =>
-              watches.some(
-                (watch) =>
-                  "threadId" in watch &&
-                  watch.threadId === threadId &&
-                  "environmentId" in watch &&
-                  watch.environmentId === environmentId,
-              ),
-            ),
-          );
+          .pipe(Effect.map((watches) => nukoOwnsLinkedWorker(watches, environmentId, threadId)));
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           delete linkedReply.send;
