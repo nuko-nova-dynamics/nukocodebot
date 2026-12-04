@@ -33,11 +33,10 @@ import {
   resumeLaunches,
   returnRequest,
   run,
-  takeRequest,
+  requestWatch,
   worktree,
   upgradeProbe,
   waitForIdle,
-  waitingRequestTarget,
 } from "./maintenance.ts";
 
 const [action] = process.argv.splice(2, 1);
@@ -301,27 +300,17 @@ await job(
         return;
       }
       if (action === "update") {
-        // The tested build waits for every thread to finish. A tap on Update restarts at once
-        // when the server continues every running thread; the quiet time restarts regardless.
-        let adopted = request !== undefined;
-        const moment = await waitForIdle(root, step, {
-          requested: () => adopted,
-          poll: () => {
-            if (adopted) return;
-            const next = takeRequest(root, commit, process.ppid);
-            if (next !== undefined) {
-              adopted = true;
-              adopt(next);
-              return;
-            }
-            // A tap for a newer commit runs once this job ends, so this one gives way.
-            const waiting = waitingRequestTarget(root);
-            if (waiting !== undefined && waiting !== commit)
-              throw new Skip("An update request for a newer Nuko is waiting.");
-          },
-        });
+        // The tested build restarts once the server continues every running thread. A thread it
+        // would not continue holds the restart until the quiet time.
+        const moment = await waitForIdle(
+          root,
+          step,
+          requestWatch(root, commit, process.ppid, { adopted: request !== undefined, adopt, note }),
+        );
         if (moment === "requested")
           note("Restarting for Update while threads run; the server continues them.");
+        if (moment === "resumable")
+          note("Restarting while threads run; the server continues them.");
         if (moment === "quiet time")
           note("Restarting at the quiet time while threads run; the server continues what it can.");
       }
