@@ -120,6 +120,35 @@ describe("Pi session instructions", () => {
       await NodeFSP.rm(directory, { recursive: true, force: true });
     }
   });
+
+  // Pi before 1.2 runs a run another extension wakes without before_agent_start.
+  it("adds the rules as a leading message to a run that started without the hook", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-session-"));
+    const path = NodePath.join(directory, "instructions.md");
+    try {
+      const bridge = await loadMcpBridge({ sessionInstructionsPath: path });
+      const handlers = bridge.handlers as unknown as Map<
+        string,
+        (event: unknown, ctx: unknown) => { messages: ReadonlyArray<unknown> } | undefined
+      >;
+      const ctx = { ui: { notify: assert.fail } };
+      const rules = "[Nuko Bot rules]\n- Ask Julio first.";
+      await NodeFSP.writeFile(path, `${rules}\n`);
+      const history = [{ role: "custom", customType: "wake", content: "Done.", display: true }];
+      const context = () => handlers.get("context")!({ messages: history }, ctx);
+
+      handlers.get("agent_start")!({ type: "agent_start" }, ctx);
+      const woken = context();
+      assert.deepInclude(woken?.messages[0], { role: "custom", content: rules, display: false });
+      assert.deepEqual(woken?.messages.slice(1), history);
+
+      await handlers.get("before_agent_start")!({ systemPrompt: "base" }, ctx);
+      handlers.get("agent_start")!({ type: "agent_start" }, ctx);
+      assert.isUndefined(context());
+    } finally {
+      await NodeFSP.rm(directory, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Pi project trust", () => {

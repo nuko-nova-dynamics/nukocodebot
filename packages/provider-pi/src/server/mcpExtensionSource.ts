@@ -337,6 +337,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
     return undefined;
   };
+  // nuko: Pi before 1.2 starts a run another extension wakes (sendMessage with triggerTurn)
+  // without before_agent_start, so that run's requests carry a Bot's rules as a leading message.
+  let botRulesHooked = false;
+  let botRulesInRun = true;
+  pi.on("agent_start", () => {
+    botRulesInRun = botRulesHooked;
+    botRulesHooked = false;
+  });
   pi.on("context", (event) => {
     let changed = false;
     const messages = event.messages.map((message) => {
@@ -354,6 +362,11 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       changed = true;
       return { ...message, content: next };
     });
+    const rules = botRulesInRun ? "" : sessionInstructions();
+    if (rules !== "") {
+      const rulesMessage = { role: "custom", customType: "t3-bot-rules", content: rules, display: false, timestamp: Date.now() };
+      return { messages: [rulesMessage as (typeof messages)[number], ...messages] };
+    }
     if (changed) return { messages };
   });
 
@@ -603,6 +616,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
 
   // Keep guidance in the system prompt so leading slash commands still expand.
   pi.on("before_agent_start", (event, ctx) => {
+    botRulesHooked = true; // nuko:
     reconcileDiscovery(ctx);
     const instructions = [ORCHESTRATION_INSTRUCTIONS, PULL_REQUEST_LINKING_INSTRUCTIONS, sessionInstructions()]
       .filter(Boolean)

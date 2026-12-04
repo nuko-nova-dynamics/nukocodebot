@@ -521,7 +521,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       }
       // nuko: Pi takes no system prompt over RPC. T3's extension adds a Bot's rules from this file
       // at every agent start. Pi's --append-system-prompt would turn off its own APPEND_SYSTEM.md
-      // lookup. Pi before 1.2 skips that hook for a run an extension wakes (T3's guidance too).
+      // lookup. Pi before 1.2 skips the hook for a run an extension wakes; see the extension.
       const sessionInstructionsPath =
         input.nukoSessionInstructions === undefined
           ? undefined

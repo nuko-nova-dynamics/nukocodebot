@@ -95,10 +95,10 @@ export function t3AcpPromptWithInstructions(input: {
   // Native slash commands must remain at the start of the prompt.
   if (input.prompt.trimStart().startsWith("/"))
     // nuko: a Bot's rules not yet sent follow a command as its arguments; a control command
-    // (/compact, /logout, /goal) takes none, as before the rules left the prompt.
+    // (/compact with or without its preservation text, /logout, /goal) gets none, as before.
     return input.state.nukoSessionInstructions === undefined ||
       input.previousState?.nukoSessionInstructions === input.state.nukoSessionInstructions ||
-      /^\/(compact|logout)$/i.test(input.prompt.trim()) ||
+      /^\/(compact|logout)(?:\s|$)/i.test(input.prompt.trim()) ||
       parseGoalCommand({ text: input.prompt }) !== null
       ? input.prompt
       : `${input.prompt}\n\n${input.state.nukoSessionInstructions}`;
