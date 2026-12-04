@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Pins validated DNS addresses directly onto a proxy-free Node HTTP/HTTPS transport to prevent SSRF and DNS rebinding.
+import * as NodeCrypto from "node:crypto";
 import * as NodeDnsPromises from "node:dns/promises";
 import * as NodeHttp from "node:http";
 import * as NodeHttps from "node:https";
@@ -31,6 +32,8 @@ export interface SafeHttpResponse {
   readonly lastModified: string | null;
   readonly contentLength?: string | null | undefined;
   readonly body: string;
+  /** SHA-256 of the raw response bytes before UTF-8 decoding (preserves binary differences). */
+  readonly bodySha256?: string | undefined;
   readonly truncated: boolean;
 }
 
@@ -275,6 +278,7 @@ export const fetchPublicHttp = Effect.fn("Nuko.fetchPublicHttp")(function* (
                 lastModified,
                 contentLength,
                 body: "",
+                bodySha256: NodeCrypto.createHash("sha256").update("").digest("hex"),
                 truncated: false,
               }),
             );
@@ -283,6 +287,21 @@ export const fetchPublicHttp = Effect.fn("Nuko.fetchPublicHttp")(function* (
           const chunks: Array<Buffer> = [];
           let received = 0;
           let truncated = false;
+          const finishBody = () => {
+            const raw = Buffer.concat(chunks);
+            const bodySha256 = NodeCrypto.createHash("sha256").update(raw).digest("hex");
+            finish(
+              Effect.succeed({
+                status,
+                etag,
+                lastModified,
+                contentLength,
+                body: raw.toString("utf8"),
+                bodySha256,
+                truncated,
+              }),
+            );
+          };
           res.on("data", (chunk: Buffer) => {
             if (settled) return;
             if (received + chunk.length > maxBytes) {
@@ -291,33 +310,13 @@ export const fetchPublicHttp = Effect.fn("Nuko.fetchPublicHttp")(function* (
               received = maxBytes;
               truncated = true;
               res.destroy();
-              finish(
-                Effect.succeed({
-                  status,
-                  etag,
-                  lastModified,
-                  contentLength,
-                  body: Buffer.concat(chunks).toString("utf8"),
-                  truncated,
-                }),
-              );
+              finishBody();
               return;
             }
             chunks.push(chunk);
             received += chunk.length;
           });
-          res.on("end", () => {
-            finish(
-              Effect.succeed({
-                status,
-                etag,
-                lastModified,
-                contentLength,
-                body: Buffer.concat(chunks).toString("utf8"),
-                truncated,
-              }),
-            );
-          });
+          res.on("end", finishBody);
           res.on("error", (error) => {
             finish(
               Effect.fail(new SafeHttpError({ message: `HTTP read failed: ${error.message}` })),

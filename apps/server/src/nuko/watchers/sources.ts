@@ -280,8 +280,10 @@ export const readBehest = (stdout: string): WatchRead => {
  * (`truncated: true`), validators (`etag`, `lastModified`, `contentLength`) are also hashed so
  * changes beyond the cap still trigger. Unchanged full bodies never fire solely on header churn.
  */
-const hashHttpResponse = (response: SafeHttpResponse): string =>
-  NodeCrypto.createHash("sha256")
+const hashHttpResponse = (response: SafeHttpResponse): string => {
+  const contentDigest =
+    response.bodySha256 ?? NodeCrypto.createHash("sha256").update(response.body).digest("hex");
+  return NodeCrypto.createHash("sha256")
     .update(
       [
         String(response.status),
@@ -289,10 +291,11 @@ const hashHttpResponse = (response: SafeHttpResponse): string =>
         ...(response.truncated
           ? [response.etag ?? "", response.lastModified ?? "", response.contentLength ?? ""]
           : []),
-        response.body,
+        contentDigest,
       ].join("\0"),
     )
     .digest("hex");
+};
 
 export const httpStartCursor = (url: string, response: SafeHttpResponse): WatchCursor => ({
   type: "http",

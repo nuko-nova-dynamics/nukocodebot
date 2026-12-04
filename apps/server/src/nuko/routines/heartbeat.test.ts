@@ -27,6 +27,8 @@ import { ServerActivation } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { NukoMaintenanceToolkit, nukoMaintenanceHandlers } from "../maintenanceStatus.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
+import * as CheckBackService from "../checkBacks/CheckBackService.ts";
+import * as WaitService from "../waits/WaitService.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import { heartbeatModel, heartbeatRunText } from "./heartbeat.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
@@ -659,6 +661,8 @@ it.effect(
         }),
       ),
       Layer.provide(Layer.mock(WatcherService.WatcherService)({ list: () => Effect.succeed([]) })),
+      Layer.provide(Layer.mock(WaitService.WaitService)({})),
+      Layer.provide(Layer.mock(CheckBackService.CheckBackService)({})),
     );
     const clientInfo = { name: "heartbeat-tools-test", version: "1" };
     const client = McpSchema.McpServerClient.of({
@@ -776,6 +780,8 @@ it.effect(
         Layer.provide(
           Layer.mock(WatcherService.WatcherService)({ list: () => Effect.succeed([]) }),
         ),
+        Layer.provide(Layer.mock(WaitService.WaitService)({})),
+        Layer.provide(Layer.mock(CheckBackService.CheckBackService)({})),
       );
       const clientInfo = { name: "heartbeat-maintenance-test", version: "1" };
       const client = McpSchema.McpServerClient.of({

@@ -1,31 +1,17 @@
 import { IsoDateTime, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
-import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, Tool } from "effect/ai";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
-import { nukoClip } from "../botChat/clip.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
-import { holdsSecret } from "../memory/secrets.ts";
-import {
-  cancelCheckBack,
-  CHECK_BACK_MAX_DELAY_MS,
-  CHECK_BACK_MIN_DELAY_MS,
-  type CheckBackRecord,
-  ensureCheckBacksTable,
-  insertCheckBackIfUnderCap,
-  listBotCheckBacks,
-  MAX_SCHEDULED_CHECK_BACKS_PER_BOT,
-} from "./store.ts";
+import * as CheckBackService from "./CheckBackService.ts";
+import { CHECK_BACK_MAX_DELAY_MS, type CheckBackRecord } from "./store.ts";
 
 const MAX_DELAY_MINUTES = Math.floor(CHECK_BACK_MAX_DELAY_MS / 60_000);
-const EXPLICIT_OFFSET = /(?:Z|[+-]\d{2}:\d{2})$/iu;
 
 const Parameters = Schema.Struct({
   action: Schema.Literals(["schedule", "list", "cancel"]),
@@ -70,7 +56,7 @@ export const NukoBotCheckBack = Tool.make("t3_bot_check_back", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     BotService.BotService,
-    SqlClient.SqlClient,
+    CheckBackService.CheckBackService,
   ],
   description:
     "Schedule a one-shot delayed self-wake between 1 minute and 90 days from now, without creating a recurring routine. Fires at most once and discloses if the wake arrived more than 2 minutes late (e.g. after server downtime). Up to 20 scheduled check-backs per Bot. Use t3_bot_wait instead when waking on a URL, file, process, or Bot-idle condition.",
@@ -106,7 +92,7 @@ export const nukoBotCheckBackAction = Effect.fn("Nuko.botCheckBack")(function* (
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const bots = yield* BotService.BotService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
-  const sql = yield* SqlClient.SqlClient;
+  const checkBacks = yield* CheckBackService.CheckBackService;
   const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
   if (callerId === undefined || !(yield* bots.isBot(callerId))) {
     return yield* new OrchestratorMcpFailure({
@@ -114,13 +100,12 @@ export const nukoBotCheckBackAction = Effect.fn("Nuko.botCheckBack")(function* (
       message: "Only a Bot can schedule check-backs.",
     });
   }
-  const storageFail = () => invalid("Check-backs could not be read or saved.");
-  yield* ensureCheckBacksTable(sql).pipe(Effect.mapError(storageFail));
+  const mapCheckBackError = (error: CheckBackService.CheckBackError) => invalid(error.message);
 
   if (input.action === "list") {
-    const rows = yield* listBotCheckBacks(sql, callerId, input.includeSettled === true).pipe(
-      Effect.mapError(storageFail),
-    );
+    const rows = yield* checkBacks
+      .list(callerId, input.includeSettled === true)
+      .pipe(Effect.mapError(mapCheckBackError));
     return { checkBacks: rows.map(toView) };
   }
 
@@ -128,76 +113,26 @@ export const nukoBotCheckBackAction = Effect.fn("Nuko.botCheckBack")(function* (
     if (input.checkBackId === undefined || input.checkBackId.trim() === "") {
       return yield* invalid("cancel requires checkBackId.");
     }
-    const cancelled = yield* cancelCheckBack(sql, callerId, input.checkBackId).pipe(
-      Effect.mapError(storageFail),
-    );
-    if (!cancelled) {
-      return yield* invalid(`No scheduled check-back ${input.checkBackId} found.`);
-    }
-    const rows = yield* listBotCheckBacks(sql, callerId).pipe(Effect.mapError(storageFail));
-    return { checkBacks: rows.map(toView), checkBackId: input.checkBackId };
+    const result = yield* checkBacks
+      .cancel(callerId, input.checkBackId)
+      .pipe(Effect.mapError(mapCheckBackError));
+    return { checkBacks: result.checkBacks.map(toView), checkBackId: result.checkBackId };
   }
 
   if (input.note === undefined) {
     return yield* invalid("schedule requires note.");
   }
-  if (holdsSecret(input.note)) {
-    return yield* invalid("Check-back notes must not contain secrets or credentials.");
-  }
-  if (
-    (input.delayMinutes === undefined && input.runAt === undefined) ||
-    (input.delayMinutes !== undefined && input.runAt !== undefined)
-  ) {
-    return yield* invalid("schedule requires exactly one of delayMinutes or runAt.");
-  }
-
-  const now = yield* DateTime.now;
-  const nowMs = DateTime.toEpochMillis(now);
-  const nowIso = DateTime.formatIso(now);
-
-  let targetMs: number;
-  if (input.delayMinutes !== undefined) {
-    targetMs = nowMs + input.delayMinutes * 60_000;
-  } else {
-    if (!EXPLICIT_OFFSET.test(input.runAt!)) {
-      return yield* invalid("runAt must include an explicit timezone offset (e.g. Z or -05:00).");
-    }
-    targetMs = Date.parse(input.runAt!);
-    if (Number.isNaN(targetMs)) {
-      return yield* invalid("runAt must be a valid ISO-8601 timestamp.");
-    }
-  }
-  const deltaMs = targetMs - nowMs;
-  if (deltaMs < CHECK_BACK_MIN_DELAY_MS || deltaMs > CHECK_BACK_MAX_DELAY_MS) {
-    return yield* invalid("Check-back time must be between 1 minute and 90 days from now.");
-  }
-
   const turn = yield* nukoCallerTurn(threads, callerId);
-  const setBy = turn.byJulio ? ("julio" as const) : ("bot" as const);
-  const uuid = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
-    Effect.provide(SecureRandom.layerWebCrypto),
-  );
-  const checkBackId = `cb_${uuid.slice(0, 8)}`;
-  const wakeId = `nuko:checkback:${checkBackId}`;
-  const runAt = DateTime.formatIso(DateTime.makeUnsafe(targetMs));
-
-  const inserted = yield* insertCheckBackIfUnderCap(sql, {
-    checkBackId,
-    botThreadId: callerId,
-    runAt,
-    note: nukoClip(input.note, 500),
-    setBy,
-    createdAt: nowIso,
-    wakeId,
-  }).pipe(Effect.mapError(storageFail));
-  if (!inserted) {
-    return yield* invalid(
-      `At most ${MAX_SCHEDULED_CHECK_BACKS_PER_BOT} scheduled check-backs per Bot. Cancel one first.`,
-    );
-  }
-
-  const rows = yield* listBotCheckBacks(sql, callerId).pipe(Effect.mapError(storageFail));
-  return { checkBacks: rows.map(toView), checkBackId };
+  const result = yield* checkBacks
+    .schedule({
+      botThreadId: callerId,
+      note: input.note,
+      delayMinutes: input.delayMinutes,
+      runAt: input.runAt,
+      setBy: turn.byJulio ? "julio" : "bot",
+    })
+    .pipe(Effect.mapError(mapCheckBackError));
+  return { checkBacks: result.checkBacks.map(toView), checkBackId: result.checkBackId };
 });
 
 export const nukoBotCheckBackHandler = McpToolAccess.actsAsCaller(nukoBotCheckBackAction);

@@ -126,19 +126,39 @@ const safeRealpath = async (target: string): Promise<string> => {
   }
 };
 
+const MAX_SYMLINK_DEPTH = 40;
+
 /**
- * Resolves symlinks on `target` or, if it does not exist yet, on its deepest existing ancestor
- * joined with the remaining tail segments so a symlink pointing into a credential folder is refused
- * even before the target file exists.
+ * Resolves symlinks on `target` (including dangling symlinks whose target vanished) or on its
+ * deepest existing ancestor joined with remaining tail segments, so missing symlink targets report
+ * `exists: false` instead of `ELOOP` while still refusing targets inside credential folders.
  */
-const resolveThroughAncestors = async (target: string): Promise<string> => {
+const resolveThroughAncestors = async (target: string, depth = 0): Promise<string> => {
+  if (depth > MAX_SYMLINK_DEPTH) {
+    throw new Error("Too many symbolic links while resolving path.");
+  }
   const tail: string[] = [];
   let current = target;
   while (true) {
     try {
       const real = await NodeFSP.realpath(current);
       return tail.length === 0 ? real : NodePath.join(real, ...tail.reverse());
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ELOOP") {
+        throw new Error("Symbolic link loop while resolving path.");
+      }
+      try {
+        const st = await NodeFSP.lstat(current);
+        if (st.isSymbolicLink()) {
+          const linkTarget = await NodeFSP.readlink(current);
+          const nextBase = NodePath.resolve(NodePath.dirname(current), linkTarget);
+          const nextFull =
+            tail.length === 0 ? nextBase : NodePath.join(nextBase, ...tail.reverse());
+          return await resolveThroughAncestors(nextFull, depth + 1);
+        }
+      } catch {
+        // `current` does not exist; walk up to its parent.
+      }
       const parent = NodePath.dirname(current);
       if (parent === current) return target;
       tail.push(NodePath.basename(current));
@@ -201,7 +221,14 @@ export const checkSafeFilePath = Effect.fn("Nuko.checkSafeFilePath")(function* (
       refused: true,
     });
   }
-  const resolved = yield* Effect.promise(() => resolveThroughAncestors(expanded));
+  const resolved = yield* Effect.tryPromise({
+    try: () => resolveThroughAncestors(expanded),
+    catch: (error) =>
+      new FileProbeError({
+        message: error instanceof Error ? error.message : String(error),
+        refused: true,
+      }),
+  });
   const resolvedReason = checkAgainstRoots(resolved, homes, extras);
   if (resolvedReason !== undefined) {
     return yield* new FileProbeError({

@@ -79,6 +79,38 @@ it.effect(
         );
         assert.include(evilErr.message, "Refused path");
 
+        // Deleting a symlink's regular target reports exists: false instead of ELOOP.
+        const tempTarget = NodePath.join(base, "ephemeral.txt");
+        const tempLink = NodePath.join(base, "ephemeral-link.txt");
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(tempTarget, "hello");
+          await NodeFSP.symlink(tempTarget, tempLink);
+        });
+        const beforeDelete = yield* probeSafeFile(tempLink, {
+          home: linkHome,
+          extraRefusedFolders: [linkSecrets],
+        });
+        assert.isTrue(beforeDelete.exists);
+        yield* Effect.promise(() => NodeFSP.unlink(tempTarget));
+        const afterDelete = yield* probeSafeFile(tempLink, {
+          home: linkHome,
+          extraRefusedFolders: [linkSecrets],
+        });
+        assert.isFalse(afterDelete.exists);
+
+        // A dangling symlink pointing inside a refused folder is still refused.
+        const danglingEvil = NodePath.join(base, "future-secret.txt");
+        yield* Effect.promise(() =>
+          NodeFSP.symlink(NodePath.join(realHome, ".aws", "future-creds"), danglingEvil),
+        );
+        const danglingErr = yield* Effect.flip(
+          probeSafeFile(danglingEvil, {
+            home: linkHome,
+            extraRefusedFolders: [linkSecrets],
+          }),
+        );
+        assert.include(danglingErr.message, "Refused path");
+
         // Runtime prerequisite succeeds on darwin/linux and fails with an explicit error on unsupported platforms.
         yield* ensureFileProbeRuntime();
         const unsupported = yield* Effect.flip(

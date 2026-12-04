@@ -964,20 +964,52 @@ it.effect(
       assert.include(world.launched[0]!.initialMessage!.text, "https://status.example.com/feed");
       assert.notInclude(world.launched[0]!.initialMessage!.text, "secret-signed-val");
 
-      // Settle first run, then test truncated response where only validator (etag) changes past 256 KiB.
+      // Settle first run, then test binary non-UTF-8 responses whose decoded strings both collapse to
+      // "\uFFFD" while raw byte digests differ (`bodySha256`), plus truncated validator change.
       yield* settleLastRun(world);
       yield* TestClock.adjust("1 hour");
       yield* watchers.pollDue(); // settles pending -> commits v2 cursor
       httpResponse = {
         status: 200,
-        etag: '"v3"',
+        etag: '"bin-1"',
         lastModified: null,
-        body: "release v2.0 shipped",
-        truncated: true,
-      };
+        body: "\uFFFD",
+        bodySha256: "raw-sha-0x80",
+        truncated: false,
+      } as typeof httpResponse;
       yield* TestClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.lengthOf(world.launched, 2);
+
+      yield* settleLastRun(world);
+      yield* TestClock.adjust("1 hour");
+      yield* watchers.pollDue();
+      httpResponse = {
+        status: 200,
+        etag: '"bin-1"',
+        lastModified: null,
+        body: "\uFFFD",
+        bodySha256: "raw-sha-0x81",
+        truncated: false,
+      } as typeof httpResponse;
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.lengthOf(world.launched, 3);
+
+      yield* settleLastRun(world);
+      yield* TestClock.adjust("1 hour");
+      yield* watchers.pollDue();
+      httpResponse = {
+        status: 200,
+        etag: '"v3"',
+        lastModified: null,
+        body: "\uFFFD",
+        bodySha256: "raw-sha-0x81",
+        truncated: true,
+      } as typeof httpResponse;
+      yield* TestClock.adjust("1 minute");
+      yield* pollAndLaunch(world);
+      assert.lengthOf(world.launched, 4);
     }).pipe(
       Effect.provide(
         WatcherService.layer.pipe(

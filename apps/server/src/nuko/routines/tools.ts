@@ -20,6 +20,8 @@ import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
+import { NukoBotCheckBack } from "../checkBacks/tool.ts";
+import { NukoBotWait } from "../waits/tool.ts";
 import { WatchSource } from "../watchers/sources.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import * as RoutineService from "./RoutineService.ts";
@@ -196,4 +198,10 @@ const RoutineWatch = Tool.make("t3_bot_routine_watch", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-export const RoutineToolkit = Toolkit.make(RoutineList, RoutineSave, RoutineWatch);
+export const RoutineToolkit = Toolkit.make(
+  RoutineList,
+  RoutineSave,
+  RoutineWatch,
+  NukoBotWait,
+  NukoBotCheckBack,
+);

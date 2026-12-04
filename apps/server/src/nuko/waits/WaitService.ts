@@ -1,6 +1,7 @@
-import type { ThreadId } from "@t3tools/contracts";
+import { nukoIsBot, type ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -14,28 +15,47 @@ import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { forkParkedFiber } from "../../serverActivation.ts";
 import { nukoClip } from "../botChat/clip.ts";
-import { type FileProbeError, type FileProbeResult, probeSafeFile } from "../fileProbe.ts";
+import {
+  checkSafeFilePath,
+  ensureFileProbeRuntime,
+  type FileProbeError,
+  type FileProbeResult,
+  probeSafeFile,
+} from "../fileProbe.ts";
 import {
   fetchPublicHttp,
   type SafeHttpError,
   type SafeHttpResponse,
   sanitizeEventUrl,
+  validatePublicHttpUrl,
 } from "../httpSafety.ts";
-import { maskSecretsIn } from "../memory/secrets.ts";
+import { holdsSecret, maskSecretsIn } from "../memory/secrets.ts";
 import { NukoRestartPause } from "../restartPause.ts";
 import { deliverNukoBotWake } from "../wakeDelivery.ts";
 import {
   type BotWaitRecord,
+  cancelWait,
   ensureWaitsTable,
+  insertWaitIfUnderCap,
   isThreadBusyInSql,
   listActiveOrPendingWaits,
+  listBotWaits,
   markWaitWakeState,
+  MAX_ARMED_WAITS_PER_BOT,
   settleWait,
   updateWaitCheck,
+  WAIT_DEFAULT_TTL_MINUTES,
+  WAIT_MAX_TTL_MINUTES,
+  WAIT_MIN_TTL_MINUTES,
   type WaitBaseline,
+  type WaitCondition,
 } from "./store.ts";
 
 const WAIT_POLL_INTERVAL = "30 seconds";
+
+export class WaitError extends Schema.TaggedError<WaitError>()("NukoWaitError", {
+  message: Schema.String,
+}) {}
 
 export class WaitProbeError extends Schema.TaggedError<WaitProbeError>()("NukoWaitProbeError", {
   message: Schema.String,
@@ -45,6 +65,7 @@ export class WaitProbes extends Context.Service<
   WaitProbes,
   {
     readonly httpGet: (url: string) => Effect.Effect<SafeHttpResponse, SafeHttpError>;
+    readonly checkFilePath?: (path: string) => Effect.Effect<void, FileProbeError>;
     readonly probeFile: (path: string) => Effect.Effect<FileProbeResult, FileProbeError>;
     readonly isProcessRunning: (pid: number) => Effect.Effect<boolean>;
     readonly isBotBusy: (threadId: ThreadId) => Effect.Effect<boolean, WaitProbeError>;
@@ -69,6 +90,10 @@ export const defaultProbesLayer = Layer.effect(
     const extraRefusedFolders = [config.secretsDir];
     return WaitProbes.of({
       httpGet: fetchPublicHttp,
+      checkFilePath: Effect.fn("WaitProbes.checkFilePath")(function* (path: string) {
+        yield* ensureFileProbeRuntime();
+        yield* checkSafeFilePath(path, { extraRefusedFolders });
+      }),
       probeFile: Effect.fn("WaitProbes.probeFile")(function* (path: string) {
         return yield* probeSafeFile(path, { extraRefusedFolders });
       }),
@@ -84,9 +109,40 @@ export const defaultProbesLayer = Layer.effect(
   }),
 );
 
+export interface CreateWaitInput {
+  readonly botThreadId: ThreadId;
+  readonly condition: WaitCondition;
+  readonly label: string;
+  readonly onMatch: string;
+  readonly setBy: "julio" | "bot";
+  readonly ttlMinutes?: number | undefined;
+  readonly notifyOnExpiry?: boolean | undefined;
+}
+
 export class WaitService extends Context.Service<
   WaitService,
   {
+    readonly list: (
+      botThreadId: ThreadId,
+      includeSettled?: boolean,
+    ) => Effect.Effect<ReadonlyArray<BotWaitRecord>, WaitError>;
+    readonly create: (input: CreateWaitInput) => Effect.Effect<
+      {
+        readonly waits: ReadonlyArray<BotWaitRecord>;
+        readonly waitId: string;
+      },
+      WaitError
+    >;
+    readonly cancel: (
+      botThreadId: ThreadId,
+      waitId: string,
+    ) => Effect.Effect<
+      {
+        readonly waits: ReadonlyArray<BotWaitRecord>;
+        readonly waitId: string;
+      },
+      WaitError
+    >;
     readonly pollDue: () => Effect.Effect<void>;
   }
 >()("t3/nuko/waits/WaitService") {}
@@ -348,7 +404,130 @@ const make = Effect.gen(function* () {
         ),
   );
 
-  return WaitService.of({ pollDue });
+  const fail = (message: string) => new WaitError({ message });
+  const storageFail = () => fail("Condition waits could not be read or saved.");
+
+  const list: WaitService["Service"]["list"] = Effect.fn("WaitService.list")(function* (
+    botThreadId: ThreadId,
+    includeSettled = false,
+  ) {
+    return yield* listBotWaits(sql, botThreadId, includeSettled).pipe(Effect.mapError(storageFail));
+  });
+
+  const cancel: WaitService["Service"]["cancel"] = Effect.fn("WaitService.cancel")(function* (
+    botThreadId: ThreadId,
+    waitId: string,
+  ) {
+    if (waitId.trim() === "") return yield* fail("cancel requires waitId.");
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const cancelled = yield* cancelWait(sql, botThreadId, waitId, nowIso).pipe(
+      Effect.mapError(storageFail),
+    );
+    if (!cancelled) return yield* fail(`No armed wait ${waitId} found.`);
+    const waits = yield* list(botThreadId);
+    return { waits, waitId };
+  });
+
+  const create: WaitService["Service"]["create"] = Effect.fn("WaitService.create")(
+    function* (input) {
+      if (holdsSecret(input.label) || holdsSecret(input.onMatch)) {
+        return yield* fail("Wait labels and notes must not contain secrets or credentials.");
+      }
+      const ttlMinutes = input.ttlMinutes ?? WAIT_DEFAULT_TTL_MINUTES;
+      if (
+        !Number.isInteger(ttlMinutes) ||
+        ttlMinutes < WAIT_MIN_TTL_MINUTES ||
+        ttlMinutes > WAIT_MAX_TTL_MINUTES
+      ) {
+        return yield* fail(
+          `ttlMinutes must be between ${WAIT_MIN_TTL_MINUTES} and ${WAIT_MAX_TTL_MINUTES}.`,
+        );
+      }
+      let baseline: WaitBaseline = {};
+      const { condition } = input;
+      if (condition.type === "url_contains" || condition.type === "url_missing") {
+        if (holdsSecret(condition.url) || holdsSecret(condition.text)) {
+          return yield* fail("Wait URL and text must not contain secrets or credentials.");
+        }
+        const checked = validatePublicHttpUrl(condition.url);
+        if (typeof checked === "string") return yield* fail(checked);
+      } else if (
+        condition.type === "file_exists" ||
+        condition.type === "file_missing" ||
+        condition.type === "file_changed"
+      ) {
+        const validateFile =
+          probes.checkFilePath ??
+          Effect.fnUntraced(function* (path: string) {
+            yield* ensureFileProbeRuntime();
+            yield* checkSafeFilePath(path);
+          });
+        yield* validateFile(condition.path).pipe(Effect.mapError((error) => fail(error.message)));
+        if (condition.type === "file_changed" || condition.type === "file_missing") {
+          const initial = yield* probes
+            .probeFile(condition.path)
+            .pipe(Effect.mapError((error) => fail(error.message)));
+          baseline =
+            condition.type === "file_missing"
+              ? { sawFile: initial.exists }
+              : {
+                  fileSha256: initial.sha256,
+                  fileMtimeMs: initial.mtimeMs,
+                  fileSize: initial.size,
+                };
+        }
+      } else if (condition.type === "bot_idle") {
+        if (condition.targetBotThreadId === input.botThreadId) {
+          return yield* fail("Cannot wait for yourself to become idle; target another Bot.");
+        }
+        const target = yield* projections
+          .findThread(condition.targetBotThreadId)
+          .pipe(Effect.mapError(storageFail));
+        if (!nukoIsBot(target, true) || target?.deletedAt !== null || target?.archivedAt !== null) {
+          return yield* fail("targetBotThreadId must be an existing Bot.");
+        }
+        const busy = yield* probes
+          .isBotBusy(condition.targetBotThreadId)
+          .pipe(Effect.mapError((error) => fail(error.message)));
+        baseline = { sawBusy: busy };
+      }
+
+      const now = yield* DateTime.now;
+      const nowIso = DateTime.formatIso(now);
+      const expiresAt = DateTime.formatIso(
+        DateTime.makeUnsafe(DateTime.toEpochMillis(now) + ttlMinutes * 60_000),
+      );
+      const uuid = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()).pipe(
+        Effect.provide(SecureRandom.layerWebCrypto),
+      );
+      const waitId = `wait_${uuid.slice(0, 8)}`;
+      const wakeId = `nuko:wait:${waitId}`;
+
+      const inserted = yield* insertWaitIfUnderCap(sql, {
+        waitId,
+        botThreadId: input.botThreadId,
+        condition,
+        label: nukoClip(input.label, 200),
+        onMatch: nukoClip(input.onMatch, 500),
+        setBy: input.setBy,
+        notifyOnExpiry: input.notifyOnExpiry === true,
+        createdAt: nowIso,
+        expiresAt,
+        baseline,
+        wakeId,
+      }).pipe(Effect.mapError(storageFail));
+      if (!inserted) {
+        return yield* fail(
+          `At most ${MAX_ARMED_WAITS_PER_BOT} armed waits per Bot. Cancel an existing wait first.`,
+        );
+      }
+
+      const waits = yield* list(input.botThreadId);
+      return { waits, waitId };
+    },
+  );
+
+  return WaitService.of({ list, create, cancel, pollDue });
 });
 
 export const layer = Layer.effect(WaitService, make);

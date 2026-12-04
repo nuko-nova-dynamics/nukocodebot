@@ -50,6 +50,15 @@ const makeWorld = (options?: { readonly byJulio?: boolean }) => {
     archivedAt: null,
   };
 
+  const botBRow = {
+    id: botB,
+    projectId,
+    lineage: { parentThreadId: null },
+    botConfig: { avatar: "bear" },
+    deletedAt: null,
+    archivedAt: null,
+  };
+
   const layer = Layer.mergeAll(
     Layer.mock(BotService.BotService)({
       isBot: (id) => Effect.succeed(id === botA || id === botB),
@@ -59,7 +68,9 @@ const makeWorld = (options?: { readonly byJulio?: boolean }) => {
         Effect.suspend(() =>
           state.failFindThread
             ? Effect.fail("transient sql read error" as never)
-            : Effect.succeed(id === botA ? (botRow as never) : null),
+            : Effect.succeed(
+                id === botA ? (botRow as never) : id === botB ? (botBRow as never) : null,
+              ),
         ),
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
