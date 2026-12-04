@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { AsyncResult } from "effect/reactivity";
 import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
@@ -11,6 +12,7 @@ import {
   type NukoAnswerChoice,
   nukoComposerAnswerState,
   nukoComposerQuestions,
+  nukoDraftAnswerMeta,
   nukoDraftCanAnswerByText,
   nukoOpenQuestionIds,
   nukoOptionLetter,
@@ -20,6 +22,7 @@ import { nukoIsBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { MessageCircleQuestionIcon } from "lucide-react";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { Button } from "~/components/ui/button";
 
@@ -31,6 +34,7 @@ import {
 } from "~/composerDraftStore";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { botChatEnvironment } from "./state";
@@ -355,25 +359,29 @@ export function useNukoAnswerTarget(
   const choice = useSyncExternalStore(subscribe, () =>
     key === null ? undefined : choices.get(key),
   );
-  const draft = useComposerDraftStore((store) =>
-    key === null ? undefined : store.draftsByThreadKey[key],
+  const draftSummary = useComposerDraftStore(
+    useShallow((store) => {
+      const draft = key === null ? undefined : store.draftsByThreadKey[key];
+      const meta = nukoDraftAnswerMeta({
+        text: draft?.prompt ?? "",
+        hasAttachmentsOrContext: composerDraftHasUserContent(
+          draft === undefined ? null : { ...draft, prompt: "" },
+        ),
+        freshContext: freshSessionPending,
+        maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+      });
+      return {
+        ...meta,
+        binding: draft?.nukoAnswer ?? null,
+      };
+    }),
   );
   if (threadRef === null || key === null) return null;
-  const draftText = draft?.prompt ?? "";
-  const canAnswerByText = nukoDraftCanAnswerByText({
-    text: draftText,
-    hasAttachmentsOrContext: composerDraftHasUserContent(
-      draft === undefined ? null : { ...draft, prompt: "" },
-    ),
-    freshContext: freshSessionPending,
-    maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
-  });
   const resolved = nukoComposerAnswerState({
-    questions: state?.questions,
+    questions: state == null ? undefined : (state.questions ?? null),
     choice,
-    draftText,
-    binding: draft?.nukoAnswer,
-    canAnswerByText,
+    meta: draftSummary,
+    binding: draftSummary.binding,
   });
   if (resolved.kind === "none") return null;
   const sendAsMessage = () => {
@@ -527,9 +535,75 @@ export async function nukoSendAsAnswer(input: {
   }
   input.event?.preventDefault();
   if (!(await input.answer(input.questionId, text))) return;
-  // Words typed or context added while the answer was on its way stay in the composer.
-  if (input.promptRef.current !== prompt || hasContext()) return;
+  // Keep the composer intact if the user edited, added context, or reassigned the draft while in flight.
+  const now = store.getComposerDraft(input.draftTarget);
+  if (
+    input.promptRef.current !== prompt ||
+    now?.prompt !== prompt ||
+    hasContext() ||
+    now.nukoAnswer?.kind !== "question" ||
+    now.nukoAnswer.questionId !== input.questionId
+  ) {
+    return;
+  }
   store.clearComposerContent(input.draftTarget);
   input.promptRef.current = "";
   input.composerRef.current?.resetCursorState();
+}
+
+/**
+ * Handles a detached dictation-completed send for a Bot thread after navigation: answers the bound
+ * card if open, holds the draft if that card already closed, and sends a message only when unbound.
+ */
+export async function nukoDetachedSendAsAnswer(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly draftTarget: ComposerThreadTarget;
+  readonly prompt: string;
+  readonly promptRef?: { current: string };
+  readonly composerRef?: ComposerHandleRef;
+  readonly freshContext: boolean;
+  readonly explicitDispatch?: boolean;
+  readonly answer: (questionId: string, text: string) => Promise<boolean>;
+  readonly send: () => Promise<void> | void;
+  readonly event: { preventDefault: () => void } | undefined;
+}) {
+  if (input.prompt.trim() === "") return input.send();
+  const store = useComposerDraftStore.getState();
+  const draft = store.getComposerDraft(input.draftTarget);
+  const liveResult = appAtomRegistry.get(
+    botChatEnvironment.live({
+      environmentId: input.environmentId,
+      input: { threadId: input.threadId },
+    }),
+  );
+  const liveState = AsyncResult.getOrElse(liveResult, () => null);
+  const resolved = nukoComposerAnswerState({
+    questions: liveState === null ? undefined : (liveState.questions ?? null),
+    choice: undefined,
+    meta: nukoDraftAnswerMeta({
+      text: input.prompt,
+      hasAttachmentsOrContext: composerDraftHasUserContent(
+        draft === null ? null : { ...draft, prompt: "" },
+      ),
+      freshContext: input.freshContext,
+      maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+    }),
+    binding: draft?.nukoAnswer ?? null,
+  });
+  if (resolved.kind === "answered") {
+    input.event?.preventDefault();
+    return;
+  }
+  if (input.explicitDispatch || resolved.kind !== "answering") return input.send();
+  return nukoSendAsAnswer({
+    questionId: resolved.questionId,
+    draftTarget: input.draftTarget,
+    promptRef: input.promptRef ?? { current: input.prompt },
+    composerRef: input.composerRef ?? { current: null },
+    freshContext: input.freshContext,
+    answer: input.answer,
+    send: input.send,
+    event: input.event,
+  });
 }

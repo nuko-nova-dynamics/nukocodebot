@@ -19,6 +19,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { COMPOSER_DRAFT_STORAGE_KEY, useComposerDraftStore } from "~/composerDraftStore";
+import { usePromptStashStore, writePromptStashStorageForTest } from "~/promptStashStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
 import { getRouter } from "~/router";
@@ -343,5 +344,105 @@ describe("Bot question card draft targeting on web", () => {
         .element(page.getByRole("button", { name: "This question was already answered" }))
         .toBeDisabled();
     }
+  });
+
+  // Codex round 1 Blocker 1: undoing a deleted answer for A after A closed must not bind it to B.
+  it("does not bind restored text to card B when undoing a deleted draft for card A", async () => {
+    const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
+    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    await using ctx = await openBotChat("bot-undo-after-close", [cardB, cardA]);
+
+    await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
+    await userEvent.click(ctx.editor);
+    await userEvent.type(ctx.editor, "Only after the release.");
+    await userEvent.keyboard(`{${mod}>}a{/${mod}}{Backspace}`);
+
+    // Another device answers card A while the composer is empty; bar moves to card B.
+    ctx.feed.push([
+      cardB,
+      {
+        ...cardA,
+        status: "answered",
+        answer: { option: 0 },
+        answeredAt: "2026-12-04T02:01:00.000Z",
+        delivery: "delivered",
+      },
+    ]);
+    await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
+
+    // Undo restores A's deleted words; they must NOT bind to card B.
+    await userEvent.keyboard(`{${mod}>}z{/${mod}}`);
+    await expect.element(ctx.editor).toHaveTextContent("Only after the release.");
+    await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(1),
+    );
+    expect(ctx.answers).toEqual([]);
+  });
+
+  // Codex round 1 Blocker 5: stashing A's draft preserves A's binding on empty restore and never
+  // appends A's text onto B's answer.
+  it("preserves a stashed card binding on empty restore and detaches when appended to card B", async () => {
+    const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
+    using _stashCleanup = {
+      [Symbol.dispose]: () => {
+        usePromptStashStore.setState({ entries: [] });
+        writePromptStashStorageForTest("");
+      },
+    };
+    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    await using ctx = await openBotChat("bot-stash-restore", [cardB, cardA]);
+
+    await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
+    await userEvent.click(ctx.editor);
+    await userEvent.type(ctx.editor, "Only after the release.");
+
+    // Stash card A's draft with Mod+S.
+    await userEvent.keyboard(`{${mod}>}s{/${mod}}`);
+    await vi.waitFor(() => expect(usePromptStashStore.getState().entries).toHaveLength(1));
+
+    // Another device answers card A while B still waits.
+    ctx.feed.push([
+      cardB,
+      {
+        ...cardA,
+        status: "answered",
+        answer: { option: 0 },
+        answeredAt: "2026-12-04T02:01:00.000Z",
+        delivery: "delivered",
+      },
+    ]);
+    await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
+
+    // Restoring A's stash into an empty composer restores A's binding -> "Already answered".
+    await userEvent.click(page.getByRole("button", { name: /Open stash/ }));
+    await userEvent.click(
+      page.getByRole("button", { name: /Restore stashed prompt: Only after the release\./ }),
+    );
+    await expect.element(page.getByText("Already answered: Ship tonight?")).toBeVisible();
+
+    // Stash A's draft again, start typing for B, then restore A's stash onto B's draft:
+    // merged draft must detach to an ordinary message instead of sending A's words to B.
+    await userEvent.click(ctx.editor);
+    await userEvent.keyboard(`{${mod}>}s{/${mod}}`);
+    await vi.waitFor(() => expect(usePromptStashStore.getState().entries).toHaveLength(1));
+    await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
+
+    await userEvent.click(ctx.editor);
+    await userEvent.type(ctx.editor, "Yes use staging.");
+    await userEvent.click(page.getByRole("button", { name: /Open stash/ }));
+    await userEvent.click(
+      page.getByRole("button", { name: /Restore stashed prompt: Only after the release\./ }),
+    );
+    await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
+
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(1),
+    );
+    expect(ctx.answers).toEqual([]);
   });
 });

@@ -7,6 +7,7 @@ import {
   nukoAnswerTarget,
   nukoComposerAnswerState,
   nukoComposerQuestions,
+  nukoDraftAnswerMeta,
   nukoDraftCanAnswerByText,
   nukoKeyedLines,
   nukoMemorySaveView,
@@ -90,13 +91,23 @@ describe("Nuko chat cards", () => {
     const answeredA = { ...a, status: "answered" as const, answer: { option: 0 } };
     const boundToA = { kind: "question", questionId: "a", question: "Ship tonight?" } as const;
 
+    const metaOf = (
+      text: string,
+      opts?: { hasAttachmentsOrContext?: boolean; freshContext?: boolean; maxChars?: number },
+    ) =>
+      nukoDraftAnswerMeta({
+        text,
+        hasAttachmentsOrContext: opts?.hasAttachmentsOrContext ?? false,
+        freshContext: opts?.freshContext ?? false,
+        maxChars: opts?.maxChars ?? 4000,
+      });
+
     // Empty composer previews the newest open card, and starting to type locks onto it.
     const emptyState = nukoComposerAnswerState({
       questions: [b, a],
       choice: undefined,
-      draftText: "",
+      meta: metaOf(""),
       binding: null,
-      canAnswerByText: true,
     });
     expect(emptyState).toEqual({ kind: "answering", questionId: "a", question: "Ship tonight?" });
     expect(nukoAnswerOnDraftStart(emptyState)).toEqual(boundToA);
@@ -106,9 +117,8 @@ describe("Nuko chat cards", () => {
       nukoComposerAnswerState({
         questions: [b, answeredA],
         choice: undefined,
-        draftText: "Only after the release.",
+        meta: metaOf("Only after the release."),
         binding: boundToA,
-        canAnswerByText: true,
       }),
     ).toEqual({
       kind: "answered",
@@ -117,25 +127,61 @@ describe("Nuko chat cards", () => {
       next: { questionId: "b", question: "Use staging?" },
     });
 
+    // Adding an attachment or exceeding max length must NOT bypass the closed-card warning.
+    expect(
+      nukoComposerAnswerState({
+        questions: [b, answeredA],
+        choice: undefined,
+        meta: metaOf("Only after the release.", { hasAttachmentsOrContext: true }),
+        binding: boundToA,
+      }),
+    ).toEqual({
+      kind: "answered",
+      questionId: "a",
+      question: "Ship tonight?",
+      next: null,
+    });
+    expect(
+      nukoComposerAnswerState({
+        questions: [b, answeredA],
+        choice: undefined,
+        meta: metaOf("x".repeat(4001)),
+        binding: boundToA,
+      }),
+    ).toEqual({
+      kind: "answered",
+      questionId: "a",
+      question: "Ship tonight?",
+      next: null,
+    });
+
     // Reload before live questions arrive: stays bound to A rather than dropping to message or B.
     expect(
       nukoComposerAnswerState({
         questions: undefined,
         choice: undefined,
-        draftText: "Only after the release.",
+        meta: metaOf("Only after the release."),
         binding: boundToA,
-        canAnswerByText: true,
       }),
     ).toEqual({ kind: "answering", questionId: "a", question: "Ship tonight?" });
+
+    // Settled response from an older server without question cards (`null`) clears the bar.
+    expect(
+      nukoComposerAnswerState({
+        questions: null,
+        choice: undefined,
+        meta: metaOf("Only after the release."),
+        binding: boundToA,
+      }),
+    ).toEqual({ kind: "none" });
 
     // Card A answered and rotated out of the live window still names A from the persisted binding.
     expect(
       nukoComposerAnswerState({
         questions: [],
         choice: undefined,
-        draftText: "Only after the release.",
+        meta: metaOf("Only after the release."),
         binding: boundToA,
-        canAnswerByText: true,
       }),
     ).toEqual({ kind: "answered", questionId: "a", question: "Ship tonight?", next: null });
 
@@ -144,18 +190,16 @@ describe("Nuko chat cards", () => {
       nukoComposerAnswerState({
         questions: [b, a],
         choice: undefined,
-        draftText: "Check the logs",
+        meta: metaOf("Check the logs"),
         binding: { kind: "message" },
-        canAnswerByText: true,
       }),
     ).toEqual({ kind: "none" });
     expect(
       nukoComposerAnswerState({
         questions: [b, a],
         choice: undefined,
-        draftText: "Check the logs",
+        meta: metaOf("Check the logs"),
         binding: null,
-        canAnswerByText: true,
       }),
     ).toEqual({ kind: "none" });
 
@@ -180,9 +224,8 @@ describe("Nuko chat cards", () => {
       nukoComposerAnswerState({
         questions: [b, a],
         choice: undefined,
-        draftText: "/clear",
+        meta: metaOf("/clear"),
         binding: boundToA,
-        canAnswerByText: false,
       }),
     ).toEqual({ kind: "none" });
 

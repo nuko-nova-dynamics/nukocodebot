@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
 
-import { nukoSendAsAnswer } from "./NukoQuestionCard";
+import { nukoDetachedSendAsAnswer, nukoSendAsAnswer } from "./NukoQuestionCard";
 
 const environmentId = EnvironmentId.make("env-qcards-unit");
 const threadId = ThreadId.make("bot-qcards-unit");
@@ -138,5 +138,94 @@ describe("sending the composer's words while a card waits", () => {
     });
     expect(answer).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  // Codex round 1 Blocker 4: a late ack for card A must not erase a draft reassigned to card B.
+  it("does not clear the composer if the draft was reassigned to another card while A's answer was in flight", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(draftTarget, "Only after the release.", {
+      kind: "question",
+      questionId: "card-a",
+      question: "Ship tonight?",
+    });
+    let resolveAnswer!: (accepted: boolean) => void;
+    const answer = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveAnswer = resolve;
+        }),
+    );
+    const promptRef = { current: "Only after the release." };
+    const pending = nukoSendAsAnswer({
+      questionId: "card-a",
+      draftTarget,
+      promptRef,
+      composerRef: { current: null } as never,
+      answer,
+      send: vi.fn(),
+      event: { preventDefault: vi.fn() },
+    });
+
+    // While card A's answer is in flight, the user taps "Something else" on card B.
+    store.setNukoAnswer(draftTarget, {
+      kind: "question",
+      questionId: "card-b",
+      question: "Use staging?",
+    });
+    resolveAnswer(true);
+    await pending;
+
+    expect(promptRef.current).toBe("Only after the release.");
+    expect(useComposerDraftStore.getState().getComposerDraft(draftTarget)?.prompt).toBe(
+      "Only after the release.",
+    );
+    expect(useComposerDraftStore.getState().getComposerDraft(draftTarget)?.nukoAnswer).toEqual({
+      kind: "question",
+      questionId: "card-b",
+      question: "Use staging?",
+    });
+  });
+
+  // Codex round 1 Blocker 3: detached dictation send answers card A instead of sending an ordinary
+  // message, and holds the draft if card A already closed on the server.
+  it("routes a detached send through answerQuestion and keeps the draft when rejected", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(draftTarget, "Only after the release.", {
+      kind: "question",
+      questionId: "card-a",
+      question: "Ship tonight?",
+    });
+    const rejectedAnswer = vi.fn(async () => false);
+    const ordinarySend = vi.fn();
+    await nukoDetachedSendAsAnswer({
+      environmentId,
+      threadId,
+      draftTarget,
+      prompt: "Only after the release.",
+      freshContext: false,
+      answer: rejectedAnswer,
+      send: ordinarySend,
+      event: { preventDefault: vi.fn() },
+    });
+    expect(rejectedAnswer).toHaveBeenCalledWith("card-a", "Only after the release.");
+    expect(ordinarySend).not.toHaveBeenCalled();
+    expect(useComposerDraftStore.getState().getComposerDraft(draftTarget)?.prompt).toBe(
+      "Only after the release.",
+    );
+
+    const acceptedAnswer = vi.fn(async () => true);
+    await nukoDetachedSendAsAnswer({
+      environmentId,
+      threadId,
+      draftTarget,
+      prompt: "Only after the release.",
+      freshContext: false,
+      answer: acceptedAnswer,
+      send: ordinarySend,
+      event: { preventDefault: vi.fn() },
+    });
+    expect(acceptedAnswer).toHaveBeenCalledWith("card-a", "Only after the release.");
+    expect(ordinarySend).not.toHaveBeenCalled();
+    expect(useComposerDraftStore.getState().getComposerDraft(draftTarget)).toBeNull();
   });
 });

@@ -29,7 +29,7 @@ import {
   clearComposerDraftContent,
   getComposerDraftSnapshot,
   setComposerDraftNukoAnswer,
-  useComposerDraft,
+  useComposerDraftNukoAnswerSummary,
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
 import { botChatEnvironment } from "./botChatState";
@@ -341,20 +341,13 @@ export function useNukoAnswerTarget(
   const choice = useSyncExternalStore(subscribe, () =>
     key === null ? undefined : choices.get(key),
   );
-  const draft = useComposerDraft(key);
+  const draftSummary = useComposerDraftNukoAnswerSummary(key);
   if (key === null) return null;
-  const canAnswerByText = nukoDraftCanAnswerByText({
-    text: draft.text,
-    hasAttachmentsOrContext: draft.attachments.length > 0 || draft.context !== undefined,
-    freshContext: draft.freshContext === true,
-    maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
-  });
   const resolved = nukoComposerAnswerState({
-    questions: state?.questions,
+    questions: state == null ? undefined : (state.questions ?? null),
     choice,
-    draftText: draft.text,
-    binding: draft.nukoAnswer,
-    canAnswerByText,
+    meta: draftSummary,
+    binding: draftSummary.binding,
   });
   if (resolved.kind === "none") return null;
   const sendAsMessage = () => {
@@ -471,7 +464,13 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
     });
     if (result._tag !== "Success" || !result.value.accepted) return true;
     const now = getComposerDraftSnapshot(draftKey);
-    if (now.text === draft.text && now.attachments.length === 0 && now.context === undefined)
+    if (
+      now.text === draft.text &&
+      now.attachments.length === 0 &&
+      now.context === undefined &&
+      now.nukoAnswer?.kind === "question" &&
+      now.nukoAnswer.questionId === questionId
+    )
       clearComposerDraftContent(draftKey);
     return true;
   };

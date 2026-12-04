@@ -20,6 +20,7 @@ import {
   ensureComposerDraftsLoaded,
   getComposerDraftSnapshot,
   resetComposerDraftsLoadState,
+  setComposerDraftNukoAnswer,
   setComposerDraftText,
   setFreshSessionPending,
 } from "../../../state/use-composer-drafts";
@@ -434,6 +435,114 @@ describe("Bot question card draft targeting on mobile", () => {
         clearComposerDraftContent(draftKey);
       });
       ui.unmount();
+    }
+  });
+
+  // Codex round 1 Blocker 4, Should 2, Should 3:
+  it("preserves a reassigned draft on late ack, clears bar on older servers, and avoids re-rendering on keystrokes", async () => {
+    const threadId = ThreadId.make("bot-mobile-r1-fixes");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const cardA = makeCard("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [cardA] });
+
+    let resolveAnswer!: (value: { _tag: "Success"; value: NukoQuestionAnswerResult }) => void;
+    mocks.setAnswerHandler(
+      () =>
+        new Promise((resolve) => {
+          resolveAnswer = resolve;
+        }),
+    );
+
+    const thread = {
+      id: threadId,
+      lineage: { parentThreadId: null },
+      botConfig: { enabled: true, muteChildren: false },
+    } as const;
+    let renders = 0;
+    let latestTarget: NukoAnswerTarget | null = null;
+    let sendFromComposer: (questionId: string, key: string) => Promise<boolean> = async () => false;
+
+    function CountingHarness() {
+      renders += 1;
+      latestTarget = useNukoAnswerTarget(envId, thread);
+      sendFromComposer = useNukoAnswerFromComposer(envId, threadId);
+      return latestTarget === null ? null : <NukoAnswerLine target={latestTarget} />;
+    }
+
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const renderHarness = () => {
+      act(() => {
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <CountingHarness />
+          </RegistryContext.Provider>,
+        );
+      });
+    };
+
+    try {
+      renderHarness();
+      act(() => {
+        setComposerDraftText(draftKey, "O", {
+          nukoAnswerOnStart: nukoAnswerOnDraftStart(latestTarget),
+        });
+      });
+      const rendersAfterFirstChar = renders;
+
+      // Should 3: typing more characters into an already-bound draft must not re-render.
+      act(() => {
+        setComposerDraftText(draftKey, "Only");
+        setComposerDraftText(draftKey, "Only after");
+        setComposerDraftText(draftKey, "Only after the release.");
+      });
+      expect(renders).toBe(rendersAfterFirstChar);
+
+      // Blocker 4: reassigning to card B while A's answer is in flight keeps B's draft on late ack.
+      const pending = sendFromComposer("card-a", draftKey);
+      act(() => {
+        setComposerDraftNukoAnswer(draftKey, {
+          kind: "question",
+          questionId: "card-b",
+          question: "Use staging?",
+        });
+      });
+      await act(async () => {
+        resolveAnswer({
+          _tag: "Success",
+          value: {
+            accepted: true,
+            question: {
+              ...cardA,
+              status: "answered",
+              answer: { text: "Only after the release." },
+              answeredAt: "2026-12-04T02:01:00.000Z",
+              delivery: "pending",
+            },
+          },
+        });
+        await pending;
+      });
+      expect(getComposerDraftSnapshot(draftKey).text).toBe("Only after the release.");
+      expect(getComposerDraftSnapshot(draftKey).nukoAnswer).toEqual({
+        kind: "question",
+        questionId: "card-b",
+        question: "Use staging?",
+      });
+
+      // Should 2: settled older-server response without `questions` hides the bar.
+      mocks.setLiveState({ threadId, proposals: [], saves: [] });
+      renderHarness();
+      expect(latestTarget).toBeNull();
+    } finally {
+      act(() => {
+        clearComposerDraftContent(draftKey);
+        root.unmount();
+      });
+      container.remove();
+      vi.unstubAllGlobals();
     }
   });
 });

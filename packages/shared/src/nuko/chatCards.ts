@@ -65,6 +65,31 @@ export type NukoDraftAnswerBinding =
   | { readonly kind: "question"; readonly questionId: string; readonly question: string }
   | { readonly kind: "message" };
 
+/** Narrow draft summary for card targeting so typing does not re-render whole chat screens. */
+export interface NukoDraftAnswerMeta {
+  readonly hasText: boolean;
+  readonly isSlash: boolean;
+  readonly isOverlong: boolean;
+  readonly hasAttachmentsOrContext: boolean;
+  readonly freshContext: boolean;
+}
+
+export function nukoDraftAnswerMeta(input: {
+  readonly text: string;
+  readonly hasAttachmentsOrContext: boolean;
+  readonly freshContext: boolean;
+  readonly maxChars: number;
+}): NukoDraftAnswerMeta {
+  const trimmed = input.text.trim();
+  return {
+    hasText: trimmed !== "",
+    isSlash: trimmed.startsWith("/"),
+    isOverlong: trimmed.length > input.maxChars,
+    hasAttachmentsOrContext: input.hasAttachmentsOrContext,
+    freshContext: input.freshContext,
+  };
+}
+
 /**
  * Whether a composer draft's content can be sent as a text answer to a question card. Empty drafts
  * are eligible so the bar can preview which card typing will answer; non-empty drafts with slash
@@ -76,10 +101,10 @@ export function nukoDraftCanAnswerByText(input: {
   readonly freshContext: boolean;
   readonly maxChars: number;
 }): boolean {
-  if (input.hasAttachmentsOrContext || input.freshContext) return false;
-  const trimmed = input.text.trim();
-  if (trimmed === "") return true;
-  return !trimmed.startsWith("/") && trimmed.length <= input.maxChars;
+  const meta = nukoDraftAnswerMeta(input);
+  if (meta.hasAttachmentsOrContext || meta.freshContext) return false;
+  if (!meta.hasText) return true;
+  return !meta.isSlash && !meta.isOverlong;
 }
 
 /**
@@ -112,33 +137,42 @@ export type NukoComposerAnswerState =
     };
 
 export function nukoComposerAnswerState(input: {
-  readonly questions: ReadonlyArray<NukoBotQuestion> | undefined;
+  /** `undefined`: live state still loading. `null`: settled response from a server without cards. */
+  readonly questions: ReadonlyArray<NukoBotQuestion> | null | undefined;
   readonly choice: NukoAnswerChoice | undefined;
-  readonly draftText: string;
+  readonly meta: NukoDraftAnswerMeta;
   readonly binding: NukoDraftAnswerBinding | null | undefined;
-  readonly canAnswerByText: boolean;
 }): NukoComposerAnswerState {
-  if (!input.canAnswerByText) return { kind: "none" };
-  if (input.draftText.trim() === "") {
+  const { meta } = input;
+  if (meta.freshContext) return { kind: "none" };
+  if (!meta.hasText) {
+    if (meta.hasAttachmentsOrContext || input.questions === null || input.questions === undefined) {
+      return { kind: "none" };
+    }
     const target = nukoAnswerTarget(input.questions, input.choice);
     return target === null
       ? { kind: "none" }
       : { kind: "answering", questionId: target.questionId, question: target.question };
   }
+  if (meta.isSlash) return { kind: "none" };
   const binding = input.binding;
   if (binding?.kind !== "question") return { kind: "none" };
+  // Older server without question cards: do not advertise a card that cannot be answered.
+  if (input.questions === null) return { kind: "none" };
+  const canAnswerByText = !meta.hasAttachmentsOrContext && !meta.isOverlong;
   if (input.questions === undefined) {
-    return {
-      kind: "answering",
-      questionId: binding.questionId,
-      question: binding.question,
-    };
+    return canAnswerByText
+      ? { kind: "answering", questionId: binding.questionId, question: binding.question }
+      : { kind: "none" };
   }
   const bound = input.questions.find((question) => question.questionId === binding.questionId);
   if (bound?.status === "open") {
-    return { kind: "answering", questionId: bound.questionId, question: bound.question };
+    return canAnswerByText
+      ? { kind: "answering", questionId: bound.questionId, question: bound.question }
+      : { kind: "none" };
   }
-  const nextOpen = nukoAnswerTarget(input.questions, undefined);
+  // Keep holding a closed card's draft even if attachments or length were added before deciding.
+  const nextOpen = canAnswerByText ? nukoAnswerTarget(input.questions, undefined) : null;
   return {
     kind: "answered",
     questionId: binding.questionId,

@@ -569,6 +569,8 @@ export interface ChatComposerProps {
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
 
+const dictationNukoAnswerByOwner = new Map<string, NukoDraftAnswerBinding>();
+
 export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
   const gt = useGT();
   const m = useMessages();
@@ -1427,8 +1429,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const showMobilePendingAnswerActions =
     isMobileViewport && !isComposerCollapsedMobile && pendingPrimaryAction !== null;
 
-  const setPrompt = (nextPrompt: string) => {
-    setComposerDraftPrompt(composerDraftTarget, nextPrompt, nukoAnswerOnStart);
+  const setPrompt = (
+    nextPrompt: string,
+    answerOnStart: NukoDraftAnswerBinding | null = nukoAnswerOnStart ?? null,
+  ) => {
+    setComposerDraftPrompt(composerDraftTarget, nextPrompt, answerOnStart ?? undefined);
   };
 
   const addComposerImage = (image: ComposerImageAttachment) =>
@@ -1822,7 +1827,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     onTypingGuardDraftChange();
     promptRef.current = nextPrompt;
-    setPrompt(nextPrompt);
+    // History undo must not bind restored text from an empty composer to whatever card now waits.
+    setPrompt(nextPrompt, fromHistory ? null : (nukoAnswerOnStart ?? null));
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
       promptHistoryPositionRef.current = null;
     }
@@ -1957,6 +1963,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       expectedText?: string;
       expandedCursorAfterReplace?: number;
       focusEditorAfterReplace?: boolean;
+      nukoAnswerOnStart?: NukoDraftAnswerBinding | undefined;
       citationComment?: {
         start: number;
         sourceAnchor: AssistantCitationSourceAnchor;
@@ -2010,7 +2017,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         isLiteralPendingAnswer,
       );
     } else {
-      setPrompt(next.text);
+      setPrompt(
+        next.text,
+        options && "nukoAnswerOnStart" in options
+          ? (options.nukoAnswerOnStart ?? null)
+          : (nukoAnswerOnStart ?? null),
+      );
       onTypingGuardDraftChange();
     }
     setComposerCursor(nextCursor);
@@ -2057,22 +2069,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isComposerApprovalState ||
     activePendingIsResponding ||
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
+  const speechOwnerKey = questionAttachmentTarget ?? composerDraftTargetKey;
   const speechInput = useEnvironmentSpeechInput({
     environmentId,
     projectId: activeProjectId,
     projectName,
-    ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
+    ownerKey: speechOwnerKey,
     disabled: dictationDisabled,
     label: activeThread?.title ?? null,
     presented: !hiddenThread,
+    onStartRecording: () => {
+      if (nukoAnswerOnStart === undefined) dictationNukoAnswerByOwner.delete(speechOwnerKey);
+      else dictationNukoAnswerByOwner.set(speechOwnerKey, nukoAnswerOnStart);
+    },
+    onCancelRecording: () => {
+      dictationNukoAnswerByOwner.delete(speechOwnerKey);
+    },
     // A question's answer lives only in this composer, so only the thread draft outlives it.
     persistentDraft: questionAttachmentTarget
       ? undefined
       : {
           readStoredText: () => readComposerDraftPrompt(composerDraftTarget),
           commitStoredText: (text) => {
+            const captured = dictationNukoAnswerByOwner.get(speechOwnerKey);
+            dictationNukoAnswerByOwner.delete(speechOwnerKey);
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text, nukoAnswerOnStart);
+            if (live !== null) setComposerDraftPrompt(live, text, captured ?? nukoAnswerOnStart);
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: () =>
@@ -2097,10 +2119,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       };
     },
     commitDraft: (text, selection) => {
+      const captured = dictationNukoAnswerByOwner.get(speechOwnerKey);
+      dictationNukoAnswerByOwner.delete(speechOwnerKey);
       const snapshot = readComposerSnapshot();
       const applied = applyPromptReplacement(0, snapshot.value.length, text, {
         expectedText: snapshot.value,
         focusEditorAfterReplace: false,
+        nukoAnswerOnStart: captured ?? nukoAnswerOnStart,
       });
       if (!applied) return;
       const cursor = collapseExpandedComposerCursor(text, selection.start, isLiteralPendingAnswer);

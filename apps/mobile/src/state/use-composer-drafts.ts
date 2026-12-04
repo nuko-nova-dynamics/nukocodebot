@@ -8,6 +8,7 @@ import {
   ComposerContextRecord,
   COMPOSER_CONTEXT_MAX_RECORDS,
   ForwardCompatibleArray,
+  NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   OrchestrationMessageContext,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProjectId as ProjectIdSchema,
@@ -45,8 +46,10 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import { imageMimeType } from "@t3tools/shared/image";
 import {
+  nukoDraftAnswerMeta,
   nukoNextDraftAnswerBinding,
   type NukoDraftAnswerBinding,
+  type NukoDraftAnswerMeta,
 } from "@t3tools/shared/nuko/chatCards";
 import { videoMimeType } from "@t3tools/shared/video";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
@@ -2330,6 +2333,57 @@ export function useComposerDraftSettings(draftKey: string | null): ComposerDraft
     ensureComposerDraftsLoaded();
   }, []);
   return settings;
+}
+
+type ComposerDraftNukoAnswerSummary = NukoDraftAnswerMeta & {
+  readonly binding: NukoDraftAnswerBinding | null;
+};
+const EMPTY_NUKO_ANSWER_SUMMARY: ComposerDraftNukoAnswerSummary = {
+  hasText: false,
+  isSlash: false,
+  isOverlong: false,
+  hasAttachmentsOrContext: false,
+  freshContext: false,
+  binding: null,
+};
+const composerDraftNukoAnswerSummaryAtom = Atom.family((draftKey: string) =>
+  Atom.make((get): ComposerDraftNukoAnswerSummary => {
+    const draft = get(composerDraftAtom(draftKey));
+    return {
+      ...nukoDraftAnswerMeta({
+        text: draft.text,
+        hasAttachmentsOrContext: draft.attachments.length > 0 || draft.context !== undefined,
+        freshContext: draft.freshContext === true,
+        maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+      }),
+      binding: draft.nukoAnswer ?? null,
+    };
+  }).pipe(
+    Atom.withEquality(
+      (a: ComposerDraftNukoAnswerSummary, b: ComposerDraftNukoAnswerSummary) =>
+        a.hasText === b.hasText &&
+        a.isSlash === b.isSlash &&
+        a.isOverlong === b.isOverlong &&
+        a.hasAttachmentsOrContext === b.hasAttachmentsOrContext &&
+        a.freshContext === b.freshContext &&
+        a.binding === b.binding,
+    ),
+  ),
+);
+const EMPTY_NUKO_ANSWER_SUMMARY_ATOM = Atom.make(EMPTY_NUKO_ANSWER_SUMMARY);
+
+/** Narrow draft summary for Bot question targeting so typing does not re-render ThreadDetailBody. */
+export function useComposerDraftNukoAnswerSummary(
+  draftKey: string | null,
+): ComposerDraftNukoAnswerSummary {
+  const summary = useAtomValue(
+    draftKey ? composerDraftNukoAnswerSummaryAtom(draftKey) : EMPTY_NUKO_ANSWER_SUMMARY_ATOM,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts loading persisted composer drafts from native storage on first use
+  useEffect(() => {
+    ensureComposerDraftsLoaded();
+  }, []);
+  return summary;
 }
 
 export function useComposerDraft(draftKey: string | null): ComposerDraft {

@@ -275,6 +275,8 @@ function Probe(props: {
   readonly showWizard?: boolean;
   readonly ownerKey?: string;
   readonly persistent?: boolean;
+  readonly onStartRecording?: () => void;
+  readonly onCancelRecording?: () => void;
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
@@ -282,6 +284,8 @@ function Probe(props: {
     projectName: props.projectName,
     cleanup: props.cleanup,
     ownerKey: props.ownerKey ?? "draft",
+    onStartRecording: props.onStartRecording,
+    onCancelRecording: props.onCancelRecording,
     persistentDraft: props.persistent
       ? {
           readStoredText: () => mocks.storedDraft,
@@ -1014,4 +1018,46 @@ it("drops a queued submission for a non-persistent draft when switching owners",
   });
   await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("idle"));
   expect(submit).not.toHaveBeenCalled();
+});
+
+it("fires onStartRecording once on start (not on adopt) and onCancelRecording on cancel", async () => {
+  setup({ destination: "env-a" });
+  const onStartRecording = vi.fn();
+  const onCancelRecording = vi.fn();
+  await using screen = await render(
+    <Probe
+      ownerKey="thread-a"
+      persistent
+      onStartRecording={onStartRecording}
+      onCancelRecording={onCancelRecording}
+    />,
+  );
+  await act(() => mocks.voice.start());
+  expect(onStartRecording).toHaveBeenCalledTimes(1);
+  // Switching away and returning adopts the running recording without re-capturing start intent.
+  await act(async () => {
+    await screen.rerender(
+      <Probe
+        ownerKey="thread-b"
+        persistent
+        onStartRecording={onStartRecording}
+        onCancelRecording={onCancelRecording}
+      />,
+    );
+    await screen.rerender(
+      <Probe
+        ownerKey="thread-a"
+        persistent
+        onStartRecording={onStartRecording}
+        onCancelRecording={onCancelRecording}
+      />,
+    );
+  });
+  expect(onStartRecording).toHaveBeenCalledTimes(1);
+  expect(onCancelRecording).not.toHaveBeenCalled();
+
+  await act(() => {
+    mocks.voice.cancel();
+  });
+  expect(onCancelRecording).toHaveBeenCalledTimes(1);
 });

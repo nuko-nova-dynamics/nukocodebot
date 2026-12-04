@@ -362,7 +362,7 @@ import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview";
 import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import {
   NukoComposerQuestionCards,
-  nukoSendAsAnswer,
+  nukoDetachedSendAsAnswer,
   useNukoAnswerBanner,
   useNukoAnswerByText,
   useNukoAnswerTarget,
@@ -3365,24 +3365,62 @@ export default function ChatView(props: ChatViewProps) {
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const nukoAnswerByText = useNukoAnswerByText(environmentId, threadId);
   const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) => {
-    if (nukoAnswerTarget?.kind === "answered") {
-      args[0]?.preventDefault();
-      return;
+    const explicitDispatch = args[1] === "steer" || args[1] === "restart";
+    // Resolve from the live draft store and card query so same-tick dictation or stash commits match.
+    if (
+      isBotThread &&
+      !queuedRunEdit.isEditing &&
+      activePendingApproval === null &&
+      pendingUserInputs.length === 0
+    ) {
+      return nukoDetachedSendAsAnswer({
+        environmentId,
+        threadId,
+        draftTarget: composerDraftTarget,
+        prompt: promptRef.current,
+        promptRef,
+        composerRef,
+        freshContext: freshSessionPending,
+        explicitDispatch,
+        answer: nukoAnswerByText,
+        send: () => onSend(...args),
+        event: args[0],
+      });
     }
-    // Steer and Restart are about the running turn, so they go out as ordinary messages.
-    if (nukoAnswerTarget?.kind !== "answering" || args[1] === "steer" || args[1] === "restart") {
-      return onSend(...args);
+    return onSend(...args);
+  });
+  const captureDetachedSendForNuko = useStableCallback(() => {
+    const detachedSend = captureDetachedSend();
+    if (
+      !isBotThread ||
+      queuedRunEdit.isEditing ||
+      activePendingApproval !== null ||
+      pendingUserInputs.length > 0
+    ) {
+      return detachedSend;
     }
-    return nukoSendAsAnswer({
-      questionId: nukoAnswerTarget.questionId,
-      draftTarget: composerDraftTarget,
-      promptRef,
-      composerRef,
-      freshContext: freshSessionPending,
-      answer: nukoAnswerByText,
-      send: () => onSend(...args),
-      event: args[0],
-    });
+    const capturedEnvironmentId = environmentId;
+    const capturedThreadId = threadId;
+    const capturedDraftTarget = composerDraftTarget;
+    const capturedFreshContext = freshSessionPending;
+    const capturedAnswerByText = nukoAnswerByText;
+    return (...args: Parameters<typeof detachedSend>) => {
+      const prompt =
+        args[4]?.prompt ??
+        useComposerDraftStore.getState().getComposerDraft(capturedDraftTarget)?.prompt ??
+        "";
+      return nukoDetachedSendAsAnswer({
+        environmentId: capturedEnvironmentId,
+        threadId: capturedThreadId,
+        draftTarget: capturedDraftTarget,
+        prompt,
+        freshContext: capturedFreshContext,
+        explicitDispatch: args[1] === "steer" || args[1] === "restart",
+        answer: capturedAnswerByText,
+        send: () => detachedSend(...args),
+        event: args[0],
+      });
+    };
   });
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
@@ -4202,7 +4240,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onCompactContext={onComposerCompactContextStable}
                                 onSend={onComposerSendStable}
                                 onSteerNextQueuedMessage={steerNextQueuedMessageStable}
-                                captureDetachedSend={captureDetachedSend}
+                                captureDetachedSend={captureDetachedSendForNuko}
                                 onResume={onComposerResumeStable}
                                 onInterrupt={onInterruptStable}
                                 onSelectActivePendingUserInputOption={

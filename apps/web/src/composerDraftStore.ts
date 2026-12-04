@@ -340,7 +340,7 @@ const PersistedTerminalContextDraft = Schema.Struct({
 });
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
-const PersistedNukoDraftAnswerBinding = Schema.Union([
+export const PersistedNukoDraftAnswerBinding = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("question"),
     questionId: Schema.String,
