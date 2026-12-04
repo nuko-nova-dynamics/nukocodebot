@@ -97,11 +97,12 @@ describe("nukoBotReplies", () => {
     ).toEqual({ last: ["reply"], answered: ["answer"] });
   });
 
-  it("keeps text out that streams, a steer cut off, or the provider calls commentary", () => {
+  it("keeps text out that streams, a steer cut off, or the provider calls commentary or async", () => {
     for (const fields of [
       { streaming: true },
       { status: "interrupted" },
       { phase: "commentary" },
+      { phase: "final_answer", delivery: "async" },
     ]) {
       expect(
         replies([user("ask", "chat"), bot("draft", "chat", fields), user("steer", "chat")])

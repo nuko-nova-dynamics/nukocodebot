@@ -55,8 +55,15 @@ export function deriveBotTimelineRows(
     input.timelineEntries.flatMap((entry): BotChatEntry[] => {
       if (entry.kind === "message") {
         const item = entry.projectedItem?.item;
-        const phase = item?.type === "assistant_message" ? item.phase : undefined;
-        return [{ ...chatSender(entry.message), status: item?.status, phase }];
+        const reply = item?.type === "assistant_message" ? item : undefined;
+        return [
+          {
+            ...chatSender(entry.message),
+            status: item?.status,
+            phase: reply?.phase,
+            delivery: reply?.delivery,
+          },
+        ];
       }
       const quiet =
         entry.kind === "work" &&
@@ -172,6 +179,7 @@ export interface BotChatLine {
   readonly streaming?: boolean;
   readonly status?: string | undefined;
   readonly phase?: string | undefined;
+  readonly delivery?: string | undefined;
 }
 
 /** A message, or anything else the Bot did except thinking and plan updates. */
@@ -195,9 +203,11 @@ export function botChatRules(
   const chatRunIds = new Set<string>(knownChatRunIds);
   const chatInputIds = new Set<string>();
   for (const line of lines) {
-    if (line.role === "user" && (line.id === setupPromptId || isBotChatMessage(line))) {
-      chatInputIds.add(line.id);
-      if (line.runId !== null) chatRunIds.add(line.runId);
+    if (line.role !== "user") continue;
+    // The setup prompt is found by position, which a window that starts later gets wrong.
+    if (isBotChatMessage(line)) chatInputIds.add(line.id);
+    if (line.runId !== null && (line.id === setupPromptId || isBotChatMessage(line))) {
+      chatRunIds.add(line.runId);
     }
   }
   const replies = nukoBotReplies(lines, chatInputIds);

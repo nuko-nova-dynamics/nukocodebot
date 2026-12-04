@@ -125,8 +125,15 @@ function botReplies(feed: ReadonlyArray<ThreadFeedEntry>, chatInputIds: Readonly
     feed.flatMap((entry): NukoBotReplyLine[] => {
       if (entry.type === "message") {
         const item = entry.message.projectedItem?.item;
-        const phase = item?.type === "assistant_message" ? item.phase : undefined;
-        return [{ ...entry.message, status: item?.status, phase }];
+        const reply = item?.type === "assistant_message" ? item : undefined;
+        return [
+          {
+            ...entry.message,
+            status: item?.status,
+            phase: reply?.phase,
+            delivery: reply?.delivery,
+          },
+        ];
       }
       if (entry.type === "thinking") return [];
       if (entry.type !== "activity-group") return [{ role: "work" }];
@@ -405,9 +412,10 @@ export function createBotFeedDeriver() {
     for (const entry of feed) {
       if (entry.type !== "message" || entry.message.role !== "user") continue;
       const sender = { ...entry.message, createdBy: entry.message.createdBy ?? "user" };
-      if (entry.id === setupPromptId || isBotChatMessage(sender)) {
-        chatInputIds.add(entry.message.id);
-        if (entry.message.runId) chatRunIds.add(entry.message.runId);
+      // The setup prompt is found by position, which a window that starts later gets wrong.
+      if (isBotChatMessage(sender)) chatInputIds.add(entry.message.id);
+      if (entry.message.runId && (entry.id === setupPromptId || isBotChatMessage(sender))) {
+        chatRunIds.add(entry.message.runId);
       }
     }
     const replies = botReplies(feed, chatInputIds);

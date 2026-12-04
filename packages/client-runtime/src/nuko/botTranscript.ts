@@ -60,6 +60,8 @@ export type NukoBotReplyLine =
       readonly status?: string | undefined;
       /** The provider's own label for an assistant message, when it gives one. */
       readonly phase?: string | undefined;
+      /** `async`: an alert the provider sent mid-turn, apart from the turn's answer. */
+      readonly delivery?: string | undefined;
     }
   | { readonly role: "work" };
 
@@ -70,7 +72,7 @@ export type NukoBotReplyLine =
  */
 export function nukoBotReplies(
   lines: Iterable<NukoBotReplyLine>,
-  /** The messages that make a turn a chat: the user's or another agent's, and the setup prompt. */
+  /** The user's or another agent's chat messages (`isBotChatMessage`). */
   chatInputIds: ReadonlySet<string>,
 ): { readonly last: ReadonlySet<string>; readonly answered: ReadonlySet<string> } {
   const lastByRun = new Map<string, string>();
@@ -98,7 +100,8 @@ export function nukoBotReplies(
       const finished =
         line.streaming !== true &&
         (line.status === undefined || line.status === "completed") &&
-        line.phase !== "commentary";
+        line.phase !== "commentary" &&
+        line.delivery !== "async";
       answer = finished && line.runId !== null && chatStartedRunIds.has(line.runId) ? line : null;
     } else if (line.role === "user") {
       if (answer !== null && line.runId === answer.runId) answered.add(answer.id);

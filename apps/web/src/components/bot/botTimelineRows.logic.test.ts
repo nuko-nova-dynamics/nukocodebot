@@ -264,6 +264,21 @@ describe("deriveBotTimelineRows", () => {
     expect(presenceOf(live)?.presence).toEqual({ kind: "working", action: "history" });
   });
 
+  it("finds no answers in a turn an internal prompt started, though the window takes it for setup", () => {
+    const flush = message("flush", "user", 0, "Save what matters before compaction.");
+    if (flush.kind !== "message") throw new Error("flush is a message");
+    const rows = chatRows({
+      timelineEntries: [
+        { ...flush, message: { ...flush.message, createdBy: "agent" } },
+        message("flushed", "assistant", 1, "FLUSHED"),
+        message("steer", "user", 2),
+        message("answer", "assistant", 3, "Here you go."),
+      ],
+      isWorking: false,
+    });
+    expect(rows.map((row) => row.id)).toEqual(["steer", "answer"]);
+  });
+
   it("reads streaming, cut-off and commentary text from the timeline as narration", () => {
     const narration = message("narration", "assistant", 2, "Checking the inbox.");
     if (narration.kind !== "message") throw new Error("narration is a message");

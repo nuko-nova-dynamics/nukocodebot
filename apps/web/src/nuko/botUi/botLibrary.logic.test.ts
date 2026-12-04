@@ -174,6 +174,31 @@ describe("nukoBotLibrarySources", () => {
     ]);
   });
 
+  it("folds a card's answer into the card, as both chats do", () => {
+    const card = {
+      item: {
+        ...base,
+        id: TurnItemId.make("item-card"),
+        runId: RunId.make("chat-run"),
+        type: "user_input_request" as const,
+        questionAnswer: { requestId: "req-1" },
+      },
+    };
+    const cardAnswer = user("async-answer:req-1", "chat-run", "user");
+    const sources = nukoBotLibrarySources(
+      [
+        user("ask", "chat-run", "user"),
+        card,
+        reply("answer", "chat-run", "Here is [the plan](https://a.example/plan)."),
+        cardAnswer,
+        reply("reply", "chat-run", "And [the notes](https://a.example/notes)."),
+      ] as never,
+      true,
+      null,
+    );
+    expect(nukoBotLibraryItems(sources).map((entry) => entry.label)).toEqual(["the notes"]);
+  });
+
   it("takes links from the reply of a turn whose chat message is above the loaded rows", () => {
     const items = [reply("answer", "joined-run", "Here is [the plan](https://a.example/plan).")];
     expect(nukoBotLibrarySources(items as never, true, null)).toEqual([]);
