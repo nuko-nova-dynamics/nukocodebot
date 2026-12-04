@@ -36,6 +36,7 @@ import {
   insertRoutineOwner,
   updateRoutineOwner,
 } from "../routines/routineStore.ts";
+import { createDesktopPresenceTracker } from "./desktopPresence.ts";
 import { type NukoPushEventItem, runNukoPushEvents } from "./events.ts";
 
 const environmentId = EnvironmentId.make("env-home");
@@ -64,7 +65,9 @@ const createShell = (
     ...input,
   }) as OrchestrationV2ThreadShell;
 
-const setup = Effect.fnUntraced(function* () {
+const setup = Effect.fnUntraced(function* (options?: {
+  readonly desktopPresence?: ReturnType<typeof createDesktopPresenceTracker>;
+}) {
   yield* TestClock.setTime(baseTime);
   const sql = yield* SqlClient.SqlClient;
   yield* ensureRoutineTables(sql);
@@ -96,7 +99,14 @@ const setup = Effect.fnUntraced(function* () {
         ),
     }),
   );
-  yield* runNukoPushEvents((item) => Queue.offer(deliveries, item).pipe(Effect.asVoid)).pipe(
+  yield* runNukoPushEvents(
+    (item) => Queue.offer(deliveries, item).pipe(Effect.asVoid),
+    options?.desktopPresence === undefined
+      ? undefined
+      : {
+          isDesktopActive: (id, nowMs) => options.desktopPresence!.isActive(id, nowMs),
+        },
+  ).pipe(
     Effect.provide(services),
     Effect.provideService(RoutineEvents, {
       changed: changes,
@@ -581,4 +591,54 @@ it.effect("does not send the child's inherited Bot message", () =>
     if (alert?.kind !== "alert") throw new Error("Expected an alert");
     assert.equal(alert.payload.body.botThreadId, botId);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "downgrades non-urgent Bot messages to silent background pushes while desktop is active on that Bot, and preserves urgent, failedNight, and approval alerts",
+  () =>
+    Effect.gen(function* () {
+      const desktopPresence = createDesktopPresenceTracker(60_000);
+      const { setBot, request, next } = yield* setup({ desktopPresence });
+      desktopPresence.set("desktop-1", { threadId: botId, client: "desktop" }, baseTime);
+
+      // Ordinary Bot message downgrades to silent background sync while viewing that Bot.
+      yield* setBot(
+        botConfig({
+          messagedAt: timeText(baseTime),
+          messagePreview: "Checks passed on PR #280.",
+        }),
+      );
+      const msgItem = yield* next;
+      assert.strictEqual((yield* msgItem.read)?.kind, "background");
+
+      // Clearing desktop presence restores alert immediately on re-read.
+      desktopPresence.clear("desktop-1");
+      assert.strictEqual((yield* msgItem.read)?.kind, "alert");
+
+      // Re-activate desktop presence: urgent message, failedNight, and approval still alert.
+      desktopPresence.set("desktop-1", { threadId: botId, client: "desktop" }, baseTime);
+      yield* TestClock.adjust("1 second");
+      yield* setBot(
+        botConfig({
+          messagedAt: timeText(baseTime + 1_000),
+          messagedPriority: "urgent",
+          messagePreview: "Production deploy failed.",
+        }),
+      );
+      assert.strictEqual((yield* (yield* next).read)?.kind, "alert");
+
+      yield* TestClock.adjust("1 second");
+      yield* setBot(
+        botConfig({
+          chief: true,
+          messagedAt: timeText(baseTime + 2_000),
+          messagedKind: "failedNight",
+          messagePreview: "Nightly catch-up failed.",
+        }),
+      );
+      assert.strictEqual((yield* (yield* next).read)?.kind, "alert");
+
+      yield* request({ id: "req-desktop-active", threadId: botId, text: "Approve deploy?" });
+      assert.strictEqual((yield* (yield* next).read)?.kind, "alert");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

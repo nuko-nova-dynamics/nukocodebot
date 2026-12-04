@@ -2,6 +2,8 @@
 import {
   type EnvironmentId,
   NUKO_BOT_CHAT_WS_METHODS,
+  NUKO_PUSH_WS_METHODS,
+  type NukoDesktopPresenceClient,
   type NukoMessageSeenClient,
   type ThreadId,
   type TurnItemId,
@@ -106,6 +108,10 @@ export function createBotChatEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:bot-chat:record-seen",
       tag: NUKO_BOT_CHAT_WS_METHODS.recordSeen,
     }),
+    setDesktopPresence: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:push:set-desktop-presence",
+      tag: NUKO_PUSH_WS_METHODS.setDesktopPresence,
+    }),
     /** This server's copy of the Bot roster layout. */
     sidebarLayout: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:nuko:bot-chat:sidebar-layout",
@@ -170,5 +176,34 @@ export function createNukoMessageSeenReporter(input: {
         },
       );
     send(0);
+  };
+}
+
+export interface NukoDesktopPresenceReport {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId | null;
+}
+
+/**
+ * Reports whether the user is actively viewing a Bot's chat on desktop or web so the server can
+ * downgrade non-urgent phone alert pushes to silent background updates while active.
+ */
+export function createNukoDesktopPresenceReporter(input: {
+  readonly command: ReturnType<typeof createBotChatEnvironmentAtoms>["setDesktopPresence"];
+  readonly client: NukoDesktopPresenceClient;
+}) {
+  return (registry: AtomRegistry.AtomRegistry, target: NukoDesktopPresenceReport) => {
+    void runAtomCommand(
+      registry,
+      input.command,
+      {
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          client: input.client,
+        },
+      },
+      { reportFailure: false },
+    );
   };
 }
