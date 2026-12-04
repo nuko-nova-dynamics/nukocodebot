@@ -189,6 +189,8 @@ describe("Nuko Bot compaction", () => {
     expect(new TextEncoder().encode(NUKO_BOT_COMPACTION_INSTRUCTIONS).length).toBeLessThanOrEqual(
       NUKO_BOT_COMPACTION_MAX_BYTES,
     );
+    expect(NUKO_BOT_COMPACTION_INSTRUCTIONS).toContain("## Unverified / Working Hypotheses");
+    expect(NUKO_BOT_COMPACTION_INSTRUCTIONS).toContain("Exact identifiers");
   });
 
   it("never compacts a Bot's chat again right after its own idle compaction", () => {
