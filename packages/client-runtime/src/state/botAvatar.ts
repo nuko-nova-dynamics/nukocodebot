@@ -1,4 +1,9 @@
-import type { BotAvatarChoice } from "@t3tools/contracts";
+import {
+  BOT_AVATAR_DEFAULT_COLORS,
+  botAvatarLook,
+  type BotAvatarChoice,
+  type BotAvatarShape,
+} from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
 import type { M, Msg } from "gt-i18n";
 import {
@@ -160,32 +165,6 @@ const GALLERY: ReadonlyArray<AvatarDefinition> = [
   },
 ];
 
-const COLORS: Readonly<Record<string, string>> = {
-  controller: "#ff6a1a",
-  barbell: "#f2384b",
-  mug: "#f4f4f4",
-  lightbulb: "#f8a01c",
-  chat: "#8b5cf6",
-  sprout: "#1fbf68",
-  "watering-can": "#14b3a5",
-  book: "#a8693f",
-  brain: "#ec4899",
-  bull: "#f2384b",
-  bunny: "#ec4899",
-  camera: "#7a7a7a",
-  cat: "#f8a01c",
-  cloud: "#14b3a5",
-  egg: "#f4f4f4",
-  ghost: "#f4f4f4",
-  magnifier: "#1f7cf2",
-  "paint-brush": "#1fbf68",
-  palette: "#a8693f",
-  rocket: "#7a7a7a",
-  shield: "#1f7cf2",
-  star: "#ff6a1a",
-  "witch-hat": "#8b5cf6",
-};
-
 export interface BotAvatar {
   readonly definition: AvatarDefinition;
   readonly color: string;
@@ -193,11 +172,13 @@ export interface BotAvatar {
 
 const AVATARS: ReadonlyArray<BotAvatar> = [...examples, ...GALLERY].map((definition) => ({
   definition,
-  color: COLORS[definition.id] ?? "#ff6a1a",
+  color: BOT_AVATAR_DEFAULT_COLORS[definition.id as BotAvatarShape] ?? "#ff6a1a",
 }));
 
 /** The gallery's colors, for a picker. */
-export const BOT_AVATAR_COLORS: ReadonlyArray<string> = [...new Set(Object.values(COLORS))];
+export const BOT_AVATAR_COLORS: ReadonlyArray<string> = [
+  ...new Set(Object.values(BOT_AVATAR_DEFAULT_COLORS)),
+];
 
 const COLOR_NAMES: Readonly<Record<string, string | Msg>> = {
   "#ff6a1a": msg({ context: "a Bot avatar color" })`Orange`,
@@ -227,15 +208,9 @@ export const BOT_AVATAR_GALLERY: ReadonlyArray<BotAvatar> = AVATARS;
  * same one.
  */
 export function botAvatarFor(threadId: string, choice?: BotAvatarChoice | null): BotAvatar {
-  if (choice != null) {
-    const chosen = AVATARS.find((avatar) => avatar.definition.id === choice.shape);
-    if (chosen !== undefined) return { definition: chosen.definition, color: choice.color };
-  }
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < threadId.length; index++) {
-    hash = Math.imul(hash ^ threadId.charCodeAt(index), 0x01000193);
-  }
-  return AVATARS[(hash >>> 0) % AVATARS.length]!;
+  const look = botAvatarLook(threadId, choice);
+  const avatar = AVATARS.find((entry) => entry.definition.id === look.shape) ?? AVATARS[0]!;
+  return { definition: avatar.definition, color: look.color };
 }
 
 export type { AvatarMood, AvatarState };
