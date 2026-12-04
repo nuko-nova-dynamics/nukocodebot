@@ -88,6 +88,7 @@ const hiddenValues = (server: NukoMachineMcpServer) => {
           transport.url,
           ...urlParts(transport.url),
           ...transport.headers.map((h) => h.value),
+          ...(transport.oauth?.clientSecret?.value ? [transport.oauth.clientSecret.value] : []),
           ...nukoOAuthSecrets(transport.url),
         ];
   return [...new Set(values.flatMap(valuePieces))]
@@ -226,8 +227,19 @@ export class NukoMachineMcpPool {
       );
     const url = server.transport.url;
     try {
+      const configured = server.transport.oauth;
       return await nukoStartMcpSignIn(store, url, () => this.signedInNow(server.name, url), {
         sse: server.sse === true,
+        ...(configured === undefined
+          ? {}
+          : {
+              client: {
+                client_id: configured.clientId,
+                ...(configured.clientSecret?.value
+                  ? { client_secret: configured.clientSecret.value }
+                  : {}),
+              },
+            }),
       });
     } catch (error) {
       throw new NukoMachineMcpError(

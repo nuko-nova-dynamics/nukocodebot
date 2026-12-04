@@ -367,13 +367,24 @@ export const nukoStartMcpSignIn = (
   store: NukoMcpOAuthStore,
   serverUrl: string,
   onSignedIn: () => void,
-  options?: { readonly sse?: boolean },
+  options?: {
+    readonly sse?: boolean;
+    /** A client registered by hand in Nuko's MCP settings, for a server without registration. */
+    readonly client?: StoredOAuthClientInformation;
+  },
 ): Promise<string | undefined> => {
   const waiting = pendingSignIns.get(serverUrl);
   if (waiting !== undefined) return waiting.link;
   const entry = { link: Promise.resolve<string | undefined>(undefined), close: () => {} };
   pendingSignIns.set(serverUrl, entry);
-  entry.link = beginSignIn(store, serverUrl, onSignedIn, entry, options?.sse === true);
+  entry.link = beginSignIn(
+    store,
+    serverUrl,
+    onSignedIn,
+    entry,
+    options?.sse === true,
+    options?.client,
+  );
   entry.link.then(
     (url) => url === undefined && entry.close(),
     () => entry.close(),
@@ -387,7 +398,9 @@ const beginSignIn = async (
   onSignedIn: () => void,
   entry: { close: () => void },
   sse: boolean,
+  client: StoredOAuthClientInformation | undefined,
 ) => {
+  remember(serverUrl, client?.client_secret);
   const listener = NodeHttp.createServer();
   const stop = setTimeout(() => entry.close(), SIGN_IN_WAIT_MS);
   stop.unref?.();
@@ -409,6 +422,7 @@ const beginSignIn = async (
     pending: {
       redirectUrl: `http://127.0.0.1:${port}/callback`,
       state: NodeCrypto.randomBytes(24).toString("base64url"),
+      ...(client === undefined ? {} : { clientInformation: client }),
     },
   });
   listener.on("request", (request, response) => {

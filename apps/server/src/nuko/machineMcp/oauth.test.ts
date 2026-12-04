@@ -17,6 +17,7 @@ const issued = new Set<string>();
 let tokenCount = 0;
 let expireNext = false;
 let refreshGrants = 0;
+let registrations = 0;
 let echoRefreshToken = false;
 // A rotating authorization server: each authorization code and refresh token works once.
 const redeemedCodes = new Set<string>();
@@ -51,6 +52,7 @@ const http = NodeHttp.createServer(async (request, response) => {
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none"],
     });
+  if (url.pathname === "/register") registrations++;
   if (url.pathname === "/register")
     return json(response, 201, { ...JSON.parse(await body(request)), client_id: "nuko-client" });
   if (url.pathname === "/token") {
@@ -283,4 +285,24 @@ it("drops a refresh that began before a newer sign-in instead of overwriting its
   before.saveTokens({ access_token: "old-access-3", token_type: "Bearer" });
   before.invalidateCredentials("tokens");
   expect(store.read(url)?.tokens?.access_token).toBe("new-access-2");
+});
+
+it("signs in with the OAuth client set in Nuko's settings instead of registering one", async () => {
+  const before = registrations;
+  const configured: NukoMachineMcpServer = {
+    ...server,
+    name: "notes-4",
+    transport: {
+      type: "http",
+      url: `http://127.0.0.1:${port}/mcp?workspace=4`,
+      headers: [],
+      oauth: {
+        clientId: "registered-by-hand",
+        clientSecret: { value: "hand-secret-value", sensitive: true },
+      },
+    },
+  };
+  const link = new URL((await pool.startSignIn(configured))!);
+  expect(link.searchParams.get("client_id")).toBe("registered-by-hand");
+  expect(registrations).toBe(before);
 });
