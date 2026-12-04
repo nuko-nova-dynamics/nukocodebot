@@ -266,22 +266,28 @@ describe("deriveBotTimelineRows", () => {
 
   it("keeps text the user's message followed private when no chat message opened its turn", () => {
     const wakeRun = RunId.make("turn-2");
-    const rows = chatRows({
+    const joined: TimelineEntry[] = [
+      message("setup", "user", 0),
+      message("ask", "user", 1),
+      message("reply", "assistant", 2),
+      work("wake", 3, { itemType: "notification", tone: "info", runId: wakeRun }),
+      message("wake-note", "assistant", 4, "Worker done, nothing for you.", wakeRun),
+      message("join", "user", 5, "join", wakeRun),
+    ];
+    const replied = chatRows({
       timelineEntries: [
-        message("setup", "user", 0),
-        message("ask", "user", 1),
-        message("reply", "assistant", 2),
-        work("wake", 3, { itemType: "notification", tone: "info", runId: wakeRun }),
-        message("wake-note", "assistant", 4, "Worker done, nothing for you.", wakeRun),
-        message("join", "user", 5, "join", wakeRun),
+        ...joined,
         message("wake-reply", "assistant", 6, "The worker finished.", wakeRun),
       ],
       isWorking: false,
     });
-    expect(rows.map((row) => row.id)).toEqual(["ask", "reply", "join", "wake-reply"]);
+    expect(replied.map((row) => row.id)).toEqual(["ask", "reply", "join", "wake-reply"]);
+    // Nor is it the turn's last reply when the Bot wrote nothing after the user joined.
+    const silent = chatRows({ timelineEntries: joined, isWorking: false });
+    expect(silent.map((row) => row.id)).toEqual(["ask", "reply", "join"]);
   });
 
-  it("keeps narration out when it streams or the provider calls it commentary", () => {
+  it("keeps narration out when it streams, a steer cut it off, or it is commentary", () => {
     const narration = message("narration", "assistant", 2, "Checking the inbox.");
     if (narration.kind !== "message") throw new Error("narration is a message");
     const streaming = { ...narration, message: { ...narration.message, streaming: true } };
@@ -289,7 +295,11 @@ describe("deriveBotTimelineRows", () => {
       ...narration,
       projectedItem: { item: { type: "assistant_message", phase: "commentary" } } as never,
     };
-    for (const text of [streaming, commentary]) {
+    const cutOff = {
+      ...narration,
+      projectedItem: { item: { type: "assistant_message", status: "interrupted" } } as never,
+    };
+    for (const text of [streaming, cutOff, commentary]) {
       const rows = deriveBotTimelineRows({
         timelineEntries: [
           message("setup", "user", 0),

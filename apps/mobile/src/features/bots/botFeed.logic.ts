@@ -126,7 +126,7 @@ function botReplies(feed: ReadonlyArray<ThreadFeedEntry>, chatInputIds: Readonly
       if (entry.type === "message") {
         const item = entry.message.projectedItem?.item;
         const phase = item?.type === "assistant_message" ? item.phase : undefined;
-        return [{ ...entry.message, phase }];
+        return [{ ...entry.message, status: item?.status, phase }];
       }
       if (entry.type === "thinking") return [];
       if (

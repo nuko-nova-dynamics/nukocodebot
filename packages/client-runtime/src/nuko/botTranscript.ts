@@ -54,13 +54,15 @@ export type NukoBotReplyLine =
       readonly runId: string | null;
       readonly text: string;
       readonly streaming?: boolean;
+      /** The turn item's status; a reply a steer cut off is `interrupted`. */
+      readonly status?: string | undefined;
       /** The provider's own label for an assistant message, when it gives one. */
       readonly phase?: string | undefined;
     }
   | { readonly role: "work" };
 
 /**
- * The Bot's replies: each turn's last message with text (`last`), and finished text that the
+ * The Bot's replies: each turn's last message with text (`last`), and completed text that the
  * next message of its turn directly follows, once a chat input opened that turn (`answered`).
  * A tool call between them, or the provider calling it commentary, makes the text narration.
  */
@@ -69,18 +71,40 @@ export function nukoBotReplies(
   /** The messages that make a turn a chat: the user's or another agent's, and the setup prompt. */
   chatInputIds: ReadonlySet<string>,
 ): { readonly last: ReadonlySet<string>; readonly answered: ReadonlySet<string> } {
+  const all = [...lines];
+  // Text a wake or routine turn wrote before a chat input joined it stays private. Known only
+  // when the turn is not the first loaded one (so its start is loaded) and the join is loaded.
+  let firstRunId: string | null = null;
+  const joinedAt = new Map<string, number>();
+  for (const [index, line] of all.entries()) {
+    if (line.role === "work" || line.runId === null) continue;
+    firstRunId ??= line.runId;
+    if (line.role === "user" && chatInputIds.has(line.id) && !joinedAt.has(line.runId)) {
+      joinedAt.set(line.runId, index);
+    }
+  }
   const lastByRun = new Map<string, string>();
   const answered = new Set<string>();
-  // A private turn's text stays private when the user's message joins the turn after it.
   let chatRunId: string | null = null;
   let answer: { readonly id: string; readonly runId: string | null } | null = null;
-  for (const line of lines) {
+  for (const [index, line] of all.entries()) {
     if (line.role === "work") {
       answer = null;
     } else if (line.role === "assistant") {
       if (line.text.trim() === "") continue;
+      if (
+        line.runId !== null &&
+        line.runId !== firstRunId &&
+        index < (joinedAt.get(line.runId) ?? -1)
+      ) {
+        answer = null;
+        continue;
+      }
       lastByRun.set(line.runId ?? line.id, line.id);
-      const finished = line.streaming !== true && line.phase !== "commentary";
+      const finished =
+        line.streaming !== true &&
+        (line.status === undefined || line.status === "completed") &&
+        line.phase !== "commentary";
       answer = finished && line.runId !== null && line.runId === chatRunId ? line : null;
     } else if (line.role === "user") {
       if (answer !== null && line.runId === answer.runId) answered.add(answer.id);

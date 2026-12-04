@@ -56,7 +56,7 @@ export function deriveBotTimelineRows(
       if (entry.kind === "message") {
         const item = entry.projectedItem?.item;
         const phase = item?.type === "assistant_message" ? item.phase : undefined;
-        return [{ ...chatSender(entry.message), phase }];
+        return [{ ...chatSender(entry.message), status: item?.status, phase }];
       }
       const quiet =
         entry.kind === "work" &&
@@ -169,6 +169,7 @@ export interface BotChatLine {
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
   readonly streaming?: boolean;
+  readonly status?: string | undefined;
   readonly phase?: string | undefined;
 }
 

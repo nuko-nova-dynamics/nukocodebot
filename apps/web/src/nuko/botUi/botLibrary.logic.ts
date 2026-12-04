@@ -64,6 +64,7 @@ export function nukoBotLibrarySources(
         text: item.text,
         createdBy: "agent",
         streaming: item.streaming,
+        status: item.status,
         phase: item.phase,
       });
     } else if (
