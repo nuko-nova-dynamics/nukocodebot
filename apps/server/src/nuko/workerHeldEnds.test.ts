@@ -141,6 +141,49 @@ it.effect(
 );
 
 it.effect(
+  "the event transaction stages a later turn's cancel over an earlier turn's held end, once",
+  () =>
+    Effect.gen(function* () {
+      const worker = yield* startWorker();
+      const { sink, run, threadId, now } = worker;
+      const store = makeWorkerHeldEnds(yield* SqlClient);
+      yield* completeWorker(worker, "completed");
+      yield* store.hold(threadId, run.id);
+      const next = { ...run, id: RunId.make("next"), ordinal: 2 };
+      const cancel = (eventId: string) =>
+        sink.write({
+          events: [
+            {
+              id: EventId.make(eventId),
+              type: "run.updated",
+              threadId,
+              runId: next.id,
+              occurredAt: now,
+              payload: { ...next, status: "cancelled", completedAt: now },
+            },
+          ],
+        });
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("next-run"),
+            type: "run.created",
+            threadId,
+            runId: next.id,
+            occurredAt: now,
+            payload: next,
+          },
+        ],
+      });
+      yield* cancel("cut");
+      expect(yield* store.get(threadId)).toMatchObject({ runId: next.id, held: 0 });
+      yield* store.remove(threadId, next.id);
+      yield* cancel("later-update");
+      expect(yield* store.get(threadId)).toBeUndefined();
+    }).pipe(Effect.provide(runtime)),
+);
+
+it.effect(
   "a staging insert failure preserves the core commit and the next completion stages normally",
   () =>
     Effect.gen(function* () {

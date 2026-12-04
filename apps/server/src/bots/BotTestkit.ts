@@ -73,6 +73,8 @@ export const makeOrchestration = () => {
   const onSend = { notify: Effect.void, failures: 0 };
   const launched: Array<LaunchedThread> = [];
   const subagents = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
+  /** Runs a person or Bot pressed Stop on. */
+  const stops = new Set<RunId>();
   const workerRuns = new Map<
     RunId,
     {
@@ -88,6 +90,8 @@ export const makeOrchestration = () => {
         | "status"
         | "providerInstanceId"
         | "queueHeld"
+        | "restartContinuationOfRunId"
+        | "restartCancelledBackgroundWork"
       >;
       messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
     }
@@ -221,6 +225,7 @@ export const makeOrchestration = () => {
       getRun: (threadId, runId) =>
         Effect.succeed(runsFor(threadId).find(({ run }) => run.id === runId)?.run as never),
       getRunMessage: () => Effect.undefined,
+      hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(stops.has(runId)),
       listBots: () =>
         Effect.succeed(
           [...threads.values()]
@@ -236,7 +241,18 @@ export const makeOrchestration = () => {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("env:here")),
     }),
   );
-  return { threads, dispatched, sent, launched, addThread, layer, workerRuns, subagents, onSend };
+  return {
+    threads,
+    dispatched,
+    sent,
+    launched,
+    addThread,
+    layer,
+    workerRuns,
+    subagents,
+    stops,
+    onSend,
+  };
 };
 
 /** Wakes go out one by one, as they did before batching; batching tests set a window. */
