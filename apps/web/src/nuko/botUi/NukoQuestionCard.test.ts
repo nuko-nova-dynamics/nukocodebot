@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { nukoSendAsAnswer } from "./NukoQuestionCard";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+
+import {
+  nukoAnswerTypedFor,
+  nukoForgetAnswerDraft,
+  nukoNoteAnswerTyping,
+  nukoSendAsAnswer,
+} from "./NukoQuestionCard";
 
 const draftTarget = { environmentId: "env", threadId: "bot" } as never;
 
@@ -38,5 +45,28 @@ describe("sending the composer's words while a card waits", () => {
     await same.run;
     expect(same.answer).toHaveBeenCalledWith("card-b", "Only after the release.");
     expect(same.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("which card a draft was typed for", () => {
+  const environmentId = EnvironmentId.make("env");
+  const threadId = ThreadId.make("bot");
+  const typedFor = (questionId: string) => nukoAnswerTypedFor(environmentId, threadId, questionId);
+
+  // Codex round 2 on the rework: fixing a typo after card A closed moved A's words to card B.
+  it("keeps the card a draft began for through later edits, until the draft empties", () => {
+    nukoNoteAnswerTyping(environmentId, threadId, false, "card-a");
+    // A is answered elsewhere and the bar now names B; Julio fixes a typo.
+    nukoNoteAnswerTyping(environmentId, threadId, false, "card-b");
+    expect(typedFor("card-a")).toBe(true);
+    expect(typedFor("card-b")).toBe(false);
+    // Cleared and typed again: the new draft belongs to B.
+    nukoNoteAnswerTyping(environmentId, threadId, true, "card-b");
+    nukoNoteAnswerTyping(environmentId, threadId, false, "card-b");
+    expect(typedFor("card-b")).toBe(true);
+    // After a send, the next draft starts fresh.
+    nukoForgetAnswerDraft(environmentId, threadId);
+    nukoNoteAnswerTyping(environmentId, threadId, false, "card-c");
+    expect(typedFor("card-c")).toBe(true);
   });
 });

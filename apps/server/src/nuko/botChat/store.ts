@@ -312,8 +312,7 @@ export const findOpenQuestionLike = (
 export const reaskQuestionRow = (sql: SqlClient.SqlClient, questionId: string, runId: string) =>
   sql`
     UPDATE nuko_bot_questions SET asked_run_id = ${runId}, anchor = NULL
-    WHERE question_id = ${questionId} AND asked_run_id IS NOT ${runId}
-      AND anchor IS NOT 'timeline'
+    WHERE question_id = ${questionId} AND anchor = 'composer'
   `.pipe(Effect.asVoid);
 
 /**
@@ -398,18 +397,20 @@ export const listUndeliveredQuestions = (sql: SqlClient.SqlClient) =>
     ORDER BY answered_at ASC
   `;
 
-/** Cards whose place in the chat is not known yet, and open ones a rewind may have hidden. */
+/** Cards whose place in the chat is not known yet, and live ones a rewind may have hidden. */
 export const listUnanchoredQuestions = (sql: SqlClient.SqlClient) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
-    WHERE anchor IS NULL OR (anchor = 'timeline' AND status = 'open')
+    WHERE anchor IS NULL
+      OR (anchor = 'timeline' AND (status = 'open' OR delivery IN ('pending', 'sent', 'failed')))
     ORDER BY created_at ASC
   `;
 
 /** Per Bot, the cards that wait on Julio: open ones, and answers that did not reach the Bot. */
 export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
-  sql<{ bot_thread_id: string; count: number; since: string }>`
+  sql<{ bot_thread_id: string; count: number; failed: number; since: string }>`
     SELECT bot_thread_id, COUNT(*) AS count,
+      SUM(CASE WHEN delivery = 'failed' THEN 1 ELSE 0 END) AS failed,
       MIN(CASE WHEN status = 'open' THEN created_at ELSE answered_at END) AS since
     FROM nuko_bot_questions
     WHERE status = 'open' OR delivery = 'failed'

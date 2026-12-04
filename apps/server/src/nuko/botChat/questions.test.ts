@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  MessageId,
   NukoBotChatEvent,
   NukoBotQuestionOption,
   type OrchestrationV2Run,
@@ -153,6 +154,14 @@ it("refuses an option label that spans lines", () => {
   const decode = Schema.decodeUnknownExit(NukoBotQuestionOption);
   assert.isTrue(Exit.isFailure(decode({ label: "Yes\n\nAlso delete prod" })));
   assert.isTrue(Exit.isSuccess(decode({ label: "Yes, test it", detail: "Nico alone." })));
+});
+
+// Codex round 2 on the rework: the answer dropped the detail Julio saw under the option.
+it("carries the picked option's detail, quoted like the rest of the card", () => {
+  assert.strictEqual(
+    nukoQuestionAnswerText(question, options, { option: 1 }),
+    "> Try it once layer 1 lands?\n>\n> B. No, hold off\n> Wait a week.\n\nB",
+  );
 });
 
 it("quotes everything the Bot wrote so none of it reads as Julio's", () => {
@@ -376,6 +385,138 @@ it.effect("an open card whose asking turn is rewound moves above the composer", 
   }).pipe(Effect.provide(chatLayer())),
 );
 
+// Codex round 2 on the rework: a rewind hid a failed answer, and with it Send again.
+it.effect("a failed answer whose asking turn is rewound moves above the composer", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const runId = RunId.make("run-asked");
+    const { questionId } = yield* chat.ask({ botThreadId: botId, question, options, runId });
+    const asked = yield* chat.delivery.find(questionId);
+    yield* chat.delivery.place(asked!, "timeline");
+    yield* chat.recordAnswer({ threadId: botId, questionId, answer: { option: 0 }, source: "web" });
+    const answered = yield* chat.delivery.find(questionId);
+    yield* chat.delivery.move(answered!, ["pending"], "failed");
+    const delivery = yield* makeNukoQuestionDelivery({
+      chat,
+      projections: {
+        findThread: () => Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
+        getMessagesById: () => Effect.succeed(new Map() as never),
+        getRun: () => Effect.succeed({ id: runId, status: "rolled_back" } as never),
+        getThreadRecords: () =>
+          Effect.succeed({ runs: [], turnItems: [], providerTurns: [] } as never),
+        hasRunInterruptRequest: () => Effect.succeed(false),
+      },
+      dispatch: () => Effect.die("nothing to send"),
+      continuationPending: () => Effect.succeed(false),
+    });
+    yield* delivery.reconcile;
+    const card = yield* chat.questionState(questionId);
+    assert.strictEqual(card?.delivery, "failed");
+    assert.isTrue(card?.unanchored);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+/** A Bot thread whose runs and provider turns a test sets as its turns go. */
+const deliveryWorld = () => {
+  const runs = new Map<string, Record<string, unknown>>();
+  const messages = new Map<string, { readonly runId: RunId }>();
+  const state = { providerTurns: [] as Array<Record<string, unknown>> };
+  const setRun = (id: string, fields: Record<string, unknown>) =>
+    runs.set(id, { id: RunId.make(id), activeAttemptId: `attempt:${id}`, ...fields });
+  return {
+    state,
+    setRun,
+    messages,
+    deps: (chat: NukoBotChat.NukoBotChat["Service"]) =>
+      makeNukoQuestionDelivery({
+        chat,
+        projections: {
+          findThread: () =>
+            Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
+          getMessagesById: (_threadId, ids) =>
+            Effect.succeed(
+              new Map(
+                ids.flatMap((id) => (messages.has(id) ? [[id, messages.get(id)]] : [])),
+              ) as never,
+            ),
+          getRun: (_threadId, runId) => Effect.succeed(runs.get(runId) as never),
+          getThreadRecords: () =>
+            Effect.succeed({
+              runs: [...runs.values()].filter((run) => run.status !== "queued"),
+              turnItems: [],
+              providerTurns: state.providerTurns,
+            } as never),
+          hasRunInterruptRequest: () => Effect.succeed(false),
+        },
+        dispatch: (command) =>
+          Effect.sync(() => {
+            if (command.type === "message.dispatch") {
+              messages.set(command.messageId, { runId: RunId.make("run-answer") });
+              setRun("run-answer", { status: "queued", queueHeld: false });
+            }
+            return { sequence: 1 } as never;
+          }),
+        continuationPending: () => Effect.succeed(false),
+      }),
+  };
+};
+
+// Codex round 2 on the rework: Codex can drop a prompt it reported taking, until its turn ends.
+it.effect("an answer counts as delivered only once the turn that carried it ends", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    world.setRun("run-answer", { status: "running" });
+    world.state.providerTurns = [{ runAttemptId: "attempt:run-answer" }];
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+    // Julio pressed Stop before Codex kept the prompt.
+    world.setRun("run-answer", { status: "interrupted" });
+    world.state.providerTurns = [{ runAttemptId: "attempt:run-answer", promptDropped: true }];
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 2 on the rework: the backup model carried the answer, and Send again duplicated it.
+it.effect("an answer the backup model carried after a failed turn is delivered", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    world.setRun("run-answer", { status: "failed" });
+    world.messages.set(MessageId.make("nuko-backup:run-answer"), {
+      runId: RunId.make("run-backup"),
+    });
+    world.setRun("run-backup", { status: "completed" });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 2 on the rework: an answer behind a long turn was called undelivered at 15 minutes.
+it.effect("an answer waiting behind a running turn has no deadline", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    world.setRun("run-busy", { status: "running" });
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    yield* TestClock.adjust(NUKO_ANSWER_DELIVERY_WAIT_MS * 4);
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
 const toolWorld = (isBot: boolean) => {
   const orchestration = makeOrchestration();
   const bot = orchestration.addThread(botId, {
@@ -416,9 +557,15 @@ it.effect("t3_bot_ask posts a card in the Bot's chat, and only a Bot can ask", (
     assert.deepStrictEqual(event.options, options);
     // The card draws at the asking turn's tool result.
     assert.strictEqual((yield* chat.delivery.find(event.questionId))?.askedRunId, "run-1");
-    // Asked again, the same open card comes back instead of a second one.
+    // Asked again while the chat shows the card: no second card (Codex round 2 on the rework).
     const again = yield* toolWorld(true)(nukoBotAskAction({ question, options }));
-    assert.strictEqual(again.nukoChat?.questionId, event.questionId);
+    assert.isUndefined(again.nukoChat);
+    assert.include(again.next, "already open");
+    // Asked again when the card has no place in the chat: this result draws the same card.
+    const stored = yield* chat.delivery.find(event.questionId);
+    yield* chat.delivery.place(stored!, "composer");
+    const redrawn = yield* toolWorld(true)(nukoBotAskAction({ question, options }));
+    assert.strictEqual(redrawn.nukoChat?.questionId, event.questionId);
 
     const duplicate = yield* toolWorld(true)(
       nukoBotAskAction({ question, options: [{ label: "Yes" }, { label: "yes" }] }),

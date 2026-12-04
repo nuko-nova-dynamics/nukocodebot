@@ -120,25 +120,26 @@ export function NeedsYouRow(props: {
   const gt = useGT();
   const appearance = botRowAppearance(props.pane, false);
   const { bot, worker, kind } = props.item;
-  const detail =
-    props.item.question ??
-    (kind === "routine"
-      ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
-      : kind === "tools"
-        ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
-        : worker !== null
-          ? kind === "approval"
-            ? gt`${{ title: worker.title }} needs an approval`
-            : kind === "guest"
-              ? gt`${{ title: worker.title }} has a guest message`
-              : gt`${{ title: worker.title }} asks you something`
-          : kind === "approval"
-            ? gt`Needs an approval`
-            : kind === "guest"
-              ? gt`Has a guest message`
-              : kind === "message"
-                ? gt`Sent you a message`
-                : gt`Asks you something`);
+  const detail = props.item.answerFailed // nuko: a card's answer that did not reach the Bot
+    ? gt`Your answer did not reach it`
+    : (props.item.question ??
+      (kind === "routine"
+        ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
+        : kind === "tools"
+          ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
+          : worker !== null
+            ? kind === "approval"
+              ? gt`${{ title: worker.title }} needs an approval`
+              : kind === "guest"
+                ? gt`${{ title: worker.title }} has a guest message`
+                : gt`${{ title: worker.title }} asks you something`
+            : kind === "approval"
+              ? gt`Needs an approval`
+              : kind === "guest"
+                ? gt`Has a guest message`
+                : kind === "message"
+                  ? gt`Sent you a message`
+                  : gt`Asks you something`));
   // A worker's approval opens the worker, where every choice the request offers is shown.
   const opens = kind === "approval" && worker !== null ? worker : bot;
   return (

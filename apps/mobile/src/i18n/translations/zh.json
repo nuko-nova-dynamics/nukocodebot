@@ -7575,6 +7575,7 @@
   "275f3c8992a5e4af": "Add a skill, MCP server or secret",
   "dd4bce40a79633c0": "是",
   "b92e627de0701ea2": "否",
+  "23ad65e11896afa1": "你的回答没有送达",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "b1dbd7ee90a3eab8": [
     [
@@ -11994,7 +11995,7 @@
   "c739303e75078724": ["正在回答：", ["question"]],
   "bcd27cf395761d62": "改为发送消息",
   "732077f4f9b24b48": "已回答",
-  "fa45766ed880242e": "已回答。Bot 还没有读到。",
+  "fe7dc28282796f02": "已回答。正在等待 Bot。",
   "f2a9fc05a66ca6e7": "你的回答没有送达 Bot。",
   "91f8a74d70d324f5": "重新发送",
   "01eed713ceced2ae": "无法切换 Bot 的模型",

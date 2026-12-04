@@ -361,6 +361,7 @@ import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
 import {
   nukoAnswerTypedFor,
+  nukoForgetAnswerDraft,
   NukoComposerQuestionCards,
   nukoSendAsAnswer,
   useNukoAnswerBanner,
@@ -3364,21 +3365,25 @@ export default function ChatView(props: ChatViewProps) {
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const nukoOpenQuestionId = nukoAnswerTarget?.questionId ?? null;
   const nukoAnswerByText = useNukoAnswerByText(environmentId, threadId);
-  const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) =>
+  const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) => {
     // Steer and Restart are about the running turn, so they go out as ordinary messages.
-    nukoOpenQuestionId === null || args[1] === "steer" || args[1] === "restart"
-      ? onSend(...args)
-      : nukoSendAsAnswer({
-          questionId: nukoOpenQuestionId,
-          draftTarget: composerDraftTarget,
-          promptRef,
-          composerRef,
-          answer: nukoAnswerByText,
-          typedFor: (questionId) => nukoAnswerTypedFor(environmentId, threadId, questionId),
-          send: () => onSend(...args),
-          event: args[0],
-        }),
-  );
+    const sent =
+      nukoOpenQuestionId === null || args[1] === "steer" || args[1] === "restart"
+        ? onSend(...args)
+        : nukoSendAsAnswer({
+            questionId: nukoOpenQuestionId,
+            draftTarget: composerDraftTarget,
+            promptRef,
+            composerRef,
+            answer: nukoAnswerByText,
+            typedFor: (questionId) => nukoAnswerTypedFor(environmentId, threadId, questionId),
+            send: () => onSend(...args),
+            event: args[0],
+          });
+    // nuko: the next draft belongs to the card the bar names when it begins
+    void Promise.resolve(sent).finally(() => nukoForgetAnswerDraft(environmentId, threadId));
+    return sent;
+  });
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,

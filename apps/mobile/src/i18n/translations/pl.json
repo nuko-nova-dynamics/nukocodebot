@@ -9290,6 +9290,7 @@
   "275f3c8992a5e4af": "Add a skill, MCP server or secret",
   "dd4bce40a79633c0": "Tak",
   "b92e627de0701ea2": "Nie",
+  "23ad65e11896afa1": "Twoja odpowiedź do niego nie dotarła",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "b1dbd7ee90a3eab8": [
     [
@@ -14125,7 +14126,7 @@
   "c739303e75078724": ["Odpowiedź na: ", ["question"]],
   "bcd27cf395761d62": "Zamiast tego wyślij wiadomość",
   "732077f4f9b24b48": "Odpowiedziano",
-  "fa45766ed880242e": "Odpowiedziano. Bot jeszcze tego nie przeczytał.",
+  "fe7dc28282796f02": "Odpowiedziano. Czeka na Bota.",
   "f2a9fc05a66ca6e7": "Twoja odpowiedź nie dotarła do Bota.",
   "91f8a74d70d324f5": "Wyślij ponownie",
   "01eed713ceced2ae": "Nie udało się zmienić modelu Bota",

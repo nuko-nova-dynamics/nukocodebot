@@ -79,7 +79,7 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
   const threads = yield* ThreadManagementService.ThreadManagementService;
   // The card draws at this turn's tool result; the turn is stored so a lost result is noticed.
   const shell = yield* threads.getThreadShell(callerId).pipe(Effect.orElseSucceed(() => null));
-  const { questionId } = yield* chat.value
+  const { questionId, drawn } = yield* chat.value
     .ask({
       botThreadId: callerId,
       question: input.question,
@@ -87,6 +87,11 @@ export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeo
       runId: shell?.activeRunId ?? null,
     })
     .pipe(Effect.mapError((error) => failure(error.message)));
+  if (drawn) {
+    return {
+      next: "That question is already open on a card in your chat; Julio's answer arrives as his message. Do not ask it again.",
+    };
+  }
   return {
     nukoChat: { kind: "question" as const, questionId, question: input.question, options },
     next: "Julio sees the card in your chat; his answer arrives as his message. Do not repeat the question.",

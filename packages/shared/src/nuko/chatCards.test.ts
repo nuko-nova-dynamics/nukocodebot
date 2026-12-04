@@ -66,18 +66,18 @@ describe("Nuko chat cards", () => {
     ]);
   });
 
-  // Codex round 4, finding 4: typing for card A, then A answered elsewhere, sent the draft to B.
-  it("never moves a draft to another card once the picked one is answered elsewhere", () => {
+  it("targets the picked card while it is open, then the newest open card again", () => {
     const a = card("a", "2026-12-03T10:00:00.000Z");
     const b = card("b", "2026-12-03T11:00:00.000Z");
-    const picked = { kind: "card", questionId: "a", openIds: nukoOpenQuestionIds([a, b]) } as const;
+    const picked = { kind: "card", questionId: "a" } as const;
     expect(nukoAnswerTarget([a, b], picked)?.questionId).toBe("a");
     const answeredA = { ...a, status: "answered" as const, answer: { option: 0 } };
-    expect(nukoAnswerTarget([answeredA, b], picked)).toBeNull();
-    // A card that arrives after the pick takes typed words again.
+    // Words typed for A do not follow: clients check which card they were typed for.
+    expect(nukoAnswerTarget([answeredA, b], picked)?.questionId).toBe("b");
+    const detached = { kind: "detached", openIds: nukoOpenQuestionIds([a, b]) } as const;
+    expect(nukoAnswerTarget([a, b], detached)).toBeNull();
     const c = card("c", "2026-12-03T12:00:00.000Z");
-    expect(nukoAnswerTarget([answeredA, b, c], picked)?.questionId).toBe("c");
-    expect(nukoAnswerTarget([a, b], undefined)?.questionId).toBe("b");
+    expect(nukoAnswerTarget([a, b, c], detached)?.questionId).toBe("c");
   });
 
   it("says whether the Bot has the answer, and lists cards the chat cannot draw", () => {

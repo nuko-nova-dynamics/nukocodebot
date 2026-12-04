@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import { CommandId } from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -83,6 +83,8 @@ it.live("asked: an open card is still open and answerable after a restart", () =
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           server.answer(questionId, { option: 1 }).pipe(Effect.asVoid),
         );
+        // Delivered once the Bot's turn with the answer ends.
+        yield* server.finishTurn;
         yield* server.look;
         assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
         assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 1 })), 1);
@@ -108,6 +110,8 @@ it.live("answer recorded, not sent: startup sends it, and a later tap cannot rep
           server.look,
         );
         assert.isFalse(yield* server.answer(questionId, { option: 1 }));
+        // Delivered once the Bot's turn with the answer ends.
+        yield* server.finishTurn;
         yield* server.look;
         const card = yield* server.card(questionId);
         assert.deepStrictEqual(card.answer, { option: 0 });
@@ -164,6 +168,8 @@ it.live("answer queued behind a busy Bot: after the restart it starts by itself"
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           server.look,
         );
+        // Delivered once the Bot's turn with the answer ends.
+        yield* server.finishTurn;
         yield* server.look;
         assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
         assert.strictEqual(answersReceived(provider, prompt), 1);
@@ -199,6 +205,8 @@ it.live("answer queued behind a turn the restart continues: it runs after the co
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           server.finishTurn,
         );
+        // Delivered once the Bot's turn with the answer ends.
+        yield* server.finishTurn;
         yield* server.look;
         assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
         assert.strictEqual(answersReceived(provider, prompt), 1);
@@ -269,12 +277,54 @@ it.live(
             (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
             server.look,
           );
+          // Delivered once the Bot's turn with the answer ends.
+          yield* server.finishTurn;
           yield* server.look;
           assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
           assert.strictEqual(answersReceived(provider, prompt), 1);
         }),
       { continues: true },
     ),
+);
+
+// Codex round 2 on the rework: the backup model's continuation carries Julio's authorship and
+// released his held messages.
+it.live("the backup model's continuation leaves Julio's held messages held", () =>
+  acrossRestart(
+    (server) =>
+      Effect.gen(function* () {
+        yield* server.startTurn("Look into the backlog.");
+        yield* server.queueMessage("And check the CI logs.");
+      }),
+    (server, provider) =>
+      Effect.gen(function* () {
+        const cut = (yield* server.projection).runs.find((run) => run.status !== "queued");
+        if (cut === undefined) return yield* Effect.die("the cut turn is missing");
+        yield* server.until(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          server
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`nuko-backup:${cut.id}`),
+              threadId: cardBotId,
+              messageId: MessageId.make(`nuko-backup:${cut.id}`),
+              text: "Continue.",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            })
+            .pipe(Effect.asVoid, Effect.orDie),
+        );
+        yield* server.finishTurn;
+        assert.isFalse(provider.received.some((text) => text.startsWith("And check the CI logs.")));
+        const held = (yield* server.projection).runs.filter((run) => run.status === "queued");
+        assert.deepStrictEqual(
+          held.map((run) => run.queueHeld),
+          [true],
+        );
+      }),
+  ),
 );
 
 it.live("answer's turn starting, session never opened: after the restart it starts again", () =>
@@ -294,6 +344,8 @@ it.live("answer's turn starting, session never opened: after the restart it star
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           server.look,
         );
+        // Delivered once the Bot's turn with the answer ends.
+        yield* server.finishTurn;
         yield* server.look;
         assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
         assert.strictEqual(answersReceived(provider, prompt), 1);
@@ -319,6 +371,8 @@ it.live("answer handed over, never taken: after the restart it is sent again, on
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           server.look,
         );
+        // Delivered once the Bot's turn with the answer ends.
+        yield* server.finishTurn;
         yield* server.look;
         const card = yield* server.card(questionId);
         assert.deepStrictEqual(card.answer, { option: 0 });
@@ -364,6 +418,8 @@ it.live(
             (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
             server.sendAgain(questionId),
           );
+          // Delivered once the Bot's turn with the answer ends.
+          yield* server.finishTurn;
           yield* server.look;
           const card = yield* server.card(questionId);
           assert.deepStrictEqual(card.answer, { option: 1 });

@@ -9244,6 +9244,7 @@
   "b92e627de0701ea2": "No",
   "c71f548f3b6fcd7c": "Open Bot",
   "59dce404b5b4ac88": "Dismiss",
+  "23ad65e11896afa1": "Your answer did not reach it",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " finished, not reported"],
   "b1dbd7ee90a3eab8": [
@@ -22631,7 +22632,7 @@
   "bcd27cf395761d62": "Send a message instead",
   "6efc77ab501456ab": "Something else",
   "732077f4f9b24b48": "Answered",
-  "fa45766ed880242e": "Answered. The Bot has not read it yet.",
+  "fe7dc28282796f02": "Answered. Waiting for the Bot.",
   "f2a9fc05a66ca6e7": "Your answer did not reach the Bot.",
   "91f8a74d70d324f5": "Send again",
   "8b56f8718d0cd534": "Yesterday",

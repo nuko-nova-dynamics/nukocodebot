@@ -89,6 +89,14 @@ export const nukoRoutineModelFallback = (
 
 const BACKUP_MESSAGE_PREFIX = "nuko-backup:";
 
+/** The message that continues a failed turn on the Bot's backup model. */
+export const nukoBackupMessageId = (runId: string) =>
+  MessageId.make(`${BACKUP_MESSAGE_PREFIX}${runId}`);
+
+/** The backup's continuation is the server's, though it carries the failed turn's sender. */
+export const nukoIsBackupMessage = (messageId: string) =>
+  messageId.startsWith(BACKUP_MESSAGE_PREFIX);
+
 /** The command id of the backup's retry of `runId`, so a replayed settle retries once. */
 const nukoBackupRetryCommandId = (runId: string) => CommandId.make(`nuko-backup:${runId}`);
 
@@ -189,7 +197,7 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
       type: "message.dispatch",
       commandId: nukoBackupRetryCommandId(runId),
       threadId,
-      messageId: MessageId.make(`${BACKUP_MESSAGE_PREFIX}${runId}`),
+      messageId: nukoBackupMessageId(runId),
       // It continues the same request: Julio's own stays his, and a turn a wake or routine
       // started stays out of the chat.
       ...nukoBackupStarterOrigin(run, messages),

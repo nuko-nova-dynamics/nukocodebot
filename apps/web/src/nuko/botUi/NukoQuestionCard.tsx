@@ -48,24 +48,33 @@ function setChoice(key: string, choice: NukoAnswerChoice) {
   choices.set(key, choice);
   for (const listener of listeners) listener();
 }
-// Per Bot chat: the card the Answering bar named when Julio last typed. Send answers a card only
-// if it is still that one, so words typed for a card answered elsewhere never answer the next.
+// Per Bot chat: the card the Answering bar named when Julio began the draft, or the card whose
+// Something else he picked since. Send answers a card only if it is that one, so words typed for
+// a card answered elsewhere never answer the next.
 const typedFor = new Map<string, string | null>();
 
-/** Whether Julio last typed in this Bot's composer while the bar named this card. */
+/** Whether the words in this Bot's composer were typed for this card. */
 export const nukoAnswerTypedFor = (
   environmentId: EnvironmentId,
   threadId: ThreadId,
   questionId: string,
 ) => typedFor.get(choiceKey(environmentId, threadId)) === questionId;
 
-/** Records which card the bar named as Julio types in this Bot's composer. */
+/** After a send: the next draft belongs to the card named when it begins. */
+export function nukoForgetAnswerDraft(environmentId: EnvironmentId, threadId: ThreadId) {
+  typedFor.delete(choiceKey(environmentId, threadId));
+}
+
+/** As the draft changes: a new draft belongs to the card the bar names; an empty one to none. */
 export function nukoNoteAnswerTyping(
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  draftEmpty: boolean,
   questionId: string | null,
 ) {
-  typedFor.set(choiceKey(environmentId, threadId), questionId);
+  const key = choiceKey(environmentId, threadId);
+  if (draftEmpty) typedFor.delete(key);
+  else if (!typedFor.has(key)) typedFor.set(key, questionId);
 }
 
 /** A lettered row: one of the Bot's options, or "Something else". */
@@ -226,11 +235,10 @@ function QuestionCard(props: {
           {...(open
             ? {
                 onPick: () => {
-                  setChoice(choiceKey(props.environmentId, props.botThreadId), {
-                    kind: "card",
-                    questionId: props.questionId,
-                    openIds: nukoOpenQuestionIds(state?.questions),
-                  });
+                  const key = choiceKey(props.environmentId, props.botThreadId);
+                  setChoice(key, { kind: "card", questionId: props.questionId });
+                  // Words already in the composer now answer this card.
+                  typedFor.set(key, props.questionId);
                   focusComposer(
                     document.querySelector(
                       `[data-nuko-question-card="${CSS.escape(props.questionId)}"]`,
@@ -250,8 +258,8 @@ function QuestionCard(props: {
           {view.delivery === "delivered" ? (
             <T context="a Bot's question card that Julio answered">Answered</T>
           ) : view.delivery === "waiting" ? (
-            <T context="a Bot's question card: Julio answered, and the Bot has not read his answer yet">
-              Answered. The Bot has not read it yet.
+            <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
+              Answered. Waiting for the Bot.
             </T>
           ) : (
             <>

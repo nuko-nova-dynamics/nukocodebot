@@ -244,6 +244,7 @@ import { nukoComposerPlaceholder, nukoQuestionPlaceholder } from "../nuko/chat/n
 import {
   NukoAnswerLine,
   NukoComposerQuestionCards,
+  nukoForgetAnswerDraft,
   nukoNoteAnswerTyping,
   useNukoAnswerFromComposer,
   useNukoAnswerTarget,
@@ -1386,8 +1387,12 @@ function ThreadDetailBody(
       // Steer or queue picked from Send's menu is about the running turn, not the card.
       followUp === undefined &&
       (await nukoAnswerFromComposer(nukoAnswerTarget.questionId, props.composerDraftKey))
-    )
+    ) {
+      nukoForgetAnswerDraft(props.environmentId, props.selectedThread.id);
       return null;
+    }
+    // nuko: the next draft belongs to the card the line names when it begins
+    nukoForgetAnswerDraft(props.environmentId, props.selectedThread.id);
     const declineBeforeDispatch =
       approvalsToDecline.length > 0 && props.activePendingUserInput === null
         ? async (text: string, hasAttachmentsOrContext: boolean) => {
@@ -2136,6 +2141,7 @@ function ThreadDetailBody(
                           nukoNoteAnswerTyping(
                             props.environmentId,
                             props.selectedThread.id,
+                            value.trim() === "",
                             nukoAnswerTarget?.questionId ?? null,
                           );
                           props.onChangeDraftMessage(value);

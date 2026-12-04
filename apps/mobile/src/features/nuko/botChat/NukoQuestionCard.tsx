@@ -44,17 +44,26 @@ function setChoice(key: string, choice: NukoAnswerChoice) {
   choices.set(key, choice);
   for (const listener of listeners) listener();
 }
-// Per Bot chat: the card the Answering line named when Julio last typed. Send answers a card only
-// if it is still that one, so words typed for a card answered elsewhere never answer the next.
+// Per Bot chat: the card the Answering line named when Julio began the draft, or the card whose
+// Something else he picked since. Send answers a card only if it is that one, so words typed for
+// a card answered elsewhere never answer the next.
 const typedFor = new Map<string, string | null>();
 
-/** Records which card the Answering line named as Julio types in this Bot's message box. */
+/** After a send: the next draft belongs to the card named when it begins. */
+export function nukoForgetAnswerDraft(environmentId: EnvironmentId, threadId: ThreadId) {
+  typedFor.delete(scopedThreadKey(environmentId, threadId));
+}
+
+/** As the draft changes: a new draft belongs to the card the line names; an empty one to none. */
 export function nukoNoteAnswerTyping(
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  draftEmpty: boolean,
   questionId: string | null,
 ) {
-  typedFor.set(scopedThreadKey(environmentId, threadId), questionId);
+  const key = scopedThreadKey(environmentId, threadId);
+  if (draftEmpty) typedFor.delete(key);
+  else if (!typedFor.has(key)) typedFor.set(key, questionId);
 }
 
 function OptionRow(props: {
@@ -219,11 +228,10 @@ function QuestionCard(props: {
           {...(open && composer !== null
             ? {
                 onPick: () => {
-                  setChoice(scopedThreadKey(props.environmentId, props.botThreadId), {
-                    kind: "card",
-                    questionId: props.questionId,
-                    openIds: nukoOpenQuestionIds(state?.questions),
-                  });
+                  const key = scopedThreadKey(props.environmentId, props.botThreadId);
+                  setChoice(key, { kind: "card", questionId: props.questionId });
+                  // Words already in the message box now answer this card.
+                  typedFor.set(key, props.questionId);
                   // The tap's own end can take focus back; focus on the next frame, after it.
                   requestAnimationFrame(() => composer.editorRef.current?.focus());
                 },
@@ -240,8 +248,8 @@ function QuestionCard(props: {
       ) : null}
       {view.status === "answered" && view.delivery === "waiting" ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
-          <T context="a Bot's question card: Julio answered, and the Bot has not read his answer yet">
-            Answered. The Bot has not read it yet.
+          <T context="a Bot's question card: Julio answered, and his answer waits for the Bot or the Bot is reading it">
+            Answered. Waiting for the Bot.
           </T>
         </Text>
       ) : null}

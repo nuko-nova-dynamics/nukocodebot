@@ -131,7 +131,8 @@ export class NukoBotChat extends Context.Service<
     ) => Effect.Effect<NukoInstructionsProposal, NukoBotChatError>;
     /**
      * Stores a question card for Julio and returns its id. A Bot that asks an open question again
-     * gets that card back (`existing`), so a turn that lost its tool result cannot open a second.
+     * gets that card back; `drawn` says the chat already shows it, so the result must not draw a
+     * second one.
      */
     readonly ask: (input: {
       readonly botThreadId: ThreadId;
@@ -139,10 +140,7 @@ export class NukoBotChat extends Context.Service<
       readonly options: ReadonlyArray<NukoBotQuestionOption>;
       /** The Bot's turn that asks; the card draws at that turn's tool result. */
       readonly runId: string | null;
-    }) => Effect.Effect<
-      { readonly questionId: string; readonly existing: boolean },
-      NukoBotChatError
-    >;
+    }) => Effect.Effect<{ readonly questionId: string; readonly drawn: boolean }, NukoBotChatError>;
     /** Each question a Bot asks, as it is stored; for notifications. */
     readonly asked: Stream.Stream<NukoAskedQuestion>;
     readonly findQuestion: (
@@ -598,13 +596,15 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       input.options,
     ).pipe(Effect.mapError(unreadable));
     if (asked !== null) {
-      if (input.runId !== null) {
-        yield* reaskQuestionRow(sql, asked.question_id, input.runId).pipe(
+      // Shown above the composer for want of a tool result: this ask's result draws it instead.
+      const redraw = asked.anchor === "composer" && input.runId !== null;
+      if (redraw) {
+        yield* reaskQuestionRow(sql, asked.question_id, input.runId!).pipe(
           Effect.mapError(unreadable),
         );
         yield* notify(input.botThreadId);
       }
-      return { questionId: asked.question_id, existing: true };
+      return { questionId: asked.question_id, drawn: !redraw };
     }
     const open = yield* sql<{ count: number }>`
       SELECT COUNT(*) AS count FROM nuko_bot_questions
@@ -634,7 +634,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       options: input.options,
       status: "open",
     });
-    return { questionId, existing: false };
+    return { questionId, drawn: false };
   });
   const ask: NukoBotChat["Service"]["ask"] = (input) =>
     askUnlocked(input).pipe(oneAtATime(input.botThreadId));
@@ -682,6 +682,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
           threadId: ThreadId.make(row.bot_thread_id),
           count: row.count,
           since: row.since,
+          failed: row.failed,
           newest:
             card === undefined
               ? null

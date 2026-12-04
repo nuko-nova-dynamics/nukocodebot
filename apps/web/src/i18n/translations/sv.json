@@ -9343,6 +9343,7 @@
   "b92e627de0701ea2": "Nej",
   "c71f548f3b6fcd7c": "Öppna Bot",
   "59dce404b5b4ac88": "Stäng",
+  "23ad65e11896afa1": "Ditt svar nådde inte fram",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " klar, inte rapporterad"],
   "b1dbd7ee90a3eab8": [
@@ -22785,7 +22786,7 @@
   "bcd27cf395761d62": "Skicka ett meddelande i stället",
   "6efc77ab501456ab": "Något annat",
   "732077f4f9b24b48": "Besvarad",
-  "fa45766ed880242e": "Besvarad. Boten har inte läst svaret än.",
+  "fe7dc28282796f02": "Besvarad. Väntar på boten.",
   "f2a9fc05a66ca6e7": "Ditt svar nådde inte boten.",
   "91f8a74d70d324f5": "Skicka igen",
   "8b56f8718d0cd534": "I går",

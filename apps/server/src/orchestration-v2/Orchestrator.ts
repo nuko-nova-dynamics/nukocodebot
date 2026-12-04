@@ -3,6 +3,7 @@ import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -8636,8 +8637,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sentByUserFromClient &&
       startsOrQueuesRun &&
       !worktreeSetupUnresolved &&
-      // nuko: a card's answer can be sent long after the tap, such as after a restart
-      !nukoIsQuestionAnswerMessage(command.messageId)
+      // nuko: a card's answer can be sent long after the tap, such as after a restart, and the
+      // backup model's continuation is the server's
+      !nukoIsQuestionAnswerMessage(command.messageId) &&
+      !nukoIsBackupMessage(command.messageId)
         ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
         : [];
     const releasedAt = yield* DateTime.now;

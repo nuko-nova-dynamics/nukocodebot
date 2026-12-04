@@ -39,6 +39,7 @@ describe("new question cards", () => {
   const card = (questionId: string, createdAt: string) => ({
     threadId: ThreadId.make("bot"),
     count: 1,
+    failed: 0,
     since: createdAt,
     newest: { questionId, question: `Card ${questionId}?`, createdAt },
   });

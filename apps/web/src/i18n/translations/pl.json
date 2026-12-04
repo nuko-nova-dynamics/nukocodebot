@@ -10322,6 +10322,7 @@
   "b92e627de0701ea2": "Nie",
   "c71f548f3b6fcd7c": "Otwórz Bota",
   "59dce404b5b4ac88": "Dismiss",
+  "23ad65e11896afa1": "Twoja odpowiedź do niego nie dotarła",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " zakończone, bez raportu"],
   "b1dbd7ee90a3eab8": [
@@ -24534,7 +24535,7 @@
   "bcd27cf395761d62": "Zamiast tego wyślij wiadomość",
   "6efc77ab501456ab": "Coś innego",
   "732077f4f9b24b48": "Odpowiedziano",
-  "fa45766ed880242e": "Odpowiedziano. Bot jeszcze tego nie przeczytał.",
+  "fe7dc28282796f02": "Odpowiedziano. Czeka na Bota.",
   "f2a9fc05a66ca6e7": "Twoja odpowiedź nie dotarła do Bota.",
   "91f8a74d70d324f5": "Wyślij ponownie",
   "8b56f8718d0cd534": "Wczoraj",

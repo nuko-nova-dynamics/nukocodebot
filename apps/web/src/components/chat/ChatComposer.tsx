@@ -1807,7 +1807,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       nukoNotifyComposerTyping(activeThreadId); // nuko: the Bot's avatar looks over
       // nuko: which card these words were typed for
       if (environmentId !== null && activeThreadId !== null)
-        nukoNoteAnswerTyping(environmentId, activeThreadId, nukoAnswerTarget?.questionId ?? null);
+        nukoNoteAnswerTyping(
+          environmentId,
+          activeThreadId,
+          nextPrompt.trim() === "",
+          nukoAnswerTarget?.questionId ?? null,
+        );
     }
     const trigger = cursorAdjacentToMention
       ? null

@@ -30,6 +30,7 @@ import * as Stream from "effect/Stream";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { nukoBackupMessageId } from "../backupModel.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import { NukoBotChat, type NukoStoredQuestion } from "./BotChatService.ts";
 
@@ -69,8 +70,13 @@ export function nukoQuestionAnswerText(
 ): string {
   if ("text" in answer) return `${quote(question)}\n\n${answer.text.trim()}`;
   const letter = nukoOptionLetter(answer.option);
-  const label = options[answer.option]?.label ?? "";
-  return `${quote(question)}\n>\n${quote(`${letter}. ${label}`)}\n\n${letter}`;
+  const option = options[answer.option];
+  // The detail is part of what Julio chose, such as "Staging only".
+  const picked =
+    option?.detail === undefined
+      ? `${letter}. ${option?.label ?? ""}`
+      : `${letter}. ${option.label}\n${option.detail}`;
+  return `${quote(question)}\n>\n${quote(picked)}\n\n${letter}`;
 }
 
 type Projections = Pick<
@@ -122,15 +128,10 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const run =
       message.runId === null ? undefined : yield* projections.getRun(threadId, message.runId);
     if (run === undefined) return { kind: "starting" } satisfies Seen;
-    const { turnItems, providerTurns } = yield* projections.getThreadRecords(
-      threadId,
-      ["turnItems", "providerTurns"],
-      {
-        turnItemTypes: ["user_message"],
-        turnItemRunIds: [run.id],
-        providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
-      },
-    );
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["user_message"],
+      turnItemRunIds: [run.id],
+    });
     const item = turnItems.find(
       (candidate) => candidate.type === "user_message" && candidate.messageId === messageId,
     );
@@ -143,11 +144,41 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
-    const taken = providerTurns.some(
-      (turn) => turn.runAttemptId === run.activeAttemptId && isDeliveredProviderTurn(turn),
-    );
-    if (taken || run.status === "completed") return { kind: "delivered" } satisfies Seen;
-    return { kind: ACTIVE.includes(run.status) ? "starting" : "dead" } satisfies Seen;
+    return yield* seeRun(threadId, run, 0);
+  });
+
+  /**
+   * Whether a started run carried the answer to the Bot. Only an ended run says: a provider can
+   * still drop a prompt it reported taking until the turn ends (Codex, on Stop).
+   */
+  const seeRun = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+    hops: number,
+  ): Effect.fn.Return<Seen, ProjectionStore.ProjectionStoreV2Error> {
+    if (run.status === "queued" || ACTIVE.includes(run.status)) {
+      return { kind: "starting" } satisfies Seen;
+    }
+    if (run.status === "completed") return { kind: "delivered" } satisfies Seen;
+    const { providerTurns } = yield* projections.getThreadRecords(threadId, ["providerTurns"], {
+      providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
+    });
+    if (
+      providerTurns.some(
+        (turn) => turn.runAttemptId === run.activeAttemptId && isDeliveredProviderTurn(turn),
+      )
+    ) {
+      return { kind: "delivered" } satisfies Seen;
+    }
+    // A failed turn continues on the Bot's backup model, which sends the same prompt in its run.
+    if (run.status === "failed" && hops < 3) {
+      const backupId = nukoBackupMessageId(run.id);
+      const backup = (yield* projections.getMessagesById(threadId, [backupId])).get(backupId);
+      const next =
+        backup?.runId == null ? undefined : yield* projections.getRun(threadId, backup.runId);
+      if (next !== undefined) return yield* seeRun(threadId, next, hops + 1);
+    }
+    return { kind: "dead" } satisfies Seen;
   });
 
   const send = (question: NukoStoredQuestion, answer: NukoBotQuestionAnswer) => {
@@ -235,9 +266,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         if (!live) return;
         yield* chat.delivery.move(question, ["pending"], "sent");
         const bot = yield* turns(question.botThreadId);
-        // Behind a running turn or a continuation: its end, or the restart that cuts it, is the
-        // next look.
-        if (bot.busy || bot.continuing) return overdue ? yield* fail : undefined;
+        // Behind a running turn: its end, or the restart that cuts it, is the next look.
+        if (bot.busy) return;
+        if (bot.continuing) return overdue ? yield* fail : undefined;
         const start =
           seen.run.queueHeld === true &&
           // Send again asks for the held answer whatever ran before it.

@@ -8422,6 +8422,7 @@
   "275f3c8992a5e4af": "Add a skill, MCP server or secret",
   "dd4bce40a79633c0": "Oui",
   "b92e627de0701ea2": "Non",
+  "23ad65e11896afa1": "Votre réponse ne lui est pas parvenue",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "b1dbd7ee90a3eab8": [
     [
@@ -13131,7 +13132,7 @@
   "c739303e75078724": ["Réponse à : ", ["question"]],
   "bcd27cf395761d62": "Envoyer un message à la place",
   "732077f4f9b24b48": "Répondu",
-  "fa45766ed880242e": "Répondu. Le Bot ne l'a pas encore lu.",
+  "fe7dc28282796f02": "Répondu. En attente du Bot.",
   "f2a9fc05a66ca6e7": "Votre réponse n'a pas atteint le Bot.",
   "91f8a74d70d324f5": "Renvoyer",
   "01eed713ceced2ae": "Impossible de changer le modèle du Bot",

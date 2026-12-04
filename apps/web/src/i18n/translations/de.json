@@ -9480,6 +9480,7 @@
   "b92e627de0701ea2": "Nein",
   "c71f548f3b6fcd7c": "Bot öffnen",
   "59dce404b5b4ac88": "Verwerfen",
+  "23ad65e11896afa1": "Deine Antwort hat ihn nicht erreicht",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " beendet, nicht gemeldet"],
   "b1dbd7ee90a3eab8": [
@@ -22998,7 +22999,7 @@
   "bcd27cf395761d62": "Stattdessen eine Nachricht senden",
   "6efc77ab501456ab": "Etwas anderes",
   "732077f4f9b24b48": "Beantwortet",
-  "fa45766ed880242e": "Beantwortet. Der Bot hat es noch nicht gelesen.",
+  "fe7dc28282796f02": "Beantwortet. Wartet auf den Bot.",
   "f2a9fc05a66ca6e7": "Deine Antwort hat den Bot nicht erreicht.",
   "91f8a74d70d324f5": "Erneut senden",
   "8b56f8718d0cd534": "Gestern",

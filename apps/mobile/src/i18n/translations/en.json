@@ -8227,6 +8227,7 @@
   "275f3c8992a5e4af": "Add a skill, MCP server or secret",
   "dd4bce40a79633c0": "Yes",
   "b92e627de0701ea2": "No",
+  "23ad65e11896afa1": "Your answer did not reach it",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "b1dbd7ee90a3eab8": [
     [
@@ -12886,7 +12887,7 @@
   "c739303e75078724": ["Answering: ", ["question"]],
   "bcd27cf395761d62": "Send a message instead",
   "732077f4f9b24b48": "Answered",
-  "fa45766ed880242e": "Answered. The Bot has not read it yet.",
+  "fe7dc28282796f02": "Answered. Waiting for the Bot.",
   "f2a9fc05a66ca6e7": "Your answer did not reach the Bot.",
   "91f8a74d70d324f5": "Send again",
   "01eed713ceced2ae": "Could not switch the Bot's model",

@@ -189,6 +189,8 @@ export const NukoQuestionsWaiting = Schema.Struct({
   threadId: ThreadId,
   count: Schema.Int.check(Schema.isGreaterThan(0)),
   since: IsoDateTime,
+  /** How many of them are answers that did not reach the Bot. */
+  failed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** The Bot's newest open card, so a client can announce one it has not seen; null for none. */
   newest: Schema.NullOr(
     Schema.Struct({

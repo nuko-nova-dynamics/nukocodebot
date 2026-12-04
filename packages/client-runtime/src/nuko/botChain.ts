@@ -213,6 +213,8 @@ export interface NukoNeedsYouItem<T> {
   readonly since: string;
   /** The Bot's question to the user about its worker's approval. */
   readonly question?: string;
+  /** For a Bot's question cards: only answers that did not reach the Bot wait. */
+  readonly answerFailed?: true;
   readonly machine?: string;
   /** For a worker's approval: when it became the user's (epoch ms), for notifying once. */
   readonly surfacedAt?: number;
@@ -325,6 +327,10 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
         worker: null,
         kind: "question",
         since: cards.since,
+        // The newest open card's question, else only answers that did not arrive wait.
+        ...(cards.newest !== null
+          ? { question: cards.newest.question }
+          : { answerFailed: true as const }),
       });
     const toolsNeedYou = bot.botConfig?.toolsNeedYou;
     if (toolsNeedYou !== undefined)

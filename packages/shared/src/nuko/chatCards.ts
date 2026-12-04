@@ -49,17 +49,13 @@ export function nukoKeyedLines(side: string, lines: ReadonlyArray<string>) {
 }
 
 /**
- * Which card typed words answer. `card`: the one whose Something else Julio picked. `detached`:
- * he chose to send a message instead. Both keep the cards open at that moment: once the picked
- * card closes (answered on another device), or after Send a message instead, only a card that
- * arrives later takes typed words, so a draft meant for one card never answers another.
+ * Which card typed words answer. `card`: the one whose Something else Julio picked, while it is
+ * open. `detached`: he chose to send a message instead, until a card that was not open then
+ * arrives. Clients send words as an answer only to the card they were typed for, so a target that
+ * changes under a draft never takes it.
  */
 export type NukoAnswerChoice =
-  | {
-      readonly kind: "card";
-      readonly questionId: string;
-      readonly openIds: ReadonlyArray<string>;
-    }
+  | { readonly kind: "card"; readonly questionId: string }
   | { readonly kind: "detached"; readonly openIds: ReadonlyArray<string> };
 
 /** The cards open now, for a choice to remember. */
@@ -78,9 +74,8 @@ export function nukoAnswerTarget(
     const picked = open.find((question) => question.questionId === choice.questionId);
     if (picked !== undefined) return picked;
   }
-  if (choice !== undefined) {
+  if (choice?.kind === "detached") {
     const before = new Set(choice.openIds);
-    if (choice.kind === "card") before.add(choice.questionId);
     open = open.filter((question) => !before.has(question.questionId));
   }
   let newest: NukoBotQuestion | null = null;

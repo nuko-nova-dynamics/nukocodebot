@@ -8381,6 +8381,7 @@
   "275f3c8992a5e4af": "Add a skill, MCP server or secret",
   "dd4bce40a79633c0": "Sí",
   "b92e627de0701ea2": "No",
+  "23ad65e11896afa1": "Tu respuesta no le llegó",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "b1dbd7ee90a3eab8": [
     [
@@ -13090,7 +13091,7 @@
   "c739303e75078724": ["Respondiendo: ", ["question"]],
   "bcd27cf395761d62": "Enviar un mensaje",
   "732077f4f9b24b48": "Respondida",
-  "fa45766ed880242e": "Respondida. El Bot aún no la ha leído.",
+  "fe7dc28282796f02": "Respondida. Esperando al Bot.",
   "f2a9fc05a66ca6e7": "Tu respuesta no llegó al Bot.",
   "91f8a74d70d324f5": "Enviar de nuevo",
   "01eed713ceced2ae": "No se pudo cambiar el modelo del Bot",
