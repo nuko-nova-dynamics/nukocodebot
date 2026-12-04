@@ -4,7 +4,6 @@ import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -107,7 +106,8 @@ import * as ViewedFiles from "./pullRequestViewedFiles.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
 
 export interface PullRequestMergeEvent extends PullRequestRef {
-  readonly mergedAt: string;
+  /** Null when the host confirmed the merge but no read reported its time. */
+  readonly mergedAt: string | null;
 }
 
 type PullRequestReading = Pick<
@@ -2421,14 +2421,11 @@ export const make = Effect.gen(function* () {
                           : project.repository,
                       summary:
                         // A host that confirms a merge without the change request: the pinned
-                        // read before the merge, now merged.
+                        // read before the merge, now merged, with its merge time unknown.
                         value === "merged"
                           ? pinned === undefined
                             ? undefined
-                            : {
-                                ...toSummary(project, pinned, observedAt),
-                                state: "merged" as const,
-                              }
+                            : mergedWithoutTimes(toSummary(project, pinned, observedAt))
                           : value === undefined || input.stackNumber !== undefined
                             ? undefined
                             : toSummary(project, value, observedAt, true),
@@ -2463,6 +2460,12 @@ export const make = Effect.gen(function* () {
     operation: string,
   ): Effect.Effect<string | undefined, PullRequestError> =>
     pinnedChangeRequest(project, input, operation).pipe(Effect.map((pinned) => pinned?.headSha));
+
+  const mergedWithoutTimes = ({
+    mergedAt: _mergedAt,
+    closedAt: _closedAt,
+    ...summary
+  }: PullRequestSummary): PullRequestSummary => ({ ...summary, state: "merged" });
 
   /** The change request read to pin its head, when the caller expects one. */
   const pinnedChangeRequest = (
@@ -4201,6 +4204,7 @@ export const make = Effect.gen(function* () {
     bumpRefEpoch({ ...ref, repository });
     listingsEpoch = ++epochCounter;
     yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
+    let reply = summary;
     if (input.action === "merge") {
       // A successful merge action can merely enqueue the PR or enable auto-merge.
       const merged = summary?.state === "merged" ? summary : null;
@@ -4216,15 +4220,17 @@ export const make = Effect.gen(function* () {
               ),
             );
       if (confirmed?.state === "merged") {
+        // The read-back carries what the host's reply may lack, such as the merge time.
+        if (confirmed !== merged) reply = confirmed;
         yield* PubSub.publish(mergedPullRequests, {
           projectId: input.projectId,
           repository,
           number: input.number,
-          mergedAt: confirmed.mergedAt ?? DateTime.formatIso(yield* DateTime.now),
+          mergedAt: confirmed.mergedAt ?? null,
         });
       }
     }
-    return input.replyWithSummary === true ? summary : undefined;
+    return input.replyWithSummary === true ? reply : undefined;
   });
 
   const credentialCached =
