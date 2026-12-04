@@ -350,4 +350,46 @@ describe("NukoMachineMcpPool", () => {
     expect(stdioFailed.kind).toBe("offline");
     expect(stdioFailed.message).not.toContain("cli-secret-445566");
   });
+
+  it("keeps the session when a tool answers with a JSON-RPC error coded 404", async () => {
+    const http = NodeHttp.createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        const message = JSON.parse(body || "{}");
+        if (message.id === undefined) {
+          response.writeHead(202);
+          return response.end();
+        }
+        const reply =
+          message.method === "tools/call"
+            ? { error: { code: 404, message: "no such issue" } }
+            : {
+                result:
+                  message.method === "initialize"
+                    ? {
+                        protocolVersion: message.params.protocolVersion,
+                        capabilities: { tools: {} },
+                        serverInfo: { name: "remote", version: "1" },
+                      }
+                    : { tools: [{ name: "lookup", inputSchema: { type: "object" } }] },
+              };
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }));
+      });
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const port = (http.address() as { port: number }).port;
+    const pool = makePool();
+    const server: NukoMachineMcpServer = {
+      name: "tracker",
+      source: "test",
+      transport: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: [] },
+    };
+    const failed = await pool.call(server, "lookup", {}, 10_000).catch((error) => error);
+    http.close();
+    expect(failed.kind).toBe("failed");
+    expect(failed.message).toContain("no such issue");
+    expect(pool.state("tracker").state).toBe("ready");
+  });
 });

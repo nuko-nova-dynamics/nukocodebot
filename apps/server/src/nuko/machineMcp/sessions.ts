@@ -2,6 +2,7 @@
 import {
   Client,
   SSEClientTransport,
+  SseError,
   StreamableHTTPClientTransport,
   UnauthorizedError,
   type CallToolResult,
@@ -84,18 +85,20 @@ const nukoHideServerValues = (server: NukoMachineMcpServer, text: string) => {
   return shown;
 };
 
-/** HTTP status on either SdkHttpError (`.status`) or SseError (numeric `.code`). */
+/**
+ * The HTTP status of a transport failure: SdkHttpError's `.status`, or SseError's `.code`. A
+ * JSON-RPC error's numeric `code` is the tool's own answer, not an HTTP status.
+ */
 const httpStatusOf = (error: unknown) => {
-  const record = error as { status?: unknown; code?: unknown } | undefined;
-  if (typeof record?.status === "number") return record.status;
-  if (typeof record?.code === "number") return record.code;
-  return undefined;
+  if (SseError[Symbol.hasInstance](error)) return (error as { code?: number }).code;
+  const status = (error as { status?: unknown } | undefined)?.status;
+  return typeof status === "number" ? status : undefined;
 };
 
 const isUnauthorized = (error: unknown) => {
   if (UnauthorizedError[Symbol.hasInstance](error)) return true;
   const status = httpStatusOf(error);
-  return status === 401 || status === 403 || /\b401\b|unauthori[sz]ed/iu.test(String(error));
+  return status === 401 || status === 403;
 };
 
 const signInError = (name: string) =>
@@ -313,6 +316,19 @@ export class NukoMachineMcpPool {
             );
       this.lastFailure.set(server.name, failure);
       throw failure;
+    }
+    // A start for another config that began or finished meanwhile wins; this one stands down.
+    const newer = this.starting.get(server.name);
+    const live = this.sessions.get(server.name);
+    if (
+      (newer !== undefined && newer.key !== key) ||
+      (live !== undefined && !live.closed && live.key !== key)
+    ) {
+      await this.close(session);
+      throw new NukoMachineMcpError(
+        "exited",
+        `${server.name}'s configuration changed while it started. Call it again.`,
+      );
     }
     this.lastFailure.delete(server.name);
     this.sessions.set(server.name, session);
