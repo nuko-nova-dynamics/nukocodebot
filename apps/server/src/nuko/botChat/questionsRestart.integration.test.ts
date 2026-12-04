@@ -568,6 +568,77 @@ it.live("Send again after a failed answer hands the Bot exactly one copy", () =>
   ),
 );
 
+/** The one-tap model switch on the failed answer turn: a run continues it and carries its prompt. */
+const resumeFailedTurn = (server: CardServer) =>
+  Effect.gen(function* () {
+    const failed = (yield* server.projection).runs.find((run) => run.status === "failed");
+    if (failed === undefined) return yield* Effect.die("the failed turn is missing");
+    yield* server.until(
+      (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      server
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`resume:${failed.id}`),
+          threadId: cardBotId,
+          messageId: MessageId.make(`resume:${failed.id}`),
+          text: "",
+          attachments: [],
+          modelSelection: { ...failed.modelSelection, model: "card-model-other" },
+          manualContinuationOfRunId: failed.id,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.asVoid, Effect.orDie),
+    );
+  });
+
+// A run continuing the cut answer turn carries the answer as its prompt. History must not hand it
+// over a second time, in that turn or the next one on the same session.
+it.live("an answer a continuing run carried reaches the Bot once, in its turn and the next", () =>
+  oneServer((server, provider) =>
+    Effect.gen(function* () {
+      const prompt = answerPrompt(question, { option: 0 });
+      const questionId = yield* server.ask(question);
+      yield* answerRefused(server, provider, questionId);
+      yield* resumeFailedTurn(server);
+      assert.strictEqual(handedOver(provider, prompt), 1);
+      yield* server.finishTurn;
+      yield* server.look;
+      assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
+      yield* server.startTurn("Look into the backlog.");
+      yield* server.finishTurn;
+      assert.strictEqual(handedOver(provider, prompt), 1);
+    }),
+  ),
+);
+
+// The card followed the continuing run and said delivered, but a fresh session's summary judged
+// the answer's own turn alone and left the answer out.
+it.live("a fresh session's summary keeps an answer a continuing run carried", () =>
+  acrossRestart(
+    (server, provider) =>
+      Effect.gen(function* () {
+        const questionId = yield* server.ask(question);
+        yield* answerRefused(server, provider, questionId);
+        yield* resumeFailedTurn(server);
+        yield* server.finishTurn;
+        yield* server.look;
+        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
+        return questionId;
+      }),
+    (server, provider) =>
+      Effect.gen(function* () {
+        provider.resumes = false;
+        yield* server.startTurn("Look into the backlog.");
+        yield* server.finishTurn;
+        const summary = provider.received.at(-1) ?? "";
+        assert.include(summary, "Context handoff");
+        assert.strictEqual(summary.split(answerPrompt(question, { option: 0 })).length - 1, 1);
+      }),
+  ),
+);
+
 // Codex round 9 on the rework: a fresh session's summary of the thread carried the failed answer.
 it.live("a fresh session's summary of the thread leaves out a failed answer", () =>
   acrossRestart(
