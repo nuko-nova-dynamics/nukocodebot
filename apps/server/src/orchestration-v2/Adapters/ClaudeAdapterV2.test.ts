@@ -21494,7 +21494,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
           NodeCrypto.layer,
         ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
-        const tools = Layer.provideMerge(OpenWork.layer, dependencies);
+        // One database for the whole test.
+        const tools = yield* Layer.build(Layer.provideMerge(OpenWork.layer, dependencies));
         // As the MCP intake runs a tool: the scope carries the run the call arrived in.
         const call = <A, E, R>(tool: string, effect: Effect.Effect<A, E, R>) =>
           nukoCaptureWithThreads(threads as never)(tool, effect).pipe(
@@ -21547,7 +21548,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* store.transition("item-login", { states: ["running"], round: 1 }, "ended", at, {
             outcome: "completed",
           });
-        }).pipe(Effect.provide(tools));
+        }).pipe(Effect.provideContext(tools));
 
         // The frames Claude Code 2.1.336 sent for Julio's "yes": the status frame echoes the
         // prompt first, and only the turn's first message names it as the turn's opener.
@@ -21606,18 +21607,18 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
         const julio = yield* runTurn(1, "yes", "own");
         assert.equal(nukoCallRun(harness.threadId, nukoCallArrival(), julio.runId), julio.runId);
-        const created = yield* create.pipe(Effect.provide(tools));
+        const created = yield* create.pipe(Effect.provideContext(tools));
         assert.isTrue(Result.isSuccess(created), "Julio's turn may create a Bot");
-        assert.deepEqual(yield* markReported.pipe(Effect.provide(tools)), { status: "pending" });
+        assert.deepEqual(yield* markReported.pipe(Effect.provideContext(tools)), { status: "pending" });
         yield* endTurn(1);
 
         const watch = yield* runTurn(2, "Watch update. Question cards PR #262: merged.", "own");
         watchRuns.add(watch.runId);
-        const refused = yield* create.pipe(Effect.provide(tools));
+        const refused = yield* create.pipe(Effect.provideContext(tools));
         assert.isTrue(Result.isFailure(refused));
         if (Result.isFailure(refused))
           assert.include(refused.failure.message, "Only a turn Julio's own message started");
-        assert.deepEqual(yield* markReported.pipe(Effect.provide(tools)), {
+        assert.deepEqual(yield* markReported.pipe(Effect.provideContext(tools)), {
           refused:
             "Julio has not heard the outcome from you in this turn. Tell him with send_to_user first, then mark it.",
         });
@@ -21627,7 +21628,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         // unattested.
         const folded = yield* runTurn(3, "yes", "00000000-0000-4000-8000-0000000033ff");
         assert.isNull(nukoCallRun(harness.threadId, nukoCallArrival(), folded.runId));
-        assert.deepEqual(yield* markReported.pipe(Effect.provide(tools)), {
+        assert.deepEqual(yield* markReported.pipe(Effect.provideContext(tools)), {
           refused: "This turn could not be attested, so the mark cannot be checked.",
         });
       }).pipe(

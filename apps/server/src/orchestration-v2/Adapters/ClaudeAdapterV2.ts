@@ -13785,7 +13785,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (Reflect.get(message, "user_message_uuid") === context.promptUuid) {
                 yield* nukoProviderStartedRun(context.input.threadId, context.input.runId);
               } else if (!isClaudePromptEchoGatedFrame(message)) {
-                // Claude Code 2.1.3xx echoes the prompt first in a `status` frame that lists the
+                // Claude Code 2.1.336 echoes the prompt first in a `status` frame that lists the
                 // request's messages, not the turn's opener. Its first root frame names that.
                 context.nukoOpenerPending = true;
               }
