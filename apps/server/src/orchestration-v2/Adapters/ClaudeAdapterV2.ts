@@ -6858,6 +6858,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             { readonly threadId: ThreadId; readonly providerThreadId: ProviderThreadId }
           >(),
         );
+        // nuko: starts whose prompt went to the CLI; one that settles without that ran no turn.
+        const nukoOfferedAttempts = new Set<string>();
+        const nukoRetiredAttempts = new Set<string>();
+        const nukoNoTurnRan = (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+          Effect.suspend(() => {
+            if (nukoRetiredAttempts.has(turnInput.attemptId)) return Effect.void;
+            nukoRetiredAttempts.add(turnInput.attemptId);
+            return nukoTurnNotDelivered(
+              input.providerSessionId,
+              turnInput.providerThread.id,
+              turnInput.runOrdinal,
+            );
+          });
         // nuko: Claude works on a turn no run handed it (a wake), or has ended it.
         const nukoOwnTurn = (nativeThreadId: string, working: boolean) =>
           Ref.get(lastTurnRouteByNativeThread).pipe(
@@ -10590,6 +10603,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly result?: SDKResultMessage;
           /** nuko: Claude itself ended the turn, by its result or by its process exiting. */
           readonly providerEnded?: true;
+          /**
+           * nuko: a continuation with no native turn of its own left: none opened, or the one it
+           * replays already ended with the user turn that absorbed it.
+           */
+          readonly nukoRanNothing?: true;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
@@ -10600,6 +10618,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           input.context.steersClosed = true;
           // nuko: Claude's own end of this native turn ends a wake it folded the prompt into.
           if (input.providerEnded) yield* nukoOwnTurn(input.context.nativeThreadId, false);
+          else if (input.nukoRanNothing) yield* nukoNoTurnRan(input.context.input);
           if ((yield* Ref.get(activeTurn))?.providerTurnId === input.context.providerTurnId) {
             yield* reportStartupPhase(undefined);
           }
@@ -15066,8 +15085,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           return context;
         });
 
-        // nuko: starts whose prompt went to the CLI; one that failed before that ran no turn.
-        const nukoOfferedAttempts = new Set<string>();
         const startTurn = Effect.fn("ClaudeAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
             modelCatalog = yield* loadModelCatalog;
@@ -15417,7 +15434,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 if (drained.length === 0) {
                   if (turnInput.resume) return;
                   const completedAt = yield* DateTime.now;
-                  yield* finalizeActiveTurn({ context, status: "completed", completedAt });
+                  yield* finalizeActiveTurn({
+                    context,
+                    status: "completed",
+                    completedAt,
+                    nukoRanNothing: true,
+                  });
                   return;
                 }
                 // Replay results last to avoid rebuffering later frames. An empty turn's result must not settle a newer running turn.
@@ -15480,7 +15502,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }
                 if (wakeAbsorbed || (hasOpaqueTaskNotification && !context.nativeWakeStarted)) {
                   const completedAt = yield* DateTime.now;
-                  yield* finalizeActiveTurn({ context, status: "completed", completedAt });
+                  yield* finalizeActiveTurn({
+                    context,
+                    status: "completed",
+                    completedAt,
+                    nukoRanNothing: true,
+                  });
                   if (leavesLaterWake) yield* offerBufferedWake(nativeThreadId);
                 } else if (!context.nativeWakeStarted && !turnInput.resume) {
                   yield* Effect.sleep(CLAUDE_WAKE_TURN_START_DEADLINE).pipe(
@@ -15503,7 +15530,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                             },
                           );
                           const completedAt = yield* DateTime.now;
-                          yield* finalizeActiveTurn({ context, status: "completed", completedAt });
+                          yield* finalizeActiveTurn({
+                            context,
+                            status: "completed",
+                            completedAt,
+                            nukoRanNothing: true,
+                          });
                         }),
                       ),
                     ),
@@ -15533,12 +15565,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               // nuko: a start that failed before its prompt reached the CLI holds back no later run.
               Effect.onExit((exit) =>
                 Effect.suspend(() =>
-                  !nukoOfferedAttempts.delete(turnInput.attemptId) && Exit.isFailure(exit)
-                    ? nukoTurnNotDelivered(
-                        input.providerSessionId,
-                        turnInput.providerThread.id,
-                        turnInput.runOrdinal,
-                      )
+                  Exit.isFailure(exit) && !nukoOfferedAttempts.delete(turnInput.attemptId)
+                    ? nukoNoTurnRan(turnInput)
                     : Effect.void,
                 ),
               ),
