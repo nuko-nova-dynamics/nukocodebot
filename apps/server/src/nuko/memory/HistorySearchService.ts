@@ -9,6 +9,8 @@ import {
   messageSearchText,
   nonPlaceholderMessageCondition,
 } from "../../orchestration-v2/messageSearchIndex.ts";
+import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
+import { deliveredAnswerMessageIds } from "../botChat/store.ts";
 import { maskSecretsIn } from "./secrets.ts";
 
 export const HISTORY_SEARCH_MAX_CHARS = 2_000;
@@ -237,6 +239,12 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
     Effect.orElseSucceed(() => false),
   );
 
+  // A card answer is Julio's words once it reached the Bot; one no provider took waits on Send
+  // again. Unknown: leave every card answer out.
+  const deliveredAnswers = yield* deliveredAnswerMessageIds(sql, input.botThreadId).pipe(
+    Effect.orElseSucceed(() => new Set<string>()),
+  );
+
   const ftsMatchExpr = hasFts ? toPureFtsMatch(terms) : null;
   const canUseFts = ftsMatchExpr !== null;
   const textExpr = hasSearchTextCol
@@ -329,6 +337,9 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
   let overflowedMatches = false;
   const evaluateBatch = (batch: ReadonlyArray<CandidateRow>) => {
     for (const row of batch) {
+      if (nukoIsQuestionAnswerMessage(row.messageId) && !deliveredAnswers.has(row.messageId)) {
+        continue;
+      }
       const redacted = maskSecretsIn(row.text).text;
       const normalized = normalizeExact(redacted);
       let allPresent = true;

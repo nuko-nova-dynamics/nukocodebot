@@ -49,6 +49,7 @@ import {
   buildCancelQueuedRunCommand,
   resolveThreadQueueRowControls,
 } from "./threadQueueControlPresentation";
+import { nukoIsQuestionAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
 
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
@@ -293,7 +294,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           canSendNow: !workspaceMissing && workflow?.canSendNow === true,
           editBlocked: editBlockedReason !== null,
           isEditing: editing?.runId === run.id,
-          isGuestMessage: context?.guest !== undefined,
+          isGuestMessage:
+            context?.guest !== undefined || nukoIsQuestionAnswerMessage(run.userMessageId), // nuko: a card stores the answer
           text,
         });
         const title =

@@ -12,6 +12,7 @@ import {
   type EnvironmentId,
   type NukoBotToolCheck,
   type NukoBotToolsMachineInspection,
+  type NukoQuestionsWaiting,
   type RuntimeRequestId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -174,6 +175,18 @@ export function nukoBotTreeOf<T extends ChainThread>(
   return entries;
 }
 
+/** A Bot's question cards that wait on the user, on one environment. */
+export interface NukoBotQuestionsWaiting extends NukoQuestionsWaiting {
+  readonly environmentId: EnvironmentId;
+}
+
+/** Each environment's waiting cards, tagged with it, for `nukoNeedsYou`. */
+export const nukoQuestionsWaitingOn = (
+  environmentId: EnvironmentId,
+  waiting: ReadonlyArray<NukoQuestionsWaiting> | null | undefined,
+): ReadonlyArray<NukoBotQuestionsWaiting> =>
+  (waiting ?? []).map((bot) => ({ ...bot, environmentId }));
+
 export interface NukoNeedsYouItem<T> {
   readonly key: string;
   readonly bot: T;
@@ -200,6 +213,8 @@ export interface NukoNeedsYouItem<T> {
   readonly since: string;
   /** The Bot's question to the user about its worker's approval. */
   readonly question?: string;
+  /** For a Bot's question cards: only answers that did not reach the Bot wait. */
+  readonly answerFailed?: true;
   readonly machine?: string;
   /** For a worker's approval: when it became the user's (epoch ms), for notifying once. */
   readonly surfacedAt?: number;
@@ -276,6 +291,7 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
   groups: BotGroups<T>,
   routineApprovals: ReadonlyArray<NukoRoutineApproval> = [],
   workerApprovals: ReadonlyArray<NukoNeedsYouItem<T>> = [],
+  questionsWaiting: ReadonlyArray<NukoBotQuestionsWaiting> = [],
 ): ReadonlyArray<NukoNeedsYouItem<T>> {
   const items: Array<NukoNeedsYouItem<T>> = [];
   for (const approval of routineApprovals) {
@@ -300,6 +316,22 @@ export function nukoNeedsYou<T extends EnvironmentThreadShell>(
     if (own !== null) items.push({ key, bot, worker: null, ...own });
     else if (unread !== null)
       items.push({ key, bot, worker: null, kind: "message", since: unread });
+    const cards = questionsWaiting.find(
+      (waiting) => waiting.environmentId === bot.environmentId && waiting.threadId === bot.id,
+    );
+    // Question cards wait in the Bot's chat; a pending request of its own is listed above.
+    if (cards !== undefined && own?.kind !== "question")
+      items.push({
+        key: `questions:${key}`,
+        bot,
+        worker: null,
+        kind: "question",
+        since: cards.since,
+        // The newest open card's question, else only answers that did not arrive wait.
+        ...(cards.newest !== null
+          ? { question: cards.newest.question }
+          : { answerFailed: true as const }),
+      });
     const toolsNeedYou = bot.botConfig?.toolsNeedYou;
     if (toolsNeedYou !== undefined)
       items.push({

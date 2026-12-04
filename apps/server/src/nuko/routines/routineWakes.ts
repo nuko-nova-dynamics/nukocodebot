@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as NukoBotChat from "../botChat/BotChatService.ts";
+import * as NukoQuestions from "../botChat/questions.ts";
 import * as CheckBacks from "../checkBacks/CheckBackService.ts";
 import * as Intents from "../intents/IntentService.ts";
 import * as HistorySearch from "../memory/HistorySearchService.ts";
@@ -55,6 +56,7 @@ export const withRoutines = <E, R>(bots: Layer.Layer<BotService.BotService, E, R
     Layer.provideMerge(
       decorateBots(bots).pipe(
         Layer.provideMerge(RoutineService.layer),
+        Layer.provideMerge(NukoQuestions.layer),
         Layer.provideMerge(NukoBotChat.layer),
         Layer.provideMerge(
           Watchers.daemon.pipe(

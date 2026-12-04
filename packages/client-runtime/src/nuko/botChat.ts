@@ -25,8 +25,8 @@ import {
 
 /**
  * The cards in a Bot's chat that wait on Julio, live, and his answers to them: Update or Not now
- * on a proposed change to its instructions, Undo on something it saved to memory, and Dismiss on
- * work it never reported.
+ * on a proposed change to its instructions, an answer to its question, Undo on something it saved
+ * to memory, and Dismiss on work it never reported.
  */
 export function createBotChatEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
@@ -69,6 +69,39 @@ export function createBotChatEnvironmentAtoms<R, E>(
       Atom.keepAlive,
       Atom.withLabel("environment-data:nuko:bot-chat:proactive-proposal-card-states"),
     ),
+    /** Julio's answer to a question card: an option or his own words. */
+    answerQuestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:answer-question",
+      tag: NUKO_BOT_CHAT_WS_METHODS.answerQuestion,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        // Only the same answer joins a request in flight; another one gets its own outcome.
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.questionId, input.answer]),
+      },
+    }),
+    /** Send again, on a card whose answer did not reach the Bot: the stored answer goes out. */
+    retryAnswer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:retry-answer",
+      tag: NUKO_BOT_CHAT_WS_METHODS.retryAnswer,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.questionId]),
+      },
+    }),
+    /** One card, for a card the chat shows that the live state no longer lists. */
+    questionState: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:question-state",
+      tag: NUKO_BOT_CHAT_WS_METHODS.questionState,
+      staleTimeMs: 60_000,
+    }),
+    /** Per Bot, its question cards that wait on the user, for Needs you. */
+    questionsWaiting: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:nuko:bot-chat:questions-waiting",
+      tag: NUKO_BOT_CHAT_WS_METHODS.questionsWaiting,
+    }),
     undoMemory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:undo-memory",
       tag: NUKO_BOT_CHAT_WS_METHODS.undoMemory,

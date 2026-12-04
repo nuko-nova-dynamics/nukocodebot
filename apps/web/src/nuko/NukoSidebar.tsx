@@ -5,6 +5,7 @@ import {
   nukoNeedsYou,
   nukoLinkedWorkerApprovalItems,
   type NukoNeedsYouItem,
+  nukoQuestionsWaitingOn,
   nukoUnreportedWork,
   nukoWorkerApprovalItems,
 } from "@t3tools/client-runtime/nuko/bot-chain";
@@ -204,27 +205,28 @@ function NeedsYouRow(props: {
 }) {
   const gt = useGT();
   const { bot, worker, kind } = props.item;
-  const detail =
-    props.item.question ??
-    (kind === "routine"
-      ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
-      : kind === "unreported"
-        ? gt`${{ title: props.item.openWork?.title ?? "" }} finished, not reported`
-        : kind === "tools"
-          ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
-          : worker !== null
-            ? kind === "approval"
-              ? gt`${{ title: worker.title }} needs an approval`
-              : kind === "guest"
-                ? gt`${{ title: worker.title }} has a guest message`
-                : gt`${{ title: worker.title }} asks you something`
-            : kind === "approval"
-              ? gt`Needs an approval`
-              : kind === "guest"
-                ? gt`Has a guest message`
-                : kind === "message"
-                  ? gt`Sent you a message`
-                  : gt`Asks you something`);
+  const detail = props.item.answerFailed // nuko: a card's answer that did not reach the Bot
+    ? gt`Your answer did not reach it`
+    : (props.item.question ??
+      (kind === "routine"
+        ? gt`Routine "${{ title: props.item.routine?.title ?? "" }}" waits for your OK`
+        : kind === "unreported"
+          ? gt`${{ title: props.item.openWork?.title ?? "" }} finished, not reported`
+          : kind === "tools"
+            ? gt`${plural({ count: props.item.toolsCount ?? 1 }, { one: part`A skill or tool needs you`, other: part`${{ count: props.item.toolsCount ?? 1 }} skills or tools need you` })}`
+            : worker !== null
+              ? kind === "approval"
+                ? gt`${{ title: worker.title }} needs an approval`
+                : kind === "guest"
+                  ? gt`${{ title: worker.title }} has a guest message`
+                  : gt`${{ title: worker.title }} asks you something`
+              : kind === "approval"
+                ? gt`Needs an approval`
+                : kind === "guest"
+                  ? gt`Has a guest message`
+                  : kind === "message"
+                    ? gt`Sent you a message`
+                    : gt`Asks you something`));
   // A worker's approval opens the worker, where every choice the request offers is shown;
   // unreported work opens the thread that did it.
   const opens =
@@ -293,6 +295,10 @@ function useNow(nextChangeAt: number | null) {
 const routineListsAtom = environmentAtomList("web-nuko-routines-needs-you", (environmentId) =>
   routineEnvironment.live({ environmentId, input: {} }),
 );
+// nuko: each machine's question cards that wait on Julio, read from the cards themselves.
+const questionsWaitingAtom = environmentAtomList("web-nuko-questions-needs-you", (environmentId) =>
+  botChatEnvironment.questionsWaiting({ environmentId, input: {} }),
+);
 
 /** Everything that waits on Julio across all Bots, newest first. Opening a row opens its Bot. */
 export function NukoNeedsYou(props: {
@@ -311,6 +317,13 @@ export function NukoNeedsYou(props: {
       AsyncResult.getOrElse(routineLists[index]!, () => null),
     ),
   );
+  const waitingLists = useAtomValue(questionsWaitingAtom(environmentIdsKey(environmentIds)));
+  const questionsWaiting = environmentIds.flatMap((environmentId, index) =>
+    nukoQuestionsWaitingOn(
+      environmentId,
+      AsyncResult.getOrElse(waitingLists[index]!, () => null),
+    ),
+  );
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const workerRequests = useAtomValue(botsWorkerRequestsAtom(props.botGroups.bots));
   const [nextChangeAt, setNextChangeAt] = useState<number | null>(null);
@@ -323,10 +336,12 @@ export function NukoNeedsYou(props: {
   const deadline = deadlines.length === 0 ? null : Math.min(...deadlines);
   if (deadline !== nextChangeAt) setNextChangeAt(deadline);
   const items = [
-    ...nukoNeedsYou(props.botGroups, approvals, [
-      ...workerApprovals.items,
-      ...linkedApprovals.items,
-    ]),
+    ...nukoNeedsYou(
+      props.botGroups,
+      approvals,
+      [...workerApprovals.items, ...linkedApprovals.items],
+      questionsWaiting,
+    ),
     ...nukoUnreportedWork(props.botGroups),
   ].toSorted((left, right) => right.since.localeCompare(left.since));
   if (items.length === 0) return null;

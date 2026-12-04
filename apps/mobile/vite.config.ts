@@ -33,6 +33,7 @@ const reactTests = [
   "src/components/ui/Dialog.android.test.tsx",
   "src/components/ui/ListToggleRow.test.tsx",
   "src/features/nuko/NukoBotGoalsSection.test.tsx", // nuko: a Bot's goals on its page
+  "src/features/nuko/botChat/NukoQuestionCard.test.tsx", // nuko: question card draft targeting
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
   "src/features/pull-requests/PullRequestFilterSearchScreen.test.tsx",
@@ -53,6 +54,7 @@ const reactTests = [
   "src/features/threads/HtmlRenderWebView.test.tsx",
   "src/features/threads/NewTaskDraftRouteScreen.test.tsx",
   "src/native/NativeHeaderToolbar.test.tsx",
+  "src/components/ComposerEditor.android.test.tsx",
   "src/components/ComposerEditor.ios.test.tsx",
   "src/native/V5StackHeader.ios.test.tsx",
   "src/native/createV5StackNavigator.ios.test.tsx",

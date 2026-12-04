@@ -6831,6 +6831,7 @@
   "5fe8a6634a3529f6": "Enviando comentarios",
   "67a503b54c93e830": "Cargando mensajes",
   "1d71de619ed453a1": "Preparando el worktree",
+  "3ae841a4f0a86104": "Esta pregunta ya fue respondida",
   "14e47f82040ceff1": "La API del portapapeles no está disponible al copiar el comando.",
   "fe23c9028563a843": "No se pudo copiar el comando al portapapeles.",
   "53aa3165c34a2082": "Copiar comando",
@@ -9389,6 +9390,7 @@
   "b92e627de0701ea2": "No",
   "c71f548f3b6fcd7c": "Abrir Bot",
   "59dce404b5b4ac88": "Descartar",
+  "23ad65e11896afa1": "Tu respuesta no le llegó",
   "2bde7086a2552486": ["Routine \"", ["title"], "\" waits for your OK"],
   "0d89fad4311fa377": [["title"], " terminó, sin informar"],
   "b1dbd7ee90a3eab8": [
@@ -9814,6 +9816,7 @@
   "94722bcbd8fb621e": "Activa un proveedor en Ajustes para enviar un mensaje",
   "aa043d5d3cbc027c": "Usar el prompt sugerido",
   "1729510a38d64340": "Transcripción en directo",
+  "5dbdcb1e63baefb5": "Escribe tu respuesta, o habla de otra cosa",
   "b9e0dc478978cd0e": ["Mensaje para ", ["name"]],
   "f8f53a7be3e36bb7": [
     "Cambiar a",
@@ -22937,6 +22940,16 @@
       }
     ]
   ],
+  "8023339b50b840a9": ["Pregunta: ", ["question"]],
+  "597496af0685b64a": ["Ya respondida: ", ["question"]],
+  "d6fc6d6a039a5ecc": "Responder la siguiente",
+  "bcd27cf395761d62": "Enviar un mensaje",
+  "c739303e75078724": ["Respondiendo: ", ["question"]],
+  "6efc77ab501456ab": "Otra cosa",
+  "732077f4f9b24b48": "Respondida",
+  "fe7dc28282796f02": "Respondida. Esperando al Bot.",
+  "f2a9fc05a66ca6e7": "Tu respuesta no llegó al Bot.",
+  "91f8a74d70d324f5": "Enviar de nuevo",
   "8b56f8718d0cd534": "Ayer",
   "9de84ea935fb0286": [
     [
@@ -22991,6 +23004,7 @@
   "9e4a9b1b6907630f": "Quiet hours",
   "4b8a19b9bcc099d1": "to",
   "38a4f08cb439f04d": "Routine waits for your OK",
+  "2fdd5ce45936fe75": "Una pregunta para ti",
   "e9c2003216e4dd4d": "Abrir Bot",
   "0eccf792f6d53bf7": ["Error de notificaciones push de Apple: ", ["code"]],
   "107f9802c3283885": ["Última aceptación por Apple: ", ["time"]],

@@ -8,6 +8,7 @@ import {
   ComposerContextRecord,
   COMPOSER_CONTEXT_MAX_RECORDS,
   ForwardCompatibleArray,
+  NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   OrchestrationMessageContext,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProjectId as ProjectIdSchema,
@@ -44,6 +45,12 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import { imageMimeType } from "@t3tools/shared/image";
+import {
+  nukoDraftAnswerMeta,
+  nukoNextDraftAnswerBinding,
+  type NukoDraftAnswerBinding,
+  type NukoDraftAnswerMeta,
+} from "@t3tools/shared/nuko/chatCards";
 import { videoMimeType } from "@t3tools/shared/video";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import {
@@ -308,13 +315,83 @@ type ComposerDraftContextHistoryFiles = Map<
 // A native cut leaves its file only in undo history; a paste must still find it there.
 const contextHistoryFiles = new Set<ComposerDraftContextHistoryFiles>();
 
-/** Retains file bytes while native text undo can restore their references. */
+const MAX_DELETED_NUKO_ANSWERS = 16;
+
+type ComposerHistoryAction = "undo" | "redo";
+
+interface DeletedNukoAnswerEntry {
+  readonly text: string;
+  readonly binding: NukoDraftAnswerBinding | null;
+}
+
+/** Retains file bytes and card bindings while native text undo can restore them. */
 export function createComposerDraftContextHistory() {
   const restoreContext = createComposerContextHistory();
   const files: ComposerDraftContextHistoryFiles = new Map();
+  const undoNukoAnswers: DeletedNukoAnswerEntry[] = [];
+  const redoNukoAnswers: DeletedNukoAnswerEntry[] = [];
+  let lastResetGeneration: number | null = null;
   contextHistoryFiles.add(files);
+  const pushBounded = (stack: DeletedNukoAnswerEntry[], entry: DeletedNukoAnswerEntry) => {
+    stack.push(entry);
+    if (stack.length > MAX_DELETED_NUKO_ANSWERS) {
+      stack.splice(0, stack.length - MAX_DELETED_NUKO_ANSWERS);
+    }
+  };
+  const popMatching = (
+    stack: DeletedNukoAnswerEntry[],
+    targetText: string,
+  ): DeletedNukoAnswerEntry | undefined => {
+    for (let index = stack.length - 1; index >= 0; index -= 1) {
+      if (stack[index]?.text === targetText) {
+        const [match] = stack.splice(index);
+        return match;
+      }
+    }
+    return undefined;
+  };
   return {
-    restore(text: string, draft: ComposerDraft) {
+    restore(
+      text: string,
+      draft: ComposerDraft,
+      resetGeneration?: number,
+      historyAction?: ComposerHistoryAction,
+    ) {
+      if (
+        resetGeneration !== undefined &&
+        lastResetGeneration !== null &&
+        resetGeneration !== lastResetGeneration
+      ) {
+        undoNukoAnswers.length = 0;
+        redoNukoAnswers.length = 0;
+      }
+      if (resetGeneration !== undefined) lastResetGeneration = resetGeneration;
+
+      const prevTrimmed = draft.text.trim();
+      const nextTrimmed = text.trim();
+      let nukoAnswer: { readonly binding: NukoDraftAnswerBinding | null } | undefined;
+      if (historyAction === "undo") {
+        if (prevTrimmed !== "" && nextTrimmed === "") {
+          pushBounded(redoNukoAnswers, { text: prevTrimmed, binding: draft.nukoAnswer ?? null });
+        } else if (prevTrimmed === "" && nextTrimmed !== "") {
+          const match = popMatching(undoNukoAnswers, nextTrimmed);
+          nukoAnswer = { binding: match?.binding ?? null };
+        }
+      } else if (historyAction === "redo") {
+        if (prevTrimmed !== "" && nextTrimmed === "") {
+          pushBounded(undoNukoAnswers, { text: prevTrimmed, binding: draft.nukoAnswer ?? null });
+        } else if (prevTrimmed === "" && nextTrimmed !== "") {
+          const match = popMatching(redoNukoAnswers, nextTrimmed);
+          nukoAnswer = { binding: match?.binding ?? null };
+        }
+      } else {
+        // Normal edits (typing, paste, delete, cut) invalidate redo and never match by text.
+        if (text !== draft.text) redoNukoAnswers.length = 0;
+        if (prevTrimmed !== "" && (nextTrimmed === "" || text.length < draft.text.length)) {
+          pushBounded(undoNukoAnswers, { text: prevTrimmed, binding: draft.nukoAnswer ?? null });
+        }
+      }
+
       for (const attachment of draft.attachments) {
         if (attachment.type !== "file") continue;
         const previous = files.get(attachment.id);
@@ -351,11 +428,13 @@ export function createComposerDraftContextHistory() {
           ? [{ ...saved, uploadedAttachmentId: undefined, uploadEnvironmentId: undefined }]
           : [];
       });
-      return { context, attachments };
+      return { context, attachments, nukoAnswer };
     },
     dispose() {
       for (const file of files.values()) file.release();
       files.clear();
+      undoNukoAnswers.length = 0;
+      redoNukoAnswers.length = 0;
       contextHistoryFiles.delete(files);
     },
   };
@@ -456,6 +535,8 @@ export interface ComposerDraft {
   readonly interactionMode?: ProviderInteractionMode;
   /** `/clear` armed this draft: its next message starts a fresh provider session. */
   readonly freshContext?: boolean;
+  /** Which Bot question card this non-empty draft was typed for, or `"message"` for an ordinary message. */
+  readonly nukoAnswer?: NukoDraftAnswerBinding;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
   readonly project?: ComposerDraftProject;
 }
@@ -524,6 +605,17 @@ const PersistedComposerContextSchema = Schema.Struct({
   records: ForwardCompatibleArray(ComposerContextRecord),
 });
 
+const NukoDraftAnswerBindingSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("question"),
+    questionId: Schema.String,
+    question: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("message"),
+  }),
+]);
+
 const ComposerDraftSchema = Schema.Struct({
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
@@ -533,6 +625,7 @@ const ComposerDraftSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
   freshContext: Schema.optional(Schema.Boolean),
+  nukoAnswer: Schema.optional(NukoDraftAnswerBindingSchema),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
 });
@@ -693,6 +786,14 @@ function restoreMissingComposerFileReferences(
 function normalizeDraft(draft: ComposerDraft | undefined): ComposerDraft {
   if (!draft) {
     return EMPTY_DRAFT;
+  }
+  if (draft.text.trim() === "" && draft.nukoAnswer !== undefined) {
+    const { nukoAnswer: _nukoAnswer, ...rest } = draft;
+    return {
+      ...rest,
+      text: draft.text,
+      attachments: draft.attachments,
+    };
   }
   return {
     ...draft,
@@ -1408,16 +1509,42 @@ export function setStickyComposerModelSelection(modelSelection: ModelSelection):
   schedulePersistComposerState();
 }
 
-export function setComposerDraftText(draftKey: string, value: string): void {
+export function setComposerDraftText(
+  draftKey: string,
+  value: string,
+  options?: { readonly nukoAnswerOnStart?: NukoDraftAnswerBinding },
+): void {
   let removed: ReadonlyArray<DraftComposerAttachment> = [];
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
     const context = referencedComposerContext(value, existing.context);
-    const draft = withReferencedContextFiles(existing, value, context);
+    const updated = withReferencedContextFiles(existing, value, context);
+    const nextNukoAnswer = nukoNextDraftAnswerBinding(
+      existing.text,
+      existing.nukoAnswer,
+      value,
+      options?.nukoAnswerOnStart,
+    );
+    const { nukoAnswer: _prevNukoAnswer, ...withoutAnswer } = updated;
+    const draft =
+      nextNukoAnswer === null ? withoutAnswer : { ...withoutAnswer, nukoAnswer: nextNukoAnswer };
     removed = existing.attachments.filter((attachment) => !draft.attachments.includes(attachment));
     return withComposerDraft(current, draftKey, draft);
   });
   scheduleUnusedComposerAttachmentCleanup(removed);
+}
+
+export function setComposerDraftNukoAnswer(
+  draftKey: string,
+  nukoAnswer: NukoDraftAnswerBinding | undefined,
+): void {
+  updateComposerDrafts((current) => {
+    const existing = normalizeDraft(current[draftKey]);
+    const { nukoAnswer: _prevNukoAnswer, ...rest } = existing;
+    const nextNukoAnswer = existing.text.trim() === "" ? undefined : nukoAnswer;
+    const draft = nextNukoAnswer === undefined ? rest : { ...rest, nukoAnswer: nextNukoAnswer };
+    return withComposerDraft(current, draftKey, draft);
+  });
 }
 
 export function insertComposerDraftText(
@@ -1768,6 +1895,7 @@ export function clearComposerDraftContentState(
   const {
     importedShareIds: _importedShareIds,
     context: _context,
+    nukoAnswer: _nukoAnswer,
     modelSelection,
     workspaceSelection,
     project: _project,
@@ -1936,6 +2064,7 @@ export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): bool
     a.runtimeMode === b.runtimeMode &&
     a.interactionMode === b.interactionMode &&
     a.freshContext === b.freshContext &&
+    a.nukoAnswer === b.nukoAnswer &&
     a.workspaceSelection === b.workspaceSelection
   );
 }
@@ -1976,8 +2105,12 @@ export function undoComposerDraftMergeState(
       : insertedText.length > 0 && existing.text.endsWith(insertedText)
         ? existing.text.slice(0, existing.text.length - insertedText.length)
         : existing.text;
+  const { nukoAnswer: _existingNukoAnswer, ...existingWithoutAnswer } = existing;
   const draft = {
-    ...existing,
+    ...existingWithoutAnswer,
+    ...(text.trim() !== "" && existing.nukoAnswer !== undefined
+      ? { nukoAnswer: existing.nukoAnswer }
+      : {}),
     text,
     context: referencedComposerContext(text, existing.context),
     attachments: existing.attachments.filter(
@@ -2272,6 +2405,57 @@ export function useComposerDraftSettings(draftKey: string | null): ComposerDraft
     ensureComposerDraftsLoaded();
   }, []);
   return settings;
+}
+
+type ComposerDraftNukoAnswerSummary = NukoDraftAnswerMeta & {
+  readonly binding: NukoDraftAnswerBinding | null;
+};
+const EMPTY_NUKO_ANSWER_SUMMARY: ComposerDraftNukoAnswerSummary = {
+  hasText: false,
+  isSlash: false,
+  isOverlong: false,
+  hasAttachmentsOrContext: false,
+  freshContext: false,
+  binding: null,
+};
+const composerDraftNukoAnswerSummaryAtom = Atom.family((draftKey: string) =>
+  Atom.make((get): ComposerDraftNukoAnswerSummary => {
+    const draft = get(composerDraftAtom(draftKey));
+    return {
+      ...nukoDraftAnswerMeta({
+        text: draft.text,
+        hasAttachmentsOrContext: draft.attachments.length > 0 || draft.context !== undefined,
+        freshContext: draft.freshContext === true,
+        maxChars: NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
+      }),
+      binding: draft.nukoAnswer ?? null,
+    };
+  }).pipe(
+    Atom.withEquality(
+      (a: ComposerDraftNukoAnswerSummary, b: ComposerDraftNukoAnswerSummary) =>
+        a.hasText === b.hasText &&
+        a.isSlash === b.isSlash &&
+        a.isOverlong === b.isOverlong &&
+        a.hasAttachmentsOrContext === b.hasAttachmentsOrContext &&
+        a.freshContext === b.freshContext &&
+        a.binding === b.binding,
+    ),
+  ),
+);
+const EMPTY_NUKO_ANSWER_SUMMARY_ATOM = Atom.make(EMPTY_NUKO_ANSWER_SUMMARY);
+
+/** Narrow draft summary for Bot question targeting so typing does not re-render ThreadDetailBody. */
+export function useComposerDraftNukoAnswerSummary(
+  draftKey: string | null,
+): ComposerDraftNukoAnswerSummary {
+  const summary = useAtomValue(
+    draftKey ? composerDraftNukoAnswerSummaryAtom(draftKey) : EMPTY_NUKO_ANSWER_SUMMARY_ATOM,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts loading persisted composer drafts from native storage on first use
+  useEffect(() => {
+    ensureComposerDraftsLoaded();
+  }, []);
+  return summary;
 }
 
 export function useComposerDraft(draftKey: string | null): ComposerDraft {

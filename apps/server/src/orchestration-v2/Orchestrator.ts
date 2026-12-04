@@ -2,6 +2,10 @@ import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // 
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
+import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
+import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
+import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
 import { nukoShouldDropMaintenanceDispatch } from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
 import type {
@@ -2159,7 +2163,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runIds === undefined ? undefined : { turnItemRunIds: runIds },
       )
       .pipe(
-        Effect.map((records) => records.turnItems),
+        Effect.flatMap((records) =>
+          nukoWithoutRefusedAnswers(projectionStore, threadId, records.turnItems),
+        ), // nuko:
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
       );
 
@@ -3800,9 +3806,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     )
       return;
     const { messages } = projection;
+    const heldByStop = yield* nukoAnswersHeldByStop(projectionStore, threadId, messages); // nuko:
     const unattended = new Set(
       messages
-        .filter((message) => message.createdBy !== "user" || message.scheduledTaskId !== undefined)
+        .filter(
+          (message) =>
+            message.createdBy !== "user" ||
+            message.scheduledTaskId !== undefined ||
+            (nukoIsQuestionAnswerMessage(message.id) && !heldByStop.has(message.id)), // nuko: answered on the card, and no Stop since holds it
+        )
         .map((message) => message.id),
     );
     const now = yield* DateTime.now;
@@ -8788,7 +8800,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.creationSource === "web" || command.creationSource === "mobile") &&
       command.scheduledTaskId === undefined;
     const heldRunsToRelease =
-      sentByUserFromClient && startsOrQueuesRun && !worktreeSetupUnresolved
+      sentByUserFromClient &&
+      startsOrQueuesRun &&
+      !worktreeSetupUnresolved &&
+      // nuko: a card's answer can be sent long after the tap, such as after a restart, and the
+      // backup model's continuation is the server's
+      !nukoIsQuestionAnswerMessage(command.messageId) &&
+      !nukoIsBackupMessage(command.messageId)
         ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
         : [];
     const releasedAt = yield* DateTime.now;
@@ -13653,6 +13671,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Automatic completion deliveries cannot be edited.",
       });
     }
+    // nuko: the card stores Julio's answer; an edit would send the Bot other words under it.
+    if (nukoIsQuestionAnswerMessage(queuedMessage.id)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "An answer to a question card cannot be edited. Cancel it instead.",
+      });
+    }
     // The agent text and the shown text of a guest message must stay the guest's words.
     if (queuedMessage.context?.guest !== undefined) {
       return yield* new OrchestratorDispatchError({
@@ -17572,7 +17598,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         const now = yield* DateTime.now;
-        for (const run of queued) {
+        // nuko: starting a card's answer releases that answer, not the messages held for review.
+        const released = queued.filter(
+          (run) =>
+            selectedRun === undefined ||
+            !nukoIsQuestionAnswerMessage(selectedRun.userMessageId) ||
+            run.id === selectedRun.id,
+        );
+        for (const run of released) {
           yield* emit(
             events,
             command,
@@ -17585,7 +17618,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: { ...run, queueHeld: false },
           });
         }
-        if (queued.length === 0) {
+        if (released.length === 0) {
           yield* emit(
             events,
             command,

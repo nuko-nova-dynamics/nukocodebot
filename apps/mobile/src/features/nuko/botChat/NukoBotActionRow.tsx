@@ -44,6 +44,7 @@ import { routineEnvironment } from "../routines/routinesState";
 import { describeTrigger, webhookRateLabel } from "../routines/routineTrigger";
 import { botChatEnvironment } from "./botChatState";
 import { nukoCardOutcomeUnknown, type NukoCardRequestFailure } from "./cardRequest";
+import { NukoQuestionCard } from "./NukoQuestionCard";
 
 /** One plain line: an icon, what the Bot did, and, when it has one, a tap that opens it. */
 function ActionLine(props: {
@@ -849,6 +850,10 @@ export function NukoBotActionRow(props: {
           : gt`Saved to memory: ${{ text: action.text }}`;
       return <MemoryLine label={label} />;
     }
+    case "question":
+      return (
+        <NukoQuestionCard environmentId={environmentId} botThreadId={bot.threadId} event={action} />
+      );
     case "instructions":
       return (
         <ProposalCard

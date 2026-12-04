@@ -45,6 +45,7 @@ import {
   nukoWorkerLineState,
 } from "./botActions.logic";
 import { RoutineApprovalCard } from "../routines/RoutineApprovalCard";
+import { NukoQuestionCard } from "./NukoQuestionCard";
 import { nukoShowRoutine } from "./botPanelFocus";
 import { botChatEnvironment } from "./state";
 
@@ -687,6 +688,10 @@ export function NukoBotActionTimelineRow(props: { item: OrchestrationV2TurnItem 
         </MemoryLine>
       ) : (
         <MemoryCard environmentId={environmentId} botThreadId={bot.threadId} event={action} />
+      );
+    case "question":
+      return (
+        <NukoQuestionCard environmentId={environmentId} botThreadId={bot.threadId} event={action} />
       );
     case "instructions":
       return (

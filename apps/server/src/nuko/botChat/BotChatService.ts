@@ -2,6 +2,10 @@ import {
   type AuthSessionId,
   NukoBotChatError,
   type NukoBotChatState,
+  type NukoBotQuestion,
+  type NukoBotQuestionAnswer,
+  type NukoBotQuestionOption,
+  type NukoQuestionsWaiting,
   type NukoMessageSeenInput,
   type NukoInstructionsProposal,
   type NukoMemorySave,
@@ -49,6 +53,21 @@ import {
   decideProposalRow,
   ensureBotChatTables,
   findProposal,
+  findOpenQuestionLike,
+  findQuestion,
+  insertQuestion,
+  listQuestions,
+  listNewestOpenQuestions,
+  listQuestionsWaiting,
+  listUnanchoredQuestions,
+  listUndeliveredQuestions,
+  type QuestionDelivery,
+  type QuestionRow,
+  rearmDeliveryRow,
+  reaskQuestionRow,
+  recordAnswerRow,
+  setAnchorRow,
+  setDeliveryRow,
   findSave,
   insertProposal,
   insertSave,
@@ -62,6 +81,35 @@ import {
   supersedeOpenProposals,
   updateSave,
 } from "./store.ts";
+
+/** A Bot's question card, as the answer flow and notifications read it. */
+export interface NukoAskedQuestion {
+  readonly questionId: string;
+  readonly botThreadId: ThreadId;
+  readonly createdAt: string;
+  readonly question: string;
+  readonly options: ReadonlyArray<NukoBotQuestionOption>;
+  readonly status: NukoBotQuestion["status"];
+  /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
+  readonly listOnly: boolean;
+}
+
+/** A question card as stored, for the code that delivers its answer. */
+export interface NukoStoredQuestion extends NukoAskedQuestion {
+  readonly answer: NukoBotQuestionAnswer | null;
+  readonly answerSource: "web" | "mobile";
+  readonly delivery: QuestionDelivery | null;
+  readonly attempt: number;
+  /** When this attempt's wait began, in epoch milliseconds. */
+  readonly deliverySince: number;
+  readonly askedRunId: string | null;
+  readonly anchor: "timeline" | "composer" | null;
+  /** Julio pressed Send again: a held answer starts whatever ran before it. */
+  readonly startRequested: boolean;
+}
+
+/** A Bot keeps at most this many question cards open; Julio answers before it asks more. */
+const NUKO_OPEN_QUESTIONS_MAX = 20;
 
 /**
  * The cards in a Bot's chat that wait on Julio: a change to its instructions it proposed, and
@@ -88,6 +136,72 @@ export class NukoBotChat extends Context.Service<
     readonly decide: (
       input: NukoProposalDecideInput,
     ) => Effect.Effect<NukoInstructionsProposal, NukoBotChatError>;
+    /**
+     * Stores a question card for Julio and returns its id. A Bot that asks an open question again
+     * gets that card back; `drawn` says the chat already shows it, so the result must not draw a
+     * second one.
+     */
+    readonly ask: (input: {
+      readonly botThreadId: ThreadId;
+      readonly question: string;
+      readonly options: ReadonlyArray<NukoBotQuestionOption>;
+      /** The Bot's turn that asks; the card draws at that turn's tool result. */
+      readonly runId: string | null;
+      /** The asking turn is list-only, as a nightly dream's wake is. */
+      readonly listOnly?: boolean;
+    }) => Effect.Effect<{ readonly questionId: string; readonly drawn: boolean }, NukoBotChatError>;
+    /** Each question a Bot asks, as it is stored; for notifications. */
+    readonly asked: Stream.Stream<NukoAskedQuestion>;
+    readonly findQuestion: (
+      questionId: string,
+    ) => Effect.Effect<NukoAskedQuestion | null, NukoBotChatError>;
+    /**
+     * Julio's answer and the intent to deliver it, stored by one statement, once per card. The
+     * first answer stays: `accepted` is false for a different one that came later.
+     */
+    readonly recordAnswer: (input: {
+      readonly threadId: ThreadId;
+      readonly questionId: string;
+      readonly answer: NukoBotQuestionAnswer;
+      readonly source: "web" | "mobile";
+    }) => Effect.Effect<
+      { readonly accepted: boolean; readonly question: NukoBotQuestion },
+      NukoBotChatError
+    >;
+    readonly questionState: (
+      questionId: string,
+    ) => Effect.Effect<NukoBotQuestion | null, NukoBotChatError>;
+    /** Per Bot, the cards that wait on Julio, now and after every change. */
+    readonly questionsWaiting: Stream.Stream<ReadonlyArray<NukoQuestionsWaiting>, NukoBotChatError>;
+    /** The stored state `questions.ts` delivers answers from; nothing else writes delivery. */
+    readonly delivery: {
+      /** Answers not delivered yet, failed ones included, and cards whose place may change. */
+      readonly work: Effect.Effect<
+        {
+          readonly answers: ReadonlyArray<NukoStoredQuestion>;
+          readonly unplaced: ReadonlyArray<NukoStoredQuestion>;
+        },
+        NukoBotChatError
+      >;
+      readonly find: (
+        questionId: string,
+      ) => Effect.Effect<NukoStoredQuestion | null, NukoBotChatError>;
+      /** Moves one attempt on; does nothing when the row is not in any of `from`. */
+      readonly move: (
+        question: NukoStoredQuestion,
+        from: ReadonlyArray<QuestionDelivery>,
+        to: QuestionDelivery,
+      ) => Effect.Effect<void, NukoBotChatError>;
+      /** Send again: a failed attempt waits anew, as itself or as attempt `nextAttempt`. */
+      readonly rearm: (
+        question: NukoStoredQuestion,
+        nextAttempt: number,
+      ) => Effect.Effect<void, NukoBotChatError>;
+      readonly place: (
+        question: NukoStoredQuestion,
+        anchor: "timeline" | "composer",
+      ) => Effect.Effect<void, NukoBotChatError>;
+    };
     /** The Bot's instructions were saved: cards proposed against other text become outdated. */
     readonly instructionsChanged: (botThreadId: ThreadId) => Effect.Effect<void, NukoBotChatError>;
     /** A new id for a save, to pass to the engines and, when Julio can undo it, to record. */
@@ -194,6 +308,58 @@ const parseList = <T>(json: string | null): T[] => {
   }
 };
 
+const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
+  questionId: row.question_id,
+  botThreadId: ThreadId.make(row.bot_thread_id),
+  createdAt: row.created_at,
+  question: row.question,
+  options: parseList<NukoBotQuestionOption>(row.options_json),
+  status: row.status,
+  listOnly: row.list_only === 1,
+});
+
+const parseAnswer = (json: string | null): NukoBotQuestionAnswer | null => {
+  if (json === null) return null;
+  try {
+    const value = JSON.parse(json) as { option?: unknown; text?: unknown };
+    if (typeof value.option === "number") return { option: value.option };
+    if (typeof value.text === "string") return { text: value.text };
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+const sameAnswer = (left: NukoBotQuestionAnswer, right: NukoBotQuestionAnswer) =>
+  "option" in left
+    ? "option" in right && left.option === right.option
+    : "text" in right && left.text === right.text;
+
+const questionOf = (row: QuestionRow): NukoBotQuestion => ({
+  questionId: row.question_id,
+  createdAt: row.created_at,
+  question: row.question,
+  options: parseList<NukoBotQuestionOption>(row.options_json),
+  status: row.status,
+  answer: row.status === "answered" ? parseAnswer(row.answer_json) : null,
+  answeredAt: row.status === "answered" ? row.answered_at : null,
+  // A row an earlier build answered has no delivery: its answer was sent before it was recorded.
+  delivery: row.status === "answered" ? (row.delivery ?? "delivered") : null,
+  unanchored: row.anchor === "composer",
+});
+
+const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
+  ...askedOf(row),
+  answer: parseAnswer(row.answer_json),
+  answerSource: row.answer_source ?? "web",
+  delivery: row.status === "answered" ? row.delivery : null,
+  attempt: row.delivery_attempt,
+  deliverySince: Date.parse(row.delivery_since ?? row.answered_at ?? row.created_at),
+  askedRunId: row.asked_run_id,
+  anchor: row.anchor,
+  startRequested: row.start_requested === 1,
+});
+
 const saveOf = (row: SaveRow): NukoMemorySave => ({
   saveId: row.save_id,
   status: row.status,
@@ -214,6 +380,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const path = yield* Path.Path;
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const changed = yield* PubSub.unbounded<ThreadId>();
+  const askedHub = yield* PubSub.unbounded<NukoAskedQuestion>();
   const layoutChanged = yield* PubSub.unbounded<NukoSidebarLayout>();
   const layoutLock = yield* Semaphore.make(1);
   // Present when memory is configured on this server; a card for every Bot shares through it.
@@ -229,14 +396,16 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
   const notify = (threadId: ThreadId) => PubSub.publish(changed, threadId).pipe(Effect.asVoid);
 
   const state = Effect.fn("NukoBotChat.state")(function* (threadId: ThreadId) {
-    const [proposals, saves] = yield* Effect.all([
+    const [proposals, saves, questions] = yield* Effect.all([
       listProposals(sql, threadId),
       listSaves(sql, threadId),
+      listQuestions(sql, threadId),
     ]).pipe(Effect.mapError(unreadable));
     return {
       threadId,
       proposals: proposals.map(proposalOf),
       saves: saves.map(saveOf),
+      questions: questions.map(questionOf),
     } satisfies NukoBotChatState;
   });
 
@@ -427,6 +596,174 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     });
   };
 
+  const askUnlocked = Effect.fn("NukoBotChat.ask")(function* (
+    input: Parameters<NukoBotChat["Service"]["ask"]>[0],
+  ) {
+    const asked = yield* findOpenQuestionLike(
+      sql,
+      input.botThreadId,
+      input.question,
+      input.options,
+    ).pipe(Effect.mapError(unreadable));
+    if (asked !== null) {
+      // Shown above the composer for want of a tool result: this ask's result draws it instead.
+      const redraw = asked.anchor === "composer" && input.runId !== null;
+      if (redraw) {
+        yield* reaskQuestionRow(sql, asked.question_id, input.runId!).pipe(
+          Effect.mapError(unreadable),
+        );
+        yield* notify(input.botThreadId);
+      }
+      return { questionId: asked.question_id, drawn: !redraw };
+    }
+    const open = yield* sql<{ count: number }>`
+      SELECT COUNT(*) AS count FROM nuko_bot_questions
+      WHERE bot_thread_id = ${input.botThreadId} AND status = 'open'
+    `.pipe(Effect.mapError(unreadable));
+    if ((open[0]?.count ?? 0) >= NUKO_OPEN_QUESTIONS_MAX) {
+      return yield* failure(
+        `You have ${NUKO_OPEN_QUESTIONS_MAX} question cards Julio has not answered. Wait for his answers before you ask more.`,
+      );
+    }
+    const questionId = yield* newId;
+    const createdAt = yield* now;
+    yield* insertQuestion(sql, {
+      question_id: questionId,
+      bot_thread_id: input.botThreadId,
+      created_at: createdAt,
+      question: input.question,
+      options: input.options,
+      asked_run_id: input.runId,
+      list_only: input.listOnly === true ? 1 : 0,
+    }).pipe(Effect.mapError(() => failure("The question could not be saved.")));
+    yield* notify(input.botThreadId);
+    yield* PubSub.publish<NukoAskedQuestion>(askedHub, {
+      questionId,
+      botThreadId: input.botThreadId,
+      createdAt,
+      question: input.question,
+      options: input.options,
+      status: "open",
+      listOnly: input.listOnly === true,
+    });
+    return { questionId, drawn: false };
+  });
+  const ask: NukoBotChat["Service"]["ask"] = (input) =>
+    askUnlocked(input).pipe(oneAtATime(input.botThreadId));
+
+  const readQuestion = (questionId: string) =>
+    findQuestion(sql, questionId).pipe(Effect.mapError(unreadable));
+
+  const recordAnswer: NukoBotChat["Service"]["recordAnswer"] = Effect.fn(
+    "NukoBotChat.recordAnswer",
+  )(function* (input) {
+    const row = yield* readQuestion(input.questionId);
+    if (row === null || row.bot_thread_id !== input.threadId) {
+      return yield* failure("That question is not this Bot's.");
+    }
+    if (
+      "option" in input.answer &&
+      input.answer.option >= parseList<NukoBotQuestionOption>(row.options_json).length
+    ) {
+      return yield* failure("That question has no such option.");
+    }
+    // The statement itself decides who answered first; no lock, and nothing to undo.
+    const won = yield* recordAnswerRow(
+      sql,
+      row.question_id,
+      input.answer,
+      input.source,
+      yield* now,
+    ).pipe(Effect.mapError(() => failure("Your answer could not be saved. Try again.")));
+    const after = (yield* readQuestion(input.questionId)) ?? row;
+    if (won) yield* notify(input.threadId);
+    const stored = parseAnswer(after.answer_json);
+    return {
+      // The same answer again, such as a retry whose first reply was lost, is still his answer.
+      accepted: won || (stored !== null && sameAnswer(stored, input.answer)),
+      question: questionOf(after),
+    };
+  });
+
+  const readWaiting = Effect.all([listQuestionsWaiting(sql), listNewestOpenQuestions(sql)]).pipe(
+    Effect.map(([rows, newest]) => {
+      const newestByBot = new Map(newest.map((row) => [row.bot_thread_id, row]));
+      return rows.map((row): NukoQuestionsWaiting => {
+        const card = newestByBot.get(row.bot_thread_id);
+        return {
+          threadId: ThreadId.make(row.bot_thread_id),
+          count: row.count,
+          since: row.since,
+          failed: row.failed,
+          newest:
+            card === undefined
+              ? null
+              : {
+                  questionId: card.question_id,
+                  question: card.question,
+                  createdAt: card.created_at,
+                  ...(card.list_only === 1 ? { listOnly: true } : {}),
+                },
+        };
+      });
+    }),
+    Effect.mapError(unreadable),
+  );
+  const questionsWaiting: NukoBotChat["Service"]["questionsWaiting"] = Stream.unwrap(
+    Effect.gen(function* () {
+      // Subscribe before the first read so a change in between is not lost.
+      const subscription = yield* PubSub.subscribe(changed);
+      return Stream.concat(Stream.make(null), Stream.fromSubscription(subscription)).pipe(
+        Stream.mapEffect(() => readWaiting),
+        Stream.changesWith((left, right) => JSON.stringify(left) === JSON.stringify(right)),
+      );
+    }),
+  );
+
+  const delivery: NukoBotChat["Service"]["delivery"] = {
+    work: Effect.all([listUndeliveredQuestions(sql), listUnanchoredQuestions(sql)]).pipe(
+      Effect.map(([answers, unplaced]) => ({
+        answers: answers.map(storedOf),
+        unplaced: unplaced.map(storedOf),
+      })),
+      Effect.mapError(unreadable),
+    ),
+    find: (questionId) =>
+      readQuestion(questionId).pipe(Effect.map((row) => (row === null ? null : storedOf(row)))),
+    move: (question, from, to) =>
+      setDeliveryRow(sql, {
+        questionId: question.questionId,
+        attempt: question.attempt,
+        from,
+        to,
+      }).pipe(
+        Effect.mapError(unreadable),
+        Effect.flatMap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
+      ),
+    rearm: (question, nextAttempt) =>
+      now.pipe(
+        Effect.flatMap((at) =>
+          rearmDeliveryRow(sql, {
+            questionId: question.questionId,
+            attempt: question.attempt,
+            nextAttempt,
+            at,
+          }),
+        ),
+        Effect.mapError(unreadable),
+        Effect.flatMap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
+      ),
+    place: (question, anchor) =>
+      setAnchorRow(sql, {
+        questionId: question.questionId,
+        askedRunId: question.askedRunId,
+        anchor,
+      }).pipe(
+        Effect.mapError(unreadable),
+        Effect.flatMap((moved) => (moved ? notify(question.botThreadId) : Effect.void)),
+      ),
+  };
+
   const recordSave: NukoBotChat["Service"]["recordSave"] = Effect.fn("NukoBotChat.recordSave")(
     function* (input) {
       yield* insertSave(sql, {
@@ -545,6 +882,19 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     sidebarLayout,
     setSidebarLayout,
     propose,
+    ask,
+    asked: Stream.fromPubSub(askedHub),
+    findQuestion: Effect.fn("NukoBotChat.findQuestion")(function* (questionId: string) {
+      const row = yield* readQuestion(questionId);
+      return row === null ? null : askedOf(row);
+    }),
+    recordAnswer,
+    questionsWaiting,
+    delivery,
+    questionState: Effect.fn("NukoBotChat.questionState")(function* (questionId: string) {
+      const row = yield* readQuestion(questionId);
+      return row === null ? null : questionOf(row);
+    }),
     instructionsChanged,
     decide,
     newSaveId: newId,

@@ -45,6 +45,83 @@ const TOOL_CALLS = [
   "todo_list",
 ] as const;
 
+export const nukoAnswerTurnItemTypes = [...TOOL_CALLS, "assistant_message"] as const;
+
+/** Assistant message ids in one run that are not the turn's answer. */
+const nonAnswerMessageIds = (runTurnItems: ReadonlyArray<OrchestrationV2TurnItem>) => {
+  const assistantItems = runTurnItems.filter(
+    (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+      item.type === "assistant_message",
+  );
+  // Codex, Claude and ACP label a progress update commentary, so a labelled turn is trusted. A
+  // turn with no label may come from a provider that labels nothing: there, text a tool call
+  // follows is an update, unless it was still being written after the call started.
+  const labelled = assistantItems.some((item) => item.phase !== undefined);
+  const lastToolCall = labelled
+    ? undefined
+    : runTurnItems
+        .filter((item) => (TOOL_CALLS as ReadonlyArray<string>).includes(item.type))
+        .reduce<OrchestrationV2TurnItem | undefined>(
+          (last, item) => (last === undefined || item.ordinal > last.ordinal ? item : last),
+          undefined,
+        );
+  const followedByToolCall = (item: OrchestrationV2TurnItem) =>
+    lastToolCall !== undefined &&
+    item.ordinal < lastToolCall.ordinal &&
+    !(
+      item.completedAt !== null &&
+      lastToolCall.startedAt !== null &&
+      DateTime.isGreaterThan(item.completedAt, lastToolCall.startedAt)
+    );
+  // Commentary, a partial answer, a mid-turn note or text a steer cut off is not the turn's
+  // answer, as for Codex.
+  return new Set(
+    assistantItems.flatMap((item) =>
+      item.status !== "completed" ||
+      (item.phase !== undefined && item.phase !== "final_answer") ||
+      item.delivery === "async" ||
+      followedByToolCall(item)
+        ? [item.messageId]
+        : [],
+    ),
+  );
+};
+
+/**
+ * What a completed run answered, from its messages in order and its own turn items. Text the
+ * provider marked final stays the answer when the turn went on past it, as after a Claude Stop
+ * hook, so the answer runs from the first such text to the end.
+ */
+export const nukoRunAnswerText = (
+  runId: RunId,
+  messages: ReadonlyArray<
+    Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "role" | "text">
+  >,
+  runTurnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) => {
+  const notAnswers = nonAnswerMessageIds(runTurnItems);
+  // The answer is what the turn that completed wrote, not text a cut-off turn left behind.
+  const answers = messages.filter(
+    (message) =>
+      message.runId === runId &&
+      message.role === "assistant" &&
+      message.text.trim() !== "" &&
+      !notAnswers.has(message.id),
+  );
+  const finals = new Set(
+    runTurnItems.flatMap((item) =>
+      item.type === "assistant_message" && item.phase === "final_answer" ? [item.messageId] : [],
+    ),
+  );
+  const firstFinal = answers.findIndex((message) => finals.has(message.id));
+  return firstFinal === -1
+    ? answers.at(-1)?.text
+    : answers
+        .slice(firstFinal)
+        .map((message) => message.text.trim())
+        .join("\n\n");
+};
+
 type Threads = Pick<
   ThreadManagementService.ThreadManagementService["Service"],
   "getThreadShell" | "getThreadRecords" | "sendToThread"
@@ -205,7 +282,7 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     const records = yield* threads.getThreadRecords(bot.id, ["messages", "turnItems"], {
       messageRunIds: runIds,
       turnItemRunIds: runIds,
-      turnItemTypes: [...TOOL_CALLS, "user_message", "assistant_message"],
+      turnItemTypes: [...nukoAnswerTurnItemTypes, "user_message"],
     });
     const { turnItems } = records;
     // A steer the turn ended before reading, or one Stop cancelled, is not a request it answered.
@@ -248,68 +325,11 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
         : undefined;
     const startedBy =
       starter !== undefined && isHandoff(bot.id, starter) ? starter.senderThreadId : undefined;
-    const assistantItems = turnItems.filter(
-      (item): item is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
-        item.type === "assistant_message",
+    const reply = nukoRunAnswerText(
+      run.id,
+      messages,
+      turnItems.filter((item) => item.runId === run.id),
     );
-    // Codex, Claude and ACP label a progress update commentary, so a labelled turn is trusted. A
-    // turn with no label may come from a provider that labels nothing: there, text a tool call
-    // follows is an update, unless it was still being written after the call started.
-    const labelled = assistantItems.some(
-      (item) => item.runId === run.id && item.phase !== undefined,
-    );
-    const lastToolCall = labelled
-      ? undefined
-      : turnItems
-          .filter(
-            (item) =>
-              item.runId === run.id && (TOOL_CALLS as ReadonlyArray<string>).includes(item.type),
-          )
-          .reduce<OrchestrationV2TurnItem | undefined>(
-            (last, item) => (last === undefined || item.ordinal > last.ordinal ? item : last),
-            undefined,
-          );
-    const followedByToolCall = (item: OrchestrationV2TurnItem) =>
-      lastToolCall !== undefined &&
-      item.ordinal < lastToolCall.ordinal &&
-      !(
-        item.completedAt !== null &&
-        lastToolCall.startedAt !== null &&
-        DateTime.isGreaterThan(item.completedAt, lastToolCall.startedAt)
-      );
-    // Commentary, a partial answer, a mid-turn note or text a steer cut off is not the turn's
-    // answer, as for Codex.
-    const notAnswers = new Set(
-      assistantItems.flatMap((item) =>
-        item.status !== "completed" ||
-        (item.phase !== undefined && item.phase !== "final_answer") ||
-        item.delivery === "async" ||
-        followedByToolCall(item)
-          ? [item.messageId]
-          : [],
-      ),
-    );
-    // The answer is what the turn that completed wrote, not text a cut-off turn left behind.
-    const answers = messages.filter(
-      (message) =>
-        message.runId === run.id &&
-        message.role === "assistant" &&
-        message.text.trim() !== "" &&
-        !notAnswers.has(message.id),
-    );
-    // Text the provider marked final stays the answer when the turn went on past it, as after a
-    // Claude Stop hook, so the answer runs from the first such text to the end.
-    const finals = new Set(
-      assistantItems.flatMap((item) => (item.phase === "final_answer" ? [item.messageId] : [])),
-    );
-    const firstFinal = answers.findIndex((message) => finals.has(message.id));
-    const reply =
-      firstFinal === -1
-        ? answers.at(-1)?.text
-        : answers
-            .slice(firstFinal)
-            .map((message) => message.text.trim())
-            .join("\n\n");
     // What the Bot sent each thread itself; only a send that went through counts, since some
     // providers mark a refused call completed.
     const written = new Map<string, Array<string>>();
