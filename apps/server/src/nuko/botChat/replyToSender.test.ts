@@ -768,6 +768,59 @@ it.effect("answers the Bot that asked after the turn was stopped and resumed man
   });
 });
 
+// As restart recovery continues a turn: a continuation that failed before its prompt is itself
+// continued, keyed by its own run, so the chain runs through a failed, unstarted run.
+it.effect("answers once through a continuation whose first start failed", () => {
+  const failedStart = RunId.make("run-ahf-continue-failed");
+  const retried = RunId.make("run-ahf-continue-retried");
+  const prompt = (source: RunId, inRun: RunId) => ({
+    ...continuePrompt,
+    id: `message:restart-continuation:${source}`,
+    runId: inRun,
+  });
+  const { threads, sent } = world({
+    messages: [
+      fromBot(chief),
+      answer("Checking the watch.", "message-partial"),
+      prompt(runId, failedStart),
+      prompt(failedStart, retried),
+      answer("The watch was refused.", "message-final", retried),
+    ],
+    runs: [
+      { id: runId, status: "interrupted", userMessageId: ask },
+      {
+        id: failedStart,
+        status: "failed",
+        startedAt: null,
+        userMessageId: `message:restart-continuation:${runId}`,
+        restartContinuationOfRunId: runId,
+      },
+      {
+        id: retried,
+        status: "completed",
+        userMessageId: `message:restart-continuation:${failedStart}`,
+        restartContinuationOfRunId: failedStart,
+      },
+    ],
+  });
+  return Effect.gen(function* () {
+    // The failed start completes nothing; only the retried continuation owes the answer.
+    yield* reply(threads, failedStart);
+    yield* reply(threads, retried);
+    yield* reply(threads, retried);
+    assert.deepStrictEqual(
+      sent.map((send) => [send.threadId, send.messageId, send.text]),
+      [
+        [
+          chief,
+          `nuko-bot-reply:${retried}:${chief}`,
+          "SH AHF's answer to your message:\n\nThe watch was refused.",
+        ],
+      ],
+    );
+  });
+});
+
 it.effect("answers the Bot whose message started a turn a restart cut off and resumed", () => {
   const { threads, sent } = restartedWorld();
   return Effect.gen(function* () {
