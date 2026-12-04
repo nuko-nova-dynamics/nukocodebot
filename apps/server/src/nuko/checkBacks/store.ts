@@ -119,7 +119,7 @@ export const cancelCheckBack = (
     SET state = 'cancelled'
     WHERE check_back_id = ${checkBackId}
       AND bot_thread_id = ${botThreadId}
-      AND state = 'scheduled'
+      AND state IN ('scheduled', 'starting')
     RETURNING check_back_id
   `.pipe(Effect.map((rows) => rows.length > 0));
 

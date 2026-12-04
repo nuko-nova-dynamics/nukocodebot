@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
-import { HISTORY_SEARCH_MAX_CHARS, searchBotHistory } from "./historySearch.ts";
+import { HISTORY_SEARCH_MAX_CHARS, searchBotHistory } from "./HistorySearchService.ts";
 
 const botA = ThreadId.make("bot-hist-a");
 const botB = ThreadId.make("bot-hist-b");

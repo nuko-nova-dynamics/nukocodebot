@@ -165,6 +165,7 @@ const make = Effect.gen(function* () {
       const checkBacks = yield* list(botThreadId);
       return { checkBacks, checkBackId };
     },
+    (effect) => lock.withPermits(1)(effect),
   );
 
   const schedule: CheckBackService["Service"]["schedule"] = Effect.fn("CheckBackService.schedule")(

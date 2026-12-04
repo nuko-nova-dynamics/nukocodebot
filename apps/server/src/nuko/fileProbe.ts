@@ -145,7 +145,7 @@ const resolveThroughAncestors = async (target: string, depth = 0): Promise<strin
       return tail.length === 0 ? real : NodePath.join(real, ...tail.reverse());
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ELOOP") {
-        throw new Error("Symbolic link loop while resolving path.");
+        throw new Error("Symbolic link loop while resolving path.", { cause: error });
       }
       try {
         const st = await NodeFSP.lstat(current);

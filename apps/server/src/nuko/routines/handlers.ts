@@ -17,6 +17,7 @@ import { nukoClip } from "../botChat/clip.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
 import { nukoBotCheckBackHandler } from "../checkBacks/tool.ts";
 import { heartbeatMaintenanceView } from "../maintenanceStatus.ts";
+import { nukoBotHistorySearchHandler } from "../memory/historySearch.ts";
 import { nukoBotWaitHandler } from "../waits/tool.ts";
 import * as WatcherService from "../watchers/WatcherService.ts";
 import { readingBotOf } from "./heartbeatCaller.ts";
@@ -245,6 +246,7 @@ export const layer = McpToolAccess.toLayer(
     ),
     t3_bot_wait: nukoBotWaitHandler,
     t3_bot_check_back: nukoBotCheckBackHandler,
+    t3_bot_history_search: nukoBotHistorySearchHandler,
   })),
 );
 

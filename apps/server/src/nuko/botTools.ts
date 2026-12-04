@@ -50,7 +50,6 @@ import {
   nukoBotOpenWorkReportedHandler,
 } from "./openWork/tool.ts";
 
-import { NukoBotHistorySearch, nukoBotHistorySearchHandler } from "./memory/historySearch.ts";
 import {
   NukoBotWorkerMove,
   NukoPeerWorkerMove,
@@ -86,7 +85,6 @@ export const NukoBotTools = [
   NukoBotOpenPullRequests,
   NukoBotPromises,
   NukoBotVoice,
-  NukoBotHistorySearch,
 ] as const;
 
 export const nukoBotHandlers = {
@@ -118,5 +116,4 @@ export const nukoBotHandlers = {
   t3_bot_open_prs: nukoBotOpenPullRequestsHandler,
   t3_bot_promises: nukoBotPromisesHandler,
   t3_bot_voice: nukoBotVoiceHandler,
-  t3_bot_history_search: nukoBotHistorySearchHandler,
 };
