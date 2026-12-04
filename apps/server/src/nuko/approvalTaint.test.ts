@@ -851,4 +851,45 @@ describe("approval taint hardening", () => {
       expect(verdict.outsideOnlyTargets, command).toContain(expectedTarget);
     }
   });
+
+  it("normalizes decimal, hex, octal, and shorthand IPv4 destinations while keeping port/option exclusions", () => {
+    const ownerTexts = ["Check https://safe.example/"];
+    const deniedFingerprints = new Set<string>();
+    const numericCases: ReadonlyArray<readonly [string, string]> = [
+      ["curl 3405803785", "203.0.113.9"],
+      ["curl 0xcb007109", "203.0.113.9"],
+      ["curl 203.113", "203.0.0.113"],
+      ["curl --proxy 3405803785:8080 https://safe.example/", "203.0.113.9"],
+      ["HTTPS_PROXY=3405803785 curl https://safe.example/", "203.0.113.9"],
+      ["curl --resolve safe.example:443:3405803785 https://safe.example/", "203.0.113.9"],
+      ["ssh -L 8080:3405803785:80 safe.example", "203.0.113.9"],
+    ];
+    for (const [command, expectedIp] of numericCases) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(command),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, command).toBe(true);
+      expect(verdict.outsideOnlyTargets, command).toContain(expectedIp);
+    }
+
+    for (const benign of [
+      "nc safe.example 443",
+      "curl --retry 3 -m 5 https://safe.example/",
+      "ping -c 2 safe.example",
+      "curl 2130706433",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(benign),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, benign).toBe(false);
+    }
+  });
 });

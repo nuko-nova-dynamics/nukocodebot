@@ -155,13 +155,23 @@ const CURL_OPTIONS: ProgramOptionSpec = {
     "--data-raw",
     "--data-urlencode",
     "--dump-header",
+    "--expect100-timeout",
     "--form",
     "--form-string",
+    "--keepalive-time",
     "--key",
+    "--limit-rate",
+    "--max-filesize",
+    "--max-redirs",
     "--max-time",
     "--output",
     "--range",
     "--request",
+    "--retry",
+    "--retry-delay",
+    "--retry-max-time",
+    "--speed-limit",
+    "--speed-time",
     "--upload-file",
     "--user",
   ]),
@@ -371,6 +381,9 @@ const PROGRAM_OPTIONS: Readonly<Record<string, ProgramOptionSpec>> = {
 };
 
 const METADATA_HTTP_HEADER = /^(?:referer|origin|user-agent|link)\s*:/iu;
+const HOST_PORT_PROGRAMS = new Set(["nc", "ncat", "netcat", "telnet"]);
+
+const isPortNumber = (value: string): boolean => /^\d+$/u.test(value) && Number(value) <= 65535;
 const PROXY_ENV_NAME = /(?:^|_)proxy$/iu;
 const NO_PROXY_ENV_NAME = /^no_proxy$/iu;
 
@@ -381,7 +394,7 @@ const isLoopbackHost = (host: string) =>
   host === "localhost" ||
   host.endsWith(".localhost") ||
   host === "::1" ||
-  host === "0.0.0.0" ||
+  /^0(?:\.\d{1,3}){3}$/u.test(host) ||
   /^127(?:\.\d{1,3}){3}$/u.test(host);
 
 /** Trim trailing sentence/enclosure punctuation without breaking IPv6 `[...]` host brackets. */
@@ -460,7 +473,7 @@ const splitOutsideBrackets = (value: string, delimiter: string): ReadonlyArray<s
 
 const addBareHostOrIp = (raw: string, out: Map<string, ExternalTarget>): void => {
   const trimmed = raw.trim();
-  if (trimmed === "" || /^\d+$/u.test(trimmed)) return;
+  if (trimmed === "") return;
   if (!trimmed.startsWith("[") && trimmed.includes(":") && !/^[a-zA-Z0-9.-]+:\d+$/u.test(trimmed)) {
     const ipv6 = canonicalIpv6(trimmed);
     if (ipv6 !== undefined && isValidHostLike(ipv6)) {
@@ -479,12 +492,17 @@ const extractStructuredColonTarget = (
   const parts = splitOutsideBrackets(candidate, ":");
   if (parts.length < 3) return false;
   // Curl `--resolve <[+-]host:port:addr[,addr]...>` (supports bracketed or bare IPv6 addrs).
-  if (/^\d+$/u.test(parts[1]!) && parts[0]! !== "" && parts.length >= 3) {
+  if (
+    parts[0]! !== "" &&
+    !isPortNumber(parts[0]!) &&
+    isPortNumber(parts[1]!) &&
+    parts.length >= 3
+  ) {
     const hostPart = parts[0]!.replace(/^[+-]/u, "");
     addBareHostOrIp(hostPart, out);
     // For 4-field `--connect-to host:port:target:port` (when last part is a numeric port or empty),
     // inspect fields individually; otherwise everything after `host:port:` is `--resolve`'s addr list.
-    if (parts.length === 4 && (parts[3] === "" || /^\d+$/u.test(parts[3]!))) {
+    if (parts.length === 4 && (parts[3] === "" || isPortNumber(parts[3]!))) {
       for (const item of splitOutsideBrackets(parts[2]!, ",")) {
         addBareHostOrIp(item, out);
       }
@@ -497,9 +515,13 @@ const extractStructuredColonTarget = (
     return true;
   }
   // 4-field `--connect-to host1:port1:host2:port2` (including empty wildcards like `::evil:8443`)
-  // and 3-field SSH port forwards like `127.0.0.1:8080:evil.example:80`.
+  // and 3-field SSH port forwards like `8080:evil.example:80`.
   if (parts.length === 3 || parts.length === 4) {
-    for (const part of parts) {
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index]!;
+      const isPortSlot =
+        parts.length === 3 ? index === 0 || index === 2 : index === 1 || index === 3;
+      if (isPortSlot && isPortNumber(part)) continue;
       for (const item of splitOutsideBrackets(part, ",")) {
         addBareHostOrIp(item.replace(/^[+-]/u, ""), out);
       }
@@ -635,8 +657,7 @@ const extractTargetsFromToken = (
     !candidate.startsWith("/") &&
     !candidate.startsWith("./") &&
     !candidate.startsWith("../") &&
-    !candidate.startsWith("~") &&
-    !/^\d+$/u.test(candidate)
+    !candidate.startsWith("~")
   ) {
     if (extractStructuredColonTarget(candidate, out)) return;
     if (!candidate.includes("/") && candidate.includes(",")) {
@@ -680,6 +701,7 @@ export function extractExternalTargets(
       extractTargetsFromToken(value, found, isProxyEnv);
     }
     let options = true;
+    let positionalCount = 0;
     let nextArgMode: "none" | "metadata" | "header" | "non_target" | "target" = "none";
     for (const word of part.words) {
       if (nextArgMode !== "none") {
@@ -756,6 +778,11 @@ export function extractExternalTargets(
         } else if (isNetworkTool && optionSpec.longNonTargetValue.has(flagName)) {
           nextArgMode = "non_target";
         }
+        continue;
+      }
+      const currentPositional = positionalCount;
+      positionalCount += 1;
+      if (HOST_PORT_PROGRAMS.has(program) && currentPositional >= 1 && isPortNumber(word)) {
         continue;
       }
       extractTargetsFromToken(word, found, isNetworkTool, allowScpBareHost);
