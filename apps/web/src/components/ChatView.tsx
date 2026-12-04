@@ -359,9 +359,8 @@ import { BotBoardPanel } from "./bot/BotBoardPanel";
 import { NukoImportedExchanges } from "../nuko/standby/NukoStandbyChat"; // nuko:
 import { useNukoBackupBanner } from "../nuko/botUi/useNukoBackupBanner"; // nuko:
 import { useNukoBotSwitchPreview } from "../nuko/botUi/useNukoBotSwitchPreview"; // nuko:
+import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import {
-  nukoAnswerTypedFor,
-  nukoForgetAnswerDraft,
   NukoComposerQuestionCards,
   nukoSendAsAnswer,
   useNukoAnswerBanner,
@@ -2896,12 +2895,13 @@ export default function ChatView(props: ChatViewProps) {
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const nukoBackupBanner = useNukoBackupBanner(environmentId, serverProjection);
   const nukoSwitchPreview = useNukoBotSwitchPreview(isBotThread ? activeThreadRef : null);
-  // nuko: the question card typed words answer, if any.
+  // nuko: the question card typed words answer (or hold for a choice if answered elsewhere).
   const nukoAnswerTarget = useNukoAnswerTarget(
     activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing
       ? environmentId
       : null,
     serverThread,
+    freshSessionPending,
   );
   const nukoAnswerBanner = useNukoAnswerBanner(nukoAnswerTarget);
   const composerBannerItems = (() => {
@@ -3363,31 +3363,26 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const nukoOpenQuestionId = nukoAnswerTarget?.questionId ?? null;
   const nukoAnswerByText = useNukoAnswerByText(environmentId, threadId);
   const onComposerSendStable = useStableCallback((...args: Parameters<typeof onSend>) => {
+    if (nukoAnswerTarget?.kind === "answered") {
+      args[0]?.preventDefault();
+      return;
+    }
     // Steer and Restart are about the running turn, so they go out as ordinary messages.
-    const sent =
-      nukoOpenQuestionId === null || args[1] === "steer" || args[1] === "restart"
-        ? onSend(...args)
-        : nukoSendAsAnswer({
-            questionId: nukoOpenQuestionId,
-            draftTarget: composerDraftTarget,
-            promptRef,
-            composerRef,
-            answer: nukoAnswerByText,
-            typedFor: (questionId) => nukoAnswerTypedFor(environmentId, threadId, questionId),
-            send: () => onSend(...args),
-            event: args[0],
-          });
-    void Promise.resolve(sent).finally(() =>
-      nukoForgetAnswerDraft(
-        environmentId,
-        threadId,
-        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "",
-      ),
-    );
-    return sent;
+    if (nukoAnswerTarget?.kind !== "answering" || args[1] === "steer" || args[1] === "restart") {
+      return onSend(...args);
+    }
+    return nukoSendAsAnswer({
+      questionId: nukoAnswerTarget.questionId,
+      draftTarget: composerDraftTarget,
+      promptRef,
+      composerRef,
+      freshContext: freshSessionPending,
+      answer: nukoAnswerByText,
+      send: () => onSend(...args),
+      event: args[0],
+    });
   });
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
@@ -4126,7 +4121,16 @@ export default function ChatView(props: ChatViewProps) {
                                               ? gt`Messages loading`
                                               : worktreeSetupBlocksSend
                                                 ? gt`Preparing worktree`
-                                                : projectCloneSendBlockReason))
+                                                : (projectCloneSendBlockReason ??
+                                                  (nukoAnswerTarget?.kind === "answered"
+                                                    ? gt`This question was already answered`
+                                                    : null))))
+                                }
+                                nukoQuestionWaits={nukoAnswerTarget?.kind === "answering"}
+                                nukoAnswerOnStart={
+                                  isBotThread && !queuedRunEdit.isEditing
+                                    ? nukoAnswerOnDraftStart(nukoAnswerTarget)
+                                    : undefined
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 bannerItems={

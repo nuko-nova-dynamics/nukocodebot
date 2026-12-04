@@ -144,6 +144,7 @@ import type { StatusTone } from "../../components/StatusPill";
 import {
   captureComposerDraftInsertion,
   getComposerDraftSnapshot,
+  setComposerDraftText,
   setFreshSessionPending,
   insertComposerDraftText,
 } from "../../state/use-composer-drafts";
@@ -240,12 +241,11 @@ import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
+import { nukoAnswerOnDraftStart } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoComposerPlaceholder, nukoQuestionPlaceholder } from "../nuko/chat/nukoComposer"; // nuko:
 import {
   NukoAnswerLine,
   NukoComposerQuestionCards,
-  nukoForgetAnswerDraft,
-  nukoNoteAnswerTyping,
   useNukoAnswerFromComposer,
   useNukoAnswerTarget,
 } from "../nuko/botChat/NukoQuestionCard"; // nuko:
@@ -1364,6 +1364,10 @@ function ThreadDetailBody(
       ? props.selectedThread
       : null,
   );
+  const nukoAnswerOnStart =
+    nukoIsBot(props.selectedThread, true) && props.queuedRunEdit === null
+      ? nukoAnswerOnDraftStart(nukoAnswerTarget)
+      : undefined;
   const nukoAnswerFromComposer = useNukoAnswerFromComposer(
     props.environmentId,
     props.selectedThread.id,
@@ -1380,23 +1384,18 @@ function ThreadDetailBody(
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
+    // nuko: hold a draft whose card was already answered elsewhere until Julio picks a target.
+    if (nukoAnswerTarget?.kind === "answered") return null;
     // nuko: typed words answer a waiting question card instead of going out as a message.
     if (
-      nukoAnswerTarget !== null &&
+      nukoAnswerTarget?.kind === "answering" &&
       props.composerDraftKey !== null &&
       // Steer or queue picked from Send's menu is about the running turn, not the card.
       followUp === undefined &&
       (await nukoAnswerFromComposer(nukoAnswerTarget.questionId, props.composerDraftKey))
     ) {
-      nukoForgetAnswerDraft(
-        props.environmentId,
-        props.selectedThread.id,
-        getComposerDraftSnapshot(props.composerDraftKey).text,
-      );
       return null;
     }
-    // nuko: these words leave as a message; the next draft belongs to the card named when it begins
-    nukoForgetAnswerDraft(props.environmentId, props.selectedThread.id, "");
     const declineBeforeDispatch =
       approvalsToDecline.length > 0 && props.activePendingUserInput === null
         ? async (text: string, hasAttachmentsOrContext: boolean) => {
@@ -2073,7 +2072,7 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
-                            : nukoAnswerTarget !== null
+                            : nukoAnswerTarget?.kind === "answering"
                               ? nukoQuestionPlaceholder() // nuko: a question card waits
                               : (nukoComposerPlaceholder(props.selectedThread) ?? gt`Ask anything`) // nuko:
                         }
@@ -2118,15 +2117,18 @@ function ThreadDetailBody(
                               : props.creationState?.kind === "preparing" &&
                                   !props.creationState.serverOwned
                                 ? gt`Starting the task…`
-                                : null
+                                : nukoAnswerTarget?.kind === "answered"
+                                  ? gt`This question was already answered`
+                                  : null
                         }
+                        nukoAnswerOnStart={nukoAnswerOnStart}
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}
                         followUpBehavior={
                           props.activePendingApprovals.length > 0 &&
                           props.activePendingUserInput === null
                             ? "steer"
-                            : nukoAnswerTarget !== null
+                            : nukoAnswerTarget?.kind === "answering"
                               ? "queue" // nuko: Send answers the card; Steer stays in the menu
                               : props.followUpBehavior
                         }
@@ -2143,13 +2145,12 @@ function ThreadDetailBody(
                         }
                         bottomInset={composerBottomInset}
                         onChangeDraftMessage={(value) => {
-                          // nuko: which card these words were typed for
-                          nukoNoteAnswerTyping(
-                            props.environmentId,
-                            props.selectedThread.id,
-                            value.trim() === "",
-                            nukoAnswerTarget?.questionId ?? null,
-                          );
+                          if (props.composerDraftKey !== null && nukoAnswerOnStart !== undefined) {
+                            setComposerDraftText(props.composerDraftKey, value, {
+                              nukoAnswerOnStart,
+                            });
+                            return;
+                          }
                           props.onChangeDraftMessage(value);
                         }}
                         onPickDraftMedia={props.onPickDraftMedia}

@@ -98,12 +98,9 @@ import {
   replaceTextRange,
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
+import type { NukoDraftAnswerBinding } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
-import {
-  nukoNoteAnswerTyping,
-  nukoQuestionPlaceholder,
-  useNukoAnswerTarget,
-} from "~/nuko/botUi/NukoQuestionCard"; // nuko:
+import { nukoQuestionPlaceholder } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
 import { nukoNotifyComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
@@ -444,6 +441,8 @@ export interface ChatComposerProps {
   canResume: boolean;
   isRevertingCheckpoint?: boolean;
   sendDisabledReason: string | null;
+  nukoQuestionWaits?: boolean;
+  nukoAnswerOnStart?: NukoDraftAnswerBinding | undefined;
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
@@ -599,6 +598,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     canResume,
     isRevertingCheckpoint = false,
     sendDisabledReason: externalSendDisabledReason,
+    nukoQuestionWaits = false,
+    nukoAnswerOnStart,
     isPreparingWorktree,
     canSteer,
     environmentUnavailable,
@@ -1333,8 +1334,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
 
   const isComposerApprovalState = activePendingApproval !== null;
-  const nukoAnswerTarget = useNukoAnswerTarget(environmentId, activeThread); // nuko: the card typed words answer
-  const nukoQuestionWaits = nukoAnswerTarget !== null; // nuko:
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
   const followUpBehavior = pendingApprovals.some(
@@ -1429,7 +1428,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isMobileViewport && !isComposerCollapsedMobile && pendingPrimaryAction !== null;
 
   const setPrompt = (nextPrompt: string) => {
-    setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+    setComposerDraftPrompt(composerDraftTarget, nextPrompt, nukoAnswerOnStart);
   };
 
   const addComposerImage = (image: ComposerImageAttachment) =>
@@ -1803,17 +1802,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     fromHistory = false,
   ) => {
     refreshWorkspaceSnapshotOnTyping();
-    if (textChanged) {
-      nukoNotifyComposerTyping(activeThreadId); // nuko: the Bot's avatar looks over
-      // nuko: which card these words were typed for
-      if (environmentId !== null && activeThreadId !== null)
-        nukoNoteAnswerTyping(
-          environmentId,
-          activeThreadId,
-          nextPrompt.trim() === "",
-          nukoAnswerTarget?.questionId ?? null,
-        );
-    }
+    if (textChanged) nukoNotifyComposerTyping(activeThreadId); // nuko: the Bot's avatar looks over
     const trigger = cursorAdjacentToMention
       ? null
       : detectComposerTrigger(nextPrompt, expandedCursor);
@@ -2083,7 +2072,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           readStoredText: () => readComposerDraftPrompt(composerDraftTarget),
           commitStoredText: (text) => {
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text);
+            if (live !== null) setComposerDraftPrompt(live, text, nukoAnswerOnStart);
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: () =>

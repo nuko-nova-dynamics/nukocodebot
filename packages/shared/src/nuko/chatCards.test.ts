@@ -3,10 +3,14 @@ import { describe, expect, it } from "vite-plus/test";
 import type { NukoBotQuestion } from "@t3tools/contracts";
 
 import {
+  nukoAnswerOnDraftStart,
   nukoAnswerTarget,
+  nukoComposerAnswerState,
   nukoComposerQuestions,
+  nukoDraftCanAnswerByText,
   nukoKeyedLines,
   nukoMemorySaveView,
+  nukoNextDraftAnswerBinding,
   nukoOpenQuestionIds,
   nukoQuestionCardView,
 } from "./chatCards.ts";
@@ -78,6 +82,120 @@ describe("Nuko chat cards", () => {
     expect(nukoAnswerTarget([a, b], detached)).toBeNull();
     const c = card("c", "2026-12-03T12:00:00.000Z");
     expect(nukoAnswerTarget([a, b, c], detached)?.questionId).toBe("c");
+  });
+
+  it("holds a non-empty draft on its card when that card closes elsewhere instead of silently retargeting", () => {
+    const b = card("b", "2026-12-03T10:00:00.000Z", { question: "Use staging?" });
+    const a = card("a", "2026-12-03T11:00:00.000Z", { question: "Ship tonight?" });
+    const answeredA = { ...a, status: "answered" as const, answer: { option: 0 } };
+    const boundToA = { kind: "question", questionId: "a", question: "Ship tonight?" } as const;
+
+    // Empty composer previews the newest open card, and starting to type locks onto it.
+    const emptyState = nukoComposerAnswerState({
+      questions: [b, a],
+      choice: undefined,
+      draftText: "",
+      binding: null,
+      canAnswerByText: true,
+    });
+    expect(emptyState).toEqual({ kind: "answering", questionId: "a", question: "Ship tonight?" });
+    expect(nukoAnswerOnDraftStart(emptyState)).toEqual(boundToA);
+
+    // Card A is answered remotely while B is still open: state enters `answered` with `next: B`.
+    expect(
+      nukoComposerAnswerState({
+        questions: [b, answeredA],
+        choice: undefined,
+        draftText: "Only after the release.",
+        binding: boundToA,
+        canAnswerByText: true,
+      }),
+    ).toEqual({
+      kind: "answered",
+      questionId: "a",
+      question: "Ship tonight?",
+      next: { questionId: "b", question: "Use staging?" },
+    });
+
+    // Reload before live questions arrive: stays bound to A rather than dropping to message or B.
+    expect(
+      nukoComposerAnswerState({
+        questions: undefined,
+        choice: undefined,
+        draftText: "Only after the release.",
+        binding: boundToA,
+        canAnswerByText: true,
+      }),
+    ).toEqual({ kind: "answering", questionId: "a", question: "Ship tonight?" });
+
+    // Card A answered and rotated out of the live window still names A from the persisted binding.
+    expect(
+      nukoComposerAnswerState({
+        questions: [],
+        choice: undefined,
+        draftText: "Only after the release.",
+        binding: boundToA,
+        canAnswerByText: true,
+      }),
+    ).toEqual({ kind: "answered", questionId: "a", question: "Ship tonight?", next: null });
+
+    // A draft bound to "message" (or legacy draft with no binding) is never claimed by open cards.
+    expect(
+      nukoComposerAnswerState({
+        questions: [b, a],
+        choice: undefined,
+        draftText: "Check the logs",
+        binding: { kind: "message" },
+        canAnswerByText: true,
+      }),
+    ).toEqual({ kind: "none" });
+    expect(
+      nukoComposerAnswerState({
+        questions: [b, a],
+        choice: undefined,
+        draftText: "Check the logs",
+        binding: null,
+        canAnswerByText: true,
+      }),
+    ).toEqual({ kind: "none" });
+
+    // Ineligible drafts (slash commands, attachments, fresh session, over-long text) hide the bar.
+    expect(
+      nukoDraftCanAnswerByText({
+        text: "/clear",
+        hasAttachmentsOrContext: false,
+        freshContext: false,
+        maxChars: 4000,
+      }),
+    ).toBe(false);
+    expect(
+      nukoDraftCanAnswerByText({
+        text: "Only after the release.",
+        hasAttachmentsOrContext: false,
+        freshContext: true,
+        maxChars: 4000,
+      }),
+    ).toBe(false);
+    expect(
+      nukoComposerAnswerState({
+        questions: [b, a],
+        choice: undefined,
+        draftText: "/clear",
+        binding: boundToA,
+        canAnswerByText: false,
+      }),
+    ).toEqual({ kind: "none" });
+
+    // Binding transitions: lock on empty->non-empty, preserve across edits, clear on empty.
+    expect(nukoNextDraftAnswerBinding("", null, "O", boundToA)).toEqual(boundToA);
+    expect(
+      nukoNextDraftAnswerBinding("Only", boundToA, "Only!", {
+        kind: "question",
+        questionId: "b",
+        question: "Use staging?",
+      }),
+    ).toEqual(boundToA);
+    expect(nukoNextDraftAnswerBinding("Only!", boundToA, "   ", boundToA)).toBeNull();
   });
 
   it("says whether the Bot has the answer, and lists cards the chat cannot draw", () => {

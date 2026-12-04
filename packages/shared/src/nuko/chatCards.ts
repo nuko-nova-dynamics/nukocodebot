@@ -49,14 +49,113 @@ export function nukoKeyedLines(side: string, lines: ReadonlyArray<string>) {
 }
 
 /**
- * Which card typed words answer. `card`: the one whose Something else Julio picked, while it is
- * open. `detached`: he chose to send a message instead, until a card that was not open then
- * arrives. Clients send words as an answer only to the card they were typed for, so a target that
- * changes under a draft never takes it.
+ * Which card an empty composer will target. `card`: the one whose Something else Julio picked,
+ * while it is open. `detached`: he chose to send a message instead, until a card that was not open
+ * then arrives. Once text is in the composer, `NukoDraftAnswerBinding` owns the draft instead.
  */
 export type NukoAnswerChoice =
   | { readonly kind: "card"; readonly questionId: string }
   | { readonly kind: "detached"; readonly openIds: ReadonlyArray<string> };
+
+/**
+ * Persisted card binding for a non-empty composer draft: either a specific `question` (keeping
+ * its text in case live state has not loaded or rolled past it) or an ordinary `message`.
+ */
+export type NukoDraftAnswerBinding =
+  | { readonly kind: "question"; readonly questionId: string; readonly question: string }
+  | { readonly kind: "message" };
+
+/**
+ * Whether a composer draft's content can be sent as a text answer to a question card. Empty drafts
+ * are eligible so the bar can preview which card typing will answer; non-empty drafts with slash
+ * commands, over-long text, attachments, context, reply or an armed fresh session are not.
+ */
+export function nukoDraftCanAnswerByText(input: {
+  readonly text: string;
+  readonly hasAttachmentsOrContext: boolean;
+  readonly freshContext: boolean;
+  readonly maxChars: number;
+}): boolean {
+  if (input.hasAttachmentsOrContext || input.freshContext) return false;
+  const trimmed = input.text.trim();
+  if (trimmed === "") return true;
+  return !trimmed.startsWith("/") && trimmed.length <= input.maxChars;
+}
+
+/**
+ * Next persisted binding after a composer text change: clearing the text clears the binding;
+ * starting a draft from empty locks `onStart`; later edits keep the existing binding intact.
+ */
+export function nukoNextDraftAnswerBinding(
+  existingText: string,
+  existingBinding: NukoDraftAnswerBinding | null | undefined,
+  nextText: string,
+  onStart: NukoDraftAnswerBinding | undefined,
+): NukoDraftAnswerBinding | null {
+  if (nextText.trim() === "") return null;
+  if (existingText.trim() === "" && onStart !== undefined) return onStart;
+  return existingBinding ?? null;
+}
+
+/**
+ * Shared state for both the composer bar and Send: `answering` an open card, `answered` (holding a
+ * draft whose card closed elsewhere until Julio picks `next` or a message), or `none`.
+ */
+export type NukoComposerAnswerState =
+  | { readonly kind: "none" }
+  | { readonly kind: "answering"; readonly questionId: string; readonly question: string }
+  | {
+      readonly kind: "answered";
+      readonly questionId: string;
+      readonly question: string;
+      readonly next: { readonly questionId: string; readonly question: string } | null;
+    };
+
+export function nukoComposerAnswerState(input: {
+  readonly questions: ReadonlyArray<NukoBotQuestion> | undefined;
+  readonly choice: NukoAnswerChoice | undefined;
+  readonly draftText: string;
+  readonly binding: NukoDraftAnswerBinding | null | undefined;
+  readonly canAnswerByText: boolean;
+}): NukoComposerAnswerState {
+  if (!input.canAnswerByText) return { kind: "none" };
+  if (input.draftText.trim() === "") {
+    const target = nukoAnswerTarget(input.questions, input.choice);
+    return target === null
+      ? { kind: "none" }
+      : { kind: "answering", questionId: target.questionId, question: target.question };
+  }
+  const binding = input.binding;
+  if (binding?.kind !== "question") return { kind: "none" };
+  if (input.questions === undefined) {
+    return {
+      kind: "answering",
+      questionId: binding.questionId,
+      question: binding.question,
+    };
+  }
+  const bound = input.questions.find((question) => question.questionId === binding.questionId);
+  if (bound?.status === "open") {
+    return { kind: "answering", questionId: bound.questionId, question: bound.question };
+  }
+  const nextOpen = nukoAnswerTarget(input.questions, undefined);
+  return {
+    kind: "answered",
+    questionId: binding.questionId,
+    question: bound?.question ?? binding.question,
+    next:
+      nextOpen === null ? null : { questionId: nextOpen.questionId, question: nextOpen.question },
+  };
+}
+
+/** What a new draft locks to when Julio begins typing from an empty composer. */
+export function nukoAnswerOnDraftStart(
+  state: NukoComposerAnswerState | null,
+): NukoDraftAnswerBinding {
+  return state?.kind === "answering"
+    ? { kind: "question", questionId: state.questionId, question: state.question }
+    : { kind: "message" };
+}
 
 /** The cards open now, for a choice to remember. */
 export const nukoOpenQuestionIds = (questions: ReadonlyArray<NukoBotQuestion> | undefined) =>
