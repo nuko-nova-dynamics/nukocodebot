@@ -16,6 +16,8 @@ import {
   NukoMcpOAuthProvider,
   type NukoMcpOAuthStore,
   nukoFinishMcpSignIn,
+  nukoOAuthFetch,
+  nukoOAuthSecrets,
   nukoStartMcpSignIn,
 } from "./oauth.ts";
 
@@ -79,7 +81,12 @@ const hiddenValues = (server: NukoMachineMcpServer) => {
   const values =
     transport.type === "stdio"
       ? [...transport.args, ...transport.env.map((variable) => variable.value)]
-      : [transport.url, ...urlParts(transport.url), ...transport.headers.map((h) => h.value)];
+      : [
+          transport.url,
+          ...urlParts(transport.url),
+          ...transport.headers.map((h) => h.value),
+          ...nukoOAuthSecrets(transport.url),
+        ];
   return [...new Set(values.flatMap(valuePieces))]
     .filter((value) => value.length >= 8)
     .toSorted((a, b) => b.length - a.length);
@@ -321,7 +328,7 @@ export class NukoMachineMcpPool {
       const options = {
         requestInit: { headers },
         ...(store?.signedIn(transport.url) === true
-          ? { authProvider: new NukoMcpOAuthProvider(store, transport.url) }
+          ? { authProvider: new NukoMcpOAuthProvider(store, transport.url), fetch: nukoOAuthFetch }
           : {}),
       };
       return server.sse === true

@@ -2,6 +2,7 @@
 // @effect-diagnostics globalFetch:off - Plays the browser that follows the sign-in redirect.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -15,6 +16,10 @@ const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-mcp-oauth
 const issued = new Set<string>();
 let tokenCount = 0;
 let expireNext = false;
+let refreshGrants = 0;
+let echoRefreshToken = false;
+// A rotating authorization server: each refresh token works once.
+const refreshTokens = new Set<string>();
 const body = (request: NodeHttp.IncomingMessage) =>
   new Promise<string>((resolve) => {
     let text = "";
@@ -45,13 +50,25 @@ const http = NodeHttp.createServer(async (request, response) => {
     return json(response, 201, { ...JSON.parse(await body(request)), client_id: "nuko-client" });
   if (url.pathname === "/token") {
     const form = new URLSearchParams(await body(request));
+    if (form.get("grant_type") === "refresh_token") {
+      refreshGrants++;
+      const presented = form.get("refresh_token") ?? "";
+      if (echoRefreshToken)
+        return json(response, 500, {
+          error: "server_error",
+          error_description: `could not refresh ${presented}`,
+        });
+      if (!refreshTokens.delete(presented)) return json(response, 400, { error: "invalid_grant" });
+    }
     const access = `access-${++tokenCount}-value`;
+    const refresh = `refresh-${tokenCount}-${form.get("grant_type")}`;
     issued.add(access);
+    refreshTokens.add(refresh);
     return json(response, 200, {
       access_token: access,
       token_type: "Bearer",
       expires_in: 3600,
-      refresh_token: `refresh-${tokenCount}-${form.get("grant_type")}`,
+      refresh_token: refresh,
     });
   }
   if (url.pathname !== "/mcp") return json(response, 404, {});
@@ -151,4 +168,49 @@ it("finishes a sign-in from the address a browser on another device landed on", 
   callback.searchParams.set("state", link.searchParams.get("state")!);
   await pool.finishSignIn(other, callback.toString());
   expect(pool.signedIn(other)).toBe(true);
+});
+
+it("refreshes once when calls find the token expired together, and never shows a token", async () => {
+  expect(pool.signedIn(server)).toBe(true);
+  issued.clear();
+  const before = refreshGrants;
+  const both = await Promise.all([
+    pool.call(server, "whoami", {}, 10_000),
+    pool.call(server, "whoami", {}, 10_000),
+  ]);
+  expect(both.map((result) => result.content)).toEqual([
+    [{ type: "text", text: "signed in as Julio" }],
+    [{ type: "text", text: "signed in as Julio" }],
+  ]);
+  expect(refreshGrants - before).toBe(1);
+
+  const stored = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(store.folder, NodeFS.readdirSync(store.folder)[0]!), "utf8"),
+  );
+  issued.clear();
+  echoRefreshToken = true;
+  const failed = await pool.call(server, "whoami", {}, 10_000).catch((error) => error);
+  echoRefreshToken = false;
+  expect(failed).toBeInstanceOf(Error);
+  expect(failed.message).not.toContain(stored.tokens.refresh_token);
+});
+
+it("returns the same link to a second sign-in start, and answers a malformed callback request", async () => {
+  const third: NukoMachineMcpServer = {
+    ...server,
+    name: "notes-3",
+    transport: { type: "http", url: `http://127.0.0.1:${port}/mcp?workspace=3`, headers: [] },
+  };
+  const [first, second] = await Promise.all([pool.startSignIn(third), pool.startSignIn(third)]);
+  expect(second).toBe(first);
+  const callback = new URL(new URL(first!).searchParams.get("redirect_uri")!);
+  const answer = await new Promise<string>((resolve) => {
+    const socket = NodeNet.connect(Number(callback.port), "127.0.0.1", () =>
+      socket.end("GET http://[ HTTP/1.1\r\nHost: x\r\n\r\n"),
+    );
+    let text = "";
+    socket.on("data", (chunk) => (text += chunk));
+    socket.on("close", () => resolve(text));
+  });
+  expect(answer).toMatch(/^HTTP\/1\.1 400/u);
 });

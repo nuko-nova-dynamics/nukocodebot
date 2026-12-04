@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import {
   auth,
   extractWWWAuthenticateParams,
+  type FetchLike,
   type OAuthClientMetadata,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
@@ -18,6 +19,57 @@ import {
 
 /** How long a sign-in link waits for its callback on this machine. */
 const SIGN_IN_WAIT_MS = 15 * 60_000;
+
+/**
+ * Every OAuth secret this process has held for a server, so an error that echoes one (an
+ * authorization server's error text, say) is hidden even after the SDK dropped it from the store.
+ */
+const seenSecrets = new Map<string, Set<string>>();
+const remember = (serverUrl: string, ...values: ReadonlyArray<unknown>) => {
+  const seen = seenSecrets.get(serverUrl) ?? new Set<string>();
+  for (const value of values) if (typeof value === "string" && value.length >= 8) seen.add(value);
+  seenSecrets.set(serverUrl, seen);
+};
+export const nukoOAuthSecrets = (serverUrl: string): ReadonlyArray<string> => [
+  ...(seenSecrets.get(serverUrl) ?? []),
+];
+
+const refreshes = new Map<
+  string,
+  Promise<{ status: number; headers: [string, string][]; body: string }>
+>();
+
+/**
+ * The fetch a signed-in server's transport uses. Calls that find the access token expired at
+ * once would each refresh with the same refresh token, and a server that rotates it accepts only
+ * the first: the rest share that first answer instead.
+ */
+export const nukoOAuthFetch: FetchLike = async (input, init) => {
+  const body = init?.body;
+  const form =
+    body instanceof URLSearchParams
+      ? body
+      : typeof body === "string" && init?.method === "POST"
+        ? new URLSearchParams(body)
+        : undefined;
+  const refreshToken =
+    form?.get("grant_type") === "refresh_token" ? form.get("refresh_token") : null;
+  if (refreshToken === null) return fetch(input, init);
+  let pending = refreshes.get(refreshToken);
+  if (pending === undefined) {
+    pending = fetch(input, init).then(async (response) => ({
+      status: response.status,
+      headers: [...response.headers],
+      body: await response.text(),
+    }));
+    refreshes.set(refreshToken, pending);
+    const forget = () => refreshes.delete(refreshToken);
+    pending.catch(forget);
+    setTimeout(forget, 60_000).unref?.();
+  }
+  const answer = await pending;
+  return new Response(answer.body, { status: answer.status, headers: answer.headers });
+};
 
 /** What Nuko keeps for one server's OAuth sign-in, on the machine that signed in only. */
 interface SignInRecord {
@@ -107,18 +159,24 @@ export class NukoMcpOAuthProvider implements OAuthClientProvider {
   }
 
   clientInformation() {
-    return this.record().clientInformation;
+    const information = this.record().clientInformation;
+    remember(this.serverUrl, information?.client_secret);
+    return information;
   }
 
   saveClientInformation(clientInformation: StoredOAuthClientInformation) {
+    remember(this.serverUrl, clientInformation.client_secret);
     this.update({ clientInformation });
   }
 
   tokens() {
-    return this.record().tokens;
+    const tokens = this.record().tokens;
+    remember(this.serverUrl, tokens?.access_token, tokens?.refresh_token);
+    return tokens;
   }
 
   saveTokens(tokens: StoredOAuthTokens) {
+    remember(this.serverUrl, tokens.access_token, tokens.refresh_token);
     this.update({ tokens });
   }
 
@@ -127,12 +185,14 @@ export class NukoMcpOAuthProvider implements OAuthClientProvider {
   }
 
   saveCodeVerifier(codeVerifier: string) {
+    remember(this.serverUrl, codeVerifier);
     this.update({ codeVerifier });
   }
 
   codeVerifier() {
     const verifier = this.record().codeVerifier;
     if (verifier === undefined) throw new Error("No sign-in is waiting for this server.");
+    remember(this.serverUrl, verifier);
     return verifier;
   }
 
@@ -178,6 +238,7 @@ export const nukoFinishMcpSignIn = async (
   });
   const { state: _state, codeVerifier: _verifier, ...signedIn } = store.read(serverUrl)!;
   store.write(signedIn);
+  closePending(serverUrl);
 };
 
 /**
@@ -216,18 +277,48 @@ const challengeOf = async (serverUrl: string) => {
   }
 };
 
+/** A sign-in waiting for its callback, by server URL: a second start returns the same link. */
+const pendingSignIns = new Map<string, { link: Promise<string | undefined>; close: () => void }>();
+
+const closePending = (serverUrl: string) => pendingSignIns.get(serverUrl)?.close();
+
 /**
  * Starts a sign-in: registers Nuko with the server's authorization server if needed and returns
- * the link to open. Its redirect comes back to a listener on this machine's loopback address;
- * from another device, the address the browser lands on finishes it through
- * `nukoFinishMcpSignIn` instead.
+ * the link to open, or undefined when Nuko is already signed in. Its redirect comes back to a
+ * listener on this machine's loopback address; from another device, the address the browser
+ * lands on finishes it through `nukoFinishMcpSignIn` instead.
  */
-export const nukoStartMcpSignIn = async (
+export const nukoStartMcpSignIn = (
   store: NukoMcpOAuthStore,
   serverUrl: string,
   onSignedIn: () => void,
+): Promise<string | undefined> => {
+  const waiting = pendingSignIns.get(serverUrl);
+  if (waiting !== undefined) return waiting.link;
+  const entry = { link: Promise.resolve<string | undefined>(undefined), close: () => {} };
+  pendingSignIns.set(serverUrl, entry);
+  entry.link = beginSignIn(store, serverUrl, onSignedIn, entry);
+  entry.link.then(
+    (url) => url === undefined && entry.close(),
+    () => entry.close(),
+  );
+  return entry.link;
+};
+
+const beginSignIn = async (
+  store: NukoMcpOAuthStore,
+  serverUrl: string,
+  onSignedIn: () => void,
+  entry: { close: () => void },
 ) => {
   const listener = NodeHttp.createServer();
+  const stop = setTimeout(() => entry.close(), SIGN_IN_WAIT_MS);
+  stop.unref?.();
+  entry.close = () => {
+    clearTimeout(stop);
+    listener.close();
+    if (pendingSignIns.get(serverUrl) === entry) pendingSignIns.delete(serverUrl);
+  };
   await new Promise<void>((resolve, reject) => {
     listener.once("error", reject);
     listener.listen(0, "127.0.0.1", resolve);
@@ -241,10 +332,14 @@ export const nukoStartMcpSignIn = async (
     // A new redirect address needs a registration that names it.
     ...(previous?.tokens === undefined ? {} : { tokens: previous.tokens }),
   });
-  const stop = setTimeout(() => listener.close(), SIGN_IN_WAIT_MS);
-  stop.unref?.();
   listener.on("request", (request, response) => {
-    const callback = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
+    let callback: URL;
+    try {
+      callback = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
+    } catch {
+      response.writeHead(400).end();
+      return;
+    }
     if (callback.pathname !== "/callback") {
       response.writeHead(404).end();
       return;
@@ -254,8 +349,6 @@ export const nukoStartMcpSignIn = async (
         response
           .writeHead(200, { "content-type": "text/plain; charset=utf-8" })
           .end("Nuko is signed in. You can close this tab.");
-        clearTimeout(stop);
-        listener.close();
         onSignedIn();
       },
       (error: unknown) => {
@@ -266,17 +359,10 @@ export const nukoStartMcpSignIn = async (
     );
   });
   const provider = new NukoMcpOAuthProvider(store, serverUrl);
-  try {
-    const result = await auth(provider, { serverUrl, ...(await challengeOf(serverUrl)) });
-    if (result === "AUTHORIZED") {
-      clearTimeout(stop);
-      listener.close();
-      return undefined;
-    }
-  } catch (error) {
-    clearTimeout(stop);
-    listener.close();
-    throw error;
-  }
-  return provider.authorizationUrl?.toString();
+  const result = await auth(provider, {
+    serverUrl,
+    ...(await challengeOf(serverUrl)),
+    fetchFn: nukoOAuthFetch,
+  });
+  return result === "AUTHORIZED" ? undefined : provider.authorizationUrl?.toString();
 };
