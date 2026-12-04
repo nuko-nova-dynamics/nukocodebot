@@ -498,7 +498,7 @@ export function useThreadListActions(): {
     onSucceeded?: (value: unknown) => void,
   ) =>
     (await executeAction("unsettle", thread, undefined, restoreUnsettledAt, onSucceeded)) === true;
-  const pinThread = async (thread: EnvironmentThreadShell, restoreOrderKey?: string) => {
+  const pinThread = async (thread: EnvironmentThreadShell, restoreOrderKey?: string | null) => {
     if (!checkThreadOperationPermission(thread, m(msg("Could not pin thread")))) return false;
     if (!environmentConfigLoaded(thread.environmentId)) {
       Dialog.alert(
@@ -516,12 +516,12 @@ export function useThreadListActions(): {
       .get(environmentThreadShells.threadShellsAtom)
       .flatMap((shell) => (shell.pinnedAt == null ? [] : [shell.pinOrderKey]));
     const orderKey =
-      restoreOrderKey ??
-      // A new pinned Bot joins the end of the pinned Bots' row, so earlier pins keep their places.
-      (nukoIsBot(thread)
-        ? endOfPinnedRunOrderKey(pinnedKeys)
-        : topOfPinnedRunOrderKey(pinnedKeys)) ??
-      undefined;
+      restoreOrderKey === undefined
+        ? // A new pinned Bot joins the end of the pinned Bots' row, so earlier pins keep their places.
+          ((nukoIsBot(thread)
+            ? endOfPinnedRunOrderKey(pinnedKeys)
+            : topOfPinnedRunOrderKey(pinnedKeys)) ?? undefined)
+        : (restoreOrderKey ?? undefined);
     ThreadUndo.invalidate("pin", scopedThreadKey(thread.environmentId, thread.id));
     // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
     ThreadUndo.invalidate("settle", scopedThreadKey(thread.environmentId, thread.id));

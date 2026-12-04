@@ -4,7 +4,6 @@ import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -107,7 +106,8 @@ import * as ViewedFiles from "./pullRequestViewedFiles.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
 
 export interface PullRequestMergeEvent extends PullRequestRef {
-  readonly mergedAt: string;
+  /** Null when the host confirmed the merge but no read reported its time. */
+  readonly mergedAt: string | null;
 }
 
 type PullRequestReading = Pick<
@@ -474,6 +474,17 @@ function providerDetail(
 ): string {
   if (!isProviderUnusable(error)) return error.detail;
   return unavailableRequirement(requirementOf, error) ?? error.detail;
+}
+
+/**
+ * Whether a write may have changed the change request: a host can apply part of a write it then
+ * rejects, while a refusal before any host call carries no provider error.
+ */
+function mayHaveWritten(exit: Exit.Exit<void, PullRequestError>): boolean {
+  if (Exit.isSuccess(exit) || Cause.hasInterrupts(exit.cause)) return true;
+  return Option.exists(Cause.findErrorOption(exit.cause), (error) =>
+    isPullRequestProviderError(error.cause),
+  );
 }
 
 function toPullRequestErrorWith(
@@ -1610,8 +1621,9 @@ export const make = Effect.gen(function* () {
                         : `${project.repository} could not be read. ${error.accessHint}`,
                   },
                 ],
-                truncated: false,
-                nextCursor: null,
+                // A continuation keeps its cursor so the next load retries the slice that failed.
+                truncated: cursor !== undefined,
+                nextCursor: cursor === undefined ? null : (input.cursors?.[key] ?? null),
               }),
             ),
           );
@@ -1627,6 +1639,7 @@ export const make = Effect.gen(function* () {
         if (
           input.filters === undefined ||
           cursor === null ||
+          batch.errors.length > 0 ||
           batch.entries.length >= limit ||
           reads >= FILTERED_LIST_READS
         ) {
@@ -1754,6 +1767,11 @@ export const make = Effect.gen(function* () {
     const batches = (yield* Effect.all(reads, { concurrency: REPOSITORY_CONCURRENCY })).flat();
 
     const nextCursors: Record<string, string> = {};
+    // A repository whose host could not be read this time is retried from where it stopped.
+    for (const { host, cursorKey } of selected) {
+      const cursor = input.cursors?.[cursorKey];
+      if (viewers[host] === undefined && cursor !== undefined) nextCursors[cursorKey] = cursor;
+    }
     for (const batch of batches) {
       if (batch.nextCursor !== null) nextCursors[batch.key] = batch.nextCursor;
     }
@@ -1777,7 +1795,7 @@ export const make = Effect.gen(function* () {
       providers,
       entries,
       errors: [...unreadable, ...batches.flatMap((batch) => batch.errors)],
-      truncated: batches.some((batch) => batch.truncated),
+      truncated: batches.some((batch) => batch.truncated) || Object.keys(nextCursors).length > 0,
       nextCursors,
     };
   });
@@ -2361,14 +2379,15 @@ export const make = Effect.gen(function* () {
                     ),
                   )
                 : Effect.succeed(false);
-            return pinnedHead(project, input, "runAction").pipe(
-              Effect.flatMap((expectedHeadSha) =>
+            return pinnedChangeRequest(project, input, "runAction").pipe(
+              Effect.flatMap((pinned) =>
                 Effect.map(mergeSettings, (removeAgentCreditsOnMerge) => ({
-                  expectedHeadSha,
+                  pinned,
+                  expectedHeadSha: pinned?.headSha,
                   removeAgentCreditsOnMerge,
                 })),
               ),
-              Effect.flatMap(({ expectedHeadSha, removeAgentCreditsOnMerge }) =>
+              Effect.flatMap(({ pinned, expectedHeadSha, removeAgentCreditsOnMerge }) =>
                 project.api
                   .runAction({
                     cwd: project.project.workspaceRoot,
@@ -2401,9 +2420,15 @@ export const make = Effect.gen(function* () {
                           ? input.repository.trim()
                           : project.repository,
                       summary:
-                        value === undefined || input.stackNumber !== undefined
-                          ? undefined
-                          : toSummary(project, value, observedAt, true),
+                        // A host that confirms a merge without the change request: the pinned
+                        // read before the merge, now merged, with its merge time unknown.
+                        value === "merged"
+                          ? pinned === undefined
+                            ? undefined
+                            : mergedWithoutTimes(toSummary(project, pinned, observedAt))
+                          : value === undefined || input.stackNumber !== undefined
+                            ? undefined
+                            : toSummary(project, value, observedAt, true),
                     })),
                   ),
               ),
@@ -2433,7 +2458,24 @@ export const make = Effect.gen(function* () {
     project: SupportedProject,
     input: { readonly number: number; readonly expectedHeadSha?: string | undefined },
     operation: string,
-  ): Effect.Effect<string | undefined, PullRequestError> => {
+  ): Effect.Effect<string | undefined, PullRequestError> =>
+    pinnedChangeRequest(project, input, operation).pipe(Effect.map((pinned) => pinned?.headSha));
+
+  const mergedWithoutTimes = ({
+    mergedAt: _mergedAt,
+    closedAt: _closedAt,
+    ...summary
+  }: PullRequestSummary): PullRequestSummary => ({ ...summary, state: "merged" });
+
+  /** The change request read to pin its head, when the caller expects one. */
+  const pinnedChangeRequest = (
+    project: SupportedProject,
+    input: { readonly number: number; readonly expectedHeadSha?: string | undefined },
+    operation: string,
+  ): Effect.Effect<
+    (ProviderChangeRequestDetail & { readonly headSha: string }) | undefined,
+    PullRequestError
+  > => {
     const expected = input.expectedHeadSha;
     return expected === undefined
       ? Effect.undefined
@@ -2448,7 +2490,7 @@ export const make = Effect.gen(function* () {
             Effect.mapError(toPullRequestError(operation)),
             Effect.flatMap((current) =>
               typeof current.headSha === "string" && isHeadSha(current.headSha, expected)
-                ? Effect.succeed(current.headSha)
+                ? Effect.succeed({ ...current, headSha: current.headSha })
                 : Effect.fail(
                     new PullRequestOperationError({
                       operation,
@@ -3373,7 +3415,13 @@ export const make = Effect.gen(function* () {
     },
     {
       capacity: LIST_CACHE_CAPACITY,
-      timeToLive: (exit) => (Exit.isSuccess(exit) ? LIST_CACHE_TTL : Duration.zero),
+      // A continuation that failed somewhere is retried with the same cursors, so it must read again.
+      timeToLive: (exit, key) =>
+        Exit.isSuccess(exit) &&
+        (exit.value.errors.length === 0 ||
+          (JSON.parse(key) as ReadonlyArray<unknown>).at(-1) === null)
+          ? LIST_CACHE_TTL
+          : Duration.zero,
     },
   );
   const list: PullRequestService["Service"]["list"] = (input) => {
@@ -4008,15 +4056,19 @@ export const make = Effect.gen(function* () {
         const ref = yield* canonicalRef(input);
         yield* readCache.invalidate(refScope(ref)).pipe(
           Effect.andThen(method(input)),
-          Effect.ensuring(readCache.invalidate(refScope(ref))),
-          Effect.tap(() =>
-            Effect.sync(() => {
-              bumpRefEpoch(ref);
-              listingsEpoch = ++epochCounter;
-            }),
+          Effect.onExit((exit) =>
+            readCache.invalidate(refScope(ref)).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (!mayHaveWritten(exit)) return Effect.void;
+                  bumpRefEpoch(ref);
+                  listingsEpoch = ++epochCounter;
+                  return SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
+                }),
+              ),
+            ),
           ),
         );
-        yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
       });
   const selectChecks = Effect.fn("PullRequestService.selectChecks")(function* (
     project: SupportedProject,
@@ -4152,6 +4204,7 @@ export const make = Effect.gen(function* () {
     bumpRefEpoch({ ...ref, repository });
     listingsEpoch = ++epochCounter;
     yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
+    let reply = summary;
     if (input.action === "merge") {
       // A successful merge action can merely enqueue the PR or enable auto-merge.
       const merged = summary?.state === "merged" ? summary : null;
@@ -4167,15 +4220,17 @@ export const make = Effect.gen(function* () {
               ),
             );
       if (confirmed?.state === "merged") {
+        // The read-back carries what the host's reply may lack, such as the merge time.
+        if (confirmed !== merged) reply = confirmed;
         yield* PubSub.publish(mergedPullRequests, {
           projectId: input.projectId,
           repository,
           number: input.number,
-          mergedAt: confirmed.mergedAt ?? DateTime.formatIso(yield* DateTime.now),
+          mergedAt: confirmed.mergedAt ?? null,
         });
       }
     }
-    return input.replyWithSummary === true ? summary : undefined;
+    return input.replyWithSummary === true ? reply : undefined;
   });
 
   const credentialCached =
