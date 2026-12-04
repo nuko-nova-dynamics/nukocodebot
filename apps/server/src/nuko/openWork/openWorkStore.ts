@@ -224,11 +224,14 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       readonly closedBy?: "bot" | "julio";
       /** For a move to `ended`: the run it ended at, when not the item's own run. */
       readonly endedRunId?: string;
+      /** Refresh `last_activity_at` atomically with the transition (e.g. resuming from `needsInput`). */
+      readonly touchActivity?: boolean;
     } = {},
   ) {
     const states = expect.states.join(",");
     const guardRun = expect.runId === undefined ? 0 : 1;
     const guardReport = expect.reportRunId === undefined ? 0 : 1;
+    const touchActivity = extra.touchActivity === true ? 1 : 0;
     const rows = yield* sql<{ id: string }>`
       UPDATE nuko_open_work SET
         state = ${to}, changed_at = ${at},
@@ -236,6 +239,8 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
         close_reason = ${extra.reason ?? null},
         closed_by = ${extra.closedBy ?? null},
         report_run_id = NULL,
+        last_activity_at = CASE WHEN ${touchActivity} = 1 AND last_activity_at < ${at}
+          THEN ${at} ELSE last_activity_at END,
         ended_at = CASE WHEN ${to} = 'ended' THEN ${at} ELSE ended_at END,
         ended_run_id = CASE WHEN ${to} = 'ended'
           THEN COALESCE(${extra.endedRunId ?? null}, run_id) ELSE ended_run_id END

@@ -598,12 +598,19 @@ it.effect("keeps an open approval waiting and says whether a quiet linked machin
           waitingForInput: true,
         });
         assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "needsInput");
+        // Waiting longer than stalledMs for Julio's input must not immediately flag stalled on resume.
+        yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs + 5 * MINUTE);
+        yield* service.sweep;
+        assert.lengthOf(w.wakes, 0);
         yield* service.linkedRead({
           ...at,
           title: "Build",
           activityAtMs: undefined,
           waitingForInput: false,
         });
+        yield* service.sweep;
+        assert.lengthOf(w.wakes, 0);
+        assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.stalled);
         // The machine keeps answering while the worker is quiet.
         for (let minute = 0; minute < 46; minute += 5) {
           yield* TestClock.adjust(5 * MINUTE);

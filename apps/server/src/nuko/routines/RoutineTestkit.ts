@@ -233,6 +233,9 @@ export const makeRoutineWorld = () => {
     getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
     getThreadRecords: (threadId, fields, filter) =>
       Effect.sync(() => {
+        if (fields.includes("turnItems" as never)) {
+          return { turnItems: [] } as never;
+        }
         if (fields.includes("runs" as never)) {
           const all = runs.get(threadId) ?? [];
           return {
