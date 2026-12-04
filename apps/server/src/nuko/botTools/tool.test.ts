@@ -24,6 +24,7 @@ import {
   NukoDeferredBotTools,
   nukoToolsRefusalTeller,
 } from "./deferred.ts";
+import { nukoPlaceAgain } from "./place.ts";
 import { NukoBotToolsService } from "./tag.ts";
 import { nukoBotToolsUpdateAction } from "./tool.ts";
 
@@ -208,6 +209,7 @@ const chain = (
         tell: nukoToolsRefusalTeller(
           threadsImpl as ThreadManagementService.ThreadManagementService["Service"],
         ),
+        place: (given, home) => nukoPlaceAgain(threadId, given, home),
       });
     });
   return { orchestration, update, provide, deferred, settle, sent };
@@ -411,23 +413,24 @@ describe("t3_bot_tools_update with botThreadId", () => {
     );
   });
 
+  const fromMachine = { name: "behest", from: { kind: "machine" } } as const;
+  // behest was named from the machine, and only Nuko's MCP settings have it.
+  const movedToNuko = {
+    tools: { mcpServers: [behest] },
+    moved: [
+      {
+        kind: "mcpServer",
+        name: "behest",
+        from: behest.from,
+        where: "It is not in this machine; it is in Nuko's MCP settings",
+        note: "It is not in this machine; it is in Nuko's MCP settings, so it is saved from there.",
+      },
+    ],
+    refusal: null,
+  };
+
   it.effect("saves a name moved to where it is in place of the stale pick, in one save", () => {
-    const fromMachine = { name: "behest", from: { kind: "machine" } } as const;
-    const { orchestration, update, provide } = chain({
-      placed: () => ({
-        tools: { mcpServers: [behest] },
-        moved: [
-          {
-            kind: "mcpServer",
-            name: "behest",
-            from: behest.from,
-            where: "It is not in this machine; it is in Nuko's MCP settings",
-            note: "It is not in this machine; it is in Nuko's MCP settings, so it is saved from there.",
-          },
-        ],
-        refusal: null,
-      }),
-    });
+    const { orchestration, update, provide } = chain({ placed: () => movedToNuko });
     const report = orchestration.threads.get(reportId)!;
     report.botConfig = { ...report.botConfig!, tools: { mcpServers: [fromMachine] } };
     return provide(
@@ -444,6 +447,37 @@ describe("t3_bot_tools_update with botThreadId", () => {
       }),
     );
   });
+
+  it.effect(
+    "refuses a waiting add whose names moved again before it saved, and tells the chief",
+    () => {
+      let restored = false;
+      const { orchestration, update, provide, settle, sent } = chain({
+        placed: (tools) => (restored ? { tools, moved: [], refusal: null } : movedToNuko),
+      });
+      const report = orchestration.threads.get(reportId)!;
+      report.botConfig = { ...report.botConfig!, tools: { mcpServers: [fromMachine] } };
+      report.activeRunId = RunId.make("run-report");
+      return provide(
+        Effect.gen(function* () {
+          const result = yield* update(chiefId, reportId, "add", "unused", {
+            mcpServers: [{ name: "behest", from: "machine" }],
+          });
+          assert.isTrue(result.appliesAfterThisTurn);
+          // Julio puts behest back on the machine and takes it out of Nuko's settings meanwhile, so
+          // the waiting change would drop the pick that works for one that does not.
+          restored = true;
+          report.activeRunId = null;
+          yield* settle(reportId);
+          assert.deepStrictEqual(sentChanges(orchestration), []);
+          assert.deepStrictEqual(report.botConfig?.tools, { mcpServers: [fromMachine] });
+          assert.lengthOf(sent, 1);
+          assert.strictEqual(sent[0]!.threadId, chiefId);
+          assert.include(sent[0]!.text, "changed while the change waited");
+        }),
+      );
+    },
+  );
 
   it.effect("tells the chief when its waiting change is refused after its call returned", () => {
     const { orchestration, update, provide, deferred, settle, sent } = chain();

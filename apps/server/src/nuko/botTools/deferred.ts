@@ -20,7 +20,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import type { ThreadManagementService } from "../../orchestration-v2/ThreadManagementService.ts";
-import { NUKO_TOOLS_CHANGE_REFUSED, NUKO_TOOLS_HOME_CHANGED } from "../botHome.ts";
+import { NUKO_TOOLS_CHANGE_REFUSED, NUKO_TOOLS_HOME_CHANGED, nukoSameTools } from "../botHome.ts";
 import { nukoHomeSkillClash } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
 
@@ -29,6 +29,8 @@ export interface NukoQueuedToolChange {
   readonly change: NukoBotToolsChange;
   /** The Bot whose t3_bot_tools_update asked for it, told if it is refused after that returns. */
   readonly requestedBy: ThreadId;
+  /** An add's names as given, before they were placed where this machine has them. */
+  readonly given?: NukoBotTools | undefined;
   /** While the call that asked waits for its own save, which returns a refusal itself. */
   waiting: boolean;
   /** Set once the save refused it for good: why. */
@@ -130,6 +132,11 @@ export interface NukoToolsSaveTarget<E> {
   readonly homeSkills: (home: NukoBotProject) => Effect.Effect<ReadonlyArray<string>>;
   /** Sends a refusal to the Bot that asked, once its call has returned. */
   readonly tell: (refusal: NukoToolsRefusal) => Effect.Effect<void>;
+  /** An add's names placed again for the Bot's home: the change they make now, or why not. */
+  readonly place?: (
+    given: NukoBotTools,
+    home: NukoBotProject | undefined,
+  ) => Effect.Effect<NukoBotToolsChange | string>;
 }
 
 /**
@@ -169,6 +176,15 @@ const changeRefusal = (
 };
 
 const GONE = (threadId: string) => `Bot ${threadId} no longer exists.`;
+const PLACED_ELSEWHERE =
+  "Where these names are on this machine changed while the change waited for the Bot's turn to end, so it was not saved. Check them and add them again.";
+
+const sameChange = (left: NukoBotToolsChange, right: NukoBotToolsChange) =>
+  nukoSameTools(left.add, right.add) &&
+  nukoSameTools(left.remove, right.remove) &&
+  (left.whenHome == null || right.whenHome == null
+    ? left.whenHome === right.whenHome
+    : nukoSameProject(left.whenHome, right.whenHome));
 /** Tries of one batch the orchestrator refuses although it passed here: the Bot kept changing. */
 const SAVE_TRIES = 3;
 
@@ -207,9 +223,10 @@ const make = () => {
     threadId: string,
     change: NukoBotToolsChange,
     requestedBy: ThreadId,
+    asked: { readonly given?: NukoBotTools } = {},
     waiting = false,
   ): NukoQueuedToolChange => {
-    const item: NukoQueuedToolChange = { change, requestedBy, waiting };
+    const item: NukoQueuedToolChange = { change, requestedBy, waiting, ...asked };
     queues.set(threadId, [...queued(threadId), item]);
     return item;
   };
@@ -257,7 +274,14 @@ const make = () => {
         let current = bot.tools;
         const accepted: Array<NukoQueuedToolChange> = [];
         for (const item of items) {
-          const refusal = changeRefusal(item.change, current, bot, homeSkills);
+          let refusal = changeRefusal(item.change, current, bot, homeSkills);
+          // Its call placed the names a moment ago; one that waited is placed again, so a name is
+          // never saved from, or taken off, a source that has changed since.
+          if (refusal === null && !item.waiting && item.given !== undefined && target.place) {
+            const now = yield* target.place(item.given, bot.home);
+            if (typeof now === "string") refusal = now;
+            else if (!sameChange(now, item.change)) refusal = PLACED_ELSEWHERE;
+          }
           if (refusal !== null) {
             done(threadId, [item], refusal, untold);
             continue;
@@ -307,9 +331,10 @@ const make = () => {
       threadId: ThreadId,
       change: NukoBotToolsChange,
       requestedBy: ThreadId,
+      asked: { readonly given?: NukoBotTools },
       target: NukoToolsSaveTarget<E>,
     ) {
-      const item = add(threadId, change, requestedBy, true);
+      const item = add(threadId, change, requestedBy, asked, true);
       // Once the call stops waiting, a refusal is no longer its to return.
       const handOff = Effect.sync(() => {
         item.waiting = false;

@@ -3281,7 +3281,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});
       // So nothing reads these defaults as the servers the user set up.
-      assert.isTrue(yield* serverSettings.fileUnreadable!);
+      assert.isTrue(serverSettings.fromUnparsedFile!(settings));
 
       assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), broken);
     }).pipe(Effect.provide(layerServerSettings())),

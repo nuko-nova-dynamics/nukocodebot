@@ -49,9 +49,17 @@ type Dispatch = Orchestrator.OrchestratorV2["Service"]["dispatch"];
 export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
   projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "listBots" | "findThread">,
   dispatch: Dispatch,
-  /** Tells a Bot that its waiting tool change was refused; logged only without it. */
-  tellRefusal: NukoToolsSaveTarget<unknown>["tell"] = (refusal) =>
-    Effect.logWarning("A waiting tool change was refused.", { refusal }),
+  /**
+   * How a waiting tool change reaches the Bot that asked when refused (logged only without it),
+   * and how an add's names are placed again before it saves.
+   */
+  tools: {
+    readonly tell: NukoToolsSaveTarget<unknown>["tell"];
+    readonly place?: (
+      threadId: ThreadId,
+      ...rest: Parameters<NonNullable<NukoToolsSaveTarget<unknown>["place"]>>
+    ) => ReturnType<NonNullable<NukoToolsSaveTarget<unknown>["place"]>>;
+  } = { tell: (refusal) => Effect.logWarning("A waiting tool change was refused.", { refusal }) },
 ) {
   // In memory: a restart ends every provider session anyway.
   const pending = new Set<ThreadId>();
@@ -95,7 +103,10 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
               Effect.orElseSucceed(() => undefined),
             ),
             homeSkills,
-            tell: tellRefusal,
+            tell: tools.tell,
+            ...(tools.place === undefined
+              ? {}
+              : { place: (given, home) => tools.place!(threadId, given, home) }),
           })
           .pipe(Effect.ignoreCause({ log: true }));
   const onRunSettled = (event: MilestoneEvent) =>

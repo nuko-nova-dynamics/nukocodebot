@@ -347,6 +347,7 @@ export const layer = Layer.effect(
       if (botConfig?.homeProject !== undefined) want(botConfig.homeProject);
       if (withChoices) for (const project of botConfig?.projects ?? []) want(project);
       for (const project of alsoProjects) want(project);
+      const machine = { kind: "machine" } as const;
       // Every source here that is there but can't be read: it may hold any name of its kind.
       const unreadable: NukoUnreadableSource[] = [];
       const cantRead = (
@@ -358,14 +359,15 @@ export const layer = Layer.effect(
           if (!unreadable.some((known) => known.kind === kind && known.what === what))
             unreadable.push({ kind, from, what });
       };
-      const machine = { kind: "machine" } as const;
-      // Its own servers and every project's MCP settings live there. A file that did not parse
-      // reads as defaults, which hold none of them.
+      // Its own servers, every project's MCP settings and the provider instances' own config
+      // folders live there. A file that did not parse reads as defaults, which hold none of them.
       const settingsUnreadable =
         Option.isSome(settingsService) &&
-        (settings === undefined ||
-          (yield* settingsService.value.fileUnreadable ?? Effect.succeed(false)));
-      if (settingsUnreadable) cantRead(["mcpServer"], { kind: "nuko" }, "Nuko's MCP settings");
+        (settings === undefined || settingsService.value.fromUnparsedFile?.(settings) === true);
+      if (settingsUnreadable) {
+        cantRead(["mcpServer"], { kind: "nuko" }, "Nuko's MCP settings");
+        cantRead(["skill", "mcpServer"], machine, "Nuko's provider instance settings");
+      }
       const inventories = new Map<string, NukoProjectInventory | null>();
       for (const [key, project] of wanted) {
         if (project.environmentId !== here) continue;

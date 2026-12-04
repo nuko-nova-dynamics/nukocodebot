@@ -78,8 +78,10 @@ staff does that job without a guarded folder, a settings-owned grant or a lifecy
   [`nuko/botHomeMoves.ts`](../../apps/server/src/nuko/botHomeMoves.ts) tries again when the Bot's turn
   ends. The save holds a per-Bot lock, reads the Bot, checks each queued change in order against
   it, refuses only those that fail, and sends the rest as one command, so a turn that starts between
-  two saves cannot open with half of them. A change refused after its call returned is sent to the
-  Bot that asked as a queued notice, since that call told it the change would apply. The stored names
+  two saves cannot open with half of them. An add saved after its call returned is placed again
+  first and refused if the result differs, so it never drops a pick for one that stopped working. A
+  change refused after its call returned is sent to the Bot that asked as a queued notice, since
+  that call told it the change would apply. The stored names
   always match the live session.
   Every writer sends `toolsChange` (names to add and remove), which the orchestrator applies to the
   set saved at that moment under the thread's command lock. Never write a whole set computed from an

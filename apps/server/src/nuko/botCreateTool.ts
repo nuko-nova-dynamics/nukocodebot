@@ -19,10 +19,10 @@ import { nukoCheckProjectExists } from "./botProjectsTool.ts";
 import {
   NukoBotToolNamesParameters,
   nukoNoteMovedChecks,
-  nukoPlaceToolNames,
   nukoRefuseHomeSkillClash,
   nukoToolNamesFromParameters,
 } from "./botTools/tool.ts";
+import { nukoPlaceToolNames } from "./botTools/place.ts";
 import { NukoBotToolsService } from "./botTools/tag.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 

@@ -84,7 +84,7 @@ const layer = (home: string) =>
             },
             projectSettingsOverrides: { app: { disabledSkills: { "off-at-home": true } } },
           })),
-          fileUnreadable: Effect.sync(() => settingsFileUnreadable),
+          fromUnparsedFile: () => settingsFileUnreadable,
         } as unknown as ServerSettings.ServerSettingsService["Service"]),
         Layer.succeed(ProviderRegistry.ProviderRegistry, {
           getProviders: Effect.succeed([
@@ -765,6 +765,8 @@ it.effect.each([
     unparsed: true,
     from: { kind: "nuko" },
     what: "Nuko's MCP settings",
+    // It names the provider instances' own folders, so the machine's skills are unknown too.
+    skill: "Nuko's provider instance settings",
   },
   {
     source: "a project folder that is not there",
@@ -783,11 +785,16 @@ it.effect.each([
           workspaceRoot: `${root}/gone`,
         } as never);
         const placed = yield* service.placeNames(
-          { mcpServers: [{ name: "linear", from: row.from as NukoBotToolSource }] },
+          {
+            mcpServers: [{ name: "linear", from: row.from as NukoBotToolSource }],
+            ...("skill" in row ? { skills: [{ name: "review", from: { kind: "machine" } }] } : {}),
+          },
           { threadId: current.id },
         );
         assert.deepStrictEqual(placed.moved, []);
         assert.include(placed.refusal ?? "", `Nuko can't read ${row.what}`);
+        if ("skill" in row) assert.include(placed.refusal ?? "", `the skill review`);
+        if ("skill" in row) assert.include(placed.refusal ?? "", row.skill);
       }),
     ),
   ),
