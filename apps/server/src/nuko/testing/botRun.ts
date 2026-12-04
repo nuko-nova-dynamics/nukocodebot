@@ -8,8 +8,8 @@ const JULIO = { createdBy: "user", creationSource: "web" } as const;
 
 /**
  * A Bot run's records as `nukoAttestedTurn` reads them, plus Julio's steer when given. `start`: a
- * message's fields (Julio's by default); "notification", a server-dispatched wake stored as the
- * agent's message with a notification item; or null, so his steer is the run's only message.
+ * message's fields (Julio's by default); "notification", a server-dispatched wake (the agent's
+ * message, whose notification item the query leaves out); or null, so his steer is the only one.
  */
 export const nukoTestBotRun = (input: {
   readonly threadId: string;
@@ -64,6 +64,7 @@ export const nukoTestBotRun = (input: {
   return {
     messages: parts.map((part) => part.message),
     runs: [{ id: input.runId, ordinal: 1, startedAt: EARLIER, completedAt: null }],
-    turnItems: parts.map((part) => part.item),
+    // The attestation asks only for user-message items.
+    turnItems: parts.map((part) => part.item).filter((item) => item.type === "user_message"),
   } as never;
 };
