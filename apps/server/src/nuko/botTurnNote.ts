@@ -34,6 +34,7 @@ import {
   nukoProviderTurnStamp,
   nukoTrackBotCall,
 } from "./botCallsInFlight.ts";
+import { nukoMachineMcpImages } from "./machineMcp/imageResult.ts";
 
 const jsonLine = (value: unknown): string =>
   JSON.stringify(value).replace(
@@ -302,6 +303,8 @@ export const nukoForwardBotTurn = Effect.fn("Nuko.forwardBotTurn")(function* (
       "t3_bot_linked_secret_run",
       "t3_bot_file_read",
       "t3_bot_file_write",
+      "t3_bot_mcp_list",
+      "t3_bot_mcp_call",
       "t3_environment_read",
       "t3_peer_worker_move",
     ].includes(tool)
@@ -688,10 +691,13 @@ export const nukoCaptureBotTurn = Effect.gen(function* () {
 export const nukoCaptureWithThreads = (threads: BotTurnThreads | undefined) =>
   function <A, E, R>(tool: string, effect: Effect.Effect<A, E, R>) {
     // This hook wraps every tool call, so a Bot's file read also turns an image into image content.
+    // A machine MCP call's images too. Every Bot call notes the run it arrived in.
     const call =
       tool === "t3_bot_file_read"
         ? (effect.pipe(Effect.flatMap(nukoImageResult)) as Effect.Effect<A, E, R>)
-        : effect;
+        : tool === "t3_bot_mcp_call"
+          ? (effect.pipe(Effect.flatMap(nukoMachineMcpImages)) as Effect.Effect<A, E, R>)
+          : effect;
     if (threads === undefined) return call;
     return Effect.gen(function* () {
       const entered = nukoCallArrival();
