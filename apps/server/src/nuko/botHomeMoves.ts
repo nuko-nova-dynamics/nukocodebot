@@ -1,18 +1,18 @@
 import {
   type ApplicationStoredEvent,
-  type NukoChainConfig,
   CommandId,
   type MilestoneEvent,
   type OrchestrationV2DomainEvent,
   nukoIsBot,
+  nukoReportsUpTo,
   nukoSameProject,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -20,7 +20,11 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { nukoBotRoster } from "./botRoster.ts";
-import { NukoDeferredBotTools } from "./botTools/deferred.ts";
+import {
+  NukoDeferredBotTools,
+  nukoHomeSkillsHere,
+  type NukoToolsSaveTarget,
+} from "./botTools/deferred.ts";
 
 /**
  * The project whose folders an event moves: deleted, or given a new root or tracked folders. A
@@ -39,8 +43,6 @@ const nukoMovedHomeProject = (
 
 type Dispatch = Orchestrator.OrchestratorV2["Service"]["dispatch"];
 
-const encodeTools = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-
 /**
  * Ends the provider sessions of every Bot homed in a moved project, or of one Bot through
  * `endSessions`. A Bot mid-turn refuses, so it is retried when that turn ends. Optional
@@ -49,6 +51,17 @@ const encodeTools = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
   projections: Pick<ProjectionStore.ProjectionStoreV2["Service"], "listBots" | "findThread">,
   dispatch: Dispatch,
+  /**
+   * How a waiting tool change reaches the Bot that asked when refused (logged only without it),
+   * and how an add's names are placed again before it saves.
+   */
+  tools: {
+    readonly tell: NukoToolsSaveTarget<unknown>["tell"];
+    readonly place?: (
+      threadId: ThreadId,
+      ...rest: Parameters<NonNullable<NukoToolsSaveTarget<unknown>["place"]>>
+    ) => ReturnType<NonNullable<NukoToolsSaveTarget<unknown>["place"]>>;
+  } = { tell: (refusal) => Effect.logWarning("A waiting tool change was refused.", { refusal }) },
 ) {
   // In memory: a restart ends every provider session anyway.
   const pending = new Set<ThreadId>();
@@ -71,46 +84,74 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
         ),
       ),
     );
-  // A Bot's own tool changes wait for its turn, then apply like an edit on its page.
+  // A tool change made while a Bot was in a turn is saved once it has none.
   const deferredTools = yield* NukoDeferredBotTools;
-  const applyTools = Effect.fn("Nuko.applyDeferredTools")(function* (
-    threadId: ThreadId,
-    key: string,
-  ) {
-    const change = deferredTools.get(threadId);
-    if (change === undefined) return;
-    const bot = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
-    const saved = nukoIsBot<NukoChainConfig>(bot, true) ? (bot.botConfig.tools ?? null) : null;
-    if (encodeTools(saved) !== encodeTools(change.base)) {
-      // Julio saved the Bot's tools on its page since; his edit wins.
-      deferredTools.delete(threadId);
-      yield* Effect.logInfo("Dropped a Bot's tool change made before a newer edit.", { threadId });
-      return;
-    }
-    yield* dispatch({
-      type: "thread.metadata.update",
-      commandId: CommandId.make(`nuko-tools:${threadId}:${key}`),
-      threadId,
-      // Checked again under the chain lock, so a page save that lands first still wins.
-      nukoBotChain: { tools: change.next, toolsBase: change.base },
-    }).pipe(
-      Effect.tap(() =>
-        Effect.sync(() => {
-          if (deferredTools.get(threadId) === change) deferredTools.delete(threadId);
-        }),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logInfo("A Bot's tool change waits for its current turn.", { threadId, cause }),
-      ),
-    );
-  });
+  const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const homeSkills = yield* nukoHomeSkillsHere(
+    Option.isSome(environment) ? yield* environment.value.getEnvironmentId : undefined,
+  );
+  // A save reads sources that can be slow, such as a stalled mount, so it runs off the wake
+  // stream: other Bots' wakes never wait on it. One runs per Bot at a time; an event while it runs
+  // makes it save once more when done, so no fibers pile up and no change is passed over.
+  const saving = new Map<ThreadId, Fiber.Fiber<void>>();
+  const again = new Set<ThreadId>();
+  const saveTools = (threadId: ThreadId): Effect.Effect<void> =>
+    deferredTools
+      .save(threadId, {
+        dispatch,
+        read: projections.findThread(threadId).pipe(
+          Effect.map((thread) =>
+            !nukoIsBot(thread, true) || thread.deletedAt !== null
+              ? null
+              : { tools: thread.botConfig.tools, home: thread.botConfig.homeProject },
+          ),
+          Effect.orElseSucceed(() => undefined),
+        ),
+        homeSkills,
+        tell: tools.tell,
+        canChange: (requestedBy) =>
+          nukoBotRoster(projections).pipe(
+            Effect.map((roster) => nukoReportsUpTo(threadId, requestedBy, roster)),
+            Effect.orElseSucceed(() => true),
+          ),
+        ...(tools.place === undefined
+          ? {}
+          : { place: (given, home, saved) => tools.place!(threadId, given, home, saved) }),
+      })
+      .pipe(
+        Effect.ignoreCause({ log: true }),
+        Effect.andThen(
+          Effect.suspend(() => (again.delete(threadId) ? saveTools(threadId) : Effect.void)),
+        ),
+      );
+  const applyTools = (threadId: ThreadId) =>
+    Effect.suspend(() => {
+      if (deferredTools.queued(threadId).length === 0) return Effect.void;
+      if (saving.has(threadId)) {
+        again.add(threadId);
+        return Effect.void;
+      }
+      return saveTools(threadId).pipe(
+        Effect.forkDetach,
+        Effect.flatMap((fiber) =>
+          Effect.sync(() => {
+            saving.set(threadId, fiber);
+            fiber.addObserver(() => {
+              if (saving.get(threadId) === fiber) saving.delete(threadId);
+            });
+          }),
+        ),
+      );
+    });
+  /** Waits for the tool saves started so far. */
+  const toolSaves = Effect.suspend(() => Fiber.awaitAll([...saving.values()])).pipe(Effect.asVoid);
   const onRunSettled = (event: MilestoneEvent) =>
     event.type !== "thread.run_settled" || event.threadId === null
       ? Effect.void
       : (pending.has(event.threadId)
           ? endSessions(event.threadId, `settled:${event.runId}`)
           : Effect.void
-        ).pipe(Effect.andThen(applyTools(event.threadId, `settled:${event.runId}`)));
+        ).pipe(Effect.andThen(applyTools(event.threadId)));
   // Background work can outlive the turn and ends without another settle; each try gets its own id.
   const canEndWork = (event: OrchestrationV2DomainEvent) =>
     event.type === "run.updated" ||
@@ -123,18 +164,11 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
       : (pending.has(event.threadId)
           ? endSessions(event.threadId, `event:${event.id}`)
           : Effect.void
-        ).pipe(
-          Effect.andThen(
-            deferredTools.has(event.threadId)
-              ? applyTools(event.threadId, `event:${event.id}`)
-              : Effect.void,
-          ),
-        );
+        ).pipe(Effect.andThen(applyTools(event.threadId)));
 
   const events = yield* Effect.serviceOption(OrchestrationEventStore.OrchestrationEventStore);
-  const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   if (Option.isNone(events) || Option.isNone(environment))
-    return { follow: Effect.void, onRunSettled, onDomainEvent, endSessions };
+    return { follow: Effect.void, onRunSettled, onDomainEvent, endSessions, toolSaves };
   const here = yield* environment.value.getEnvironmentId;
   const afterSequence = yield* events.value.latestApplicationSequence.pipe(
     Effect.orElseSucceed(() => 0),
@@ -153,5 +187,5 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
     events.value.streamApplicationEvents({ afterSequence }),
     (event) => onEvent(event).pipe(Effect.ignoreCause({ log: true })),
   ).pipe(Effect.ignoreCause({ log: true }));
-  return { follow, onRunSettled, onDomainEvent, endSessions };
+  return { follow, onRunSettled, onDomainEvent, endSessions, toolSaves };
 });

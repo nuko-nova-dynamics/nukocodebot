@@ -19,7 +19,15 @@ import {
   withinDeadline,
 } from "./engines.ts";
 import { sendJson } from "./http.ts";
-import { nearDuplicate, sameWording, staleness } from "./hygiene.ts";
+import { expiryForRecalledMemory } from "./expiries.ts";
+import {
+  expiryFromText,
+  isoDayEndMs,
+  nearDuplicate,
+  sameWording,
+  staleness,
+  stalenessDeadlineMs,
+} from "./hygiene.ts";
 import { holdsSecret } from "./secrets.ts";
 
 export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
@@ -32,6 +40,14 @@ export class MemoryUnavailable extends Schema.TaggedError<MemoryUnavailable>()(
 }
 
 const OptionalText = Schema.optional(Schema.NullOr(Schema.String));
+const MetadataRecord = Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)));
+const SourceFact = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  document_id: OptionalText,
+  metadata: MetadataRecord,
+});
+type SourceFact = typeof SourceFact.Type;
 const RecallResponse = Schema.Struct({
   results: Schema.Array(
     Schema.Struct({
@@ -42,8 +58,12 @@ const RecallResponse = Schema.Struct({
       document_id: OptionalText,
       /** When it was said, which is how old a status line is. */
       mentioned_at: OptionalText,
+      metadata: MetadataRecord,
+      source_fact_ids: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
     }),
   ),
+  source_facts: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, SourceFact))),
+  source_facts_truncated: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
 type Recalled = (typeof RecallResponse.Type)["results"][number];
 const RetainResponse = Schema.Struct({
@@ -85,18 +105,96 @@ const post = (
 interface BankRecall {
   readonly bank: string;
   readonly matches: readonly Recalled[] | undefined;
+  readonly sourceFacts: Readonly<Record<string, SourceFact>> | undefined;
 }
+
+const metadataUntil = (
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+): number | undefined =>
+  typeof metadata?.nuko_until === "string" ? isoDayEndMs(metadata.nuko_until) : undefined;
+
+const resolveMatchExpiry = (
+  match: Recalled,
+  sourceFacts: Readonly<Record<string, SourceFact>> | undefined,
+  scope: { readonly memory: "own" | "shared" | "archive"; readonly bot?: ThreadId | undefined },
+): number | null | undefined => {
+  const directMeta = metadataUntil(match.metadata);
+  if (directMeta !== undefined) return directMeta;
+  if (match.document_id != null) {
+    const byDoc = expiryForRecalledMemory({
+      memory: scope.memory,
+      bot: scope.bot,
+      text: match.text,
+      documentId: match.document_id,
+    });
+    if (byDoc !== undefined) return byDoc;
+  }
+  const sourceIds = match.source_fact_ids;
+  if (sourceIds != null && sourceIds.length > 0 && sourceFacts != null) {
+    let latest: number | undefined;
+    let allResolved = true;
+    let allExpired = true;
+    for (const sourceId of sourceIds) {
+      const source = sourceFacts[sourceId];
+      if (source === undefined) {
+        allResolved = false;
+        break;
+      }
+      const sourceExpiry =
+        metadataUntil(source.metadata) ??
+        expiryForRecalledMemory({
+          memory: scope.memory,
+          bot: scope.bot,
+          text: source.text,
+          documentId: source.document_id,
+        }) ??
+        expiryFromText(source.text);
+      if (sourceExpiry === undefined) {
+        allExpired = false;
+      } else if (latest === undefined || sourceExpiry > latest) {
+        latest = sourceExpiry;
+      }
+    }
+    // Resolved provenance overrides any obsolete inline `(until ...)` suffix kept on an observation.
+    if (allResolved) return allExpired ? latest : null;
+  }
+  const directText = expiryFromText(match.text);
+  if (directText !== undefined) return directText;
+  return match.document_id == null
+    ? expiryForRecalledMemory({
+        memory: scope.memory,
+        bot: scope.bot,
+        text: match.text,
+      })
+    : undefined;
+};
 
 /**
  * An observation stands in for the facts it was drawn from, so one fact does not come back twice
- * in two wordings. A server older than this option ignores it.
+ * in two wordings. Requesting `source_facts` lets us carry source expiries onto paraphrased
+ * observations; servers older than either option ignore it.
  */
 const recallBody = (query: string, maxTokens: number) => ({
   query,
   budget: "low",
   max_tokens: maxTokens,
   prefer_observations: true,
+  include: { source_facts: { max_tokens: 4_096 } },
 });
+
+const hasUnresolvedObservationSources = (response: typeof RecallResponse.Type): boolean => {
+  if (response.source_facts_truncated === true) {
+    return response.results.some((match) => match.type === "observation");
+  }
+  const sourceFacts = response.source_facts ?? {};
+  return response.results.some(
+    (match) =>
+      match.type === "observation" &&
+      (match.source_fact_ids == null ||
+        match.source_fact_ids.length === 0 ||
+        match.source_fact_ids.some((id) => sourceFacts[id] === undefined)),
+  );
+};
 
 /** Recalls each bank once under one deadline; a bank that fails or is late has no matches. */
 const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
@@ -108,20 +206,54 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
 ) {
   const unique = [...new Set(banks)];
   // The standby reply reads banks without the engine guard; it still never sends a secret.
-  if (holdsSecret(query)) return unique.map((bank): BankRecall => ({ bank, matches: [] }));
+  if (holdsSecret(query)) {
+    return unique.map((bank): BankRecall => ({ bank, matches: [], sourceFacts: undefined }));
+  }
   const results = yield* withinDeadline(
     unique,
     (bank, timeoutMs) =>
-      post(config, bank, true, recallBody(query, maxTokens), timeoutMs).pipe(
-        Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()),
-        Effect.map((body) => body.results),
-      ),
+      Effect.gen(function* () {
+        const startedAt = yield* Clock.currentTimeMillis;
+        const response = yield* post(
+          config,
+          bank,
+          true,
+          recallBody(query, maxTokens),
+          timeoutMs,
+        ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
+        if (!hasUnresolvedObservationSources(response)) return response;
+        // Source-fact provenance was truncated or missing: fall back to raw facts only so expired
+        // observations cannot surface as current without their source expiries.
+        const remaining = timeoutMs - ((yield* Clock.currentTimeMillis) - startedAt);
+        if (remaining <= 0) return yield* new MemoryUnavailable();
+        const fallback = yield* post(
+          config,
+          bank,
+          true,
+          {
+            query,
+            budget: "low",
+            max_tokens: maxTokens,
+            types: ["world", "experience"],
+            prefer_observations: false,
+          },
+          remaining,
+        ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
+        return {
+          ...fallback,
+          results: fallback.results.filter((match) => match.type !== "observation"),
+        };
+      }),
     budget,
   );
-  return unique.map((bank, index): BankRecall => ({
-    bank,
-    matches: Option.getOrUndefined(results[index] ?? Option.none()),
-  }));
+  return unique.map((bank, index): BankRecall => {
+    const response = Option.getOrUndefined(results[index] ?? Option.none());
+    return {
+      bank,
+      matches: response?.results,
+      sourceFacts: response?.source_facts ?? undefined,
+    };
+  });
 });
 
 export interface RecallResult {
@@ -136,14 +268,44 @@ export const recallBanks = Effect.fn("Hindsight.recallBanks")(function* (
   query: string,
   maxTokens: number,
   timeoutMs: number,
+  options?: {
+    readonly bot?: ThreadId | undefined;
+    readonly sharedBank?: string | undefined;
+    readonly archiveBanks?: ReadonlySet<string> | undefined;
+  },
 ) {
   const results = yield* recallEachBank(config, banks, query, maxTokens, {
     timeoutMs,
     concurrency: Math.max(1, banks.length),
   });
+  const now = yield* Clock.currentTimeMillis;
   return {
     matches: interleave(
-      results.map(({ bank, matches }) => (matches ?? []).map(({ text }) => ({ bank, text }))),
+      results.map(({ bank, matches, sourceFacts }) => {
+        const memory: "own" | "shared" | "archive" = options?.archiveBanks?.has(bank)
+          ? "archive"
+          : bank === (options?.sharedBank ?? config.shared)
+            ? "shared"
+            : "own";
+        return (matches ?? [])
+          .filter((match) => {
+            const expiresAtMs = resolveMatchExpiry(match, sourceFacts, {
+              memory,
+              bot: options?.bot,
+            });
+            return (
+              staleness(
+                {
+                  text: match.text,
+                  said: match.mentioned_at,
+                  ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+                },
+                now,
+              ) === undefined
+            );
+          })
+          .map(({ text }) => ({ bank, text }));
+      }),
     ),
     unavailableBanks: results.flatMap(({ bank, matches }) => (matches === undefined ? [bank] : [])),
   } satisfies RecallResult;
@@ -332,7 +494,7 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     const now = yield* Clock.currentTimeMillis;
     const groups: MemoryMatch[][] = [];
     const unavailable: string[] = [];
-    for (const { bank, matches } of results) {
+    for (const { bank, matches, sourceFacts } of results) {
       const label = labeled.get(bank);
       if (label === undefined) continue;
       if (matches === undefined) {
@@ -341,13 +503,28 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
       }
       groups.push(
         matches.map((match) => {
-          const stale = staleness({ text: match.text, said: match.mentioned_at }, now);
+          const resolvedExpiry = resolveMatchExpiry(match, sourceFacts, {
+            memory: label.memory,
+            bot: label.bot,
+          });
+          const stalenessInput = {
+            text: match.text,
+            said: match.mentioned_at,
+            ...(resolvedExpiry === undefined ? {} : { expiresAtMs: resolvedExpiry }),
+          };
+          const stale = staleness(stalenessInput, now);
+          const expiresAt = stalenessDeadlineMs(stalenessInput);
           return {
             engine: "hindsight" as const,
             memory: label.memory,
             ...(label.bot === undefined ? {} : { bot: label.bot }),
             text: match.text,
             ...(stale === undefined ? {} : { stale }),
+            ...(stale === undefined && expiresAt !== undefined && expiresAt > now
+              ? { expiresAt }
+              : stale === undefined && resolvedExpiry === null
+                ? { expiresAt: null }
+                : {}),
           };
         }),
       );
@@ -415,7 +592,7 @@ function documentKeyBytes(bank: string, content: string) {
   return new TextEncoder().encode(JSON.stringify([bank, content]));
 }
 
-const hindsightDocumentId = (bank: string, content: string) =>
+export const hindsightDocumentId = (bank: string, content: string) =>
   Digest.Digest.use((digest) =>
     digest.digestHex(Digest.sha256, documentKeyBytes(bank, content)),
   ).pipe(Effect.provide(Digest.layerWebCrypto));
@@ -432,13 +609,22 @@ export const retain = Effect.fn("Hindsight.retain")(function* (
   bank: string,
   content: string,
   saveDocumentId?: string,
+  until?: string,
 ) {
   const documentId = saveDocumentId ?? (yield* hindsightDocumentId(bank, content));
   const response = yield* post(
     config,
     bank,
     false,
-    { items: [{ content, document_id: documentId }] },
+    {
+      items: [
+        {
+          content,
+          document_id: documentId,
+          ...(until === undefined ? {} : { metadata: { nuko_until: until } }),
+        },
+      ],
+    },
     30_000,
   );
   if (!isRetainResponse(response) || response.bank_id !== bank) {

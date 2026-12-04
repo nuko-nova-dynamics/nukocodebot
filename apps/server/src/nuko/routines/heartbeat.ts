@@ -1,5 +1,7 @@
 import {
   type ModelSelection,
+  type NukoBotGoal,
+  nukoOpenBotGoals,
   type NukoOpenWorkItem,
   ROUTINE_NEEDS_JULIO_NOW,
   ROUTINE_NOTHING_TO_REPORT,
@@ -25,6 +27,8 @@ import { openPullRequests, type OpenPullRequest } from "../pullRequests/github.t
 // Each line of the snapshot is cut here, so one long title cannot crowd out the rest.
 const LINE_MAX_CHARS = 200;
 const OPEN_WORK_MAX_LINES = 15;
+const GOALS_MAX_LINES = 10;
+const GOAL_STALE_DAYS = 7;
 const PULL_REQUEST_MAX_LINES = 10;
 
 const oneLine = (text: string) => {
@@ -34,12 +38,17 @@ const oneLine = (text: string) => {
 
 export interface HeartbeatSnapshot {
   readonly at: string;
+  /** Local calendar day (YYYY-MM-DD) used for overdue checks; defaults to the server's local zone. */
+  readonly today?: string;
   readonly openWork: ReadonlyArray<NukoOpenWorkItem>;
   readonly openWorkHidden: number;
+  /** The Bot's open standing goals, ordered by priority and due date. */
+  readonly goals?: ReadonlyArray<NukoBotGoal>;
   readonly projects: ReadonlyArray<string>;
   readonly routines: ReadonlyArray<{
     readonly title: string;
     readonly result: { readonly kind: string; readonly text: string; readonly at: string } | null;
+    readonly consecutiveFailures?: number | undefined;
   }>;
   readonly lastHeartbeat: {
     readonly kind: string;
@@ -98,6 +107,58 @@ const openWorkLine = (item: NukoOpenWorkItem) => {
   return `  - "${oneLine(item.title)}" (${flags.join(", ")}; since ${item.changedAt}; threadId ${item.threadId}${where})`;
 };
 
+const localDayFor = (iso: string): string => {
+  const zoned = DateTime.makeZoned(iso, { timeZone: DateTime.zoneMakeLocal() });
+  return Option.isSome(zoned) ? DateTime.formatIsoDate(zoned.value) : iso.slice(0, 10);
+};
+
+const goalLines = (snapshot: HeartbeatSnapshot): ReadonlyArray<string> => {
+  const goals = snapshot.goals ?? [];
+  if (goals.length === 0) return [];
+  const nowMs = Date.parse(snapshot.at);
+  const today = snapshot.today ?? localDayFor(snapshot.at);
+  const scored = goals.map((goal, index) => {
+    const changedMs = Date.parse(goal.changedAt);
+    const ageDays =
+      Number.isFinite(nowMs) && Number.isFinite(changedMs)
+        ? Math.floor((nowMs - changedMs) / 86_400_000)
+        : 0;
+    const overdue = goal.due !== undefined && goal.due < today;
+    const stale = ageDays >= GOAL_STALE_DAYS;
+    const tier = overdue ? 0 : stale ? 1 : 2;
+    return { goal, index, ageDays, overdue, stale, tier };
+  });
+  // Rank overdue and stale goals ahead of the display cap so future high-priority goals cannot hide them.
+  scored.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.overdue && b.overdue && a.goal.due !== b.goal.due) {
+      return (a.goal.due ?? "").localeCompare(b.goal.due ?? "");
+    }
+    if (a.stale && b.stale && a.ageDays !== b.ageDays) return b.ageDays - a.ageDays;
+    return a.index - b.index;
+  });
+  const shown = scored.slice(0, GOALS_MAX_LINES);
+  const hidden = scored.length - shown.length;
+  return [
+    [
+      "- Standing goals (open):",
+      ...shown.map(({ goal, ageDays, overdue, stale }) => {
+        const flags = [
+          goal.priority === "high" ? "high priority" : undefined,
+          goal.due === undefined
+            ? undefined
+            : overdue
+              ? `overdue, due ${goal.due}`
+              : `due ${goal.due}`,
+          stale ? `no update in ${ageDays} days` : undefined,
+        ].filter((flag): flag is string => flag !== undefined);
+        return `  - "${oneLine(goal.text)}"${flags.length === 0 ? "" : ` (${flags.join("; ")})`}`;
+      }),
+      ...(hidden > 0 ? [`  - and ${hidden} more`] : []),
+    ].join("\n"),
+  ];
+};
+
 const resultLine = (result: {
   readonly kind: string;
   readonly text: string;
@@ -129,14 +190,18 @@ export const heartbeatRunText = (snapshot: HeartbeatSnapshot): string => {
     ...(snapshot.projects.length === 0
       ? []
       : [`- Projects the Bot looks after: ${snapshot.projects.join("; ")}.`]),
+    ...goalLines(snapshot),
     snapshot.routines.length === 0
       ? "- Other routines: none."
       : [
           "- Other routines, last result:",
-          ...snapshot.routines.map(
-            (routine) =>
-              `  - "${oneLine(routine.title)}": ${routine.result === null ? "no run yet" : resultLine(routine.result)}`,
-          ),
+          ...snapshot.routines.map((routine) => {
+            const streak =
+              (routine.consecutiveFailures ?? 0) >= 2
+                ? ` (${routine.consecutiveFailures} identical failures in a row)`
+                : "";
+            return `  - "${oneLine(routine.title)}": ${routine.result === null ? "no run yet" : resultLine(routine.result)}${streak}`;
+          }),
         ].join("\n"),
     ...(snapshot.nuko === null || snapshot.nuko.length === 0
       ? []
@@ -199,9 +264,10 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
     last_result_at: string | null;
     last_result_started_at: string | null;
     last_result_thread_id: string | null;
+    consecutive_failures: number;
   }>`
     SELECT r.task_id, t.title, r.last_result_kind, r.last_result_text, r.last_result_at,
-      r.last_result_started_at, r.last_result_thread_id
+      r.last_result_started_at, r.last_result_thread_id, r.consecutive_failures
     FROM nuko_routines AS r JOIN scheduled_tasks AS t ON t.task_id = r.task_id
     WHERE r.bot_thread_id = ${input.botThreadId} AND r.disabled_reason IS NULL
     ORDER BY t.title
@@ -235,11 +301,14 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
       : null;
   // A catch-up failure that is not new is not new as the catch-up routine's result either.
   const hiddenRuns = maintenance?.hiddenRuns ?? new Set<string>();
+  const at = DateTime.formatIso(yield* DateTime.now);
   const snapshot: HeartbeatSnapshot = {
-    at: DateTime.formatIso(yield* DateTime.now),
+    at,
+    today: localDayFor(at),
     // The config also carries recently closed items for the Bot's panel; none is owed a report.
     openWork: (config?.openWork ?? []).filter((item) => item.state !== "closed"),
     openWorkHidden: config?.openWorkHidden ?? 0,
+    goals: nukoOpenBotGoals(config?.goals),
     projects,
     routines: rows
       .filter(
@@ -247,7 +316,11 @@ const heartbeatSnapshot = Effect.fn("Heartbeat.snapshot")(function* (input: {
           row.task_id !== input.taskId &&
           (row.last_result_thread_id === null || !hiddenRuns.has(row.last_result_thread_id)),
       )
-      .map((row) => ({ title: row.title, result: result(row) })),
+      .map((row) => ({
+        title: row.title,
+        result: result(row),
+        ...(row.consecutive_failures >= 2 ? { consecutiveFailures: row.consecutive_failures } : {}),
+      })),
     lastHeartbeat: own === undefined ? null : result(own),
     nuko: maintenance?.lines ?? null,
     // The chief watches every repository Julio works in, so only its heartbeat reads them.

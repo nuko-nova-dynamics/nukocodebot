@@ -16,6 +16,9 @@ import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
 import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
+import { nukoToolsRefusalTeller } from "../nuko/botTools/deferred.ts"; // nuko:
+import { nukoPlaceAdd } from "../nuko/botTools/place.ts"; // nuko:
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts"; // nuko:
 import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts"; // nuko:
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import * as BotService from "./BotService.ts";
@@ -71,12 +74,24 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const nukoHomeMoves = yield* nukoFollowHomeMoves(projections, engine.dispatch); // nuko: a moved home ends sessions
+  // nuko: optional, so tests built without it still wake Bots.
+  const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService);
+  // nuko: a moved home ends sessions; a waiting tool change is placed again before it saves, and
+  // the Bot that asked hears when it is refused.
+  const nukoHomeMoves = yield* nukoFollowHomeMoves(projections, engine.dispatch, {
+    tell: nukoToolsRefusalTeller(yield* ThreadManagementService.ThreadManagementService),
+    place: (threadId, given, home, saved) => {
+      const placed = nukoPlaceAdd({ threadId, saved }, given, home).pipe(
+        Effect.catch((error) => Effect.succeed(error.message)),
+      );
+      return Option.isNone(nukoBotTools)
+        ? placed
+        : placed.pipe(Effect.provideService(NukoBotToolsService, nukoBotTools.value));
+    },
+  });
   const nukoProgress = makeNukoBotProgress(engine, projections); // nuko:
   // nuko: what each Bot owes Julio. Optional, so tests built without it still wake Bots.
   const nukoOpenWork = yield* Effect.serviceOption(NukoOpenWork.OpenWork);
-  // nuko: optional too, for the same tests.
-  const nukoBotTools = yield* Effect.serviceOption(NukoBotToolsService);
   const nukoOpenWorkOn = (
     run: (service: NukoOpenWork.OpenWork["Service"]) => Effect.Effect<void>,
   ) => Option.match(nukoOpenWork, { onNone: () => Effect.void, onSome: run });

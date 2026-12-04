@@ -39,7 +39,12 @@ import {
 } from "./sidebarLayout.ts";
 import * as BotMemory from "../memory/BotMemory.ts";
 import { configuredSettings, type MemorySettings } from "../memory/config.ts";
-import type { EngineName, ForgetResult } from "../memory/engines.ts";
+import {
+  type EngineName,
+  type ForgetResult,
+  invalidateTurnRecallCache,
+} from "../memory/engines.ts";
+import { removeMemoryExpiryBySaveId } from "../memory/expiries.ts";
 import {
   decideProposalRow,
   ensureBotChatTables,
@@ -490,6 +495,12 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       kept,
     };
     yield* updateSave(sql, row.save_id, next).pipe(Effect.mapError(unreadable));
+    if (results.some(({ result }) => result.removed)) {
+      invalidateTurnRecallCache(saved.bot, saved.memory);
+    }
+    if (next.status === "removed") {
+      yield* removeMemoryExpiryBySaveId(row.save_id).pipe(Effect.ignoreCause({ log: true }));
+    }
     yield* notify(input.threadId);
     return next;
   });

@@ -748,9 +748,9 @@ const make = Effect.gen(function* () {
                       { states: ["needsInput"], round: row.round },
                       "running",
                       at,
+                      { touchActivity: true },
                     )
                   : false;
-          if (moved && event.type === "thread.input_resolved") yield* store.touch(row.id, at);
           if (moved) touched.add(row.bot_thread_id);
         }
       }
@@ -780,7 +780,7 @@ const make = Effect.gen(function* () {
         input.waitingForInput && row.state === "running"
           ? yield* store.transition(row.id, expect, "needsInput", at)
           : !input.waitingForInput && row.state === "needsInput"
-            ? yield* store.transition(row.id, expect, "running", at)
+            ? yield* store.transition(row.id, expect, "running", at, { touchActivity: true })
             : false;
       if (moved || (title !== "" && title !== row.title)) yield* changed([input.botThreadId]);
     },

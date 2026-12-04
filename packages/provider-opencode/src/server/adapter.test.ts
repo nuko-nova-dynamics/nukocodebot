@@ -227,6 +227,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
     readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
     readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnInput["message"]["attachments"];
+    readonly nukoSessionInstructions?: string;
   } = {},
 ) {
   const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
@@ -324,6 +325,9 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
       },
       modelSelection: { ...modelSelection, model: continuation?.model ?? modelSelection.model },
       runtimePolicy: turnPolicy,
+      ...(turnSettings.nukoSessionInstructions === undefined
+        ? {}
+        : { nukoSessionInstructions: turnSettings.nukoSessionInstructions }),
     });
   return {
     ...trackProviderTurns(runtime),
@@ -3517,6 +3521,43 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(items[3]?.toolName, "ambiguous_server_edit_document");
       assert.isUndefined(items[3]?.toolSource);
       assert.equal(statusReads, 1);
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
+  // nuko: session.command takes no system prompt, so a Bot's rules ride its arguments.
+  it.effect("adds a Bot's rules to a native command's arguments", () =>
+    Effect.gen(function* () {
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const calls = yield* Queue.unbounded<{ command: string; arguments: string }>();
+      const sessionId = "native-command-bot";
+      const harness = yield* makeOpenCodeRuntimeHarness(
+        "native-command-bot",
+        sessionId,
+        {
+          event: {
+            subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+              const events = asyncEventStream();
+              options.signal?.addEventListener("abort", () => events.close(), { once: true });
+              return { stream: events.stream };
+            },
+          },
+          command: { list: async () => ({ data: [{ name: "triage" }] }) },
+          session: {
+            create: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
+            command: async (input: { command: string; arguments: string }) => {
+              Queue.offerUnsafe(calls, input);
+              return new Promise(() => {});
+            },
+            promptAsync: async () => ({ data: true }),
+          },
+        },
+        {},
+        { nukoSessionInstructions: rules },
+      );
+      yield* harness.startTurn("/triage inbox").pipe(Effect.forkScoped);
+      const call = yield* Queue.take(calls);
+      assert.equal(call.command, "triage");
+      assert.equal(call.arguments, `inbox\n\n${rules}`);
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 

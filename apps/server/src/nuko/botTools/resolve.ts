@@ -75,6 +75,8 @@ export interface NukoToolInventory {
   readonly machineServers: ReadonlyArray<string>;
   /** MCP servers only other providers' configs on this machine define; Nuko adds them. */
   readonly otherMachineServers: ReadonlyMap<string, NukoOtherServer>;
+  /** Sources here that are there but can't be read, so they may hold any name of their kind. */
+  readonly unreadable?: ReadonlyArray<NukoUnreadableSource> | undefined;
   /** Nuko's own MCP settings, secrets filled in. */
   readonly nukoServers: Readonly<Record<string, McpServerConfig>>;
   /** Keyed by `environmentId/projectId`. Absent: not on this machine. Null: gone or unreadable. */
@@ -89,8 +91,18 @@ export interface NukoToolInventory {
   readonly disabledSkills?: ReadonlyArray<string> | undefined;
 }
 
+/** A source of skills or of servers that Nuko could not read here, and what it could not read. */
+export interface NukoUnreadableSource {
+  readonly kind: "skill" | "mcpServer";
+  readonly from: NukoBotToolSource;
+  /** As the user finds it: a file or folder, a project, or Nuko's settings. */
+  readonly what: string;
+}
+
 /** A provider's report on one of a Bot's servers, kept until it connects or the user tries again. */
 export interface NukoServerReport {
+  /** The pick it is about, so a pick moved to a same-named server elsewhere starts afresh. */
+  readonly from?: NukoBotToolSource | undefined;
   readonly status: "failed" | "needsSignIn";
   readonly error?: string | undefined;
   /** Failed starts in a row; at `NUKO_SERVER_FAILED_STARTS_MAX` the server is left out. */
@@ -154,6 +166,16 @@ export const nukoProjectKey = (project: {
   readonly projectId: string;
 }) => `${project.environmentId}/${project.projectId}`;
 
+/** Link folder key matching case-insensitive, Unicode-normalizing disks (macOS). */
+export const nukoSkillLinkFolderKey = (folder: string) =>
+  folder.normalize("NFC").toLowerCase().normalize("NFC");
+
+/** Key for a provider server report scoped to a specific source. */
+export const nukoServerReportKey = (name: string, from: NukoBotToolSource | undefined): string =>
+  from === undefined
+    ? name
+    : `${name}\0${from.kind === "project" ? `project:${from.project.environmentId}/${from.project.projectId}` : from.kind}`;
+
 const isServerName = Schema.is(McpServerName);
 
 /**
@@ -179,6 +201,9 @@ const LOADS_SESSION_MCP_SERVERS = new Set([
  * folders only from config, which its shared service would give every session, so Nuko carries.
  */
 const LOADS_ADDED_SKILL_FOLDERS = new Set(["claudeAgent"]);
+
+export const nukoLoadsAddedSkillFolders = (driver: string | null): boolean =>
+  driver !== null && LOADS_ADDED_SKILL_FOLDERS.has(driver);
 
 /**
  * Providers that run a personal skill over a project's of the same name: "personal over project"
@@ -336,7 +361,8 @@ export function nukoResolveBotTools(
       );
       return;
     }
-    if (skillLinks.some((link) => link.folder === skill.folder)) {
+    const folderKey = nukoSkillLinkFolderKey(skill.folder);
+    if (skillLinks.some((link) => nukoSkillLinkFolderKey(link.folder) === folderKey)) {
       missing(
         "skill",
         ref,
@@ -741,6 +767,74 @@ export function nukoHomeSkillClash(
 }
 
 /**
+ * Why a save can't land `after`'s skills with `homeSkills`: either a new pick shares a home
+ * skill's name, or on a provider that links skill folders (`--add-dir`), the picks displace a
+ * working non-native home skill's normalized link folder.
+ */
+export function nukoHomeSkillLinkClash(input: {
+  readonly driver: string | null;
+  readonly homeSkills: ReadonlyArray<NukoFoundSkill>;
+  readonly projectSkills: ReadonlyMap<string, ReadonlyArray<NukoFoundSkill>>;
+  readonly nativeMachineSkills?: ReadonlyArray<string> | undefined;
+  readonly otherMachineSkills?: ReadonlyArray<NukoFoundSkill> | undefined;
+  readonly before: NukoBotTools | null | undefined;
+  readonly after: NukoBotTools | null | undefined;
+}): string | null {
+  const nameClash = nukoHomeSkillClash(
+    input.homeSkills.map((skill) => skill.name),
+    input.before,
+    input.after,
+  );
+  if (nameClash !== null) return nameClash;
+  if (!nukoLoadsAddedSkillFolders(input.driver)) return null;
+  const nativeFolders = NATIVE_PROJECT_SKILL_FOLDERS[input.driver ?? ""] ?? [];
+  const isNative = (skill: NukoFoundSkill) =>
+    nativeFolders.some((folder) => skill.path.replaceAll("\\", "/").includes(`/${folder}/skills/`));
+  const nativeMachine = new Set(
+    (input.nativeMachineSkills ?? []).map((name) => name.toLowerCase()),
+  );
+  const homeNames = new Set(input.homeSkills.map((skill) => skill.name.toLowerCase()));
+  const linkedFoldersOf = (picks: ReadonlyArray<NukoBotToolRef> | undefined) => {
+    const used = new Set<string>();
+    for (const ref of picks ?? []) {
+      const lower = ref.name.toLowerCase();
+      if (ref.from.kind === "machine") {
+        if (nativeMachine.has(lower)) continue;
+        if (homeNames.has(lower)) continue;
+        const other = (input.otherMachineSkills ?? []).find(
+          (skill) => skill.name.toLowerCase() === lower,
+        );
+        if (other !== undefined) used.add(nukoSkillLinkFolderKey(other.folder));
+        continue;
+      }
+      if (ref.from.kind !== "project") continue;
+      if (homeNames.has(lower)) continue;
+      const skills = input.projectSkills.get(ref.from.project.projectId);
+      if (skills === undefined) continue;
+      const candidates = skills.filter((candidate) => candidate.name === ref.name);
+      const skill = candidates.find(isNative) ?? candidates[0];
+      if (skill !== undefined) used.add(nukoSkillLinkFolderKey(skill.folder));
+    }
+    return used;
+  };
+  const beforeFolders = linkedFoldersOf(input.before?.skills);
+  const afterFolders = linkedFoldersOf(input.after?.skills);
+  const seen = new Set<string>();
+  for (const skill of input.homeSkills) {
+    const lower = skill.name.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    if (input.homeSkills.some((other) => other.name === skill.name && isNative(other))) continue;
+    if (PERSONAL_SKILLS_WIN.has(input.driver ?? "") && nativeMachine.has(lower)) continue;
+    const key = nukoSkillLinkFolderKey(skill.folder);
+    if (!beforeFolders.has(key) && afterFolders.has(key)) {
+      return `Adding these names would stop the home project's skill ${skill.name} from loading. Another picked skill already uses the folder name ${skill.folder}. Leave out the name that clashes with it.`;
+    }
+  }
+  return null;
+}
+
+/**
  * A name the user can act on: one of the Bot's own that is not ready. A home project skill that
  * can't come along is shown on the page, but only the project changes it.
  */
@@ -792,8 +886,20 @@ export function nukoApplyServerReports(
   const announce: NukoBotToolCheck[] = [];
   const provider = PROVIDER_NAMES[driver ?? ""] ?? "this provider";
   const out = checks.map((check) => {
+    const named =
+      check.kind === "mcpServer" && check.status === "ready"
+        ? (reports?.get(nukoServerReportKey(check.name, check.from)) ?? reports?.get(check.name))
+        : undefined;
+    // A report about a same-named server from another source says nothing about this one.
     const report =
-      check.kind === "mcpServer" && check.status === "ready" ? reports?.get(check.name) : undefined;
+      named?.from === undefined ||
+      check.from === undefined ||
+      nukoSameToolRef(
+        { name: check.name, from: named.from },
+        { name: check.name, from: check.from },
+      )
+        ? named
+        : undefined;
     if (report === undefined) {
       if (nukoNeedsYou(check)) announce.push(check);
       return check;
@@ -1027,6 +1133,198 @@ export function nukoBotToolChoices(inventory: NukoToolInventory): {
   const byName = (left: NukoBotToolChoice, right: NukoBotToolChoice) =>
     left.name.localeCompare(right.name);
   return { skills: skills.toSorted(byName), mcpServers: mcpServers.toSorted(byName) };
+}
+
+export interface NukoPlacedBotTools {
+  readonly tools: NukoBotTools;
+  /** Names found only under a source other than the one given, and saved from there. */
+  readonly moved: ReadonlyArray<{
+    readonly kind: "skill" | "mcpServer";
+    readonly name: string;
+    readonly from: NukoBotToolSource;
+    /** Where it was not and where it is, without what was done about it. */
+    readonly where: string;
+    readonly note: string;
+  }>;
+  /**
+   * Why some names can't be placed: more than one other source has one, with each candidate, or a
+   * source that may have it can't be read. Null when every name is placed; nothing saves otherwise.
+   */
+  readonly refusal: string | null;
+  /** Names no source here has, kept under the source given; they show as missing once saved. */
+  readonly nowhere: NukoBotTools;
+}
+
+/**
+ * Each skill or server name that is not under the source it was given, moved to the one other
+ * source on this machine that has it: machine, Nuko's settings, or a project the inventory read.
+ * A name under several other sources, or one that a source Nuko can't read may hold, is not
+ * placed, and `refusal` says why.
+ */
+export function nukoPlaceBotTools(
+  tools: NukoBotTools,
+  inventory: NukoToolInventory,
+  /** The Bot's names as saved, which share skill folder names with its home project's skills. */
+  saved?: NukoBotTools,
+): NukoPlacedBotTools {
+  const moved: Array<NukoPlacedBotTools["moved"][number]> = [];
+  const refusals: string[] = [];
+  const nowhere = { skills: [] as NukoBotToolRef[], mcpServers: [] as NukoBotToolRef[] };
+  const homeFrom =
+    inventory.homeProjectId === undefined
+      ? undefined
+      : ({
+          kind: "project",
+          project: { environmentId: inventory.environmentId, projectId: inventory.homeProjectId },
+        } as NukoBotToolSource);
+  // Skills found only in the home project, left to it rather than saved as picks.
+  const leftToHome: string[] = [];
+  const projects = [...inventory.projects].flatMap(([key, project]) => {
+    if (project == null) return [];
+    const [environmentId, projectId] = splitKey(key);
+    if (environmentId !== inventory.environmentId) return [];
+    const from = { kind: "project", project: { environmentId, projectId } } as NukoBotToolSource;
+    return [{ from, project }];
+  });
+  const projectOf = (from: NukoBotToolSource) =>
+    from.kind === "project" ? inventory.projects.get(nukoProjectKey(from.project)) : undefined;
+  const labelOf = (from: NukoBotToolSource) => {
+    const project = projectOf(from);
+    return from.kind === "project" && project != null
+      ? `project ${project.title} (projectId ${from.project.projectId})`
+      : sourceLabel(from, project);
+  };
+  const place = (
+    kind: "skill" | "mcpServer",
+    refs: ReadonlyArray<NukoBotToolRef> | undefined,
+  ): ReadonlyArray<NukoBotToolRef> | undefined => {
+    if (refs === undefined) return undefined;
+    const sources = (name: string): NukoBotToolSource[] => {
+      const lower = name.toLowerCase();
+      if (kind === "skill")
+        return [
+          ...([...inventory.machineSkills, ...inventory.otherMachineSkills].some(
+            (skill) => skill.name.toLowerCase() === lower,
+          )
+            ? [{ kind: "machine" } as const]
+            : []),
+          ...projects
+            .filter(({ project }) => project.skills.some((skill) => skill.name === name))
+            .map(({ from }) => from),
+        ];
+      return [
+        ...(inventory.machineServers.includes(name) || inventory.otherMachineServers.has(name)
+          ? [{ kind: "machine" } as const]
+          : []),
+        ...(Object.hasOwn(inventory.nukoServers, name) ? [{ kind: "nuko" } as const] : []),
+        ...projects.filter(({ project }) => project.servers.has(name)).map(({ from }) => from),
+      ];
+    };
+    const what = kind === "skill" ? "skill" : "MCP server";
+    // Any of these may hold a name no lookup sees, so a name missing from its source stays unplaced.
+    const unreadable = (inventory.unreadable ?? [])
+      .filter((source) => source.kind === kind)
+      .map((source) => source.what);
+    const out: NukoBotToolRef[] = [];
+    for (const ref of refs) {
+      const found = sources(ref.name);
+      const sameSource = (from: NukoBotToolSource) =>
+        nukoSameToolRef({ name: ref.name, from }, ref);
+      let placed = ref;
+      if (!found.some(sameSource)) {
+        const offMachine =
+          ref.from.kind === "project" &&
+          (ref.from.project.environmentId !== inventory.environmentId ||
+            !inventory.projects.has(nukoProjectKey(ref.from.project)));
+        const blockers = [
+          ...(offMachine ? [`${labelOf(ref.from)}, which is not on this machine`] : []),
+          ...unreadable,
+        ];
+        if (blockers.length > 0) {
+          refusals.push(
+            `Nuko can't tell where the ${what} ${ref.name} is: it is not in ${labelOf(ref.from)} as far as Nuko can read, and Nuko can't read ${blockers.join("; ")}, which may have it. Fix ${blockers.length === 1 ? "that" : "those"} and add it again.`,
+          );
+        } else if (found.length === 1) {
+          placed = { name: ref.name, from: found[0]! };
+          if (
+            kind === "skill" &&
+            homeFrom !== undefined &&
+            nukoSameToolRef(placed, { name: ref.name, from: homeFrom })
+          )
+            leftToHome.push(ref.name);
+          const where = `It is not in ${labelOf(ref.from)}; it is in ${labelOf(placed.from)}`;
+          moved.push({
+            kind,
+            name: ref.name,
+            from: placed.from,
+            where,
+            note: `${where}, so it is saved from there.`,
+          });
+        } else if (found.length > 1) {
+          refusals.push(
+            `The ${what} ${ref.name} is not in ${labelOf(ref.from)}, and more than one other place has it: ${found.map(labelOf).join("; ")}. Name the one you mean with from (and projectId for a project).`,
+          );
+        } else if (
+          ref.from.kind === "project" &&
+          inventory.projects.get(nukoProjectKey(ref.from.project)) === null
+        ) {
+          // Not unreadable (that blocks above), so the project itself is gone from this machine.
+          refusals.push(
+            `The ${what} ${ref.name} is named from projectId ${ref.from.project.projectId}, which is no longer on this machine, and no other place here has it. Name the place that has it, or leave it out.`,
+          );
+        } else {
+          nowhere[kind === "skill" ? "skills" : "mcpServers"].push(ref);
+        }
+      }
+      if (!out.some((listed) => nukoSameToolRef(listed, placed))) out.push(placed);
+    }
+    return out;
+  };
+  const skills = place("skill", tools.skills);
+  const mcpServers = place("mcpServer", tools.mcpServers);
+  if (homeFrom !== undefined && (skills ?? []).length > 0) {
+    // The home's skills load only when no pick takes their name or link folder, so compare how
+    // they load with the Bot's skills as saved and as they will be.
+    const homeChecks = (picks: ReadonlyArray<NukoBotToolRef>) =>
+      nukoResolveBotTools({ skills: picks }, inventory).checks.filter(
+        (check) => check.homeProject === true && check.kind === "skill",
+      );
+    const same = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
+    const before = homeChecks(saved?.skills ?? []);
+    const added = (skills ?? []).filter((ref) => !leftToHome.some((name) => same(name, ref.name)));
+    const after = homeChecks([
+      ...(saved?.skills ?? []).filter((ref) => !added.some((one) => nukoSameToolRef(one, ref))),
+      ...added,
+    ]);
+    const now = (name: string) => after.find((check) => same(check.name, name));
+    for (const name of leftToHome)
+      if (now(name)?.status !== "ready")
+        refusals.push(
+          `The skill ${name} is only in ${labelOf(homeFrom)}, this Bot's home project, and the Bot would not get it from there.${now(name) === undefined ? "" : ` ${now(name)!.detail}`} Otherwise leave it out.`,
+        );
+    for (const check of before)
+      if (
+        check.status === "ready" &&
+        now(check.name)?.status !== "ready" &&
+        !leftToHome.some((name) => same(name, check.name))
+      )
+        refusals.push(
+          `Adding these names would stop the home project's skill ${check.name} from loading.${now(check.name) === undefined ? "" : ` ${now(check.name)!.detail}`} Leave out the name that clashes with it.`,
+        );
+  }
+  return {
+    tools: {
+      ...tools,
+      ...(skills === undefined ? {} : { skills }),
+      ...(mcpServers === undefined ? {} : { mcpServers }),
+    },
+    moved,
+    refusal: refusals.length === 0 ? null : refusals.join("\n"),
+    nowhere: {
+      ...(nowhere.skills.length === 0 ? {} : { skills: nowhere.skills }),
+      ...(nowhere.mcpServers.length === 0 ? {} : { mcpServers: nowhere.mcpServers }),
+    },
+  };
 }
 
 /**

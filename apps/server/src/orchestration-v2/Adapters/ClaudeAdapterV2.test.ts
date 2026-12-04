@@ -2752,6 +2752,94 @@ describe("ClaudeAdapterV2 resumeThread", () => {
 });
 
 describe("ClaudeAdapterV2 resume compaction", () => {
+  // nuko: a Bot's rules live in the system prompt, so a query reopened on a compacted session
+  // still has them.
+  it.effect("opens a resumed Bot session with its rules in the system prompt", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const opened: Array<ClaudeAdapterV2.ClaudeAgentSdkQueryOptions> = [];
+      const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+        instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
+        settings: DEFAULT_CLAUDE_SETTINGS,
+        environment: {},
+        attachmentsDir: yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-rules-" }),
+        fileSystem,
+        path: yield* Path.Path,
+        random: yield* SecureRandom.SecureRandom,
+        idAllocator: yield* IdAllocator.IdAllocatorV2,
+        queryRunner: {
+          allocateSessionId: Effect.succeed("native-thread-claude-rules"),
+          open: (input) =>
+            Effect.sync(() => {
+              opened.push(input.options);
+              return {
+                messages: Stream.never,
+                offer: () => Effect.void,
+                setModel: () => Effect.void,
+                applyFlagSettings: () => Effect.void,
+                setPermissionMode: () => Effect.void,
+                renameSession: () => Effect.void,
+                backgroundTasks: () => Effect.succeed(false),
+                mcpServerStatus: Effect.succeed([]),
+                readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                listPermissionRules: Effect.die("unexpected permission rules read"),
+                stopTask: () => Effect.void,
+                interrupt: Effect.void,
+                close: Effect.void,
+              };
+            }),
+          forkSession: () => Effect.die("unused"),
+          subagentLaunchToolUseId: () => Effect.succeed(null),
+          subagentModel: () => Effect.succeed(null),
+          assertComplete: Effect.void,
+        },
+      });
+      const threadId = ThreadId.make("thread-claude-rules");
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-claude-rules"),
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+      });
+      yield* runtime.startTurn({
+        ...makeClaudeTestTurnInput({
+          threadId,
+          providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-rules"),
+          text: "Check the inbox.",
+          attachments: [],
+        }),
+        nativeThreadHasTurns: true,
+        nukoSessionInstructions: rules,
+      });
+      const options = opened[0];
+      if (options === undefined) return assert.fail("Claude was never opened.");
+      assert.equal(options.resume, "native-thread-claude-rules");
+      assert.include((options.systemPrompt as { readonly append?: string }).append ?? "", rules);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("resolves and cancels the SDK resume dialog through structured runtime input", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -13776,6 +13864,75 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           ),
         ),
       ),
+  );
+
+  // nuko: /compact summarizes the live query's messages, not its system prompt, so a Bot's rules
+  // outlast it without a copy in any user message.
+  it.effect("keeps a Bot's rules in the live query's system prompt across /compact", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const turn = (ordinal: number, text: string) => ({
+        ...makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make(`claude-bot-rules-${ordinal}`),
+          text,
+          attachments: [],
+          providerTurnOrdinal: ordinal,
+        }),
+        nukoSessionInstructions: rules,
+      });
+      const finish = (ordinal: number) =>
+        harness
+          .offerAndWait(
+            makeResultFrame({
+              uuid: `00000000-0000-4000-8000-00000000030${ordinal}`,
+              result: "Done.",
+            }),
+          )
+          .pipe(Effect.andThen(Queue.take(harness.terminalReceipts)));
+      const compact = harness.runtime.compactThread;
+      if (compact === undefined) return assert.fail("Claude must support /compact.");
+
+      yield* harness.runtime.startTurn(turn(1, "Check the inbox."));
+      yield* finish(1);
+      yield* compact(turn(2, "Compact."));
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "system",
+          subtype: "compact_boundary",
+          compact_metadata: { trigger: "manual", pre_tokens: 90_000, post_tokens: 4_000 },
+          uuid: "00000000-0000-4000-8000-000000000310",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      yield* finish(2);
+      yield* harness.runtime.startTurn(turn(3, "And the calendar."));
+      yield* finish(3);
+
+      assert.equal(harness.processQueues.length, 1, "the live query was never reopened");
+      const append = (harness.getOpenedOptions()?.systemPrompt as { readonly append?: string })
+        ?.append;
+      assert.include(append ?? "", rules);
+      assert.lengthOf(harness.offeredMessages, 3);
+      assert.equal(harness.offeredMessages[1]?.message.content, "/compact");
+      for (const offered of harness.offeredMessages)
+        assert.notInclude(JSON.stringify(offered.message.content), "Nuko Bot rules");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
   );
 
   it.effect("shows automatic compaction before its boundary and completes the same item", () =>

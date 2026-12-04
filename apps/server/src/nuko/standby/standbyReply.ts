@@ -1,4 +1,5 @@
 import { CommandId, type ServerProvider, type StandbyExchange, ThreadId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -132,15 +133,21 @@ export const generateStandbyReply = Effect.fn("StandbyChat.generateReply")(
       assigned?.own === copy.banks.own &&
       assigned.shared === copy.banks.shared &&
       copy.banks.archives.every((bank) => assigned.archives.includes(bank))
-        ? yield* recallBanks(configuredMemory, bankIds, text.slice(0, 4000), 250, 8_000)
+        ? yield* recallBanks(configuredMemory, bankIds, text.slice(0, 4000), 250, 8_000, {
+            bot: copy.botThreadId,
+            sharedBank: copy.banks.shared,
+            archiveBanks: new Set(copy.banks.archives),
+          })
         : { matches: [], unavailableBanks: bankIds };
     const memoryUnavailable = recalled.unavailableBanks.length > 0;
+    const nowMs = yield* Clock.currentTimeMillis;
     const prompt = standbyReplyPrompt(
       { ...copy, summary: copy.summary.text },
       past,
       text,
       recalled.matches,
       memoryUnavailable,
+      nowMs,
     );
     const { summary } = yield* generation
       .generateStandbySummary({

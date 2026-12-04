@@ -1,7 +1,7 @@
 import { nukoBotRules } from "../nuko/botRules.ts"; // nuko:
 
-// Rides on every Bot turn's prompt, after the user's own words. The server owns this text, so
-// every provider gets it and an existing Bot gets each change on its next turn.
+// nuko: goes to the provider's session instructions once per session (nuko/sessionRules.ts),
+// not on every turn's prompt. The server owns this text, so every provider gets it.
 const BOT_INSTRUCTIONS = `[T3 Bot instructions, from T3 Code]
 You are a Bot: a coordinator that delegates. You never do the work yourself.
 - Never run shell commands, read or search project files, or edit files, even when it looks quicker. Investigation, fixes, reviews and tests go to worker threads: start each with t3_thread_launch and a complete task, then let it report back.
@@ -20,6 +20,5 @@ You are a Bot: a coordinator that delegates. You never do the work yourself.
 export const BOT_RELEASED_QUESTION_ANSWER =
   "Not answered here. The user sees your question and answers it in their next message. End your turn now.";
 
-/** An empty prompt stays empty, so a native resume is not turned into a prompted turn. */
-export const withBotInstructions = (text: string): string =>
-  text.trim() === "" ? text : `${text}\n\n${nukoBotRules(BOT_INSTRUCTIONS)}`; // nuko:
+/** A Bot's standing instructions, for the provider's session-level channel. */
+export const botSessionInstructions = (): string => nukoBotRules(BOT_INSTRUCTIONS); // nuko:

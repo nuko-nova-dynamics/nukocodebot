@@ -9,6 +9,7 @@ import {
   nukoCodexConfigServers,
   nukoJsonConfigServers,
   nukoMcpJsonTransport,
+  nukoProjectInventory,
   nukoReadSkillFolder,
   nukoRelocateStdio,
   nukoSkillFolders,
@@ -22,6 +23,7 @@ import {
   nukoHomeServerOffers,
   nukoHomeSkillClash,
   nukoNewToolNotices,
+  nukoPlaceBotTools,
   nukoUnavailableToolsNote,
   nukoMergeBotSessionTools,
   nukoProjectKey,
@@ -85,6 +87,320 @@ const everything: NukoBotTools = {
   ],
   secrets: ["LINEAR_TOKEN"],
 };
+
+describe("nukoPlaceBotTools", () => {
+  it("saves a name from the one other source that has it, and says so", () => {
+    const placed = nukoPlaceBotTools(
+      {
+        skills: [{ name: "deploy", from: { kind: "machine" } }],
+        mcpServers: [
+          { name: "github", from: { kind: "machine" } },
+          { name: "firecrawl", from: { kind: "machine" } },
+        ],
+      },
+      inventory(),
+    );
+    expect(placed.refusal).toBeNull();
+    expect(placed.tools).toEqual({
+      skills: [{ name: "deploy", from: fromApp }],
+      mcpServers: [
+        { name: "github", from: { kind: "nuko" } },
+        { name: "firecrawl", from: { kind: "machine" } },
+      ],
+    });
+    expect(placed.moved.map(({ kind, name, note }) => [kind, name, note])).toEqual([
+      [
+        "skill",
+        "deploy",
+        "It is not in this machine; it is in project acme/app (projectId app), so it is saved from there.",
+      ],
+      [
+        "mcpServer",
+        "github",
+        "It is not in this machine; it is in Nuko's MCP settings, so it is saved from there.",
+      ],
+    ]);
+    // Saved under the found source, the name resolves as ready.
+    expect(
+      nukoResolveBotTools(placed.tools, inventory()).checks.map((check) => check.status),
+    ).toEqual(["ready", "ready", "ready"]);
+  });
+
+  it("lists the candidates for a name more than one other source has", () => {
+    const placed = nukoPlaceBotTools(
+      { mcpServers: [{ name: "linear", from: { kind: "machine" } }] },
+      inventory({
+        nukoServers: {
+          linear: {
+            enabled: true,
+            transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
+          },
+        },
+      }),
+    );
+    expect(placed.moved).toEqual([]);
+    expect(placed.refusal).toBe(
+      "The MCP server linear is not in this machine, and more than one other place has it: Nuko's MCP settings; project acme/app (projectId app). Name the one you mean with from (and projectId for a project).",
+    );
+  });
+
+  it("leaves names that are where they say, or found nowhere, and lists the latter", () => {
+    const tools: NukoBotTools = { skills: [{ name: "nowhere", from: { kind: "machine" } }] };
+    expect(nukoPlaceBotTools(tools, inventory())).toEqual({
+      tools,
+      moved: [],
+      refusal: null,
+      nowhere: tools,
+    });
+    expect(nukoPlaceBotTools(everything, inventory())).toEqual({
+      tools: everything,
+      moved: [],
+      refusal: null,
+      nowhere: {},
+    });
+  });
+
+  const lib = { environmentId: here, projectId: ProjectId.make("lib") };
+  const fromLib = { kind: "project", project: lib } as const;
+  const libInventory: NukoProjectInventory = {
+    title: "acme/lib",
+    root: "/work/lib",
+    skills: [],
+    servers: new Map(),
+    mcpJsonServers: [],
+  };
+  const machine = { kind: "machine" } as const;
+  const nuko = { kind: "nuko" } as const;
+  const withLib = (project: NukoProjectInventory | null) =>
+    new Map([
+      [nukoProjectKey(app), appInventory],
+      [nukoProjectKey(lib), project],
+    ]);
+  // deploy is in project app, github in Nuko's settings, linear in project app: each one is found
+  // in a readable source other than the one named, which would move it if nothing else might hold it.
+  it.each([
+    {
+      source: "a machine skill folder",
+      unreadable: [{ kind: "skill", from: machine, what: "/home/u/.claude/skills" }],
+      elsewhere: { skills: [{ name: "deploy", from: fromLib }] },
+      named: { skills: [{ name: "deploy", from: machine }] },
+    },
+    {
+      source: "a provider's MCP config",
+      unreadable: [{ kind: "mcpServer", from: machine, what: "Codex's MCP config" }],
+      elsewhere: { mcpServers: [{ name: "github", from: fromApp }] },
+      named: { mcpServers: [{ name: "github", from: machine }] },
+    },
+    {
+      source: "Nuko's MCP settings",
+      unreadable: [{ kind: "mcpServer", from: nuko, what: "Nuko's MCP settings" }],
+      overrides: { nukoServers: {} },
+      elsewhere: { mcpServers: [{ name: "linear", from: machine }] },
+      named: { mcpServers: [{ name: "linear", from: nuko }] },
+    },
+    {
+      source: "a project's skill folder",
+      unreadable: [{ kind: "skill", from: fromLib, what: "project acme/lib's .claude/skills" }],
+      elsewhere: { skills: [{ name: "deploy", from: machine }] },
+      named: { skills: [{ name: "deploy", from: fromLib }] },
+    },
+    {
+      source: "a project's .mcp.json",
+      unreadable: [{ kind: "mcpServer", from: fromLib, what: "project acme/lib's .mcp.json" }],
+      elsewhere: { mcpServers: [{ name: "github", from: machine }] },
+      named: { mcpServers: [{ name: "github", from: fromLib }] },
+    },
+    {
+      source: "a whole project",
+      unreadable: [
+        { kind: "skill", from: fromLib, what: "project lib" },
+        { kind: "mcpServer", from: fromLib, what: "project lib" },
+      ],
+      projects: withLib(null),
+      elsewhere: {
+        skills: [{ name: "deploy", from: machine }],
+        mcpServers: [{ name: "github", from: machine }],
+      },
+      named: { skills: [{ name: "deploy", from: fromLib }] },
+    },
+  ] as const)(
+    "moves no name while $source can't be read, and says which",
+    ({ unreadable, elsewhere, named, ...rest }) => {
+      const here = inventory({
+        projects: "projects" in rest ? rest.projects : withLib(libInventory),
+        ...("overrides" in rest ? rest.overrides : {}),
+        unreadable,
+      });
+      // Whether the unreadable source is another one that may have it, or the one it was named from.
+      for (const tools of [elsewhere, named] as ReadonlyArray<NukoBotTools>) {
+        const placed = nukoPlaceBotTools(tools, here);
+        expect(placed.tools).toEqual(tools);
+        expect(placed.moved).toEqual([]);
+        const lines = placed.refusal?.split("\n") ?? [];
+        expect(lines).toHaveLength((tools.skills?.length ?? 0) + (tools.mcpServers?.length ?? 0));
+        for (const line of lines)
+          expect(line).toContain(`Nuko can't read ${unreadable[0].what}, which may have it.`);
+      }
+    },
+  );
+
+  it("leaves a skill to its home project only when the home delivers it", () => {
+    const deploy = { skills: [{ name: "deploy", from: { kind: "machine" as const } }] };
+    const refusalFor = (here: NukoToolInventory, name = "deploy") =>
+      nukoPlaceBotTools({ skills: [{ name, from: { kind: "machine" } }] }, here).refusal;
+    // Delivered: left to the home, with nothing refused.
+    expect(
+      nukoPlaceBotTools(deploy, inventory({ homeProjectId: app.projectId })).refusal,
+    ).toBeNull();
+    // Switched off in the project's skill settings.
+    expect(
+      refusalFor(inventory({ homeProjectId: app.projectId, disabledSkills: ["deploy"] })),
+    ).toBe(
+      "The skill deploy is only in project acme/app (projectId app), this Bot's home project, and the Bot would not get it from there. It is switched off in its home project's skill settings. Switch it on there. Otherwise leave it out.",
+    );
+    // One more than Nuko carries for a provider that does not load the folder itself.
+    const many = Array.from({ length: 33 }, (_, index) => ({
+      name: `s${index}`,
+      folder: `s${index}`,
+      path: `/work/app/.claude/skills/s${index}`,
+    }));
+    const crowded = inventory({
+      driver: "codex",
+      homeProjectId: app.projectId,
+      projects: new Map([[nukoProjectKey(app), { ...appInventory, skills: many }]]),
+    });
+    expect(refusalFor(crowded, "s31")).toBeNull();
+    expect(refusalFor(crowded, "s32")).toContain(
+      "the Bot would not get it from there. Nuko carries at most 32",
+    );
+  });
+
+  it("refuses a name that would stop a home skill that loads now from loading", () => {
+    // On Claude, a home skill outside .claude/skills is linked by its folder name, and so is a
+    // picked project skill; the pick takes the folder first.
+    const here = inventory({
+      homeProjectId: app.projectId,
+      projects: withLib({
+        ...libInventory,
+        skills: [{ name: "lint", folder: "review", path: "/work/lib/.claude/skills/review" }],
+      }),
+    });
+    const home: NukoProjectInventory = {
+      ...appInventory,
+      skills: [{ name: "review", folder: "review", path: "/work/app/.agents/skills/review" }],
+    };
+    const withHome = {
+      ...here,
+      projects: new Map([...here.projects, [nukoProjectKey(app), home]]),
+    };
+    expect(nukoPlaceBotTools({ skills: [{ name: "lint", from: fromLib }] }, withHome).refusal).toBe(
+      "Adding these names would stop the home project's skill review from loading. Another picked skill already uses the folder name review. Leave out the name that clashes with it.",
+    );
+    // A pick already saved that clashes is no news: the home skill did not load before either.
+    expect(
+      nukoPlaceBotTools({ skills: [{ name: "lint", from: fromLib }] }, withHome, {
+        skills: [{ name: "lint", from: fromLib }],
+      }).refusal,
+    ).toBeNull();
+  });
+
+  it("catches case-insensitive and Unicode NFC/NFD link folder clashes across picks and home skills", () => {
+    const withHome = (pickFolder: string, homeFolder: string) =>
+      inventory({
+        homeProjectId: app.projectId,
+        projects: new Map([
+          [
+            nukoProjectKey(lib),
+            {
+              ...libInventory,
+              skills: [
+                {
+                  name: "lint",
+                  folder: pickFolder,
+                  path: `/work/lib/.claude/skills/${pickFolder}`,
+                },
+              ],
+            },
+          ],
+          [
+            nukoProjectKey(app),
+            {
+              ...appInventory,
+              skills: [
+                {
+                  name: "review",
+                  folder: homeFolder,
+                  path: `/work/app/.agents/skills/${homeFolder}`,
+                },
+              ],
+            },
+          ],
+        ]),
+      });
+    // Case-insensitive clash (macOS APFS/HFS+ default).
+    const cased = withHome("Review", "review");
+    expect(nukoPlaceBotTools({ skills: [{ name: "lint", from: fromLib }] }, cased).refusal).toBe(
+      "Adding these names would stop the home project's skill review from loading. Another picked skill already uses the folder name review. Leave out the name that clashes with it.",
+    );
+    const resolvedCased = nukoResolveBotTools({ skills: [{ name: "lint", from: fromLib }] }, cased);
+    expect(resolvedCased.skillLinks.map((link) => link.folder)).toEqual(["Review"]);
+    expect(
+      resolvedCased.checks.find((check) => check.homeProject === true && check.name === "review")
+        ?.state,
+    ).toBe("cantRun");
+
+    // Unicode NFC vs NFD clash (and combined case + NFD).
+    const nfc = "caf\u00e9";
+    const nfd = "cafe\u0301";
+    const upperNfd = "CAFE\u0301";
+    for (const [pickFolder, homeFolder] of [
+      [nfd, nfc],
+      [nfc, nfd],
+      [upperNfd, nfc],
+    ] as const) {
+      const unicode = withHome(pickFolder, homeFolder);
+      expect(
+        nukoPlaceBotTools({ skills: [{ name: "lint", from: fromLib }] }, unicode).refusal,
+      ).toContain("stop the home project's skill review from loading");
+      const resolvedUnicode = nukoResolveBotTools(
+        { skills: [{ name: "lint", from: fromLib }] },
+        unicode,
+      );
+      expect(resolvedUnicode.skillLinks).toHaveLength(1);
+    }
+  });
+
+  it("refuses a name from a deleted project that no other place has, and moves one another has", () => {
+    // Gone from the store, so read as nothing, not as unreadable.
+    const gone = inventory({ projects: withLib(null) });
+    expect(
+      nukoPlaceBotTools({ mcpServers: [{ name: "zendesk", from: fromLib }] }, gone).refusal,
+    ).toBe(
+      "The MCP server zendesk is named from projectId lib, which is no longer on this machine, and no other place here has it. Name the place that has it, or leave it out.",
+    );
+    expect(
+      nukoPlaceBotTools({ mcpServers: [{ name: "github", from: fromLib }] }, gone).tools,
+    ).toEqual({ mcpServers: [{ name: "github", from: nuko }] });
+  });
+
+  it("still places a name its own source has, or one no unreadable source of its kind may hold", () => {
+    const here = inventory({
+      unreadable: [{ kind: "skill", from: machine, what: "/home/u/.claude/skills" }],
+    });
+    const placed = nukoPlaceBotTools(
+      {
+        skills: [{ name: "land", from: machine }],
+        mcpServers: [{ name: "github", from: machine }],
+      },
+      here,
+    );
+    expect(placed.refusal).toBeNull();
+    expect(placed.tools).toEqual({
+      skills: [{ name: "land", from: machine }],
+      mcpServers: [{ name: "github", from: nuko }],
+    });
+  });
+});
 
 describe("nukoResolveBotTools", () => {
   it("finds each name where it says it lives and builds the session's tools", () => {
@@ -942,7 +1258,10 @@ describe("a name picked from this machine, after a switch of provider", () => {
       inventory({
         machineServers: [],
         otherMachineServers: new Map(
-          [...codexOnly].map(([name, transport]) => [name, { provider: "Codex", transport }]),
+          [...(codexOnly ?? [])].map(([name, transport]) => [
+            name,
+            { provider: "Codex", transport },
+          ]),
         ),
         secrets: new Map([
           ["NOTES_TOKEN", { value: "notes-secret-value" }],
@@ -1075,7 +1394,7 @@ it("reads Codex's MCP servers, less the disabled ones, as Nuko transports", () =
     "[profiles.fast]",
     "enabled = false",
   ].join("\n");
-  const servers = nukoCodexConfigServers(toml);
+  const servers = nukoCodexConfigServers(toml)!;
   expect([...servers.keys()]).toEqual(["github-mcp", "figma", "helper"]);
   expect(servers.get("github-mcp")).toEqual({
     type: "stdio",
@@ -1093,33 +1412,35 @@ it("reads Codex's MCP servers, less the disabled ones, as Nuko transports", () =
   });
   expect(servers.get("helper")).toHaveProperty("unsupported");
   expect(
-    nukoCodexConfigServers('[mcp_servers.gh]\ncommand = "gh"\nenabled_tools = ["read"]').get("gh"),
+    nukoCodexConfigServers('[mcp_servers.gh]\ncommand = "gh"\nenabled_tools = ["read"]')?.get("gh"),
   ).toHaveProperty("unsupported");
-  expect(nukoCodexConfigServers("not = [toml")).toEqual(new Map());
+  // A file that does not parse may name any server.
+  expect(nukoCodexConfigServers("not = [toml")).toBeNull();
+  expect(nukoJsonConfigServers('{"mcpServers": {')).toBeNull();
   expect(
     nukoJsonConfigServers('{"mcpServers":{"x":{"type":"streamable-http","url":"https://x/mcp"}}}'),
   ).toEqual(new Map([["x", { type: "http", url: "https://x/mcp", headers: [] }]]));
   expect(
-    nukoJsonConfigServers('{"mcpServers":{"z":{"command":"z","enabledTools":["read"]}}}').get("z"),
+    nukoJsonConfigServers('{"mcpServers":{"z":{"command":"z","enabledTools":["read"]}}}')?.get("z"),
   ).toHaveProperty("unsupported");
   expect(
-    nukoJsonConfigServers('{"mcpServers":{"w":{"command":"node","cwd":"/tools"}}}').get("w"),
+    nukoJsonConfigServers('{"mcpServers":{"w":{"command":"node","cwd":"/tools"}}}')?.get("w"),
   ).toHaveProperty("unsupported");
   expect(
     nukoJsonConfigServers(
       '{"mcpServers":{"g":{"type":"http","url":"https://g/mcp","oauth":{"clientId":"c"}}}}',
-    ).get("g"),
+    )?.get("g"),
   ).toHaveProperty("unsupported");
   expect(
     nukoCodexConfigServers(
       '[mcp_servers.g]\nurl = "https://g/mcp"\n[mcp_servers.g.oauth]\nclient_id = "c"',
-    ).get("g"),
+    )?.get("g"),
   ).toHaveProperty("unsupported");
   // Cursor's mcp.json may hold comments and trailing commas.
   expect([
     ...nukoJsonConfigServers(
       '{\n  // mine\n  "mcpServers": { "y": { "command": "y" }, },\n}',
-    ).keys(),
+    )!.keys(),
   ]).toEqual(["y"]);
 });
 
@@ -1133,12 +1454,83 @@ it.effect("names a skill by its folder where the provider does (Cursor, OpenCode
       path.join(root, "review", "SKILL.md"),
       "---\nname: Review changes\n---\nBody",
     );
-    expect((yield* nukoSkillFolders([root])).map((skill) => skill.name)).toEqual([
+    expect((yield* nukoSkillFolders([root])).skills.map((skill) => skill.name)).toEqual([
       "Review changes",
     ]);
-    expect((yield* nukoSkillFolders([root], true)).map((skill) => skill.name)).toEqual(["review"]);
+    expect((yield* nukoSkillFolders([root], true)).skills.map((skill) => skill.name)).toEqual([
+      "review",
+    ]);
     yield* fs.remove(root, { recursive: true });
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "counts a symlink loop as unreadable, and a stray file in a skills folder as nothing",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectory({ prefix: "nuko-loop-" });
+      const skills = path.join(root, "skills");
+      yield* fs.makeDirectory(path.join(skills, "ok"), { recursive: true });
+      yield* fs.writeFileString(path.join(skills, "ok", "SKILL.md"), "---\nname: ok\n---\n");
+      yield* fs.writeFileString(path.join(skills, "README.md"), "Notes");
+      const loop = path.join(root, "loop");
+      yield* fs.symlink(loop, loop);
+      const found = yield* nukoSkillFolders([skills, loop]);
+      expect(found.skills.map((skill) => skill.name)).toEqual(["ok"]);
+      expect(found.unreadable).toEqual([loop]);
+      // A .mcp.json that loops can't be read either, so the project's servers are unknown.
+      const project = path.join(root, "project");
+      yield* fs.makeDirectory(project);
+      yield* fs.symlink(path.join(project, ".mcp.json"), path.join(project, ".mcp.json"));
+      const read = yield* nukoProjectInventory(
+        { projectId: "p", title: "acme/p", workspaceRoot: project } as never,
+        undefined,
+      );
+      expect(read?.unreadable).toEqual([{ kind: "mcpServer", what: "project acme/p's .mcp.json" }]);
+      yield* fs.remove(root, { recursive: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+// Root reads through any mode, so the folders below are only unreadable to another user.
+it.effect.skipIf(process.getuid?.() === 0)(
+  "reports each skill folder, SKILL.md and project file that is there but can't be read",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectory({ prefix: "nuko-unreadable-" });
+      const locked = path.join(root, "locked");
+      yield* fs.makeDirectory(locked);
+      const open = path.join(root, "open");
+      for (const name of ["ok", "hidden"]) {
+        yield* fs.makeDirectory(path.join(open, name), { recursive: true });
+        yield* fs.writeFileString(path.join(open, name, "SKILL.md"), `---\nname: ${name}\n---\n`);
+      }
+      const project = path.join(root, "project");
+      yield* fs.makeDirectory(path.join(project, ".claude"), { recursive: true });
+      yield* fs.symlink(locked, path.join(project, ".claude", "skills"));
+      yield* fs.writeFileString(path.join(project, ".mcp.json"), "{ not json");
+      yield* fs.chmod(locked, 0o000);
+      yield* fs.chmod(path.join(open, "hidden", "SKILL.md"), 0o000);
+      const found = yield* nukoSkillFolders([locked, open, path.join(root, "missing")]).pipe(
+        Effect.ensuring(fs.chmod(locked, 0o755).pipe(Effect.ignore)),
+      );
+      expect(found.skills.map((skill) => skill.name)).toEqual(["ok"]);
+      expect(found.unreadable).toEqual([locked, path.join(open, "hidden", "SKILL.md")]);
+      yield* fs.chmod(locked, 0o000);
+      const read = yield* nukoProjectInventory(
+        { projectId: "p", title: "acme/p", workspaceRoot: project } as never,
+        undefined,
+      ).pipe(Effect.ensuring(fs.chmod(locked, 0o755).pipe(Effect.ignore)));
+      expect(read?.unreadable).toEqual([
+        { kind: "skill", what: "project acme/p's .claude/skills" },
+        { kind: "mcpServer", what: "project acme/p's .mcp.json" },
+      ]);
+      yield* fs.chmod(path.join(open, "hidden", "SKILL.md"), 0o644);
+      yield* fs.remove(root, { recursive: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 describe("reading a carried skill", () => {
@@ -1163,7 +1555,7 @@ describe("reading a carried skill", () => {
       const refused = yield* nukoReadSkillFolder(linked).pipe(Effect.flip);
       expect(String(refused)).toContain("outside its folder");
       // Discovery keeps it for Claude, which follows the link, and marks it so Nuko won't carry it.
-      const found = yield* nukoSkillFolders([root]);
+      const found = (yield* nukoSkillFolders([root])).skills;
       expect(found.map((skill) => [skill.folder, skill.linkedOutside === true])).toEqual([
         ["linked", true],
         ["release", false],

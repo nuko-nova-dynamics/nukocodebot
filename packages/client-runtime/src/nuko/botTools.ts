@@ -7,6 +7,7 @@ import {
   type NukoBotToolSource,
   nukoBotToolsAfter,
   nukoBotToolsEmpty,
+  nukoBotToolsRefusal,
 } from "@t3tools/contracts";
 import { mFallback, msg, part, plural } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -196,12 +197,16 @@ export const nukoBotToolAddition = (
 });
 
 /**
- * The `nukoBotChain` a Skills & tools edit saves: the new set, and the set the edit started from,
- * so a save from another device is not undone.
+ * The names an edit adds or removes, applied to the set saved by then. The new set and its base
+ * are for an older server. A set over a limit would fail the schema while the names may fit, so
+ * only the base goes, which an older server refuses rather than saving nothing.
  */
 export function nukoBotToolsEdit(current: NukoBotTools | undefined, change: NukoBotToolsChange) {
   const next = nukoBotToolsAfter(current, change);
+  if (nukoBotToolsRefusal(next) !== null)
+    return { toolsChange: change, toolsBase: current ?? null };
   return {
+    toolsChange: change,
     tools: nukoBotToolsEmpty(next) ? null : next,
     toolsBase: current ?? null,
   };

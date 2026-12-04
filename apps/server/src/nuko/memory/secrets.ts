@@ -12,6 +12,97 @@ const SECRET_SHAPES = [
   /\b[\w-]*(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*["']?[^\s"']{6,}/iu,
 ];
 
+const holdsSecretValuePlain = (text: string): boolean =>
+  SECRET_SHAPES.some((shape) => shape.test(text));
+
+// Bounded base64/base64url token scan (including URL percent-encoded +, /, =) so trivially
+// encoded credentials are caught and masked in prose, assignments, and URL query parameters.
+const BASE64_CANDIDATE =
+  /(?<![A-Za-z0-9+/_-])(?:[A-Za-z0-9+/_-]|%2[bBfF]){16,65536}(?:=|%3[dD]){0,2}(?![A-Za-z0-9+/=_-]|%2[bBfF]|%3[dD])/gu;
+const MAX_BASE64_CANDIDATES = 64;
+
+const decodeBase64Candidate = (token: string): string | undefined => {
+  const unescaped = token.replace(/%2b/giu, "+").replace(/%2f/giu, "/").replace(/%3d/giu, "=");
+  const normalized = unescaped.replace(/-/gu, "+").replace(/_/gu, "/");
+  if (normalized.length % 4 === 1) return undefined;
+  const padded = normalized.padEnd(normalized.length + ((4 - (normalized.length % 4)) % 4), "=");
+  const decoded = Buffer.from(padded, "base64").toString("utf8");
+  if (decoded.length < 10 || decoded.includes("\uFFFD") || /[\x00-\x08\x0E-\x1F]/u.test(decoded)) {
+    return undefined;
+  }
+  return decoded;
+};
+
+const BASE64_CONTINUATION_LINE =
+  /^[ \t]*\r?\n[ \t]*([A-Za-z0-9+/_-]{2,65536}={0,2})(?=[ \t]*(?:\r?\n|$))/u;
+const PRIVATE_KEY_END = /-----END [A-Z ]*PRIVATE KEY-----/u;
+const MAX_WRAPPED_BASE64_LINES = 128;
+
+/**
+ * Extends a base64 token across consecutive newline-wrapped base64 lines (e.g. `base64` CLI
+ * output for a PEM private key) so the entire wrapped block is checked and masked together.
+ */
+const readWrappedBase64 = (
+  text: string,
+  token: string,
+  endIndex: number,
+): { readonly joined: string; readonly end: number } => {
+  let end = endIndex;
+  let joined = token;
+  if (token.endsWith("=")) return { joined, end };
+  const initialDecoded = decodeBase64Candidate(joined);
+  if (initialDecoded !== undefined && PRIVATE_KEY_END.test(initialDecoded)) {
+    return { joined, end };
+  }
+  for (let lines = 0; lines < MAX_WRAPPED_BASE64_LINES; lines += 1) {
+    const next = BASE64_CONTINUATION_LINE.exec(text.slice(end));
+    if (next === null) break;
+    const part = next[1] ?? "";
+    joined += part;
+    end += next[0].length;
+    if (part.endsWith("=") || joined.length > 65_536) break;
+    const decoded = decodeBase64Candidate(joined);
+    if (decoded !== undefined && PRIVATE_KEY_END.test(decoded)) break;
+  }
+  return { joined, end };
+};
+
+const base64SecretSpans = (text: string): ReadonlyArray<Span> => {
+  const spans: Array<Span> = [];
+  let checked = 0;
+  let coveredUntil = 0;
+  for (const match of text.matchAll(BASE64_CANDIDATE)) {
+    if (match.index < coveredUntil) continue;
+    if (checked >= MAX_BASE64_CANDIDATES) break;
+    checked += 1;
+    const token = match[0];
+    // Already caught by plain patterns (e.g. raw `sk_live_...` or JWTs) without decoding.
+    if (holdsSecretValuePlain(token)) continue;
+    const decoded = decodeBase64Candidate(token);
+    if (decoded !== undefined && holdsSecretValuePlain(decoded)) {
+      let spanEnd = match.index + token.length;
+      if (startsPrivateKey(decoded)) {
+        spanEnd = readWrappedBase64(text, token, spanEnd).end;
+        coveredUntil = spanEnd;
+      }
+      spans.push([match.index, spanEnd]);
+      continue;
+    }
+    // Narrow line-wrapping can split a PEM header across lines 1 and 2 of a wrapped base64 block.
+    if (decoded !== undefined && decoded.includes("-----BEGIN ")) {
+      const wrapped = readWrappedBase64(text, token, match.index + token.length);
+      if (wrapped.end > match.index + token.length) {
+        const joinedDecoded = decodeBase64Candidate(wrapped.joined);
+        if (joinedDecoded !== undefined && holdsSecretValuePlain(joinedDecoded)) {
+          coveredUntil = wrapped.end;
+          spans.push([match.index, wrapped.end]);
+        }
+      }
+    }
+  }
+  return spans;
+};
+
 const holdsSecretPlain = (text: string): boolean =>
   holdsSecretValue(text) || credentialFloorMatch([text]) !== undefined;
 
@@ -40,7 +131,7 @@ export const quotesHoldSecret = (text: string): boolean =>
  * worker receives are judged by this, not by `holdsSecret`.
  */
 export function holdsSecretValue(text: string): boolean {
-  return SECRET_SHAPES.some((shape) => shape.test(text));
+  return holdsSecretValuePlain(text) || base64SecretSpans(text).length > 0;
 }
 
 const SECRET_MASK = "[secret withheld]";
@@ -53,15 +144,17 @@ const GLOBAL_SHAPES = SECRET_SHAPES.map((shape) => new RegExp(shape.source, `${s
 type Span = readonly [start: number, end: number];
 
 /**
- * Where `text` holds a secret value: one the shapes above find, or a private key's block. A line
- * that only names a credential file or command (`~/.ssh`, `cat .env`) holds no value and stays:
- * what a Bot reads back from a file or a command must still say which files and commands it means.
+ * Where `text` holds a secret value: one the shapes above find, a private key's block, or a
+ * base64-encoded secret value. A line that only names a credential file or command (`~/.ssh`,
+ * `cat .env`) holds no value and stays: what a Bot reads back from a file or a command must still
+ * say which files and commands it means.
  */
 const secretSpans = (text: string): ReadonlyArray<Span> => {
   const spans: Array<Span> = [];
   for (const shape of [PRIVATE_KEY_BLOCK, ...GLOBAL_SHAPES])
     for (const match of text.matchAll(shape))
       spans.push([match.index, match.index + match[0].length]);
+  spans.push(...base64SecretSpans(text));
   return spans;
 };
 

@@ -67,6 +67,7 @@ import { NukoBotToolsService, nukoBotSessionTools } from "../nuko/botTools/tag.t
 import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
 import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nuko:
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
+import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -553,6 +554,8 @@ export const layerWithOptions = (
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      // nuko: getThread, which session opening already reads, finds a Bot's or fork source's thread.
+      const nukoFindThread = (threadId: ThreadId) => projectionStore.getThread(threadId);
       const agentScope = yield* AgentScope;
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
       // Labs flag, read live: Codex per turn (its shared session outlives a toggle), Claude per query.
@@ -2929,7 +2932,11 @@ export const layerWithOptions = (
           startTurn: (input) =>
             busyTurn(input, () =>
               agentFeedbackMode.pipe(
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap(
+                  (agentFeedback) =>
+                    nukoWithSessionRules({ ...input, agentFeedback }, nukoFindThread), // nuko:
+                ),
+                Effect.flatMap((ruled) => runtime.startTurn(ruled)),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -2938,7 +2945,9 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                    nukoWithSessionRules(input, nukoFindThread).pipe(
+                      // nuko:
+                      Effect.flatMap((ruled) => runtime.resumeTurn!(ruled)),
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -2948,7 +2957,9 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    nukoWithSessionRules(input, nukoFindThread).pipe(
+                      // nuko:
+                      Effect.flatMap((ruled) => runtime.compactThread!(ruled)),
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),
@@ -3567,6 +3578,7 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
+              const nukoRules = yield* nukoSessionRulesFor(input.threadId, nukoFindThread); // nuko:
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3588,6 +3600,7 @@ export const layerWithOptions = (
                           initialProviderItemIdentityVersion:
                             input.initialProviderItemIdentityVersion,
                         }),
+                    ...(nukoRules === undefined ? {} : { nukoSessionInstructions: nukoRules }), // nuko:
                   }),
                 )
                 .pipe(
