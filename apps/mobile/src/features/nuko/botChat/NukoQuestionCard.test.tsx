@@ -562,7 +562,7 @@ describe("Bot question card draft targeting on mobile", () => {
         });
       });
       renderHarness();
-      expect(latestTarget?.kind).toBe("loading");
+      expect(latestTarget).toMatchObject({ kind: "loading" });
       expect(container.textContent).toContain("The environment request failed.");
       const retryButton = [...container.querySelectorAll("button")].find((button) =>
         button.textContent?.includes("Try again"),
