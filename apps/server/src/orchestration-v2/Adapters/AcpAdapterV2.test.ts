@@ -2948,6 +2948,94 @@ describe("AcpAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  // nuko: a slash command must lead, so a Bot's unsent rules follow it; T3's own notes wait for
+  // the next message, which must not repeat the rules.
+  it.live("sends a Bot's rules once across slash commands and the next message", () =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+      const instanceId = ProviderInstanceId.make("acp-test-bot-rules");
+      const threadId = ThreadId.make("thread-acp-bot-rules");
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("environment-acp-bot-rules"),
+        threadId,
+        providerSessionId: "mcp-session-acp-bot-rules",
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer bot-rules-token",
+        browserToolsAvailable: false,
+      });
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            protocolEvents,
+            environment: {},
+          }),
+        },
+        selfInvocation: yield* resolveSelfInvocation(),
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-bot-rules"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+      const sentPrompt = Effect.fnUntraced(function* (ordinal: number, messageText: string) {
+        yield* runtime.startTurn({
+          ...makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal,
+            messageText,
+            modelSelection,
+          }),
+          nukoSessionInstructions: rules,
+        });
+        yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runDrain,
+        );
+        while (true) {
+          const event = yield* Queue.take(protocolEvents);
+          if (event.direction === "outgoing" && rawProtocolMethod(event) === "session/prompt")
+            return rawProtocolPromptTextBlocks(event)
+              .map((block) => block.text)
+              .join("\n");
+        }
+      });
+
+      const review = yield* sentPrompt(0, "/review staged");
+      assert.isTrue(review.startsWith("/review staged"));
+      assert.include(review, rules);
+      assert.notInclude(review, "<t3_code_instructions>");
+      assert.notInclude(yield* sentPrompt(1, "/review again"), rules);
+      const message = yield* sentPrompt(2, "Check the inbox.");
+      assert.include(message, "T3 Code interaction mode: Default");
+      assert.notInclude(message, rules);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live.each(["cancelled", "refusal", "error"] as const)(
     "reinjects ACP instructions after protocol compaction, during reinjection, prompt preparation, or while idle (%s)",
     (stopReason) =>

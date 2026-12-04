@@ -171,6 +171,16 @@ export function piHome(
   return (platform === "win32" ? environment.USERPROFILE : environment.HOME) || hostHome;
 }
 
+/** nuko: Pi's agent directory (APPEND_SYSTEM.md, settings) for a provider environment. */
+export function resolvePiAgentDir(
+  environment: NodeJS.ProcessEnv,
+  home: string,
+  path: Path.Path,
+): string {
+  const agentDir = environment.PI_CODING_AGENT_DIR?.trim();
+  return path.resolve(agentDir ? expandHomePath(agentDir, home) : path.join(home, ".pi", "agent"));
+}
+
 /** Where Pi stores session JSONL files for a provider environment, matching Pi's own lookup. */
 export function resolvePiSessionsDir(
   environment: NodeJS.ProcessEnv,

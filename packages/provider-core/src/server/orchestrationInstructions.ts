@@ -84,6 +84,8 @@ export interface T3AcpInstructionState {
   readonly hasDeviceTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly nukoSessionInstructions?: string | undefined; // nuko:
+  /** nuko: a slash command sent only the rules, so T3's own notes are still unsent. */
+  readonly nukoRulesOnly?: true;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -103,6 +105,7 @@ export function t3AcpPromptWithInstructions(input: {
       ? input.prompt
       : `${input.prompt}\n\n${input.state.nukoSessionInstructions}`;
   if (
+    input.previousState?.nukoRulesOnly !== true && // nuko:
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&

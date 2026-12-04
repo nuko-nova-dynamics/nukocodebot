@@ -10680,12 +10680,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             deliveredContext,
             isNativeSlashCommand,
           );
+          const previousState =
+            previousInstructionState === undefined || compactionMarker !== undefined
+              ? undefined
+              : previousInstructionState;
           const text = t3AcpPromptWithInstructions({
             prompt: messageText,
             state: instructionState,
-            ...(previousInstructionState === undefined || compactionMarker !== undefined
-              ? {}
-              : { previousState: previousInstructionState }),
+            ...(previousState === undefined ? {} : { previousState }),
           });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
@@ -10725,9 +10727,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           return {
             prompt,
-            // nuko: a slash command carries at most a Bot's rules, so T3's notes are still unsent.
             instructionState:
-              isNativeSlashCommand || text === messageText ? undefined : instructionState,
+              text === messageText
+                ? undefined
+                : isNativeSlashCommand
+                  ? // nuko: a slash command carried only a Bot's rules; T3's notes are still unsent.
+                    {
+                      ...(previousState ?? { ...instructionState, nukoRulesOnly: true as const }),
+                      ...(instructionState.nukoSessionInstructions === undefined
+                        ? {}
+                        : { nukoSessionInstructions: instructionState.nukoSessionInstructions }),
+                    }
+                  : instructionState,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
             appContextEntries,
             compactionMarker,

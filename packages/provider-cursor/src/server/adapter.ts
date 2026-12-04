@@ -3166,7 +3166,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                         turnInput,
                         mcpServers,
                         hasDeviceTools,
-                        delivered,
+                        // nuko: a stopped request quoted here already carries the Bot's rules.
+                        dropped?.nukoRules === true ? { ...delivered, nukoRules: true } : delivered,
                         dropped?.text,
                       );
               const compacted = resume === undefined && prompt === undefined;

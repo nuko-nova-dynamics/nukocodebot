@@ -98,6 +98,30 @@ describe("Pi orchestration prompt section", () => {
   });
 });
 
+// nuko: the adapter writes a Bot's rules to this file before each turn.
+describe("Pi session instructions", () => {
+  it("adds the file's current text to every agent start's system prompt", async () => {
+    const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "pi-session-"));
+    const path = NodePath.join(directory, "instructions.md");
+    try {
+      const bridge = await loadMcpBridge({ sessionInstructionsPath: path });
+      const hook = bridge.handlers.get("before_agent_start")!;
+      const ctx = { ui: { notify: assert.fail } };
+      const withoutFile = await hook({ systemPrompt: "base" }, ctx);
+      assert.notInclude(withoutFile!.systemPrompt, "Nuko Bot rules");
+
+      await NodeFSP.writeFile(path, "[Nuko Bot rules]\n- Ask Julio first.\n");
+      const appended = await hook({ systemPrompt: "base" }, ctx);
+      assert.isTrue(appended!.systemPrompt.endsWith("[Nuko Bot rules]\n- Ask Julio first."));
+      const sections: Record<string, string> = {};
+      await hook({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
+      assert.include(sections.t3_code_orchestration, "[Nuko Bot rules]");
+    } finally {
+      await NodeFSP.rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("Pi project trust", () => {
   it.each([
     { name: "a trusted folder", trusted: true, argv: [], notices: 0 },

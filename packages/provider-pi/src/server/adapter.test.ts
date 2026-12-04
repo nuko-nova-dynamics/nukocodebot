@@ -57,7 +57,10 @@ import {
 } from "./adapter.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "./rpc.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
-import { PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
+import {
+  PI_T3_SERVICE_TIER_COMMAND,
+  T3_PI_SESSION_INSTRUCTIONS_ENV,
+} from "./mcpExtensionSource.ts";
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 
 const layerTest = Layer.mergeAll(
@@ -7204,48 +7207,79 @@ describe("PiAdapterV2", () => {
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  // nuko: Pi takes no system prompt over RPC; its base prompt, which every run and wake rebuilds
-  // from, appends a Bot's rules from the file named at launch.
-  it.effect("launches a Bot's Pi with its rules appended to the system prompt", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
-      const fake = yield* makeFakePi;
-      const adapter = yield* makeAdapter(fake);
-      const runtime = yield* adapter.openSession({
-        threadId: THREAD_ID,
-        providerSessionId: SESSION_ID,
-        modelSelection: modelSelection("default"),
-        runtimePolicy,
-        nukoSessionInstructions: rules,
-      });
-      yield* runtime.events.pipe(Stream.runDrain, Effect.forkScoped);
-      const providerThread = yield* runtime.ensureThread({
-        threadId: THREAD_ID,
-        modelSelection: modelSelection("default"),
-        runtimePolicy,
-      });
-      const args = fake.lastSpawn().args;
-      const path = args[args.indexOf("--append-system-prompt") + 1];
-      if (path === undefined) return assert.fail("Pi started without the rules file.");
-      assert.equal(yield* fileSystem.readFileString(path), rules);
+  // nuko: Pi takes no system prompt over RPC. Its base prompt, which every run and wake rebuilds
+  // from, appends a Bot's rules, unless that would hide a project's APPEND_SYSTEM.md.
+  it.effect.each(["none", "global", "project"] as const)(
+    "launches a Bot's Pi with its rules in the system prompt, APPEND_SYSTEM.md=%s",
+    (appendSystem) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-home-" });
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "pi-workspace-" });
+        const globalAppend = `${home}/.pi/agent/APPEND_SYSTEM.md`;
+        if (appendSystem !== "none") {
+          const dir = appendSystem === "global" ? `${home}/.pi/agent` : `${workspace}/.pi`;
+          yield* fileSystem.makeDirectory(dir, { recursive: true });
+          yield* fileSystem.writeFileString(`${dir}/APPEND_SYSTEM.md`, "Mine.");
+        }
+        const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          ...runtimePolicy,
+          cwd: workspace,
+        });
+        const rules = "[Nuko Bot rules]\n- Ask Julio before you send anything.";
+        const fake = yield* makeFakePi;
+        const adapter = yield* makeAdapter(fake);
+        const runtime = yield* adapter
+          .openSession({
+            threadId: THREAD_ID,
+            providerSessionId: SESSION_ID,
+            modelSelection: modelSelection("default"),
+            runtimePolicy: policy,
+            nukoSessionInstructions: rules,
+          })
+          .pipe(Effect.provideService(HostProcess.HomeDirectory, home));
+        yield* runtime.events.pipe(Stream.runDrain, Effect.forkScoped);
+        const providerThread = yield* runtime.ensureThread({
+          threadId: THREAD_ID,
+          modelSelection: modelSelection("default"),
+          runtimePolicy: policy,
+        });
+        const { args, env } = fake.lastSpawn();
+        const appended = args.flatMap((arg, index) =>
+          arg === "--append-system-prompt" ? [args[index + 1]!] : [],
+        );
+        const rulesFile =
+          appendSystem === "project" ? env[T3_PI_SESSION_INSTRUCTIONS_ENV] : appended.at(-1);
+        if (typeof rulesFile !== "string") return assert.fail("Pi started without the rules file.");
+        assert.equal(yield* fileSystem.readFileString(rulesFile), rules);
+        // An append flag hides Pi's own APPEND_SYSTEM.md lookup, so T3 passes the global file on,
+        // and leaves a project's file, read only in a trusted folder, to Pi with the rules in T3's
+        // extension instead.
+        assert.deepEqual(
+          appended,
+          appendSystem === "none"
+            ? [rulesFile]
+            : appendSystem === "global"
+              ? [globalAppend, rulesFile]
+              : [],
+        );
 
-      // A skill expands only when it leads the prompt, so the prompt stays as typed.
-      const text = "/skill:triage inbox";
-      yield* startTurn(
-        runtime,
-        providerThread,
-        "default",
-        [],
-        text,
-        undefined,
-        1,
-        THREAD_ID,
-        false,
-        rules,
-      );
-      assert.equal((yield* fake.takeRequest("prompt"))["message"], text);
-    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+        // A skill expands only when it leads the prompt, so the prompt stays as typed.
+        const text = "/skill:triage inbox";
+        yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          text,
+          undefined,
+          1,
+          THREAD_ID,
+          false,
+          rules,
+        );
+        assert.equal((yield* fake.takeRequest("prompt"))["message"], text);
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect.each([{ restart: false }, { restart: true }])(
