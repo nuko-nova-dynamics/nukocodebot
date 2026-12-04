@@ -647,51 +647,138 @@ export function databasePath(root: string) {
   return NodePath.join(root, "userdata", "statev2.sqlite");
 }
 
+// An open task this thread delegated to another thread, which continues on its own and reports
+// back (RestartContinuation.hasOpenAwaitedWork skips it).
+const delegation = (item: string) => `(${item}.type = 'subagent'
+      AND json_extract(${item}.payload_json, '$.origin') = 'app_owned'
+      AND (json_extract(${item}.payload_json, '$.childThreadId') IS NOT NULL
+        OR json_extract(${item}.payload_json, '$.remoteChild') IS NOT NULL))`;
+
 // Work a restart would cut short: active or queued runs (a delegated worker is a thread with its
 // own run), and background commands, monitors and subagents still open after their turn ended.
 // A queue Stop held waits for Julio, and a restart keeps it. The background predicates match the
-// server's restart recovery in ProjectionStore.
-const busyWork = `WITH busy(thread_id) AS (
-      SELECT thread_id FROM orchestration_v2_projection_runs
+// server's restart recovery in ProjectionStore. `delegated` marks a delegation, which cuts nothing.
+const busyWork = `WITH busy(thread_id, delegated) AS (
+      SELECT thread_id, 0 FROM orchestration_v2_projection_runs
       WHERE status IN ('preparing', 'starting', 'running', 'waiting')
         OR (status = 'queued' AND CASE WHEN json_valid(payload_json)
           THEN json_extract(payload_json, '$.queueHeld') IS NOT 1 ELSE 1 END)
       UNION
-      SELECT thread_id FROM orchestration_v2_projection_subagents
+      SELECT thread_id, 0 FROM orchestration_v2_projection_subagents
       WHERE origin = 'provider_native' AND status IN ('pending', 'running', 'waiting')
       UNION
-      SELECT thread_id FROM orchestration_v2_projection_provider_threads
+      SELECT thread_id, 0 FROM orchestration_v2_projection_provider_threads
       WHERE CASE WHEN json_valid(payload_json)
         THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
         ELSE 0 END
       UNION
-      SELECT thread_id FROM orchestration_v2_projection_turn_items
+      SELECT thread_id, CASE WHEN json_valid(payload_json) THEN ${delegation("w")} ELSE 0 END
+      FROM orchestration_v2_projection_turn_items w
       WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
         AND status IN ('pending', 'running', 'waiting')
     )`;
 
-// A restart cancels these instead of continuing them (RestartContinuation.restartContinuationBlocked).
-const awaitsPerson = `EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q
-      WHERE q.thread_id = b.thread_id AND q.status = 'pending'
+// The newest provider turn of run `r`'s attempt (latestProviderTurnForAttempt).
+const lastTurn = (
+  column: string,
+) => `(SELECT l.${column} FROM orchestration_v2_projection_provider_turns l
+      WHERE l.run_attempt_id = json_extract(r.payload_json, '$.activeAttemptId')
+      ORDER BY l.ordinal DESC LIMIT 1)`;
+
+// Background work open on provider thread `pt` that its finished turn awaits
+// (RestartBackgroundNote.isAwaitedWork): not a plain background command or monitor.
+const awaitedWork = `(EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(pt.payload_json) THEN pt.payload_json ELSE '{}' END,
+        '$.pendingBackgroundTasks') g
+      WHERE json_extract(g.value, '$.awaited') = 1
+        OR json_extract(g.value, '$.parentTaskId') IS NOT NULL
+        OR json_extract(g.value, '$.kind') NOT IN ('command', 'monitor'))
+    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+      LEFT JOIN orchestration_v2_projection_runs ir ON ir.run_id = i.run_id
+      WHERE i.thread_id = t.thread_id AND i.status IN ('pending', 'running', 'waiting')
+        AND pt.provider_thread_id = CASE
+          WHEN i.type = 'subagent' AND json_extract(i.payload_json, '$.origin') = 'provider_native'
+          THEN coalesce(ir.provider_thread_id, i.provider_thread_id)
+          ELSE coalesce(i.provider_thread_id, ir.provider_thread_id) END
+        AND CASE i.type
+          WHEN 'subagent' THEN NOT ${delegation("i")}
+          WHEN 'command_execution' THEN json_extract(i.payload_json, '$.completionWake') = 'always'
+          WHEN 'dynamic_tool' THEN json_extract(i.payload_json, '$.input.persistent') IS NOT 1
+          ELSE 0 END))`;
+
+// Whether the server continues thread `t`'s newest started run after a restart: the checks of
+// restartContinuationRun and restartContinuationBlocked (RestartContinuation.ts), apart from the
+// project setting, which continuesAfterRestart reads.
+const continued = `t.archived_at IS NULL
+    AND json_valid(t.payload_json)
+    AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+    AND (json_extract(t.payload_json, '$.snoozedUntil') IS NULL
+      OR julianday(json_extract(t.payload_json, '$.snoozedUntil')) <= julianday('now'))
+    AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+      WHERE q.thread_id = t.thread_id AND q.status = 'pending'
         AND q.kind NOT IN ('dynamic_tool_call', 'auth_refresh')
         AND json_extract(q.payload_json, '$.responseCapability.type') IS NOT 'message')
-    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
-      WHERE i.thread_id = b.thread_id AND i.type = 'secret_request'
-        AND json_extract(i.payload_json, '$.secretStatus') = 'pending')`;
+    AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+      WHERE i.thread_id = t.thread_id AND i.type = 'secret_request'
+        AND json_extract(i.payload_json, '$.secretStatus') = 'pending')
+    AND EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+      JOIN orchestration_v2_projection_provider_threads pt
+        ON pt.provider_thread_id = r.provider_thread_id
+      JOIN orchestration_v2_projection_provider_sessions s
+        ON s.provider_session_id = pt.provider_session_id
+      WHERE r.run_id = (SELECT n.run_id FROM orchestration_v2_projection_runs n
+          WHERE n.thread_id = t.thread_id AND n.status <> 'queued'
+            AND (json_extract(n.payload_json, '$.startedAt') IS NOT NULL
+              OR json_extract(n.payload_json, '$.restartContinuationOfRunId') IS NOT NULL)
+          ORDER BY n.completed_at IS NULL DESC, julianday(n.completed_at) DESC, n.ordinal DESC
+          LIMIT 1)
+        AND json_valid(r.payload_json) AND json_valid(pt.payload_json) AND json_valid(s.payload_json)
+        AND ((r.status = 'running' AND pt.status = 'active' AND s.status NOT IN ('stopped', 'error')
+            AND coalesce(${lastTurn("status")}, '') NOT IN ('completed', 'failed', 'interrupted')
+            AND EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns u
+              WHERE u.provider_thread_id = pt.provider_thread_id AND u.status = 'running'
+                AND u.run_attempt_id = json_extract(r.payload_json, '$.activeAttemptId')))
+          OR (r.status = 'starting'
+            AND json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NOT NULL
+            AND coalesce(${lastTurn("status")}, '') NOT IN ('completed', 'failed', 'interrupted'))
+          OR (r.status IN ('completed', 'waiting') AND s.status NOT IN ('stopped', 'error')
+            AND ${awaitedWork}))
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+          WHERE q.thread_id = t.thread_id AND q.status IN ('expired', 'cancelled')
+            AND q.kind NOT IN ('dynamic_tool_call', 'auth_refresh')
+            AND json_extract(q.payload_json, '$.responseCapability.type') = 'not_resumable'
+            AND q.provider_turn_id = ${lastTurn("provider_turn_id")})
+        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items c
+          WHERE c.run_id = r.run_id AND c.type = 'secret_request'
+            AND json_extract(c.payload_json, '$.secretStatus') = 'cancelled'
+            AND julianday(json_extract(c.payload_json, '$.completedAt')) = julianday(r.completed_at))
+        AND pt.thread_id = t.thread_id AND pt.owner_node_id IS NULL
+        AND pt.status NOT IN ('closed', 'archived')
+        AND json_extract(pt.payload_json, '$.nativeThreadRef.nativeId') IS NOT NULL
+        AND json_extract(pt.payload_json, '$.nativeThreadRef.strength') = 'strong'
+        AND json_extract(pt.payload_json, '$.nativeThreadRef.driver')
+          = json_extract(pt.payload_json, '$.driver')
+        AND json_extract(s.payload_json, '$.driver') = json_extract(pt.payload_json, '$.driver')
+        AND json_extract(r.payload_json, '$.providerInstanceId')
+          = json_extract(t.payload_json, '$.providerInstanceId')
+        AND json_extract(pt.payload_json, '$.providerInstanceId')
+          = json_extract(t.payload_json, '$.providerInstanceId')
+        AND json_extract(s.payload_json, '$.providerInstanceId')
+          = json_extract(t.payload_json, '$.providerInstanceId'))`;
 
 /** Threads with work a restart would cut short, apart from `routineThread`, with their project
- * and whether one waits on an approval or secret that a restart would cancel. */
+ * and whether the server would continue that work after a restart if the project allows it. */
 export function busyThreads(root: string, routineThread?: string) {
   using db = new NodeSqlite.DatabaseSync(databasePath(root), { readOnly: true, timeout: 2_000 });
   return db
     .prepare(
       `${busyWork}
-      SELECT t.project_id AS project, ${awaitsPerson} AS waiting
+      SELECT t.project_id AS project, (min(b.delegated) = 1 OR (${continued})) AS continued
       FROM busy b JOIN orchestration_v2_projection_threads t ON t.thread_id = b.thread_id
-      WHERE t.deleted_at IS NULL AND b.thread_id IS NOT ?`,
+      WHERE t.deleted_at IS NULL AND b.thread_id IS NOT ?
+      GROUP BY t.thread_id ORDER BY t.thread_id`,
     )
     .all(routineThread ?? null)
-    .map((row) => ({ project: String(row.project), waiting: Number(row.waiting) === 1 }));
+    .map((row) => ({ project: String(row.project), continued: Number(row.continued) === 1 }));
 }
 
 export function assertIdle(root: string, allowMissing: boolean, routineThread?: string) {
@@ -807,7 +894,7 @@ export async function waitForIdle(
     const moment = restartMoment({
       busy: threads.length,
       resumable:
-        threads.every((thread) => !thread.waiting) &&
+        threads.every((thread) => thread.continued) &&
         continuesAfterRestart(
           root,
           threads.map((thread) => thread.project),
