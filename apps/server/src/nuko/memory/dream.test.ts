@@ -1203,4 +1203,55 @@ describe("nightly dream snapshot", () => {
       assert.include(dreamPrompt(world), "Scout: The backups are fine.");
     }).pipe(Effect.provide(dreamTestLayer(world)));
   });
+  it.effect("keeps the end of a long answer, where a Stop hook's follow-up sits", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      const long = `The audit found these issues: ${"one more issue, ".repeat(40)}and that is all.`;
+      yield* insertJulioRun(sql, {
+        id: "run:long-hook",
+        status: "completed",
+        at: "2026-12-03T10:00:00.000Z",
+        completedAt: "2026-12-03T10:05:00.000Z",
+        ask: "Audit the deploy scripts.",
+        reply: long,
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:long-final",
+        runId: "run:long-hook",
+        at: "2026-12-03T10:05:00.000Z",
+        message: { id: "run:long-hook:reply", text: long, phase: "final_answer" },
+      });
+      yield* insertProjectionMessage(sql, {
+        id: "run:long-hook:after",
+        threadId: botId,
+        role: "assistant",
+        runId: "run:long-hook",
+        text: "The fixes are pushed.",
+        createdAt: "2026-12-03T10:07:00.000Z",
+      });
+      yield* insertProjectionTurnItem(sql, {
+        id: "item:long-after",
+        runId: "run:long-hook",
+        at: "2026-12-03T10:07:00.000Z",
+        message: { id: "run:long-hook:after", text: "The fixes are pushed." },
+      });
+      for (const [index, text] of ["Use tabs.", "Write tests first."].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `m-plain-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-03T1${index + 1}:00:00.000Z`,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      const prompt = dreamPrompt(world);
+      assert.include(prompt, "Scout: The audit found these issues:");
+      assert.include(prompt, "and that is all. The fixes are pushed.");
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  });
 });

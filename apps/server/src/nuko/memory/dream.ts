@@ -237,6 +237,15 @@ const cleanLine = (text: string, maxChars: number): string => {
   return masked.length <= maxChars ? masked : `${masked.slice(0, maxChars - 1)}…`;
 };
 
+/** A long Bot reply keeps its start and its end, where a Stop hook's follow-up sits. */
+const cleanReply = (text: string): string => {
+  const masked = maskSecretsIn(text).text.replace(/\s+/gu, " ").trim();
+  if (masked.length <= DREAM_BOT_LINE_MAX_CHARS) return masked;
+  const head = Math.ceil((DREAM_BOT_LINE_MAX_CHARS - 1) / 2);
+  const tail = DREAM_BOT_LINE_MAX_CHARS - 1 - head;
+  return `${masked.slice(0, head)}…${masked.slice(-tail)}`;
+};
+
 const isAttestedDreamOwnerMessage = (message: OrchestrationV2ConversationMessageJson): boolean => {
   if (message.role !== "user") return false;
   if (!nukoIsJulioMessage(message)) return false;
@@ -289,10 +298,13 @@ const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
   botThreadId: ThreadId,
   window: DreamWindow,
 ) {
+  // The first two terms match orchestration_v2_projection_runs_last_executed_idx, so SQLite
+  // reads only the window's runs, not every run the Bot ever completed.
   const completed = yield* sql<DreamRunLink>`
     SELECT ${runLinkColumns(sql)} FROM orchestration_v2_projection_runs
-    WHERE thread_id = ${botThreadId} AND status = 'completed'
+    WHERE thread_id = ${botThreadId} AND status <> 'queued' AND (completed_at IS NULL) = 0
       AND completed_at > ${window.since} AND completed_at <= ${window.until}
+      AND status = 'completed'
   `;
   if (completed.length === 0) return [];
   // A continuation's own message only resumes a turn, so who asked is in the run it resumed.
@@ -377,7 +389,7 @@ const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
       messages,
       items.filter((item) => item.runId === run.run_id),
     );
-    const text = cleanLine(answer ?? "", DREAM_BOT_LINE_MAX_CHARS);
+    const text = cleanReply(answer ?? "");
     return text === "" || holdsSecret(text)
       ? []
       : [{ at: run.completed_at ?? window.until, messageId: run.run_id, text }];
