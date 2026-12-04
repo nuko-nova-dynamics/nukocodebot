@@ -98,9 +98,9 @@ const inlineSteps = (lines: ReadonlyArray<string>): ReadonlyArray<string> => {
     steps.push({ at: mark.index, from: mark.index + mark[0].length });
   }
   if (steps.length < 2 || steps.length > ROUTINE_MOST_PARTS) return [];
-  return steps.map((step, index) =>
-    shorten(text.slice(step.from, steps[index + 1]?.at ?? text.length).trim()),
-  );
+  return steps
+    .map((step, index) => text.slice(step.from, steps[index + 1]?.at ?? text.length).trim())
+    .filter((step) => step.length > 0);
 };
 
 /**
@@ -122,8 +122,9 @@ export function routineParts(prompt: string): ReadonlyArray<string> {
   const outer = Math.min(...items.map((item) => item.indent));
   const parts = items
     .filter((item) => item.indent === outer && item.text.length > 0)
-    .map((item) => shorten(item.text));
-  return parts.length >= 2 && parts.length <= ROUTINE_MOST_PARTS ? parts : [];
+    .map((item) => item.text);
+  if (parts.length < 2) return inlineSteps(lines);
+  return parts.length <= ROUTINE_MOST_PARTS ? parts : [];
 }
 
 /**
@@ -160,7 +161,7 @@ export function openRoutineParts(
     });
   }
   return parts
-    .map((text, index) => ({ number: index + 1, text }))
+    .map((text, index) => ({ number: index + 1, text: shorten(text) }))
     .filter((part) => !closed.has(part.number));
 }
 

@@ -37,6 +37,10 @@ describe("routine checklist and auto-pause", () => {
       routineParts("Steps: 1) pull linear cycle 2) match notion page 3) rank items"),
       ["pull linear cycle", "match notion page", "rank items"],
     );
+    assert.deepStrictEqual(
+      routineParts("1) pull linear cycle 2) match notion page 3) rank items"),
+      ["pull linear cycle", "match notion page", "rank items"],
+    );
     // Single item or >10 items returns empty.
     assert.deepStrictEqual(routineParts("- Only one item"), []);
     const tooMany = Array.from({ length: 11 }, (_, i) => `${i + 1}. Item ${i + 1}`).join("\n");
@@ -103,6 +107,17 @@ describe("routine checklist and auto-pause", () => {
       ),
       [{ number: 2, text: "Check billing alerts for team beta" }],
     );
+    // Steps longer than 80 characters preserve full text for matching and shorten only display output.
+    const longStep =
+      "Check all production billing alerts and verify that every pending transaction was reconciled";
+    const longParts = routineParts(`1. ${longStep}\n2. Check deploy queue`);
+    assert.deepStrictEqual(
+      openRoutineParts(longParts, `${longStep}: Done\nCheck deploy queue: Done`),
+      [],
+    );
+    const stillOpen = openRoutineParts(longParts, "Check deploy queue: Done");
+    assert.strictEqual(stillOpen.length, 1);
+    assert.isAtMost(stillOpen[0]!.text.length, 80);
 
     // Multi-part framing appears in routineRunText for non-built-in routines only.
     const runText = routineRunText({ botName: "Chief", title: "Ops", prompt });
