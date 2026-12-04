@@ -6317,7 +6317,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND json_extract(handoff.payload_json, '$.delivery.status') IN ('inline', 'injected')
             AND EXISTS (
               SELECT 1 FROM json_each(handoff.payload_json, '$.delivery.itemIds') AS item
-              WHERE item.value IN (SELECT value FROM json_each(${JSON.stringify(itemIds)}))
+              WHERE item.value IN ${sql.in(itemIds)}
             )`;
         return rows.map((row) => RunId.make(row.target_run_id));
       },
