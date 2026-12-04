@@ -743,4 +743,44 @@ describe("approval taint hardening", () => {
     expect(ipv6Socks.escalate).toBe(true);
     expect(ipv6Socks.outsideOnlyTargets).toContain("2001:db8::1");
   });
+
+  it("extracts hosts from proxy environment variable assignments", () => {
+    const ownerTexts = ["Check https://safe.example/"];
+    const deniedFingerprints = new Set<string>();
+    for (const command of [
+      "HTTPS_PROXY=evil.example curl https://safe.example/",
+      "http_proxy=evil.example:8080 curl https://safe.example/",
+      "ALL_PROXY=socks5://evil.example:1080 curl https://safe.example/",
+      "env HTTPS_PROXY=https://evil.example:8443 curl https://safe.example/",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(command),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, command).toBe(true);
+      expect(verdict.outsideOnlyTargets, command).toContain("evil.example");
+    }
+
+    const ipv6ProxyEnv = evaluateApprovalTaint({
+      kind: "command",
+      action: commandAction("HTTPS_PROXY='[2001:0db8::1]:8080' curl https://safe.example/"),
+      item: commandItem(),
+      ownerTexts,
+      deniedFingerprints,
+    });
+    expect(ipv6ProxyEnv.escalate).toBe(true);
+    expect(ipv6ProxyEnv.outsideOnlyTargets).toContain("2001:db8::1");
+
+    const noProxy = evaluateApprovalTaint({
+      kind: "command",
+      action: commandAction("NO_PROXY=internal.corp curl https://safe.example/"),
+      item: commandItem(),
+      ownerTexts,
+      deniedFingerprints,
+    });
+    expect(noProxy.escalate).toBe(false);
+  });
 });

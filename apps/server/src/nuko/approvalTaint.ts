@@ -372,6 +372,8 @@ const PROGRAM_OPTIONS: Readonly<Record<string, ProgramOptionSpec>> = {
 };
 
 const METADATA_HTTP_HEADER = /^(?:referer|origin|user-agent|link)\s*:/iu;
+const PROXY_ENV_NAME = /(?:^|_)proxy$/iu;
+const NO_PROXY_ENV_NAME = /^no_proxy$/iu;
 
 const MAX_DNS_HOST_LENGTH = 253;
 const MAX_EMAIL_LENGTH = 254;
@@ -550,7 +552,10 @@ const extractTargetsFromToken = (
     !candidate.startsWith("~") &&
     !/^\d+$/u.test(candidate)
   ) {
-    if (/^[^/]+:\d+:[^/]+$/u.test(candidate) || /^[^/]*:[^/]*:[^/]+:[^/]*$/u.test(candidate)) {
+    if (
+      !candidate.startsWith("[") &&
+      (/^[^/]+:\d+:[^/]+$/u.test(candidate) || /^[^/]*:[^/]*:[^/]+:[^/]*$/u.test(candidate))
+    ) {
       for (const segment of candidate.split(":")) {
         if (segment === "" || /^\d+$/u.test(segment)) continue;
         tryAddUrlHost(`http://${segment}`, out);
@@ -584,8 +589,12 @@ export function extractExternalTargets(
     const allowScpBareHost = SCP_BARE_HOST_PROGRAMS.has(program) || isGitRemote;
     const optionSpec = PROGRAM_OPTIONS[program] ?? DEFAULT_NETWORK_OPTIONS;
     extractTargetsFromToken(part.name, found, false);
-    for (const token of [...part.redirects, ...part.values]) {
+    for (const token of part.redirects) {
       extractTargetsFromToken(token, found, false);
+    }
+    for (const { key, value } of part.assignments) {
+      const isProxyEnv = PROXY_ENV_NAME.test(key) && !NO_PROXY_ENV_NAME.test(key);
+      extractTargetsFromToken(value, found, isProxyEnv);
     }
     let options = true;
     let nextArgMode: "none" | "metadata" | "header" | "non_target" | "target" = "none";

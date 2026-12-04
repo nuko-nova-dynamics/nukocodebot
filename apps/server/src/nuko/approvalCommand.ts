@@ -544,6 +544,7 @@ export function readCommandPart(input: string, part: ShellPart) {
   let index = 0;
   let env = false;
   const values: string[] = [];
+  const assignments: Array<{ readonly key: string; readonly value: string }> = [];
   for (; index < part.args.length; index += 1) {
     const word = part.args[index]!;
     if (!env && word.value === "env") {
@@ -562,6 +563,7 @@ export function readCommandPart(input: string, part: ShellPart) {
       OPAQUE_WORD.test(value)
     )
       return undefined;
+    assignments.push({ key, value });
     values.push(...value.split(/[:=]/u).filter(Boolean));
   }
   const [name, ...words] = part.args.slice(index);
@@ -601,6 +603,7 @@ export function readCommandPart(input: string, part: ShellPart) {
         : undefined,
     words: checked.map((word) => word.value),
     redirects: part.redirects.map((word) => word.value),
+    assignments,
     values,
     text,
   };
