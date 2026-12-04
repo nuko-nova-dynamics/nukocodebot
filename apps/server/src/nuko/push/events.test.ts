@@ -641,6 +641,35 @@ it.effect("alerts a Bot's question card under its Questions setting, until Julio
   ),
 );
 
+// nuko: a question card waits on Julio's answer, so viewing the Bot on desktop keeps it loud.
+it.effect("keeps a Bot's question card an alert while desktop is active on that Bot", () =>
+  Effect.gen(function* () {
+    const desktopPresence = createDesktopPresenceTracker(60_000);
+    const { next } = yield* setup({ desktopPresence });
+    desktopPresence.set("desktop-1", { threadId: botId, client: "desktop" }, baseTime);
+    const chat = yield* NukoBotChat.NukoBotChat;
+    yield* Effect.yieldNow;
+    yield* chat.ask({
+      botThreadId: botId,
+      question: "Try it once layer 1 lands?",
+      options: [{ label: "Yes, test it" }, { label: "No, hold off" }],
+      runId: null,
+    });
+    const alert = yield* (yield* next).read;
+    assert.strictEqual(alert?.kind, "alert");
+    if (alert?.kind !== "alert") throw new Error("Expected an alert");
+    assert.strictEqual(alert.payload.aps.alert.subtitle, "Has a question for you.");
+  }).pipe(
+    Effect.provide(
+      Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-push-ask-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
+);
+
 it.effect(
   "downgrades non-urgent Bot messages to silent background pushes while desktop is active on that Bot, and preserves urgent, failedNight, and approval alerts",
   () =>
