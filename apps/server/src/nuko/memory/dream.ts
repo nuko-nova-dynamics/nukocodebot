@@ -289,6 +289,24 @@ const runLinkColumns = (sql: SqlClient.SqlClient) => sql`
   ) AS continues
 `;
 
+/** The Bot's runs that completed in the window, with the run each one continues. */
+export const completedRunsInWindow = (
+  sql: SqlClient.SqlClient,
+  botThreadId: ThreadId,
+  window: DreamWindow,
+) =>
+  // The status, cancelled and completion terms repeat the partial index
+  // orchestration_v2_projection_runs_last_executed_idx, which SQLite uses only when the query
+  // implies its whole WHERE: then it reads the window's runs, not every run the Bot completed.
+  sql<DreamRunLink>`
+    SELECT ${runLinkColumns(sql)} FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${botThreadId} AND status <> 'queued'
+      AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+      AND (completed_at IS NULL) = 0
+      AND completed_at > ${window.since} AND completed_at <= ${window.until}
+      AND status = 'completed'
+  `;
+
 /**
  * The answer of each turn Julio started whose run completed in the window, even one he started
  * before it, since the last dream could not read a run still going. A failed or rewound run, an
@@ -300,14 +318,7 @@ const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
   botThreadId: ThreadId,
   window: DreamWindow,
 ) {
-  // The first two terms match orchestration_v2_projection_runs_last_executed_idx, so SQLite
-  // reads only the window's runs, not every run the Bot ever completed.
-  const completed = yield* sql<DreamRunLink>`
-    SELECT ${runLinkColumns(sql)} FROM orchestration_v2_projection_runs
-    WHERE thread_id = ${botThreadId} AND status <> 'queued' AND (completed_at IS NULL) = 0
-      AND completed_at > ${window.since} AND completed_at <= ${window.until}
-      AND status = 'completed'
-  `;
+  const completed = yield* completedRunsInWindow(sql, botThreadId, window);
   if (completed.length === 0) return [];
   // A continuation's own message only resumes a turn, so who asked is in the run it resumed.
   // Stop and Resume can repeat, so the walk goes back to the first run; a missing run ends it.
