@@ -422,8 +422,10 @@ const deliveryWorld = () => {
   const messages = new Map<string, { readonly runId: RunId }>();
   const state = {
     providerTurns: [] as Array<Record<string, unknown>>,
-    stopped: new Set<string>(),
+    // Stop requests by run, at the time Julio pressed Stop.
+    stops: new Map<string, number>(),
     sends: 0,
+    starts: 0,
   };
   const setRun = (id: string, fields: Record<string, unknown>) =>
     runs.set(id, { id: RunId.make(id), activeAttemptId: `attempt:${id}`, ...fields });
@@ -449,13 +451,27 @@ const deliveryWorld = () => {
               runs: [...runs.values()].filter(
                 (run) => filter?.latestRunLimit !== undefined || run.status !== "queued",
               ),
-              turnItems: [],
+              turnItems: filter?.turnItemTypes?.includes("run_interrupt_request")
+                ? [...state.stops].flatMap(([runId, at]) =>
+                    filter.turnItemRunIds?.includes(RunId.make(runId)) === true
+                      ? [
+                          {
+                            type: "run_interrupt_request",
+                            status: "completed",
+                            runId,
+                            startedAt: DateTime.makeUnsafe(at),
+                          },
+                        ]
+                      : [],
+                  )
+                : [],
               providerTurns: state.providerTurns,
             } as never),
-          hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(state.stopped.has(runId)),
+          hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(state.stops.has(runId)),
         },
         dispatch: (command) =>
           Effect.sync(() => {
+            if (command.type === "queued-run.start") state.starts += 1;
             if (command.type === "message.dispatch") {
               state.sends += 1;
               messages.set(command.messageId, { runId: RunId.make("run-answer") });
@@ -529,7 +545,8 @@ it.effect(
     }).pipe(Effect.provide(chatLayer())),
 );
 
-// Codex round 3 on the rework: Stop held the queue it saw, then the answer started after it.
+// Codex rounds 3 and 4 on the rework: Stop held the queue it saw, then the answer started after
+// it, even while the provider was still stopping.
 it.effect("an answer recorded before Julio pressed Stop does not start after it", () =>
   Effect.gen(function* () {
     const chat = yield* NukoBotChat.NukoBotChat;
@@ -540,17 +557,63 @@ it.effect("an answer recorded before Julio pressed Stop does not start after it"
     // Recorded; the look that sends it has not run yet.
     yield* chat.recordAnswer({ threadId: botId, questionId, answer: { option: 0 }, source: "web" });
     yield* TestClock.adjust(1_000);
-    world.setRun("run-busy", {
-      status: "interrupted",
-      completedAt: DateTime.makeUnsafe(1_000),
-    });
-    world.state.stopped.add("run-busy");
+    // Stop pressed; the provider has not stopped the turn yet.
+    world.state.stops.set("run-busy", 1_000);
     yield* delivery.reconcile;
     assert.strictEqual(world.state.sends, 0);
     assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    world.setRun("run-busy", { status: "interrupted", completedAt: DateTime.makeUnsafe(1_500) });
+    yield* TestClock.adjust(1_000);
     // Send again is his to press, and it sends.
     yield* delivery.retry({ threadId: botId, questionId });
     assert.strictEqual(world.state.sends, 1);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 4 on the rework: Send again let a held answer start past a later Stop.
+it.effect("Julio's Stop after Send again keeps the answer held", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    world.setRun("run-busy", { status: "running" });
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    world.setRun("run-answer", { status: "cancelled" });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    yield* delivery.retry({ threadId: botId, questionId });
+    assert.strictEqual(world.state.sends, 2);
+    // Stop on the busy turn holds the answer queued behind it.
+    yield* TestClock.adjust(1_000);
+    world.state.stops.set("run-busy", 1_000);
+    world.setRun("run-busy", { status: "interrupted", completedAt: DateTime.makeUnsafe(1_200) });
+    world.setRun("run-answer", { status: "queued", queueHeld: true });
+    yield* delivery.reconcile;
+    assert.strictEqual(world.state.starts, 0);
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 4 on the rework: a fourth Resume carried the answer the card still called failed.
+it.effect("an answer carried by the fourth run continuing its turn is delivered", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    world.setRun("run-answer", { status: "interrupted" });
+    let cut = "run-answer";
+    for (const next of ["run-c1", "run-c2", "run-c3"]) {
+      world.setRun(next, { status: "interrupted", manualContinuationOfRunId: RunId.make(cut) });
+      cut = next;
+    }
+    world.setRun("run-c4", { status: "completed", manualContinuationOfRunId: RunId.make(cut) });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
   }).pipe(Effect.provide(chatLayer())),
 );
 

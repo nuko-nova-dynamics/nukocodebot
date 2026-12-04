@@ -146,7 +146,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
-    return yield* seeRun(threadId, run, 0);
+    return yield* seeRun(threadId, run, new Set([run.id]));
   });
 
   /**
@@ -156,7 +156,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
   const seeRun = Effect.fnUntraced(function* (
     threadId: ThreadId,
     run: OrchestrationV2Run,
-    hops: number,
+    followed: ReadonlySet<string>,
   ): Effect.fn.Return<Seen, ProjectionStore.ProjectionStoreV2Error> {
     if (run.status === "queued" || ACTIVE.includes(run.status)) {
       return { kind: "starting" } satisfies Seen;
@@ -174,12 +174,14 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     }
     // A cut turn can go on in a run that continues it (the backup model, a model switch, Resume),
     // which sends the prompt the provider never took.
-    if ((run.status === "failed" || run.status === "interrupted") && hops < 3) {
+    if (run.status === "failed" || run.status === "interrupted") {
       const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
         latestRunLimit: CONTINUATION_SCAN,
       });
       const next = runs.find((candidate) => candidate.manualContinuationOfRunId === run.id);
-      if (next !== undefined) return yield* seeRun(threadId, next, hops + 1);
+      if (next !== undefined && !followed.has(next.id)) {
+        return yield* seeRun(threadId, next, new Set([...followed, next.id]));
+      }
     }
     return { kind: "dead" } satisfies Seen;
   });
@@ -229,14 +231,26 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     return !(yield* projections.hasRunInterruptRequest(threadId, latest.id));
   });
 
-  /** Julio pressed Stop after he answered: Stop held what was queued then, which this was not. */
+  /**
+   * Julio pressed Stop on the Bot's latest turn after he answered or pressed Send again, including
+   * a Stop the provider has not finished. Stop held what was queued then; this answer waits too.
+   */
   const stoppedSince = Effect.fn("Nuko.questionDelivery.stoppedSince")(function* (
     question: NukoStoredQuestion,
     latest: OrchestrationV2Run | null,
   ) {
-    if (question.startRequested || latest?.completedAt == null) return false;
-    if (DateTime.toEpochMillis(latest.completedAt) < question.deliverySince) return false;
-    return yield* projections.hasRunInterruptRequest(question.botThreadId, latest.id);
+    if (latest === null) return false;
+    const { turnItems } = yield* projections.getThreadRecords(question.botThreadId, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemRunIds: [latest.id],
+    });
+    return turnItems.some(
+      (item) =>
+        item.type === "run_interrupt_request" &&
+        item.status !== "cancelled" &&
+        item.startedAt !== null &&
+        DateTime.toEpochMillis(item.startedAt) >= question.deliverySince,
+    );
   });
 
   const deliver = Effect.fn("Nuko.questionDelivery.deliver")(function* (
@@ -285,6 +299,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
         if (bot.continuing) return overdue ? yield* fail : undefined;
         const start =
           seen.run.queueHeld === true &&
+          !(yield* stoppedSince(question, bot.latest)) &&
           // Send again asks for the held answer whatever ran before it.
           (question.startRequested || (yield* mayStart(question.botThreadId, bot.latest)));
         if (!start) return overdue ? yield* fail : undefined;

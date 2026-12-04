@@ -30,6 +30,7 @@ import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { nukoIsQuestionAnswerMessage } from "./botChat/answerMessage.ts";
 import { nukoCopyBotTurn } from "./botTurnNote.ts";
 
 const latestCheck = (providers: ReadonlyArray<ServerProvider>) =>
@@ -294,11 +295,26 @@ export const makeNukoBackupModel = Effect.fn("Nuko.backupModel")(function* (
     runId: OrchestrationV2Run["id"],
   ) {
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
-    if (runs[0]?.userMessageId.startsWith(BACKUP_MESSAGE_PREFIX) !== true) return;
+    const backupRun = runs[0];
+    if (backupRun?.userMessageId.startsWith(BACKUP_MESSAGE_PREFIX) !== true) return;
     const { runs: queued } = yield* projections.getThreadRecords(threadId, ["runs"], {
       runStatuses: ["queued"],
     });
-    if (!queued.some((candidate) => candidate.queueHeld === true)) return;
+    const held = queued.filter((candidate) => candidate.queueHeld === true);
+    if (held.length === 0) return;
+    // A card's answer starts alone past messages Julio held with Stop; those holds are his.
+    const continued =
+      backupRun.manualContinuationOfRunId === undefined
+        ? undefined
+        : (yield* projections.getThreadRecords(threadId, ["runs"], {
+            runIds: [backupRun.manualContinuationOfRunId],
+          })).runs[0];
+    if (
+      continued !== undefined &&
+      nukoIsQuestionAnswerMessage(continued.userMessageId) &&
+      held.some((candidate) => candidate.ordinal < continued.ordinal)
+    )
+      return;
     yield* dispatch({
       type: "queue.resume",
       commandId: CommandId.make(`nuko-backup-resume:${runId}`),

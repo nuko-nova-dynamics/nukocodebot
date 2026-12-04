@@ -40,6 +40,7 @@ import {
   nukoBackupStarterOrigin,
   nukoRoutineModelFallback,
 } from "./backupModel.ts";
+import { nukoQuestionAnswerMessageId } from "./botChat/answerMessage.ts";
 import { nukoIsJulioMessage } from "./julioMessage.ts";
 
 const claude = ProviderInstanceId.make("claudeAgent");
@@ -409,6 +410,82 @@ it.effect("moves the queue on once the backup's turn finishes", () =>
     yield* end("completed", "provider_error", retry.id);
     yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
     assert.notStrictEqual(yield* queueHeld, true);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// Codex round 4 on the card rework: a card's answer started alone past a message Julio held with
+// Stop, then the backup's queue release freed that message too.
+it.effect("keeps a message Julio held when a card's answer continues on the backup", () =>
+  Effect.gen(function* () {
+    const { orchestrator, projections, threadId, end, state } = yield* setup(
+      "thread:backup-card",
+      backup,
+    );
+    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+      Effect.provide(registry({ signedIn: false })),
+    );
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`wake:${threadId}`),
+      threadId,
+      messageId: MessageId.make(`wake:${threadId}`),
+      text: "A worker finished.",
+      attachments: [],
+      dispatchMode: { type: "defer_start" },
+      createdBy: "system",
+      creationSource: "server",
+    });
+    const active = (yield* state).runs.at(-1)!;
+    const heldId = MessageId.make(`queued:${threadId}`);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`queued:${threadId}`),
+      threadId,
+      messageId: heldId,
+      text: "And the logs.",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    // Julio pressed Stop: the turn ends and his queued message is held.
+    const events = yield* EventSink.EventSinkV2;
+    const held = (yield* state).runs.find((run) => run.userMessageId === heldId)!;
+    yield* events.write({
+      events: [
+        {
+          id: EventId.make(`hold:${held.id}`),
+          type: "run.updated",
+          threadId,
+          occurredAt: yield* DateTime.now,
+          payload: { ...held, queueHeld: true },
+        },
+      ],
+    });
+    yield* end("completed", "provider_error", active.id);
+    // His answer on a card starts on the idle Bot by itself, past the held message.
+    const answerId = nukoQuestionAnswerMessageId("question-1", 0);
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(answerId),
+      threadId,
+      messageId: answerId,
+      text: "A",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      explicitQueue: true,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const answer = (yield* state).runs.find((run) => run.userMessageId === answerId)!;
+    const failed = yield* end("failed", "provider_error", answer.id);
+    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+    const retry = (yield* state).runs.find((run) => run.manualContinuationOfRunId === failed.id)!;
+    yield* end("completed", "provider_error", retry.id);
+    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
+    const heldNow = (yield* state).runs.find((run) => run.userMessageId === heldId)!;
+    assert.strictEqual(heldNow.status, "queued");
+    assert.isTrue(heldNow.queueHeld);
   }).pipe(Effect.provide(layerTest)),
 );
 
