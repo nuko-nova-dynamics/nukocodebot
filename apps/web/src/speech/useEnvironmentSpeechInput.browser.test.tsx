@@ -1061,3 +1061,26 @@ it("fires onStartRecording once on start (not on adopt) and onCancelRecording on
   });
   expect(onCancelRecording).toHaveBeenCalledTimes(1);
 });
+
+it("keeps the original start intent when retrying a failed batch recording", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = [new Error("transient network error"), "answer for card A"];
+  const onStartRecording = vi.fn();
+  await using _screen = await render(
+    <Probe ownerKey="thread-a" persistent onStartRecording={onStartRecording} />,
+  );
+  await act(() => mocks.voice.start());
+  expect(onStartRecording).toHaveBeenCalledTimes(1);
+  await act(() => mocks.voice.stop());
+  await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("error"));
+  expect(mocks.voice.state.errorAction).toBe("retry");
+
+  // Retry reuses the recorded audio without re-firing onStartRecording.
+  await act(() => mocks.voice.start());
+  await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("idle"));
+  expect(onStartRecording).toHaveBeenCalledTimes(1);
+  expect(mocks.committed).toHaveBeenCalledWith("answer for card A", {
+    start: "answer for card A".length,
+    end: "answer for card A".length,
+  });
+});

@@ -124,10 +124,12 @@ export function nukoNextDraftAnswerBinding(
 
 /**
  * Shared state for both the composer bar and Send: `answering` an open card, `answered` (holding a
- * draft whose card closed elsewhere until Julio picks `next` or a message), or `none`.
+ * draft whose card closed elsewhere until Julio picks `next` or a message), `loading` (holding a
+ * question-bound non-text-eligible draft until live card state arrives), or `none`.
  */
 export type NukoComposerAnswerState =
   | { readonly kind: "none" }
+  | { readonly kind: "loading"; readonly questionId: string; readonly question: string }
   | { readonly kind: "answering"; readonly questionId: string; readonly question: string }
   | {
       readonly kind: "answered";
@@ -163,7 +165,7 @@ export function nukoComposerAnswerState(input: {
   if (input.questions === undefined) {
     return canAnswerByText
       ? { kind: "answering", questionId: binding.questionId, question: binding.question }
-      : { kind: "none" };
+      : { kind: "loading", questionId: binding.questionId, question: binding.question };
   }
   const bound = input.questions.find((question) => question.questionId === binding.questionId);
   if (bound?.status === "open") {

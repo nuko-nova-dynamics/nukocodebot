@@ -4162,7 +4162,9 @@ export default function ChatView(props: ChatViewProps) {
                                                 : (projectCloneSendBlockReason ??
                                                   (nukoAnswerTarget?.kind === "answered"
                                                     ? gt`This question was already answered`
-                                                    : null))))
+                                                    : nukoAnswerTarget?.kind === "loading"
+                                                      ? gt`Loading…`
+                                                      : null))))
                                 }
                                 nukoQuestionWaits={nukoAnswerTarget?.kind === "answering"}
                                 nukoAnswerOnStart={

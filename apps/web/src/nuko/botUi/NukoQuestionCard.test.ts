@@ -228,4 +228,32 @@ describe("sending the composer's words while a card waits", () => {
     expect(ordinarySend).not.toHaveBeenCalled();
     expect(useComposerDraftStore.getState().getComposerDraft(draftTarget)).toBeNull();
   });
+
+  // Codex round 2 Should 1: before card feed arrives, hold a question-bound draft with >4000 chars
+  // instead of falling through to ordinary Send.
+  it("holds a question-bound overlong draft while live card state is still loading", async () => {
+    const store = useComposerDraftStore.getState();
+    const overlong = "x".repeat(4001);
+    store.setPrompt(draftTarget, overlong, {
+      kind: "question",
+      questionId: "card-a",
+      question: "Ship tonight?",
+    });
+    const answer = vi.fn(async () => true);
+    const send = vi.fn();
+    const preventDefault = vi.fn();
+    await nukoDetachedSendAsAnswer({
+      environmentId,
+      threadId,
+      draftTarget,
+      prompt: overlong,
+      freshContext: false,
+      answer,
+      send,
+      event: { preventDefault },
+    });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(answer).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
 });

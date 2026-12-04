@@ -310,6 +310,11 @@ export function NukoComposerQuestionCards(props: {
 
 export type NukoAnswerTarget =
   | {
+      readonly kind: "loading";
+      readonly questionId: string;
+      readonly question: string;
+    }
+  | {
       readonly kind: "answering";
       readonly questionId: string;
       readonly question: string;
@@ -350,6 +355,7 @@ export function useNukoAnswerTarget(
     binding: draftSummary.binding,
   });
   if (resolved.kind === "none") return null;
+  if (resolved.kind === "loading") return resolved;
   const sendAsMessage = () => {
     setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) });
     setComposerDraftNukoAnswer(key, { kind: "message" });
@@ -386,6 +392,7 @@ export function useNukoAnswerTarget(
 /** Above the message box while typed words target a card or wait for a choice after it closed. */
 export function NukoAnswerLine(props: { readonly target: NukoAnswerTarget }) {
   const gt = useGT();
+  if (props.target.kind === "loading") return null;
   if (props.target.kind === "answered") {
     const { answerNext, sendAsMessage } = props.target;
     return (

@@ -229,6 +229,25 @@ describe("Nuko chat cards", () => {
       }),
     ).toEqual({ kind: "none" });
 
+    // Before the card feed arrives after reload, hold a question-bound draft with attachments or
+    // >4000 chars as loading instead of letting an ordinary Send bypass a card closed while away.
+    expect(
+      nukoComposerAnswerState({
+        questions: undefined,
+        choice: undefined,
+        meta: metaOf("Only after the release.", { hasAttachmentsOrContext: true }),
+        binding: boundToA,
+      }),
+    ).toEqual({ kind: "loading", questionId: "a", question: "Ship tonight?" });
+    expect(
+      nukoComposerAnswerState({
+        questions: undefined,
+        choice: undefined,
+        meta: metaOf("x".repeat(4001)),
+        binding: boundToA,
+      }),
+    ).toEqual({ kind: "loading", questionId: "a", question: "Ship tonight?" });
+
     // Binding transitions: lock on empty->non-empty, preserve across edits, clear on empty.
     expect(nukoNextDraftAnswerBinding("", null, "O", boundToA)).toEqual(boundToA);
     expect(

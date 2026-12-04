@@ -398,7 +398,10 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const request = ++startRequestRef.current;
     const owner = latestRef.current.input.ownerKey;
     const startSession = (onSpeechStatus?: (latestStatus: EnvironmentSpeechStatus) => void) => {
-      latestRef.current.input.onStartRecording?.();
+      // Retrying a failed batch recording reuses the original audio and its captured draft intent.
+      if (!session.hasRetryRecording(owner)) {
+        latestRef.current.input.onStartRecording?.();
+      }
       return session.start(createTarget(), onSpeechStatus);
     };
     if (onDevice) {

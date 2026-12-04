@@ -1385,7 +1385,7 @@ function ThreadDetailBody(
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
     // nuko: hold a draft whose card was already answered elsewhere until Julio picks a target.
-    if (nukoAnswerTarget?.kind === "answered") return null;
+    if (nukoAnswerTarget?.kind === "answered" || nukoAnswerTarget?.kind === "loading") return null;
     // nuko: typed words answer a waiting question card instead of going out as a message.
     if (
       nukoAnswerTarget?.kind === "answering" &&
@@ -2119,7 +2119,9 @@ function ThreadDetailBody(
                                 ? gt`Starting the task…`
                                 : nukoAnswerTarget?.kind === "answered"
                                   ? gt`This question was already answered`
-                                  : null
+                                  : nukoAnswerTarget?.kind === "loading"
+                                    ? gt`Loading…`
+                                    : null
                         }
                         nukoAnswerOnStart={nukoAnswerOnStart}
                         interactionLocked={props.draftMode?.interactionLocked}
