@@ -149,9 +149,9 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
       archivePath,
       archiveSha,
       runtimeId,
-      runtimeParent: `${work}/home/.t3/wsl-runtime`,
-      runtimeRoot: `${work}/home/.t3/wsl-runtime/${runtimeId}`,
-      serverEntry: `${work}/home/.t3/wsl-runtime/${runtimeId}/t3`,
+      runtimeParent: `${work}/home/.nuko/wsl-runtime`,
+      runtimeRoot: `${work}/home/.nuko/wsl-runtime/${runtimeId}`,
+      serverEntry: `${work}/home/.nuko/wsl-runtime/${runtimeId}/t3`,
       installScript,
       install: (archive?: string, sha?: string, t3Home?: string | null) =>
         runShell(installScript(archive, sha, t3Home)),
@@ -206,7 +206,7 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
     const install = fixture.install(undefined, undefined, t3Home);
     expect(install.status, install.stderr).toBe(0);
     expect(parseWslRuntimeRoot(install.stdout)).toBe(`${t3Home}/wsl-runtime/${fixture.runtimeId}`);
-    expect(runShell(`test ! -e ${sh(`${fixture.work}/home/.t3`)}`).status).toBe(0);
+    expect(runShell(`test ! -e ${sh(`${fixture.work}/home/.nuko`)}`).status).toBe(0);
 
     const probe = runShell(
       [
@@ -576,6 +576,16 @@ const registrySpawner = (keys: ReadonlyArray<string>) =>
               : 1,
           ),
         ),
+        exitStatus: Effect.succeed({
+          _tag: "Exited",
+          code: ChildProcessSpawner.ExitCode(
+            command._tag === "StandardCommand" &&
+              command.command === "reg.exe" &&
+              [SERVICES_ROOT, ...keys].some((key) => command.args.includes(key))
+              ? 0
+              : 1,
+          ),
+        }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         stdin: Sink.drain,
@@ -622,6 +632,7 @@ describe("makeIsAvailable", () => {
             stderr: Stream.make(denied),
             all: Stream.make(denied),
             exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(1) }),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             stdin: Sink.drain,
@@ -670,6 +681,7 @@ describe("windowsToWslPathImpl", () => {
             stderr: Stream.empty,
             all: stdout,
             exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             stdin: Sink.drain,

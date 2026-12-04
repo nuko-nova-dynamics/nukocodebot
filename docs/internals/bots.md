@@ -150,8 +150,15 @@ with a queued message. Its command id derives from the milestone and Bot, so a r
 first send. A workflow run a Bot starts with `t3_workflow` is watched for it. A run watch also
 matches its agent-step threads' milestones (they carry `workflowRunId`) except their turns ending,
 which `workflow.run_ended` reports for the run. A thread watch ends when the thread's turn settles
-and a run watch when the run ends; workers are never unwatched. Milestones are local, so wakes cover
-this environment's threads and runs only.
+and a run watch when the run ends; workers are never unwatched. Milestones are in memory, so the end of a
+turn is also staged in `nuko_worker_held_ends` in the transaction that ends the run: one row per
+thread, the newest end no Bot has been told, which startup and a periodic scan resolve. A settle
+wakes a Bot only when its run is the staged one, and an end that did not complete waits while a
+later turn runs. A turn a restart cut has not ended while Nuko continues it: its staged end and open
+work wait while the outbox or the orchestrator owns the next step. Both tell the outcome one way
+([`restartContinuation.ts`](../../apps/server/src/nuko/restartContinuation.ts)): `cancelled` when
+someone stopped the work, `interrupted` when it ended early without a Stop. Milestones are local, so wakes cover this
+environment's threads and runs only.
 
 ## Goals
 

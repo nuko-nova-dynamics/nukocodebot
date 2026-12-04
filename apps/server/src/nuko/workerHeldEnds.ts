@@ -29,6 +29,9 @@ type StagedEnd = {
   readonly provider: ProviderInstanceId;
 };
 
+/** The run statuses that end a turn a Bot can be told of. */
+const ENDED: ReadonlyArray<string> = ["completed", "failed", "interrupted", "cancelled"];
+
 type LiveEnd = StagedEnd & { readonly ordinal: number };
 type CompletedEnd = { readonly run: OrchestrationV2Run; readonly completedAt: string };
 const liveFallbacks = new WeakMap<SqlClient, Map<ThreadId, LiveEnd>>();
@@ -55,6 +58,24 @@ export const makeWorkerHeldEnds = (sql: SqlClient) => ({
       return sql`UPDATE nuko_worker_held_ends SET held = 1 WHERE thread_id = ${threadId} AND run_id = ${runId}`.pipe(
         Effect.asVoid,
       );
+    }),
+  /**
+   * The staged run's work ended at a later run, which staged no end of its own: stage that one,
+   * held, as the work went on while it was staged.
+   */
+  follow: (threadId: ThreadId, runId: RunId, end: Omit<LiveEnd, "held">) =>
+    Effect.suspend(() => {
+      const live = liveFallbacks.get(sql);
+      if (live?.get(threadId)?.runId === runId) {
+        live.set(threadId, { ...end, held: 1 });
+        return Effect.void;
+      }
+      return sql`
+        UPDATE nuko_worker_held_ends
+        SET run_id = ${end.runId}, ordinal = ${end.ordinal}, completed_at = ${end.completedAt},
+          provider_instance_id = ${end.provider}, held = 1
+        WHERE thread_id = ${threadId} AND run_id = ${runId}
+      `.pipe(Effect.asVoid);
     }),
   all: sql<{
     threadId: ThreadId;
@@ -88,7 +109,7 @@ export const openWorkerDeliveryOwners = (sql: SqlClient, threadId: ThreadId, run
 const stageableEnds = (sql: SqlClient, ends: ReadonlyArray<CompletedEnd>) =>
   sql<{ kind: "run" | "thread"; id: string }>`
     SELECT 'run' AS kind, run_id AS id FROM orchestration_v2_projection_runs
-    WHERE status = 'completed' AND ${sql.in(
+    WHERE ${sql.in("status", ENDED)} AND ${sql.in(
       "run_id",
       ends.map(({ run }) => run.id),
     )}
@@ -135,18 +156,21 @@ const stageEnds = (sql: SqlClient, eligible: { ends: ReadonlyArray<CompletedEnd>
     }),
   );
 
-// Stage the newest completion in the event transaction. Publication and the Bot reactor
-// happen after commit, so even a stop between the two leaves one recoverable record.
+// Stage the thread's newest end in the event transaction. Publication and the Bot reactor
+// happen after commit, so even a stop between the two leaves one recoverable record. An end that
+// did not complete is staged too: a restart may cut the turn and stop again before any Bot heard,
+// and the newest end replaces an earlier turn's, which must not be told as the worker's end.
 export const nukoStageWorkerEnds = Effect.fnUntraced(function* (
   sql: SqlClient,
   events: ReadonlyArray<OrchestrationV2StoredEvent>,
 ) {
   const completed = events.flatMap(({ event }) =>
     event.type === "run.updated" &&
-    event.payload.status === "completed" &&
+    ENDED.includes(event.payload.status) &&
     event.payload.startedAt !== null &&
     event.payload.completedAt !== null &&
-    event.payload.delegatedTaskId === undefined
+    // A delegated task's completed turn reports to the task's parent, not to Bots.
+    (event.payload.status !== "completed" || event.payload.delegatedTaskId === undefined)
       ? [{ run: event.payload, completedAt: DateTime.formatIso(event.payload.completedAt) }]
       : [],
   );

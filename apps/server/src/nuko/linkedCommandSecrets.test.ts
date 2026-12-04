@@ -230,13 +230,14 @@ const prove = (older: boolean, logs: unknown[]) =>
     }
     expect(spans.some((span) => span.name === "PeerMcpClient.call")).toBe(true);
     const attributes = spans.map((span) => Object.fromEntries(span.attributes));
+    // Effect records a call's arguments only for a tool the server registers; an older peer has none.
     expect(
       attributes.some(
         (span) =>
           span["gen_ai.tool.name"] === NukoPeerSecretRun.name &&
           typeof span["gen_ai.tool.call.arguments"] === "string",
       ),
-    ).toBe(true);
+    ).toBe(!older);
     expect(homeArgs).toEqual(input);
     const stored = older ? undefined : yield* storeProviderCall(homeArgs, result);
     const captured = JSON.stringify({ attributes, logs, result, stored });
