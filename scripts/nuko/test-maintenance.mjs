@@ -863,7 +863,7 @@ NodeTest.test("the update restarts once threads finish, or at once for Update", 
 NodeTest.test(
   "an update restarts on its own when the server continues every running thread",
   async () => {
-    const { restartPauseFile, waitForIdle } = await import("./maintenance.ts");
+    const { RESTART_PAUSE_MS, restartPauseFile, waitForIdle } = await import("./maintenance.ts");
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-resumable-"));
     try {
       const db = await busyDatabase(root);
@@ -901,6 +901,30 @@ NodeTest.test(
         /still waiting/,
       );
       NodeAssert.strict.equal(shown.length, 1);
+
+      // A pause that lapsed between checks (the host slept) is written again and checked again.
+      db.exec("DELETE FROM orchestration_v2_projection_runtime_requests");
+      const realNow = Date.now;
+      let skew = 0;
+      Date.now = () => realNow() + skew;
+      try {
+        checks = 0;
+        NodeAssert.strict.equal(
+          await waitForIdle(root, () => {}, {
+            quietAt: new Date(realNow() + 3_600_000),
+            every: 1,
+            poll: () => {
+              checks += 1;
+              if (checks === 2) skew = RESTART_PAUSE_MS + 1_000;
+            },
+          }),
+          "resumable",
+        );
+        NodeAssert.strict.equal(checks, 3);
+        NodeAssert.ok(json(restartPauseFile(root)).until > Date.now());
+      } finally {
+        Date.now = realNow;
+      }
       db.close();
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });

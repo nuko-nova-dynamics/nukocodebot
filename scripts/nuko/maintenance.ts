@@ -768,7 +768,9 @@ export const RESTART_PAUSE_MS = 2 * 60_000;
 
 export function pauseLaunches(root: string, now = Date.now()) {
   NodeFS.mkdirSync(NodePath.dirname(restartPauseFile(root)), { recursive: true, mode: 0o700 });
-  atomicJson(restartPauseFile(root), { until: now + RESTART_PAUSE_MS });
+  const until = now + RESTART_PAUSE_MS;
+  atomicJson(restartPauseFile(root), { until });
+  return until;
 }
 
 export function resumeLaunches(root: string) {
@@ -797,7 +799,7 @@ export async function waitForIdle(
   } = {},
 ) {
   let shown: string | undefined;
-  let paused = false;
+  let pausedUntil: number | undefined;
   let requestedAt: number | undefined;
   for (;;) {
     poll();
@@ -815,12 +817,13 @@ export async function waitForIdle(
       quietAt: quietAt.getTime(),
     });
     if (moment !== "wait") {
-      if (paused) return moment;
-      pauseLaunches(root);
-      paused = true;
+      // A pause that lapsed while the host slept no longer proves no run started.
+      const held = pausedUntil !== undefined && Date.now() < pausedUntil;
+      pausedUntil = pauseLaunches(root);
+      if (held) return moment;
     } else {
-      if (paused) resumeLaunches(root);
-      paused = false;
+      if (pausedUntil !== undefined) resumeLaunches(root);
+      pausedUntil = undefined;
       if (requested()) requestedAt ??= Date.now();
       if (requestedAt !== undefined && Date.now() - requestedAt >= requestLimit)
         throw new Skip("A thread still had an active or queued run after 2 hours.");
