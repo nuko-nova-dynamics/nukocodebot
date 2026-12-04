@@ -10053,6 +10053,97 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect.each([
+    { name: "streamed", streamed: true, final: undefined },
+    { name: "unstreamed", streamed: false, final: undefined },
+    { name: "streamed, with a final reply", streamed: true, final: "The file is fine." },
+  ] as ReadonlyArray<{
+    readonly name: string;
+    readonly streamed: boolean;
+    readonly final: string | undefined;
+  }>)("marks $name text a tool call follows as commentary", ({ streamed, final }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`commentary-before-tool-${streamed}-${final}`),
+          text: "Check the file",
+          attachments: [],
+        }),
+      );
+      const update = "Checking the file now.";
+      const stream = (event: unknown) =>
+        claudeSdkFrame({
+          type: "stream_event",
+          event,
+          parent_tool_use_id: null,
+          session_id: WAKE_NATIVE_SESSION,
+          uuid: "stream-frame",
+        });
+      const snapshot = (
+        id: string,
+        uuid: string,
+        content: ReadonlyArray<Record<string, unknown>>,
+      ) =>
+        claudeSdkFrame({
+          type: "assistant",
+          uuid,
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: { id, model: "claude-opus-5-5", content },
+        });
+      const frames = [
+        ...(streamed
+          ? [
+              stream({ type: "message_start", message: { id: "update-message" } }),
+              stream({
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "text", text: update },
+              }),
+              stream({ type: "content_block_stop", index: 0 }),
+            ]
+          : []),
+        snapshot("update-message", "update-snapshot", [{ type: "text", text: update }]),
+        snapshot("update-message", "tool-snapshot", [
+          { type: "tool_use", id: "tool-1", name: "Bash", input: { command: "ls" } },
+        ]),
+        ...(final === undefined
+          ? []
+          : [snapshot("final-message", "final-snapshot", [{ type: "text", text: final }])]),
+        makeResultFrame({ uuid: "commentary-result", result: final ?? "" }),
+      ];
+      for (const frame of frames) yield* Queue.offer(harness.sdkMessages, frame);
+      yield* Queue.take(harness.terminalReceipts);
+      const latest = new Map(
+        harness.events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"
+            ? [[event.turnItem.id, event.turnItem] as const]
+            : [],
+        ),
+      );
+      assert.deepEqual(
+        [...latest.values()].map((item) =>
+          item.type === "assistant_message" ? [item.text, item.phase] : [],
+        ),
+        [[update, "commentary"], ...(final === undefined ? [] : [[final, undefined]])],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("keeps a Bot's live process when its home .mcp.json gains a server", () =>
     Effect.scoped(
       Effect.gen(function* () {

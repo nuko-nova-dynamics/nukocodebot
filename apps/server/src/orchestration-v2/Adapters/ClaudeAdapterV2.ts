@@ -5677,7 +5677,7 @@ function buildAssistantArtifacts(input: {
   readonly completedAt: DateTime.Utc;
   // A streamed message keeps its first timestamp across updates.
   readonly createdAt?: DateTime.Utc;
-  readonly finalAnswer?: boolean;
+  readonly phase?: "commentary" | "final_answer";
 }): {
   readonly node: OrchestrationV2ExecutionNode;
   readonly message: OrchestrationV2ConversationMessage;
@@ -5752,7 +5752,7 @@ function buildAssistantArtifacts(input: {
       completedAt,
       updatedAt: input.completedAt,
       type: "assistant_message",
-      ...(input.finalAnswer === true ? { phase: "final_answer" as const } : {}),
+      ...(input.phase === undefined ? {} : { phase: input.phase }),
       messageId,
       text: input.text,
       streaming,
@@ -5802,6 +5802,17 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
   return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
+interface PublishedClaudeText {
+  readonly context: ActiveClaudeTurnContext;
+  readonly nativeItemId: string;
+  readonly text: string;
+  readonly status: "running" | "completed" | "interrupted";
+  readonly startedAt: DateTime.Utc;
+  readonly completedAt: DateTime.Utc;
+  readonly createdAt?: DateTime.Utc;
+  readonly finalAnswer?: boolean;
+}
+
 interface ActiveClaudeTurnContext {
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
   // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
@@ -5846,6 +5857,9 @@ interface ActiveClaudeTurnContext {
     } | null;
     // The CLI repeats a notice that ends a prompt as the turn's result text.
     noticeTexts: Set<string>;
+    // Root text published this turn: a tool call after it makes it a progress update, not the answer.
+    readonly published: Map<string, PublishedClaudeText>;
+    readonly commentary: Set<string>;
   };
   readonly reasoning: {
     messageId: string | null;
@@ -10370,16 +10384,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }),
         });
 
-        const publishAssistantArtifacts = Effect.fnUntraced(function* (input: {
-          readonly context: ActiveClaudeTurnContext;
-          readonly nativeItemId: string;
-          readonly text: string;
-          readonly status: "running" | "completed" | "interrupted";
-          readonly startedAt: DateTime.Utc;
-          readonly completedAt: DateTime.Utc;
-          readonly createdAt?: DateTime.Utc;
-          readonly finalAnswer?: boolean;
-        }) {
+        const publishAssistantArtifacts = Effect.fnUntraced(function* (input: PublishedClaudeText) {
+          input.context.assistant.published.set(input.nativeItemId, input);
           const ordinal = yield* resolveItemOrdinal(input.context, input.nativeItemId);
           const artifacts = buildAssistantArtifacts({
             idAllocator,
@@ -10392,7 +10398,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             startedAt: input.startedAt,
             completedAt: input.completedAt,
             ...(input.createdAt === undefined ? {} : { createdAt: input.createdAt }),
-            ...(input.finalAnswer === undefined ? {} : { finalAnswer: input.finalAnswer }),
+            ...(input.finalAnswer === true
+              ? { phase: "final_answer" as const }
+              : input.context.assistant.commentary.has(input.nativeItemId)
+                ? { phase: "commentary" as const }
+                : {}),
           });
           yield* Effect.all(
             [
@@ -10414,6 +10424,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ],
             { concurrency: 1 },
           );
+        });
+
+        // Like Codex's commentary: text a root tool call follows is a progress update.
+        const markPublishedTextCommentary = Effect.fnUntraced(function* (
+          context: ActiveClaudeTurnContext,
+        ) {
+          for (const [nativeItemId, published] of context.assistant.published) {
+            if (published.finalAnswer === true || context.assistant.commentary.has(nativeItemId))
+              continue;
+            context.assistant.commentary.add(nativeItemId);
+            yield* publishAssistantArtifacts(published);
+          }
         });
 
         const assistantDeltas = yield* makeProviderTextDeltaCoalescer({
@@ -12399,6 +12421,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     text: update.text,
                   });
                 }
+                if (block.type === "tool_use") yield* markPublishedTextCommentary(context);
                 continue;
               }
               const index = context.reasoning.snapshotBlockIndex.get(message.message.id) ?? 0;
@@ -13282,7 +13305,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           const assistantText = assistantTextFromSdkMessage(message);
           if (message.type === "assistant" && assistantParentToolUseId === null) {
-            context.assistant.lastReply = streamedSnapshotReply;
+            // Text a tool call in the same frame follows is an update, never the turn's reply.
+            context.assistant.lastReply =
+              streamedSnapshotReply !== null &&
+              context.assistant.commentary.has(streamedSnapshotReply.nativeItemId)
+                ? null
+                : streamedSnapshotReply;
           }
           if (
             assistantText !== null &&
@@ -13340,7 +13368,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               nativeItemId: assistantText.nativeItemId,
               text,
             });
-            if (startedAt !== undefined) {
+            if (
+              message.type === "assistant" &&
+              message.message.content.some((block) => block.type === "tool_use")
+            ) {
+              yield* markPublishedTextCommentary(context);
+            } else if (startedAt !== undefined) {
               context.assistant.lastReply = {
                 nativeItemId: assistantText.nativeItemId,
                 text,
@@ -15255,6 +15288,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 streamItems: new Map(),
                 lastReply: null,
                 noticeTexts: new Set(),
+                published: new Map(),
+                commentary: new Set(),
               },
               reasoning: {
                 messageId: null,

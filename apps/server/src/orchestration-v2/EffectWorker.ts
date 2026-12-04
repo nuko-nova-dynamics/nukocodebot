@@ -1,4 +1,5 @@
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
+import { nukoDeliverBotReply } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import { CommandId, type RunId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -767,6 +768,17 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "nuko.bot-reply": // nuko:
+            return nukoDeliverBotReply(threads, effect.threadId, effect.request.runId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
         }
       }),
     });

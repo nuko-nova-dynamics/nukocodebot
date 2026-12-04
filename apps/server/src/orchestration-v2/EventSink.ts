@@ -1,4 +1,5 @@
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts"; // nuko:
+import { nukoStageBotReplies, nukoWakeBotReplies } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import {
   CommandId,
   nukoReportsUpTo, // nuko:
@@ -332,12 +333,11 @@ const layerBase: Layer.Layer<
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: ReadonlyArray<RunOutcome>,
     ) =>
-      runOutcomes
-        .record(outcomes)
-        .pipe(
-          Effect.andThen(eventStore.publishCommitted(events)),
-          Effect.andThen(publishLiveEvents(events)),
-        );
+      runOutcomes.record(outcomes).pipe(
+        Effect.andThen(eventStore.publishCommitted(events)),
+        Effect.andThen(publishLiveEvents(events)),
+        Effect.andThen(nukoWakeBotReplies(effectOutbox, events)), // nuko:
+      );
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);
@@ -469,6 +469,7 @@ const layerBase: Layer.Layer<
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
         yield* nukoStageWorkerEnds(sql, storedEvents); // nuko:
+        yield* nukoStageBotReplies(sql, effectOutbox, storedEvents); // nuko:
         yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
           concurrency: 1,
         });
