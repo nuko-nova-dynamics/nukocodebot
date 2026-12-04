@@ -13,6 +13,7 @@ import { nukoMarkSentMessageRow } from "~/nuko/botUi/sentMessageRows.logic"; // 
 import { nukoBotRunSteps } from "~/nuko/botUi/botSteps.logic"; // nuko:
 import { nukoAddRoutineRun } from "~/nuko/botUi/routineRunRows.logic"; // nuko:
 import {
+  type NukoBotReplyLine,
   nukoBotPresence,
   nukoBotReplies,
   nukoMessageTurnItemId,
@@ -61,7 +62,9 @@ export function deriveBotTimelineRows(
       const quiet =
         entry.kind === "work" &&
         (entry.entry.itemType === "reasoning" || entry.entry.itemType === "todo_list");
-      return quiet ? [] : [{ role: "work" }];
+      if (quiet) return [];
+      const answered = entry.kind === "work" && entry.entry.questionAnswer !== undefined;
+      return [{ role: "work", ...(answered ? { answeredRunId: entry.entry.runId } : {}) }];
     }),
     greeting !== null,
     knownChatRunIds,
@@ -174,7 +177,7 @@ export interface BotChatLine {
 }
 
 /** A message, or anything else the Bot did except thinking and plan updates. */
-export type BotChatEntry = BotChatLine | { readonly role: "work" };
+export type BotChatEntry = BotChatLine | Extract<NukoBotReplyLine, { readonly role: "work" }>;
 
 /**
  * Which replies the Bot's chat shows: those `nukoBotReplies` picks, in turns the user or another

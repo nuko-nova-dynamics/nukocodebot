@@ -59,7 +59,11 @@ export type NukoBotReplyLine =
       /** The provider's own label for an assistant message, when it gives one. */
       readonly phase?: string | undefined;
     }
-  | { readonly role: "work" };
+  | {
+      readonly role: "work";
+      /** Set on a question card the user answered: a chat input of that turn, folded into it. */
+      readonly answeredRunId?: string | null | undefined;
+    };
 
 /**
  * The Bot's replies: each turn's last message with text (`last`), and completed text that the
@@ -77,11 +81,11 @@ export function nukoBotReplies(
   let firstRunId: string | null = null;
   const joinedAt = new Map<string, number>();
   for (const [index, line] of all.entries()) {
-    if (line.role === "work" || line.runId === null) continue;
-    firstRunId ??= line.runId;
-    if (line.role === "user" && chatInputIds.has(line.id) && !joinedAt.has(line.runId)) {
-      joinedAt.set(line.runId, index);
-    }
+    const runId = line.role === "work" ? line.answeredRunId : line.runId;
+    if (runId == null) continue;
+    firstRunId ??= runId;
+    const chatInput = line.role === "work" || (line.role === "user" && chatInputIds.has(line.id));
+    if (chatInput && !joinedAt.has(runId)) joinedAt.set(runId, index);
   }
   const lastByRun = new Map<string, string>();
   const answered = new Set<string>();
@@ -90,6 +94,7 @@ export function nukoBotReplies(
   for (const [index, line] of all.entries()) {
     if (line.role === "work") {
       answer = null;
+      if (line.answeredRunId != null) chatRunId = line.answeredRunId;
     } else if (line.role === "assistant") {
       if (line.text.trim() === "") continue;
       if (

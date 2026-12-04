@@ -129,12 +129,14 @@ function botReplies(feed: ReadonlyArray<ThreadFeedEntry>, chatInputIds: Readonly
         return [{ ...entry.message, status: item?.status, phase }];
       }
       if (entry.type === "thinking") return [];
-      if (
-        entry.type === "activity-group" &&
-        entry.activities.every((activity) => activity.projectedItem.item.type === "reasoning")
-      )
+      if (entry.type !== "activity-group") return [{ role: "work" }];
+      if (entry.activities.every((activity) => activity.projectedItem.item.type === "reasoning"))
         return [];
-      return [{ role: "work" }];
+      return entry.activities.map((activity) =>
+        activity.workEntry.questionAnswer === undefined
+          ? { role: "work" }
+          : { role: "work", answeredRunId: activity.projectedItem.item.runId },
+      );
     }),
     chatInputIds,
   );

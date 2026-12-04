@@ -133,19 +133,32 @@ describe("createBotFeedDeriver", () => {
     expect(live.rows.map((row) => row.id)).toEqual(["ask", "steer", "answer", "quote"]);
     expect(live.presence.presence).toEqual({ kind: "working", action: "history" });
 
-    // A private turn's text stays private when the user's message joins the turn after it.
     const wakeRun = RunId.make("turn-2");
-    const joined = createBotFeedDeriver()(
+    // An answered question card, folded into its card row, joins the turn too.
+    const carded = createBotFeedDeriver()(
       [
         ...answered,
         message("reply", "assistant", 10, "Sorry about that."),
-        message("wake-note", "assistant", 11, "Worker done, nothing for you.", wakeRun),
-        message("join", "user", 12, "join", wakeRun),
-        message("wake-reply", "assistant", 13, "The worker finished.", wakeRun),
+        message("wake-note", "assistant", 11, "Asking Julio.", wakeRun),
+        group("card", 12, [
+          activity(
+            "card",
+            12,
+            { type: "user_input_request", runId: wakeRun },
+            { questionAnswer: {} },
+          ),
+        ]),
+        message("card-reply", "assistant", 13, "Done, as you chose.", wakeRun),
+        message("join", "user", 14, "join", wakeRun),
       ],
       settled,
     );
-    expect(joined.rows.map((row) => row.id).slice(-3)).toEqual(["reply", "join", "wake-reply"]);
+    expect(carded.rows.map((row) => row.id).slice(-4)).toEqual([
+      "reply",
+      "card",
+      "card-reply",
+      "join",
+    ]);
   });
 
   it("shows a notice about the Bot's own tools once, and hides other notices", () => {
