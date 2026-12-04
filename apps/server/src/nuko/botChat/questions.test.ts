@@ -426,6 +426,9 @@ const deliveryWorld = () => {
     stops: new Map<string, number>(),
     sends: 0,
     starts: 0,
+    cancels: [] as Array<string>,
+    // The run the next send's message lands in.
+    nextRunId: "run-answer",
   };
   const setRun = (id: string, fields: Record<string, unknown>) =>
     runs.set(id, { id: RunId.make(id), activeAttemptId: `attempt:${id}`, ...fields });
@@ -472,10 +475,11 @@ const deliveryWorld = () => {
         dispatch: (command) =>
           Effect.sync(() => {
             if (command.type === "queued-run.start") state.starts += 1;
+            if (command.type === "queued-run.cancel") state.cancels.push(command.runId);
             if (command.type === "message.dispatch") {
               state.sends += 1;
-              messages.set(command.messageId, { runId: RunId.make("run-answer") });
-              setRun("run-answer", { status: "queued", queueHeld: false });
+              messages.set(command.messageId, { runId: RunId.make(state.nextRunId) });
+              setRun(state.nextRunId, { status: "queued", queueHeld: false });
             }
             return { sequence: 1 } as never;
           }),
@@ -614,6 +618,94 @@ it.effect("an answer carried by the fourth run continuing its turn is delivered"
     world.setRun("run-c4", { status: "completed", manualContinuationOfRunId: RunId.make(cut) });
     yield* delivery.reconcile;
     assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+/** A run on the Bot's provider thread `pt-1`, started and ended at the given times. */
+const onProviderThread = (
+  ordinal: number,
+  startedAt: number,
+  completedAt: number | null,
+  fields: Record<string, unknown> = {},
+) => ({
+  providerThreadId: "pt-1",
+  ordinal,
+  startedAt: DateTime.makeUnsafe(startedAt),
+  completedAt: completedAt === null ? null : DateTime.makeUnsafe(completedAt),
+  ...fields,
+});
+
+// Codex round 6 on the rework: the next turn on the provider thread carries a prompt the provider
+// never took as missed history, and Send again would send it a second time.
+it.effect("an answer the next turn on its provider thread carried is delivered", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    // The provider's usage limit refused the turn before it took the answer.
+    world.setRun("run-answer", { status: "failed", ...onProviderThread(2, 1_000, 1_100) });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    // Turns that cannot have carried it: another provider thread, a fresh conversation, and one
+    // moved ahead of the answer in the queue, which ran before the answer's turn ended.
+    world.setRun("run-other-thread", {
+      status: "completed",
+      ...onProviderThread(3, 2_000, 2_100, { providerThreadId: "pt-2" }),
+    });
+    world.setRun("run-fresh", {
+      status: "completed",
+      ...onProviderThread(4, 2_200, 2_300, { freshContext: true }),
+    });
+    world.setRun("run-moved-ahead", { status: "completed", ...onProviderThread(5, 500, 900) });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    // The automatic usage-limit recovery after the reset.
+    world.setRun("run-recovery", {
+      status: "running",
+      ...onProviderThread(6, 3_000, null, {
+        usageLimitContinuationOfRunId: RunId.make("run-answer"),
+      }),
+    });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+    world.setRun("run-recovery", { status: "completed", ...onProviderThread(6, 3_000, 3_500) });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
+    yield* delivery.retry({ threadId: botId, questionId });
+    assert.strictEqual(world.state.sends, 1);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 6 on the rework: Send again pressed while the Bot is limited queues a copy that
+// would reach the Bot again after the recovery turn carried the first answer.
+it.effect("a copy Send again queued is withdrawn once a later turn carried the answer", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const world = deliveryWorld();
+    const delivery = yield* world.deps(chat);
+    const questionId = yield* ask(chat);
+    yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+    yield* delivery.reconcile;
+    world.setRun("run-answer", { status: "failed", ...onProviderThread(2, 1_000, 1_100) });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "failed");
+    // Send again while the limit lasts: the copy waits in the queue.
+    world.state.nextRunId = "run-copy";
+    yield* delivery.retry({ threadId: botId, questionId });
+    assert.strictEqual(world.state.sends, 2);
+    world.setRun("run-copy", { status: "queued", queueHeld: false, ordinal: 3 });
+    world.setRun("run-recovery", { status: "running", ...onProviderThread(4, 3_000, null) });
+    yield* delivery.reconcile;
+    assert.deepStrictEqual(world.state.cancels, ["run-copy"]);
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "sent");
+    world.setRun("run-copy", { status: "cancelled", ordinal: 3 });
+    world.setRun("run-recovery", { status: "completed", ...onProviderThread(4, 3_000, 3_500) });
+    yield* delivery.reconcile;
+    assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
+    assert.strictEqual(world.state.sends, 2);
   }).pipe(Effect.provide(chatLayer())),
 );
 
