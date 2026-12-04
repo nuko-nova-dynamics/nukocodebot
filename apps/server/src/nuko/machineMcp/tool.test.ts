@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - A real stdio MCP server configured in a temporary home.
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -44,9 +45,18 @@ process.stdin.on("data", (chunk) => {
 });
 `,
 );
+// An HTTP server that refuses Nuko, as an OAuth server does before its sign-in.
+const locked = NodeHttp.createServer((_request, response) => response.writeHead(401).end());
+await new Promise<void>((resolve) => locked.listen(0, "127.0.0.1", resolve));
+const lockedPort = (locked.address() as { port: number }).port;
 NodeFS.writeFileSync(
   NodePath.join(home, ".claude.json"),
-  JSON.stringify({ mcpServers: { shot: { command: process.execPath, args: [server] } } }),
+  JSON.stringify({
+    mcpServers: {
+      shot: { command: process.execPath, args: [server] },
+      locked: { type: "http", url: `http://127.0.0.1:${lockedPort}/mcp` },
+    },
+  }),
 );
 
 const pool = new NukoMachineMcpPool({
@@ -55,6 +65,7 @@ const pool = new NukoMachineMcpPool({
   scheduleIdle: () => () => undefined,
 });
 afterAll(async () => {
+  locked.close();
   await pool.closeAll();
   NodeFS.rmSync(home, { recursive: true, force: true });
 });
@@ -186,4 +197,41 @@ it.live(
       );
       expect("nukoBotTurnNote" in sent && sent.nukoBotTurnNote).toBeTruthy();
     }),
+);
+
+it.live("runs a worker thread's forwarded call too, and refuses a call no thread made", () =>
+  Effect.gen(function* () {
+    const fromWorker = peer();
+    const worker = {
+      ...fromWorker,
+      client: {
+        ...fromWorker.client!,
+        senderThread: {
+          threadId: ThreadId.make("thread-worker"),
+          title: "Deploy check",
+          environmentId: EnvironmentId.make("env-home"),
+        },
+      },
+    };
+    const called = yield* here(worker, nukoBotMcpCall({ server: "shot", tool: "screenshot" }));
+    expect(called.content[0]).toEqual({ type: "text", text: "the screen" });
+    const { senderThread: _sender, ...anonymous } = fromWorker.client!;
+    const refused = yield* here(
+      { ...fromWorker, client: anonymous },
+      nukoBotMcpCall({ server: "shot", tool: "screenshot" }),
+    ).pipe(Effect.flip);
+    expect(refused.message).toBe(
+      "Reaching MCP servers on a linked machine requires a forwarded thread call.",
+    );
+  }),
+);
+
+it.live("a listing checks each HTTP server, so it shows which need a sign-in on this machine", () =>
+  Effect.gen(function* () {
+    const listed = yield* here(peer(), nukoBotMcpList({}));
+    expect(listed.servers.find((row) => row.name === "locked")).toMatchObject({
+      transport: "http",
+      state: "needs-sign-in",
+    });
+  }),
 );

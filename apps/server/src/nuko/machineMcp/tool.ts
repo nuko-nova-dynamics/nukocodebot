@@ -9,7 +9,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
 
-import * as BotService from "../../bots/BotService.ts";
+import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
@@ -21,6 +21,7 @@ import { IMAGE_READ_MAX_BYTES } from "../fileRead/tool.ts";
 import { LINKED_MCP, linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
 import { nukoLoginPath } from "../loginPath.ts";
 import { nukoMachineMcpServers, type NukoMachineMcpServer } from "./discovery.ts";
+import { NukoMcpOAuthStore } from "./oauth.ts";
 import { NukoMachineMcpError, NukoMachineMcpPool } from "./sessions.ts";
 
 const MACHINE_MCP_DEFAULT_TIMEOUT_SECONDS = 60;
@@ -31,6 +32,8 @@ const MAX_IMAGES = 4;
 const MAX_DESCRIPTION_CHARS = 1_000;
 /** A listing past this drops the input schemas, and the Bot asks for one tool's instead. */
 const MAX_LISTING_CHARS = 60_000;
+/** How long a listing waits on each HTTP server it checks. */
+const PROBE_MS = 10_000;
 
 /** The pool of this server's MCP clients; tests give their own. */
 export const NukoMachineMcpPoolHolder = Context.Reference<{ pool?: NukoMachineMcpPool }>(
@@ -56,6 +59,18 @@ const ListParameters = Schema.Struct({
       description: "With server: only this tool, with its schema.",
     }),
   ),
+  signIn: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "With an HTTP server that needs a sign-in: start Nuko's OAuth sign-in on that machine and return the link Julio opens once.",
+    }),
+  ),
+  signInCallback: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "With server: the address the browser landed on after Julio approved the sign-in on another device.",
+    }),
+  ),
 });
 type ListParameters = typeof ListParameters.Type;
 
@@ -78,6 +93,7 @@ const ListResult = Schema.Struct({
       }),
     ),
   ),
+  signInUrl: Schema.optional(Schema.String),
   note: Schema.optional(Schema.String),
 });
 
@@ -120,17 +136,15 @@ const CallResult = Schema.Struct({
 export type NukoMachineMcpCallResult = typeof CallResult.Type;
 
 const enabledHere = () => {
-  if (McpInvocationContext.hiddenFromNonBots()) return true;
   const fiber = Fiber.getCurrent();
   const scope =
     fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
-  // A linked server forwards a Bot's call; the handler decides whether it may run.
-  return scope?.thread === undefined && scope?.client?.linked === true;
+  // Any thread, Bot or worker; a linked server forwards one's call. The handler decides.
+  return scope?.thread !== undefined || scope?.client?.linked === true;
 };
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
-  BotService.BotService,
   Threads.ThreadManagementService,
   FileSystem.FileSystem,
   Path.Path,
@@ -143,14 +157,14 @@ export const NukoBotMcpList = Tool.make("t3_bot_mcp_list", {
   failureMode: "return",
   dependencies,
   description:
-    "List the MCP servers configured on this machine or a linked one (Claude Code, its plugins, Codex, Claude desktop, Nuko settings) with each one's state. Name a server to start it and list its tools; add tool for one tool's input schema.",
+    "For any thread at full access, Bot or worker: list the MCP servers configured on this machine or a linked one (Claude Code, its plugins, Codex, Claude desktop, Nuko settings) with each one's state; HTTP servers are checked, so needs-sign-in shows where to sign in. Name a server to start it and list its tools; add tool for one tool's input schema. An OAuth server is signed in once on one machine (signIn), and other machines call it there.",
   parameters: ListParameters,
   success: ListResult,
 })
   .annotate(Tool.Title, "List a machine's MCP servers")
-  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, enabledHere);
 
@@ -158,7 +172,7 @@ export const NukoBotMcpCall = Tool.make("t3_bot_mcp_call", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Call one tool of an MCP server on this machine or a linked one, as t3_bot_mcp_list names them. A server keeps running between calls, so what it holds (a browser, Computer Use bindings) is there on the next call; it stops after 15 idle minutes. Returns its text and images. timeoutSeconds defaults to ${MACHINE_MCP_DEFAULT_TIMEOUT_SECONDS}, at most ${MACHINE_MCP_MAX_TIMEOUT_SECONDS}.`,
+  description: `For any thread at full access, Bot or worker: call one tool of an MCP server on this machine or a linked one, as t3_bot_mcp_list names them. A server keeps running between calls, so what it holds (a browser, Computer Use bindings) is there on the next call; it stops after 15 idle minutes. Returns its text and images. timeoutSeconds defaults to ${MACHINE_MCP_DEFAULT_TIMEOUT_SECONDS}, at most ${MACHINE_MCP_MAX_TIMEOUT_SECONDS}.`,
   parameters: CallParameters,
   success: CallResult,
 })
@@ -183,8 +197,16 @@ const poolHere = Effect.fn("Nuko.machineMcpPool")(function* () {
       (entry): entry is [string, string] => typeof entry[1] === "string",
     ),
   );
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const oauth = Option.isSome(config)
+    ? new NukoMcpOAuthStore(`${config.value.secretsDir}/machine-mcp-oauth`)
+    : undefined;
   // Another call may have made the pool while this one read the login PATH.
-  holder.pool ??= new NukoMachineMcpPool({ environment: () => base, home });
+  holder.pool ??= new NukoMachineMcpPool({
+    environment: () => base,
+    home,
+    ...(oauth === undefined ? {} : { oauth }),
+  });
   return holder.pool;
 });
 
@@ -250,8 +272,33 @@ const listHere = Effect.fn("Nuko.machineMcpListHere")(function* (input: ListPara
       ...(state.note === undefined ? {} : { note: state.note }),
     };
   };
-  if (input.server === undefined) return { servers: servers.map(row) };
+  if (input.server === undefined) {
+    // Checking each HTTP server shows which need a sign-in here; stdio ones start on use.
+    yield* Effect.forEach(
+      servers.filter(
+        (server) => server.transport?.type === "http" && pool.state(server.name).state !== "ready",
+      ),
+      (server) =>
+        Effect.promise(() =>
+          pool.tools(server, AbortSignal.timeout(PROBE_MS)).catch(() => undefined),
+        ),
+      { concurrency: "unbounded", discard: true },
+    );
+    return { servers: servers.map(row) };
+  }
   const server = yield* findServer(servers, input.server);
+  if (input.signInCallback !== undefined) {
+    const callback = input.signInCallback;
+    yield* fromPromise(() => pool.finishSignIn(server, callback));
+  } else if (input.signIn === true) {
+    const signInUrl = yield* fromPromise(() => pool.startSignIn(server));
+    if (signInUrl !== undefined)
+      return {
+        servers: [row(server)],
+        signInUrl,
+        note: "Julio opens signInUrl once and approves. In a browser on this machine it finishes by itself. From another device the page it lands on (http://127.0.0.1...) does not load: pass that page's whole address as signInCallback. The link works for 15 minutes.",
+      };
+  }
   const listed = yield* fromPromise((signal) => pool.tools(server, signal)).pipe(Effect.result);
   if (listed._tag === "Failure") return { servers: [row(server)] };
   const tools = listed.success;
@@ -391,23 +438,23 @@ const forward = Effect.fn("Nuko.machineMcpForward")(function* <
   );
 });
 
-/** Who may reach MCP servers: a forwarded Bot call over a full-access link, or a full-access Bot here. */
+/**
+ * Who may reach MCP servers: a thread's forwarded call over a full-access link, or a thread at
+ * full access here, Bot or worker, as with launching a full-access thread on that link.
+ */
 const authorize = Effect.fn("Nuko.machineMcpAuthorize")(function* (
   environmentId: EnvironmentId | undefined,
 ) {
   const scope = yield* McpInvocationContext.McpInvocationContext;
   if (scope.thread === undefined) {
-    const refusal = linkedBotCallRefusal(scope, LINKED_MCP);
+    const refusal = linkedBotCallRefusal(scope, LINKED_MCP, "thread");
     if (refusal !== undefined) return yield* failure(refusal, "capability_denied");
     return undefined;
   }
-  const bots = yield* BotService.BotService;
-  if (scope.thread.subagent === true || !(yield* bots.isBot(scope.thread.threadId)))
-    return yield* failure("Only a Bot reaches MCP servers with this tool.", "capability_denied");
   const target = environmentId === undefined ? undefined : remoteTarget(scope, environmentId);
   if (target !== undefined) return target;
   const message =
-    "This Bot cannot reach MCP servers on this machine at its current mode. Start a worker thread instead.";
+    "This thread cannot reach MCP servers on this machine at its current mode. Use a thread at full access.";
   const clientMode =
     scope.client === undefined ? undefined : McpInvocationContext.clientModeCeiling(scope.client);
   if (

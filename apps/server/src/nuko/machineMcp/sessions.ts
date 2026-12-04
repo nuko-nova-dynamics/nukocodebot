@@ -12,6 +12,12 @@ import {
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 import type { NukoMachineMcpServer } from "./discovery.ts";
+import {
+  NukoMcpOAuthProvider,
+  type NukoMcpOAuthStore,
+  nukoFinishMcpSignIn,
+  nukoStartMcpSignIn,
+} from "./oauth.ts";
 
 /** How long a server keeps running with no calls; stateful ones keep what they hold until then. */
 const MACHINE_MCP_IDLE_MS = 15 * 60_000;
@@ -104,7 +110,7 @@ const isUnauthorized = (error: unknown) => {
 const signInError = (name: string) =>
   new NukoMachineMcpError(
     "needs-sign-in",
-    `${name} needs a sign-in: it refused Nuko's request as unauthorized. Nuko's MCP client cannot run an OAuth sign-in. To use it here, put a token for it in a header in Nuko's MCP settings on this machine (Settings, MCP servers), or use it from a worker thread whose provider is signed in to it.`,
+    `${name} needs a sign-in on this machine: it refused Nuko's request as unauthorized. Call t3_bot_mcp_list with server ${name} and signIn true here for a link Julio opens once; Nuko then keeps the sign-in on this machine, and other machines call ${name} through it.`,
   );
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -116,6 +122,8 @@ export interface NukoMachineMcpPoolOptions {
   readonly idleMs?: number;
   /** Runs `close` once a server has been idle `ms`; returns a cancel. Tests run it directly. */
   readonly scheduleIdle?: (close: () => void, ms: number) => () => void;
+  /** Where this machine keeps its OAuth sign-ins; without it, HTTP servers get no sign-in. */
+  readonly oauth?: NukoMcpOAuthStore;
 }
 
 const scheduleTimer = (close: () => void, ms: number) => {
@@ -149,6 +157,64 @@ export class NukoMachineMcpPool {
     if (failure?.kind === "needs-sign-in") return { state: "needs-sign-in", note: failure.message };
     if (failure !== undefined) return { state: "offline", note: failure.message };
     return { state: "idle" };
+  }
+
+  /** Whether Nuko holds an OAuth sign-in for this HTTP server on this machine. */
+  signedIn(server: NukoMachineMcpServer) {
+    return (
+      server.transport?.type === "http" &&
+      this.options.oauth?.signedIn(server.transport.url) === true
+    );
+  }
+
+  /**
+   * Starts an OAuth sign-in for an HTTP server and returns the link to open, or undefined when
+   * Nuko is already signed in. The next call after it finishes starts a signed-in session.
+   */
+  async startSignIn(server: NukoMachineMcpServer) {
+    const store = this.options.oauth;
+    if (server.transport?.type !== "http" || store === undefined)
+      throw new NukoMachineMcpError(
+        "failed",
+        `${server.name} is not an HTTP server Nuko signs in to.`,
+      );
+    const url = server.transport.url;
+    try {
+      return await nukoStartMcpSignIn(store, url, () => this.signedInNow(server.name));
+    } catch (error) {
+      throw new NukoMachineMcpError(
+        "failed",
+        nukoHideServerValues(server, `${server.name}'s sign-in did not start: ${errorText(error)}`),
+      );
+    }
+  }
+
+  /** Finishes a sign-in from the address the browser landed on after approving it. */
+  async finishSignIn(server: NukoMachineMcpServer, callback: string) {
+    const store = this.options.oauth;
+    if (server.transport?.type !== "http" || store === undefined)
+      throw new NukoMachineMcpError(
+        "failed",
+        `${server.name} is not an HTTP server Nuko signs in to.`,
+      );
+    try {
+      await nukoFinishMcpSignIn(store, server.transport.url, new URL(callback));
+    } catch (error) {
+      throw new NukoMachineMcpError(
+        "failed",
+        nukoHideServerValues(
+          server,
+          `${server.name}'s sign-in did not finish: ${errorText(error)}`,
+        ),
+      );
+    }
+    this.signedInNow(server.name);
+  }
+
+  private signedInNow(name: string) {
+    this.lastFailure.delete(name);
+    const live = this.sessions.get(name);
+    if (live !== undefined) this.evict(name, live);
   }
 
   async tools(server: NukoMachineMcpServer, signal?: AbortSignal) {
@@ -249,9 +315,18 @@ export class NukoMachineMcpPool {
     if (transport.type === "http") {
       const headers = Object.fromEntries(transport.headers.map((h) => [h.name, h.value]));
       const url = new URL(transport.url);
+      const store = this.options.oauth;
+      // Only a server Nuko signed in to gets the provider, so one that needs a sign-in reports it
+      // instead of registering a new OAuth client on every attempt.
+      const options = {
+        requestInit: { headers },
+        ...(store?.signedIn(transport.url) === true
+          ? { authProvider: new NukoMcpOAuthProvider(store, transport.url) }
+          : {}),
+      };
       return server.sse === true
-        ? new SSEClientTransport(url, { requestInit: { headers } })
-        : new StreamableHTTPClientTransport(url, { requestInit: { headers } });
+        ? new SSEClientTransport(url, options)
+        : new StreamableHTTPClientTransport(url, options);
     }
     const stdio = new StdioClientTransport({
       command: transport.command,
