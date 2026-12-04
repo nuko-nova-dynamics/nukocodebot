@@ -32,7 +32,11 @@ import {
 import { botChatEnvironment } from "../botUi/state";
 import { isQuietRoutineRun } from "../routines/routineNotifications";
 import { routineEnvironment } from "../routines/state";
-import { nukoApprovalRowsToAnnounce, nukoNewQuestionCards } from "./needsYouNotifications.logic";
+import {
+  nukoApprovalRowsToAnnounce,
+  nukoNewQuestionCards,
+  nukoQuestionCardNotifyLevel,
+} from "./needsYouNotifications.logic";
 
 const approvalKey = (approval: NukoRoutineApproval) => `${approval.taskId}:${approval.requestedAt}`;
 
@@ -175,11 +179,7 @@ function watchEnvironment(
     for (const { botThreadId, card } of nukoNewQuestionCards(data, seenCards, first)) {
       const bot = botOf(botThreadId);
       if (!nukoIsBot(bot)) continue;
-      const level = nukoNotifyDecision({
-        settings: bot.botConfig.notifications,
-        kind: "question",
-        now: Date.now(),
-      });
+      const level = nukoQuestionCardNotifyLevel(bot.botConfig.notifications, card, Date.now());
       if (level === "notify")
         present(router, environmentId, bot, {
           title: m(msg("Question for you")),

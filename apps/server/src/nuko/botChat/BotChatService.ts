@@ -702,6 +702,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
                   questionId: card.question_id,
                   question: card.question,
                   createdAt: card.created_at,
+                  ...(card.list_only === 1 ? { listOnly: true } : {}),
                 },
         };
       });

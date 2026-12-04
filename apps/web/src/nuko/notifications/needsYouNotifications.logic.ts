@@ -74,3 +74,10 @@ export function nukoNewQuestionCards(
   }
   return news;
 }
+
+/** How a new question card is announced: as the Bot's Questions setting says, unless it is list-only. */
+export const nukoQuestionCardNotifyLevel = (
+  settings: NukoBotNotifications | null | undefined,
+  card: NonNullable<NukoQuestionsWaiting["newest"]>,
+  now: number,
+) => nukoNotifyDecision({ settings, kind: "question", now, listOnly: card.listOnly === true });

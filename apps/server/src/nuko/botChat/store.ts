@@ -437,8 +437,14 @@ export const listQuestionsWaiting = (sql: SqlClient.SqlClient) =>
 
 /** Per Bot, its newest open card. SQLite takes the bare columns from the row with MAX(). */
 export const listNewestOpenQuestions = (sql: SqlClient.SqlClient) =>
-  sql<{ bot_thread_id: string; question_id: string; question: string; created_at: string }>`
-    SELECT bot_thread_id, question_id, question, MAX(created_at) AS created_at
+  sql<{
+    bot_thread_id: string;
+    question_id: string;
+    question: string;
+    created_at: string;
+    list_only: number;
+  }>`
+    SELECT bot_thread_id, question_id, question, MAX(created_at) AS created_at, list_only
     FROM nuko_bot_questions WHERE status = 'open' GROUP BY bot_thread_id
   `;
 

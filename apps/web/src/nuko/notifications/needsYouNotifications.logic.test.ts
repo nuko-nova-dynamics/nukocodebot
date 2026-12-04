@@ -1,7 +1,11 @@
 import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { nukoApprovalRowsToAnnounce, nukoNewQuestionCards } from "./needsYouNotifications.logic";
+import {
+  nukoApprovalRowsToAnnounce,
+  nukoNewQuestionCards,
+  nukoQuestionCardNotifyLevel,
+} from "./needsYouNotifications.logic";
 
 const startedAt = Date.parse("2026-11-28T17:00:00.000Z");
 const row = (key: string, surfacedAt: number, extra: { routine?: boolean } = {}) => ({
@@ -55,5 +59,13 @@ describe("new question cards", () => {
         (news) => news.card.questionId,
       ),
     ).toEqual(["c"]);
+  });
+
+  // Codex round 21: a card a nightly dream's wake asked was announced like any other.
+  it("lists a card asked in a list-only turn instead of announcing it", () => {
+    const newest = { questionId: "q", question: "Save it?", createdAt: "2026-12-03T12:00:00.000Z" };
+    const now = Date.parse("2026-12-03T12:00:01.000Z");
+    expect(nukoQuestionCardNotifyLevel(undefined, newest, now)).toBe("notify");
+    expect(nukoQuestionCardNotifyLevel(undefined, { ...newest, listOnly: true }, now)).toBe("list");
   });
 });

@@ -728,6 +728,10 @@ it.effect("t3_bot_ask marks a card asked in a nightly dream's wake list-only", (
     const quiet = yield* toolWorld(true, [wake])(nukoBotAskAction({ question, options }));
     if (quiet.nukoChat?.kind !== "question") throw new Error("Expected a question card");
     assert.isTrue((yield* chat.findQuestion(quiet.nukoChat.questionId))?.listOnly);
+    // Web and desktop announce the newest card from this stream; it says the card is list-only.
+    const waiting = yield* chat.questionsWaiting.pipe(Stream.runHead);
+    if (waiting._tag !== "Some") throw new Error("Expected the waiting cards");
+    assert.isTrue(waiting.value.find((bot) => bot.threadId === botId)?.newest?.listOnly);
     const loud = yield* toolWorld(true)(
       nukoBotAskAction({ question: "Merge #12 tonight?", options }),
     );

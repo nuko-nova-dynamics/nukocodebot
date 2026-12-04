@@ -197,6 +197,8 @@ export const NukoQuestionsWaiting = Schema.Struct({
       questionId: NukoBotQuestionId,
       question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
       createdAt: IsoDateTime,
+      /** Asked in a list-only turn (a nightly dream's wake): listed, never announced. */
+      listOnly: Schema.optional(Schema.Boolean),
     }),
   ),
 });
