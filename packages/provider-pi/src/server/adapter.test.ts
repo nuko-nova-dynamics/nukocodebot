@@ -7574,6 +7574,116 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
+  it.effect("emits steer.updated for immediate, rejected, and failed-turn unread steers", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakePi;
+      const { runtime, takeEvent } = yield* openRuntime(fake);
+      const providerThread = yield* runtime.ensureThread({
+        threadId: THREAD_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+      });
+      yield* startTurn(runtime, providerThread);
+      yield* fake.takeRequest("prompt");
+      const running = yield* takeEvent(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+      );
+      assert.equal(running.type, "provider_turn.updated");
+      const providerTurnId =
+        running.type === "provider_turn.updated" ? running.providerTurn.id : undefined;
+      assert.isDefined(providerTurnId);
+
+      // 1. Immediate (non-queued) steer emits `completed` without `unconfirmedCleanup`.
+      const immediateId = "message:pi-steer-immediate" as never;
+      fake.deferNextLifecycle("prompt");
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: providerTurnId!,
+        message: {
+          messageId: immediateId,
+          text: "Immediate steer",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const immediateReq = yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "response",
+        command: "prompt",
+        id: immediateReq.id,
+        success: true,
+        data: { disposition: "started" },
+      });
+      const immediateEvent = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(immediateEvent, { messageId: immediateId, status: "completed" });
+      assert.isUndefined(
+        immediateEvent.type === "steer.updated" ? immediateEvent.unconfirmedCleanup : undefined,
+      );
+
+      // 2. Rejected steer emits `unconfirmedCleanup: true` so deferred reservations release.
+      const rejectedId = "message:pi-steer-rejected" as never;
+      fake.deferNextLifecycle("prompt");
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: providerTurnId!,
+        message: {
+          messageId: rejectedId,
+          text: "Rejected steer",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const rejectedReq = yield* fake.takeRequest("prompt");
+      yield* fake.emit({
+        type: "response",
+        command: "prompt",
+        id: rejectedReq.id,
+        success: false,
+        error: "Busy",
+      });
+      const rejectedEvent = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(rejectedEvent, {
+        messageId: rejectedId,
+        status: "completed",
+        unconfirmedCleanup: true,
+      });
+
+      // 3. Queued steer on a turn that exits with a failure emits `unconfirmedCleanup: true`.
+      const failedId = "message:pi-steer-failed-turn" as never;
+      fake.setStreaming(true);
+      yield* runtime.steerTurn({
+        threadId: THREAD_ID,
+        runId: RunId.make("run:thread-pi-test:1"),
+        providerThread,
+        providerTurnId: providerTurnId!,
+        message: {
+          messageId: failedId,
+          text: "Unread steer before crash",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      const queuedEvent = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(queuedEvent, { messageId: failedId, status: "pending" });
+
+      yield* fake.closeStdout;
+      const cleanupEvent = yield* takeEvent((event) => event.type === "steer.updated");
+      assert.deepInclude(cleanupEvent, {
+        messageId: failedId,
+        status: "completed",
+        unconfirmedCleanup: true,
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { handled: false, steer: "starts" },
     { handled: true, steer: "starts" },

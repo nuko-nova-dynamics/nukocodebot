@@ -85,81 +85,259 @@ const NETWORK_PROGRAMS = new Set([
   "xh",
 ]);
 
-const NON_TARGET_VALUE_FLAGS = new Set([
-  "-D",
-  "-E",
-  "-F",
-  "-H",
-  "-K",
-  "-T",
-  "-X",
-  "-b",
-  "-c",
-  "-d",
-  "-m",
-  "-o",
-  "-r",
-  "-u",
-  "--cacert",
-  "--cert",
-  "--config",
-  "--connect-timeout",
-  "--cookie",
-  "--cookie-jar",
-  "--data",
-  "--data-ascii",
-  "--data-binary",
-  "--data-raw",
-  "--data-urlencode",
-  "--dump-header",
-  "--form",
-  "--form-string",
-  "--header",
-  "--key",
-  "--max-time",
-  "--method",
-  "--output",
-  "--output-document",
-  "--post-data",
-  "--post-file",
-  "--range",
-  "--request",
-  "--upload-file",
-  "--user",
-]);
+interface ProgramOptionSpec {
+  readonly shortMetadata: ReadonlySet<string>;
+  readonly shortHeader: ReadonlySet<string>;
+  readonly shortTarget: ReadonlySet<string>;
+  readonly shortNonTargetValue: ReadonlySet<string>;
+  readonly longMetadata: ReadonlySet<string>;
+  readonly longHeader: ReadonlySet<string>;
+  readonly longTarget: ReadonlySet<string>;
+  readonly longNonTargetValue: ReadonlySet<string>;
+}
 
-const TARGET_VALUE_FLAGS = new Set(["-x", "--connect-to", "--proxy", "--resolve", "--url"]);
+const EMPTY_FLAGS: ReadonlySet<string> = new Set();
 
-// Metadata header flags whose URL-shaped values are sent as header text, not network destinations.
-const METADATA_HEADER_FLAGS = new Set([
-  "-A",
-  "-e",
-  "-w",
-  "--referer",
-  "--user-agent",
-  "--write-out",
-]);
+const CURL_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: new Set(["A", "e", "w"]),
+  shortHeader: new Set(["H"]),
+  shortTarget: new Set(["x"]),
+  shortNonTargetValue: new Set(["D", "E", "F", "K", "T", "X", "b", "c", "d", "m", "o", "r", "u"]),
+  longMetadata: new Set(["--referer", "--user-agent", "--write-out"]),
+  longHeader: new Set(["--header"]),
+  longTarget: new Set(["--connect-to", "--proxy", "--resolve", "--url"]),
+  longNonTargetValue: new Set([
+    "--cacert",
+    "--cert",
+    "--config",
+    "--connect-timeout",
+    "--cookie",
+    "--cookie-jar",
+    "--data",
+    "--data-ascii",
+    "--data-binary",
+    "--data-raw",
+    "--data-urlencode",
+    "--dump-header",
+    "--form",
+    "--form-string",
+    "--key",
+    "--max-time",
+    "--output",
+    "--range",
+    "--request",
+    "--upload-file",
+    "--user",
+  ]),
+};
 
-const SHORT_METADATA_FLAGS = new Set(["A", "e", "w"]);
-const SHORT_HEADER_FLAGS = new Set(["H"]);
-const HEADER_FLAGS = new Set(["-H", "--header"]);
+const WGET_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: new Set(["U"]),
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: new Set(["B", "D"]),
+  // Note: `-c` (--continue), `-r` (--recursive), `-H` (--span-hosts), `-x` (--force-directories),
+  // `-b` (--background), `-d` (--debug), `-m` (--mirror) are all boolean in GNU Wget.
+  shortNonTargetValue: new Set([
+    "A",
+    "I",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "T",
+    "X",
+    "a",
+    "e",
+    "i",
+    "l",
+    "o",
+    "t",
+    "w",
+  ]),
+  longMetadata: new Set(["--referer", "--user-agent"]),
+  longHeader: new Set(["--header"]),
+  longTarget: new Set(["--base", "--domains"]),
+  longNonTargetValue: new Set([
+    "--append-output",
+    "--ca-certificate",
+    "--certificate",
+    "--config",
+    "--connect-timeout",
+    "--directory-prefix",
+    "--exclude-directories",
+    "--execute",
+    "--include-directories",
+    "--input-file",
+    "--level",
+    "--load-cookies",
+    "--method",
+    "--output-document",
+    "--output-file",
+    "--post-data",
+    "--post-file",
+    "--private-key",
+    "--quota",
+    "--reject",
+    "--save-cookies",
+    "--timeout",
+    "--tries",
+    "--user",
+    "--wait",
+  ]),
+};
+
+const SSH_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: new Set(["D", "J", "L", "R", "W"]),
+  shortNonTargetValue: new Set([
+    "B",
+    "E",
+    "F",
+    "I",
+    "Q",
+    "S",
+    "b",
+    "c",
+    "e",
+    "i",
+    "l",
+    "m",
+    "o",
+    "p",
+    "w",
+  ]),
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: EMPTY_FLAGS,
+  longNonTargetValue: EMPTY_FLAGS,
+};
+
+const SCP_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: new Set(["J"]),
+  shortNonTargetValue: new Set(["F", "P", "S", "c", "i", "l", "o"]),
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: EMPTY_FLAGS,
+  longNonTargetValue: EMPTY_FLAGS,
+};
+
+const SFTP_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: new Set(["J"]),
+  shortNonTargetValue: new Set(["B", "F", "P", "R", "S", "b", "c", "i", "l", "o", "s"]),
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: EMPTY_FLAGS,
+  longNonTargetValue: EMPTY_FLAGS,
+};
+
+const RSYNC_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: EMPTY_FLAGS,
+  shortNonTargetValue: new Set(["T", "e", "f"]),
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: EMPTY_FLAGS,
+  longNonTargetValue: new Set([
+    "--exclude",
+    "--exclude-from",
+    "--filter",
+    "--include",
+    "--rsh",
+    "--temp-dir",
+  ]),
+};
+
+const HTTPIE_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: EMPTY_FLAGS,
+  shortNonTargetValue: new Set(["A", "a", "o", "p", "s"]),
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: new Set(["--proxy"]),
+  longNonTargetValue: new Set([
+    "--auth",
+    "--auth-type",
+    "--cert",
+    "--cert-key",
+    "--output",
+    "--print",
+    "--style",
+    "--timeout",
+  ]),
+};
+
+const FETCH_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: EMPTY_FLAGS,
+  shortNonTargetValue: new Set(["T", "o", "w"]),
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: EMPTY_FLAGS,
+  longNonTargetValue: new Set(["--output", "--timeout"]),
+};
+
+const NETCAT_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: EMPTY_FLAGS,
+  shortNonTargetValue: new Set(["G", "g", "i", "p", "s", "w"]),
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: new Set(["--proxy"]),
+  longNonTargetValue: new Set(["--source-port", "--wait"]),
+};
+
+const PING_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: EMPTY_FLAGS,
+  shortNonTargetValue: new Set(["I", "W", "c", "i", "s", "t", "w"]),
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: EMPTY_FLAGS,
+  longNonTargetValue: EMPTY_FLAGS,
+};
+
+// Fail-closed default for other network programs: unknown short flags are treated as boolean so
+// destination operands after them are never skipped.
+const DEFAULT_NETWORK_OPTIONS: ProgramOptionSpec = {
+  shortMetadata: EMPTY_FLAGS,
+  shortHeader: EMPTY_FLAGS,
+  shortTarget: EMPTY_FLAGS,
+  shortNonTargetValue: EMPTY_FLAGS,
+  longMetadata: EMPTY_FLAGS,
+  longHeader: EMPTY_FLAGS,
+  longTarget: EMPTY_FLAGS,
+  longNonTargetValue: EMPTY_FLAGS,
+};
+
+const PROGRAM_OPTIONS: Readonly<Record<string, ProgramOptionSpec>> = {
+  curl: CURL_OPTIONS,
+  wget: WGET_OPTIONS,
+  ssh: SSH_OPTIONS,
+  scp: SCP_OPTIONS,
+  sftp: SFTP_OPTIONS,
+  rsync: RSYNC_OPTIONS,
+  http: HTTPIE_OPTIONS,
+  https: HTTPIE_OPTIONS,
+  xh: HTTPIE_OPTIONS,
+  fetch: FETCH_OPTIONS,
+  nc: NETCAT_OPTIONS,
+  ncat: NETCAT_OPTIONS,
+  netcat: NETCAT_OPTIONS,
+  ping: PING_OPTIONS,
+  ping6: PING_OPTIONS,
+};
+
 const METADATA_HTTP_HEADER = /^(?:referer|origin|user-agent|link)\s*:/iu;
-const SHORT_TARGET_FLAGS = new Set(["x"]);
-const SHORT_NON_TARGET_VALUE_FLAGS = new Set([
-  "D",
-  "E",
-  "F",
-  "K",
-  "T",
-  "X",
-  "b",
-  "c",
-  "d",
-  "m",
-  "o",
-  "r",
-  "u",
-]);
 
 const MAX_DNS_HOST_LENGTH = 253;
 const MAX_EMAIL_LENGTH = 254;
@@ -319,6 +497,7 @@ export function extractExternalTargets(
     if (part === undefined) continue;
     const program = part.name.split("/").at(-1) ?? part.name;
     const isNetworkTool = NETWORK_PROGRAMS.has(program);
+    const optionSpec = PROGRAM_OPTIONS[program] ?? DEFAULT_NETWORK_OPTIONS;
     extractTargetsFromToken(part.name, found, false);
     for (const token of [...part.redirects, ...part.values]) {
       extractTargetsFromToken(token, found, false);
@@ -345,23 +524,23 @@ export function extractExternalTargets(
           for (let i = 1; i < word.length; i += 1) {
             const flag = word[i]!;
             const rest = word.slice(i + 1);
-            if (SHORT_METADATA_FLAGS.has(flag)) {
+            if (optionSpec.shortMetadata.has(flag)) {
               if (rest === "") nextArgMode = "metadata";
               break;
             }
-            if (SHORT_HEADER_FLAGS.has(flag)) {
+            if (optionSpec.shortHeader.has(flag)) {
               if (rest === "") nextArgMode = "header";
               else if (!METADATA_HTTP_HEADER.test(rest.trim())) {
                 extractTargetsFromToken(rest, found, false);
               }
               break;
             }
-            if (SHORT_TARGET_FLAGS.has(flag)) {
+            if (optionSpec.shortTarget.has(flag)) {
               if (rest === "") nextArgMode = "target";
               else extractTargetsFromToken(rest, found, true);
               break;
             }
-            if (SHORT_NON_TARGET_VALUE_FLAGS.has(flag)) {
+            if (optionSpec.shortNonTargetValue.has(flag)) {
               if (rest === "") nextArgMode = "non_target";
               else extractTargetsFromToken(rest, found, false);
               break;
@@ -371,22 +550,26 @@ export function extractExternalTargets(
         }
         const flagName = word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
         if (word.includes("=")) {
-          if (isNetworkTool && METADATA_HEADER_FLAGS.has(flagName)) continue;
+          if (isNetworkTool && optionSpec.longMetadata.has(flagName)) continue;
           if (
             isNetworkTool &&
-            HEADER_FLAGS.has(flagName) &&
+            optionSpec.longHeader.has(flagName) &&
             METADATA_HTTP_HEADER.test(word.slice(word.indexOf("=") + 1).trim())
           ) {
             continue;
           }
-          extractTargetsFromToken(word, found, isNetworkTool && TARGET_VALUE_FLAGS.has(flagName));
-        } else if (isNetworkTool && METADATA_HEADER_FLAGS.has(flagName)) {
+          extractTargetsFromToken(
+            word,
+            found,
+            isNetworkTool && optionSpec.longTarget.has(flagName),
+          );
+        } else if (isNetworkTool && optionSpec.longMetadata.has(flagName)) {
           nextArgMode = "metadata";
-        } else if (isNetworkTool && HEADER_FLAGS.has(flagName)) {
+        } else if (isNetworkTool && optionSpec.longHeader.has(flagName)) {
           nextArgMode = "header";
-        } else if (isNetworkTool && TARGET_VALUE_FLAGS.has(flagName)) {
+        } else if (isNetworkTool && optionSpec.longTarget.has(flagName)) {
           nextArgMode = "target";
-        } else if (isNetworkTool && NON_TARGET_VALUE_FLAGS.has(flagName)) {
+        } else if (isNetworkTool && optionSpec.longNonTargetValue.has(flagName)) {
           nextArgMode = "non_target";
         }
         continue;

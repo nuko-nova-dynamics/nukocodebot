@@ -474,7 +474,9 @@ export const layer: Layer.Layer<
             input.threadId,
           );
           const deferNukoSteerCommit =
-            nukoSteer.hasStandingIntents && loaded.providerThread.driver === "claudeAgent"; // nuko:
+            nukoSteer.hasStandingIntents &&
+            (loaded.providerThread.driver === "claudeAgent" ||
+              loaded.providerThread.driver === "pi"); // nuko:
           if (deferNukoSteerCommit) {
             yield* nukoBeginDeferredSteerCommit(
               input.threadId,
