@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveNukoComposerCardsMaxHeight } from "./composerCardsLayout";
+import {
+  deriveNukoComposerCardsMaxHeight,
+  deriveNukoComposerSlotMaxHeight,
+} from "./composerCardsLayout";
 
 /** An iPhone with a translucent header; the keyboard covers the message box's 34pt bottom padding. */
 const iphone = {
   screenAreaHeight: 852,
   navigationHeaderHeight: 98,
+  bottomInset: 0,
+  keyboardOffset: 34,
+  aboveHeight: 0,
+};
+/** A compact iPhone with an opaque header. */
+const compact = {
+  screenAreaHeight: 667,
+  navigationHeaderHeight: 64,
   bottomInset: 0,
   keyboardOffset: 34,
 };
@@ -41,6 +52,7 @@ describe("Room for the cards above the message box", () => {
         navigationHeaderHeight: 0,
         bottomInset: 0,
         keyboardOffset: 0,
+        aboveHeight: 0,
         ...closed,
         belowHeight,
       });
@@ -51,7 +63,13 @@ describe("Room for the cards above the message box", () => {
   });
 
   it("does not count a window the keyboard resized on Android twice", () => {
-    const android = { navigationHeaderHeight: 0, bottomInset: 0, keyboardOffset: 0, ...closed };
+    const android = {
+      navigationHeaderHeight: 0,
+      bottomInset: 0,
+      keyboardOffset: 0,
+      aboveHeight: 0,
+      ...closed,
+    };
     expect(
       deriveNukoComposerCardsMaxHeight({ ...android, screenAreaHeight: 720, belowHeight: 220 }),
     ).toBeCloseTo(720 * 0.4);
@@ -71,9 +89,34 @@ describe("Room for the cards above the message box", () => {
         navigationHeaderHeight: 0,
         bottomInset: 40,
         keyboardOffset: 0,
+        aboveHeight: 0,
         ...closed,
         belowHeight: 300,
       }),
     ).toBe(500 - 40 - 300 - 12);
+  });
+
+  // Codex round 16: an approval for a long command opened above stranded cards on a compact screen.
+  it("leaves the panels above the cards their room", () => {
+    const at = (aboveHeight: number, keyboard: typeof closed) =>
+      deriveNukoComposerCardsMaxHeight({ ...compact, ...keyboard, aboveHeight, belowHeight: 140 });
+    expect(at(0, closed)).toBeCloseTo(603 * 0.4);
+    // 667 - 64 - 300 - 140 - 12.
+    expect(at(300, closed)).toBe(151);
+    expect(at(300, open)).toBe(0);
+    expect(at(0, closed)).toBeCloseTo(603 * 0.4);
+  });
+
+  // Codex round 16: the stack below grew before its new height was measured.
+  it("bounds the cards and the stack below by the room the panels leave, never cutting the stack", () => {
+    const slot = (aboveHeight: number, belowHeight: number, keyboard: typeof closed) =>
+      deriveNukoComposerSlotMaxHeight({ ...compact, ...keyboard, aboveHeight, belowHeight });
+    // The bound does not follow a stale measurement of the stack below: layout shrinks the cards.
+    expect(slot(300, 140, closed)).toBe(667 - 64 - 300 - 12);
+    expect(slot(300, 200, closed)).toBe(667 - 64 - 300 - 12);
+    // The keyboard lifts the stack by 336 less the 34pt padding it covers.
+    expect(slot(0, 140, open)).toBe(667 - 64 - 302 - 12);
+    // A stack below taller than the room keeps its height; only the cards give way.
+    expect(slot(300, 400, closed)).toBe(400);
   });
 });

@@ -1173,7 +1173,7 @@ function ThreadDetailBody(
   // so typing in the composer does not re-render the screen.
   const usageLimitsOpen = usageLimitsReport !== null && activeUserInputRequestId === null;
   const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
-  // nuko: stranded question cards get the room the stack below them leaves under the header.
+  // nuko: stranded question cards get the room the panels and the stack around them leave.
   const nukoCards = useNukoComposerCardsMaxHeight({
     enabled: nukoIsBot(props.selectedThread, true),
     screenAreaHeight,
@@ -1783,7 +1783,14 @@ function ThreadDetailBody(
                 list's bottom inset, so any padding above the pill/composer
                 pushes the resting content floor up by the same amount. */}
               <View onLayout={handleComposerOverlayLayout} className="w-full">
-                <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                <View
+                  className="w-full self-center"
+                  style={{ maxWidth: contentMaxWidth }}
+                  // nuko: the panels above stranded question cards, measured for the cards' room
+                  onLayout={
+                    nukoIsBot(props.selectedThread, true) ? nukoCards.onAboveLayout : undefined
+                  }
+                >
                   <FloatingWorkingControl
                     colorScheme={isDarkMode ? "dark" : "light"}
                     status={floatingStatus}
@@ -2065,7 +2072,13 @@ function ThreadDetailBody(
                       />
                     </View>
                   ) : (
-                    <>
+                    // nuko: one bound for the cards and the stack below; the cards give way first
+                    <Animated.View
+                      pointerEvents="box-none"
+                      style={
+                        nukoIsBot(props.selectedThread, true) ? nukoCards.slotStyle : undefined
+                      }
+                    >
                       {nukoIsBot(props.selectedThread, true) ? (
                         // nuko: question cards whose place in the chat was never saved
                         <NukoComposerQuestionCards
@@ -2199,7 +2212,7 @@ function ThreadDetailBody(
                           onEditorFocusChange={handleOwnedInputFocusChange}
                         />
                       </View>
-                    </>
+                    </Animated.View>
                   )}
                 </View>
               </View>

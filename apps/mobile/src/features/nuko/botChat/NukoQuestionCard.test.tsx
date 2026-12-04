@@ -132,8 +132,14 @@ vi.mock("react-native-reanimated", async () => {
   const { useRef } = await import("react");
   return {
     default: {
-      View: (props: { children?: ReactNode; style?: { maxHeight?: number } }) => (
-        <div data-max-height={props.style?.maxHeight}>{props.children}</div>
+      View: (props: {
+        children?: ReactNode;
+        className?: string;
+        style?: { maxHeight?: number };
+      }) => (
+        <div data-max-height={props.style?.maxHeight} data-class={props.className}>
+          {props.children}
+        </div>
       ),
     },
     useAnimatedStyle: <T,>(style: () => T) => style(),
@@ -920,8 +926,16 @@ describe("Cards above the message box on mobile", () => {
         props.slotHidden = hidden;
         render();
       },
+      above: (height: number) => latest!.onAboveLayout(layout(height)),
       below: (height: number) => latest!.onBelowLayout(layout(height)),
       maxHeight: () => latest!.maxHeight.value,
+      /** The animated style as the next frame draws it; the mock hands back the plain style. */
+      slotMaxHeight: () => {
+        render();
+        return (latest!.slotStyle as unknown as { readonly maxHeight: number }).maxHeight;
+      },
+      cardsClass: () =>
+        container.querySelector("[data-max-height]")?.getAttribute("data-class") ?? "",
       drawnMaxHeight: () =>
         container.querySelector("[data-max-height]")?.getAttribute("data-max-height"),
       text: () => container.textContent ?? "",
@@ -993,6 +1007,38 @@ describe("Cards above the message box on mobile", () => {
     expect(screen.maxHeight()).toBe(Math.min(500 - 280 - 12, 200));
   });
 
+  // Codex round 16: an approval for a long command opened above the stranded cards.
+  it("gives the panels above the cards their room and takes it back when they close", () => {
+    showCards(3);
+    using screen = mountScreen();
+    screen.below(100);
+    expect(screen.maxHeight()).toBe(200);
+    screen.above(300);
+    expect(screen.maxHeight()).toBe(500 - 300 - 100 - 12);
+    screen.above(420);
+    expect(screen.maxHeight()).toBe(0);
+    screen.above(0);
+    expect(screen.maxHeight()).toBe(200);
+  });
+
+  // Codex round 16: the Answering line or a pasted draft grew the stack before it was measured.
+  it("lets layout shrink the cards within one bound while the stack below grows", () => {
+    showCards(3);
+    using screen = mountScreen();
+    screen.above(40);
+    screen.below(100);
+    expect(screen.cardsClass().split(" ")).toContain("shrink");
+    expect(screen.slotMaxHeight()).toBe(500 - 40 - 12);
+    // The stack below grows by 160 and is measured a frame later: the bound has not moved, so
+    // the 160 comes out of the cards, and the measurement then agrees with layout.
+    screen.below(260);
+    expect(screen.slotMaxHeight()).toBe(500 - 40 - 12);
+    expect(screen.maxHeight()).toBe(Math.min(500 - 40 - 260 - 12, 200));
+    // A stack below taller than the room keeps its height.
+    screen.below(600);
+    expect(screen.slotMaxHeight()).toBe(600);
+  });
+
   it("re-renders nothing while the message box animates its height", () => {
     showCards(2);
     using screen = mountScreen();
@@ -1000,6 +1046,11 @@ describe("Cards above the message box on mobile", () => {
     for (const height of [120, 160, 200, 260, 340, 440, 500, 400, 300, 200, 120]) {
       screen.below(height);
       expect(screen.maxHeight()).toBe(Math.max(0, Math.min(500 - height - 12, 200)));
+    }
+    // Nor while a panel above opens and closes.
+    for (const height of [0, 180, 360, 0]) {
+      screen.above(height);
+      expect(screen.maxHeight()).toBe(Math.max(0, Math.min(500 - height - 120 - 12, 200)));
     }
     expect(screen.renders()).toBe(before);
   });

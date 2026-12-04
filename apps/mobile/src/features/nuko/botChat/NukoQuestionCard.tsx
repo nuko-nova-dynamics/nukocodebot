@@ -40,7 +40,10 @@ import {
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
 import { botChatEnvironment } from "./botChatState";
-import { deriveNukoComposerCardsMaxHeight } from "./composerCardsLayout";
+import {
+  deriveNukoComposerCardsMaxHeight,
+  deriveNukoComposerSlotMaxHeight,
+} from "./composerCardsLayout";
 
 const CLIENT = Platform.OS === "android" ? "android" : "ios";
 
@@ -285,9 +288,9 @@ function QuestionCard(props: {
 }
 
 /**
- * The height the stranded cards above the message box may take, worked out on the UI thread from
- * one measurement: the stack below them (the "Answering:" line and the message box), which the
- * screen reports through `onBelowLayout`. The cards' own height never feeds it.
+ * The stranded cards' height, derived on the UI thread from the panels above and the stack below
+ * them, never from the cards' own height. `slotStyle` bounds the cards and the stack below
+ * together, so layout shrinks the cards in the frame the stack grows, before it is measured.
  */
 export function useNukoComposerCardsMaxHeight(input: {
   /** Off for a thread that is not a Bot: nothing is measured or derived. */
@@ -304,6 +307,7 @@ export function useNukoComposerCardsMaxHeight(input: {
   readonly initialBelowHeight: number;
   readonly composerSlotHidden: boolean;
 }) {
+  const aboveHeight = useSharedValue(0);
   const belowHeight = useSharedValue(input.initialBelowHeight);
   const {
     enabled,
@@ -316,21 +320,33 @@ export function useNukoComposerCardsMaxHeight(input: {
     keyboardStickyEnabled,
     composerSlotHidden,
   } = input;
+  const geometry = () => {
+    "worklet";
+    return {
+      screenAreaHeight,
+      navigationHeaderHeight,
+      bottomInset,
+      keyboardHeight: keyboardStickyEnabled ? -keyboardTranslation.value : 0,
+      keyboardOffset,
+      keyboardProgress: keyboardStickyEnabled ? keyboardProgress.value : 0,
+      aboveHeight: aboveHeight.value,
+      belowHeight: belowHeight.value,
+    };
+  };
   const maxHeight = useDerivedValue(() =>
-    enabled
-      ? deriveNukoComposerCardsMaxHeight({
-          screenAreaHeight,
-          navigationHeaderHeight,
-          bottomInset,
-          keyboardHeight: keyboardStickyEnabled ? -keyboardTranslation.value : 0,
-          keyboardOffset,
-          keyboardProgress: keyboardStickyEnabled ? keyboardProgress.value : 0,
-          belowHeight: belowHeight.value,
-        })
-      : 0,
+    enabled ? deriveNukoComposerCardsMaxHeight(geometry()) : 0,
   );
+  const slotStyle = useAnimatedStyle(() => ({
+    maxHeight: deriveNukoComposerSlotMaxHeight(geometry()),
+    justifyContent: "flex-end" as const,
+  }));
   return {
     maxHeight,
+    slotStyle,
+    onAboveLayout: (event: LayoutChangeEvent) => {
+      // No panel open is a real zero.
+      aboveHeight.set(Math.max(0, event.nativeEvent.layout.height));
+    },
     onBelowLayout: (event: LayoutChangeEvent) => {
       const height = event.nativeEvent.layout.height;
       // A hidden composer slot lays out at zero; a message box on screen is never zero tall.
@@ -361,7 +377,7 @@ export function NukoComposerQuestionCards(props: {
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: maxHeight.value }));
   if (cards.length === 0) return null;
   return (
-    <Animated.View style={heightStyle} className="overflow-hidden bg-screen">
+    <Animated.View style={heightStyle} className="shrink overflow-hidden bg-screen">
       <ScrollView
         style={{ flexShrink: 1 }}
         contentContainerClassName="px-4 pt-2"
