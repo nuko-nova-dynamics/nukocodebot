@@ -66,11 +66,12 @@ describe("nukoBotPresence", () => {
 });
 
 describe("nukoBotReplies", () => {
-  const user = (id: string, runId: string): NukoBotReplyLine => ({
+  const user = (id: string, runId: string, inputIntent?: string): NukoBotReplyLine => ({
     role: "user",
     id,
     runId,
     text: id,
+    inputIntent,
   });
   const bot = (id: string, runId: string, fields: Partial<NukoBotReplyLine> = {}) =>
     ({ role: "assistant", id, runId, text: id, ...fields }) as NukoBotReplyLine;
@@ -110,7 +111,7 @@ describe("nukoBotReplies", () => {
   });
 
   it("finds answers only in a turn that a loaded chat message started (#318)", () => {
-    const steer: NukoBotReplyLine = { ...user("steer", "chat"), inputIntent: "steer" };
+    const steer = user("steer", "chat", "steer");
     // A wake turn the user joined, and turns whose start is above the loaded lines.
     expect(
       replies([work, bot("note", "wake"), user("join", "wake"), bot("wake-reply", "wake")])
