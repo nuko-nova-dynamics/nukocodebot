@@ -55,37 +55,6 @@ const ACTIVE: ReadonlyArray<OrchestrationV2Run["status"]> = [
   "waiting",
 ];
 
-const CARRIES: ReadonlyArray<OrchestrationV2Run["status"]> = [
-  ...ACTIVE,
-  "completed",
-  "interrupted",
-  "failed",
-];
-
-/**
- * The first turn on a cut run's provider thread that started after it ended. Turn start hands a
- * prompt the provider never took to that turn as history it missed (`missedRuns` in
- * ProviderTurnStartService.ts).
- */
-const nextTurnOnProviderThread = (
-  cut: OrchestrationV2Run,
-  runs: ReadonlyArray<OrchestrationV2Run>,
-) => {
-  const { providerThreadId, completedAt } = cut;
-  if (providerThreadId === null || completedAt === null) return undefined;
-  return runs
-    .filter(
-      (run) =>
-        run.providerThreadId === providerThreadId &&
-        run.ordinal > cut.ordinal &&
-        run.freshContext !== true &&
-        CARRIES.includes(run.status) &&
-        run.startedAt !== null &&
-        DateTime.isGreaterThanOrEqualTo(run.startedAt, completedAt),
-    )
-    .toSorted((left, right) => left.ordinal - right.ordinal)[0];
-};
-
 const quote = (text: string) =>
   text
     .split(/\r\n|[\r\n\u0085\u2028\u2029]/u)
@@ -114,7 +83,12 @@ export function nukoQuestionAnswerText(
 
 type Projections = Pick<
   ProjectionStore.ProjectionStoreV2["Service"],
-  "findThread" | "getMessagesById" | "getRun" | "getThreadRecords" | "hasRunInterruptRequest"
+  | "findThread"
+  | "getMessagesById"
+  | "getRun"
+  | "getThreadRecords"
+  | "hasRunInterruptRequest"
+  | "nukoHandoffTargetRunIds"
 >;
 
 interface Deps {
@@ -203,19 +177,34 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     ) {
       return { kind: "delivered" } satisfies Seen;
     }
-    // A cut turn can go on in a run that continues it (the backup model, a model switch, Resume),
-    // which sends the prompt the provider never took, or in the next turn on its provider thread
-    // (usage-limit recovery, Julio's next message), which hands it over as history it missed.
     if (run.status === "failed" || run.status === "interrupted") {
+      // A run that continues the cut one (the backup model, a model switch, Resume) sends the
+      // prompt the provider never took.
       const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
         latestRunLimit: CONTINUATION_SCAN,
       });
-      const next =
-        runs.find((candidate) => candidate.manualContinuationOfRunId === run.id) ??
-        nextTurnOnProviderThread(run, runs);
+      const next = runs.find((candidate) => candidate.manualContinuationOfRunId === run.id);
       if (next !== undefined && !followed.has(next.id)) {
         return yield* seeRun(threadId, next, new Set([...followed, next.id]));
       }
+      // A later turn can hand it over as history it missed; only the server's record says one did.
+      const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+        turnItemTypes: ["user_message"],
+        turnItemRunIds: [run.id],
+      });
+      const targets = yield* projections.nukoHandoffTargetRunIds(
+        threadId,
+        turnItems.map((item) => item.id),
+      );
+      let starting = false;
+      for (const targetId of targets) {
+        const target = yield* projections.getRun(threadId, targetId);
+        if (target === undefined || followed.has(target.id)) continue;
+        const seen = yield* seeRun(threadId, target, new Set([...followed, target.id]));
+        if (seen.kind === "delivered") return seen;
+        starting ||= seen.kind === "starting";
+      }
+      if (starting) return { kind: "starting" } satisfies Seen;
     }
     return { kind: "dead" } satisfies Seen;
   });
@@ -229,8 +218,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       messageId,
       text: nukoQuestionAnswerText(question.question, question.options, answer),
       attachments: [],
-      // Behind a running turn; an idle Bot starts it at once.
-      dispatchMode: { type: "queue_after_active" },
+      // The answer waits behind a running turn. Send again's copy starts at once or is refused:
+      // queued, it could follow a turn that also hands the first answer over.
+      dispatchMode: { type: question.attempt === 0 ? "queue_after_active" : "start_immediately" },
       explicitQueue: true,
       // His own message from the app he used, so the Bot's rules read it as his words.
       createdBy: "user",
@@ -287,7 +277,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     );
   });
 
-  /** An attempt Send again replaced, which a later turn then carried to the Bot after all. */
+  /** An attempt Send again replaced, which a later turn then handed to the Bot after all. */
   const carriedEarlier = Effect.fn("Nuko.questionDelivery.carriedEarlier")(function* (
     question: NukoStoredQuestion,
   ) {
@@ -317,25 +307,9 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const thread = yield* projections.findThread(question.botThreadId);
     if (gone(thread)) return live && overdue ? yield* fail : undefined;
     let seen = yield* see(question);
-    if (
-      question.attempt > 0 &&
-      (seen.kind === "missing" || seen.kind === "queued" || seen.kind === "dead")
-    ) {
-      const earlier = yield* carriedEarlier(question);
-      if (earlier !== undefined) {
-        // Send again's copy, unsent or waiting, would reach the Bot a second time.
-        if (seen.kind === "queued") {
-          yield* Effect.exit(
-            dispatch({
-              type: "queued-run.cancel",
-              commandId: CommandId.make(`nuko-question-copy:${seen.run.id}:${now}`),
-              threadId: question.botThreadId,
-              runId: seen.run.id,
-            }),
-          );
-        }
-        seen = earlier;
-      }
+    if (question.attempt > 0 && (seen.kind === "missing" || seen.kind === "dead")) {
+      // Send again's copy is not sent, or did not arrive, and the first answer did.
+      seen = (yield* carriedEarlier(question)) ?? seen;
     }
     if (seen.kind === "missing" && question.delivery === "pending") {
       if (question.answer === null) return yield* fail;
@@ -343,6 +317,8 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       if (bot.continuing) return overdue ? yield* fail : undefined;
       // Sent now, it would start on the Bot he stopped; Send again is his to press.
       if (yield* stoppedSince(question, bot.latest)) return yield* fail;
+      // Send again's copy waits unsent while the Bot is busy; that turn's end is the next look.
+      if (question.attempt > 0 && bot.busy) return;
       const sent = yield* Effect.exit(send(question, question.answer));
       seen = yield* see(question);
       // Refused: the same command would be refused again. Unknown (the send died): the next look

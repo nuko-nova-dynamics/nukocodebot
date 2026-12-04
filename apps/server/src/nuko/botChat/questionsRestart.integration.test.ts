@@ -3,9 +3,11 @@ import { assert, it } from "@effect/vitest";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { CommandId, MessageId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import {
   answerPrompt,
   cardBotId,
@@ -485,6 +487,34 @@ it.live("delivered: a restart changes nothing", () =>
 );
 
 // Codex round 4, finding 6: a card saved before its tool result stayed open with nothing to tap.
+// Codex round 7 on the rework: a copy queued behind a running turn could start after that turn
+// had handed the first answer over.
+it.live("Send again's copy is refused, never queued, while the Bot is busy", () =>
+  oneServer((server) =>
+    Effect.gen(function* () {
+      yield* server.startTurn("Look into the backlog.");
+      const messageId = nukoQuestionAnswerMessageId("question-copy", 1);
+      const sent = yield* server
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(messageId),
+          threadId: cardBotId,
+          messageId,
+          text: answerPrompt(question, { option: 0 }),
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          explicitQueue: true,
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(sent));
+      const { runs } = yield* server.projection;
+      assert.isFalse(runs.some((run) => run.userMessageId === messageId));
+    }),
+  ),
+);
+
 it.live("asked, tool result never saved: the card draws above the composer", () =>
   acrossRestart(
     (server) =>

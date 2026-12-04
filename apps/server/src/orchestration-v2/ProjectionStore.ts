@@ -801,6 +801,11 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** nuko: the runs whose turn start handed any of these items to the provider as history. */
+  readonly nukoHandoffTargetRunIds: (
+    threadId: ThreadId,
+    itemIds: ReadonlyArray<TurnItemId>,
+  ) => Effect.Effect<ReadonlyArray<RunId>, ProjectionStoreV2Error>;
   /** One run and node with the run's provider thread, active attempt and provider turn, read together. */
   readonly getRunProviderRecords: (
     threadId: ThreadId,
@@ -6298,6 +6303,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
     );
 
+    // nuko: delivery is written once the provider took the turn (`inline`) or the history
+    // (`injected`); a deferred handoff, such as on /compact, has none.
+    const nukoHandoffTargetRunIds: ProjectionStoreV2Shape["nukoHandoffTargetRunIds"] = Effect.fn(
+      "ProjectionStore.nukoHandoffTargetRunIds",
+    )(
+      function* (threadId, itemIds) {
+        if (itemIds.length === 0) return [];
+        const rows = yield* sql<{ readonly target_run_id: string }>`
+          SELECT DISTINCT handoff.target_run_id
+          FROM orchestration_v2_projection_context_handoffs AS handoff
+          WHERE handoff.thread_id = ${threadId}
+            AND json_extract(handoff.payload_json, '$.delivery.status') IN ('inline', 'injected')
+            AND EXISTS (
+              SELECT 1 FROM json_each(handoff.payload_json, '$.delivery.itemIds') AS item
+              WHERE item.value IN (SELECT value FROM json_each(${JSON.stringify(itemIds)}))
+            )`;
+        return rows.map((row) => RunId.make(row.target_run_id));
+      },
+      (effect, threadId, _itemIds) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
+
     const isNodeStored: ProjectionStoreV2Shape["isNodeStored"] = Effect.fn(
       "ProjectionStore.isNodeStored",
       { attributes: routineSpan },
@@ -10534,6 +10560,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPendingNativeUserInputs: readOnReader(getPendingNativeUserInputs),
       hasUnpairedRunInterruptRequest: readOnReader(hasUnpairedRunInterruptRequest),
       hasRunInterruptRequest: readOnReader(hasRunInterruptRequest),
+      nukoHandoffTargetRunIds: readOnReader(nukoHandoffTargetRunIds), // nuko:
       getRunProviderRecords: readOnReader(getRunProviderRecords),
       getRunCardRecords: readOnReader(getRunCardRecords),
       isNodeStored: readOnReader(isNodeStored),
