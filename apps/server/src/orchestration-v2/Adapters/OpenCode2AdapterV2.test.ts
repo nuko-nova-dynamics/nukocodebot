@@ -2843,7 +2843,61 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       assert.equal(first?.status, "interrupted");
       assert.equal(second?.status, "failed");
       assert.equal(second?.failure?.message, "second turn failed");
+      // nuko: OpenCode itself ended both, the first by its late end.
+      assert.propertyVal(first, "nukoProviderEnded", true);
+      assert.propertyVal(second, "nukoProviderEnded", true);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  // nuko: regression: no OpenCode run ever went live, so a Bot's calls in Julio's own turn were
+  // unattested and its memory saves lost their Undo.
+  const ownPrompt = `msg_t3_turn_${SESSION}:attempt:opencode2-adapter`;
+  it.effect.each([
+    ["its own prompt alone", [ownPrompt], true],
+    ["a report, then its prompt", ["msg_report", ownPrompt], false],
+    ["its prompt with a report", [ownPrompt, "msg_report"], false],
+  ] as const)(
+    "says a run opened OpenCode's execution after %s only if alone",
+    ([, delivered, opened]) =>
+      Effect.gen(function* () {
+        const { runtime, thread } = yield* resumed([
+          out("session.prompt", { sessionID: SESSION, id: ownPrompt, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.started", { sessionID: SESSION }),
+          ...delivered.map((inboxID) =>
+            event("session.inbox.delivered", { sessionID: SESSION, inboxID }),
+          ),
+          event("session.step.started", {
+            sessionID: SESSION,
+            assistantMessageID: "msg_first_step",
+            agent: "build",
+            model: { id: "big-pickle", providerID: "opencode", variant: "default" },
+            started: 1,
+          }),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ]);
+        const events = yield* runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        const seen = yield* Fiber.join(events);
+        assert.deepEqual(
+          seen.filter((event) => event.type === "nuko.run_opened"),
+          opened
+            ? [
+                {
+                  type: "nuko.run_opened",
+                  driver: OPENCODE_PROVIDER,
+                  threadId,
+                  runId: RunId.make("run:opencode2-adapter"),
+                },
+              ]
+            : [],
+        );
+        assert.propertyVal(seen.at(-1), "nukoProviderEnded", true);
+      }),
   );
 
   it.effect("checks the server before prompting again after a prompt request failed", () =>
@@ -2865,6 +2919,9 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       const [first, second] = yield* Fiber.join(ended);
       assert.equal(first?.status, "failed");
       assert.equal(second?.failure?.message, OPENCODE_2_STILL_STOPPING);
+      // nuko: T3 settled both alone, so neither lets a Bot's next run go live.
+      assert.notProperty(first, "nukoProviderEnded");
+      assert.notProperty(second, "nukoProviderEnded");
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 

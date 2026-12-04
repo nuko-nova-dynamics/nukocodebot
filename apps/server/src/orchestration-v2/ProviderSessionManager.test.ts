@@ -7203,6 +7203,31 @@ it.effect("keeps a Bot run unattested while its provider works on a turn of its 
   }),
 );
 
+// nuko: regression: an adapter outside the server, such as OpenCode's, had no way to say its
+// provider opened a run, so its Bot's calls in Julio's own turn were never credited to the run.
+it.effect("puts a Bot's run live on its adapter's word that the provider opened it", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const bot = ThreadId.make("thread-provider-session-manager-bot-adapter-opened");
+      const { runOf, open, callIn } = yield* botTurns(state, bot);
+      const session = yield* open(ProviderSessionId.make("bot-adapter-opened-session"));
+      yield* session.startTurn(1);
+      assert.isNull(yield* callIn(runOf(1)), "before the adapter's word");
+      const events = (yield* Ref.get(state)).eventQueues.get(String(session.providerSessionId))!;
+      yield* Queue.offer(events, {
+        type: "nuko.run_opened",
+        driver: CODEX_DRIVER,
+        threadId: bot,
+        runId: runOf(1),
+      });
+      // A subscriber sees the reply only once the manager has handled the word before it.
+      yield* session.reply(1);
+      assert.equal(yield* callIn(runOf(1)), runOf(1));
+    }).pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
 // nuko: regression: when a stalled retry made the manager stop a turn, it rewrote the provider's
 // terminal as a failure and dropped the provider's word that the turn ended.
 it.effect("ends a Bot's stalled turn on the provider's word through the retry rewrite", () =>

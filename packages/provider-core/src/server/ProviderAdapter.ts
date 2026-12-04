@@ -218,6 +218,17 @@ export const ProviderAdapterV2Event = Schema.Union([
     error: Schema.optional(Schema.String),
     failedStart: Schema.optional(Schema.Boolean),
   }),
+  /**
+   * nuko: unpersisted: the provider opened a turn with this run's own message, not one it started
+   * by itself or folded the message into, for adapters outside the server that cannot report it
+   * directly (`apps/server/src/nuko/botCallsInFlight.ts`).
+   */
+  Schema.Struct({
+    type: Schema.Literal("nuko.run_opened"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    runId: RunId,
+  }),
   Schema.Struct({
     type: Schema.Literal("runtime_request.updated"),
     driver: ProviderDriverKind,

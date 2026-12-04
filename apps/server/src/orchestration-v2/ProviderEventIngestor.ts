@@ -691,6 +691,7 @@ export const layer: Layer.Layer<
             case "command_output.delta":
             case "prompt_suggestion.updated":
             case "mcp_server.status":
+            case "nuko.run_opened":
               // The session manager handles these before ingestion.
               return [];
             case "turn.terminal":

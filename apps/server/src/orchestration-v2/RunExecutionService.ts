@@ -595,6 +595,7 @@ export function routeProviderEvent(
     case "command_output.delta":
     case "prompt_suggestion.updated":
     case "mcp_server.status":
+    case "nuko.run_opened":
       // The session manager handles these itself; runs never see them.
       return [false, state];
     case "turn.terminal":

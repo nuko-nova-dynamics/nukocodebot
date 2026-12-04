@@ -72,6 +72,7 @@ import {
   type NukoSession,
   nukoOpenSession,
   nukoProviderEndedTurn,
+  nukoProviderStartedRun,
   nukoSessionClosed,
   nukoTurnHanded,
   nukoTurnTaken,
@@ -3280,6 +3281,9 @@ export const layerWithOptions = (
                     entry.runtime.instanceId,
                     nativeEvent,
                   );
+            }
+            if (nativeEvent.type === "nuko.run_opened") {
+              return nukoProviderStartedRun(nativeEvent.threadId, nativeEvent.runId);
             }
             if (nativeEvent.type === "prompt_suggestion.updated") {
               return SubscriptionRef.update(promptSuggestionStore, (current) => {
