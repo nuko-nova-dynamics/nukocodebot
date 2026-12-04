@@ -1442,17 +1442,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         (options.onStderr ? Effect.raceFirst(effect, Deferred.await(stderrFailure)) : effect).pipe(
           // Closing the runtime after a child exit settles pending RPCs as interrupted.
           // A caller's own interruption cannot be caught, so this only rewrites that case.
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Ref.get(terminationErrorRef).pipe(
-                  Effect.flatMap(
-                    Option.match({
-                      onNone: () => Effect.failCause(cause),
-                      onSome: (error) => Effect.fail(error),
-                    }),
-                  ),
-                )
-              : Effect.failCause(cause),
+          Effect.catchCauseIf(Cause.hasInterruptsOnly, (cause) =>
+            Ref.get(terminationErrorRef).pipe(
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.failCause(cause),
+                  onSome: (error) => Effect.fail(error),
+                }),
+              ),
+            ),
           ),
           Effect.catch((error) =>
             enrichProcessExitWithStderr(error).pipe(Effect.flatMap(Effect.fail)),
