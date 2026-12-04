@@ -1,6 +1,5 @@
 import {
   CommandId,
-  isDeliveredProviderTurn,
   NukoBotChatError,
   type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
@@ -32,6 +31,7 @@ import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
+import { nukoAnswerTaken, nukoIsSteer } from "./answerTaken.ts";
 import { NukoBotChat, type NukoStoredQuestion } from "./BotChatService.ts";
 
 /**
@@ -137,12 +137,11 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
     const item = turnItems.find(
       (candidate) => candidate.type === "user_message" && candidate.messageId === messageId,
     );
-    // Promoted to steer a running turn: the provider marks a steer it read completed.
-    if (
-      item?.type === "user_message" &&
-      (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
-    ) {
-      if (item.status === "completed") return { kind: "delivered" } satisfies Seen;
+    // Promoted to steer a running turn.
+    if (item?.type === "user_message" && nukoIsSteer(item)) {
+      if (yield* nukoAnswerTaken(projections, threadId, item, run)) {
+        return { kind: "delivered" } satisfies Seen;
+      }
       return { kind: item.status === "pending" ? "starting" : "dead" } satisfies Seen;
     }
     if (run.status === "queued") return { kind: "queued", run } satisfies Seen;
@@ -162,14 +161,7 @@ export const makeNukoQuestionDelivery = Effect.fn("Nuko.questionDelivery")(funct
       return { kind: "starting" } satisfies Seen;
     }
     if (run.status === "completed") return { kind: "delivered" } satisfies Seen;
-    const { providerTurns } = yield* projections.getThreadRecords(threadId, ["providerTurns"], {
-      providerTurnAttemptIds: run.activeAttemptId === null ? [] : [run.activeAttemptId],
-    });
-    if (
-      providerTurns.some(
-        (turn) => turn.runAttemptId === run.activeAttemptId && isDeliveredProviderTurn(turn),
-      )
-    ) {
+    if (yield* nukoAnswerTaken(projections, threadId, undefined, run)) {
       return { kind: "delivered" } satisfies Seen;
     }
     // A cut turn can go on in a run that continues it (the backup model, a model switch, Resume),

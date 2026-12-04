@@ -11,6 +11,7 @@ import {
   type ThreadBotConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -205,6 +206,7 @@ const heldWorld = (input: { readonly lastTurn: OrchestrationV2Run["status"] | nu
               runs: [...runs.values()].filter((candidate) => candidate.status !== "queued"),
               turnItems: [],
               providerTurns: [],
+              attempts: [],
             } as never),
           hasRunInterruptRequest: () => Effect.succeed(false),
         },
@@ -403,7 +405,7 @@ it.effect("a failed answer whose asking turn is rewound moves above the composer
         getMessagesById: () => Effect.succeed(new Map() as never),
         getRun: () => Effect.succeed({ id: runId, status: "rolled_back" } as never),
         getThreadRecords: () =>
-          Effect.succeed({ runs: [], turnItems: [], providerTurns: [] } as never),
+          Effect.succeed({ runs: [], turnItems: [], providerTurns: [], attempts: [] } as never),
         hasRunInterruptRequest: () => Effect.succeed(false),
       },
       dispatch: () => Effect.die("nothing to send"),
@@ -422,6 +424,7 @@ const deliveryWorld = () => {
   const messages = new Map<string, { readonly runId: RunId }>();
   const state = {
     providerTurns: [] as Array<Record<string, unknown>>,
+    attempts: [] as Array<Record<string, unknown>>,
     // Stop requests by run, at the time Julio pressed Stop.
     stops: new Map<string, number>(),
     sends: 0,
@@ -466,6 +469,7 @@ const deliveryWorld = () => {
                   )
                 : [],
               providerTurns: state.providerTurns,
+              attempts: state.attempts,
             } as never),
           hasRunInterruptRequest: (_threadId, runId) => Effect.succeed(state.stops.has(runId)),
         },
@@ -615,6 +619,29 @@ it.effect("an answer carried by the fourth run continuing its turn is delivered"
     yield* delivery.reconcile;
     assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
   }).pipe(Effect.provide(chatLayer())),
+);
+
+// Codex round 10 on the rework: a restart adds an attempt to the run; the first attempt may have
+// taken the answer even when the restart's attempt was refused.
+it.effect(
+  "an answer the run's first attempt took is delivered though its restart was refused",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const world = deliveryWorld();
+      const delivery = yield* world.deps(chat);
+      const questionId = yield* ask(chat);
+      yield* delivery.answer({ threadId: botId, questionId, answer: { option: 0 }, client: "web" });
+      yield* delivery.reconcile;
+      const runId = RunId.make("run-answer");
+      const first = IdAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
+      const restart = IdAllocator.derive.runAttempt({ runId, attemptOrdinal: 2 });
+      world.state.providerTurns = [{ runAttemptId: first }];
+      world.state.attempts = [{ id: restart, runId, attemptOrdinal: 2 }];
+      world.setRun("run-answer", { status: "failed", activeAttemptId: restart });
+      yield* delivery.reconcile;
+      assert.strictEqual((yield* chat.questionState(questionId))?.delivery, "delivered");
+    }).pipe(Effect.provide(chatLayer())),
 );
 
 // Codex round 2 on the rework: an answer behind a long turn was called undelivered at 15 minutes.

@@ -6,6 +6,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
@@ -13,63 +14,134 @@ import { nukoQuestionAnswerMessageId } from "./answerMessage.ts";
 import { nukoWithoutRefusedAnswers } from "./refusedAnswers.ts";
 
 const threadId = ThreadId.make("bot-nico");
+const attempt = (runId: string, attemptOrdinal: number) =>
+  IdAllocator.derive.runAttempt({ runId: RunId.make(runId), attemptOrdinal });
 
-/** A run's user message and its failure, as turn start history holds them. */
-const turn = (runId: string, messageId: MessageId): Array<OrchestrationV2TurnItem> => [
-  { id: `item:${runId}:message`, type: "user_message", runId, messageId } as never,
-  { id: `item:${runId}:error`, type: "error", runId } as never,
-];
+interface Run {
+  readonly id: string;
+  readonly status: string;
+  readonly activeAttempt: number | null;
+}
 
-it.effect("leaves out only card answers whose turn ended before the provider took them", () =>
+/** History and the records behind it: runs, their attempts and the provider turns that kept one. */
+const world = (runs: ReadonlyArray<Run>, keptAttempts: ReadonlyArray<RunAttemptId>) => {
+  const projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords"> = {
+    getThreadRecords: (_threadId, _fields, filter) =>
+      Effect.succeed({
+        runs: runs
+          .filter((run) => filter?.runIds?.includes(RunId.make(run.id)) ?? true)
+          .map((run) => ({
+            id: RunId.make(run.id),
+            status: run.status,
+            activeAttemptId: run.activeAttempt === null ? null : attempt(run.id, run.activeAttempt),
+          })),
+        attempts: runs.flatMap((run) =>
+          run.activeAttempt === null
+            ? []
+            : [{ id: attempt(run.id, run.activeAttempt), attemptOrdinal: run.activeAttempt }],
+        ),
+        providerTurns: keptAttempts
+          .filter((id) => filter?.providerTurnAttemptIds?.includes(id) ?? true)
+          .map((runAttemptId) => ({ runAttemptId })),
+      } as never),
+  };
+  return projectionStore;
+};
+
+const message = (
+  id: string,
+  runId: string,
+  messageId: MessageId,
+  fields: Record<string, unknown> = {},
+): OrchestrationV2TurnItem =>
+  ({ id, type: "user_message", runId, messageId, status: "completed", ...fields }) as never;
+const error = (runId: string): OrchestrationV2TurnItem =>
+  ({ id: `error:${runId}`, type: "error", runId }) as never;
+const answer = (questionId: string) => nukoQuestionAnswerMessageId(questionId, 0);
+
+it.effect("leaves out a card answer no provider took, and nothing else of its run", () =>
   Effect.gen(function* () {
-    const runs = [
-      // Refused on a usage limit: no provider turn.
-      { id: "run-refused", status: "failed", messageId: nukoQuestionAnswerMessageId("q1", 0) },
-      // Codex dropped the prompt it had reported taking.
-      { id: "run-dropped", status: "interrupted", messageId: nukoQuestionAnswerMessageId("q2", 0) },
-      // Removed from the queue before it ran.
-      { id: "run-removed", status: "cancelled", messageId: nukoQuestionAnswerMessageId("q3", 0) },
-      // Taken by the provider, then failed: the Bot has it.
-      { id: "run-taken", status: "failed", messageId: nukoQuestionAnswerMessageId("q4", 0) },
-      // Delivered.
-      { id: "run-delivered", status: "completed", messageId: nukoQuestionAnswerMessageId("q5", 0) },
-      // Julio's own message: the server's usual rules apply.
-      { id: "run-message", status: "failed", messageId: MessageId.make("message:julio") },
+    const records = world(
+      [
+        // Refused on a usage limit: no provider turn.
+        { id: "run-refused", status: "failed", activeAttempt: 1 },
+        // Removed from the queue before it ran.
+        { id: "run-removed", status: "cancelled", activeAttempt: null },
+        // Codex dropped the prompt it had reported taking (no kept turn).
+        { id: "run-dropped", status: "interrupted", activeAttempt: 1 },
+        // Taken by the provider, then failed: the Bot has it.
+        { id: "run-taken", status: "failed", activeAttempt: 1 },
+        { id: "run-delivered", status: "completed", activeAttempt: 1 },
+        // Julio's own message: the server's usual rules apply.
+        { id: "run-message", status: "failed", activeAttempt: 1 },
+      ],
+      [attempt("run-taken", 1), attempt("run-delivered", 1)],
+    );
+    const items = [
+      message("answer:refused", "run-refused", answer("q1")),
+      error("run-refused"),
+      message("answer:removed", "run-removed", answer("q2")),
+      message("answer:dropped", "run-dropped", answer("q3")),
+      message("answer:taken", "run-taken", answer("q4")),
+      message("answer:delivered", "run-delivered", answer("q5")),
+      message("message:julio", "run-message", MessageId.make("message:julio")),
     ];
-    const providerTurns = [
-      { runAttemptId: "attempt:run-dropped", promptDropped: true },
-      { runAttemptId: "attempt:run-taken" },
-      { runAttemptId: "attempt:run-delivered" },
-    ];
-    const projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords"> = {
-      getThreadRecords: (_threadId, _fields, filter) =>
-        Effect.succeed({
-          runs: runs
-            .filter((run) => filter?.runIds?.includes(RunId.make(run.id)) ?? true)
-            .map((run) => ({
-              id: RunId.make(run.id),
-              status: run.status,
-              activeAttemptId: run.id === "run-removed" ? null : `attempt:${run.id}`,
-            })),
-          providerTurns: providerTurns.filter(
-            (providerTurn) =>
-              filter?.providerTurnAttemptIds?.includes(
-                RunAttemptId.make(providerTurn.runAttemptId),
-              ) ?? true,
-          ),
-        } as never),
-    };
-    const items = runs.flatMap((run) => turn(run.id, run.messageId));
-    const kept = yield* nukoWithoutRefusedAnswers(projectionStore, threadId, items);
+    const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items);
     assert.deepStrictEqual(
-      [...new Set(kept.map((item) => item.runId))],
-      ["run-taken", "run-delivered", "run-message"],
+      kept.map((item) => item.id),
+      ["error:run-refused", "answer:taken", "answer:delivered", "message:julio"],
     );
     // No card answer: nothing read.
-    const ordinary = turn("run-message", MessageId.make("message:julio"));
+    const ordinary = [message("message:julio", "run-message", MessageId.make("message:julio"))];
     const unread: Pick<ProjectionStoreV2Shape, "getThreadRecords"> = {
       getThreadRecords: () => Effect.die("read for history without a card answer"),
     };
     assert.strictEqual(yield* nukoWithoutRefusedAnswers(unread, threadId, ordinary), ordinary);
+  }),
+);
+
+// Codex round 10 on the rework: Julio promoted the queued answer to steer and pressed Stop before
+// the provider read it; its run's own prompt was taken, so the answer stayed in history.
+it.effect("leaves out a steered answer the provider never read", () =>
+  Effect.gen(function* () {
+    const records = world(
+      [{ id: "run-busy", status: "completed", activeAttempt: 1 }],
+      [attempt("run-busy", 1)],
+    );
+    const steer = { inputIntent: "promoted_queued_to_steer" };
+    const items = [
+      message("prompt:busy", "run-busy", MessageId.make("message:busy")),
+      message("answer:dropped-steer", "run-busy", answer("q1"), { ...steer, status: "cancelled" }),
+      message("answer:read-steer", "run-busy", answer("q2"), { ...steer, status: "completed" }),
+    ];
+    const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items);
+    assert.deepStrictEqual(
+      kept.map((item) => item.id),
+      ["prompt:busy", "answer:read-steer"],
+    );
+  }),
+);
+
+// Codex round 10 on the rework: a restart adds an attempt to the run; when the provider refused
+// it, the answer the first attempt took, and the run's output, left history.
+it.effect("keeps an answer the first attempt took when the restart's attempt was refused", () =>
+  Effect.gen(function* () {
+    const records = world(
+      [{ id: "run-restarted", status: "failed", activeAttempt: 2 }],
+      [attempt("run-restarted", 1)],
+    );
+    const items = [
+      message("answer:restarted", "run-restarted", answer("q1")),
+      { id: "output:restarted", type: "assistant_message", runId: "run-restarted" } as never,
+      message("restart:julio", "run-restarted", MessageId.make("message:restart"), {
+        inputIntent: "steer",
+        status: "failed",
+      }),
+    ];
+    const kept = yield* nukoWithoutRefusedAnswers(records, threadId, items);
+    assert.deepStrictEqual(
+      kept.map((item) => item.id),
+      ["answer:restarted", "output:restarted", "restart:julio"],
+    );
   }),
 );

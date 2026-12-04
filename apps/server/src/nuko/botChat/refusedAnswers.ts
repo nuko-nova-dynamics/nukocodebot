@@ -1,56 +1,41 @@
-import {
-  isDeliveredProviderTurn,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { OrchestrationV2Run, OrchestrationV2TurnItem, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import { nukoIsQuestionAnswerMessage } from "./answerMessage.ts";
+import { nukoAnswerTaken, nukoIsSteer } from "./answerTaken.ts";
 
 const ENDED: ReadonlyArray<OrchestrationV2Run["status"]> = ["failed", "interrupted", "cancelled"];
 
 /**
  * History a turn rebuilds for the provider (missed input, a fresh session's summary, a provider
- * switch) without a card answer whose turn ended before the provider took it. The card says that
- * answer did not reach the Bot and Send again is its only resend, so history carrying it too would
- * hand the Bot the answer twice.
+ * switch) without a card answer no provider took. The card says that answer did not reach the Bot
+ * and Send again is its only resend, so history carrying it too would hand the Bot the answer
+ * twice. Only the answer's own message is left out; the rest of its run stays.
  */
 export const nukoWithoutRefusedAnswers = Effect.fn("Nuko.withoutRefusedAnswers")(function* (
   projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
   threadId: ThreadId,
   items: ReadonlyArray<OrchestrationV2TurnItem>,
 ) {
-  const answerRunIds = new Set(
-    items.flatMap((item) =>
-      item.type === "user_message" &&
-      item.runId !== null &&
-      nukoIsQuestionAnswerMessage(item.messageId)
-        ? [item.runId]
-        : [],
-    ),
+  const answers = items.flatMap((item) =>
+    item.type === "user_message" &&
+    item.runId !== null &&
+    nukoIsQuestionAnswerMessage(item.messageId)
+      ? [item]
+      : [],
   );
-  if (answerRunIds.size === 0) return items;
+  if (answers.length === 0) return items;
   const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-    runIds: [...answerRunIds],
+    runIds: [...new Set(answers.flatMap((item) => (item.runId === null ? [] : [item.runId])))],
   });
-  const ended = runs.filter((run) => answerRunIds.has(run.id) && ENDED.includes(run.status));
-  if (ended.length === 0) return items;
-  const { providerTurns } = yield* projectionStore.getThreadRecords(threadId, ["providerTurns"], {
-    providerTurnAttemptIds: ended.flatMap((run) =>
-      run.activeAttemptId === null ? [] : [run.activeAttemptId],
-    ),
-  });
-  const taken = new Set(
-    providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
-  );
-  const refused = new Set(
-    ended
-      .filter((run) => run.activeAttemptId === null || !taken.has(run.activeAttemptId))
-      .map((run) => run.id),
-  );
-  return refused.size === 0
-    ? items
-    : items.filter((item) => item.runId === null || !refused.has(item.runId));
+  const refused = new Set<string>();
+  for (const item of answers) {
+    const run = runs.find((candidate) => candidate.id === item.runId);
+    if (run === undefined) continue;
+    // A prompt is only history once its run ended; a steer is decided by its own item.
+    if (!nukoIsSteer(item) && !ENDED.includes(run.status)) continue;
+    if (!(yield* nukoAnswerTaken(projectionStore, threadId, item, run))) refused.add(item.id);
+  }
+  return refused.size === 0 ? items : items.filter((item) => !refused.has(item.id));
 });
