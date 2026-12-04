@@ -7,6 +7,7 @@ import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
 import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
 import { nukoShouldDropMaintenanceDispatch } from "../nuko/botCompaction.ts"; // nuko:
+import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -3920,6 +3921,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // Stop drops a steer it reached; say so, as the adapter does for steers it still held.
       if (yield* projectionStore.hasRunInterruptRequest(threadId, run.id)) {
+        yield* nukoDropPendingSteerCommit(threadId, message.id); // nuko:
         const now = yield* DateTime.now;
         yield* writeSystemEvents([
           {

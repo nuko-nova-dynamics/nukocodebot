@@ -6,6 +6,7 @@ import {
   nukoTurnNotDelivered,
 } from "../../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoMcpJsonServerNames } from "../../nuko/botTools/inventory.ts"; // nuko:
+import { nukoDropPendingSteerCommit } from "../../nuko/memory/turnMemory.ts"; // nuko:
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -10546,6 +10547,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           messageId: MessageId,
           status: "pending" | "completed" | "cancelled",
           atPromptStart = false,
+          unconfirmedCleanup = false,
         ) =>
           emitProviderEvent({
             type: "steer.updated",
@@ -10555,6 +10557,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             messageId,
             status,
             ...(atPromptStart ? { atPromptStart: true } : {}),
+            ...(unconfirmedCleanup ? { unconfirmedCleanup: true } : {}),
           });
 
         // A held result's usage joins the steered segments once another result settles the turn.
@@ -10614,6 +10617,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : undefined;
           if (dropped === undefined || lifecycle === null) return;
           context.pendingSteers.delete(lifecycle.uuid);
+          yield* nukoDropPendingSteerCommit(context.input.threadId, dropped.messageId); // nuko:
           // The follow-up turn sends the same files and notes again.
           if (
             dropped.appContextOffered !== undefined &&
@@ -10653,6 +10657,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
            * replays already ended with the user turn that absorbed it.
            */
           readonly nukoRanNothing?: true;
+          /** nuko: the CLI exited before acknowledging or producing any output for this prompt. */
+          readonly promptDropped?: true;
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error.
           const retryBudgetFailure = requested.context.retryBudgetFailure;
@@ -10686,11 +10692,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           input.context.pendingSteers.clear();
           const currentQuery = yield* Ref.get(queryContext);
           for (const [, { messageId, liveQuery }] of droppedSteers) {
-            if (input.status !== "interrupted" && liveQuery !== currentQuery) continue;
+            if (input.status !== "interrupted" && liveQuery !== currentQuery) {
+              yield* nukoDropPendingSteerCommit(input.context.input.threadId, messageId); // nuko:
+              continue;
+            }
             yield* emitSteerStatus(
               input.context,
               messageId,
               input.status === "completed" ? "completed" : "cancelled",
+              false,
+              true, // nuko: terminal cleanup without a confirmed read
             );
           }
           if (input.context.compaction?.status === "running") {
@@ -10897,6 +10908,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         retryStartedAt: providerRetry.startedAt,
                       }),
                   threadDisposition,
+                  ...(input.promptDropped ? { promptDropped: true as const } : {}), // nuko:
                   ...(input.providerEnded ? { nukoProviderEnded: true as const } : {}), // nuko:
                 }
               : {
@@ -10908,6 +10920,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   status: input.status,
                   failure: null,
                   threadDisposition,
+                  ...(input.promptDropped ? { promptDropped: true as const } : {}), // nuko:
                   ...(input.providerEnded ? { nukoProviderEnded: true as const } : {}), // nuko:
                 };
           yield* Effect.all(
@@ -10921,6 +10934,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     status: input.status,
                     completedAt: input.completedAt,
                   }),
+                  ...(input.promptDropped ? { promptDropped: true as const } : {}), // nuko:
                   turnTokenUsage: normalizeClaudeTurnTokenUsage(
                     input.result,
                     input.context.subagentsByTaskId.size > 0 ||
@@ -11183,11 +11197,25 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           const subagents = yield* Ref.get(sessionSubagentsByTaskId);
           const buffered = (yield* Ref.get(wakeBuffers)).get(closedQuery.nativeThreadId)?.messages;
           if (current === context) {
+            // Exclude local pre-offer notices (which allocate itemOrdinals) so only real CLI/SDK turn
+            // activity suppresses `promptDropped`.
+            const promptDropped =
+              context.promptUuid !== null &&
+              context.promptEcho === "pending" &&
+              !context.promptStarted &&
+              context.assistant.emittedNativeItemIds.size === 0 &&
+              context.assistant.fallbackText === "" &&
+              context.assistant.earlierFallbackText === "" &&
+              context.reasoning.blocks.size === 0 &&
+              context.toolCalls.size === 0 &&
+              context.streamUsage === null &&
+              context.compaction === null;
             yield* finalizeActiveTurn({
               context,
               status: interrupted ? "interrupted" : "failed",
               completedAt: yield* DateTime.now,
               ...(streamEnded ? { providerEnded: true as const } : {}), // nuko:
+              ...(promptDropped ? { promptDropped: true as const } : {}), // nuko:
               ...(interrupted
                 ? {}
                 : {
@@ -15987,7 +16015,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ).pipe(
               Effect.onError(() =>
                 currentTurn.pendingSteers.delete(steerUuid)
-                  ? emitSteerStatus(currentTurn, messageId, "completed")
+                  ? emitSteerStatus(currentTurn, messageId, "completed", false, true)
                   : Effect.void,
               ),
             );
