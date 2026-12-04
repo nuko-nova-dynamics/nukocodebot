@@ -71,6 +71,36 @@ export const nukoProviderTurnEnded = (
     return Effect.void;
   });
 
+// Only the model's own turn produces these. A provider runs one turn at a time on a thread, so once
+// a waiting run's own output comes, every earlier turn there is over, even one whose end the
+// session never heard, as after a Force stop that detached the thread from a shared session.
+const MODEL_OUTPUT = new Set([
+  "assistant_message",
+  "reasoning",
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+]);
+
+/** A turn item from the provider: a waiting run's own model output puts it live. */
+export const nukoProviderOutput = (item: {
+  readonly type: string;
+  readonly runId?: RunId | null | undefined;
+  readonly providerThreadId?: ProviderThreadId | null | undefined;
+  readonly parentItemId?: string | null | undefined;
+}) =>
+  Effect.suspend(() => {
+    if (waiting.size === 0 || item.providerThreadId == null || item.parentItemId != null)
+      return Effect.void;
+    const run = waiting.get(item.providerThreadId);
+    if (run === undefined || run.runId !== item.runId || !MODEL_OUTPUT.has(item.type))
+      return Effect.void;
+    waiting.delete(item.providerThreadId);
+    return nukoRunLive(run.threadId, run.runId);
+  });
+
 /** The run a call that arrived at `arrival` belongs to: the one live then, while it is the active one. */
 export const nukoCallRun = (
   threadId: ThreadId,

@@ -68,7 +68,11 @@ import { nukoProxyBehest } from "../nuko/behest/mcpProxy.ts"; // nuko:
 import { heartbeatOwnerCheck } from "../nuko/routines/heartbeatCaller.ts"; // nuko:
 import { nukoToolFreeSessionFlags } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoSessionRulesFor, nukoWithSessionRules } from "../nuko/sessionRules.ts"; // nuko:
-import { nukoProviderTurnEnded, nukoTurnTaken } from "../nuko/botCallsInFlight.ts"; // nuko:
+import {
+  nukoProviderOutput,
+  nukoProviderTurnEnded,
+  nukoTurnTaken,
+} from "../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoIsBot } from "@t3tools/contracts"; // nuko:
 import {
   environmentReferenceNames,
@@ -3353,6 +3357,12 @@ export const layerWithOptions = (
                   : touchActivity(entry.runtime.providerSessionId, { providerActivity: true }),
             ).pipe(
               Effect.andThen(armRetryStall),
+              // nuko: a Bot run waiting behind an unended turn goes live on its own model output.
+              Effect.andThen(
+                event.type === "turn_item.updated"
+                  ? nukoProviderOutput(event.turnItem)
+                  : Effect.void,
+              ),
               Effect.andThen(
                 event.type === "provider_session.updated"
                   ? persistProviderSessionUpdate(entry, event)

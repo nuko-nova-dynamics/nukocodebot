@@ -6921,28 +6921,30 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
           ),
         ).pipe(Effect.provideService(McpInvocationContext, scope));
 
-      // The provider ends a turn; a fresh subscriber sees the end only once the manager handled it.
-      const endTurn = (ordinal: number) =>
+      // A provider event; a fresh subscriber sees it only once the manager has handled it.
+      const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
         Effect.gen(function* () {
           const subscription = yield* runtime.subscribeEvents!;
           const events = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
-          yield* Queue.offer(events, {
-            type: "turn.terminal",
-            driver: CODEX_DRIVER,
-            providerThreadId: providerThreadOfBot.id,
-            providerTurnId: idAllocator.derive.providerTurn({
-              driver: CODEX_DRIVER,
-              nativeTurnId: `native-bot-turn-${ordinal}`,
-            }),
-            runOrdinal: ordinal,
-            status: "completed",
-            failure: null,
-            threadDisposition: "reusable",
-          });
+          yield* Queue.offer(events, event);
           yield* subscription.events.pipe(
-            Stream.filter((event) => event.type === "turn.terminal"),
+            Stream.filter((seen) => seen.type === event.type),
             Stream.runHead,
           );
+        });
+      const endTurn = (ordinal: number) =>
+        emit({
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThreadOfBot.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: `native-bot-turn-${ordinal}`,
+          }),
+          runOrdinal: ordinal,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
         });
 
       yield* startTurn(1);
@@ -6982,6 +6984,37 @@ it.effect("credits a Bot's call to a run only once its provider has the turn", (
       assert.isNull(yield* callIn(runOf(5)), "force stopped");
       yield* endTurn(4);
       assert.equal(yield* callIn(runOf(5)), runOf(5), "force stopped");
+      // Turn 5 never ends where the session hears it, as when a Force stop detached the thread
+      // from a shared session; turn 6 goes live on its own model output.
+      yield* startTurn(6);
+      assert.isNull(yield* callIn(runOf(6)), "abandoned");
+      yield* emit({
+        type: "turn_item.updated",
+        driver: CODEX_DRIVER,
+        turnItem: {
+          id: idAllocator.derive.turnItemFromProviderItem({
+            driver: CODEX_DRIVER,
+            nativeItemId: "bot-turn-6-reasoning",
+          }),
+          threadId: bot,
+          runId: runOf(6),
+          nodeId: idAllocator.derive.rootNode({ runId: runOf(6) }),
+          providerThreadId: providerThreadOfBot.id,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "reasoning",
+          text: "Reading the inbox.",
+          streaming: false,
+        },
+      });
+      assert.equal(yield* callIn(runOf(6)), runOf(6), "abandoned");
     }).pipe(
       Effect.provide(
         layerTest({
