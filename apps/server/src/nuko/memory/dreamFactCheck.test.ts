@@ -272,6 +272,145 @@ describe("dreamFactCheck", () => {
     expect(checkDreamShrinkGuard(before, "a".repeat(74)).ok).toBe(false);
   });
 
+  it.each([
+    ["a clipped absolute prefix", "Keep /work/cache-next.", "/work/cache", "/work/cache"],
+    ["a clipped absolute suffix", "Keep /work/legacy/cache.", "/legacy/cache", "/legacy/cache"],
+    [
+      "a clipped URL",
+      "Read https://docs.invalid/runbooks/alpha-prev.",
+      "https://docs.invalid/runbooks/alpha",
+      "https://docs.invalid/runbooks/alpha",
+    ],
+    [
+      "a clipped detail alongside a complete one",
+      "Keep /root/work/cache and /work/new.",
+      "/work/cache and /work/new",
+      "/work/cache",
+    ],
+    ["a complete detail in an uncited row", "Keep /work/cache-next.", "/work/cache", "/work/cache"],
+  ])("does not ground %s", (_, source, quote, detail) => {
+    expect(
+      verifyDreamClaim({
+        text: `Use ${detail}.`,
+        evidence: [quote],
+        from: [1],
+        ownerMessages: [source, "Keep /work/cache."],
+      }),
+    ).toEqual({
+      ok: false,
+      reason: `Detail "${detail}" does not appear in the cited owner quotes.`,
+    });
+  });
+
+  it.each([
+    [
+      "a later complete occurrence",
+      "Keep /work/cache-next. 📘 Keep /work/cache.",
+      "/work/cache",
+      "/work/cache",
+    ],
+    [
+      "the complete detail in the same quote",
+      "Keep /root/work/cache and /work/new.",
+      "/work/cache and /work/new",
+      "/work/new",
+    ],
+    ["a whole mixed-case path", "Notes: /work/Cache.", "/work/Cache", "/work/Cache"],
+    ["a whole relative path", "Use src/mail.ts.", "src/mail.ts", "src/mail.ts"],
+    [
+      "a full URL with surrounding punctuation",
+      "Read [https://docs.invalid/guide].",
+      "https://docs.invalid/guide",
+      "https://docs.invalid/guide",
+    ],
+  ])("grounds %s", (_, source, quote, detail) => {
+    expect(
+      verifyDreamClaim({
+        text: `Use ${detail}.`,
+        evidence: [quote],
+        from: [1],
+        ownerMessages: [source],
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["src/mail.test.ts", "src/mail.test", false],
+    ["src/mail.test.ts", "src/mail.test.ts", true],
+    ["src/fixture.abcdefghijkl", "src/fixture.abcdefgh", false],
+    ["src/fixture.abcdefghijkl", "src/fixture.abcdefghijkl", true],
+  ] as const)("checks whole relative location %s vs %s", (full, detail, accepted) => {
+    const result = verifyDreamClaim({
+      text: `Keep ${detail}.`,
+      evidence: [detail],
+      from: [1],
+      ownerMessages: [`Keep ${full}.`],
+    });
+    expect(result).toEqual(
+      accepted
+        ? { ok: true }
+        : { ok: false, reason: `Detail "${detail}" does not appear in the cited owner quotes.` },
+    );
+  });
+
+  it("grounds a relative path that occurs whole after a longer one", () => {
+    expect(
+      verifyDreamClaim({
+        text: "Keep src/mail.test.",
+        evidence: ["src/mail.test"],
+        from: [1],
+        ownerMessages: ["Keep src/mail.test.ts first. 📘 Then keep src/mail.test."],
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it("still checks the exact citation and declarative wording before location details", () => {
+    for (const [source, from] of [
+      ["Use /work/cache if approved.", [1]],
+      ["Use /work/cache.", [2]],
+    ] as const) {
+      expect(
+        verifyDreamClaim({
+          text: "Use /work/cache.",
+          evidence: ["/work/cache"],
+          from,
+          ownerMessages: [source],
+        }),
+      ).toEqual({
+        ok: false,
+        reason: "Evidence quote was not stated declaratively by the owner in the cited message.",
+      });
+    }
+    expect(
+      verifyDreamClaim({
+        text: "Keep 20 notes in /work/cache.",
+        evidence: ["10 notes in /work/cache"],
+        from: [1],
+        ownerMessages: ["Keep 10 notes in /work/cache-next."],
+      }),
+    ).toEqual({ ok: false, reason: 'Detail "20" does not appear in the cited owner quotes.' });
+  });
+
+  it("keeps only a fully attested location in the nightly proposal summary", () => {
+    const complete = { from: [1], evidence: ["/work/new"] };
+    const clipped = { from: [1], evidence: ["/work/cache"] };
+    const parsed = parseDreamProposals(
+      JSON.stringify({
+        learned: [
+          { text: "Use /work/cache.", ...clipped },
+          { text: "Use /work/new.", ...complete },
+        ],
+        outdated: [{ target: "preferences.md", now: "Use /work/cache.", ...clipped }],
+      }),
+      ["Keep /work/cache-next and /work/new."],
+    )!;
+    const summary = formatVerifiedDreamSummary(parsed)!;
+    expect(summary.split("\n").filter((line) => line.includes(" | Unverified proposal: "))).toEqual(
+      ["- Cites [1] | Unverified proposal: Use /work/new."],
+    );
+    expect(parsed.rejected).toHaveLength(2);
+  });
+
   it("validates citations, confidence bounds, outdated targets, and labels verified quotes vs unverified proposals", () => {
     const raw = JSON.stringify({
       learned: [

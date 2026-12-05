@@ -62,15 +62,49 @@ export type DreamCheckResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: string };
 
+const trimTokenPunctuation = (token: string) => token.replace(/[.,:;!?'"]+$/u, "");
+
 const extractTokens = (
   text: string,
   pattern: RegExp,
   preserveCase: boolean,
 ): ReadonlyArray<string> =>
   Array.from(text.matchAll(pattern), (match) => {
-    const cleaned = match[0].replace(/[.,:;!?'"]+$/u, "");
+    const cleaned = trimTokenPunctuation(match[0]);
     return preserveCase ? cleaned : cleaned.toLowerCase();
   });
+
+/** Extend existing location matches, whose relative-path branch can end at the first
+ * extension or at eight extension characters even while the same token continues. */
+function* locationSpans(text: string) {
+  let end = 0;
+  for (const match of text.matchAll(LOCATION_PATTERN)) {
+    const offset = match.index;
+    if (offset < end) continue;
+    end = offset + match[0].length;
+    const tail = /^[\p{L}\p{M}\p{N}._\/-]+/u.exec(text.slice(end))?.[0];
+    if (tail !== undefined) end += tail.length;
+    yield [offset, trimTokenPunctuation(text.slice(offset, end))] as const;
+  }
+}
+
+const attestQuotedLocations = (ownerMessage: string, quote: string, missing: Set<string>): void => {
+  const quoted = Array.from(locationSpans(quote)).filter(([, token]) => missing.has(token));
+  if (quoted.length === 0) return;
+
+  const source = new Map(locationSpans(ownerMessage));
+  // A literal quote can occur more than once; only a full path/URL at the same offset can
+  // attest a detail. One clipped detail must not invalidate other whole tokens in the quote.
+  for (
+    let start = ownerMessage.indexOf(quote);
+    start !== -1 && missing.size > 0;
+    start = ownerMessage.indexOf(quote, start + 1)
+  ) {
+    for (const [offset, token] of quoted) {
+      if (source.get(start + offset) === token) missing.delete(token);
+    }
+  }
+};
 
 const cleanSentence = (raw: unknown): string =>
   typeof raw === "string"
@@ -136,6 +170,7 @@ export function verifyDreamClaim(input: {
   if (input.from !== undefined && input.from.length !== evidence.length) {
     return { ok: false, reason: "Evidence quotes must match cited message indices one-to-one." };
   }
+  const missingLocations = new Set(Array.from(locationSpans(text), ([, token]) => token));
   for (let index = 0; index < evidence.length; index += 1) {
     const quote = evidence[index]?.trim() ?? "";
     if (quote === "") return { ok: false, reason: "Evidence quote is empty." };
@@ -151,7 +186,14 @@ export function verifyDreamClaim(input: {
             return msg === undefined ? [] : [msg];
           })()
         : input.ownerMessages;
-    if (!candidates.some((msg) => statedInOwnerMessage(msg, quote))) {
+    let attested = false;
+    for (const message of candidates) {
+      if (!statedInOwnerMessage(message, quote)) continue;
+      attested = true;
+      if (missingLocations.size === 0) break;
+      attestQuotedLocations(message, quote, missingLocations);
+    }
+    if (!attested) {
       return {
         ok: false,
         reason: "Evidence quote was not stated declaratively by the owner in the cited message.",
@@ -176,6 +218,15 @@ export function verifyDreamClaim(input: {
         };
       }
     }
+  }
+  // The earlier checks retain validation order. A lexical location match also needs a
+  // complete token at the same position in an eligible occurrence of the cited quote.
+  const missingLocation = missingLocations.values().next().value;
+  if (missingLocation !== undefined) {
+    return {
+      ok: false,
+      reason: `Detail "${missingLocation}" does not appear in the cited owner quotes.`,
+    };
   }
   return { ok: true };
 }
