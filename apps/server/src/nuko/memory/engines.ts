@@ -189,12 +189,12 @@ export function interleave<T extends { readonly text: string }>(
   accept?: (item: T) => boolean,
 ): T[] {
   const merged = [...before];
-  const seen = merged.map(({ text }) => factWords(text));
+  const seen = merged.map(({ text }) => factWords(text, "recall"));
   for (let rank = 0; groups.some((group) => rank < group.length); rank++) {
     for (const group of groups) {
       const item = group[rank];
       if (item === undefined) continue;
-      const words = factWords(item.text);
+      const words = factWords(item.text, "recall");
       if (merged.some(({ text }) => text === item.text)) continue;
       if (seen.some((other) => sameFact(other, words))) continue;
       if (accept?.(item) === false) continue;

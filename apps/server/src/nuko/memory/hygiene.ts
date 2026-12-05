@@ -55,23 +55,37 @@ const FILLER = new Set(
 // marks only end a word: "!=", "./dist" and ".env" start with one.
 const EDGE = /^['"‘“”([{]+|[.,;:!?'"‘“”)\]}…]+$/gu;
 
+// A plain multi-component POSIX path, not a slash command, network path or URL.
+const RECALL_PATH = /^\/(?:[\p{L}\p{N}._-]+\/)+[\p{L}\p{N}._-]+\/?$/u;
+
 /**
  * What `nearDuplicate` compares: the line's words, split only at spaces, so a symbol stays with the
  * text it touches ("release*" is not "*backup*", "$500" is not "€500"). When unsure, two lines
  * stay apart: a missed repeat costs a line, a false match hides or retires a fact.
+ * Recall alone keeps the case of plain absolute path tokens; write matching stays unchanged.
  */
-export function factWords(text: string): ReadonlyArray<string> {
+export function factWords(
+  text: string,
+  mode: "ordinary" | "recall" = "ordinary",
+): ReadonlyArray<string> {
+  const body = text
+    .replace(DATE_SUFFIX, "")
+    .replace(UNTIL_SUFFIX, "")
+    // Markdown code marks only format a word.
+    .replace(/`/gu, "");
+  const sourceWords = mode === "recall" && body.includes("/") ? body.split(/\s+/u) : undefined;
   return (
-    text
-      .replace(DATE_SUFFIX, "")
-      .replace(UNTIL_SUFFIX, "")
-      // Markdown code marks only format a word.
-      .replace(/`/gu, "")
+    body
       .toLowerCase()
       // A curly apostrophe is the same letter: "don’t" is "don't".
       .replace(/’/gu, "'")
       .split(/\s+/u)
-      .map((word) => word.replace(EDGE, ""))
+      .map((word, index) => {
+        const original = sourceWords?.[index]?.replace(EDGE, "");
+        return original !== undefined && RECALL_PATH.test(original)
+          ? original
+          : word.replace(EDGE, "");
+      })
       // A dash on its own separates ("500 - 600", a list item); it says nothing.
       .filter((word) => word !== "" && !/^[-‐–—]+$/u.test(word) && !FILLER.has(word))
   );
