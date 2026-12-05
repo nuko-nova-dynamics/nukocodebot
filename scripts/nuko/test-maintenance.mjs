@@ -904,6 +904,62 @@ NodeTest.test("the hour after the quiet time installs inside the release gap", a
   });
 });
 
+NodeTest.test("an elapsed release gap preserves the scheduled quiet-time restart", async () => {
+  const { nextQuietTime, releaseWindow, restartMoment } = await import("./maintenance.ts");
+  const env = { NUKO_UPDATE_QUIET_TIME: "04:00", NUKO_RELEASE_INTERVAL_HOURS: "6" };
+  const last = new Date(2026, 11, 5, 21);
+  const now = new Date(2026, 11, 6, 4, 10);
+  const schedule = { last, now, requested: false };
+  const gate = releaseWindow(schedule, env);
+  const quietAt = gate.release === "quiet time" ? 0 : nextQuietTime(now, env).getTime();
+  const moment = restartMoment({
+    busy: 1,
+    resumable: false,
+    requested: false,
+    now: now.getTime(),
+    quietAt,
+  });
+  NodeAssert.strict.deepEqual(
+    {
+      gate,
+      everyCommitGate: releaseWindow(schedule, { ...env, NUKO_RELEASE_INTERVAL_HOURS: "0" }),
+      moment,
+      minutesUntilDeadline: Math.max(0, (quietAt - now.getTime()) / 60_000),
+    },
+    {
+      gate: { release: "quiet time" },
+      everyCommitGate: { release: "quiet time" },
+      moment: "quiet time",
+      minutesUntilDeadline: 0,
+    },
+  );
+});
+
+NodeTest.test("the quiet-time override preserves the ordinary release decisions", async () => {
+  const { releaseWindow } = await import("./maintenance.ts");
+  const env = { NUKO_UPDATE_QUIET_TIME: "04:00", NUKO_RELEASE_INTERVAL_HOURS: "6" };
+  const last = new Date(2026, 11, 5, 21);
+  const at = (hour, minute = 0) => new Date(2026, 11, 6, hour, minute);
+  const poll = (now, previous = last) =>
+    releaseWindow({ last: previous, now, requested: false }, env);
+  NodeAssert.strict.deepEqual(releaseWindow({ last, now: at(4, 10), requested: true }, env), {
+    release: "now",
+  });
+  NodeAssert.strict.deepEqual(releaseWindow({ now: at(4, 10), requested: false }, env), {
+    release: "now",
+  });
+  NodeAssert.strict.deepEqual(poll(at(3, 59)), { release: "now" });
+  NodeAssert.strict.deepEqual(poll(at(5)), { release: "now" });
+  NodeAssert.strict.deepEqual(poll(at(2, 15)), { release: "later", due: at(3) });
+  NodeAssert.strict.deepEqual(poll(at(4, 10), new Date(2026, 11, 5, 23, 45)), {
+    release: "quiet time",
+  });
+  NodeAssert.strict.deepEqual(poll(at(4, 10), at(4, 5)), {
+    release: "later",
+    due: at(10, 5),
+  });
+});
+
 NodeTest.test("a host without a release record times the gap from its current build", async () => {
   const { lastRelease, releaseFile } = await import("./maintenance.ts");
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-last-release-"));

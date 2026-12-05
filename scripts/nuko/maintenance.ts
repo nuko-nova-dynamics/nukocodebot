@@ -863,9 +863,9 @@ export function releaseWindow(
   if (requested || last === undefined) return { release: "now" };
   const setting = env.NUKO_RELEASE_INTERVAL_HOURS?.trim() ?? "";
   const gap = (/^\d+$/.test(setting) ? Number(setting) : 6) * 3_600_000;
-  if (now.getTime() >= last.getTime() + gap) return { release: "now" };
   const quiet = nextQuietTime(new Date(now.getTime() - 3_600_000 + 1), env);
   if (quiet <= now && quiet > last) return { release: "quiet time" };
+  if (now.getTime() >= last.getTime() + gap) return { release: "now" };
   const next = nextQuietTime(now, env);
   return { release: "later", due: new Date(Math.min(last.getTime() + gap, next.getTime())) };
 }
