@@ -29,6 +29,7 @@ import {
   NukoBotWorkerTools,
   NukoBotWorkerToolsInput,
 } from "./botTools.ts";
+import { NukoOpenWorkDismissRound } from "./openWork.ts";
 
 /**
  * What a Bot did that its chat shows as one line: Nuko's Bot tools put one of these in their
@@ -284,6 +285,20 @@ export const NukoOpenWorkDismissInput = Schema.Struct({
 });
 export type NukoOpenWorkDismissInput = typeof NukoOpenWorkDismissInput.Type;
 
+export const NukoListedOpenWorkDismissInput = Schema.Struct({
+  ...NukoOpenWorkDismissInput.fields,
+  round: NukoOpenWorkDismissRound,
+});
+export type NukoListedOpenWorkDismissInput = typeof NukoListedOpenWorkDismissInput.Type;
+
+/** These are facts about the stored round, not acknowledgments that the list has updated. */
+export const NukoListedOpenWorkDismissStatus = Schema.Literals([
+  "dismissed",
+  "alreadyDismissed",
+  "notAvailable",
+]);
+export type NukoListedOpenWorkDismissStatus = typeof NukoListedOpenWorkDismissStatus.Type;
+
 /** The app that showed a Bot's `send_to_user` message. */
 export const NukoMessageSeenClient = Schema.Literals(["desktop", "web", "ios", "android"]);
 export type NukoMessageSeenClient = typeof NukoMessageSeenClient.Type;
@@ -415,6 +430,7 @@ export const NUKO_BOT_CHAT_WS_METHODS = {
   questionsWaiting: "nuko.botChat.questionsWaiting",
   undoMemory: "nuko.botChat.undoMemory",
   dismissOpenWork: "nuko.botChat.dismissOpenWork",
+  dismissListedOpenWork: "nuko.botChat.dismissListedOpenWork",
   recordSeen: "nuko.botChat.recordSeen",
   sidebarLayout: "nuko.botChat.sidebarLayout",
   setSidebarLayout: "nuko.botChat.setSidebarLayout",
@@ -493,6 +509,11 @@ export const NUKO_BOT_CHAT_RPCS = [
     success: Schema.Struct({ closed: Schema.Boolean }),
     error,
   }),
+  Rpc.make(NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork, {
+    payload: NukoListedOpenWorkDismissInput,
+    success: Schema.Struct({ status: NukoListedOpenWorkDismissStatus }),
+    error,
+  }),
   Rpc.make(NUKO_BOT_CHAT_WS_METHODS.recordSeen, {
     payload: NukoMessageSeenInput,
     success: Schema.Void,
@@ -562,6 +583,7 @@ export const NUKO_BOT_CHAT_CLIENT_GUARDED_RPC_SCOPES = {
   [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: AuthOrchestrationOperateScope,
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: AuthOrchestrationOperateScope,
+  [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: AuthOrchestrationOperateScope,
   // Anyone who can read the chat can say they saw it.
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: AuthOrchestrationReadScope,
   [NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout]: AuthOrchestrationOperateScope,
@@ -595,6 +617,7 @@ export const NUKO_BOT_CHAT_RPC_AGGREGATES = {
   [NUKO_BOT_CHAT_WS_METHODS.retryAnswer]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.undoMemory]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork]: "nukoBotChat",
+  [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.sidebarLayout]: "nukoBotChat",
   [NUKO_BOT_CHAT_WS_METHODS.questionsWaiting]: "nukoBotChat",

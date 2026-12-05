@@ -13727,5 +13727,8 @@
   "729aee320c60dae6": "Dölj alla",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "a6381905cd0d94c4": "Begäran att dölja har tagits emot. Väntar på att listan uppdateras.",
+  "f1f9781540edb335": "Det går inte att dölja posten just nu. Du kan försöka igen.",
+  "20fc9eec26535809": "Det är inte bekräftat att posten har dolts. Du kan försöka igen."
 }

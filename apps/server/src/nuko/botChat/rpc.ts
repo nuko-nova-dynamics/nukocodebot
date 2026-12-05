@@ -2,6 +2,7 @@ import {
   NUKO_BOT_CHAT_WS_METHODS,
   NukoBotChatError,
   type NukoBotChatStateInput,
+  type NukoListedOpenWorkDismissInput,
   type NukoBotProjectToolsInput,
   type NukoBotSecretAddInput,
   type NukoBotToolsInspectInput,
@@ -193,6 +194,12 @@ export const nukoBotChatRpcHandlers = Effect.fn("NukoBotChat.rpcHandlers")(funct
               by: "julio",
             })
             .pipe(Effect.map((closed) => ({ closed }))),
+    [NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork]: (input: NukoListedOpenWorkDismissInput) =>
+      Option.isNone(openWork)
+        ? Effect.fail(new NukoBotChatError({ message: "This server has no open work." }))
+        : openWork.value
+            .dismissListed({ botThreadId: input.threadId, id: input.itemId, round: input.round })
+            .pipe(Effect.map((status) => ({ status }))),
     [NUKO_BOT_CHAT_WS_METHODS.recordSeen]: (input: NukoMessageSeenInput) =>
       Option.isNone(service) || Option.isNone(bots)
         ? Effect.fail(unavailable)

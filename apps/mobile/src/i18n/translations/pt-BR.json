@@ -13854,5 +13854,8 @@
   "729aee320c60dae6": "Ocultar todas",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
+  "a6381905cd0d94c4": "Solicitação de ocultar aceita. A lista ainda não foi atualizada.",
+  "f1f9781540edb335": "Não é possível ocultar o item agora. Você pode tentar novamente.",
+  "20fc9eec26535809": "Não foi possível confirmar se o item foi ocultado. Você pode tentar novamente."
 }

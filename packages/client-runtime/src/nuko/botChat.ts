@@ -180,6 +180,16 @@ export function createBotChatEnvironmentAtoms<R, E>(
       label: "environment-data:nuko:bot-chat:set-sidebar-layout",
       tag: NUKO_BOT_CHAT_WS_METHODS.setSidebarLayout,
     }),
+    dismissListedOpenWork: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:nuko:bot-chat:dismiss-listed-open-work",
+      tag: NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork,
+      scheduler,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.threadId, input.itemId, input.round]),
+      },
+    }),
     dismissOpenWork: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:nuko:bot-chat:dismiss-open-work",
       tag: NUKO_BOT_CHAT_WS_METHODS.dismissOpenWork,

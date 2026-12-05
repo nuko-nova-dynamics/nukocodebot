@@ -14916,5 +14916,8 @@
   "729aee320c60dae6": "Ukryj wszystko",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Wywołania narzędzi na czacie",
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "a6381905cd0d94c4": "Żądanie ukrycia przyjęte. Trwa oczekiwanie na aktualizację listy.",
+  "f1f9781540edb335": "Nie można teraz ukryć tej pozycji. Możesz spróbować ponownie.",
+  "20fc9eec26535809": "Nie potwierdzono ukrycia. Możesz spróbować ponownie."
 }

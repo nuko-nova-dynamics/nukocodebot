@@ -242,7 +242,12 @@ function BotOverview(props: {
               <NukoBotGoalsSection threadRef={props.threadRef} canWrite={props.canWrite} />
             ) : null}
             {page === "openWork" ? (
-              <NukoBotOpenWorkSection items={work} hidden={workHidden} />
+              <NukoBotOpenWorkSection
+                bot={props.bot}
+                target={props.threadRef}
+                items={work}
+                hidden={workHidden}
+              />
             ) : null}
             {page === "routines" ? (
               // nuko: the Bot's routines.

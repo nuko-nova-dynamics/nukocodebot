@@ -13862,5 +13862,8 @@
   "729aee320c60dae6": "Ocultar todo",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Llamadas a herramientas en el chat",
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
+  "a6381905cd0d94c4": "Se aceptó el descarte. La lista aún no se ha actualizado.",
+  "f1f9781540edb335": "Por ahora no se puede descartar. Puedes volver a intentarlo.",
+  "20fc9eec26535809": "No se confirmó el descarte. Puedes volver a intentarlo."
 }

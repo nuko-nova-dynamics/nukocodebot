@@ -13,6 +13,8 @@ const NUKO_OPEN_WORK_REASON_MAX_CHARS = 200;
 const NUKO_OPEN_WORK_TITLE_MAX_CHARS = 120;
 const NUKO_OPEN_WORK_MACHINE_MAX_CHARS = 80;
 
+export const NukoOpenWorkDismissRound = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
 /**
  * Where an item stands. `ended`: the work stopped (completed, failed, interrupted or cancelled)
  * and the Bot has not told Julio the outcome yet. `closed`: closed without a report, with a
@@ -56,6 +58,8 @@ export const NukoOpenWorkItem = Schema.Struct({
   unreported: Schema.optional(Schema.Literal(true)),
   /** When it went on Julio's list. */
   listedAt: Schema.optional(IsoDateTime),
+  /** An exact listed round this server can dismiss, absent on older servers and other rows. */
+  dismissRound: Schema.optional(NukoOpenWorkDismissRound),
   /** For `closed`: why it needed no report, and who closed it. */
   reason: Schema.optional(Schema.String.check(Schema.isMaxLength(NUKO_OPEN_WORK_REASON_MAX_CHARS))),
   closedBy: Schema.optional(Schema.Literals(["bot", "julio"])),

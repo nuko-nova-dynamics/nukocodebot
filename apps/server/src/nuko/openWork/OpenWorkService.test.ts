@@ -1,9 +1,15 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   EnvironmentId,
+  NUKO_BOT_CHAT_WS_METHODS,
+  NukoListedOpenWorkDismissInput,
+  NukoOpenWorkDismissInput,
+  NukoOpenWorkItem,
+  WsRpcGroup,
   type MilestoneEvent,
-  type NukoOpenWorkItem,
   type OrchestrationV2DomainEvent,
   type OrchestratorMcpThreadReadResult,
   RunId,
@@ -15,9 +21,13 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as RpcTest from "effect/rpc/RpcTest";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
+import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
 import * as BotService from "../../bots/BotService.ts";
 import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
@@ -26,6 +36,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { nukoRunLive } from "../botCallsInFlight.ts";
+import { nukoBotChatRpcHandlers } from "../botChat/rpc.ts";
 import { ensureRoutineTables } from "../routines/routineStore.ts";
 import {
   followLinkedWorker,
@@ -35,6 +46,7 @@ import {
 } from "../linkedWorkerWatches.ts";
 import { restartContinuations } from "../restartContinuation.testkit.ts";
 import * as OpenWork from "./OpenWorkService.ts";
+import { expectRead, makeOpenWorkStore } from "./openWorkStore.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
 
 const bot = ThreadId.make("thread-bot");
@@ -686,6 +698,142 @@ it.effect("never wakes an archived Bot about its open work", () =>
       }),
     );
     assert.lengthOf(w.wakes, 0);
+  }).pipe(provideSql),
+);
+
+const decodeLegacyDismiss = Schema.decodeUnknownSync(NukoOpenWorkDismissInput);
+const decodeListedDismiss = Schema.decodeUnknownSync(NukoListedOpenWorkDismissInput);
+const decodeOpenWorkItem = Schema.decodeUnknownSync(NukoOpenWorkItem);
+const dismissTag = NUKO_BOT_CHAT_WS_METHODS.dismissListedOpenWork;
+const dismissGroup = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (tag): tag is Exclude<keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES, typeof dismissTag> =>
+      tag !== dismissTag,
+  ),
+);
+const dismissClient = (service: OpenWork.OpenWork["Service"], operate: boolean) =>
+  Effect.gen(function* () {
+    const handlers = yield* nukoBotChatRpcHandlers({} as AuthenticatedSession).pipe(
+      Effect.provideService(OpenWork.OpenWork, service),
+    );
+    return yield* RpcTest.makeClient(dismissGroup).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          dismissGroup.toLayerHandler(dismissTag, handlers[dismissTag]),
+          RpcAuthorization.layer(
+            operate
+              ? [AuthOrchestrationReadScope, AuthOrchestrationOperateScope]
+              : [AuthOrchestrationReadScope],
+          ),
+        ),
+      ),
+    );
+  });
+
+it.effect("versioned dismissal cannot close a follow-up seen only after the client read", () =>
+  Effect.gen(function* () {
+    const w = world();
+    yield* TestClock.setTime(START);
+    const sql = yield* SqlClient.SqlClient;
+    const store = makeOpenWorkStore(sql);
+    yield* w.start((service) =>
+      Effect.gen(function* () {
+        const client = yield* dismissClient(service, true);
+        const readOnly = yield* dismissClient(service, false);
+        const dismiss = client[dismissTag];
+        const unavailable = { status: "notAvailable" };
+        const location = { botThreadId: bot, environmentId: remote, threadId: worker };
+        const launch = {
+          ...location,
+          runId: workerRun,
+          title: "Audit",
+          machine: "Fixture host",
+          callerRun: null,
+          kind: "assignment" as const,
+        };
+        const list = Effect.gen(function* () {
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedWakeMs);
+          yield* service.sweep;
+          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.unreportedEscalateMs);
+          yield* service.sweep;
+        });
+        yield* service.linkedOpened(launch);
+        yield* service.linkedEnded({ ...launch, outcome: "completed" });
+        yield* list;
+        const [shown] = openWorkOf(w.shells.get(bot));
+        assert.strictEqual(shown?.unreported, true);
+        const [first] = yield* service.linkedEndedItems;
+        assert.strictEqual(shown?.dismissRound, first!.round);
+        const request = { threadId: bot, itemId: shown!.id, round: shown!.dismissRound! };
+        const withoutRound = { threadId: bot, itemId: request.itemId };
+        assert.deepStrictEqual(decodeLegacyDismiss(withoutRound), withoutRound);
+        assert.throws(() => decodeListedDismiss(withoutRound));
+        assert.throws(() => decodeListedDismiss({ ...request, round: 0 }));
+        assert.deepStrictEqual(decodeListedDismiss(request), request);
+        // A stored projection from before this capability can still decode without the token.
+        const { dismissRound: _round, ...legacyProjection } = shown!;
+        assert.isUndefined(decodeOpenWorkItem(legacyProjection).dismissRound);
+
+        assert.isTrue(yield* service.linkedResumed({ id: first!.id, round: first!.round }));
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.state, "running");
+        assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.dismissRound);
+        // The server has not received the stale request before the follow-up was already running.
+        assert.deepStrictEqual(yield* dismiss(request), unavailable);
+        const nextRequest = { ...request, round: request.round + 1 };
+        assert.deepStrictEqual(yield* dismiss(nextRequest), unavailable);
+        assert.strictEqual((yield* store.byId(request.itemId))?.state, "running");
+
+        yield* service.linkedEnded({ ...launch, outcome: "completed" });
+        assert.isUndefined(openWorkOf(w.shells.get(bot))[0]?.dismissRound);
+        assert.deepStrictEqual(yield* dismiss(nextRequest), unavailable);
+        yield* list;
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.dismissRound, nextRequest.round);
+        assert.deepStrictEqual(yield* dismiss(request), unavailable);
+        assert.deepStrictEqual(yield* dismiss({ ...nextRequest, threadId: other }), unavailable);
+        const denied = yield* readOnly[dismissTag](nextRequest).pipe(Effect.flip);
+        assert.strictEqual(denied._tag, "EnvironmentAuthorizationError");
+        assert.strictEqual((yield* store.byId(request.itemId))?.state, "ended");
+
+        const pair = yield* Effect.all([dismiss(nextRequest), dismiss(nextRequest)], {
+          concurrency: 2,
+        });
+        assert.deepStrictEqual(pair.map(({ status }) => status).sort(), [
+          "alreadyDismissed",
+          "dismissed",
+        ]);
+        const closed = (yield* store.byId(request.itemId))!;
+        assert.deepStrictEqual(
+          [closed.state, closed.closed_by, closed.round],
+          ["closed", "julio", nextRequest.round],
+        );
+        assert.strictEqual(w.shells.get(bot)?.botConfig?.openWork?.[0]?.state, "closed");
+        assert.isUndefined(w.shells.get(bot)?.botConfig?.openWork?.[0]?.dismissRound);
+        yield* TestClock.adjust(MINUTE);
+        assert.deepStrictEqual(yield* dismiss(nextRequest), { status: "alreadyDismissed" });
+        assert.strictEqual((yield* store.byId(request.itemId))?.changed_at, closed.changed_at);
+
+        const later = { ...launch, runId: RunId.make("run-worker-new-assignment") };
+        yield* service.linkedOpened(later);
+        yield* service.linkedEnded({ ...later, outcome: "completed" });
+        yield* list;
+        const reported = (yield* store.byId(request.itemId))!;
+        assert.isTrue(
+          yield* store.transition(
+            reported.id,
+            expectRead(reported),
+            "reported",
+            DateTime.formatIso(DateTime.makeUnsafe(START)),
+          ),
+        );
+        // The old view still shows the row; the server must not change the report into a dismissal.
+        assert.strictEqual(openWorkOf(w.shells.get(bot))[0]?.dismissRound, reported.round);
+        assert.deepStrictEqual(
+          yield* dismiss({ ...nextRequest, round: reported.round }),
+          unavailable,
+        );
+        assert.strictEqual((yield* store.byId(request.itemId))?.state, "reported");
+      }).pipe(Effect.scoped),
+    );
   }).pipe(provideSql),
 );
 

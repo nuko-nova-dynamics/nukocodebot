@@ -4,6 +4,7 @@ import {
   CommandId,
   type EnvironmentId,
   type MilestoneEvent,
+  type NukoListedOpenWorkDismissStatus,
   NUKO_OPEN_WORK_CLOSED_SHOWN_MAX,
   NUKO_OPEN_WORK_SHOWN_MAX,
   type NukoOpenWorkItem,
@@ -146,6 +147,12 @@ export class OpenWork extends Context.Service<
       readonly reason: string;
       readonly by: "bot" | "julio";
     }) => Effect.Effect<boolean>;
+    /** Dismisses only the exact ended round the owner saw on their list. */
+    readonly dismissListed: (input: {
+      readonly botThreadId: ThreadId;
+      readonly id: string;
+      readonly round: number;
+    }) => Effect.Effect<NukoListedOpenWorkDismissStatus>;
     /** Marks a running item already stall-alerted so the 45-minute open-work sweep does not repeat it. */
     readonly noteStallAlerted: (input: {
       readonly botThreadId: ThreadId;
@@ -214,7 +221,7 @@ const openWorkItem = (row: OpenWorkRow, now: number): NukoOpenWorkItem => {
       ? { stalled: true as const }
       : {}),
     ...(row.state === "ended" && row.escalated_at !== null
-      ? { unreported: true as const, listedAt: row.escalated_at }
+      ? { unreported: true as const, listedAt: row.escalated_at, dismissRound: row.round }
       : {}),
     ...(row.state === "closed" && row.close_reason !== null
       ? { reason: nukoOpenWorkReason(row.close_reason) }
@@ -236,6 +243,7 @@ const itemFields = (item: NukoOpenWorkItem) =>
     item.changedAt,
     item.stalled === true,
     item.unreported === true,
+    item.dismissRound ?? null,
     item.reason ?? "",
     item.closedBy ?? "",
   ] as const;
@@ -907,6 +915,36 @@ const make = Effect.gen(function* () {
     return moved;
   });
 
+  const dismissListed: OpenWork["Service"]["dismissListed"] = Effect.fn("OpenWork.dismissListed")(
+    function* (input) {
+      if (!(yield* bots.isBot(input.botThreadId))) return "notAvailable";
+      const readRound = store.byId(input.id).pipe(
+        Effect.orDie,
+        Effect.map((row) =>
+          row?.bot_thread_id === input.botThreadId && row.round === input.round ? row : undefined,
+        ),
+      );
+      const row = yield* readRound;
+      if (row?.state === "closed" && row.closed_by === "julio") return "alreadyDismissed";
+      if (row?.state !== "ended" || row.escalated_at === null) return "notAvailable";
+
+      const moved = yield* store
+        .transition(row.id, expectRead(row), "closed", yield* nowIso, {
+          reason: "Dismissed by Julio.",
+          closedBy: "julio",
+        })
+        .pipe(Effect.orDie);
+      if (!moved) {
+        const current = yield* readRound;
+        return current?.state === "closed" && current.closed_by === "julio"
+          ? "alreadyDismissed"
+          : "notAvailable";
+      }
+      yield* changed([input.botThreadId]).pipe(Effect.ignoreCause({ log: true }));
+      return "dismissed";
+    },
+  );
+
   const describe = (row: OpenWorkRow) => {
     const item = `item ${row.id}`;
     if (row.environment_id === HOME) {
@@ -1090,6 +1128,7 @@ const make = Effect.gen(function* () {
     linkedResumed,
     markReported,
     close,
+    dismissListed,
     noteStallAlerted: Effect.fn("OpenWork.noteStallAlerted")(
       function* (input) {
         const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
