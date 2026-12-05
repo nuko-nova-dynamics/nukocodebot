@@ -83,17 +83,26 @@ const when = (iso: string) => {
 };
 
 /** A fact with the dates Graphiti holds for it, so a Bot can say what changed and when. */
-function datedFact(fact: {
-  readonly fact: string;
-  readonly valid_at: string | null;
-  readonly invalid_at: string | null;
-  readonly created_at: string;
-}) {
+function datedFact(
+  fact: {
+    readonly fact: string;
+    readonly valid_at: string | null;
+    readonly invalid_at: string | null;
+    readonly created_at: string;
+  },
+  now: number,
+) {
   const { valid_at: from, invalid_at: until } = fact;
   if (from !== null && until !== null) {
     return `${fact.fact} (true from ${when(from)} until ${when(until)})`;
   }
-  if (until !== null) return `${fact.fact} (no longer true since ${when(until)})`;
+  if (until !== null) {
+    // A recorded future end is not a claim about whether the fact is true at settlement.
+    if (Date.parse(until) > now) {
+      return `${fact.fact} (learned ${when(fact.created_at)}, recorded end ${when(until)})`;
+    }
+    return `${fact.fact} (no longer true since ${when(until)})`;
+  }
   if (from !== null) return `${fact.fact} (true since ${when(from)})`;
   return `${fact.fact} (learned ${when(fact.created_at)})`;
 }
@@ -169,7 +178,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
             engine: "graphiti" as const,
             memory: label.memory,
             ...(botId === undefined ? {} : { bot: botId }),
-            text: datedFact(fact),
+            text: datedFact(fact, now),
             ...(stale === undefined ? {} : { stale }),
             ...(Number.isFinite(validFrom) ? { validFrom } : {}),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
