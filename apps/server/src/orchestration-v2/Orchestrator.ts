@@ -3873,12 +3873,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   // A launch without a message prepares its worktree with no run to queue behind. A message
-  // waits for it, outside the thread lock the bind needs, rather than start in the checkout.
+  // waits before taking the dispatch locks that binding needs, rather than start in the checkout.
   const awaitLaunchWorktree = Effect.fn("Orchestrator.awaitLaunchWorktree")(
     function* (threadId: ThreadId) {
       if (!(yield* worktreeSetupTracker.workspaceIsHeld(threadId))) return;
-      const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
-      if (thread.worktreePath !== null || runs.some(isActiveRun)) return;
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
+      // A bound path is not yet ready if foreground setup still owns the hold.
+      if (runs.some(isActiveRun)) return;
       yield* worktreeSetupTracker.awaitWorkspaceRelease(threadId);
     },
     (effect) => Effect.ignore(effect),
@@ -18104,13 +18105,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* awaitLatestRunCapture(command.sourceThreadId);
     }
-    if (
-      command.type === "message.dispatch" &&
-      (command.dispatchMode.type === "start_immediately" ||
-        command.dispatchMode.type === "queue_after_active")
-    ) {
-      yield* awaitLaunchWorktree(command.threadId);
-    }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
       dispatchWithReceiptEffect(command),
@@ -18757,6 +18751,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
+  const dispatchWithGuards = yield* guardWorkerMoveDispatch(
+    yield* guardToolFreeDispatch(
+      nukoWithChainLock(dispatchWithReceipt, projectionStore, mapDispatchError),
+      OrchestratorDispatchError,
+    ),
+    commandThreadId,
+    OrchestratorDispatchError,
+  );
+  const dispatchAfterWorktreePreflight = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand,
+  ) {
+    if (
+      command.type === "message.dispatch" &&
+      (command.dispatchMode.type === "start_immediately" ||
+        command.dispatchMode.type === "queue_after_active")
+    ) {
+      yield* awaitLaunchWorktree(command.threadId);
+    }
+    // Move or tool-free state can change during preflight; validate it under the original guards.
+    return yield* dispatchWithGuards(command);
+  });
+
   const shellProjectionError = (cause: unknown) =>
     new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause });
 
@@ -18775,14 +18791,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
-    dispatch: yield* guardWorkerMoveDispatch(
-      yield* guardToolFreeDispatch(
-        nukoWithChainLock(dispatchWithReceipt, projectionStore, mapDispatchError),
-        OrchestratorDispatchError,
-      ),
-      commandThreadId,
-      OrchestratorDispatchError,
-    ), // nuko:
+    dispatch: dispatchAfterWorktreePreflight, // nuko:
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

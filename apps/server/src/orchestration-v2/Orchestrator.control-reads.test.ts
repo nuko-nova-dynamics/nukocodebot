@@ -1,6 +1,6 @@
 import * as NodeSqlite from "node:sqlite";
 
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
@@ -39,6 +39,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import { hasWorkerMoveGuard, withWorkerMoveLock } from "../nuko/workerMove/store.ts";
 import {
   orchestrationCommandDuration,
   orchestrationCommandsTotal,
@@ -3913,4 +3914,119 @@ it.effect("a message waits for the worktree a launch is still preparing", () =>
     assert.equal(projection.thread.worktreePath, "/repo-worktrees/t3-send-before-bind");
     assert.lengthOf(projection.runs, 1);
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, WorktreeSetupTracker.layer))),
+);
+
+it.effect.each(
+  (["start_immediately", "queue_after_active"] as const).flatMap((mode) =>
+    (["before-bind", "after-bind", "moved-while-waiting"] as const).map((phase) => ({
+      mode,
+      phase,
+    })),
+  ),
+)("binds a pending worktree while a guarded $mode message waits ($phase)", ({ mode, phase }) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    assert.isTrue(hasWorkerMoveGuard(sql), "production move guard is installed");
+    const threadId = ThreadId.make("thread:guard-bind-" + mode);
+    const messageId = MessageId.make("message:guard-bind-" + mode);
+    const path = "/repo-worktrees/guard-bind";
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("guard-bind:create"),
+      threadId,
+      projectId: ProjectId.make("project:guard-bind"),
+      title: "Guard bind",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const release = yield* tracker.holdWorkspace(threadId);
+    yield* Effect.addFinalizer(() => release);
+    const bindWorkspace = orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("guard-bind:workspace"),
+      threadId,
+      worktreePath: path,
+    });
+    // The path is bound before the launch releases the hold (e.g. during a setup script).
+    if (phase === "after-bind") yield* bindWorkspace;
+    const waiting = yield* Deferred.make<void>();
+    const original = tracker.awaitWorkspaceRelease;
+    const spy = vi
+      .spyOn(tracker, "awaitWorkspaceRelease")
+      .mockImplementation((id) =>
+        Deferred.succeed(waiting, undefined).pipe(Effect.andThen(original(id))),
+      );
+    yield* Effect.addFinalizer(() => Effect.sync(() => spy.mockRestore()));
+    const sent = yield* orchestrator
+      .dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("guard-bind:send"),
+        threadId,
+        messageId,
+        text: "Synthetic first message",
+        attachments: [],
+        dispatchMode: { type: mode },
+        createdBy: "user",
+        creationSource: "web",
+      })
+      .pipe(Effect.result, Effect.forkChild);
+    const entered = yield* TestClock.withLive(
+      Deferred.await(waiting).pipe(Effect.timeoutOption("2 seconds")),
+    );
+    assert.isTrue(Option.isSome(entered), "send entered the real wait for workspace release");
+    assert.lengthOf((yield* projections.getThreadProjection(threadId)).runs, 0);
+    if (phase !== "after-bind") {
+      const bind = yield* bindWorkspace.pipe(Effect.forkChild);
+      // The launch service cannot release the workspace until this bind succeeds.
+      const bound = yield* TestClock.withLive(
+        Fiber.join(bind).pipe(Effect.timeoutOption("1 second")),
+      );
+      if (Option.isNone(bound)) {
+        yield* Fiber.interrupt(sent);
+        yield* release;
+        assert.fail("workspace metadata needs a lock still held by the waiting first message");
+      }
+    }
+    if (phase === "moved-while-waiting") {
+      yield* withWorkerMoveLock(
+        threadId,
+        sql`INSERT INTO nuko_worker_move_peers
+              (thread_id, move_id, owner_environment, owner_thread, state, data)
+              VALUES (${threadId}, 'fixture-move', 'fixture-env', 'fixture-bot',
+                      'moved', 'the test destination')`,
+      );
+    }
+    yield* release;
+    const outcome = yield* Fiber.join(sent);
+    const projection = yield* projections.getThreadProjection(threadId);
+    assert.equal(projection.thread.worktreePath, path);
+    if (phase === "moved-while-waiting") {
+      assert.ok(Result.isFailure(outcome));
+      assert.include(String(outcome.failure.cause), "This worker moved.");
+      assert.isEmpty(projection.runs);
+      assert.isEmpty(projection.messages);
+      return;
+    }
+    assert.ok(Result.isSuccess(outcome));
+    assert.deepEqual(
+      projection.runs.map((run) => run.userMessageId),
+      [messageId],
+    );
+    assert.deepEqual(
+      projection.messages.map((message) => message.id),
+      [messageId],
+    );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(layerTest, WorktreeSetupTracker.layer).pipe(Layer.provideMerge(layerDatabase)),
+    ),
+  ),
 );
