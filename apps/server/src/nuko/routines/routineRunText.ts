@@ -1,4 +1,5 @@
 import { ROUTINE_NOTHING_TO_REPORT } from "@t3tools/contracts";
+import { markdownFlowLineLookup } from "@t3tools/shared/markdownChunks";
 
 import { openRoutineParts, routineParts } from "./checklist.ts";
 
@@ -91,11 +92,23 @@ export const stripModelFallback = (text: string, runText: string): string => {
  * talked or quoted into silence.
  */
 const endsWithMarker = (reply: string): boolean => {
-  const lines = reply.split("\n");
-  const last = lines.at(-1)?.trim();
-  if (last !== ROUTINE_NOTHING_TO_REPORT) return false;
-  const fences = lines.slice(0, -1).filter((line) => /^\s*(```|~~~)/u.test(line)).length;
-  return fences % 2 === 0;
+  if (reply === ROUTINE_NOTHING_TO_REPORT) return true;
+  if (!reply.endsWith(`\n${ROUTINE_NOTHING_TO_REPORT}`)) return false;
+  // Without any HTML, footnote, fence, quote or list opener, this column-zero line cannot be
+  // quoted/indented code. Ordinary summaries never pay for Markdown parsing.
+  if (
+    !/^\uFEFF? {0,3}(?:<(?=[A-Za-z/!?])|\[\^|>|`{3,}|~{3,}|(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]|$))/mu.test(
+      reply,
+    )
+  )
+    return true;
+  // Relative list indentation and lazy quoted continuations belong to the block
+  // parser. Retain the prior fence policy only when its bounded parse is inconclusive.
+  const flow = markdownFlowLineLookup(reply, "top-level")(reply.split(/\r\n|[\r\n]/u).length);
+  if (flow === "unknown") {
+    return reply.split("\n").filter((line) => /^\s*(?:```|~~~)/u.test(line)).length % 2 === 0;
+  }
+  return flow === "paragraph";
 };
 
 export type RoutineRunOutcome =
@@ -139,7 +152,8 @@ export const classifyRoutineRun = (input: {
   /** Explicit checklist parts captured from the saved routine template at launch. */
   readonly checklistParts?: ReadonlyArray<string> | undefined;
 }): RoutineRunOutcome => {
-  const reply = (input.finalReply ?? "").trim();
+  const rawReply = (input.finalReply ?? "").trimEnd();
+  const reply = rawReply.trimStart();
   if (input.outcome !== "completed") {
     return {
       kind: "failed",
@@ -153,7 +167,7 @@ export const classifyRoutineRun = (input: {
       : input.prompt !== undefined
         ? routineParts(input.prompt)
         : [];
-  if (endsWithMarker(reply)) {
+  if (endsWithMarker(rawReply)) {
     const rest = reply.split("\n").slice(0, -1).join("\n").trim();
     const warning = rest === "" ? null : partialChecklistWarning(parts, rest);
     if (warning !== null) {

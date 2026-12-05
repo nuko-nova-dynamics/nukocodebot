@@ -420,6 +420,34 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
   );
 });
 
+it.effect("a heartbeat's silence marker stays literal until its log fence actually closes", () => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines } = yield* services;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "bot" },
+      );
+      const log = ["Line 1: checker output", "~~~text", "```"];
+      const counts: number[] = [];
+      for (const report of [
+        ["- Logs:", "", "  ~~~text", "  all quiet", "    ~~~", "", "NOTHING TO REPORT"],
+        ["> ~~~text", `> ${"log ".repeat(1_100)}`, "> ~~~", "NOTHING TO REPORT"],
+        [...log, "~~~", "NOTHING TO REPORT"],
+        [...log, "NOTHING TO REPORT"],
+      ]) {
+        yield* runOnce(world, heartbeat.task.id, report.join("\n"));
+        counts.push(world.sent.length);
+      }
+      assert.deepStrictEqual(counts, [0, 0, 0, 1]);
+      assert.isTrue(world.sent[0]!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
+      assert.include(world.sent[0]!.text, log.join("\n"));
+    }),
+  );
+});
+
 it.effect("the chief gets a heartbeat once, and one Julio deleted stays deleted", () => {
   const world = makeRoutineWorld();
   world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
