@@ -5,6 +5,9 @@
  */
 import * as NodeSqlite from "node:sqlite";
 
+import { MessageId } from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
+
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 
 import { BOTS } from "./cases.ts";
@@ -32,7 +35,7 @@ const typedByJulio = (payload: Payload) =>
 
 const episodeName = (id: string) => `nuko:${id.replace(/[^\w.:-]/gu, "-")}`;
 
-type Kind = "started its own turn" | "steered into a running turn" | "plain command";
+type Kind = "started its own turn" | "recorded as steer" | "route unknown" | "plain command";
 
 export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:00Z") {
   const database = new NodeSqlite.DatabaseSync(stateDb, { readOnly: true });
@@ -40,15 +43,35 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
   const until = new Date(Date.now() - 30 * 60_000).toISOString();
   const counts = new Map<string, { total: number; graphiti: number; honcho: number }>();
   const lines: string[] = [];
+  // Exact turn-item primary-key lookup, not a scan or an inference from a missing starter.
+  // The marker records routing intent, not whether the provider actually read the message.
+  const recordedSteer = database.prepare(`
+    SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+    WHERE item.turn_item_id = ? AND item.thread_id = ? AND item.run_id = ?
+      AND item.type = 'user_message'
+      AND CASE WHEN json_valid(item.payload_json) THEN
+        json_extract(item.payload_json, '$.type') = item.type
+        AND json_extract(item.payload_json, '$.threadId') = item.thread_id
+        AND json_extract(item.payload_json, '$.runId') = item.run_id
+        AND json_extract(item.payload_json, '$.messageId') = ?
+        AND json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
+      ELSE 0 END
+  `);
   for (const [name, bot] of Object.entries(BOTS)) {
     const rows = database
       .prepare(
-        `select m.message_id as id, m.payload_json as payload, json_extract(r.payload_json, '$.userMessageId') as starter
+        `select m.message_id as id, m.payload_json as payload, r.run_id as runId,
+           case when json_valid(r.payload_json) then json_extract(r.payload_json, '$.userMessageId') end as starter
          from orchestration_v2_projection_messages m
-         left join orchestration_v2_projection_runs r on r.run_id = m.run_id
+         left join orchestration_v2_projection_runs r on r.run_id = m.run_id and r.thread_id = m.thread_id
          where m.thread_id = ? and m.role = 'user' and m.streaming = 0 and m.created_at >= ? and m.created_at < ?`,
       )
-      .all(bot, since, until) as Array<{ id: string; payload: string; starter: string | null }>;
+      .all(bot, since, until) as Array<{
+      id: string;
+      payload: string;
+      runId: string | null;
+      starter: string | null;
+    }>;
     const episodes = new Set(
       graphQuery(`nuko-bot-${bot}`, "MATCH (e:Episodic) RETURN e.name").map((line) => line.trim()),
     );
@@ -68,7 +91,15 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
         ? "plain command"
         : row.starter === row.id
           ? "started its own turn"
-          : "steered into a running turn";
+          : row.runId !== null &&
+              recordedSteer.get(
+                derive.userTurnItem({ messageId: MessageId.make(row.id) }),
+                bot,
+                row.runId,
+                row.id,
+              ) !== undefined
+            ? "recorded as steer"
+            : "route unknown";
       const key = `${name}\t${kind}`;
       const entry = counts.get(key) ?? { total: 0, graphiti: 0, honcho: 0 };
       entry.total += 1;
@@ -80,7 +111,9 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
   database.close();
   lines.push(`Messages Julio typed from ${since} to ${until}.`, "");
   lines.push(
-    "| Bot | How the message reached the Bot | messages | in Graphiti | in Honcho |",
+    "The recorded route is not proof of provider delivery. Unknown routes still count toward coverage.",
+    "",
+    "| Bot | Recorded input route | messages | in Graphiti | in Honcho |",
     "| --- | --- | --- | --- | --- |",
   );
   const totals = new Map<Kind, { total: number; graphiti: number; honcho: number }>();
