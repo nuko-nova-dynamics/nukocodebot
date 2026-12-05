@@ -267,18 +267,36 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
         )`
       : sql`messages.thread_id = ${input.botThreadId}`;
 
+  // Apply nukoIsJulioMessage to the stored provenance before either search spends its candidate
+  // budget. The projection codec omits absent optional fields; an explicit JSON null is invalid.
+  // A missing source alone is allowed for legacy rows that explicitly record the owner.
+  const julioMessage = sql`(
+    messages.role = 'user'
+    AND json_extract(messages.payload_json, '$.createdBy') = 'user'
+    AND (
+      json_type(messages.payload_json, '$.creationSource') IS NULL
+      OR json_extract(messages.payload_json, '$.creationSource') IN ('web', 'mobile', 'mcp', 'provider')
+    )
+    AND json_type(messages.payload_json, '$.scheduledTaskId') IS NULL
+    AND json_type(messages.payload_json, '$.senderThreadId') IS NULL
+    AND json_type(messages.payload_json, '$.linkedSender') IS NULL
+    AND (
+      json_type(messages.payload_json, '$.context') IS NULL
+      OR (
+        json_type(messages.payload_json, '$.context') = 'object'
+        AND json_type(messages.payload_json, '$.context.version') IN ('integer', 'real')
+        AND json_extract(messages.payload_json, '$.context.version') = 1
+        AND json_type(messages.payload_json, '$.context.records') = 'array'
+        AND json_type(messages.payload_json, '$.context.guest') IS NULL
+      )
+    )
+  )`;
   const roleClause =
     roleFilter === "julio"
-      ? sql`messages.role = 'user' AND COALESCE(json_extract(messages.payload_json, '$.createdBy'), 'user') = 'user'`
+      ? julioMessage
       : roleFilter === "assistant"
         ? sql`messages.role = 'assistant'`
-        : sql`(
-            messages.role = 'assistant'
-            OR (
-              messages.role = 'user'
-              AND COALESCE(json_extract(messages.payload_json, '$.createdBy'), 'user') = 'user'
-            )
-          )`;
+        : sql`(messages.role = 'assistant' OR ${julioMessage})`;
 
   // Flag worker/routine threads, server wakes, and assistant replies to automated wakes so they demote below Julio's interactive turns.
   const automatedExpr = sql`

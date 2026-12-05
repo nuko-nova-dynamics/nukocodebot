@@ -1,5 +1,10 @@
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  GuestMessageId,
+  ThreadId,
+  type OrchestrationV2ConversationMessage,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -29,8 +34,13 @@ const seedMessage = (
     readonly createdAt: string;
     readonly runId?: string;
     readonly createdBy?: "user" | "agent";
+    readonly omitCreatedBy?: boolean;
     readonly creationSource?: string;
+    readonly omitCreationSource?: boolean;
     readonly scheduledTaskId?: string | null;
+    readonly context?: OrchestrationV2ConversationMessage["context"];
+    readonly senderThreadId?: ThreadId;
+    readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
     readonly notification?: Record<string, unknown> | null;
   },
 ) =>
@@ -51,9 +61,18 @@ const seedMessage = (
         text: input.text,
         runId: input.runId ?? null,
         streaming: false,
-        createdBy: input.createdBy ?? (input.role === "user" ? "user" : "agent"),
-        creationSource: input.creationSource ?? (input.role === "user" ? "web" : "provider"),
-        scheduledTaskId: input.scheduledTaskId ?? null,
+        ...(input.omitCreatedBy
+          ? {}
+          : { createdBy: input.createdBy ?? (input.role === "user" ? "user" : "agent") }),
+        ...(input.omitCreationSource
+          ? {}
+          : {
+              creationSource: input.creationSource ?? (input.role === "user" ? "web" : "provider"),
+            }),
+        scheduledTaskId: input.scheduledTaskId,
+        context: input.context,
+        senderThreadId: input.senderThreadId,
+        linkedSender: input.linkedSender,
         notification: input.notification ?? null,
       })}
     )
@@ -454,6 +473,119 @@ it.effect("enforces the 2,000-character total snippet budget across many hits", 
     assert.isAtMost(totalChars, HISTORY_SEARCH_MAX_CHARS);
     assert.isTrue(result.truncated);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["provenanceguard", "pq"])(
+  "only names owner-authored history as Julio's (%s)",
+  (query) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotChatTables(sql);
+      yield* seedThread(sql, { threadId: botA, isBot: true });
+      const fixture = (messageId: string, input: Partial<Parameters<typeof seedMessage>[1]> = {}) =>
+        seedMessage(sql, {
+          messageId,
+          threadId: botA,
+          role: "user",
+          text: "Synthetic provenanceguard pq fixture.",
+          createdAt: "2026-12-04T12:00:00.000Z",
+          ...input,
+        });
+
+      yield* fixture("owner", { createdAt: "2026-12-04T12:00:30.000Z" });
+      // Missing optional provenance in old rows is not itself a different author, but an
+      // unknown actor cannot be called Julio.
+      yield* fixture("owner-legacy", { omitCreationSource: true });
+      yield* fixture("owner-context", { context: { version: 1, records: [] } });
+      yield* fixture("unknown-actor", { omitCreatedBy: true });
+      yield* fixture("bot-creation-prompt", { creationSource: "server" });
+      yield* fixture("forwarded-guest", {
+        // Otherwise as eligible and newer than the owner's message; shouldn't take its only slot.
+        createdAt: "2026-12-04T12:01:00.000Z",
+        context: {
+          version: 1,
+          records: [],
+          guest: {
+            guestMessageId: GuestMessageId.make("fixture-guest"),
+            name: "Synthetic Guest",
+            text: "Synthetic provenanceguard pq fixture.",
+          },
+        },
+      });
+      yield* fixture("scheduled", { scheduledTaskId: "fixture-scheduled" });
+      yield* fixture("local-bot", { creationSource: "mcp", senderThreadId: workerA });
+      yield* fixture("linked-bot", {
+        creationSource: "mcp",
+        linkedSender: {
+          environmentId: EnvironmentId.make("fixture-peer"),
+          threadId: workerA,
+          title: "Synthetic Bot",
+        },
+      });
+      yield* fixture("agent-wake", { createdBy: "agent", creationSource: "server" });
+      yield* fixture("assistant", { role: "assistant" });
+
+      // These are raw stored rows, not values the normal projection encoder can write.
+      const malformed = [
+        ["null-schedule", "$.scheduledTaskId", null],
+        ["null-sender", "$.senderThreadId", null],
+        ["null-linked-sender", "$.linkedSender", null],
+        ["null-context", "$.context", null],
+        ["scalar-context", "$.context", "legacy"],
+        ["missing-context-fields", "$.context", {}],
+        ["boolean-context-version", "$.context", { version: true, records: [] }],
+        ["scalar-context-records", "$.context", { version: 1, records: false }],
+        ["null-guest", "$.context", { version: 1, records: [], guest: null }],
+        ["null-source", "$.creationSource", null],
+        ["object-source", "$.creationSource", {}],
+        ["unknown-source", "$.creationSource", "scheduled_task"],
+      ] as const;
+      for (const [id, path, value] of malformed) {
+        yield* fixture(id, { createdAt: "2026-12-04T12:02:00.000Z" });
+        yield* sql`
+          UPDATE orchestration_v2_projection_messages
+          SET payload_json = json_set(payload_json, ${path}, json(${JSON.stringify(value)}))
+          WHERE message_id = ${id}
+        `;
+      }
+
+      const delivered = nukoQuestionAnswerMessageId("provenance-delivered", 0);
+      const failed = nukoQuestionAnswerMessageId("provenance-failed", 0);
+      yield* sql`
+        INSERT INTO nuko_bot_questions
+          (question_id, bot_thread_id, created_at, question, options_json, status, delivery, delivery_attempt)
+        VALUES
+          ('provenance-delivered', ${botA}, '2026-12-04T12:00:00.000Z', 'Synthetic question?', '[]', 'answered', 'delivered', 0),
+          ('provenance-failed', ${botA}, '2026-12-04T12:00:00.000Z', 'Synthetic question?', '[]', 'answered', 'failed', 0)
+      `;
+      yield* fixture(delivered, { creationSource: "mobile" });
+      yield* fixture(failed, { creationSource: "mobile" });
+
+      const hits = (role: "all" | "julio" | "assistant", limit = 20) =>
+        searchBotHistory(sql, { botThreadId: botA, query, role, limit }).pipe(
+          Effect.map(({ hits }) => hits.map((hit) => `${hit.role}:${hit.messageId}`).sort()),
+        );
+      const owner = [
+        "julio:owner",
+        "julio:owner-context",
+        "julio:owner-legacy",
+        `julio:${delivered}`,
+      ].sort();
+      assert.deepStrictEqual(
+        {
+          all: yield* hits("all"),
+          julio: yield* hits("julio"),
+          assistant: yield* hits("assistant"),
+          firstOwner: yield* hits("julio", 1),
+        },
+        {
+          all: ["assistant:assistant", ...owner],
+          julio: owner,
+          assistant: ["assistant:assistant"],
+          firstOwner: ["julio:owner"],
+        },
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 // Codex round 23: a card answer no provider took came back as Julio's words while its card offered
