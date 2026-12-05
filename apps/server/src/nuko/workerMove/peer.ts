@@ -296,7 +296,7 @@ export const runPeerMove = Effect.fn("Nuko.runPeerWorkerMove")(function* (
         await localCommit();
       } catch {
         throw new Error(
-          `The destination cannot fetch the worker's base commit ${manifest.base}. Push the branch first, then try the move again.`,
+          `The destination could not verify the worker's base commit ${manifest.base}. Check the destination repository's remote and connection. If the commit exists only on the source, make it available to the destination before retrying.`,
         );
       }
     });

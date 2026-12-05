@@ -1,20 +1,29 @@
 import {
   CommandId,
   EnvironmentId,
+  GitRefName,
   MessageId,
   OrchestratorMcpFailure,
+  ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
   type OrchestrationV2ThreadShell,
+  type Project,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Mock the destination path lookup so preflight needs no project directory.
+import * as NodeFSP from "node:fs/promises";
+import { vi } from "vite-plus/test";
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
@@ -28,7 +37,8 @@ import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { ensureOpenWorkTable } from "../openWork/openWorkStore.ts";
-import type { PeerMoveInput, PeerMoveResult } from "./protocol.ts";
+import * as Git from "./git.ts";
+import type { Manifest, PeerMoveInput, PeerMoveResult } from "./protocol.ts";
 import { runPeerMove } from "./peer.ts";
 import {
   PREPARING_STALE_MS,
@@ -38,6 +48,18 @@ import {
 } from "./recovery.ts";
 import { guardWorkerMoveDispatch, SOURCE_LEASE_MS, workerMoveStore } from "./store.ts";
 import { abortWorkerMoveCleanup, recoverWorkerMove, runMove } from "./tool.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, realpath: vi.fn(actual.realpath) };
+});
+
+vi.mock("./git.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./git.ts")>();
+  return { ...actual, git: vi.fn(actual.git) };
+});
+
+const isMcpFailure = Schema.is(OrchestratorMcpFailure);
 
 const home = EnvironmentId.make("home");
 const source = EnvironmentId.make("source");
@@ -96,19 +118,24 @@ const fixture = (
     Layer.succeed(McpInvocationContext, scope),
   );
 
+const seedOpenWork = Effect.fn("Fixture.seedOpenWork")(function* () {
+  const sql = yield* workerMoveStore;
+  yield* ensureOpenWorkTable(sql);
+  yield* sql`INSERT INTO nuko_open_work
+    (id, bot_thread_id, environment_id, thread_id, title, machine, state, outcome, started_at, changed_at, last_activity_at, escalated_at)
+    VALUES ('item', ${bot}, ${source}, ${worker}, 'Work', 'Source laptop', 'ended', 'completed', 'start', 'end', 'end', 'escalated')`;
+  return sql;
+});
+
 const seed = Effect.fn("Fixture.seedMove")(function* (
   phase: "preparing" | "committed" | "done",
   next = 0,
   activationAttempted = 0,
 ) {
-  const sql = yield* workerMoveStore;
-  yield* ensureOpenWorkTable(sql);
+  const sql = yield* seedOpenWork();
   yield* sql`INSERT INTO nuko_worker_moves
     (bot_thread_id, source_environment, source_thread, destination_environment, move_id, work_id, phase, result, next_attempt, start_turn, activation_attempted, source_machine)
     VALUES (${bot}, ${source}, ${worker}, ${target}, ${moveId}, 'item', ${phase}, ${destinationJson}, ${next}, 0, ${activationAttempted}, 'Source laptop')`;
-  yield* sql`INSERT INTO nuko_open_work
-    (id, bot_thread_id, environment_id, thread_id, title, machine, state, outcome, started_at, changed_at, last_activity_at, escalated_at)
-    VALUES ('item', ${bot}, ${source}, ${worker}, 'Work', 'Source laptop', 'ended', 'completed', 'start', 'end', 'end', 'escalated')`;
   return sql;
 });
 
@@ -487,3 +514,158 @@ it.effect("refuses to move an unfinished destination again before any peer call"
     ),
   );
 });
+
+const fixturePreflight = (
+  gitSteps: ReadonlyArray<"commit missing" | "commit found" | "fetch fails" | "fetch succeeds">,
+  fails: boolean,
+) => {
+  const base = "a".repeat(40);
+  const repository = "example.invalid/team/project";
+  const workspaceRoot = "/fixture-destination";
+  const createdAt = "2026-01-01T00:00:00.000Z";
+  const instanceId = ProviderInstanceId.make("fixture");
+  const driver = ProviderDriverKind.make("codex");
+  const project = {
+    id: ProjectId.make("destination-project"),
+    title: "Destination project",
+    workspaceRoot,
+    repositoryIdentity: {
+      canonicalKey: repository,
+      locator: {
+        source: "git-remote",
+        remoteName: GitRefName.make("origin"),
+        remoteUrl: `https://${repository}.git`,
+      },
+    },
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt,
+    updatedAt: createdAt,
+    deletedAt: null,
+  } satisfies Project;
+  const provider = {
+    instanceId,
+    driver,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "unknown" },
+    checkedAt: createdAt,
+    models: [{ slug: "fixture-model", name: "Fixture model", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  } satisfies ServerProvider;
+  const manifest = {
+    repository,
+    base,
+    branch: null,
+    title: "Worker",
+    driver,
+    modelSelection: { instanceId, model: "fixture-model" },
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+  } satisfies Manifest;
+  const owner = { environmentId: home, threadId: bot, local: false };
+  const expectedGitArgs = gitSteps.map((step) =>
+    step.startsWith("fetch")
+      ? ["fetch", "--no-tags", "--no-write-fetch-head", "--", "origin", base]
+      : ["cat-file", "-e", `${base}^{commit}`],
+  );
+
+  const peerCalls: string[] = [];
+  let relay: (input: PeerMoveInput) => Effect.Effect<PeerMoveResult, OrchestratorMcpFailure> = () =>
+    Effect.die("Peer fixture was not initialized.");
+  return Effect.gen(function* () {
+    using _realpath = vi.spyOn(NodeFSP, "realpath").mockImplementation((async (path: string) => {
+      assert.equal(path, workspaceRoot);
+      return workspaceRoot;
+    }) as typeof NodeFSP.realpath);
+    let stepIndex = 0;
+    using git = vi.spyOn(Git, "git").mockImplementation(async (cwd, args) => {
+      const index = stepIndex++;
+      assert.equal(cwd, workspaceRoot);
+      assert.deepEqual(args, expectedGitArgs[index]);
+      const step = gitSteps[index];
+      if (step === "commit missing" || step === "fetch fails") {
+        throw new Error(`Git could not ${args[0]} in the worker's repository.`);
+      }
+      return Buffer.alloc(0);
+    });
+    const sql = yield* seedOpenWork();
+    yield* guardWorkerMoveDispatch(
+      () => Effect.die("No worker command should be dispatched."),
+      () => worker,
+      OrchestratorDispatchError,
+    );
+    const services = yield* Effect.context<Effect.Services<ReturnType<typeof runPeerMove>>>();
+    relay = (input) => runPeerMove(input, owner).pipe(Effect.provide(services));
+    const openWorkBefore = yield* sql`SELECT * FROM nuko_open_work`;
+    const result = fails
+      ? yield* Effect.flip(runMove(request))
+      : yield* relay({ action: "preflight", threadId: destination.threadId, moveId, manifest });
+
+    assert.deepEqual(peerCalls, fails ? [`inspect:${source}`, `preflight:${target}`] : []);
+    assert.deepEqual(
+      git.mock.calls,
+      expectedGitArgs.map((args) => [workspaceRoot, args]),
+    );
+    assert.deepEqual(yield* sql`SELECT * FROM nuko_worker_moves`, []);
+    assert.deepEqual(yield* sql`SELECT * FROM nuko_worker_move_peers`, []);
+    assert.deepEqual(yield* sql`SELECT * FROM nuko_worker_move_cleanup`, []);
+    assert.deepEqual(yield* sql`SELECT * FROM nuko_worker_move_cancellations`, []);
+    assert.deepEqual(yield* sql`SELECT * FROM nuko_open_work`, openWorkBefore);
+    if (isMcpFailure(result)) {
+      assert.equal(result.code, "orchestration_error");
+      assert.include(result.message, base);
+      assert.notMatch(result.message, /push the branch first/iu);
+      assert.match(result.message, /check the destination repository's remote and connection/iu);
+    } else {
+      assert.deepEqual(result, {
+        kind: "destination",
+        projectId: project.id,
+        leaseSupport: true,
+        recoverySupport: true,
+      });
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        fixture((input, environmentId) => {
+          peerCalls.push(`${input.action}:${environmentId}`);
+          if (input.action === "inspect" && environmentId === source) {
+            return Effect.succeed({
+              kind: "source",
+              manifest,
+              running: false,
+              recoverySupport: true,
+            });
+          }
+          if (input.action === "preflight" && environmentId === target) return relay(input);
+          return Effect.die("Destination preflight must finish before a worker can move.");
+        }),
+        Layer.mock(ProjectService.ProjectService)({
+          listPage: () => Effect.succeed({ projects: [project], nextCursor: null }),
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([provider]) }),
+      ),
+    ),
+  );
+};
+
+it.effect("does not assume a failed destination fetch means the branch is unpublished", () =>
+  fixturePreflight(["commit missing", "fetch fails"], true),
+);
+
+it.effect(
+  "does not assume a fetch without the exact base commit means the branch is unpublished",
+  () => fixturePreflight(["commit missing", "fetch succeeds", "commit missing"], true),
+);
+
+it.effect("does not fetch when the destination already has the exact worker base", () =>
+  fixturePreflight(["commit found"], false),
+);
+
+it.effect("accepts a missing worker base only after fetching and verifying the exact commit", () =>
+  fixturePreflight(["commit missing", "fetch succeeds", "commit found"], false),
+);
