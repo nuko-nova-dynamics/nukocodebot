@@ -6,14 +6,16 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeSqlite from "node:sqlite";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { hindsightEngine } from "../../src/nuko/memory/hindsight.ts";
 import type { MemoryConfig } from "../../src/nuko/memory/config.ts";
+import { readDreamReplies } from "../../src/nuko/memory/dream.ts";
 import { holdsSecret } from "../../src/nuko/memory/secrets.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 import { BOTS, type BotAlias } from "./cases.ts";
@@ -48,24 +50,35 @@ const typedByJulio = (payload: Payload) =>
 const BOT_REPLY_CHARS = 1_200;
 const INPUT_CHARS = 400_000;
 
-/** Julio's messages and the Bot's last reply in each run, without tool output or wakes. */
-function dreamInput(stateDb: string, bot: string, days: number): Line[] {
-  const since = new Date(Date.now() - days * 86_400_000).toISOString();
-  const database = new NodeSqlite.DatabaseSync(stateDb, { readOnly: true });
-  const rows = database
-    .prepare(
-      `select message_id as id, run_id as run, role, created_at as at, payload_json as payload
-       from orchestration_v2_projection_messages
-       where thread_id = ? and streaming = 0 and created_at >= ? order by created_at`,
-    )
-    .all(bot, since) as Array<{
-    id: string;
-    run: string | null;
-    role: string;
-    at: string;
-    payload: string;
-  }>;
-  database.close();
+/** Keep the eval's existing rows only when the real dream selector also attests that reply. */
+export async function dreamInput(stateDb: string, bot: string, days: number): Promise<Line[]> {
+  const now = Date.now();
+  const since = new Date(now - days * 86_400_000).toISOString();
+  const until = new Date(now).toISOString();
+  const { rows, replies } = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const rows = yield* sql<{
+            id: string;
+            run: string | null;
+            role: string;
+            at: string;
+            payload: string;
+          }>`
+            SELECT message_id AS id, run_id AS run, role, created_at AS at, payload_json AS payload
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${bot} AND streaming = 0 AND created_at >= ${since} AND created_at <= ${until}
+            ORDER BY created_at
+          `;
+          const replies = yield* readDreamReplies(sql, ThreadId.make(bot), { since, until });
+          return { rows, replies };
+        }),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: stateDb, readonly: true }))),
+  );
+  const attestedText = new Map(replies.map((reply) => [reply.messageId, reply.text]));
   const lastReply = new Map<string, number>();
   rows.forEach((row, index) => {
     if (row.role === "assistant" && row.run !== null) lastReply.set(row.run, index);
@@ -81,7 +94,14 @@ function dreamInput(stateDb: string, bot: string, days: number): Line[] {
       !isProviderCommand({ text, attachments: payload.attachments })
     ) {
       lines.push({ id: row.id, at: row.at, author: "Julio", text });
-    } else if (row.role === "assistant" && row.run !== null && lastReply.get(row.run) === index) {
+    } else if (
+      row.role === "assistant" &&
+      row.run !== null &&
+      lastReply.get(row.run) === index &&
+      // No approximate match: masked, clipped or multi-part production text must not authorize
+      // the unmodified replay row. Matching normalized whitespace does not admit new text.
+      attestedText.get(row.run) === text.replace(/\s+/gu, " ")
+    ) {
       lines.push({ id: row.id, at: row.at, author: "Bot", text: text.slice(0, BOT_REPLY_CHARS) });
     }
   });
@@ -168,7 +188,7 @@ export async function replayReport(options: {
     throw new Error(`Pass --model with one of the endpoint's models: ${served.join(", ")}`);
   }
 
-  const input = dreamInput(options.stateDb, BOTS[options.bot], options.days);
+  const input = await dreamInput(options.stateDb, BOTS[options.bot], options.days);
   const byId = new Map(input.map((line) => [line.id, line]));
   const transcript = input
     .map((line) => `[${line.id}] (${line.at.slice(0, 16)}) ${line.author}: ${line.text}`)

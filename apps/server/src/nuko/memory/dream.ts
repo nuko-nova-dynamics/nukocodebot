@@ -314,7 +314,7 @@ export const completedRunsInWindow = (
  * automated turn he steered, and commentary or progress text are not a reply to him. Reads go by
  * run, so a Bot's older history is never scanned.
  */
-const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
+export const readDreamReplies = Effect.fn("Dream.readReplies")(function* (
   sql: SqlClient.SqlClient,
   botThreadId: ThreadId,
   window: DreamWindow,
