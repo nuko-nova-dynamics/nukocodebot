@@ -1,5 +1,5 @@
 import { factWords } from "../../src/nuko/memory/hygiene.ts";
-import type { EvalCase } from "./cases.ts";
+import type { EvalCase, FactPattern } from "./cases.ts";
 
 /** What a turn's prompt received from memory, read back from the text the turn appended. */
 export interface Injected {
@@ -39,7 +39,7 @@ export function parseInjected(prompt: string, base: string): Injected {
   return { memory, julio, missed, outage: added.includes("[Bot memory is unavailable") };
 }
 
-const matchesAny = (text: string, patterns: ReadonlyArray<RegExp>) =>
+const matchesAny = (text: string, patterns: ReadonlyArray<FactPattern>) =>
   patterns.some((pattern) => pattern.test(text));
 
 /** The share of two lines' distinct words they have in common. */
