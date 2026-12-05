@@ -65,6 +65,11 @@ export const SCENARIOS = [
     file: `${FIXTURES}/multi_turn/registry_transcript.ndjson`,
   },
   {
+    id: "plain-reply",
+    name: "Plain reply",
+    file: "./dev-replay/plain_reply_transcript.ndjson",
+  },
+  {
     id: "command-output",
     name: "Command output",
     file: "./dev-replay/command_output_transcript.ndjson",
