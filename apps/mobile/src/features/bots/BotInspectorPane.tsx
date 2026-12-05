@@ -14,6 +14,7 @@ import {
   type BotFilesReadResult,
   type BotNote,
   type BotNoteSummary,
+  nukoIsBot,
   nukoWorkerToolsBatches,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -48,6 +49,7 @@ import { BotAvatarChooser } from "./BotAvatarChooser";
 import { useBotBoard } from "./useBotBoard";
 import { NukoBotChainSection } from "../nuko/NukoBotChainSection"; // nuko:
 import { NukoBotGoalsSection } from "../nuko/NukoBotGoalsSection"; // nuko: the Bot's goals
+import { NukoBotOpenWorkSection } from "../nuko/NukoBotOpenWorkSection"; // nuko: the Bot's work
 import { NukoBotHomeSection } from "../nuko/NukoBotHomeSection"; // nuko: the Bot's home project
 import { NukoBotBackupSection } from "../nuko/NukoBotBackupSection"; // nuko: the Bot's backup model
 import { NukoBotProjectsSection } from "../nuko/NukoBotProjectsSection"; // nuko: the Bot's projects
@@ -156,6 +158,7 @@ function PaneScroll({
 type DetailsPage =
   | "edit"
   | "goals"
+  | "openWork"
   | "routines"
   | "computer"
   | "instructions"
@@ -187,6 +190,10 @@ function BotOverview(props: {
     reportFailure: false,
   });
   const botConfig = props.bot.botConfig;
+  // The work snapshot belongs only to this Bot; its standby copy is not a second list.
+  const workConfig = nukoIsBot(props.bot) ? props.bot.botConfig : null;
+  const work = workConfig?.openWork ?? [];
+  const workHidden = workConfig?.openWorkHidden ?? 0;
   const board = useBotBoard(props.threadRef);
   const facts = useNukoBotDetailsFacts(props.bot, props.threadRef, board); // nuko:
   const notes = props.files === null ? null : props.files.notes.length;
@@ -196,6 +203,7 @@ function BotOverview(props: {
     const titles: Record<DetailsPage, string> = {
       edit: gt({ context: "title of the page that edits a Bot's look and place" })`Edit`,
       goals: gt`Goals`,
+      openWork: gt`Open work`,
       routines: gt`Routines`,
       computer: gt({ context: "the machine a Bot runs on" })`Computer`,
       instructions: gt`Instructions`,
@@ -232,6 +240,9 @@ function BotOverview(props: {
             {page === "goals" ? (
               // nuko: the Bot's standing goals.
               <NukoBotGoalsSection threadRef={props.threadRef} canWrite={props.canWrite} />
+            ) : null}
+            {page === "openWork" ? (
+              <NukoBotOpenWorkSection items={work} hidden={workHidden} />
             ) : null}
             {page === "routines" ? (
               // nuko: the Bot's routines.
@@ -340,6 +351,9 @@ function BotOverview(props: {
             detail={facts.computer}
             onPress={() => setPage("computer")}
           />
+          {work.length > 0 || workHidden > 0 ? (
+            <ListRow icon="list.number" label={gt`Open work`} onPress={() => setPage("openWork")} />
+          ) : null}
           {workers === 0 ? null : (
             <ListRow
               icon="person.2"
