@@ -14,6 +14,7 @@ import type {
 } from "../../orchestration-v2/ProjectionStore.ts";
 
 type Records = Pick<ProjectionStoreV2Shape, "getThreadRecords">;
+type ContinuationRecords = Records & Pick<ProjectionStoreV2Shape, "findFirstManualContinuation">;
 
 /** A run that started and has not ended. */
 export const NUKO_ACTIVE_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"]> = [
@@ -22,8 +23,6 @@ export const NUKO_ACTIVE_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"
   "running",
   "waiting",
 ];
-/** A continuation starts while the cut run is the latest that ran, so it is among the newest. */
-const CONTINUATION_SCAN = 50;
 type UserMessage = Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
 
 /** Sent into a running turn rather than as a turn's own prompt. */
@@ -104,7 +103,7 @@ export const nukoCompletedRunTookPrompt = (run: Pick<OrchestrationV2Run, "status
  * a prompt it reported taking until the turn ends (Codex, on Stop).
  */
 export const nukoRunPromptFate = Effect.fnUntraced(function* (
-  records: Records,
+  records: ContinuationRecords,
   threadId: ThreadId,
   run: OrchestrationV2Run,
   followed: ReadonlySet<string> = new Set([run.id]),
@@ -114,10 +113,8 @@ export const nukoRunPromptFate = Effect.fnUntraced(function* (
   if (yield* nukoRunPromptTaken(records, threadId, run)) return "taken";
   // The continuation carries the prompt the provider never took; its own message text is empty.
   if (run.status === "failed" || run.status === "interrupted") {
-    const { runs } = yield* records.getThreadRecords(threadId, ["runs"], {
-      latestRunLimit: CONTINUATION_SCAN,
-    });
-    const next = runs.find((candidate) => candidate.manualContinuationOfRunId === run.id);
+    // Match the first direct child, not a recent sibling, independently of unrelated later runs.
+    const next = yield* records.findFirstManualContinuation(threadId, run.id);
     if (next !== undefined && !followed.has(next.id)) {
       return yield* nukoRunPromptFate(records, threadId, next, new Set([...followed, next.id]));
     }

@@ -194,6 +194,7 @@ function layerProjectionStore(
       getRunMessage: () => Effect.die("not used"),
       getDelegatedChildControls: () => Effect.die("not used"),
       getRun: () => Effect.die("not used"),
+      findFirstManualContinuation: () => Effect.die("not used"),
       isNodeStored: () => Effect.die("not used"),
       canStartQueuedRun: () => Effect.die("not used"),
       getHeldQueuedRuns: () => Effect.die("not used"),

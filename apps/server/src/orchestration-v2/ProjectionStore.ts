@@ -1,3 +1,4 @@
+import { FIRST_MANUAL_CONTINUATION_SQL } from "./manualContinuationLookup.ts";
 import { type NukoBotQuoteFilter, nukoResolveBotQuoteFilter } from "../nuko/botQuoteProjection.ts"; // nuko:
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import { NUKO_CHAT_OUTPUT_KEY } from "@t3tools/contracts"; // nuko:
@@ -873,6 +874,11 @@ export interface ProjectionStoreV2Shape {
   readonly getRun: (
     threadId: ThreadId,
     runId: RunId,
+  ) => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
+  /** Earliest direct child in this thread, irrespective of its position in recent history. */
+  readonly findFirstManualContinuation: (
+    threadId: ThreadId,
+    sourceRunId: RunId,
   ) => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
   /**
    * One snapshot: the `windowSize` runs that ended last, unfinished runs, the runs of `taskIds` and
@@ -6883,6 +6889,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    const findFirstManualContinuation: ProjectionStoreV2Shape["findFirstManualContinuation"] = (
+      threadId,
+      sourceRunId,
+    ) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* requireThread(threadId);
+            const rows = yield* sql.unsafe<PayloadRow>(FIRST_MANUAL_CONTINUATION_SQL, [
+              threadId,
+              sourceRunId,
+            ]);
+            return rows[0] === undefined
+              ? undefined
+              : yield* decodeRunPayload(rows[0].payload_json);
+          }),
+        )
+        .pipe(Effect.mapError(controlReadError(threadId)));
+
     const canStartQueuedRun: ProjectionStoreV2Shape["canStartQueuedRun"] = (threadId) =>
       sql
         .withTransaction(
@@ -10529,6 +10554,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRunMessage: readOnReader(getRunMessage),
       getDelegatedChildControls: readOnReader(getDelegatedChildControls),
       getRun: readOnReader(getRun),
+      findFirstManualContinuation: readOnReader(findFirstManualContinuation),
       canStartQueuedRun: readOnReader(canStartQueuedRun),
       getHeldQueuedRuns: readOnReader(getHeldQueuedRuns),
       getPendingNativeUserInputs: readOnReader(getPendingNativeUserInputs),

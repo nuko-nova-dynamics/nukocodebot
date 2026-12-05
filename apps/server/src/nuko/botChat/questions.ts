@@ -80,7 +80,12 @@ export function nukoQuestionAnswerText(
 
 type Projections = Pick<
   ProjectionStore.ProjectionStoreV2["Service"],
-  "findThread" | "getMessagesById" | "getRun" | "getThreadRecords" | "hasRunInterruptRequest"
+  | "findThread"
+  | "getMessagesById"
+  | "getRun"
+  | "getThreadRecords"
+  | "hasRunInterruptRequest"
+  | "findFirstManualContinuation"
 >;
 
 interface Deps {

@@ -203,6 +203,10 @@ const heldWorld = (input: { readonly lastTurn: OrchestrationV2Run["status"] | nu
               ) as never,
             ),
           getRun: (_threadId, runId) => Effect.succeed(runs.get(runId)),
+          findFirstManualContinuation: (_threadId, runId) =>
+            Effect.succeed(
+              [...runs.values()].find((run) => run.manualContinuationOfRunId === runId) as never,
+            ),
           getThreadRecords: () =>
             Effect.succeed({
               runs: [...runs.values()].filter((candidate) => candidate.status !== "queued"),
@@ -321,6 +325,7 @@ it.effect("a card whose stored tool result exists stays in the chat, not above t
         findThread: () => Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
         getMessagesById: () => Effect.succeed(new Map() as never),
         getRun: () => Effect.succeed({ id: runId, status: "completed" } as never),
+        findFirstManualContinuation: () => Effect.undefined,
         getThreadRecords: () =>
           Effect.succeed({
             turnItems: [
@@ -367,6 +372,7 @@ it.effect("an open card whose asking turn is rewound moves above the composer", 
         findThread: () => Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
         getMessagesById: () => Effect.succeed(new Map() as never),
         getRun: () => Effect.succeed({ ...run } as never),
+        findFirstManualContinuation: () => Effect.undefined,
         getThreadRecords: () =>
           Effect.succeed({
             turnItems: [
@@ -409,6 +415,7 @@ it.effect("a failed answer whose asking turn is rewound moves above the composer
         findThread: () => Effect.succeed({ id: botId, archivedAt: null, deletedAt: null } as never),
         getMessagesById: () => Effect.succeed(new Map() as never),
         getRun: () => Effect.succeed({ id: runId, status: "rolled_back" } as never),
+        findFirstManualContinuation: () => Effect.undefined,
         getThreadRecords: () =>
           Effect.succeed({ runs: [], turnItems: [], providerTurns: [], attempts: [] } as never),
         hasRunInterruptRequest: () => Effect.succeed(false),
@@ -455,6 +462,10 @@ const deliveryWorld = () => {
               ) as never,
             ),
           getRun: (_threadId, runId) => Effect.succeed(runs.get(runId) as never),
+          findFirstManualContinuation: (_threadId, runId) =>
+            Effect.succeed(
+              [...runs.values()].find((run) => run.manualContinuationOfRunId === runId) as never,
+            ),
           getThreadRecords: (_threadId, _fields, filter) =>
             Effect.succeed({
               runs: [...runs.values()].filter(

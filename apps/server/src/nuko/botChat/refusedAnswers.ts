@@ -14,7 +14,7 @@ const ENDED: ReadonlyArray<OrchestrationV2Run["status"]> = ["failed", "interrupt
  * the answer as that run's prompt, so there only the answer's own run counts.
  */
 export const nukoWithoutRefusedAnswers = Effect.fn("Nuko.withoutRefusedAnswers")(function* (
-  projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
+  projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "findFirstManualContinuation">,
   threadId: ThreadId,
   items: ReadonlyArray<OrchestrationV2TurnItem>,
   options?: { readonly sameSession?: boolean },

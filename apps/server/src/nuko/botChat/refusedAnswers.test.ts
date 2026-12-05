@@ -27,19 +27,21 @@ interface Run {
 
 /** History and the records behind it: runs, their attempts and the provider turns that kept one. */
 const world = (runs: ReadonlyArray<Run>, keptAttempts: ReadonlyArray<RunAttemptId>) => {
-  const projectionStore: Pick<ProjectionStoreV2Shape, "getThreadRecords"> = {
+  const projected = runs.map((run) => ({
+    id: RunId.make(run.id),
+    status: run.status,
+    activeAttemptId: run.activeAttempt === null ? null : attempt(run.id, run.activeAttempt),
+    manualContinuationOfRunId: run.continues === undefined ? undefined : RunId.make(run.continues),
+  }));
+  const projectionStore: Pick<
+    ProjectionStoreV2Shape,
+    "getThreadRecords" | "findFirstManualContinuation"
+  > = {
+    findFirstManualContinuation: (_threadId, runId) =>
+      Effect.succeed(projected.find((run) => run.manualContinuationOfRunId === runId) as never),
     getThreadRecords: (_threadId, _fields, filter) =>
       Effect.succeed({
-        runs: runs
-          .filter((run) => filter?.runIds?.includes(RunId.make(run.id)) ?? true)
-          .map((run) => ({
-            id: RunId.make(run.id),
-            status: run.status,
-            activeAttemptId: run.activeAttempt === null ? null : attempt(run.id, run.activeAttempt),
-            ...(run.continues === undefined
-              ? {}
-              : { manualContinuationOfRunId: RunId.make(run.continues) }),
-          })),
+        runs: projected.filter((run) => filter?.runIds?.includes(run.id) ?? true),
         attempts: runs.flatMap((run) =>
           run.activeAttempt === null
             ? []
@@ -98,10 +100,41 @@ it.effect("leaves out a card answer no provider took, and nothing else of its ru
     );
     // No card answer: nothing read.
     const ordinary = [message("message:julio", "run-message", MessageId.make("message:julio"))];
-    const unread: Pick<ProjectionStoreV2Shape, "getThreadRecords"> = {
-      getThreadRecords: () => Effect.die("read for history without a card answer"),
-    };
+    const unread: Pick<ProjectionStoreV2Shape, "getThreadRecords" | "findFirstManualContinuation"> =
+      {
+        getThreadRecords: () => Effect.die("read for history without a card answer"),
+        findFirstManualContinuation: () => Effect.die("lookup for history without a card answer"),
+      };
     assert.strictEqual(yield* nukoWithoutRefusedAnswers(unread, threadId, ordinary), ordinary);
+  }),
+);
+
+it.effect("stops following a corrupt continuation cycle without reviving the answer", () =>
+  Effect.gen(function* () {
+    const records = world(
+      [
+        { id: "root", status: "failed", activeAttempt: 1, continues: "child" },
+        { id: "child", status: "failed", activeAttempt: 1, continues: "root" },
+      ],
+      [],
+    );
+    const item = message("answer:cycle", "root", answer("cycle"));
+    assert.deepStrictEqual(yield* nukoWithoutRefusedAnswers(records, threadId, [item]), []);
+  }),
+);
+
+it.effect("keeps the earliest direct continuation when there are siblings", () =>
+  Effect.gen(function* () {
+    const records = world(
+      [
+        { id: "root", status: "failed", activeAttempt: 1 },
+        { id: "first", status: "failed", activeAttempt: 1, continues: "root" },
+        { id: "second", status: "completed", activeAttempt: 1, continues: "root" },
+      ],
+      [],
+    );
+    const item = message("answer:siblings", "root", answer("siblings"));
+    assert.deepStrictEqual(yield* nukoWithoutRefusedAnswers(records, threadId, [item]), []);
   }),
 );
 
