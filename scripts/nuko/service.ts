@@ -60,6 +60,23 @@ const service = "com.nukonova.nuko.server";
 // oxlint-disable-next-line t3code/no-global-process-runtime -- This script runs before Effect dependencies are installed.
 const platform = process.platform;
 
+// Pair the process with its start time: a replacement can start in the same millisecond.
+const runtimeIdentity = (state: unknown): string | undefined => {
+  if (
+    typeof state !== "object" ||
+    state === null ||
+    !("pid" in state) ||
+    typeof state.pid !== "number" ||
+    !Number.isSafeInteger(state.pid) ||
+    state.pid <= 0 ||
+    !("startedAt" in state) ||
+    typeof state.startedAt !== "string"
+  )
+    return undefined;
+  const start = Date.parse(state.startedAt);
+  return Number.isFinite(start) ? `${state.pid}:${start}` : undefined;
+};
+
 function windowsTask(action: "Install" | "Restart" | "Remove") {
   checked(repo, "powershell.exe", [
     "-NoProfile",
@@ -316,18 +333,23 @@ await job(
       }
       step("Restarting Nuko on the new build");
       const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
-      const startedAt = NodeFS.existsSync(stateFile)
-        ? json<{ startedAt: string }>(stateFile).startedAt
-        : null;
+      const originalRuntime = NodeFS.existsSync(stateFile)
+        ? runtimeIdentity(json<unknown>(stateFile))
+        : undefined;
+      const beforeRollback = new Set([originalRuntime]);
       pointLink(current, candidate);
       keep = true;
       try {
         if (sandbox === undefined) {
-          const waitForServer = () =>
-            ready(root, (state) => state.port === nukoPort && state.startedAt !== startedAt);
           if (action === "install") placeJobs(candidate);
           else activate(true);
-          await waitForServer();
+          await ready(root, (state) => {
+            if (state.port !== nukoPort) return false;
+            const identity = runtimeIdentity(state);
+            // Record candidates observed before the endpoint check, even if it is not ready.
+            beforeRollback.add(identity);
+            return identity !== undefined && identity !== originalRuntime;
+          });
         }
       } catch (error) {
         if (active) pointLink(current, active);
@@ -337,8 +359,20 @@ await job(
         }
         keep = false;
         if (active) {
+          // A candidate may publish after its last poll. Snapshot the record before restarting
+          // so an HTTP response from that generation cannot confirm the rollback.
+          try {
+            beforeRollback.add(runtimeIdentity(json<unknown>(stateFile)));
+          } catch {
+            // A missing or unreadable file must not prevent a rollback restart.
+          }
           activate(true);
-          await ready(root, (state) => state.port === nukoPort && state.startedAt !== startedAt);
+          await ready(root, (state) => {
+            const identity = runtimeIdentity(state);
+            return (
+              state.port === nukoPort && identity !== undefined && !beforeRollback.has(identity)
+            );
+          });
         }
         throw error;
       }
