@@ -19,6 +19,11 @@ import { readDreamReplies } from "../../src/nuko/memory/dream.ts";
 import { holdsSecret } from "../../src/nuko/memory/secrets.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 import { BOTS, type BotAlias } from "./cases.ts";
+import {
+  formatReplayProposalRow,
+  replayEvidenceHeadings,
+  replayProposalEvidence,
+} from "./replayEvidence.ts";
 import { wordOverlap } from "./score.ts";
 
 interface Line {
@@ -226,9 +231,6 @@ export async function replayReport(options: {
   const rows = [];
   for (const proposal of proposals) {
     const source = byId.get(proposal.source);
-    const quoted =
-      source !== undefined && proposal.quote.trim() !== "" && source.text.includes(proposal.quote);
-    const julioOnly = proposal.kind !== "instruction" || source?.author === "Julio";
     let closest = "–";
     if (engine !== undefined && proposal.kind === "remember") {
       const recall = await Effect.runPromise(
@@ -247,17 +249,21 @@ export async function replayReport(options: {
       if (best !== undefined)
         closest = `${(best.overlap * 100).toFixed(0)}%: ${best.text.slice(0, 120)}`;
     }
-    rows.push({ ...proposal, sourceFound: source !== undefined, quoted, julioOnly, closest });
+    rows.push({ ...replayProposalEvidence(proposal, source), closest });
   }
+  const proposalColumns = [
+    "#",
+    "kind",
+    "proposal",
+    ...replayEvidenceHeadings,
+    "closest saved line (word overlap)",
+  ];
   const lines = [
     `Bot ${options.bot}, last ${options.days} days: ${input.length} lines (${input.filter(({ author }) => author === "Julio").length} from Julio), ${transcript.length} characters. Model ${model}: ${response.usage?.prompt_tokens ?? "?"} input and ${response.usage?.completion_tokens ?? "?"} output tokens in ${seconds.toFixed(0)} s.${malformed === 0 ? "" : ` ${malformed} malformed proposals left out.`}`,
     "",
-    "| # | kind | proposal | source found | quote is verbatim | instruction backed by Julio | closest saved line (word overlap) |",
-    "| --- | --- | --- | --- | --- | --- | --- |",
-    ...rows.map(
-      (row, index) =>
-        `| ${index + 1} | ${row.kind} | ${row.text.replace(/\|/gu, "/").slice(0, 220)} | ${row.sourceFound ? "yes" : "NO"} | ${row.quoted ? "yes" : "NO"} | ${row.julioOnly ? "yes" : "NO"} | ${row.closest.replace(/\|/gu, "/")} |`,
-    ),
+    `| ${proposalColumns.join(" | ")} |`,
+    `| ${proposalColumns.map(() => "---").join(" | ")} |`,
+    ...rows.map(formatReplayProposalRow),
   ];
   return {
     lines,
