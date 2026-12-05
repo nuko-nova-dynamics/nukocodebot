@@ -106,6 +106,25 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
   ).toBe(false);
 });
 
+it("does not treat Spanish negation as an optional memory word", () => {
+  const positive = "Ana recibe avisos del informe los viernes.";
+  expect(
+    nearDuplicate(positive, "ANA recibe avisos del informe los viernes (true since 2026-12-01)"),
+  ).toBe(true);
+  for (const negation of ["nunca", "jamás"]) {
+    const negative = `Ana ${negation} recibe avisos del informe los viernes.`;
+    expect(nearDuplicate(positive, negative), negation).toBe(false);
+    expect(nearDuplicate(negative, positive), negation).toBe(false);
+    expect(
+      nearDuplicate(
+        negative,
+        `Ana ${negation.toUpperCase()} recibe avisos del informe los viernes`,
+      ),
+      negation,
+    ).toBe(true);
+  }
+});
+
 it("marks a fact that ended, and a status said more than a day ago", () => {
   const status = "Deletion of the staging cluster is running.";
   expect(staleness({ text: "The deploy target is Fly.", ended: "2026-11-20T00:00:00Z" }, now)).toBe(

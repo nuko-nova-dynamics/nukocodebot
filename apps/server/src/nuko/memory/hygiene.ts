@@ -93,6 +93,9 @@ const CHANGES_MEANING = new Set([
   "unless",
   "except",
   "only",
+  // These Spanish negations can reverse an otherwise identical claim.
+  "nunca",
+  "jamás",
 ]);
 
 /**

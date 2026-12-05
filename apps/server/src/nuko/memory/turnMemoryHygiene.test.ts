@@ -118,6 +118,51 @@ describe("turnMemory hygiene", () => {
     }
   });
 
+  it.effect.each([
+    ["nunca", "affirmative first"],
+    ["nunca", "negative first"],
+    ["jamás", "affirmative first"],
+    ["jamás", "negative first"],
+  ] as const)(
+    "retains opposite Spanish memory claims in the turn prompt: %s, %s",
+    ([negation, rank]) =>
+      Effect.gen(function* () {
+        const positive = "Ana recibe avisos del informe los viernes.";
+        const negative = `Ana ${negation} recibe avisos del informe los viernes.`;
+        const duplicate = "ANA recibe avisos del informe los viernes (true since 2026-12-01)";
+        const ordered =
+          rank === "affirmative first"
+            ? ([positive, negative] as const)
+            : ([negative, positive] as const);
+        const engine = (
+          name: MemoryEngine["name"],
+          ...lines: ReadonlyArray<string>
+        ): MemoryEngine => ({
+          name,
+          recall: () =>
+            Effect.succeed({
+              groups: [lines.map((text) => ({ engine: name, memory: "own", text }))],
+              unavailable: [],
+              down: false,
+            }),
+        });
+        const turnMemory = makeTurnMemory(
+          {},
+          {
+            engines: [engine("hindsight", ordered[0], duplicate), engine("graphiti", ordered[1])],
+          },
+        );
+        const message = julioMessage(
+          "spanish-notice",
+          "¿Ana recibe avisos del informe de los viernes?",
+        );
+        const prompt = yield* turnMemory(threadId, message, [message], "Base prompt");
+        expect(prompt.split("\n").filter((line) => line.startsWith('"'))).toEqual(
+          ordered.map((text) => JSON.stringify(text)),
+        );
+      }),
+  );
+
   it.effect("skips pre-turn recall on trivial replies while still observing them", () =>
     Effect.gen(function* () {
       let recalls = 0;
