@@ -517,13 +517,13 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       settings: {
         ...AUTO_COMPACT_CLAUDE_SETTINGS,
         launchArgs:
-          "--tools Bash,Write --allowedTools Bash --allowed-tools Edit --mcp-config ./mail.json",
+          "--tools Bash,Write --allowedTools Bash --allowed-tools Edit --mcp-config ./mail.json --plugin-dir --verbose",
       },
       tools: [],
       strictMcpConfig: true,
     });
     assert.deepEqual(noTools.tools, []);
-    for (const flag of ["tools", "allowedTools", "allowed-tools", "mcp-config"]) {
+    for (const flag of ["tools", "allowedTools", "allowed-tools", "mcp-config", "plugin-dir"]) {
       assert.isUndefined(noTools.extraArgs?.[flag], flag);
     }
   });
@@ -2347,9 +2347,12 @@ describe("ClaudeAdapterV2 user tools", () => {
       ),
     ),
   );
-  it.effect(
-    "nuko: launches a morning-brief run in full access with no tool and no MCP server",
-    () =>
+  it.effect.each([
+    { label: "marked morning brief", noTools: true },
+    { label: "ordinary run", noTools: false },
+  ])(
+    "nuko: applies tool and explicit plugin isolation to Claude's first turn: $label",
+    ({ noTools }) =>
       Effect.scoped(
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
@@ -2358,14 +2361,39 @@ describe("ClaudeAdapterV2 user tools", () => {
           const attachmentsDir = yield* fileSystem.makeTempDirectoryScoped({
             prefix: "t3-claude-brief-run-",
           });
+          const path = yield* Path.Path;
+          const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            ...CLAUDE_TEST_RUNTIME_POLICY,
+            cwd: attachmentsDir,
+          });
+          // The fake SDK and filesystem observe an inert path without loading any plugin.
+          const pluginPath = "./synthetic-inert-brief-plugin";
+          const pluginDirectory = path.resolve(attachmentsDir, pluginPath);
+          let pluginScans = 0;
           let openedOptions: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions | undefined;
           const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
             instanceId: ClaudeAdapterV2.CLAUDE_DEFAULT_INSTANCE_ID,
-            settings: DEFAULT_CLAUDE_SETTINGS,
+            settings: {
+              ...DEFAULT_CLAUDE_SETTINGS,
+              launchArgs: `--plugin-dir ${pluginPath}`,
+            },
             environment: {},
             attachmentsDir,
-            fileSystem,
-            path: yield* Path.Path,
+            fileSystem: {
+              ...fileSystem,
+              exists: (candidate) =>
+                candidate.startsWith(`${pluginDirectory}${path.sep}`)
+                  ? Effect.succeed(false)
+                  : fileSystem.exists(candidate),
+              readDirectory: (directory, options) =>
+                directory === pluginDirectory
+                  ? Effect.sync(() => {
+                      pluginScans += 1;
+                      return [];
+                    })
+                  : fileSystem.readDirectory(directory, options),
+            },
+            path,
             random: yield* SecureRandom.SecureRandom,
             idAllocator,
             queryRunner: {
@@ -2417,22 +2445,26 @@ describe("ClaudeAdapterV2 user tools", () => {
               ],
               disabledSkills: [],
               fingerprint: "a",
-              nukoStrictMcpConfig: true,
-              nukoBlockWorkspaceMcpJson: true,
-              nukoNoFolderServers: true,
-              nukoNoTools: true,
+              ...(noTools
+                ? {
+                    nukoStrictMcpConfig: true as const,
+                    nukoBlockWorkspaceMcpJson: true as const,
+                    nukoNoFolderServers: true as const,
+                    nukoNoTools: true as const,
+                  }
+                : {}),
             },
           });
           const runtime = yield* adapter.openSession({
             threadId,
             providerSessionId: ProviderSessionId.make("provider-session-claude-brief-run"),
             modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+            runtimePolicy,
           });
           const providerThread = yield* runtime.ensureThread({
             threadId,
             modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-            runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+            runtimePolicy,
           });
           yield* runtime.startTurn(
             makeClaudeTestTurnInput({
@@ -2442,10 +2474,19 @@ describe("ClaudeAdapterV2 user tools", () => {
               attemptId: RunAttemptId.make("attempt-claude-brief-run"),
               text: "Hello.",
               attachments: [],
-              runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+              runtimePolicy,
             }),
           );
 
+          assert.deepEqual(
+            { plugins: openedOptions?.plugins ?? [], pluginScans },
+            noTools
+              ? { plugins: [], pluginScans: 0 }
+              : { plugins: [{ type: "local", path: pluginPath }], pluginScans: 1 },
+          );
+          assert.isUndefined(openedOptions?.extraArgs?.["plugin-dir"]);
+          if (!noTools) return;
+          assert.notInclude(JSON.stringify(openedOptions), pluginPath);
           // Full access skips every prompt, so the run must have nothing to act with: mail it reads
           // could otherwise get it to run commands or write files as the server's user.
           assert.equal(openedOptions?.permissionMode, "bypassPermissions");

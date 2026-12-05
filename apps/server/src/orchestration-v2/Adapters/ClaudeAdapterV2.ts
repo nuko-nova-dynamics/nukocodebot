@@ -2688,14 +2688,17 @@ export function makeClaudeQueryOptions(input: {
   if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
     extraArgs["thinking-display"] = "summarized";
   }
+  const noTools = Array.isArray(input.tools) && input.tools.length === 0;
   const pluginDirectories =
-    input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
-  // A bare --plugin-dir still reaches Claude, which reports the missing path.
-  if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
+    noTools || input.settings === undefined
+      ? []
+      : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
+  // Ordinary sessions still let Claude report a bare --plugin-dir as missing its path.
+  if (!noTools && launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   // nuko: Claude still loads a config named on its command line in strict mode.
   if (input.strictMcpConfig === true) delete extraArgs["mcp-config"];
   // nuko: a run given no tools (the morning brief) keeps none, whatever launch arguments add.
-  if (Array.isArray(input.tools) && input.tools.length === 0) {
+  if (noTools) {
     for (const flag of ["tools", "allowedTools", "allowed-tools"]) delete extraArgs[flag];
   }
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
@@ -15304,7 +15307,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               [
                 promptUuid === null
                   ? Effect.undefined
-                  : userInvocableSkills(turnInput.runtimePolicy.cwd),
+                  : mcpSessions
+                      .read(turnInput.threadId)
+                      .pipe(
+                        Effect.flatMap((session) =>
+                          session?.tools?.nukoNoTools === true
+                            ? Effect.undefined
+                            : userInvocableSkills(turnInput.runtimePolicy.cwd),
+                        ),
+                      ),
                 queryPolicyForTurn(turnInput),
               ],
               { concurrency: "unbounded" },
