@@ -923,6 +923,26 @@ export const nukoGuardDreamPreferencesChange = Effect.fn("Dream.guardPreferences
   }
 });
 
+const readDreamNoteBaseline = Effect.fn("Dream.readNoteBaseline")(function* (
+  bots: BotService.BotService["Service"],
+  threadId: ThreadId,
+  slug: string,
+) {
+  return yield* bots.readNote({ threadId, slug }).pipe(
+    Effect.catch((error) =>
+      error.reason === "note_not_found"
+        ? Effect.succeed(null)
+        : Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message:
+                "The nightly dream wake could not check the note's current length. Retry once the note can be read.",
+            }),
+          ),
+    ),
+  );
+});
+
 /** Refuses >25% cumulative note shrinkage during a nightly dream wake turn. */
 export const nukoGuardDreamNoteWrite = Effect.fn("Dream.guardNoteWrite")(function* (
   bots: BotService.BotService["Service"],
@@ -936,9 +956,7 @@ export const nukoGuardDreamNoteWrite = Effect.fn("Dream.guardNoteWrite")(functio
 ) {
   const runId = yield* activeDreamWakeRunId(botThreadId);
   if (runId === null) return;
-  const existing = yield* bots
-    .readNote({ threadId: botThreadId, slug: note.slug })
-    .pipe(Effect.orElseSucceed(() => null));
+  const existing = yield* readDreamNoteBaseline(bots, botThreadId, note.slug);
   if (existing === null) return;
   const baselineBodyLen = yield* dreamWakeBaselineLen(
     botThreadId,
@@ -979,9 +997,7 @@ export const nukoGuardDreamNoteDelete = Effect.fn("Dream.guardNoteDelete")(funct
 ) {
   const runId = yield* activeDreamWakeRunId(botThreadId);
   if (runId === null) return;
-  const existing = yield* bots
-    .readNote({ threadId: botThreadId, slug })
-    .pipe(Effect.orElseSucceed(() => null));
+  const existing = yield* readDreamNoteBaseline(bots, botThreadId, slug);
   if (existing === null) return;
   const baselineFullLen = yield* dreamWakeBaselineLen(
     botThreadId,

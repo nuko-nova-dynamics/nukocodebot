@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  BotError,
+  EnvironmentId,
   MessageId,
   NUKO_DREAM_CHECKLIST,
   NUKO_DREAM_TIME,
@@ -14,12 +16,17 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
+import * as BotHandlers from "../../mcp/toolkits/bot/handlers.ts";
+import { BotToolkit } from "../../mcp/toolkits/bot/tools.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -752,6 +759,146 @@ describe("nightly dream routine", () => {
         yield* runWithThreads(nukoGuardDreamNoteDelete(fakeBots, botId, "ops"));
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
+
+  it.effect("blocks dream note mutations until the baseline can be read", () => {
+    const runId = RunId.make("run:dream-note-read-failure");
+    const version = {
+      title: "Synthetic note",
+      summary: "Synthetic summary",
+      body: "x".repeat(100),
+    };
+    const notes = new Map([
+      ["replace-fixture", version],
+      ["delete-fixture", version],
+    ]);
+    const transientReads = new Set(notes.keys());
+    const readSlugs: string[] = [];
+    const mutated: string[] = [];
+    let isDream = true;
+    const notFound = new BotError({ threadId: botId, reason: "note_not_found" });
+    const botsLayer = Layer.mock(BotService.BotService)({
+      isBot: () => Effect.succeed(true),
+      readNote: ({ slug }) =>
+        Effect.suspend(() => {
+          readSlugs.push(slug);
+          if (transientReads.delete(slug)) {
+            return Effect.fail(new BotError({ threadId: botId, reason: "io" }));
+          }
+          const note = notes.get(slug);
+          return note === undefined
+            ? Effect.fail(notFound)
+            : Effect.succeed({ slug, ...note, updatedAt: "2026-12-04T00:00:00.000Z" });
+        }),
+      writeNote: ({ slug, title, summary, body }) =>
+        Effect.sync(() => {
+          mutated.push(`write:${slug}`);
+          notes.set(slug, { title, summary, body });
+        }),
+      deleteNote: ({ slug }) =>
+        Effect.suspend(() => {
+          if (!notes.delete(slug)) return Effect.fail(notFound);
+          mutated.push(`delete:${slug}`);
+          return Effect.void;
+        }),
+    });
+    const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: () =>
+        Effect.succeed({
+          ...liveThreadShell(botId, { activeRunId: runId }),
+          providerInstanceId: claudeModel.instanceId,
+          modelSelection: claudeModel,
+        }),
+      getThreadRecords: () =>
+        Effect.succeed({
+          runs: [{ id: runId }],
+          messages: [
+            isDream
+              ? {
+                  id: MessageId.make(`${DREAM_WAKE_ID_PREFIX}note-read-failure`),
+                  runId,
+                  createdBy: "agent",
+                  creationSource: "server",
+                }
+              : {
+                  id: MessageId.make("msg:note-read-failure-owner"),
+                  runId,
+                  createdBy: "user",
+                  creationSource: "web",
+                },
+          ],
+        } as never),
+    });
+    return Effect.gen(function* () {
+      const toolkit = yield* BotToolkit;
+      const write = (slug: string, body: string) =>
+        toolkit.handle("t3_bot_note_write", { ...version, slug, body }).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((results) => results.at(-1)?.result),
+        );
+      const remove = (slug: string) =>
+        toolkit.handle("t3_bot_note_delete", { slug }).pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((results) => results.at(-1)?.result),
+        );
+
+      assert.isTrue(yield* nukoIsDreamWakeTurn(botId));
+      const uncertainWrite = yield* write("replace-fixture", "short");
+      const uncertainDelete = yield* remove("delete-fixture");
+      assert.deepEqual(
+        { readSlugs, mutated },
+        {
+          readSlugs: ["replace-fixture", "delete-fixture"],
+          mutated: [],
+        },
+      );
+      assert.propertyVal(uncertainWrite, "code", "orchestration_error");
+      assert.propertyVal(uncertainDelete, "code", "orchestration_error");
+
+      assert.propertyVal(yield* write("replace-fixture", "short"), "code", "invalid_request");
+      assert.propertyVal(yield* remove("delete-fixture"), "code", "invalid_request");
+      assert.deepEqual(mutated, []);
+      assert.deepEqual(yield* write("replace-fixture", "x".repeat(90)), { saved: true });
+      assert.deepEqual(yield* write("new-fixture", "new note"), { saved: true });
+      assert.propertyVal(yield* remove("missing-fixture"), "code", "invalid_request");
+
+      isDream = false;
+      assert.isFalse(yield* nukoIsDreamWakeTurn(botId));
+      const readsBeforeOrdinaryTurnEdit = readSlugs.length;
+      assert.deepEqual(yield* remove("delete-fixture"), { saved: true });
+      assert.strictEqual(readSlugs.length, readsBeforeOrdinaryTurnEdit);
+      assert.deepEqual(mutated, [
+        "write:replace-fixture",
+        "write:new-fixture",
+        "delete:delete-fixture",
+      ]);
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(BotHandlers.layer).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              botsLayer,
+              threadsLayer,
+              Layer.succeed(McpInvocationContext.McpInvocationContext, {
+                environmentId: EnvironmentId.make("env:dream-note-read-failure"),
+                requestNamespace: "provider:dream-note-read-failure",
+                thread: {
+                  threadId: botId,
+                  providerSessionId: "provider:dream-note-read-failure",
+                  providerInstanceId: ProviderInstanceId.make("claude"),
+                  bot: true,
+                },
+                client: undefined,
+                capabilities: new Set(["orchestration" as const]),
+                issuedAt: 0,
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  });
 });
 
 const dreamTestLayer = (world: ReturnType<typeof makeRoutineWorld>) =>
