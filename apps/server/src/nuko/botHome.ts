@@ -98,6 +98,16 @@ export const nukoHomeProjectChanges = (
     : !nukoSameProject(current, next);
 };
 
+export const nukoHomeDirectoryAvailable = Effect.fn("Nuko.homeDirectoryAvailable")(function* (
+  workspaceRoot: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem.stat(workspaceRoot).pipe(
+    Effect.map((info) => info.type === "Directory"),
+    Effect.orElseSucceed(() => false),
+  );
+});
+
 /**
  * The project a Bot's turns run in: its home when that project is on this machine and its folder
  * is there, so a stand-in or a Bot on a machine without it keeps its scratch folder.
@@ -113,11 +123,7 @@ const nukoBotHomeProjectId = Effect.fn("Nuko.botHomeProjectId")(function* (
   const projects = yield* ProjectStore.ProjectStoreV2;
   const project = yield* projects.get(home.projectId).pipe(Effect.orElseSucceed(Option.none));
   if (Option.isNone(project)) return undefined;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const present = yield* fileSystem.stat(project.value.workspaceRoot).pipe(
-    Effect.map((info) => info.type === "Directory"),
-    Effect.orElseSucceed(() => false),
-  );
+  const present = yield* nukoHomeDirectoryAvailable(project.value.workspaceRoot);
   return present ? (home.projectId as ProjectId) : undefined;
 });
 
