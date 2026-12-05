@@ -13,7 +13,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { LINKED_COMMAND, linkedBotCallRefusal } from "./linkedCommandAuthorization.ts";
 import { nukoLoginPathSnapshot } from "./loginPath.ts";
 
-/** The tools a Bot may drive on a machine, looked for on each machine it asks about. */
+/** The executables looked for on each machine a Bot asks about. */
 const NUKO_MACHINE_TOOLS = [
   "ardia",
   "agent-browser",
@@ -36,11 +36,17 @@ export const NukoBotTools = Schema.Struct({
       name: Schema.String,
       path: Schema.String,
       instructions: Schema.optionalKey(Schema.String),
+      macOSPermissions: Schema.optionalKey(
+        Schema.Literal("not_checked").annotate({
+          description:
+            "The inventory did not verify Screen Recording or Accessibility permission for this macOS helper.",
+        }),
+      ),
     }),
   ),
 }).annotate({
   description:
-    "What a Bot's commands can use on this machine. desktopSession: a person is signed in at its screen (macOS: this user owns the console; Linux: an active local graphical login on a seat). unseenDisplays: displays this user owns that nobody is known to see, such as Xvfb; a browser runs there unseen. instructions: the tool's skill file here.",
+    "Executables found on this machine, not proof of permission or readiness. desktopSession: a person is signed in at its screen (macOS: this user owns the console; Linux: an active local graphical login on a seat). unseenDisplays: displays this user owns that nobody is known to see, such as Xvfb; a browser runs there unseen. instructions: the tool's skill file here.",
 });
 export type NukoBotTools = typeof NukoBotTools.Type;
 
@@ -203,7 +209,16 @@ const probeHere = Effect.fn("Nuko.probeMachineTools")(function* () {
         const located = await executableOn(snapshot.path, name);
         if (located === undefined) return [];
         const skill = NodePath.join(home, ".claude", "skills", name, "SKILL.md");
-        return [{ name, path: located, ...((await isFile(skill)) ? { instructions: skill } : {}) }];
+        return [
+          {
+            name,
+            path: located,
+            ...((await isFile(skill)) ? { instructions: skill } : {}),
+            ...(platform === "darwin" && (name === "cua-driver" || name === "peekaboo")
+              ? { macOSPermissions: "not_checked" as const }
+              : {}),
+          },
+        ];
       }),
     );
     return { os: platform, ...(await desktop(platform, probe)), tools: found.flat() };
