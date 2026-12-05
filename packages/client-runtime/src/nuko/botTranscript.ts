@@ -6,6 +6,24 @@ import {
 } from "../work-log/presentation.ts";
 import type { ScheduledTaskId } from "@t3tools/contracts";
 
+/** A nongreeting Bot's setup is a server-written opening turn, never a client message
+ * or an explicit steer. Old rows without provenance keep the existing first-row fallback. */
+export function nukoMaybeSetupPrompt(first: {
+  readonly createdBy?: string | undefined;
+  readonly creationSource?: string | undefined;
+  readonly scheduledTaskId?: string | undefined;
+  readonly inputIntent?: string | undefined;
+}): boolean {
+  if (first.scheduledTaskId !== undefined) return false;
+  const own = (first.createdBy ?? "user") === "user";
+  return !(
+    own &&
+    (first.creationSource === "web" ||
+      first.creationSource === "mobile" ||
+      first.inputIntent === "steer")
+  );
+}
+
 /** One thing a running Bot did, for the step list under its working line. */
 export interface NukoBotStep {
   readonly id: string;

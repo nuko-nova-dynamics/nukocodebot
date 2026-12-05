@@ -59,6 +59,51 @@ const presenceOf = (rows: ReturnType<typeof deriveBotTimelineRows>) => {
 };
 
 describe("deriveBotTimelineRows", () => {
+  it.each([
+    ["web", "turn_start"],
+    ["mobile", "turn_start"],
+    ["web", "steer"],
+    ["mobile", "steer"],
+    ["server", "steer"],
+    [undefined, "steer"],
+  ] as const)(
+    "keeps a %s user's %s when history opens below setup",
+    (creationSource, inputIntent) => {
+      const setup = message("setup", "user", 0);
+      const ask = message("ask", "user", 1, "A synthetic note", RunId.make("turn-2"));
+      if (setup.kind !== "message" || ask.kind !== "message") throw new Error("expected messages");
+      const opening = {
+        ...setup,
+        message: {
+          ...setup.message,
+          createdBy: "user" as const,
+          creationSource: "server" as const,
+        },
+      };
+      const own = {
+        ...ask,
+        message: {
+          ...ask.message,
+          createdBy: "user" as const,
+          ...(creationSource ? { creationSource } : {}),
+          inputIntent,
+        },
+      };
+      const ids = (timelineEntries: TimelineEntry[]) =>
+        chatRows({ timelineEntries, isWorking: false }).map((row) => row.id);
+      expect(ids([opening, own])).toEqual(["ask"]);
+      expect(ids([own])).toEqual(["ask"]);
+      const other = message(
+        "unrelated",
+        "assistant",
+        2,
+        "Synthetic background event",
+        RunId.make("other"),
+      );
+      expect(ids([own, other])).toEqual(["ask"]);
+    },
+  );
+
   it("shows a settled turn as your message and the Bot's final reply, never its setup prompt", () => {
     const rows = chatRows({
       timelineEntries: [

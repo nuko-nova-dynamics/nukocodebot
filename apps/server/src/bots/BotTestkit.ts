@@ -60,6 +60,7 @@ export interface FakeThread {
 }
 
 export interface LaunchedThread {
+  readonly creationSource: ThreadLaunchService.ThreadLaunchInput["creationSource"];
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
   readonly text: string | undefined;
@@ -136,7 +137,12 @@ export const makeOrchestration = () => {
             title: input.title,
             botConfig: input.botConfig ?? null,
           });
-          launched.push({ threadId, projectId: input.projectId, text: input.initialMessage?.text });
+          launched.push({
+            threadId,
+            projectId: input.projectId,
+            text: input.initialMessage?.text,
+            creationSource: input.creationSource,
+          });
           return { threadId } as ThreadLaunchService.ThreadLaunchResult;
         }),
     }),

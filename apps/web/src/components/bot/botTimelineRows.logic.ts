@@ -16,6 +16,7 @@ import {
   nukoBotPresence,
   nukoBotReplies,
   nukoMessageTurnItemId,
+  nukoMaybeSetupPrompt,
 } from "@t3tools/client-runtime/nuko/bot-transcript"; // nuko:
 
 export type BotTimelineRowsInput = Pick<
@@ -172,6 +173,7 @@ export interface BotChatLine {
   readonly runId: string | null;
   readonly text: string;
   readonly createdBy: string;
+  readonly creationSource?: string | undefined;
   readonly scheduledTaskId?: string | undefined;
   readonly senderThreadId?: string | undefined;
   readonly linkedSender?: unknown;
@@ -195,11 +197,8 @@ export function botChatRules(
   greets: boolean,
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
 ) {
-  // The setup prompt is the thread's first message, so a window that opens on a routine's prompt
-  // starts after it and holds none.
-  const firstUserLine = lines.find((line): line is BotChatLine => line.role === "user");
-  const setupPromptId =
-    greets || firstUserLine?.scheduledTaskId !== undefined ? undefined : firstUserLine?.id;
+  const first = lines.find((line): line is BotChatLine => line.role === "user");
+  const setupPromptId = !greets && first && nukoMaybeSetupPrompt(first) ? first.id : undefined;
   const chatRunIds = new Set<string>(knownChatRunIds);
   const chatInputIds = new Set<string>();
   for (const line of lines) {

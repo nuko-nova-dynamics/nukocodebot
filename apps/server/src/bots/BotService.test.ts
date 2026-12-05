@@ -391,6 +391,7 @@ it.effect(
         [launched?.threadId, launched?.projectId],
         [threadId, ProjectId.make("project:scratch")],
       );
+      assert.strictEqual(launched?.creationSource, "server");
       assert.include(launched?.text, "Context handoff (full_thread_summary)");
       assert.deepStrictEqual(orchestration.threads.get(threadId)?.botConfig, bot);
       assert.isTrue(yield* bots.isBot(threadId));
@@ -424,6 +425,7 @@ it.effect("creates a Bot outside any project, from instructions or with a greeti
       [launched?.threadId, launched?.projectId],
       [threadId, ProjectId.make("project:scratch")],
     );
+    assert.strictEqual(launched?.creationSource, "server");
     assert.include(launched?.text, "Keep me posted on every project.");
     assert.isTrue(yield* bots.isBot(threadId));
     assert.strictEqual(

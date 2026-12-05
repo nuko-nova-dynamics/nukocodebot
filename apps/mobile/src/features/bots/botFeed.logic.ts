@@ -6,6 +6,7 @@ import {
   type NukoBotReplyLine,
   nukoBotPresence,
   nukoBotReplies,
+  nukoMaybeSetupPrompt,
   nukoBotStepOf,
   nukoMessageTurnItemId,
   nukoRoutineRunLine,
@@ -395,14 +396,12 @@ export function createBotFeedDeriver() {
     readonly rows: ReadonlyArray<ThreadFeedEntry>;
     readonly presence: BotPresenceFeedEntry;
   } => {
-    // The setup prompt is the thread's first message, so a window that opens on a routine's
-    // prompt starts after it and holds none.
-    const firstUserMessage = feed.find(
+    const first = feed.find(
       (entry): entry is MessageEntry => entry.type === "message" && entry.message.role === "user",
     );
     const setupPromptId =
-      input.greeting === null && firstUserMessage?.message.scheduledTaskId === undefined
-        ? firstUserMessage?.id
+      input.greeting === null && first && nukoMaybeSetupPrompt(first.message)
+        ? first.id
         : undefined;
     const running = threadFeedRunIsUnsettled(input.latestRun) && input.latestRun.turnEnded !== true;
     const activeRunId = running ? (input.latestRun?.runId ?? null) : null;
