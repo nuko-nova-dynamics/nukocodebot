@@ -37,7 +37,16 @@ import { makeLinkedReplyOutbox } from "./botChat/linkedReplyOutbox.ts";
 import * as ServerConfig from "../config.ts";
 import * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
+import {
+  ACTIVE_RUN_STATUSES,
+  formatWorkerStallDetail,
+  makeWorkerStallTracker,
+  summarizeTimelineItem,
+  workerStallKey,
+  type WorkerStallTracker,
+} from "./workerStallWatch.ts";
 
 type ThreadWatch = {
   readonly environmentId: EnvironmentId;
@@ -58,10 +67,14 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   botThreadId: ThreadId,
   target: ThreadWatch,
   afterPosition = 0,
-  openWork?: Pick<OpenWork.OpenWork["Service"], "linkedRead" | "linkedEnded">,
+  openWork?: Pick<OpenWork.OpenWork["Service"], "linkedRead" | "linkedEnded"> & {
+    readonly noteStallAlerted?: OpenWork.OpenWork["Service"]["noteStallAlerted"];
+    readonly hasStallAlerted?: OpenWork.OpenWork["Service"]["hasStallAlerted"];
+  },
   checkHandoffs?: (pendingRequestCount: number) => Effect.Effect<void>,
   checked: { ordinal: number; pending?: boolean } = { ordinal: 0 },
   readWithCursor: ReturnType<typeof makeWorkerReplyCursor> = makeWorkerReplyCursor(),
+  stallTracker?: WorkerStallTracker,
 ) {
   const read = (afterPosition: number, checkReplies = false) =>
     forwarding.readThread(scope, target.environmentId, {
@@ -148,11 +161,20 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
     .toSorted((left, right) => left.ordinal - right.ordinal);
   let page = first;
   let activityAtMs: number | undefined;
+  let newestItem: ReturnType<typeof summarizeTimelineItem> | undefined;
+  let newestItemAtMs = -Infinity;
   let newItems = false;
   while (true) {
     for (const item of page.items) {
       newItems = true;
-      activityAtMs = Math.max(activityAtMs ?? 0, Date.parse(item.updatedAt));
+      const itemAtMs = Date.parse(item.updatedAt);
+      if (Number.isFinite(itemAtMs)) {
+        activityAtMs = Math.max(activityAtMs ?? 0, itemAtMs);
+        if (itemAtMs >= newestItemAtMs) {
+          newestItemAtMs = itemAtMs;
+          newestItem = summarizeTimelineItem(item);
+        }
+      }
       if (item.visibility !== "local" || (item.status !== "pending" && item.status !== "waiting"))
         continue;
       const need =
@@ -177,7 +199,29 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
     if (!page.hasMore || page.nextPosition === null) break;
     page = yield* read(page.nextPosition);
   }
+  const nowMs = yield* Clock.currentTimeMillis;
+  const activeRun =
+    thread.activeRunId != null
+      ? first.recentRuns.find((candidate) => candidate.runId === thread.activeRunId)
+      : run !== undefined && ACTIVE_RUN_STATUSES.has(run.status)
+        ? run
+        : undefined;
+  const activeRunAwaitingBackground =
+    activeRun !== undefined &&
+    ACTIVE_RUN_STATUSES.has(activeRun.status) &&
+    (thread.nukoAwaitingBackgroundWork === true ||
+      thread.blockedOnThreadWait === true ||
+      backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []));
+  const reportedActivityAtMs =
+    thread.nukoLastActivityAt === undefined ? undefined : Date.parse(thread.nukoLastActivityAt);
+  const effectiveActivityAtMs =
+    reportedActivityAtMs !== undefined && Number.isFinite(reportedActivityAtMs)
+      ? Math.max(activityAtMs ?? 0, reportedActivityAtMs)
+      : newItems
+        ? activityAtMs
+        : undefined;
   // Every successful read counts as the machine answering; input comes from the thread's state.
+  // An active run awaiting declared background work counts as activity for OpenWork's sweep too.
   if (openWork !== undefined) {
     yield* openWork.linkedRead({
       botThreadId,
@@ -185,7 +229,9 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
       threadId: target.threadId,
       runId: target.runId ?? null,
       title: thread.title,
-      activityAtMs: newItems ? activityAtMs : undefined,
+      activityAtMs: activeRunAwaitingBackground
+        ? Math.max(effectiveActivityAtMs ?? 0, nowMs)
+        : effectiveActivityAtMs,
       waitingForInput: thread.pendingRequestCount > 0,
     });
   }
@@ -242,7 +288,68 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
     );
   }
 
-  const nowMs = yield* Clock.currentTimeMillis;
+  const stallKey = workerStallKey(botThreadId, target.environmentId, target.threadId);
+  if (
+    stallTracker !== undefined &&
+    activeRun !== undefined &&
+    ACTIVE_RUN_STATUSES.has(activeRun.status) &&
+    !ending &&
+    thread.archived !== true
+  ) {
+    const runStartedAtMs = Date.parse(activeRun.startedAt ?? activeRun.requestedAt);
+    const alert = stallTracker.observe({
+      key: stallKey,
+      runId: activeRun.runId,
+      runStartedAtMs,
+      activityAtMs: effectiveActivityAtMs,
+      lastItem: thread.nukoLastItem ?? newestItem,
+      waitingForInput: thread.pendingRequestCount > 0,
+      awaitingBackgroundWork: activeRunAwaitingBackground,
+      nowMs,
+    });
+    if (alert !== undefined) {
+      const alreadyAlerted =
+        openWork?.hasStallAlerted === undefined
+          ? false
+          : yield* openWork.hasStallAlerted({
+              botThreadId,
+              environmentId: target.environmentId,
+              threadId: target.threadId,
+              lastActivityAtMs: alert.lastActivityAtMs,
+            });
+      if (!alreadyAlerted) {
+        const detail = formatWorkerStallDetail({
+          title: thread.title ?? "Linked worker",
+          threadId: target.threadId,
+          environmentId: target.environmentId,
+          linked: true,
+          alert,
+        });
+        yield* wake(
+          detail.id,
+          detail.summary,
+          "updated",
+          `- ${detail.detailLine}`,
+          [],
+          undefined,
+          true,
+        ).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => stallTracker.clearAlert(stallKey, alert.lastActivityAtMs)),
+          ),
+        );
+        if (openWork?.noteStallAlerted !== undefined) {
+          yield* openWork.noteStallAlerted({
+            botThreadId,
+            environmentId: target.environmentId,
+            threadId: target.threadId,
+          });
+        }
+      }
+    }
+  } else if (stallTracker !== undefined) {
+    stallTracker.clear(stallKey);
+  }
   for (const settled of terminal) {
     if (working !== undefined && settled.status === "completed" && (working || settled !== run))
       continue;
@@ -526,6 +633,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const retries = new Map<string, { since: number; delay: number; next: number }>();
       const readWithCursor = makeWorkerReplyCursor();
       const cursors = makeLinkedWatchCursors();
+      const stallTracker = makeWorkerStallTracker();
       // Watches whose last pass failed: logged once until a pass succeeds, not every 5 s.
       const failing = new Set<string>();
       const refresh = Effect.gen(function* () {
@@ -533,12 +641,18 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
         const environmentId = yield* environment.getEnvironmentId;
         yield* launches.refresh(environmentId);
         const watches = yield* bots.linkedWatches;
-        cursors.keepOnly(
-          [...watches].flatMap(([botThreadId, targets]) =>
-            targets.flatMap((target) =>
-              target.environmentId !== undefined && "threadId" in target
-                ? [[botThreadId, { ...target, environmentId: target.environmentId }] as const]
-                : [],
+        const liveLinked = [...watches].flatMap(([botThreadId, targets]) =>
+          targets.flatMap((target) =>
+            target.environmentId !== undefined && "threadId" in target
+              ? [[botThreadId, { ...target, environmentId: target.environmentId }] as const]
+              : [],
+          ),
+        );
+        cursors.keepOnly(liveLinked);
+        stallTracker.keepOnly(
+          new Set(
+            liveLinked.map(([botThreadId, watch]) =>
+              workerStallKey(botThreadId, watch.environmentId, watch.threadId),
             ),
           ),
         );
@@ -621,6 +735,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                         ),
                       checked,
                       readWithCursor,
+                      stallTracker,
                     ).pipe(
                       Effect.tap(
                         Effect.fn("Nuko.recordLinkedWorkerRead")(function* (position) {

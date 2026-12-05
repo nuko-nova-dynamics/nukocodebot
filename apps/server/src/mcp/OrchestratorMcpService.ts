@@ -130,6 +130,9 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"; // nuko:
+import { nukoActiveRunActivity } from "../nuko/workerStallWatch.ts"; // nuko:
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
@@ -1470,6 +1473,10 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const commandOutput = Option.getOrUndefined(
+    yield* Effect.serviceOption(CommandOutputHub.CommandOutputHub),
+  ); // nuko:
+  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient)); // nuko:
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3839,7 +3846,7 @@ const make = Effect.gen(function* () {
         { concurrency: 1 },
       );
       const messagesByThreadId = new Map(sourceMessages);
-      const thread = threadDetail(
+      const baseThread = threadDetail(
         scope,
         target,
         runCount,
@@ -3850,6 +3857,24 @@ const make = Effect.gen(function* () {
           input.itemId === undefined &&
           (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems),
       );
+      const nukoActivity =
+        baseThread.activeRunId === null
+          ? {}
+          : yield* nukoActiveRunActivity({
+              ...(sql === undefined ? {} : { sql }),
+              readRecords: (threadId, runId) =>
+                threadManagement
+                  .getThreadRecords(threadId, ["turnItems", "messages", "providerThreads"], {
+                    turnItemRunId: runId,
+                    messageRunIds: [runId],
+                  })
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+              commandOutput,
+              threadId: input.threadId,
+              shell,
+              activeRun: target.runs.find((candidate) => candidate.id === baseThread.activeRunId),
+            }); // nuko:
+      const thread = { ...baseThread, ...nukoActivity }; // nuko:
       const recentRuns = target.runs
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, runLimit)

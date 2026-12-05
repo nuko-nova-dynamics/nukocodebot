@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import { NukoChatOutputFields, NukoMessageSeenFields } from "./nuko/botChat.ts"; // nuko:
+import { nukoWorkerActivityFields } from "./nuko/workerActivity.ts"; // nuko:
 import { nukoWorkerReplyFields, nukoWorkerReplyReadFields } from "./nuko/workerReplies.ts"; // nuko:
 import { NukoBotWorkerToolNames } from "./nuko/botTools.ts"; // nuko:
 import * as Schema from "effect/Schema";
@@ -507,6 +508,7 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestratorMcpThreadBackgroundTask)),
+  ...nukoWorkerActivityFields, // nuko:
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });

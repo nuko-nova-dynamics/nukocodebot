@@ -7,6 +7,7 @@ import {
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
+  type OrchestrationV2TurnItem,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2ServerCommand,
@@ -94,6 +95,7 @@ export const makeOrchestration = () => {
         | "restartCancelledBackgroundWork"
       >;
       messages: ReadonlyArray<Partial<OrchestrationV2ConversationMessage>>;
+      turnItems?: ReadonlyArray<OrchestrationV2TurnItem>;
     }
   >();
 
@@ -193,7 +195,12 @@ export const makeOrchestration = () => {
               filter?.subagentRunIds === undefined ||
               (task.runId !== null && filter.subagentRunIds.includes(task.runId)),
           ),
-          turnItems: [],
+          turnItems: runs
+            .flatMap(({ turnItems }) => turnItems ?? [])
+            .filter(
+              (item) => filter?.turnItemRunId === undefined || item.runId === filter.turnItemRunId,
+            ),
+          providerThreads: [],
           providerTurns: [],
           messages: runs
             .flatMap(({ messages }) => messages)

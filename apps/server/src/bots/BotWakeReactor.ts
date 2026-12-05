@@ -1,16 +1,20 @@
 import { nukoIsBot } from "@t3tools/contracts";
-import { CommandId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as Stream from "effect/Stream";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts"; // nuko:
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"; // nuko:
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
+import { makeLocalWorkerStallWatcher } from "../nuko/workerStallWatch.ts"; // nuko:
 import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
@@ -60,6 +64,10 @@ const make = Effect.gen(function* () {
   const bots = yield* BotService.BotService;
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const threadManagement = yield* ThreadManagementService.ThreadManagementService; // nuko:
+  const serverEnvironment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment); // nuko:
+  const commandOutput = yield* Effect.serviceOption(CommandOutputHub.CommandOutputHub); // nuko:
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient); // nuko:
 
   // Untraced: runs for every domain event, and nearly all return at the type check.
   const releaseBotQuestion = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
@@ -80,7 +88,7 @@ const make = Effect.gen(function* () {
   // nuko: a moved home ends sessions; a waiting tool change is placed again before it saves, and
   // the Bot that asked hears when it is refused.
   const nukoHomeMoves = yield* nukoFollowHomeMoves(projections, engine.dispatch, {
-    tell: nukoToolsRefusalTeller(yield* ThreadManagementService.ThreadManagementService),
+    tell: nukoToolsRefusalTeller(threadManagement),
     place: (threadId, given, home, saved) => {
       const placed = nukoPlaceAdd({ threadId, saved }, given, home).pipe(
         Effect.catch((error) => Effect.succeed(error.message)),
@@ -102,6 +110,19 @@ const make = Effect.gen(function* () {
 
   // nuko: a failed turn continues on the Bot's backup model, and returns once its provider answers.
   const nukoBackup = yield* makeNukoBackupModel(projections, engine.dispatch);
+  // nuko: wakes watching Bots once when a local worker's active run goes quiet.
+  const nukoWorkerStall = makeLocalWorkerStallWatcher({
+    bots,
+    projections,
+    threads: threadManagement,
+    homeEnvironmentId: Option.match(serverEnvironment, {
+      onNone: () => Effect.succeed(EnvironmentId.make("local")),
+      onSome: (env) => env.getEnvironmentId,
+    }),
+    ...(Option.isSome(commandOutput) ? { commandOutput: commandOutput.value } : {}),
+    ...(Option.isSome(nukoOpenWork) ? { openWork: nukoOpenWork.value } : {}),
+    ...(Option.isSome(sql) ? { sql: sql.value } : {}),
+  });
 
   const applyWorkerEnd = (event: Parameters<typeof bots.handleMilestone>[0]) =>
     nukoOpenWorkOn((openWork) => openWork.onMilestone(event)).pipe(
@@ -176,6 +197,7 @@ const make = Effect.gen(function* () {
       Effect.forever(
         Effect.sleep(BotService.WORKER_END_RETRY_AFTER_MS).pipe(
           Effect.andThen(bots.recoverWorkerEnds(applyWorkerEnd, "stale")),
+          Effect.andThen(nukoWorkerStall.check()), // nuko:
         ),
       ),
     );
