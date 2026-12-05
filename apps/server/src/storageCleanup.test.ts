@@ -919,15 +919,26 @@ describe("checkpoint ref cleanup", () => {
         const { service, repo, addThread, listRefs } = yield* checkpointCleanupFixture();
         const git = yield* GitVcsDriver.GitVcsDriver;
         const prefix = (yield* addThread("many-checkpoints", { deleted: true }))[0]!.slice(0, -1);
-        yield* git.execute({
-          operation: "cleanup-test.seed-checkpoints",
-          cwd: repo,
-          args: ["update-ref", "--stdin"],
-          stdin: Array.from(
-            { length: 12_283 },
-            (_, ordinal) => `update ${prefix}${ordinal} HEAD\n`,
-          ).join(""),
-        });
+        const total = 12_283;
+        const batchSize = 1_000;
+        // Keep an oversized listing without retaining thousands of loose refs at a time.
+        for (let offset = 0; offset < total; offset += batchSize) {
+          yield* git.execute({
+            operation: "cleanup-test.seed-checkpoints",
+            cwd: repo,
+            args: ["-c", "core.logAllRefUpdates=false", "update-ref", "--stdin"],
+            stdin: Array.from(
+              { length: Math.min(batchSize, total - offset) },
+              (_, ordinal) => `update ${prefix}${offset + ordinal} HEAD\n`,
+            ).join(""),
+          });
+          yield* git.execute({
+            operation: "cleanup-test.pack-checkpoints",
+            cwd: repo,
+            args: ["pack-refs", "--all"],
+          });
+        }
+        expect((yield* listRefs()).filter((ref) => ref.startsWith(prefix))).toHaveLength(total);
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
