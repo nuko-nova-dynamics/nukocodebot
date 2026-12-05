@@ -44,6 +44,10 @@ export function formatWithUntil(text: string, until?: string | undefined): strin
 const STATUS =
   /\b(?:is|are|was|were) (?:still |now |currently )?(?:(?:running|in progress|in flight|underway|ongoing|starting|being \w+)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|(?:pending|queued)(?=\s*(?:$|[.,;:!)]|(?:for|since|until)\b))|waiting(?=\s*(?:$|[.,;:!)]|(?:on|for|since|until)\b)))/iu;
 
+// Keep Spanish recognition to atomic progress reports, not embedded quotes or conditionals.
+const SPANISH_PROGRESS =
+  /^(?:la (?:migración|transferencia) (?:sigue|está)|estado de la (?:migración|transferencia):) en curso\.?$/iu;
+
 // Words that change no fact. "on" is not one: "on" and "off" are two states.
 const FILLER = new Set(
   "a an the is are was were be been of to in at for still now currently also just that this it its".split(
@@ -151,8 +155,10 @@ export interface StalenessFact {
   readonly expiresAtMs?: number | null | undefined;
 }
 
-const isStatusLine = (text: string): boolean =>
-  STATUS.test(text.replace(DATE_SUFFIX, "").replace(UNTIL_SUFFIX, ""));
+const isStatusLine = (text: string): boolean => {
+  const body = text.replace(DATE_SUFFIX, "").replace(UNTIL_SUFFIX, "");
+  return STATUS.test(body) || SPANISH_PROGRESS.test(body.trim());
+};
 
 const effectiveUntil = (fact: StalenessFact): number | undefined =>
   fact.expiresAtMs === null ? undefined : (fact.expiresAtMs ?? expiryFromText(fact.text));
