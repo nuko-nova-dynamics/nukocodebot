@@ -8,6 +8,9 @@ export class MemoryServiceUnreachable extends Schema.TaggedError<MemoryServiceUn
   {},
 ) {}
 
+/** Only an opted-in, observed HTTP status can produce this local (non-JSON) value. */
+export const MEMORY_HTTP_503 = Symbol("Memory service explicitly returned HTTP 503");
+
 /**
  * Sends a JSON request to a memory service and returns the JSON body of a 2xx response.
  * `emptyOn404` stands in for the body of a 404. A GET or DELETE sends no body.
@@ -18,6 +21,7 @@ export const sendJson = Effect.fn("NukoMemory.sendJson")(function* (request: {
   readonly body: object;
   readonly timeoutMs: number;
   readonly emptyOn404?: unknown;
+  readonly report503?: true;
   readonly method?: "POST" | "PATCH" | "GET" | "DELETE";
 }) {
   const method = request.method ?? "POST";
@@ -33,7 +37,9 @@ export const sendJson = Effect.fn("NukoMemory.sendJson")(function* (request: {
     Effect.flatMap((response) =>
       request.emptyOn404 !== undefined && response.status === 404
         ? Effect.succeed<unknown>(request.emptyOn404)
-        : HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json)),
+        : request.report503 === true && response.status === 503
+          ? Effect.succeed<unknown>(MEMORY_HTTP_503)
+          : HttpClientResponse.filterStatusOk(response).pipe(Effect.flatMap((ok) => ok.json)),
     ),
     Effect.scoped,
     Effect.provide(FetchHttpClient.layer),

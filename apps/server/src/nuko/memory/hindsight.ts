@@ -19,7 +19,7 @@ import {
   type RetireResult,
   withinDeadline,
 } from "./engines.ts";
-import { sendJson } from "./http.ts";
+import { MEMORY_HTTP_503, sendJson } from "./http.ts";
 import { expiryForRecalledMemory } from "./expiries.ts";
 import {
   expiryFromText,
@@ -90,6 +90,7 @@ const post = (
   recall: boolean,
   body: object,
   timeoutMs: number,
+  report503?: true,
 ) =>
   sendJson({
     url: new URL(
@@ -99,6 +100,7 @@ const post = (
     key: config.key,
     body,
     timeoutMs,
+    ...(report503 === undefined ? {} : { report503 }),
     // A bank exists only after its first save; recalling from one that was never written is empty.
     ...(recall ? { emptyOn404: { results: [] } } : {}),
   }).pipe(Effect.mapError(() => new MemoryUnavailable()));
@@ -107,6 +109,7 @@ interface BankRecall {
   readonly bank: string;
   readonly matches: readonly Recalled[] | undefined;
   readonly sourceFacts: Readonly<Record<string, SourceFact>> | undefined;
+  readonly partial?: true;
 }
 
 const metadataUntil = (
@@ -197,7 +200,7 @@ const hasUnresolvedObservationSources = (response: typeof RecallResponse.Type): 
   );
 };
 
-/** Recalls each bank once under one deadline; a bank that fails or is late has no matches. */
+/** Recalls under one deadline; only an explicit raw-retry 503 may leave a partial result. */
 const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
   config: MemoryConfig,
   banks: readonly string[],
@@ -222,7 +225,7 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
           recallBody(query, maxTokens),
           timeoutMs,
         ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
-        if (!hasUnresolvedObservationSources(response)) return response;
+        if (!hasUnresolvedObservationSources(response)) return { ...response, partial: false };
         // Source-fact provenance was truncated or missing: fall back to raw facts only so expired
         // observations cannot surface as current without their source expiries.
         const remaining = yield* timeLeft;
@@ -239,10 +242,27 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
             prefer_observations: false,
           },
           remaining,
-        ).pipe(Effect.filterOrFail(isRecallResponse, () => new MemoryUnavailable()));
+          true,
+        ).pipe(
+          Effect.filterOrFail(
+            (value): value is typeof MEMORY_HTTP_503 | typeof RecallResponse.Type =>
+              value === MEMORY_HTTP_503 || isRecallResponse(value),
+            () => new MemoryUnavailable(),
+          ),
+        );
+        if (fallback === MEMORY_HTTP_503) {
+          const results = response.results.filter(
+            (match) =>
+              (match.type === "world" || match.type === "experience") &&
+              (match.source_fact_ids == null || match.source_fact_ids.length === 0),
+          );
+          if (results.length === 0) return yield* new MemoryUnavailable();
+          return { results, source_facts: undefined, partial: true };
+        }
         return {
           ...fallback,
           results: fallback.results.filter((match) => match.type !== "observation"),
+          partial: false,
         };
       }),
     budget,
@@ -253,6 +273,7 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
       bank,
       matches: response?.results,
       sourceFacts: response?.source_facts ?? undefined,
+      ...(response?.partial === true ? { partial: true } : {}),
     };
   });
 });
@@ -308,7 +329,9 @@ export const recallBanks = Effect.fn("Hindsight.recallBanks")(function* (
           .map(({ text }) => ({ bank, text }));
       }),
     ),
-    unavailableBanks: results.flatMap(({ bank, matches }) => (matches === undefined ? [bank] : [])),
+    unavailableBanks: results.flatMap(({ bank, matches, partial }) =>
+      matches === undefined || partial ? [bank] : [],
+    ),
   } satisfies RecallResult;
 });
 
@@ -495,13 +518,14 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
     const now = yield* Clock.currentTimeMillis;
     const groups: MemoryMatch[][] = [];
     const unavailable: string[] = [];
-    for (const { bank, matches, sourceFacts } of results) {
+    for (const { bank, matches, sourceFacts, partial } of results) {
       const label = labeled.get(bank);
       if (label === undefined) continue;
       if (matches === undefined) {
         unavailable.push(`hindsight: ${bank}`);
         continue;
       }
+      if (partial) unavailable.push(`hindsight: ${bank} (partial raw)`);
       groups.push(
         matches.map((match) => {
           const resolvedExpiry = resolveMatchExpiry(match, sourceFacts, {
@@ -530,7 +554,7 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
         }),
       );
     }
-    return { groups, unavailable, down: unavailable.length === labeled.size };
+    return { groups, unavailable, down: groups.length === 0 };
   });
 
   /**

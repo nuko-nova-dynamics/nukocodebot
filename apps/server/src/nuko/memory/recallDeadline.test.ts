@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { MessageId, ThreadId } from "@t3tools/contracts";
 import { it, expect } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -6,7 +6,9 @@ import * as Fiber from "effect/Fiber";
 import { FetchHttpClient } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
 
-import { hindsightEngine } from "./hindsight.ts";
+import { hindsightEngine, recallBanks } from "./hindsight.ts";
+import { makeTurnMemory } from "./turnMemory.ts";
+import { MISSED, OUTAGE_NOTICE } from "./turnRecallFrame.ts";
 
 const bot = ThreadId.make("fixture-deadline-bot");
 const engine = hindsightEngine({
@@ -162,4 +164,186 @@ it.effect(
         expect.objectContaining({ prefer_observations: false, types: ["world", "experience"] }),
       ]);
     }),
+);
+
+it.effect.each([
+  "transient 503",
+  "standby transient 503",
+  "deadline",
+  "success",
+  "no typed raw fact",
+  "denied",
+  "forbidden",
+  "not found",
+  "malformed",
+  "status-shaped transport error",
+  "first request failed",
+] as const)("handles partial first Hindsight response: %s", (scenario) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-12-04T16:00:00.000Z"));
+    const url = new URL("https://hindsight-partial-fixture.invalid/");
+    const started = "Cabinet stores the current measuring tapes.";
+    const updated = "The latest measuring tapes are in the tool drawer.";
+    const unproven = { id: "unproven", text: "Unproven composite finding.", type: "observation" };
+    const unknown = { id: "unknown", text: "Unclassified record from the first response." };
+    const derived = {
+      ...fact("derived", "Unresolved source for a typed first-response item."),
+      source_fact_ids: ["missing-source"],
+    };
+    const ended = {
+      ...fact("ended", "An old drawer arrangement with expired supporting evidence."),
+      metadata: { nuko_until: "2026-12-01" },
+    };
+    const retryStarted = Promise.withResolvers<void>();
+    const requests: unknown[] = [];
+    let abortedRetries = 0;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (
+        request.method !== "POST" ||
+        request.url !== new URL("v1/default/banks/own/memories/recall", url).href
+      )
+        throw new Error("Unexpected fixture Hindsight request");
+      const body: unknown = await request.json();
+      requests.push(body);
+      if (typeof body !== "object" || body === null || !("prefer_observations" in body))
+        throw new Error("Unexpected fixture Hindsight request body");
+      if (body.prefer_observations === true) {
+        if (scenario === "first request failed") return new Response(null, { status: 503 });
+        const typed = {
+          ...fact("initial", started),
+          type:
+            scenario === "deadline" || scenario === "standby transient 503"
+              ? "experience"
+              : "world",
+        };
+        return Response.json({
+          results:
+            scenario === "no typed raw fact"
+              ? [unproven, unknown, derived]
+              : [unproven, unknown, derived, ended, typed],
+        });
+      }
+      if (scenario === "deadline")
+        return new Promise<Response>((_resolve, reject) => {
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              abortedRetries += 1;
+              reject(new Error("Synthetic raw retry cancelled"));
+            },
+            { once: true },
+          );
+          retryStarted.resolve();
+        });
+      if (scenario === "success")
+        return Response.json({ results: [fact("updated", updated), unproven] });
+      if (scenario === "malformed") return Response.json({ results: "not a recalled item list" });
+      if (scenario === "status-shaped transport error")
+        throw Object.assign(new Error("Synthetic transport error"), { status: 503 });
+      return new Response(null, {
+        status:
+          scenario === "denied"
+            ? 401
+            : scenario === "forbidden"
+              ? 403
+              : scenario === "not found"
+                ? 404
+                : 503,
+      });
+    };
+    const expectedRequests = [
+      expect.objectContaining({ prefer_observations: true }),
+      ...(scenario === "first request failed"
+        ? []
+        : [
+            expect.objectContaining({ prefer_observations: false, types: ["world", "experience"] }),
+          ]),
+    ];
+    const hindsight = {
+      url,
+      bots: new Map([[bot, { own: "own" }]]),
+      reservedBanks: new Set(["own"]),
+      validBanks: true,
+    };
+    const query = "Where do we keep the measuring tapes?";
+    if (scenario === "standby transient 503") {
+      const result = yield* recallBanks(hindsight, ["own"], query, 250, 3_000, { bot }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      );
+      expect(requests).toEqual(expectedRequests);
+      expect(result).toEqual({
+        matches: [{ bank: "own", text: started }],
+        unavailableBanks: ["own"],
+      });
+      return;
+    }
+    const turnMemory = makeTurnMemory({ hindsight }, { background: () => Effect.void });
+    const wake = scenario === "transient 503";
+    const turn = turnMemory(
+      bot,
+      {
+        id: MessageId.make("fixture-hindsight-partial-turn"),
+        role: "user",
+        text: query,
+        runId: null,
+        streaming: false,
+        createdBy: wake ? "agent" : "user",
+        creationSource: wake ? "server" : "web",
+        ...(wake
+          ? {
+              notification: {
+                source: { kind: "system" },
+                outcome: "completed",
+                summary: "Fixture",
+              },
+            }
+          : {}),
+      },
+      [],
+      "Prompt",
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+    const startedAt = yield* Clock.currentTimeMillis;
+    const pending = yield* turn.pipe(Effect.forkChild);
+    if (scenario === "deadline") {
+      yield* Effect.promise(() => retryStarted.promise);
+      yield* TestClock.adjust("3 seconds");
+    }
+    const prompt = yield* Fiber.join(pending);
+    const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
+    // Recovery is restricted to an explicitly observed 503. A stalled retry is still unavailable.
+    const partial = scenario === "transient 503";
+    const fullyUnavailable = !partial && scenario !== "success" && scenario !== "not found";
+    expect(requests).toEqual(expectedRequests);
+    expect({ elapsed, abortedRetries }).toEqual(
+      scenario === "deadline"
+        ? { elapsed: 3_000, abortedRetries: 1 }
+        : { elapsed: 0, abortedRetries: 0 },
+    );
+    expect({
+      originalRaw: prompt.includes(JSON.stringify(started)),
+      fallbackRaw: prompt.includes(JSON.stringify(updated)),
+      unproven: prompt.includes(unproven.text),
+      unclassified: prompt.includes(unknown.text),
+      derived: prompt.includes(derived.text),
+      expired: prompt.includes(ended.text),
+      unavailableBank: prompt.includes(MISSED + "hindsight: own (partial raw)"),
+      allDown: prompt.endsWith(OUTAGE_NOTICE),
+    }).toEqual({
+      originalRaw: partial,
+      fallbackRaw: scenario === "success",
+      unproven: false,
+      unclassified: false,
+      derived: false,
+      expired: false,
+      unavailableBank: partial,
+      allDown: fullyUnavailable,
+    });
+    if (wake) {
+      // Partial answers name the unavailable bank and should never seed a healthy wake cache.
+      expect(yield* turn).toBe(prompt);
+      expect(requests).toEqual([...expectedRequests, ...expectedRequests]);
+    }
+    if (scenario === "not found") expect(prompt).toBe("Prompt");
+  }),
 );
