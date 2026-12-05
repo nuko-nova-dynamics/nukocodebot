@@ -16,6 +16,7 @@ import { HISTORY_SEARCH_MAX_CHARS, searchBotHistory } from "./HistorySearchServi
 import {
   legacyExclusions,
   legacyMessageId,
+  legacyRecoveries,
   legacyTypedText,
   seedLegacyAnswer,
 } from "./legacyAnswerTestkit.ts";
@@ -649,23 +650,25 @@ it.effect("legacy card exclusions never credit an unconsumed or Bot-authored ans
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("legacy card history finds only the typed words of a consumed first answer", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* seedThread(sql, { threadId: botA, isBot: true });
-    yield* seedLegacyAnswer(sql, botA, "taken");
-    const search = (query: string) =>
-      searchBotHistory(sql, { botThreadId: botA, role: "julio", query });
-    // ASCII words use FTS; short tokens use the separate scoped keyset scan.
-    assert.deepStrictEqual((yield* search("Cobalt instrument")).hits, []);
-    assert.deepStrictEqual((yield* search("Co")).hits, []);
-    for (const query of ["Violet", "Vi"]) {
+// ASCII words use FTS; short tokens use the separate scoped keyset scan.
+it.effect.each([
+  ["Violet", "Cobalt instrument"],
+  ["Vi", "Co"],
+] as const)(
+  "legacy card history finds only the typed words of a consumed first answer (%s)",
+  ([query, questionText]) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedThread(sql, { threadId: botA, isBot: true });
+      for (const kind of legacyRecoveries) yield* seedLegacyAnswer(sql, botA, kind);
+      const search = (query: string) =>
+        searchBotHistory(sql, { botThreadId: botA, role: "julio", query });
+      assert.deepStrictEqual((yield* search(questionText)).hits, []);
       const result = yield* search(query);
       assert.deepStrictEqual(
-        result.hits.map(({ messageId, snippet }) => [messageId, snippet]),
-        [[legacyMessageId("taken"), legacyTypedText("taken")]],
+        result.hits.map(({ messageId, snippet }) => [messageId, snippet]).sort(),
+        legacyRecoveries.map((kind) => [legacyMessageId(kind), legacyTypedText(kind)]).sort(),
         query,
       );
-    }
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

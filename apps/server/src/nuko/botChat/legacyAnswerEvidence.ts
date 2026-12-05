@@ -32,6 +32,22 @@ interface EvidenceRow {
   readonly run_id: string;
 }
 
+function matchesHistoricalTypedEnvelope(question: string, typed: string, envelope: string) {
+  const matches = (lineBreaks: RegExp) => {
+    const quoted = question
+      .split(lineBreaks)
+      .map((line) => `> ${line}`.trimEnd())
+      .join("\n");
+    return envelope === `${quoted}\n\n${typed}`;
+  };
+  // Both writers preceded delivery records: 8de78390 split CR/LF; 5fe1df97 also
+  // split Unicode separators. Match an exact envelope, never approximate a quote.
+  return (
+    matches(/\r\n|[\r\n]/u) ||
+    (/[\u0085\u2028\u2029]/u.test(question) && matches(/\r\n|[\r\n\u0085\u2028\u2029]/u))
+  );
+}
+
 // Only a same-Bot completed run's original prompt can attest a legacy answer.
 // Return the typed owner text, never the quoted question or a Bot-authored option label.
 export const readLegacyTypedAnswers = Effect.fn("Nuko.readLegacyTypedAnswers")(function* (
@@ -100,13 +116,9 @@ export const readLegacyTypedAnswers = Effect.fn("Nuko.readLegacyTypedAnswers")(f
       continue;
     }
     const typed = decodedAnswer.value.text.trim();
-    // The original formatter (8de78390) split CR/LF, not the additional Unicode separators
-    // normalized by newer servers. Check exact bytes, never approximate the answer from prose.
-    const quoted = row.question
-      .split(/\r\n|\r|\n/u)
-      .map((line) => `> ${line}`.trimEnd())
-      .join("\n");
-    if (typed !== "" && message.text === `${quoted}\n\n${typed}`) answers.set(messageId, typed);
+    if (typed !== "" && matchesHistoricalTypedEnvelope(row.question, typed, message.text)) {
+      answers.set(messageId, typed);
+    }
   }
   return answers;
 });

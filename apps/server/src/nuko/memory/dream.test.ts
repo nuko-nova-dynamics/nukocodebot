@@ -54,7 +54,12 @@ import {
   verifyDreamReply,
 } from "./dream.ts";
 
-import { legacyExclusions, legacyTypedText, seedLegacyAnswer } from "./legacyAnswerTestkit.ts";
+import {
+  legacyExclusions,
+  legacyRecoveries,
+  legacyTypedText,
+  seedLegacyAnswer,
+} from "./legacyAnswerTestkit.ts";
 
 const claudeModel: ModelSelection = {
   instanceId: ProviderInstanceId.make("claude"),
@@ -540,7 +545,7 @@ describe("nightly dream routine", () => {
         });
       }
       for (const kind of legacyExclusions) yield* seedLegacyAnswer(sql, botId, kind);
-      yield* seedLegacyAnswer(sql, botId, "taken");
+      for (const kind of legacyRecoveries) yield* seedLegacyAnswer(sql, botId, kind);
       yield* scheduled.runNow({ id: created.task.id });
       assert.lengthOf(world.launched, 1);
       const launch = world.launched[0]!;
@@ -556,11 +561,14 @@ describe("nightly dream routine", () => {
         assert.notInclude(prompt, forbidden);
         assert.isFalse(owners.some((text) => text.includes(forbidden)));
       }
-      const taken = legacyTypedText("taken");
-      assert.deepStrictEqual(
-        { inPrompt: prompt.includes(`Julio: ${taken}`), inOwnerSnapshot: owners.includes(taken) },
-        { inPrompt: true, inOwnerSnapshot: true },
-      );
+      for (const kind of legacyRecoveries) {
+        const taken = legacyTypedText(kind);
+        assert.deepStrictEqual(
+          { inPrompt: prompt.includes(`Julio: ${taken}`), inOwnerSnapshot: owners.includes(taken) },
+          { inPrompt: true, inOwnerSnapshot: true },
+          kind,
+        );
+      }
     }).pipe(Effect.provide(dreamTestLayer(world)));
   });
 

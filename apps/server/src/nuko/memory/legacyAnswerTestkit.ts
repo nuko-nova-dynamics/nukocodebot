@@ -17,13 +17,15 @@ export const legacyExclusions = [
   "server-authored",
   "server-source",
   "mismatched-text",
+  "mixed-envelope",
 ] as const;
+export const legacyRecoveries = ["taken", "taken-old-lines", "taken-later-lines"] as const;
 
-type Case = "taken" | (typeof legacyExclusions)[number];
+type Case = (typeof legacyRecoveries)[number] | (typeof legacyExclusions)[number];
 export const legacyTypedText = (kind: Case) => `Violet sample ${kind}.`;
 export const legacyMessageId = (kind: Case) => `nuko-question-answer:q-legacy-${kind}`;
 
-/** Persist the original (8de78390) envelope, not today's answer formatter or delivery flags. */
+/** Persist either pre-delivery envelope, not today's answer formatter or delivery flags. */
 export const seedLegacyAnswer = Effect.fn("seedLegacyAnswer")(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
@@ -41,12 +43,20 @@ export const seedLegacyAnswer = Effect.fn("seedLegacyAnswer")(function* (
   const stored = option
     ? { option: 0 }
     : { text: kind === "mismatched-text" ? "A different answer." : reply };
-  const question = "Cobalt instrument?\nWhich setting?";
-  const text = `> Cobalt instrument?\n> Which setting?\n\n${option ? "A. " : ""}${reply}`;
+  const unicodeQuestion = "Cobalt instrument?\u0085Low?\u2028Medium?\u2029Which setting?";
+  const unusual = kind.endsWith("-lines") || kind === "mixed-envelope";
+  const question = unusual ? unicodeQuestion : "Cobalt instrument?\nWhich setting?";
+  let quoted = "> Cobalt instrument?\n> Which setting?";
+  if (kind === "taken-old-lines") quoted = `> ${unicodeQuestion}`;
+  if (kind === "taken-later-lines")
+    quoted = "> Cobalt instrument?\n> Low?\n> Medium?\n> Which setting?";
+  if (kind === "mixed-envelope")
+    quoted = "> Cobalt instrument?\n> Low?\u2028Medium?\n> Which setting?";
+  const text = `${quoted}\n\n${option ? "A. " : ""}${reply}`;
   const runId = `run-${questionId}`;
   const status =
     kind === "queued" || kind === "failed" || kind === "cancelled" ? kind : "completed";
-  const ordinal = kind === "taken" ? 1 : legacyExclusions.indexOf(kind) + 2;
+  const ordinal = [...legacyRecoveries, ...legacyExclusions].indexOf(kind) + 1;
   const runThread = kind === "wrong-thread" ? "bot-other-legacy" : threadId;
   const userMessageId = kind === "wrong-prompt" ? "unrelated-prompt" : id;
   yield* sql`
