@@ -17,7 +17,7 @@ const SPANISH_HYPOTHETICAL =
 const SPANISH_LEADING_IF = /(?:^|[.!;:\n]\s*)[Ss]i[ \t]+[^,;:\n]+[,:]/u;
 const LOCATION_PATTERN =
   /https?:\/\/[^\s<>[\]()]+|(?:~\/|\.\.?\/|(?<![\p{L}\p{N}_-])\/[\p{L}\p{N}_.]|[A-Za-z]:\\)[^\s<>[\](),;]*|(?<![\p{L}\p{N}_/@:-])(?:[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+)*\/[\p{L}\p{N}_-]+\.[A-Za-z0-9]{1,8}|[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+){2,})/gu;
-const NUMBER_PATTERN = /(?:(?<![\p{L}\p{N}_])-)?\p{N}+(?:[.,:/-]\p{N}+)*%?/gu;
+const NUMBER_PATTERN = /(?:(?<![\p{L}\p{N}_])[-−])?\p{N}+(?:[.,:/-]\p{N}+)*%?/gu;
 const NEGATIVE_TOOL_CLAIM =
   /\b(?:tool|mcp|server|plugin|integration|connector)\b.{0,40}\b(?:unavailable|missing|failed|broken|offline|disabled|cannot\s+access|no\s+access|not\s+configured|permission\s+denied)\b|\b(?:cannot|can't|unable\s+to|does\s+not\s+have|lacks?)\s+(?:access|permission|connect|reach|call|run)\b.{0,40}\b(?:tool|mcp|api|server|github|behest|calendar|mail|browser)\b/iu;
 
@@ -163,9 +163,13 @@ export function verifyDreamClaim(input: {
     [NUMBER_PATTERN, false],
     [LOCATION_PATTERN, true],
   ] as const) {
-    const allowed = new Set(extractTokens(combinedEvidence, pattern, preserveCase));
+    const comparisonKey = (token: string) =>
+      pattern === NUMBER_PATTERN ? token.replace(/^−/u, "-") : token;
+    const allowed = new Set(
+      extractTokens(combinedEvidence, pattern, preserveCase).map(comparisonKey),
+    );
     for (const token of extractTokens(text, pattern, preserveCase)) {
-      if (!allowed.has(token)) {
+      if (!allowed.has(comparisonKey(token))) {
         return {
           ok: false,
           reason: `Detail "${token}" does not appear in the cited owner quotes.`,

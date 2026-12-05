@@ -1707,3 +1707,61 @@ describe("nightly dream snapshot", () => {
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });
+
+it.effect.each([false, true])(
+  "checks grounded Dream numeric polarity at settlement: supported proposal also present=%s",
+  (mixed) => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const routines = yield* RoutineService.RoutineService;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const taskId = yield* startDreamRoutine;
+      const evidence = "The capacity change is −20%.";
+      for (const [index, text] of [
+        evidence,
+        "Keep the fixture notes concise.",
+        "Save the sample in the shared folder.",
+      ].entries()) {
+        yield* insertProjectionMessage(sql, {
+          id: `sign-owner-${index}`,
+          threadId: botId,
+          role: "user",
+          text,
+          createdAt: `2026-12-03T10:0${index}:00.000Z`,
+        });
+      }
+      yield* scheduled.runNow({ id: taskId });
+      assert.lengthOf(world.launched, 1);
+      const launch = world.launched[0]!;
+      assert.deepEqual((yield* findDreamRun(sql, launch.commandId))?.ownerMessages[0], evidence);
+
+      const falseClaim = "Capacity change is 20%.";
+      const supportedClaim = "Capacity change is -20%.";
+      const threadId = launch.threadId!;
+      const run = world.finishRun(
+        threadId,
+        "completed",
+        JSON.stringify({
+          learned: (mixed ? [falseClaim, supportedClaim] : [falseClaim]).map((text) => ({
+            text,
+            from: [1],
+            evidence: [evidence],
+          })),
+        }),
+      );
+      yield* routines.handleRunSettled({ threadId, runId: run.id, outcome: "completed" });
+      const prefix = "- Cites [1] | Unverified proposal: ";
+      const proposals = world.sent.flatMap(({ text }) =>
+        text
+          .split("\n")
+          .flatMap((line) => (line.startsWith(prefix) ? [line.slice(prefix.length)] : [])),
+      );
+      assert.deepEqual(
+        { wakes: world.sent.length, proposals },
+        mixed ? { wakes: 1, proposals: [supportedClaim] } : { wakes: 0, proposals: [] },
+      );
+    }).pipe(Effect.provide(dreamTestLayer(world)));
+  },
+);

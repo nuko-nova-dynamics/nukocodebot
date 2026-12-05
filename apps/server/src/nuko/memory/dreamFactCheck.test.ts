@@ -211,6 +211,28 @@ describe("dreamFactCheck", () => {
     ).toBe(false);
   });
 
+  it.each([
+    ["negative cannot become unsigned", "Capacity is −20%.", "Capacity is 20%.", false],
+    ["unsigned cannot become negative", "Capacity is 20%.", "Capacity is −20%.", false],
+    ["math minus supports ASCII negative", "Capacity is −20%.", "Capacity is -20%.", true],
+    ["ASCII minus supports math negative", "Capacity is -20%.", "Capacity is −20%.", true],
+    ["ASCII sign remains distinct", "Capacity is -20%.", "Capacity is 20%.", false],
+    ["ordinary positive survives", "Capacity is 20%.", "Capacity is 20%.", true],
+    ["hyphenated range survives", "Range is 10-20%.", "Range is 10-20%.", true],
+    ["range is not a signed value", "Range is 10-20%.", "Capacity is −20%.", false],
+    [
+      "hyphenated URL survives",
+      "Use https://example.test/ops-20.",
+      "Use https://example.test/ops-20.",
+      true,
+    ],
+    ["path punctuation stays exact", "Use /ops/build-20.md.", "Use /ops/build−20.md.", false],
+  ] as const)("checks grounded Dream numeric polarity: %s", (_case, evidence, text, expected) => {
+    expect(
+      verifyDreamClaim({ text, evidence: [evidence], from: [1], ownerMessages: [evidence] }).ok,
+    ).toBe(expected);
+  });
+
   it("refuses shared memory auto-writes, secrets, and negative tool hoarding claims", () => {
     expect(
       verifyDreamClaim({
