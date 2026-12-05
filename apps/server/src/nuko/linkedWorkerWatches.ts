@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as BotService from "../bots/BotService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -40,6 +41,11 @@ import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { workerResumed, workerStillWorking } from "./openWork/stillWorking.ts";
 import {
+  LINKED_CANCEL_AUDIT_DRAIN,
+  makeLinkedCancelAudit,
+  type SuppressedLinkedCancel,
+} from "./linkedCancelAudit.ts";
+import {
   ACTIVE_RUN_STATUSES,
   formatWorkerStallDetail,
   makeWorkerStallTracker,
@@ -60,6 +66,11 @@ export const LINKED_WORKER_WATCH_INTERVAL = "5 seconds";
 /** Restart recovery continues a cancelled run about 25 s after the restart; this covers it. */
 const LINKED_CANCEL_GRACE_MS = 90_000;
 
+class LinkedCancelAuditOfferError extends Schema.TaggedError<LinkedCancelAuditOfferError>()(
+  "LinkedCancelAuditOfferError",
+  { cause: Schema.Defect() },
+) {}
+
 export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function* (
   forwarding: Pick<PeerForwarding.PeerForwarding["Service"], "readThread">,
   bots: Pick<BotService.BotService["Service"], "wakeLinkedWorker">,
@@ -75,6 +86,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   checked: { ordinal: number; pending?: boolean } = { ordinal: 0 },
   readWithCursor: ReturnType<typeof makeWorkerReplyCursor> = makeWorkerReplyCursor(),
   stallTracker?: WorkerStallTracker,
+  offerSuppressedCancels?: (batch: ReadonlyArray<SuppressedLinkedCancel>) => void,
 ) {
   const read = (afterPosition: number, checkReplies = false) =>
     forwarding.readThread(scope, target.environmentId, {
@@ -350,12 +362,35 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   } else if (stallTracker !== undefined) {
     stallTracker.clear(stallKey);
   }
+  const suppressedCancels: SuppressedLinkedCancel[] = [];
   for (const settled of terminal) {
     if (working !== undefined && settled.status === "completed" && (working || settled !== run))
       continue;
     // nuko: a run that stopped short with a later one after it is not news: the worker went on,
     // as restart recovery does with the runs a restart cancelled.
-    if (settled !== run && settled.status !== "completed" && settled.status !== "failed") continue;
+    if (settled !== run && settled.status !== "completed" && settled.status !== "failed") {
+      if (
+        offerSuppressedCancels !== undefined &&
+        settled.status === "cancelled" &&
+        settled.completedAt != null &&
+        run !== undefined &&
+        settled.runId !== run.runId &&
+        settled.ordinal < run.ordinal
+      ) {
+        const cancelledAtMs = Date.parse(settled.completedAt);
+        if (Number.isFinite(cancelledAtMs))
+          suppressedCancels.push({
+            botThreadId,
+            environmentId: target.environmentId,
+            threadId: target.threadId,
+            cancelledRunId: settled.runId,
+            replacementRunId: run.runId,
+            cancelledAtMs,
+            reason: "superseded_by_newer_observed_run",
+          });
+      }
+      continue;
+    }
     // nuko: the latest run cancelled just now may be continued by recovery; a later pass decides.
     if (
       settled === run &&
@@ -408,6 +443,11 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
   for (const entry of first.recentRuns) {
     if (entry.ordinal < firstUnsettled) checked.ordinal = Math.max(checked.ordinal, entry.ordinal);
   }
+  if (offerSuppressedCancels !== undefined && suppressedCancels.length > 0)
+    yield* Effect.try({
+      try: () => offerSuppressedCancels(suppressedCancels),
+      catch: (cause) => new LinkedCancelAuditOfferError({ cause }),
+    }).pipe(Effect.ignore);
   return page.nextPosition ?? afterPosition;
 });
 
@@ -578,6 +618,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       const openWork = Option.getOrUndefined(yield* Effect.serviceOption(OpenWork.OpenWork));
       const random = yield* SecureRandom.SecureRandom;
       const moveSql = yield* workerMoveStore.pipe(Effect.orDie);
+      const cancelAudit = makeLinkedCancelAudit(moveSql);
       const launches = yield* linkedWorkerLaunches(forwarding, bots, links, openWork);
       // A Bot's answer to a thread on a linked machine that asked it. The plain forwarding, not the
       // launches' wrapper: an answer is not a task, so it opens no watch and no open work.
@@ -736,6 +777,7 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
                       checked,
                       readWithCursor,
                       stallTracker,
+                      cancelAudit.offer,
                     ).pipe(
                       Effect.tap(
                         Effect.fn("Nuko.recordLinkedWorkerRead")(function* (position) {
@@ -852,6 +894,9 @@ const withLinkedWorkerWatches = <E, R>(layer: Layer.Layer<PeerForwarding.PeerFor
       });
       yield* Effect.forever(
         Effect.andThen(Effect.sleep(LINKED_WORKER_WATCH_INTERVAL), refresh),
+      ).pipe(Effect.forkScoped);
+      yield* Effect.forever(
+        Effect.andThen(Effect.sleep(LINKED_CANCEL_AUDIT_DRAIN), cancelAudit.flush),
       ).pipe(Effect.forkScoped);
       // Its own loop, so reads of ended items never delay the watches above.
       if (openWork !== undefined) {

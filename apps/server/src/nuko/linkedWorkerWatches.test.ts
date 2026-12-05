@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as TestClock from "effect/testing/TestClock";
 import { assert, expect, it } from "@effect/vitest";
+import { SqlClient } from "effect/sql/SqlClient";
 
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
@@ -24,6 +25,8 @@ import {
 } from "./linkedWorkerWatches.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { makeWorkerStallTracker, WORKER_STALL_THRESHOLD_MS } from "./workerStallWatch.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { makeLinkedCancelAudit, type SuppressedLinkedCancel } from "./linkedCancelAudit.ts";
 
 const botThreadId = ThreadId.make("bot");
 const target = { environmentId: EnvironmentId.make("remote"), threadId: ThreadId.make("worker") };
@@ -378,6 +381,130 @@ it.effect("a restart's cancelled runs wake nothing while recovery continues the 
       [true, [followed]],
     ]);
   }),
+);
+
+it.effect("observes only superseded cancellations without changing linked wakes or cursors", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient;
+    const audit = makeLinkedCancelAudit(sql);
+    const auditRows = sql<{ id: string }>`SELECT cancelled_run_id AS id
+      FROM nuko_linked_cancel_audit ORDER BY cancelled_run_id`;
+    const decisions = new Map<RunId, SuppressedLinkedCancel>();
+    const checked = { ordinal: 0 };
+    const stallTracker = makeWorkerStallTracker();
+    const wakes: BotWake[] = [];
+    const reads: Array<readonly [number | undefined, number | undefined]> = [];
+    let position = 0;
+    let watchExists = true;
+    const follow = (snapshot: OrchestratorMcpThreadReadResult, nextPosition: number) =>
+      Effect.gen(function* () {
+        expect(watchExists).toBe(true);
+        position = yield* followLinkedWorker(
+          {
+            readThread: (_scope, _peer, input) => {
+              reads.push([input.afterPosition, input.nukoWatchAfter]);
+              return Effect.succeed({ ...snapshot, nextPosition });
+            },
+          },
+          {
+            wakeLinkedWorker: (wake) =>
+              Effect.sync(() => {
+                wakes.push(wake);
+                if (wake.ends.length > 0) watchExists = false;
+              }),
+          },
+          scope,
+          botThreadId,
+          followed,
+          position,
+          undefined,
+          undefined,
+          checked,
+          undefined,
+          stallTracker,
+          (batch) => {
+            for (const decision of batch) decisions.set(decision.cancelledRunId, decision);
+            audit.offer(batch);
+          },
+        );
+      });
+    const at = "1970-01-01T00:00:00.000Z";
+    const cancelled2 = run("run-2", 2, "cancelled", at);
+    const earlier = run("run-1", 1, "completed", at);
+    const thread = { activeRunId: null, pendingBackgroundTasks: [] };
+    yield* follow(worker([cancelled2, earlier], { ...thread, latestRunId: "run-2" }), 11);
+    expect(decisions.size).toBe(0);
+    expect(wakes).toEqual([]);
+    expect(checked.ordinal).toBe(2);
+    yield* audit.flush;
+    expect(yield* auditRows).toEqual([]);
+    yield* sql`CREATE TRIGGER fixture_fail_cancel_audit BEFORE INSERT ON nuko_linked_cancel_audit
+      BEGIN SELECT RAISE(ABORT, 'fixture unavailable'); END`;
+
+    yield* TestClock.adjust("25 seconds");
+    const cancelled3 = run("run-3", 3, "cancelled", at);
+    const active = { ...run("run-4", 4, "running"), requestedAt: at, startedAt: at };
+    const continuing = worker([active, cancelled3, cancelled2, earlier], {
+      ...thread,
+      latestRunId: "run-4",
+      activeRunId: "run-4",
+    });
+    yield* follow(continuing, 22);
+    const duringRecovery = [...decisions.keys()];
+    yield* follow(continuing, 22);
+    const afterSamePoll = [...decisions.keys()];
+    expect(wakes).toEqual([]);
+    expect(checked.ordinal).toBe(3);
+    yield* audit.flush;
+    expect(yield* auditRows).toEqual([]);
+
+    yield* follow(
+      worker([run("run-4", 4, "completed", at), cancelled3, cancelled2, earlier], {
+        ...thread,
+        latestRunId: "run-4",
+      }),
+      33,
+    );
+    expect(wakes.map(({ key, ends, notification }) => [key, ends, notification.outcome])).toEqual([
+      [
+        JSON.stringify([target.environmentId, target.threadId, botThreadId, "run:run-4"]),
+        [followed],
+        "completed",
+      ],
+    ]);
+    expect(reads).toEqual([
+      [0, 0],
+      [11, 2],
+      [22, 3],
+      [22, 3],
+    ]);
+    expect([position, checked.ordinal]).toEqual([33, 4]);
+    expect(watchExists).toBe(false);
+    expect([duringRecovery, afterSamePoll]).toEqual([
+      ["run-2", "run-3"],
+      ["run-2", "run-3"],
+    ]);
+    expect([...decisions.values()]).toEqual(
+      ["run-2", "run-3"].map((cancelledRunId) => ({
+        botThreadId,
+        ...target,
+        cancelledRunId,
+        replacementRunId: "run-4",
+        cancelledAtMs: 0,
+        reason: "superseded_by_newer_observed_run",
+      })),
+    );
+    // The watch has ended. No retry can come from another peer read.
+    yield* audit.flush;
+    expect(yield* auditRows).toEqual([]);
+    yield* sql`DROP TRIGGER fixture_fail_cancel_audit`;
+    yield* audit.flush;
+    expect(yield* auditRows).toEqual([{ id: "run-2" }, { id: "run-3" }]);
+    audit.offer([...decisions.values()]);
+    yield* audit.flush;
+    expect(yield* auditRows).toEqual([{ id: "run-2" }, { id: "run-3" }]);
+    expect([reads.length, wakes.length, position, checked.ordinal]).toEqual([4, 1, 33, 4]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("follows restart recovery's run on a peer that does not report background work", () =>
