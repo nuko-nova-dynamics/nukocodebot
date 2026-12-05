@@ -21,6 +21,7 @@ import {
   run,
 } from "./maintenance.ts";
 import { mergeCatalog } from "./merge.ts";
+import { comparisonError } from "./test-baseline.ts";
 
 const catchUpScript = NodePath.join(import.meta.dirname, "catch-up.ts");
 
@@ -2007,3 +2008,42 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("a comparison Vitest cannot use names its side and each failed file", () => {
+  const repo = "/scratch/checkout-a";
+  const browser = "apps/web/src/Dialog.browser.test.tsx";
+  const error = comparisonError(
+    "upstream",
+    repo,
+    [browser, "packages/shared/src/shell.test.ts", "packages/shared/src/Net.test.ts"],
+    {
+      success: false,
+      numFailedTests: 0,
+      testResults: [
+        // A browser that cannot launch: the JSON report has the file with no message.
+        { name: `${repo}/${browser}`, status: "failed", message: "", assertionResults: [] },
+        {
+          name: `${repo}/packages/shared/src/shell.test.ts`,
+          status: "failed",
+          message: "Cannot find module './quote'",
+          assertionResults: [],
+        },
+      ],
+    },
+    `⎯⎯ Unhandled Errors ⎯⎯\nVitest caught 1 unhandled error during the test run.\nerror during close browserType.launch: Executable doesn't exist at ${repo}/chrome\n    at launch (${repo}/x.js:1:1)\nhttps://user:hunter2@example.com/x\n`,
+  );
+  NodeAssert.equal(
+    error.message,
+    "Vitest reported a suite or runner failure without comparable assertions on the upstream side: " +
+      `${browser} (failed with no failing tests); ` +
+      "packages/shared/src/shell.test.ts (failed with no failing tests: Cannot find module './quote'); " +
+      "packages/shared/src/Net.test.ts (returned no results); " +
+      "runner: error during close browserType.launch: Executable doesn't exist at <checkout>/chrome.",
+  );
+  const log = error.cause.commandLog;
+  NodeAssert.match(log, /^Vitest comparison on the upstream side:/);
+  NodeAssert.match(log, /Net\.test\.ts: returned no results/);
+  NodeAssert.match(log, /browserType\.launch: Executable doesn't exist at <checkout>\/chrome\n/);
+  NodeAssert.match(log, /https:\/\/\*\*\*@example\.com\/x$/);
+  NodeAssert.doesNotMatch(log, /hunter2|\/scratch\/checkout-a|at launch/);
+});

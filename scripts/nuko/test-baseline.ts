@@ -1,25 +1,34 @@
 // @effect-diagnostics nodeBuiltinImport:off - Standalone maintenance tooling.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { json, removeWorktree, run, toolchain, worktree } from "./maintenance.ts";
+import {
+  commandError,
+  json,
+  maskSecrets,
+  removeWorktree,
+  run,
+  toolchain,
+  worktree,
+} from "./maintenance.ts";
 
 const list = "upstream-test-failures.json";
 type Suite = {
   name: string;
+  status: string;
+  message?: string;
   assertionResults: Array<{ fullName: string; status: string; failureMessages: string[] }>;
 };
 type Report = { success: boolean; numFailedTests: number; testResults: Suite[] };
+type Side = "upstream" | "candidate";
 
-function failures(repo: string, files: string[], reportPath: string) {
+function failures(repo: string, files: string[], reportPath: string, side: Side) {
   const { env } = toolchain(repo);
-  const command = run(
-    repo,
-    "vp",
-    ["test", "run", ...files, "--reporter=json", "--outputFile", reportPath],
-    env,
-  );
+  const args = ["test", "run", ...files, "--reporter=json", "--outputFile", reportPath];
+  const command = run(repo, "vp", args, env);
   if (!NodeFS.existsSync(reportPath) || (command.status !== 0 && command.status !== 1)) {
-    throw new Error("Vitest did not produce a baseline comparison report.");
+    throw new Error(`Vitest did not produce a baseline comparison report on the ${side} side.`, {
+      cause: commandError(repo, "vp", args, command).cause,
+    });
   }
   const report = json<Report>(reportPath);
   const failures = new Map<string, string[]>();
@@ -27,7 +36,9 @@ function failures(repo: string, files: string[], reportPath: string) {
   for (const suite of report.testResults) {
     const file = NodePath.relative(repo, suite.name);
     if (!files.includes(file))
-      throw new Error("Vitest returned a test file outside the comparison list.");
+      throw new Error(
+        `Vitest returned a test file outside the comparison list on the ${side} side.`,
+      );
     const failed = suite.assertionResults
       .filter((test) => test.status === "failed")
       .map((test) =>
@@ -51,9 +62,75 @@ function failures(repo: string, files: string[], reportPath: string) {
     (command.status === 0) !== report.success ||
     (total === 0) !== report.success
   ) {
-    throw new Error("Vitest reported a suite or runner failure without comparable assertions.");
+    throw comparisonError(side, repo, files, report, command.stderr ?? "");
   }
   return failures;
+}
+
+/** Names each compared file that failed or returned no results, for the catch-up log. */
+export function comparisonError(
+  side: Side,
+  repo: string,
+  files: string[],
+  report: Report,
+  stderr: string,
+) {
+  const clean = (text: string, limit: number) => {
+    const plain = maskSecrets(
+      text
+        .replaceAll(repo, "<checkout>")
+        .replace(/^\s+at .+$/gm, "")
+        .replace(/\n{2,}/g, "\n")
+        .trim(),
+    );
+    return plain.length > limit ? `${plain.slice(0, limit)}…` : plain;
+  };
+  const suites = new Map(
+    report.testResults.map((suite) => [NodePath.relative(repo, suite.name), suite]),
+  );
+  const problems = files.flatMap((file) => {
+    const suite = suites.get(file);
+    if (!suite) return [{ file, what: "returned no results", detail: "" }];
+    if (suite.status === "passed") return [];
+    const failed = suite.assertionResults.filter((test) => test.status === "failed");
+    return [
+      {
+        file,
+        what:
+          failed.length === 0
+            ? `${suite.status} with no failing tests`
+            : `${failed.length} failing tests`,
+        detail: suite.message || failed[0]?.failureMessages.join("\n") || "",
+      },
+    ];
+  });
+  // Every file is named; only the first few carry error text, so the reason stays short.
+  const shown = problems.map(
+    ({ file, what, detail }, index) =>
+      `${file} (${what}${detail && index < 3 ? `: ${clean(detail, 200)}` : ""})`,
+  );
+  // Vitest's JSON report leaves out unhandled runner errors (a browser that cannot launch, say).
+  const runnerError = stderr.split("\n").find((line) => /error.*:/i.test(line));
+  if (runnerError && (problems.length === 0 || problems.some(({ detail }) => !detail)))
+    shown.push(`runner: ${clean(runnerError, 200)}`);
+  const runner = clean(stderr.split("\n").slice(-60).join("\n"), 4000);
+  return new Error(
+    `Vitest reported a suite or runner failure without comparable assertions on the ${side} side: ${
+      shown.length > 0 ? shown.join("; ") : "no file failed, so see the runner output in the log"
+    }.`,
+    {
+      cause: {
+        commandLog: [
+          `Vitest comparison on the ${side} side:`,
+          ...problems.map(
+            ({ file, what, detail }) =>
+              `${file}: ${what}${detail ? `\n${clean(detail, 2000)}` : ""}`,
+          ),
+          ...(runner ? ["stderr:", runner] : []),
+        ].join("\n"),
+      },
+    },
+  );
 }
 
 export function verifyBaseline(
@@ -74,11 +151,17 @@ export function verifyBaseline(
     const comparable = files.filter((file) => NodeFS.existsSync(NodePath.join(reference, file)));
     if (comparable.length === 0) return [];
     toolchain(reference).vp(["i", "--frozen-lockfile"]);
-    const upstream = failures(reference, comparable, NodePath.join(scratch, "upstream-tests.json"));
+    const upstream = failures(
+      reference,
+      comparable,
+      NodePath.join(scratch, "upstream-tests.json"),
+      "upstream",
+    );
     const proposed = failures(
       candidate,
       comparable,
       NodePath.join(scratch, "candidate-tests.json"),
+      "candidate",
     );
     const verified = comparable.filter((file) => {
       const failed = proposed.get(file) ?? [];
@@ -94,7 +177,8 @@ export function verifyBaseline(
     return verified;
   } finally {
     removeWorktree(repo, reference);
-    // Reports contain raw subprocess diagnostics and may contain credentials.
+    // Reports contain raw subprocess diagnostics and may contain credentials; a failed comparison
+    // leaves its masked summary in the log instead.
     for (const name of ["upstream-tests.json", "candidate-tests.json"]) {
       const file = NodePath.join(scratch, name);
       NodeFS.rmSync(file, { force: true });
