@@ -11,8 +11,23 @@ const original = "a".repeat(40);
 const candidate = "b".repeat(40);
 const noop = () => {};
 
-for (const mode of ["unpublished", "published", "observed-then-unreadable", "same-millisecond"]) {
+for (const mode of [
+  "unpublished",
+  "published",
+  "observed-then-unreadable",
+  "same-millisecond",
+  "restore-not-ready",
+  "restore-restart-fails",
+  "restore-unready-cleanup-fails",
+  "restore-unready-resume-fails",
+  "restored-with-cleanup-failure",
+]) {
   NodeTest.test(`rollback waits for its own runtime with candidate metadata ${mode}`, async (t) => {
+    const restoreUnready = mode === "restore-not-ready" || mode.startsWith("restore-unready-");
+    const restoreFailed = restoreUnready || mode === "restore-restart-fails";
+    const removalFails =
+      mode === "restore-unready-cleanup-fails" || mode === "restored-with-cleanup-failure";
+    const resumeFails = mode === "restore-unready-resume-fails";
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-rollback-readiness-"));
     t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
     NodeFS.mkdirSync(NodePath.join(root, "userdata"));
@@ -34,8 +49,14 @@ for (const mode of ["unpublished", "published", "observed-then-unreadable", "sam
     maintenance.pointLink(current, NodePath.join(root, "builds", original), true);
     writeRuntime(1);
     const candidateFailure = new Error("fixture: candidate did not become ready");
+    const fixtureOutput = "fixture-subprocess-output-not-for-the-result";
+    const restoreFailure = new Error(fixtureOutput, { cause: { commandLog: fixtureOutput } });
+    const cleanupOutput = "fixture-cleanup-output-not-for-the-result";
+    const cleanupFailure = new Error(cleanupOutput, { cause: { commandLog: cleanupOutput } });
     const seen = [];
     let restarts = 0;
+    let removalAttempts = 0;
+    let resumeAttempts = 0;
 
     // All side-effecting imports fail closed unless explicitly replaced with a local fixture.
     const blocked = (name) => () => {
@@ -57,7 +78,9 @@ for (const mode of ["unpublished", "published", "observed-then-unreadable", "sam
         refspec: noop,
         git: (folder) => (folder === root ? candidate : NodePath.basename(folder)),
         run: () => ({ status: 0 }),
-        job: (_root, _name, perform) => perform({ result: {}, step: noop, note: noop, once: noop }),
+        job: restoreFailed
+          ? maintenance.job
+          : (_root, _name, perform) => perform({ result: {}, step: noop, note: noop, once: noop }),
         worktree: () => NodePath.join(root, "builds", candidate),
         databasePath: () => database,
         build: noop,
@@ -65,13 +88,22 @@ for (const mode of ["unpublished", "published", "observed-then-unreadable", "sam
         waitForIdle: noop,
         requestWatch: noop,
         loadWindowsServiceEnv: noop,
-        resumeLaunches: noop,
-        removeWorktree: noop,
+        resumeLaunches: () => {
+          resumeAttempts++;
+          if (resumeFails) throw cleanupFailure;
+        },
+        removeWorktree: (_checkout, target) => {
+          NodeAssert.equal(NodePath.basename(target), candidate);
+          removalAttempts++;
+          if (removalFails) throw cleanupFailure;
+        },
         checked: () => {
           restarts++;
           NodeAssert.equal(currentBuild(), restarts === 1 ? candidate : original);
           if (restarts === 1 && mode !== "unpublished") writeRuntime(2);
           if (restarts === 2 && mode === "observed-then-unreadable") writeRuntime(2);
+          if (restarts === 2 && restoreUnready) writeRuntime(3);
+          if (restarts === 2 && mode === "restore-restart-fails") throw restoreFailure;
         },
         ready: async (folder, accepts) => {
           if (restarts === 1) {
@@ -83,6 +115,7 @@ for (const mode of ["unpublished", "published", "observed-then-unreadable", "sam
             throw candidateFailure;
           }
           NodeAssert.equal(restarts, 2);
+          if (restoreUnready) return maintenance.ready(folder, accepts, undefined, 200);
           // Drive the real poller deterministically: C's runtime metadata only becomes visible
           // on the following poll. A/B metadata can still exist when the HTTP endpoint is OK.
           return maintenance.ready(
@@ -116,20 +149,58 @@ for (const mode of ["unpublished", "published", "observed-then-unreadable", "sam
     t.mock.method(globalThis, "fetch", async (url) => {
       NodeAssert.equal(url, `http://127.0.0.1:${maintenance.nukoPort}/.well-known/t3/environment`);
       probes++;
-      return new Response(null, { status: 200 });
+      return new Response(null, { status: restoreUnready ? 503 : 200 });
     });
     const argv = process.argv;
     t.after(() => {
       process.argv = argv;
     });
     process.argv = [argv[0], argv[1], "update"];
+    if (restoreFailed) {
+      const exitCode = process.exitCode;
+      t.after(() => {
+        process.exitCode = exitCode;
+      });
+      await import(`../service.ts?candidate-metadata=${mode}`);
+      NodeAssert.equal(process.exitCode, 1);
+      NodeAssert.equal(currentBuild(), original);
+      NodeAssert.equal(restarts, 2);
+      NodeAssert.equal(probes, restoreUnready ? 1 : 0);
+      const result = maintenance.json(NodePath.join(root, "update", "last.json"));
+      const failure = maintenance.json(
+        NodePath.join(root, "maintenance-failures", `${result.id}.json`),
+      );
+      NodeAssert.equal(result.status, "failed");
+      NodeAssert.deepEqual(failure, { ...result, kind: "update" });
+      NodeAssert.deepEqual(
+        { step: result.step, reason: result.reason },
+        {
+          step: "Restore the previous Nuko build",
+          reason: "The update failed, and the previous build was not confirmed ready.",
+        },
+      );
+      const log = NodeFS.readFileSync(result.logPath, "utf-8");
+      NodeAssert.doesNotMatch(log, /fixture-(?:subprocess|cleanup)-output/);
+      if (removalFails)
+        NodeAssert.match(
+          log,
+          /Could not remove the candidate build after the unconfirmed restore\./,
+        );
+      if (resumeFails)
+        NodeAssert.match(log, /Could not resume launches after the unconfirmed restore\./);
+      NodeAssert.equal(resumeAttempts, 1);
+      NodeAssert.equal(removalAttempts, 1);
+      return;
+    }
     await NodeAssert.rejects(
       import(`../service.ts?candidate-metadata=${mode}`),
-      (error) => error === candidateFailure,
+      (error) => error === (removalFails ? cleanupFailure : candidateFailure),
     );
     NodeAssert.equal(currentBuild(), original);
     NodeAssert.equal(restarts, 2);
     NodeAssert.equal(probes, 1);
+    NodeAssert.equal(resumeAttempts, 1);
+    NodeAssert.equal(removalAttempts, 1);
     NodeAssert.deepEqual(seen, [
       [mode === "unpublished" ? 7001 : 7002, false],
       [7003, true],

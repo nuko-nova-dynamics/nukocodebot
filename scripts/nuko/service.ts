@@ -303,6 +303,7 @@ await job(
     if (action === "update" && !request) once(commit);
     const candidate = worktree(repo, NodePath.join(root, "builds"), commit);
     let keep = false;
+    let restoreUnconfirmed = false;
     try {
       step("Build server and web app");
       build(candidate);
@@ -352,27 +353,34 @@ await job(
           });
         }
       } catch (error) {
-        if (active) pointLink(current, active);
-        else {
+        if (active) {
+          try {
+            pointLink(current, active);
+            keep = false;
+            // A candidate may publish after its last poll. Snapshot the record before restarting
+            // so an HTTP response from that generation cannot confirm the rollback.
+            try {
+              beforeRollback.add(runtimeIdentity(json<unknown>(stateFile)));
+            } catch {
+              // A missing or unreadable file must not prevent a rollback restart.
+            }
+            activate(true);
+            await ready(root, (state) => {
+              const identity = runtimeIdentity(state);
+              return (
+                state.port === nukoPort && identity !== undefined && !beforeRollback.has(identity)
+              );
+            });
+          } catch {
+            restoreUnconfirmed = true;
+            // This reason is copied into the maintenance notice. Do not attach command output.
+            step("Restore the previous Nuko build");
+            throw new Error("The update failed, and the previous build was not confirmed ready.");
+          }
+        } else {
           if (platform === "win32" && !sandbox) windowsTask("Remove");
           NodeFS.unlinkSync(current);
-        }
-        keep = false;
-        if (active) {
-          // A candidate may publish after its last poll. Snapshot the record before restarting
-          // so an HTTP response from that generation cannot confirm the rollback.
-          try {
-            beforeRollback.add(runtimeIdentity(json<unknown>(stateFile)));
-          } catch {
-            // A missing or unreadable file must not prevent a rollback restart.
-          }
-          activate(true);
-          await ready(root, (state) => {
-            const identity = runtimeIdentity(state);
-            return (
-              state.port === nukoPort && identity !== undefined && !beforeRollback.has(identity)
-            );
-          });
+          keep = false;
         }
         throw error;
       }
@@ -387,8 +395,29 @@ await job(
       }
       note(`Active build ${commit}`);
     } finally {
-      if (action === "update") resumeLaunches(root);
-      if (!keep) removeWorktree(repo, candidate);
+      const cleanup = (perform: () => void, failure: string) => {
+        try {
+          perform();
+        } catch (error) {
+          if (!restoreUnconfirmed) throw error;
+          // Keep the unconfirmed rollback as the outcome; this extra fault is local-only.
+          try {
+            note(failure);
+          } catch {
+            // A failed log write must not replace the rollback outcome either.
+          }
+        }
+      };
+      if (action === "update")
+        cleanup(
+          () => resumeLaunches(root),
+          "Could not resume launches after the unconfirmed restore.",
+        );
+      if (!keep)
+        cleanup(
+          () => removeWorktree(repo, candidate),
+          "Could not remove the candidate build after the unconfirmed restore.",
+        );
     }
   },
   {
