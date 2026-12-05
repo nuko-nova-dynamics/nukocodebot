@@ -7,6 +7,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2Notification,
   type OrchestrationV2PendingBackgroundTask,
+  type OrchestrationV2TurnItem,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -86,6 +87,7 @@ export const makeRoutineWorld = () => {
   const threads = new Map<ThreadId, FakeThread>();
   const runs = new Map<ThreadId, Array<FakeRun>>();
   const messages = new Map<ThreadId, Array<FakeMessage>>();
+  const turnItems = new Map<ThreadId, ReadonlyArray<OrchestrationV2TurnItem>>();
   const launched: Array<ThreadLaunchService.ThreadLaunchInput> = [];
   const sent: Array<{
     readonly commandId: string;
@@ -235,7 +237,15 @@ export const makeRoutineWorld = () => {
     getThreadRecords: (threadId, fields, filter) =>
       Effect.sync(() => {
         if (fields.includes("turnItems" as never)) {
-          return { turnItems: [] } as never;
+          return {
+            turnItems: (turnItems.get(threadId) ?? []).filter(
+              (item) =>
+                (filter?.turnItemRunId === undefined || item.runId === filter.turnItemRunId) &&
+                (filter?.turnItemTypes === undefined || filter.turnItemTypes.includes(item.type)) &&
+                (filter?.turnItemStatuses === undefined ||
+                  filter.turnItemStatuses.includes(item.status)),
+            ),
+          } as never;
         }
         if (fields.includes("runs" as never)) {
           const all = runs.get(threadId) ?? [];
@@ -340,6 +350,7 @@ export const makeRoutineWorld = () => {
     threads,
     runs,
     messages,
+    turnItems,
     launched,
     sent,
     deletedProjects,

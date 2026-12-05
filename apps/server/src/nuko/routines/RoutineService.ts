@@ -980,14 +980,49 @@ const make = Effect.gen(function* () {
       messageRunIds: [run.id],
       messageRoles: ["assistant"],
     });
-    const finalReply =
-      replies
-        .filter((message) => message.text.trim() !== "")
-        .sort(
-          (left, right) =>
-            DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
-        )
-        .at(-1)?.text ?? null;
+    const replyRows = replies
+      .filter((message) => message.text.trim() !== "")
+      .sort(
+        (left, right) =>
+          DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt),
+      );
+    let finalReply = replyRows.at(-1)?.text ?? null;
+    if (outcome === "completed" && run.status === "completed" && replyRows.length > 1) {
+      const { turnItems } = yield* threads
+        .getThreadRecords(threadId, ["turnItems"], {
+          turnItemRunId: run.id,
+          turnItemTypes: ["assistant_message"],
+        })
+        .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
+      const ids = new Set(replyRows.map(({ id }) => id));
+      const phases = new Map<MessageId, "commentary" | "final_answer">();
+      for (const item of turnItems) {
+        if (item.type !== "assistant_message" || !ids.has(item.messageId)) continue;
+        if (
+          item.threadId !== threadId ||
+          item.runId !== run.id ||
+          item.status !== "completed" ||
+          item.streaming ||
+          (item.phase !== "commentary" && item.phase !== "final_answer") ||
+          (item.phase === "final_answer" && item.delivery === "async") ||
+          phases.has(item.messageId)
+        ) {
+          phases.clear();
+          break;
+        }
+        phases.set(item.messageId, item.phase);
+      }
+      const finals = replyRows.filter(({ id }) => phases.get(id) === "final_answer");
+      // Only unambiguous provider labels displace the legacy timestamp fallback. Keep the
+      // raw final text: trimming its indentation could turn a code block into a quiet marker.
+      if (
+        phases.size === replyRows.length &&
+        finals.length === 1 &&
+        replyRows.every((message) => !message.streaming)
+      ) {
+        finalReply = finals[0]!.text;
+      }
+    }
     const { messages: prompts } = yield* threads.getThreadRecords(threadId, ["messages"], {
       messageRoles: ["user"],
     });

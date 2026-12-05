@@ -1,5 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import {
+  MessageId,
+  type OrchestrationV2TurnItem,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -84,6 +91,157 @@ it.effect("runs each time in a fresh worker under its Bot, told how to report", 
       const isRoutineRun = yield* routineRunCheck;
       assert.isTrue(yield* isRoutineRun(first!.threadId!));
       assert.isFalse(yield* isRoutineRun(botId));
+    }),
+  );
+});
+
+const verifiedResult = "Fixture validation exited 1; review the failing case.";
+const quietResult = "Fixture validation passed.\nNOTHING TO REPORT";
+const progressText = "Still checking optional fixture notes.";
+it.effect.each([
+  {
+    name: "preserves the completed result despite a same-time commentary quiet marker",
+    reply: verifiedResult,
+    commentary: "NOTHING TO REPORT",
+    labelled: true,
+    sameTime: true,
+    kind: "attention",
+    text: verifiedResult,
+    exitCode: 1,
+    wakes: 1,
+  },
+  {
+    name: "keeps a genuinely quiet final result quiet despite later commentary",
+    reply: quietResult,
+    commentary: progressText,
+    labelled: true,
+    sameTime: false,
+    kind: "nothing",
+    text: "Fixture validation passed.",
+    exitCode: 0,
+    wakes: 0,
+  },
+  {
+    name: "retains the legacy result with mixed provider phase metadata",
+    reply: quietResult,
+    commentary: verifiedResult,
+    labelled: "final-only",
+    sameTime: false,
+    kind: "attention",
+    text: verifiedResult,
+    exitCode: 1,
+    wakes: 1,
+  },
+  {
+    name: "retains the last reply for a legacy routine with no provider phase metadata",
+    reply: progressText,
+    commentary: verifiedResult,
+    labelled: false,
+    sameTime: false,
+    kind: "attention",
+    text: verifiedResult,
+    exitCode: 1,
+    wakes: 1,
+  },
+] as const)("$name", (scenario) => {
+  const world = makeRoutineWorld();
+  return run(
+    world,
+    Effect.gen(function* () {
+      const { routines, scheduled } = yield* services;
+      const routine = yield* routines.save(
+        { botThreadId: botId, title: "Fixture validation", prompt: "Check the fixture." },
+        { kind: "user" },
+      );
+      yield* scheduled.runNow({ id: routine.task.id });
+      const threadId = world.launched.at(-1)!.threadId!;
+      const settled = world.finishRun(threadId, "completed", scenario.reply);
+      const messages = world.messages.get(threadId)!;
+      const reply = messages.at(-1)!;
+      const commentary = {
+        ...reply,
+        id: MessageId.make("z-later-assistant-message"),
+        text: scenario.commentary,
+        createdAt: DateTime.makeUnsafe(
+          DateTime.toEpochMillis(reply.createdAt) + (scenario.sameTime ? 0 : 1),
+        ),
+      };
+      messages.push(commentary);
+      if (scenario.labelled) {
+        const itemBase = {
+          threadId,
+          runId: settled.id,
+          title: null,
+          nodeId: null,
+          parentItemId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          startedAt: reply.createdAt,
+          completedAt: reply.createdAt,
+          updatedAt: reply.createdAt,
+        };
+        world.turnItems.set(threadId, [
+          {
+            ...itemBase,
+            id: TurnItemId.make("fixture-command"),
+            ordinal: 1,
+            status: scenario.exitCode === 0 ? "completed" : "failed",
+            type: "command_execution",
+            input: "Synthetic validation, never executed",
+            exitCode: scenario.exitCode,
+          },
+          ...([reply, commentary] as const).map((message, index): OrchestrationV2TurnItem => ({
+            ...itemBase,
+            id: TurnItemId.make(`assistant:${message.id}`),
+            ordinal: index + 2,
+            status: "completed",
+            type: "assistant_message",
+            ...(index === 0
+              ? { phase: "final_answer" }
+              : scenario.labelled === true
+                ? { phase: "commentary" }
+                : {}),
+            messageId: message.id,
+            text: message.text,
+            streaming: false,
+          })),
+        ]);
+      }
+
+      const settlement = { threadId, runId: settled.id, outcome: "completed" as const };
+      yield* routines.handleRunSettled(settlement);
+      yield* routines.handleRunSettled(settlement);
+
+      const stored = (yield* routineOf(routine.task.id)).lastResult;
+      const heartbeat = yield* routines.save(
+        { botThreadId: botId, kind: "heartbeat" },
+        { kind: "user" },
+      );
+      yield* TestClock.adjust("1 second");
+      yield* scheduled.runNow({ id: heartbeat.task.id });
+      const nextPrompt = world.launched.at(-1)!.initialMessage!.text;
+      const nextResultLine = nextPrompt
+        .split("\n")
+        .find((line) => line.includes('"Fixture validation":'));
+      assert.deepStrictEqual(
+        {
+          kind: stored?.kind,
+          text: stored?.text,
+          wakes: world.sent.length,
+          wakeHasResult: world.sent.some(({ text }) => text.includes(scenario.text)),
+          nextHasResult: nextResultLine?.includes(scenario.text),
+          nextHasKind: nextResultLine?.includes(`": ${scenario.kind} at`),
+        },
+        {
+          kind: scenario.kind,
+          text: scenario.text,
+          wakes: scenario.wakes,
+          wakeHasResult: scenario.wakes > 0,
+          nextHasResult: true,
+          nextHasKind: true,
+        },
+      );
     }),
   );
 });
