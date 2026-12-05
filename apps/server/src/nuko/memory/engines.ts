@@ -183,6 +183,8 @@ export function interleave<T extends { readonly text: string }>(
   groups: ReadonlyArray<ReadonlyArray<T>>,
   /** Lines already chosen, which come first and count as seen. */
   before: ReadonlyArray<T> = [],
+  /** A candidate that cannot be used must not suppress the next wording. */
+  accept?: (item: T) => boolean,
 ): T[] {
   const merged = [...before];
   const seen = merged.map(({ text }) => factWords(text));
@@ -193,6 +195,7 @@ export function interleave<T extends { readonly text: string }>(
       const words = factWords(item.text);
       if (merged.some(({ text }) => text === item.text)) continue;
       if (seen.some((other) => sameFact(other, words))) continue;
+      if (accept?.(item) === false) continue;
       merged.push(item);
       seen.push(words);
     }
@@ -204,9 +207,14 @@ export function interleave<T extends { readonly text: string }>(
 export function mergeRecalls(
   recalls: ReadonlyArray<EngineRecall>,
   keep: "all" | "current" = "all",
+  acceptCurrent?: (match: MemoryMatch) => boolean,
 ): RecallResult {
   const groups = recalls.flatMap(({ groups }) => groups);
-  const current = interleave(groups.map((group) => group.filter(({ stale }) => !stale)));
+  const current = interleave(
+    groups.map((group) => group.filter(({ stale }) => !stale)),
+    [],
+    acceptCurrent,
+  );
   return {
     matches:
       keep === "current"

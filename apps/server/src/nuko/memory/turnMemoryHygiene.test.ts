@@ -351,6 +351,138 @@ describe("turnMemory hygiene", () => {
       }),
   );
 
+  describe("prompt-fitting recall", () => {
+    const fact = "Julio prefers silent reminders.";
+    const block = (label: string, length: number) => label.padEnd(length, " context");
+    const longProject = [
+      block("Acorn", 390),
+      block("Basil", 368),
+      block("Cedar", 368),
+      block("Dahlia", 368),
+    ];
+    const longPersonal = [block("Orange", 380), block("Purple", 380)];
+    const shortProject = ["North room", "South gate", "East office"];
+    const shortPersonal = ["Walks to lunch", "Reads paper maps"];
+    const scenarios = [
+      {
+        label: "personal copy fits when four project lines fill that section",
+        own: [longProject[0]!, longProject[2]!, fact],
+        shared: [longProject[1]!, longProject[3]!],
+        personal: [...shortPersonal, fact],
+        projectExpected: longProject,
+        personalExpected: [...shortPersonal, fact],
+      },
+      {
+        label: "project copy fits when two personal lines fill that section",
+        own: [...shortProject, fact],
+        shared: [],
+        personal: [...longPersonal, fact],
+        projectExpected: [...shortProject, fact],
+        personalExpected: longPersonal,
+      },
+      {
+        label: "first ranked project copy keeps its place when both fit",
+        own: [fact, ...shortProject],
+        shared: [],
+        personal: [fact, ...shortPersonal],
+        projectExpected: [fact, ...shortProject],
+        personalExpected: shortPersonal,
+      },
+      {
+        label: "first ranked personal copy keeps its place when both fit",
+        own: [...shortProject, fact],
+        shared: [],
+        personal: [fact, ...shortPersonal],
+        projectExpected: shortProject,
+        personalExpected: [fact, ...shortPersonal],
+      },
+    ];
+    const asQuoted = (text: string) =>
+      JSON.stringify(text.length <= 380 ? text : `${text.slice(0, 379)}…`);
+
+    it.effect.each(scenarios)("$label", (scenario) =>
+      Effect.gen(function* () {
+        const inputs: Array<{ engine: string; query: string; timeoutMs: number }> = [];
+        const project: MemoryEngine = {
+          name: "hindsight",
+          recall: (_scope, query, budget) => {
+            inputs.push({ engine: "hindsight", query, timeoutMs: budget.timeoutMs });
+            return Effect.succeed({
+              groups: [
+                scenario.own.map((text) => ({ engine: "hindsight", memory: "own", text })),
+                scenario.shared.map((text) => ({ engine: "hindsight", memory: "shared", text })),
+              ],
+              unavailable: [],
+              down: false,
+            });
+          },
+        };
+        const personal: MemoryEngine = {
+          name: "honcho",
+          julioTurnsOnly: true,
+          recall: (_scope, query, budget) => {
+            inputs.push({ engine: "honcho", query, timeoutMs: budget.timeoutMs });
+            return Effect.succeed({
+              groups: [
+                scenario.personal.map((text) => ({ engine: "honcho", memory: "shared", text })),
+              ],
+              unavailable: [],
+              down: false,
+            });
+          },
+        };
+        const turnMemory = makeTurnMemory({}, { engines: [project, personal] });
+        const query = "How should the reminders be scheduled?";
+        const turnPrompt = "Original prompt.";
+        const result = yield* turnMemory(
+          threadId,
+          julioMessage("fit-owner", query),
+          [],
+          turnPrompt,
+        );
+        const lines = result.split("\n");
+        const about = lines.indexOf("About Julio:");
+        const hint = lines.indexOf(
+          "These lines may be partial: search your memory for what they leave out.",
+        );
+        expect(about).toBeGreaterThan(2);
+        expect(hint).toBeGreaterThan(about);
+        expect(lines.slice(3, about)).toEqual(scenario.projectExpected.map(asQuoted));
+        expect(lines.slice(about + 1, hint)).toEqual(scenario.personalExpected.map(asQuoted));
+        expect(lines.filter((line) => line === asQuoted(fact))).toHaveLength(1);
+        expect(lines[0]).toBe(turnPrompt);
+        expect(
+          result.slice(turnPrompt.length, result.indexOf("About Julio:")).length +
+            "[End of bot memory]".length,
+        ).toBeLessThanOrEqual(1_600);
+        expect(lines.slice(about, hint).join("\n").length + 1).toBeLessThanOrEqual(800);
+        expect(inputs).toEqual([
+          { engine: "hindsight", query, timeoutMs: 3_000 },
+          { engine: "honcho", query, timeoutMs: 1_500 },
+        ]);
+
+        const personalOnly = scenario.personal.filter(
+          (text) => ![...scenario.own, ...scenario.shared].includes(text),
+        );
+        expect(personalOnly.length).toBeGreaterThan(0);
+        for (const message of [
+          wakeMessage("fit-wake", query),
+          interThreadMessage("fit-peer", query),
+        ]) {
+          const outsider = yield* turnMemory(threadId, message, [], turnPrompt);
+          expect(outsider).not.toContain("About Julio:");
+          for (const text of personalOnly) expect(outsider).not.toContain(asQuoted(text));
+        }
+        expect(inputs.map(({ engine }) => engine)).toEqual([
+          "hindsight",
+          "honcho",
+          "hindsight",
+          "hindsight",
+        ]);
+      }),
+    );
+  });
+
   it.effect(
     "caches only wake turns until the earliest fact/status deadline, never inter-thread messages",
     () =>

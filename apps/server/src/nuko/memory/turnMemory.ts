@@ -186,44 +186,50 @@ const CIRCUIT_BREAKER_COOLDOWN_MS = 60_000;
 const WAKE_CACHE_TTL_MS = 10 * 60_000;
 const WAKE_CACHE_MAX_ENTRIES = 64;
 
-function quotedLines(matches: readonly MemoryMatch[], budget: number) {
-  let data = "";
-  for (const { text } of matches) {
-    const clipped = text.length <= 380 ? text : `${text.slice(0, 379)}…`;
-    const line = JSON.stringify(clipped) + "\n";
-    if (data.length + line.length <= budget) data += line;
-  }
-  return data;
-}
-
 /** Which memory did not answer in time, so the Bot knows its memory is partial this turn. */
 const missedLine = (unavailable: readonly string[]) =>
   unavailable.length === 0 ? "" : `${MISSED}${unavailable.join(", ").slice(0, 200)}\n`;
+
+function recallSections(unavailable: readonly string[]) {
+  const missed = missedLine(unavailable);
+  const memory = {
+    data: "",
+    budget: PROMPT_BUDGET - HEADING.length - FOOTER.length - missed.length,
+  };
+  const julio = { data: "", budget: ABOUT_JULIO_BUDGET - ABOUT_JULIO.length };
+
+  return {
+    accept({ engine, text }: MemoryMatch) {
+      const section = engine === "honcho" ? julio : memory;
+      const clipped = text.length <= 380 ? text : `${text.slice(0, 379)}…`;
+      const line = JSON.stringify(clipped) + "\n";
+      if (section.data.length + line.length > section.budget) return false;
+      section.data += line;
+      return true;
+    },
+    append(prompt: string) {
+      if (memory.data === "" && julio.data === "" && missed === "") return prompt;
+      return (
+        prompt +
+        HEADING +
+        memory.data +
+        (julio.data === "" ? "" : ABOUT_JULIO + julio.data) +
+        missed +
+        SEARCH_HINT +
+        FOOTER
+      );
+    },
+  };
+}
 
 export function appendRecall(
   prompt: string,
   matches: readonly MemoryMatch[],
   unavailable: readonly string[],
 ) {
-  const missed = missedLine(unavailable);
-  const memory = quotedLines(
-    matches.filter(({ engine }) => engine !== "honcho"),
-    PROMPT_BUDGET - HEADING.length - FOOTER.length - missed.length,
-  );
-  const julio = quotedLines(
-    matches.filter(({ engine }) => engine === "honcho"),
-    ABOUT_JULIO_BUDGET - ABOUT_JULIO.length,
-  );
-  if (memory === "" && julio === "" && missed === "") return prompt;
-  return (
-    prompt +
-    HEADING +
-    memory +
-    (julio === "" ? "" : ABOUT_JULIO + julio) +
-    missed +
-    SEARCH_HINT +
-    FOOTER
-  );
+  const sections = recallSections(unavailable);
+  for (const match of matches) sections.accept(match);
+  return sections.append(prompt);
 }
 
 const typedByJulio = (message: TurnMessage) =>
@@ -458,8 +464,10 @@ export function makeTurnMemory(
 
     notified.delete(threadId);
     // A line that ended or reports old work in progress would mislead the turn; a search shows it.
-    const { matches, unavailable } = mergeRecalls(freshRecalls, "current");
-    return appendRecall(prompt, matches, unavailable);
+    const sections = recallSections(freshRecalls.flatMap(({ unavailable }) => unavailable));
+    // A copy that does not fit its section cannot hide a copy that fits the other section.
+    mergeRecalls(freshRecalls, "current", sections.accept);
+    return sections.append(prompt);
   });
 }
 
