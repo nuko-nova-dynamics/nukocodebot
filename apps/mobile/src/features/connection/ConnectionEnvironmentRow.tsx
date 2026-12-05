@@ -54,13 +54,14 @@ export function ConnectionEnvironmentRow(props: {
   readonly opensDetails?: boolean;
   readonly onToggle: () => void;
   readonly onReconnect: (environmentId: EnvironmentId) => void;
-  readonly onRemove: (environmentId: EnvironmentId) => void;
+  readonly onRemove?: ((environmentId: EnvironmentId) => void) | undefined;
   readonly onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   readonly onUpdate: (
     environmentId: EnvironmentId,
     updates: { readonly label: string; readonly displayUrl: string },
   ) => Promise<AtomCommandResult<unknown, unknown>>;
 }) {
+  const { onRemove } = props;
   const gt = useGT();
   const m = useMessages();
   const [label, setLabel] = useState(props.environment.environmentLabel);
@@ -269,12 +270,14 @@ export function ConnectionEnvironmentRow(props: {
                 disabled={!enabled}
                 onPress={() => props.onReconnect(props.environment.environmentId)}
               />
-              <IconButton
-                accessibilityLabel={gt`Remove environment`}
-                icon="trash"
-                variant="danger"
-                onPress={() => props.onRemove(props.environment.environmentId)}
-              />
+              {onRemove ? (
+                <IconButton
+                  accessibilityLabel={gt`Remove environment`}
+                  icon="trash"
+                  variant="danger"
+                  onPress={() => onRemove(props.environment.environmentId)}
+                />
+              ) : null}
             </View>
           ) : (
             <View className="flex-row justify-end gap-2">
@@ -311,19 +314,21 @@ export function ConnectionEnvironmentRow(props: {
                 />
               </Pressable>
 
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Remove environment`}
-                className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
-                onPress={() => props.onRemove(props.environment.environmentId)}
-              >
-                <SymbolView
-                  name="trash"
-                  size={14}
-                  tintColorClassName="accent-danger-foreground"
-                  type="monochrome"
-                />
-              </Pressable>
+              {onRemove ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Remove environment`}
+                  className="h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-danger-border bg-danger active:opacity-70"
+                  onPress={() => onRemove(props.environment.environmentId)}
+                >
+                  <SymbolView
+                    name="trash"
+                    size={14}
+                    tintColorClassName="accent-danger-foreground"
+                    type="monochrome"
+                  />
+                </Pressable>
+              ) : null}
             </View>
           )}
         </View>

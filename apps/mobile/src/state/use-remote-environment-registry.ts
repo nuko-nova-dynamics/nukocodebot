@@ -211,13 +211,15 @@ export function useRemoteConnections() {
       );
       return;
     }
-    Dialog.alert(
-      m(msg("Remove from this device?")),
-      m(
-        msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+    Dialog.confirm({
+      title: m(msg("Remove from this device?")),
+      message: m(
+        msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Local drafts and queued messages for this environment will be cleared. Switch it off instead to keep it saved.`,
       ),
-      [{ text: m(msg("Cancel")), style: "cancel" }, remove],
-    );
+      confirmText: remove.text,
+      destructive: true,
+      onConfirm: remove.onPress,
+    });
   };
 
   return {

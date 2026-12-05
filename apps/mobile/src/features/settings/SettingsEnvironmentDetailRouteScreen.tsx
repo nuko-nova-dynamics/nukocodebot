@@ -228,10 +228,20 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 expanded={connectionExpanded}
                 onToggle={() => setConnectionExpanded((value) => !value)}
                 onReconnect={connections.onReconnectEnvironment}
-                onRemove={connections.onRemoveEnvironmentPress}
+                onRemove={
+                  environment.isRelayManaged ? connections.onRemoveEnvironmentPress : undefined
+                }
                 onSetEnabled={connections.onSetEnvironmentEnabled}
                 onUpdate={connections.onUpdateEnvironment}
               />
+              {!environment.isRelayManaged ? (
+                <SettingsActionRow
+                  icon="trash"
+                  label={gt`Remove from this device`}
+                  tone="danger"
+                  onPress={() => connections.onRemoveEnvironmentPress(environmentId)}
+                />
+              ) : null}
             </SettingsSection>
             <EnvironmentRoutesSection
               environmentId={environmentId}
