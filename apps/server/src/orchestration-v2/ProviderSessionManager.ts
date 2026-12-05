@@ -1210,6 +1210,7 @@ export const layerWithOptions = (
                 threadId,
                 providerSessionId,
                 providerThreadId: providerThread.id,
+                appThreadId: providerThread.appThreadId,
                 driver: providerThread.driver,
                 taskIds: new Set(
                   (providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
@@ -1241,24 +1242,31 @@ export const layerWithOptions = (
         ReturnType<typeof readReleasedProviderThreads>
       >[number];
 
+      const readReleasedRosterChange = Effect.fn("ProviderSessionManager.readReleasedRosterChange")(
+        function* ({ threadId, providerThreadId, taskIds }: ReleasedProviderThread) {
+          if (taskIds.size === 0) return undefined;
+          const { providerThreads } = yield* projectionStore.getThreadRecords(
+            threadId,
+            ["providerThreads"],
+            { providerThreadIds: [providerThreadId] },
+          );
+          const providerThread = providerThreads.find((row) => row.id === providerThreadId);
+          if (providerThread === undefined) return undefined;
+          const tasks = providerThread.pendingBackgroundTasks ?? [];
+          const remaining = tasks.filter((task) => !taskIds.has(task.taskId));
+          return remaining.length === tasks.length ? undefined : { providerThread, remaining };
+        },
+      );
+
       // Dead processes cannot report task endings; stale rosters keep threads Waiting.
       const writeReleasedRosterEvents = Effect.fn(
         "ProviderSessionManager.writeReleasedRosterEvents",
-      )(function* ({
-        threadId,
-        providerSessionId,
-        providerThreadId,
-        taskIds,
-      }: ReleasedProviderThread) {
-        if (taskIds.size === 0) return;
+      )(function* (released: ReleasedProviderThread) {
+        const { threadId, providerSessionId, providerThreadId } = released;
         for (let attempt = 0; attempt < 3; attempt++) {
-          const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
-          const providerThread = projection.providerThreads.find(
-            (candidate) => candidate.id === providerThreadId,
-          );
-          const tasks = providerThread?.pendingBackgroundTasks ?? [];
-          const remaining = tasks.filter((task) => !taskIds.has(task.taskId));
-          if (providerThread === undefined || remaining.length === tasks.length) return;
+          const change = yield* readReleasedRosterChange(released);
+          if (change === undefined) return;
+          const { providerThread, remaining } = change;
           const now = yield* DateTime.now;
           const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
             expected: providerThread,
@@ -1353,40 +1361,47 @@ export const layerWithOptions = (
         });
       });
 
+      const readReleasedSubagentCutoff = Effect.fn(
+        "ProviderSessionManager.readReleasedSubagentCutoff",
+      )(function* (
+        { threadId, providerThreadId, driver }: ReleasedProviderThread,
+        releasedAt: DateTime.Utc,
+      ) {
+        const { subagents, turnItems } = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["subagents", "turnItems"],
+          {
+            omitSettledSubagents: true,
+            turnItemTypes: ["subagent"],
+            turnItemStatuses: activeTurnItemStatuses,
+          },
+        );
+        const cutOff = subagents.filter((subagent) => {
+          if (
+            subagent.origin !== "provider_native" ||
+            subagent.driver !== driver ||
+            !isOrchestrationV2WorkActive(subagent.status) ||
+            DateTime.isGreaterThan(subagent.startedAt ?? subagent.updatedAt, releasedAt)
+          ) {
+            return false;
+          }
+          // Record and item are written together; a record without a live item lost its end.
+          const item = turnItems.find(
+            (candidate) => candidate.type === "subagent" && candidate.subagentId === subagent.id,
+          );
+          return item === undefined || item.providerThreadId === providerThreadId;
+        });
+        return { subagents: cutOff, turnItems };
+      });
+
       // Background native subagents die with the process too, often after their run completed,
       // so run finalization does not end them. One started or resumed after the release belongs
       // to a replacement session.
       const writeReleasedSubagentEvents = Effect.fn(
         "ProviderSessionManager.writeReleasedSubagentEvents",
       )(function* (released: ReleasedProviderThread, releasedAt: DateTime.Utc) {
-        const { threadId, providerSessionId, providerThreadId, driver } = released;
-        const readCutOff = Effect.gen(function* () {
-          const { subagents, turnItems } = yield* projectionStore.getThreadRecords(
-            threadId,
-            ["subagents", "turnItems"],
-            {
-              omitSettledSubagents: true,
-              turnItemTypes: ["subagent"],
-              turnItemStatuses: activeTurnItemStatuses,
-            },
-          );
-          const cutOff = subagents.filter((subagent) => {
-            if (
-              subagent.origin !== "provider_native" ||
-              subagent.driver !== driver ||
-              !isOrchestrationV2WorkActive(subagent.status) ||
-              DateTime.isGreaterThan(subagent.startedAt ?? subagent.updatedAt, releasedAt)
-            ) {
-              return false;
-            }
-            // Record and item are written together; a record without a live item lost its end.
-            const item = turnItems.find(
-              (candidate) => candidate.type === "subagent" && candidate.subagentId === subagent.id,
-            );
-            return item === undefined || item.providerThreadId === providerThreadId;
-          });
-          return { subagents: cutOff, turnItems };
-        });
+        const { threadId, providerSessionId, providerThreadId } = released;
+        const readCutOff = readReleasedSubagentCutoff(released, releasedAt);
         let pending = yield* readCutOff;
         for (let pass = 0; pass < 3 && pending.subagents.length > 0; pass++) {
           const { nodes } = yield* projectionStore.getThreadRecords(threadId, ["nodes"], {
@@ -1517,20 +1532,133 @@ export const layerWithOptions = (
         },
       );
 
+      const recordsLostWork = (released: ReleasedProviderThread) =>
+        released.lostTasks.length > 0 || released.lostItems.length > 0;
+
+      const foreignThreadsWrittenByRelease = Effect.fn(
+        "ProviderSessionManager.foreignThreadsWrittenByRelease",
+      )(function* (rows: ReadonlyArray<ReleasedProviderThread>, releasedAt: DateTime.Utc) {
+        const examined = new Set<ThreadId>();
+        const written = new Set<ThreadId>();
+        for (const row of rows) {
+          const roster = yield* readReleasedRosterChange(row);
+          // Clearing a real roster touches its app thread as well as the event owner.
+          const rosterThreadId = roster?.providerThread.appThreadId;
+          if (rosterThreadId != null && rosterThreadId !== row.threadId)
+            written.add(rosterThreadId);
+          const { subagents } = yield* readReleasedSubagentCutoff(row, releasedAt);
+          for (const { childThreadId } of subagents) {
+            if (childThreadId === null || examined.has(childThreadId)) continue;
+            examined.add(childThreadId);
+            const child = yield* projectionStore.getThreadRecords(childThreadId, ["nodes"]).pipe(
+              Effect.catchTags({
+                ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
+              }),
+            );
+            // endRunlessRootTurns emits child-thread events only for an active runless root.
+            if (
+              child?.nodes.some(
+                (node) =>
+                  node.kind === "root_turn" &&
+                  node.runId === null &&
+                  isOrchestrationV2WorkActive(node.status),
+              )
+            )
+              written.add(childThreadId);
+          }
+        }
+        return [...written];
+      });
+
+      const writeScopedReleaseBatch = Effect.fn("ProviderSessionManager.writeScopedReleaseBatch")(
+        function* <E, R>(
+          threadId: ThreadId,
+          rows: ReadonlyArray<ReleasedProviderThread>,
+          releasedAt: DateTime.Utc,
+          work: Effect.Effect<void, E, R>,
+        ) {
+          const foreignThreads = foreignThreadsWrittenByRelease(rows, releasedAt);
+          const scope = new Set([threadId, ...(yield* foreignThreads)]);
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const added = yield* eventSink.withProviderBatch(
+              Effect.gen(function* () {
+                const unadmitted = (yield* foreignThreads).filter((id) => !scope.has(id));
+                // Queued snapshots can expose another written thread during admission. Do not write or wait
+                // in this transaction; the next attempt waits outside, then rechecks.
+                if (unadmitted.length > 0) return unadmitted;
+                yield* work;
+                return [];
+              }),
+              [...scope],
+            );
+            if (added.length === 0) return;
+            for (const id of added) scope.add(id);
+          }
+          return yield* new EventSink.EventSinkWriteError({
+            eventCount: 0,
+            cause: new Error("Cleanup scope kept changing during provider exit."),
+          });
+        },
+      );
+
       const writeReleasedBackgroundWorkEvents = (
         released: ReadonlyArray<ReleasedProviderThread>,
         releasedAt: DateTime.Utc,
-      ) =>
-        Effect.forEach(
-          released,
-          (providerThread) =>
-            writeReleasedRosterEvents(providerThread).pipe(
-              Effect.andThen(writeReleasedToolCallEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedSubagentEvents(providerThread, releasedAt)),
-              Effect.andThen(writeReleasedWorkNote(providerThread)),
-            ),
+      ) => {
+        const owners = new Map<ProviderThreadId, ReleasedProviderThread>();
+        for (const row of released) {
+          if (row.appThreadId === row.threadId && row.lostTasks.length > 0)
+            owners.set(row.providerThreadId, row);
+        }
+        const byThread = new Map<ThreadId, ReleasedProviderThread[]>();
+        for (const row of released) {
+          const owner = owners.get(row.providerThreadId);
+          // A projected foreign row can duplicate the real owner's release. Clear shared
+          // captured IDs alongside the owner's note, not earlier in this alias's batch.
+          // Keep the alias's lost-work evidence: it can still belong to one of its runs.
+          const cleanup =
+            owner !== undefined &&
+            owner.threadId !== row.threadId &&
+            owner.threadId === row.appThreadId &&
+            owner.providerSessionId === row.providerSessionId
+              ? {
+                  ...row,
+                  taskIds: new Set([...row.taskIds].filter((id) => !owner.taskIds.has(id))),
+                }
+              : row;
+          const siblings = byThread.get(row.threadId);
+          if (siblings === undefined) byThread.set(row.threadId, [cleanup]);
+          else siblings.push(cleanup);
+        }
+        return Effect.forEach(
+          byThread,
+          ([threadId, rows]) => {
+            const clearWork = Effect.forEach(
+              rows,
+              (row) =>
+                writeReleasedRosterEvents(row).pipe(
+                  Effect.andThen(writeReleasedToolCallEvents(row, releasedAt)),
+                  Effect.andThen(writeReleasedSubagentEvents(row, releasedAt)),
+                ),
+              { discard: true },
+            );
+            // The held worker end may read the moment cleanup becomes visible. Keep the
+            // receipt and cleanup in the same commit, retaining the item changes the note
+            // uses to distinguish lost work from a genuine late completion.
+            return rows.some(recordsLostWork)
+              ? writeScopedReleaseBatch(
+                  threadId,
+                  rows,
+                  releasedAt,
+                  clearWork.pipe(
+                    Effect.andThen(Effect.forEach(rows, writeReleasedWorkNote, { discard: true })),
+                  ),
+                )
+              : clearWork;
+          },
           { discard: true },
         );
+      };
 
       const writeReleaseRecords = (input: {
         readonly entry: LiveSessionEntry;
@@ -1539,6 +1667,7 @@ export const layerWithOptions = (
         readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
         readonly releasedAt: DateTime.Utc;
         readonly detachedThreadId?: ThreadId;
+        readonly afterBackgroundRecorded: Effect.Effect<void>;
       }) =>
         Effect.all(
           [
@@ -1549,7 +1678,10 @@ export const layerWithOptions = (
               ),
             ),
             Effect.exit(
-              writeReleasedBackgroundWorkEvents(input.releasedProviderThreads, input.releasedAt),
+              writeReleasedBackgroundWorkEvents(
+                input.releasedProviderThreads,
+                input.releasedAt,
+              ).pipe(Effect.andThen(input.afterBackgroundRecorded)),
             ),
           ],
           { concurrency: 1 },
@@ -1728,7 +1860,7 @@ export const layerWithOptions = (
                     yield* cancelIdleFiber(entry.idleFiber);
                   }
                   // Queued events can persist tool calls after the release-time scan.
-                  const afterDrain = Effect.forEach(
+                  const cleanAfterDrain = Effect.forEach(
                     releasedProviderThreads,
                     (thread) =>
                       writeReleasedToolCallEvents(thread, releasedAt).pipe(
@@ -1736,6 +1868,22 @@ export const layerWithOptions = (
                       ),
                     { discard: true },
                   ).pipe(logReleaseFailure(input.providerSessionId));
+                  // Draining a subscriber can race the main commit or its retry. Queue the
+                  // cutoff sweep instead of waiting in a detached fiber, so it cannot expose
+                  // the same gap through an item update and never delays its consumer.
+                  let backgroundRecorded = !releasedProviderThreads.some(recordsLostWork);
+                  let drainRequested = false;
+                  const afterDrain = Effect.suspend(() => {
+                    if (backgroundRecorded) return cleanAfterDrain;
+                    drainRequested = true;
+                    return Effect.void;
+                  });
+                  const afterBackgroundRecorded = Effect.suspend(() => {
+                    backgroundRecorded = true;
+                    if (!drainRequested) return Effect.void;
+                    drainRequested = false;
+                    return Effect.forkDetach(cleanAfterDrain).pipe(Effect.asVoid);
+                  });
                   if (input.gracefulSubscribers === true) {
                     yield* endSubscribers(entry, afterDrain);
                   } else if (input.reason === "server_shutdown") {
@@ -1759,6 +1907,7 @@ export const layerWithOptions = (
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     releasedProviderThreads,
                     releasedAt,
+                    afterBackgroundRecorded,
                     ...detachedThread,
                   };
                   const recorded = yield* Effect.exit(writeReleaseRecords(records));

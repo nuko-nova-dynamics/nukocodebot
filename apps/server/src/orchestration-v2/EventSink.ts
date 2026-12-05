@@ -116,6 +116,8 @@ export interface EventSinkV2Shape {
   /** Normalize and persist an ordered group against one transaction; publish after its commit. */
   readonly withProviderBatch: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
+    /** An outer batch may wait for already queued snapshots on these written threads. */
+    afterPendingFor?: ReadonlyArray<ThreadId>,
   ) => Effect.Effect<A, E | EventSinkV2Error, R>;
 
   readonly write: (input: {
@@ -1254,7 +1256,22 @@ const layerBase: Layer.Layer<
 
     return EventSinkV2.of({
       consumeProviderEvents: coordinator.consume,
-      withProviderBatch,
+      withProviderBatch: (effect, afterPendingFor) => {
+        const batch = withProviderBatch(effect);
+        if (afterPendingFor === undefined) return batch;
+        return Effect.flatMap(Effect.serviceOption(sql.transactionService), (active) =>
+          Option.isSome(active)
+            ? Effect.fail(
+                new EventSinkWriteError({
+                  eventCount: 0,
+                  cause: new Error(
+                    "Cannot wait for queued provider snapshots inside a transaction.",
+                  ),
+                }),
+              )
+            : coordinator.barrier(batch, afterPendingFor),
+        );
+      },
       write: (input) =>
         writeEffect({ ...input, effects: [] }).pipe(
           Effect.mapError(
