@@ -832,6 +832,47 @@ export function nextQuietTime(from: Date, env = process.env) {
   return today < from ? on(1) : today;
 }
 
+/** When the updater last switched the server to a new build, as an ISO time. */
+export const releaseFile = (root: string) => NodePath.join(root, "update", "last-release");
+
+/** The last release: its record, or when `current` last changed on a host that has none yet. */
+export function lastRelease(root: string) {
+  try {
+    const recorded = new Date(NodeFS.readFileSync(releaseFile(root), "utf8").trim());
+    if (Number.isFinite(recorded.getTime())) return recorded;
+  } catch {
+    // No record yet.
+  }
+  try {
+    return NodeFS.lstatSync(NodePath.join(root, "current")).mtime;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a scheduled update may install a new main now. Releases go out in batches, like T3
+ * Code's nightlies: NUKO_RELEASE_INTERVAL_HOURS (whole hours, 6 by default, 0 for every commit)
+ * after the last one, or in the hour after a quiet time that came after it, whose run then
+ * restarts at once like a build still waiting at the quiet time. A tap on Update installs at once.
+ */
+export function releaseWindow(
+  { last, now, requested }: { last?: Date | undefined; now: Date; requested: boolean },
+  env = process.env,
+): { release: "now" | "quiet time" } | { release: "later"; due: Date } {
+  if (requested || last === undefined) return { release: "now" };
+  const setting = env.NUKO_RELEASE_INTERVAL_HOURS?.trim() ?? "";
+  const gap = (/^\d+$/.test(setting) ? Number(setting) : 6) * 3_600_000;
+  if (now.getTime() >= last.getTime() + gap) return { release: "now" };
+  const quiet = nextQuietTime(new Date(now.getTime() - 3_600_000 + 1), env);
+  if (quiet <= now && quiet > last) return { release: "quiet time" };
+  const next = nextQuietTime(now, env);
+  return { release: "later", due: new Date(Math.min(last.getTime() + gap, next.getTime())) };
+}
+
+export const easternTime = (at: Date) =>
+  `${at.toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ET`;
+
 /**
  * When a built update restarts the server: when nothing runs, when the server continues every
  * running thread (with or without a tap on Update), and at the quiet time regardless. Otherwise

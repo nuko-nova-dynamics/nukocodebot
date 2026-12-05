@@ -114,6 +114,16 @@ if [[ $commit == "$published_commit" && -f $publish_dir/Nuko-$published_version-
   echo "Desktop update already published for $commit."
   exit 0
 fi
+# Releases go out in batches, like T3 Code's nightlies: the feed manifest's age is the gap.
+gap_hours=${NUKO_RELEASE_INTERVAL_HOURS:-6}
+[[ $gap_hours =~ ^[0-9]+$ ]] || gap_hours=6
+if [[ -f $publish_dir/latest-mac.yml ]]; then
+  due=$(($(stat -f %m "$publish_dir/latest-mac.yml") + 10#$gap_hours * 3600))
+  if (($(date +%s) < due)); then
+    echo "batched: next release after $(TZ=America/New_York date -r "$due" '+%b %-d %-I:%M %p') ET"
+    exit 0
+  fi
+fi
 
 verifier="$HOME/.nuko/maintenance/acceptance.ts"
 if [[ ! -f "$verifier" ]]; then verifier="$state/verifier/acceptance.ts"; fi

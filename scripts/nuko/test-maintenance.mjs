@@ -850,6 +850,78 @@ NodeTest.test("the quiet time is the next 04:00 or the time service.env sets", a
   }
 });
 
+const releasedAt = new Date(2026, 11, 5, 9, 0);
+const releaseAt = (hour, minute = 0, extra = {}) => ({
+  last: releasedAt,
+  now: new Date(2026, 11, 5, hour, minute),
+  requested: false,
+  ...extra,
+});
+
+NodeTest.test("a scheduled update waits out the release gap after the last install", async () => {
+  const { releaseWindow } = await import("./maintenance.ts");
+  NodeAssert.strict.deepEqual(releaseWindow(releaseAt(14, 59), {}), {
+    release: "later",
+    due: new Date(2026, 11, 5, 15, 0),
+  });
+  NodeAssert.strict.deepEqual(releaseWindow(releaseAt(10), { NUKO_RELEASE_INTERVAL_HOURS: "2" }), {
+    release: "later",
+    due: new Date(2026, 11, 5, 11, 0),
+  });
+});
+
+NodeTest.test("a scheduled update installs once the release gap has passed", async () => {
+  const { releaseWindow } = await import("./maintenance.ts");
+  NodeAssert.strict.deepEqual(releaseWindow(releaseAt(15), {}), { release: "now" });
+  NodeAssert.strict.deepEqual(
+    releaseWindow(releaseAt(9, 10), { NUKO_RELEASE_INTERVAL_HOURS: "0" }),
+    { release: "now" },
+  );
+  NodeAssert.strict.deepEqual(releaseWindow({ ...releaseAt(9, 10), last: undefined }, {}), {
+    release: "now",
+  });
+});
+
+NodeTest.test("a tap on Update installs inside the release gap", async () => {
+  const { releaseWindow } = await import("./maintenance.ts");
+  NodeAssert.strict.deepEqual(releaseWindow(releaseAt(9, 10, { requested: true }), {}), {
+    release: "now",
+  });
+});
+
+NodeTest.test("the hour after the quiet time installs inside the release gap", async () => {
+  const { releaseWindow } = await import("./maintenance.ts");
+  const env = { NUKO_UPDATE_QUIET_TIME: "12:00" };
+  NodeAssert.strict.deepEqual(releaseWindow(releaseAt(11, 50), env), {
+    release: "later",
+    due: new Date(2026, 11, 5, 12, 0),
+  });
+  NodeAssert.strict.deepEqual(releaseWindow(releaseAt(12, 10), env), { release: "quiet time" });
+  // A commit that lands after that hour waits for the rest of the gap.
+  NodeAssert.strict.deepEqual(releaseWindow(releaseAt(13, 0), env), {
+    release: "later",
+    due: new Date(2026, 11, 5, 15, 0),
+  });
+});
+
+NodeTest.test("a host without a release record times the gap from its current build", async () => {
+  const { lastRelease, releaseFile } = await import("./maintenance.ts");
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-last-release-"));
+  try {
+    NodeAssert.strict.equal(lastRelease(root), undefined);
+    NodeFS.writeFileSync(NodePath.join(root, "current"), "");
+    NodeAssert.strict.deepEqual(
+      lastRelease(root),
+      NodeFS.lstatSync(NodePath.join(root, "current")).mtime,
+    );
+    NodeFS.mkdirSync(NodePath.join(root, "update"));
+    NodeFS.writeFileSync(releaseFile(root), `${releasedAt.toISOString()}\n`);
+    NodeAssert.strict.deepEqual(lastRelease(root), releasedAt);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function stopContinuing(root) {
   NodeFS.writeFileSync(
     NodePath.join(root, "userdata", "settings.json"),

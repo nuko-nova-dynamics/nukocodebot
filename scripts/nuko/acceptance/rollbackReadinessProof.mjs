@@ -71,6 +71,10 @@ for (const mode of [
         args: () => ({ root, repo: root, values: {}, dryRun: false }),
         nukoPort: maintenance.nukoPort,
         json: maintenance.json,
+        releaseFile: maintenance.releaseFile,
+        releaseWindow: maintenance.releaseWindow,
+        // The fixture's fresh `current` link would otherwise read as a release moments ago.
+        lastRelease: () => undefined,
         existingBuild: (folder, name) => maintenance.existingBuild(folder, name, true),
         pointLink: (file, target) => maintenance.pointLink(file, target, true),
         assertRemote: noop,

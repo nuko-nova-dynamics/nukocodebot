@@ -18,16 +18,20 @@ import {
   build,
   checked,
   databasePath,
+  easternTime,
   existingBuild,
   git,
   gitFetch,
   job,
   loadWindowsServiceEnv,
   json,
+  lastRelease,
   nukoPort,
   pointLink,
   ready,
   refspec,
+  releaseFile,
+  releaseWindow,
   refreshMaintenance,
   removeWorktree,
   resumeLaunches,
@@ -256,6 +260,7 @@ if (action === "install" && !dryRun) {
 }
 
 if (platform === "win32" && !sandbox && !dryRun) loadWindowsServiceEnv(root);
+let batched = false;
 
 await job(
   root,
@@ -293,6 +298,21 @@ await job(
     ) {
       throw new Error("Nuko main was rewritten. Inspect the installed build before updating.");
     }
+    let quietRun = false;
+    if (action === "update" && !dryRun) {
+      const gate = releaseWindow({
+        last: lastRelease(root),
+        now: new Date(),
+        requested: request !== undefined,
+      });
+      if (gate.release === "later") {
+        batched = true;
+        const message = `batched: next release after ${easternTime(gate.due)}`;
+        console.log(message);
+        throw new Skip(message);
+      }
+      quietRun = gate.release === "quiet time";
+    }
     step("Check accepted upstream history");
     const hasRemote = run(repo, "git", ["remote", "get-url", "upstream"]).status === 0;
     if (hasRemote) assertRemote(repo, "upstream", sandbox);
@@ -320,11 +340,15 @@ await job(
       if (action === "update") {
         // The tested build restarts once the server continues every running thread. A thread it
         // would not continue holds the restart until the quiet time.
-        const moment = await waitForIdle(
-          root,
-          step,
-          requestWatch(root, commit, process.ppid, { adopted: request !== undefined, adopt, note }),
-        );
+        const moment = await waitForIdle(root, step, {
+          ...requestWatch(root, commit, process.ppid, {
+            adopted: request !== undefined,
+            adopt,
+            note,
+          }),
+          // The quiet-time run built after the quiet time; it must not wait for the next one.
+          ...(quietRun ? { quietAt: new Date(0) } : {}),
+        });
         if (moment === "requested")
           note("Restarting for Update while threads run; the server continues them.");
         if (moment === "resumable")
@@ -384,6 +408,7 @@ await job(
         }
         throw error;
       }
+      NodeFS.writeFileSync(releaseFile(root), `${new Date().toISOString()}\n`, { mode: 0o600 });
       if (active) pointLink(previous, active);
       if (older && older !== active) removeWorktree(repo, older);
       if (action === "install" && options.values["catch-up"] && !sandbox)
@@ -423,7 +448,8 @@ await job(
   {
     request,
     alertOnFailure: action === "update",
-    record: () => !dryRun,
+    // last.json keeps the last real outcome instead of a batched run every 10 minutes.
+    record: () => !dryRun && !batched,
     ...(request && !sandbox
       ? {
           requeue: () => {
