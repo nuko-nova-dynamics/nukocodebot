@@ -2,6 +2,8 @@ import type { NukoOpenWorkOutcome } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { ensureReportedPullRequests } from "./reportedPullRequests.ts";
+
 /**
  * One row per thread a Bot started or handed work to, on the Bot's home server. Nuko's own
  * table, created here rather than by a numbered migration, so upstream's next migration number
@@ -52,6 +54,7 @@ export const ensureOpenWorkTable = Effect.fn("OpenWorkStore.ensureTable")(functi
   }
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_thread ON nuko_open_work (thread_id)`;
   yield* sql`CREATE INDEX IF NOT EXISTS nuko_open_work_state ON nuko_open_work (state, changed_at)`;
+  yield* ensureReportedPullRequests(sql);
 });
 
 /**

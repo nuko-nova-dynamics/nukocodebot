@@ -1,5 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
+import * as Queue from "effect/Queue";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -16,6 +18,12 @@ import {
   ThreadId,
   TurnItemId,
   MessageId,
+  EventId,
+  GitRefName,
+  type OrchestrationV2AppThread,
+  ProjectId,
+  ProviderInstanceId,
+  SourceControlProviderKind,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -24,16 +32,24 @@ import * as Layer from "effect/Layer";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import type { AuthenticatedSession } from "../../auth/EnvironmentAuth.ts";
 import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
 import * as BotService from "../../bots/BotService.ts";
+import * as GitManager from "../../git/GitManager.ts";
 import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import * as EventStore from "../../orchestration-v2/EventStore.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as PullRequestSyncReactor from "../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import { nukoCaptureWithThreads } from "../botTurnNote.ts";
 import { nukoRunLive } from "../botCallsInFlight.ts";
 import { nukoBotChatRpcHandlers } from "../botChat/rpc.ts";
@@ -48,6 +64,12 @@ import { restartContinuations } from "../restartContinuation.testkit.ts";
 import * as OpenWork from "./OpenWorkService.ts";
 import { expectRead, makeOpenWorkStore } from "./openWorkStore.ts";
 import { OPEN_WORK_THRESHOLDS } from "./thresholds.ts";
+import { ensureBotWakeBatch, makeBotWakeBatch } from "../botWakeBatch.ts";
+import { bindingKey, claimReportedPullRequests } from "./reportedPullRequests.ts";
+import {
+  ensureOpenWorkTable,
+  makeOpenWorkStore as makeReportedOpenWorkStore,
+} from "./openWorkStore.ts";
 
 const bot = ThreadId.make("thread-bot");
 const other = ThreadId.make("thread-other-bot");
@@ -57,6 +79,7 @@ const workerRun = RunId.make("run-worker-1");
 const remote = EnvironmentId.make("env-remote");
 const MINUTE = 60_000;
 const START = Date.UTC(2026, 10, 29, 14);
+const iso = (epochMs: number) => DateTime.formatIso(DateTime.makeUnsafe(epochMs));
 
 interface Shell {
   id: ThreadId;
@@ -408,6 +431,674 @@ it.effect("reminds with the id, refuses a mark Julio never heard, and settles a 
       }),
     );
   }).pipe(provideSql),
+);
+
+const prProjection = EventSink.layer.pipe(
+  Layer.provideMerge(
+    Layer.merge(
+      EventStore.layer,
+      ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+    ),
+  ),
+);
+
+it.effect.each([
+  "merged",
+  "closed",
+  "expired",
+  "relinked",
+  "julian",
+  "crossed",
+  "rebound",
+  "origin-retry",
+] as const)(
+  "wakes the reporting owner when the worker PR is %s after its final settled refresh",
+  (scenario) =>
+    Effect.gen(function* () {
+      const waitsForDetail =
+        scenario === "merged" || scenario === "julian" || scenario === "crossed";
+      const terminal = waitsForDetail ? "merged" : "closed";
+      const expireInFlight = scenario === "expired";
+      const replaced = scenario === "relinked";
+      const rebound = scenario === "rebound";
+      const originRetry = scenario === "origin-retry";
+      const w = world();
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureBotWakeBatch(sql);
+      const queue = makeBotWakeBatch(sql);
+      const store = makeReportedOpenWorkStore(sql);
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const projectId = ProjectId.make("pr-sync-fixture");
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const now = DateTime.makeUnsafe(START);
+      const workerUrl = "https://github.com/fixture/owned/pull/97";
+      const otherUrl = "https://github.com/fixture/unrelated/pull/97";
+      const makeThread = (id: ThreadId): OrchestrationV2AppThread => ({
+        id,
+        projectId,
+        providerInstanceId,
+        title: id,
+        createdBy: "user",
+        creationSource: "web",
+        modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        snoozedUntil: null,
+        snoozedAt: null,
+        lastVisitedAt: null,
+        ...(id === worker ? {} : { botConfig: { enabled: true, muteChildren: false } }),
+      });
+      yield* TestClock.setTime(START);
+      yield* sink.write({
+        events: [bot, other, worker].map((id) => ({
+          id: EventId.make(`fixture-thread:${id}`),
+          type: "thread.created" as const,
+          threadId: id,
+          occurredAt: now,
+          payload: makeThread(id),
+        })),
+      });
+      const stream = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const initiallyOpen = yield* Deferred.make<void>();
+      const replacementLinked = yield* Deferred.make<void>();
+      let initialOwnedReads = 0;
+      let sameLinkedAt = false;
+      let staleOpenArmed: number | null = null;
+      const finalRead = {
+        owned: yield* Deferred.make<void>(),
+        ordinary: yield* Deferred.make<void>(),
+      };
+      const sweeps = yield* Queue.unbounded<void>();
+      let phase: "initial" | "settling" | "later" = "initial";
+      let hostState: "open" | typeof terminal = "open";
+      let ordinaryReads = 0;
+      let terminalReads = 0;
+      let originReadFailures = 0;
+      const terminalAt = iso(START + MINUTE);
+      const readyAt = scenario === "crossed" ? terminalAt.replace(/Z$/, "+0000") : terminalAt;
+      const current = (repository: string) =>
+        projections
+          .getThread(worker)
+          .pipe(
+            Effect.map((thread) =>
+              thread.pullRequests?.find((link) => link.repository === repository),
+            ),
+          );
+      const wakes = sql<{ readonly bot_thread_id: ThreadId; readonly sent_at: number | null }>`
+        SELECT bot_thread_id, sent_at FROM nuko_bot_wakes ORDER BY wake_key
+      `;
+      const capturedOpen = sql<{ readonly host_open: number }>`
+        SELECT host_open FROM nuko_open_work_pull_requests WHERE thread_id = ${worker}
+      `.pipe(Effect.map(([row]) => row?.host_open ?? null));
+      const completedCreate = (id: string): OrchestrationV2DomainEvent => ({
+        id: EventId.make(id),
+        type: "turn-item.updated",
+        threadId: worker,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          type: "command_execution",
+          id: TurnItemId.make(id),
+          threadId: worker,
+          runId: workerRun,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          input: "gh pr create",
+          output: workerUrl,
+        },
+      });
+
+      const host = Layer.mock(PullRequestService.PullRequestService)({
+        withSharedProjectReads: (effect) => effect,
+        batchesReads: () => Effect.succeed(false),
+        invalidate: () => Effect.void,
+        subscribeStateChanges: Effect.succeed(Stream.empty),
+        summary: (ref) => {
+          const owned = ref.repository === "fixture/owned";
+          const observed =
+            scenario === "crossed" && hostState === "merged" && terminalReads === 0
+              ? "closed"
+              : hostState;
+          return Effect.succeed({
+            provider: SourceControlProviderKind.make("github"),
+            projectId,
+            repository: ref.repository,
+            number: ref.number,
+            url: owned ? workerUrl : otherUrl,
+            title: "Synthetic title must never become a Bot instruction",
+            headBranch: GitRefName.make("fixture"),
+            baseBranch: GitRefName.make("main"),
+            state: observed,
+            updatedAt: observed === "open" ? iso(START) : terminalAt,
+            closedAt: observed === "closed" && scenario !== "crossed" ? readyAt : null,
+            mergedAt:
+              observed === "merged"
+                ? terminalReads > 0
+                  ? readyAt
+                  : scenario === "julian"
+                    ? "2460000.5"
+                    : null
+                : null,
+            stack: null,
+          }).pipe(
+            Effect.tap(() => {
+              if (rebound && phase === "initial" && owned && ++initialOwnedReads === 1) {
+                return Effect.gen(function* () {
+                  // The host already supplied an open response for the original link. Withdraw
+                  // it before that response can commit. The event reader can link a newly
+                  // attested incarnation while the same (serial) host reader is still waiting.
+                  const original = yield* projections.getThread(worker);
+                  const unlink: OrchestrationV2DomainEvent = {
+                    id: EventId.make("unlink-during-open"),
+                    type: "thread.pull-request-synced",
+                    threadId: worker,
+                    providerInstanceId,
+                    occurredAt: now,
+                    payload: { ...original, pullRequests: [] },
+                  };
+                  yield* sink.write({ events: [unlink] });
+                  yield* Queue.offer(stream, unlink);
+                  yield* Queue.offer(stream, completedCreate("synthetic-replacement"));
+                  yield* Deferred.await(replacementLinked);
+                  sameLinkedAt =
+                    original.pullRequests?.[0]?.linkedAt ===
+                    (yield* current("fixture/owned"))?.linkedAt;
+                }).pipe(Effect.orDie);
+              }
+              if (phase === "settling")
+                return Deferred.succeed(owned ? finalRead.owned : finalRead.ordinary, undefined);
+              if (phase === "later") {
+                if (!owned) ordinaryReads++;
+                else if (observed !== "open") {
+                  terminalReads++;
+                  // Deterministically age the record between the due claim and terminal commit.
+                  if (expireInFlight) {
+                    // The test database write is not a forge failure.
+                    const expiredAt = iso(START - OPEN_WORK_THRESHOLDS.keepSettledMs);
+                    return sql`UPDATE nuko_open_work SET changed_at = ${expiredAt}`.pipe(
+                      Effect.orDie,
+                      Effect.asVoid,
+                    );
+                  }
+                }
+              }
+              return Effect.void;
+            }),
+          );
+        },
+      });
+      const sqlForReactor = new Proxy(sql, {
+        apply(target, receiver, args) {
+          if (
+            originRetry &&
+            phase === "later" &&
+            originReadFailures === 0 &&
+            Array.isArray(args[0]) &&
+            typeof args[0][0] === "string" &&
+            args[0][0].includes("SELECT thread_id, linked_at, origin_event_id")
+          ) {
+            originReadFailures++;
+            return Effect.fail(
+              new SqlError.SqlError({
+                reason: new SqlError.LockTimeoutError({ cause: null }),
+              }),
+            );
+          }
+          return Reflect.apply(target, receiver, args);
+        },
+      });
+      const syncLayer = PullRequestSyncReactor.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            host,
+            NodeCrypto.layer,
+            Layer.succeed(SqlClient.SqlClient, sqlForReactor),
+            Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+              ...projections,
+              getThreadsWithPullRequests: (id) =>
+                projections
+                  .getThreadsWithPullRequests(id)
+                  .pipe(
+                    Effect.tap(() =>
+                      id === undefined && phase === "later"
+                        ? Queue.offer(sweeps, undefined)
+                        : Effect.void,
+                    ),
+                  ),
+            }),
+            Layer.mock(GitManager.GitManager)({
+              subscribePullRequestStateChanges: Effect.succeed(Stream.empty),
+            }),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.fromQueue(stream),
+              dispatch: (command) =>
+                Effect.gen(function* () {
+                  if (
+                    command.type !== "thread.pull-request-link.sync" &&
+                    command.type !== "thread.pull-request.link"
+                  )
+                    return yield* Effect.die(new Error(`Unexpected dispatch: ${command.type}`));
+                  const thread = yield* projections.getThread(command.threadId).pipe(Effect.orDie);
+                  const at = yield* DateTime.now;
+                  const meta = {
+                    id: EventId.make(`fixture:${command.commandId}`),
+                    threadId: command.threadId,
+                    providerInstanceId,
+                    occurredAt: at,
+                  };
+                  const existingLink = () => {
+                    const link = thread.pullRequests?.find(
+                      (entry) =>
+                        entry.repository === command.repository && entry.number === command.number,
+                    );
+                    if (!link) throw new Error("Fixture received a sync before the PR was linked");
+                    return link;
+                  };
+                  const event: OrchestrationV2DomainEvent =
+                    command.type === "thread.pull-request.link"
+                      ? {
+                          ...meta,
+                          type: "thread.pull-request-synced",
+                          payload: {
+                            ...thread,
+                            pullRequests: [
+                              ...(thread.pullRequests ?? []),
+                              {
+                                host: command.host,
+                                repository: command.repository,
+                                number: command.number,
+                                url: command.url,
+                                linkedAt: DateTime.formatIso(at),
+                                source: command.source,
+                                snapshot: null,
+                                stack: null,
+                              },
+                            ],
+                          },
+                        }
+                      : {
+                          ...meta,
+                          type: "thread.pull-request-link-updated",
+                          payload: {
+                            ...existingLink(),
+                            snapshot: command.snapshot,
+                            stack: command.stack,
+                          },
+                        };
+                  const result = yield* sink
+                    .commitCommand({
+                      commandId: command.commandId,
+                      commandType: command.type,
+                      threadId: command.threadId,
+                      acceptedAt: at,
+                      effects: [],
+                      events: [event],
+                    })
+                    .pipe(Effect.orDie);
+                  yield* Queue.offer(stream, event);
+                  if (
+                    command.type === "thread.pull-request.link" &&
+                    command.commandId.includes("synthetic-replacement")
+                  )
+                    yield* Deferred.succeed(replacementLinked, undefined);
+                  if (
+                    command.type === "thread.pull-request-link.sync" &&
+                    command.snapshot.state === "open"
+                  ) {
+                    if (rebound && initialOwnedReads === 1)
+                      staleOpenArmed = yield* capturedOpen.pipe(Effect.orDie);
+                    yield* Deferred.succeed(initiallyOpen, undefined);
+                  }
+                  return {
+                    sequence: result.receipt.resultSequence,
+                    storedEvents: result.storedEvents,
+                  };
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* w.start((service) =>
+        Effect.gen(function* () {
+          const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+          yield* service.onDomainEvent(sendMessage(bot, worker, workerRun));
+          yield* reactor.start();
+          // The real PR reactor derives the origin from a completed command; the dispatch bridge
+          // commits the exact event shapes to the real SQLite event sink.
+          yield* Queue.offer(stream, completedCreate("synthetic-create"));
+          yield* Deferred.await(initiallyOpen);
+          yield* reactor.drain;
+          const owned = (yield* current("fixture/owned"))!;
+          assert.strictEqual(owned.snapshot?.state, "open");
+          if (rebound) {
+            assert.deepStrictEqual(
+              {
+                sameLinkedAt,
+                initialOwnedReads,
+                staleOpenArmed,
+                freshOpenArmed: yield* capturedOpen,
+                wakes: yield* wakes,
+              },
+              {
+                sameLinkedAt: true,
+                initialOwnedReads: 2,
+                staleOpenArmed: 0,
+                freshOpenArmed: 1,
+                wakes: [],
+              },
+            );
+            return;
+          }
+
+          // A manually linked same-number PR on the very same worker is the negative control.
+          const notCreated = {
+            ...owned,
+            repository: "fixture/unrelated",
+            url: otherUrl,
+            source: "manual" as const,
+          };
+          const openThread = yield* projections.getThread(worker);
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("manual-link"),
+                type: "thread.pull-request-synced",
+                threadId: worker,
+                providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...openThread,
+                  pullRequests: [...(openThread.pullRequests ?? []), notCreated],
+                },
+              },
+            ],
+          });
+          assert.strictEqual((yield* current("fixture/unrelated"))?.snapshot?.state, "open");
+          w.runs.set(`${worker}:${workerRun}`, { ordinal: 1, status: "completed" });
+          w.shells.get(worker)!.activeRunId = null;
+          yield* service.onMilestone(settled(worker, workerRun));
+          yield* TestClock.adjust(1);
+          w.sent.set(`${bot}:${botRun}`, [{ text: "The synthetic PR is ready.", at: START + 1 }]);
+          const item = (yield* store.byKey(bot, "", worker))!;
+          assert.deepStrictEqual(
+            yield* service.markReported({
+              botThreadId: bot,
+              id: item.id,
+              callerRun: { id: botRun, enteredAt: START },
+            }),
+            { status: "reported" },
+          );
+          const settledThread = yield* projections.getThread(worker);
+          const settledAt = yield* DateTime.now;
+          const settlement: OrchestrationV2DomainEvent = {
+            id: EventId.make("worker-settled"),
+            type: "thread.settled",
+            threadId: worker,
+            providerInstanceId,
+            occurredAt: settledAt,
+            payload: { ...settledThread, settledOverride: "settled", settledAt },
+          };
+          phase = "settling";
+          yield* sink.write({ events: [settlement] });
+          yield* Queue.offer(stream, settlement);
+          yield* Deferred.await(finalRead.owned);
+          yield* Deferred.await(finalRead.ordinary);
+          yield* reactor.drain;
+          assert.strictEqual((yield* current("fixture/owned"))?.snapshot?.state, "open");
+          assert.deepStrictEqual(yield* wakes, []);
+
+          // Only the fake remote changes. There is no client refresh, close command,
+          // webhook, PubSub notification or new thread activity to trigger synchronization.
+          if (scenario === "closed") {
+            // Another thread in the same project has a final (older) snapshot of the same PR.
+            // Its normal no-poll policy must not starve the reported worker sharing this group.
+            const sibling = yield* projections.getThread(other);
+            const old = iso(START - MINUTE);
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("synthetic-older-sibling"),
+                  type: "thread.pull-request-synced",
+                  threadId: other,
+                  providerInstanceId,
+                  occurredAt: settledAt,
+                  payload: {
+                    ...sibling,
+                    pullRequests: [
+                      {
+                        ...owned,
+                        source: "manual",
+                        snapshot: { ...owned.snapshot!, state: "merged", mergedAt: old },
+                      },
+                    ],
+                  },
+                },
+              ],
+            });
+          }
+          if (replaced) {
+            // An unlink and replayed created-shaped relink can share every persisted field, even
+            // linkedAt. The removal ends the original authority; the replacement did not earn it.
+            const before = yield* projections.getThread(worker);
+            for (const [index, links] of [[notCreated], [notCreated, owned]].entries()) {
+              yield* sink.write({
+                events: [
+                  {
+                    id: EventId.make(`same-instant-replacement-${index}`),
+                    type: "thread.pull-request-synced",
+                    threadId: worker,
+                    providerInstanceId,
+                    occurredAt: settledAt,
+                    payload: { ...before, pullRequests: links },
+                  },
+                ],
+              });
+            }
+          }
+          phase = "later";
+          hostState = terminal;
+          let duringOriginFailure: unknown;
+          for (let minute = 0; minute < 15; minute++) {
+            yield* TestClock.adjust("1 minute");
+            yield* Queue.take(sweeps);
+            yield* reactor.drain;
+            if (originRetry && minute === 0) {
+              duringOriginFailure = {
+                originReadFailures,
+                terminalReads,
+                state: (yield* current("fixture/owned"))?.snapshot?.state,
+                wakes: yield* wakes,
+              };
+            }
+          }
+          if (originRetry)
+            assert.deepStrictEqual(duringOriginFailure, {
+              originReadFailures: 1,
+              terminalReads: 0,
+              state: "open",
+              wakes: [],
+            });
+          const ownerWakes = yield* wakes;
+          const stored = (yield* current("fixture/owned"))?.snapshot;
+          assert.deepStrictEqual(
+            {
+              terminalReads,
+              storedState: stored?.state,
+              storedTerminalAt:
+                (terminal === "merged" ? stored?.mergedAt : stored?.closedAt) ?? null,
+              ordinaryReads,
+              pendingOwnerWakes: ownerWakes.map((wake) => [wake.bot_thread_id, wake.sent_at]),
+            },
+            {
+              terminalReads: replaced ? 0 : waitsForDetail ? 2 : 1,
+              storedState: replaced ? "open" : terminal,
+              storedTerminalAt: replaced ? null : readyAt,
+              ordinaryReads: 0,
+              pendingOwnerWakes: expireInFlight || replaced ? [] : [[bot, null]],
+            },
+          );
+          const pending = yield* queue.next(bot, "fixture-consumer", new Set());
+          assert.strictEqual(
+            pending?.text,
+            expireInFlight || replaced ? undefined : `Worker PR #97 was ${terminal}.\n${workerUrl}`,
+          );
+          assert.isUndefined(yield* queue.next(other, "nonowner", new Set()));
+          if (!expireInFlight) {
+            assert.deepStrictEqual(
+              yield* sql`SELECT thread_id FROM nuko_open_work_pull_requests WHERE thread_id = ${worker}`,
+              [],
+              "a sealed or revoked binding cannot participate in a later sweep",
+            );
+          }
+        }).pipe(Effect.provide(syncLayer), Effect.scoped),
+      );
+      if (rebound) return;
+      const row = yield* store.byKey(bot, "", worker);
+      if (expireInFlight)
+        assert.isUndefined(row, "normal retention should prune this expired report");
+      else
+        assert.deepStrictEqual(row && [row.state, row.round, row.outcome], [
+          "reported",
+          1,
+          "completed",
+        ]);
+    }).pipe(Effect.provide(prProjection), provideSql),
+);
+
+it.effect(
+  "bounds and rotates due PR claims while excluding unavailable owners, superseded rounds and expired reports",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* ensureOpenWorkTable(sql);
+      const at = iso(START);
+      const addThread = (id: string, config: object | null = null, archived = false) =>
+        sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+         created_at, updated_at, archived_at, payload_json)
+        VALUES (${id}, 'fixture', ${id}, 'codex', 'full-access', 'default', ${at}, ${at},
+          ${archived ? at : null}, ${JSON.stringify({ botConfig: config, lineage: { parentThreadId: null } })})`;
+      yield* addThread("owner", { enabled: true });
+      yield* addThread("disabled");
+      yield* addThread("standby", { enabled: true, standbyOf: { botThreadId: "owner" } });
+      yield* addThread("archived", { enabled: true }, true);
+      const liveLink = {
+        host: "github.com",
+        repository: "fixture/repo",
+        number: 97,
+        url: "https://github.com/fixture/repo/pull/97",
+        linkedAt: at,
+        source: "created",
+        snapshot: { state: "open" },
+      };
+      const add = (
+        id: string,
+        options: {
+          owner?: string;
+          updated?: string;
+          round?: number;
+          run?: string;
+          env?: string;
+          capturedOpen?: number;
+          state?: string;
+          workerArchived?: boolean;
+          workerStandby?: boolean;
+          links?: object[];
+          project?: string;
+        } = {},
+      ) =>
+        Effect.gen(function* () {
+          yield* addThread(
+            id,
+            options.workerStandby ? { enabled: true, standbyOf: { botThreadId: "owner" } } : null,
+            options.workerArchived,
+          );
+          yield* sql`UPDATE orchestration_v2_projection_threads SET project_id = ${options.project ?? "fixture"},
+            payload_json = json_set(payload_json, '$.settledOverride','settled', '$.pullRequests',json(${JSON.stringify(options.links ?? [liveLink])}))
+            WHERE thread_id = ${id}`;
+          yield* sql`INSERT INTO nuko_open_work
+        (id,bot_thread_id,environment_id,thread_id,run_id,title,state,round,started_at,changed_at,last_activity_at)
+        VALUES (${id},${options.owner ?? "owner"},${options.env ?? ""},${id},${options.run ?? "run-1"},${id},
+          ${options.state ?? "reported"},${options.round ?? 1},${at},${options.updated ?? at},${at})`;
+          yield* sql`INSERT INTO nuko_open_work_pull_requests (thread_id,pr_key,linked_at,item_id,round,run_id,host_open,project_id,link_identity,origin_event_id)
+        VALUES (${id},'pr-key',${at},${id},1,'run-1',${options.capturedOpen ?? 1},'fixture',
+          ${JSON.stringify([liveLink.host, liveLink.repository, liveLink.number, liveLink.url])},${id})`;
+        });
+      yield* add("aaa-unlinked", { links: [] });
+      yield* add("aaa-replacement", {
+        links: [{ ...liveLink, linkedAt: iso(START + 1) }],
+      });
+      yield* add("aaa-watch", { links: [{ ...liveLink, watch: { wakes: 0 } }] });
+      yield* add("aaa-ended-watch", { links: [{ ...liveLink, endedWatch: { wakes: 0 } }] });
+      yield* add("aaa-dismissed", { links: [{ ...liveLink, source: "stack-dismissed" }] });
+      yield* add("aaa-manual", { links: [{ ...liveLink, source: "manual" }] });
+      yield* add("aaa-already-merged", {
+        links: [{ ...liveLink, snapshot: { state: "merged", mergedAt: at } }],
+      });
+      yield* add("aaa-offset-already-merged", {
+        links: [
+          { ...liveLink, snapshot: { state: "merged", mergedAt: at.replace(/Z$/, "+0000") } },
+        ],
+      });
+      yield* add("aaa-other-host", { links: [{ ...liveLink, host: "elsewhere.example" }] });
+      yield* add("aaa-other-repo", { links: [{ ...liveLink, repository: "fixture/other" }] });
+      yield* add("aaa-other-number", { links: [{ ...liveLink, number: 98 }] });
+      yield* add("aaa-project-moved", { project: "foreign-project" });
+      yield* add("aaa-standby", { owner: "standby" });
+      yield* add("aaa-disabled", { owner: "disabled" });
+      yield* add("aaa-archived", { owner: "archived" });
+      yield* add("aaa-worker-standby", { workerStandby: true });
+      yield* add("aaa-worker-archived", { workerArchived: true });
+      yield* add("aaa-remote", { env: "foreign" });
+      yield* add("aaa-superseded", { round: 2 });
+      yield* add("aaa-different-run", { run: "run-2" });
+      yield* add("aaa-ended", { state: "ended" });
+      yield* add("aaa-not-observed", { capturedOpen: 0 });
+      yield* add("aaa-expired", {
+        updated: iso(START - OPEN_WORK_THRESHOLDS.keepSettledMs - 1),
+      });
+      const eligible = Array.from({ length: 19 }, (_, i) => `eligible-${i}`);
+      for (const id of eligible) yield* add(id);
+      const batches = [];
+      for (let minute = 0; minute < 4; minute++)
+        batches.push(yield* claimReportedPullRequests(sql, START + minute * MINUTE));
+      assert.deepStrictEqual(
+        batches.map((batch) => batch.size),
+        [8, 8, 3, 0],
+      );
+      assert.deepStrictEqual(
+        new Set(batches.flatMap((batch) => [...batch])),
+        new Set(eligible.map((id) => bindingKey(id, "pr-key", at))),
+      );
+      assert.deepStrictEqual(yield* claimReportedPullRequests(sql, START + 5 * MINUTE), batches[0]);
+      yield* sql`DELETE FROM nuko_open_work WHERE id LIKE 'eligible-%'`;
+      assert.deepStrictEqual(yield* claimReportedPullRequests(sql, START + 15 * MINUTE), new Set());
+      assert.deepStrictEqual(
+        yield* sql`SELECT thread_id FROM nuko_open_work_pull_requests WHERE thread_id LIKE 'eligible-%'`,
+        [],
+      );
+    }).pipe(provideSql),
 );
 
 it.effect("checks a mark made in a watch-woken turn against what reached Julio", () =>

@@ -1,3 +1,4 @@
+import { stageReportedPullRequest } from "../nuko/openWork/reportedPullRequests.ts"; // nuko:
 import { nukoStageWorkerEnds } from "../nuko/workerHeldEnds.ts"; // nuko:
 import { nukoStageBotReplies, nukoWakeBotReplies } from "../nuko/botChat/replyToSender.ts"; // nuko:
 import {
@@ -472,9 +473,14 @@ const layerBase: Layer.Layer<
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
         yield* nukoStageWorkerEnds(sql, storedEvents); // nuko:
         yield* nukoStageBotReplies(sql, effectOutbox, storedEvents); // nuko:
-        yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
-          concurrency: 1,
-        });
+        yield* Effect.forEach(
+          storedEvents,
+          ({ event }) =>
+            stageReportedPullRequest(sql, projectionStore, event).pipe(
+              Effect.andThen(projectionStore.apply(event)),
+            ),
+          { concurrency: 1 },
+        );
         const sequence = storedEvents.at(-1)?.sequence;
         if (sequence !== undefined) {
           const batch = yield* CurrentProviderBatch;
