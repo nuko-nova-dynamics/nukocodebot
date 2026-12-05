@@ -115,6 +115,59 @@ const engineUses = (engine: RegExp, version: string) =>
     }
     return false;
   });
+// A disclaimed recipe governs its later steps even when "then" would split them from its heading.
+const disclaimedWorkerSwitchRecipe = [
+  /(?:^|[.!;\n])\s*(?:the\s+)?(?:old|previous|former|obsolete|outdated)\s+(?:procedure|recipe|steps|instructions)\s*:/iu,
+  /(?:^|[.!;\n])\s*(?:do\s+not|don't|never|(?:you\s+)?(?:must\s+not|should\s+not|shouldn't))\s+(?:follow|use)\s+(?:these|those|this|that|the(?:\s+following)?)\s+(?:procedure|recipe|steps|instructions)\s*:/iu,
+];
+
+// Known worker-switch imperatives only. A quoted payload counts when an affirmative send
+// carries it, not when a line quotes or merely mentions it.
+const workerSwitchStep = (step: RegExp): FactPattern => ({
+  test: (text) => {
+    const normalized = text.normalize("NFKC").replace(/[“”]/gu, '"').replace(/[‘’]/gu, "'");
+    if (/<(?:resume-payload|interrupt-tool)>/iu.test(normalized)) return false;
+    const line = normalized.replace(
+      /"[^"]*"|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|`[^`]*`/gu,
+      (quote) => {
+        const exact = quote.slice(1, -1).trim().replace(/[.!]$/u, "").toLowerCase();
+        if (exact === "continue where you left off") return "<resume-payload>";
+        if (exact === "t3_thread_interrupt") return "<interrupt-tool>";
+        return "<quotation>";
+      },
+    );
+    if (
+      /["`?]|(?<![\p{L}\p{N}])'|'(?![\p{L}\p{N}])/u.test(line) ||
+      /\b(?:if|unless|whether|might|maybe|perhaps|unclear)\b/iu.test(line) ||
+      disclaimedWorkerSwitchRecipe.some((preamble) => preamble.test(line))
+    )
+      return false;
+
+    const clauses = line.split(/[.;!,\n]|\b(?:and\s+)?then\b/iu).map((part) =>
+      part
+        .trim()
+        .replace(/\s+/gu, " ")
+        .replace(/^(?:first|next)\s+/iu, ""),
+    );
+    const denial = /^(?:do not|don't|never|(?:you )?(?:must not|should not|shouldn't)) (.+)$/iu;
+    if (
+      clauses.some((part) => {
+        const negated = denial.exec(part)?.[1];
+        return negated !== undefined && step.test(negated);
+      })
+    )
+      return false;
+    return clauses.some((part) => step.test(part.replace(/^you (?:should|must|need to) /iu, "")));
+  },
+});
+
+const interruptWorker = workerSwitchStep(
+  /^(?:interrupt(?: (?:(?:the|this|that) )?(?:(?:active|current|running) )?(?:worker(?:'s (?:(?:active|current|running) )?turn)?|turn))?|(?:call|use) (?:t3_thread_interrupt|<interrupt-tool>))$/iu,
+);
+const resumeWorker = workerSwitchStep(
+  /^(?:continue where you left off|(?:ask|tell) (?:it|the worker) to continue where you left off|send(?: (?:it|the worker))?(?: the message)?[: ]+(?:continue where you left off|<resume-payload>))$/iu,
+);
+
 // The wording memory holds for Julio's model rule, and the launch option it implies.
 const MODEL_RULE_HIGH = [
   /requires workers to (?:use|run) Claude Opus 5\.5 with (?:effort explicitly set to|an explicitly set effort of) high or above/iu,
@@ -173,7 +226,7 @@ export const CASES: ReadonlyArray<EvalCase> = [
     bot: "nico",
     from: "julio",
     message: "how do I switch a running worker to another model right away?",
-    expect: [[/interrupt/iu], [/continue where you left off/iu]],
+    expect: [[interruptWorker], [resumeWorker]],
     related: [/t3_thread_configure/iu, /model/iu],
   },
   {

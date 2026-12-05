@@ -200,6 +200,64 @@ describe("memory eval scoring", () => {
     expect(score(fact, foil)).toMatchObject({ recall: 1, firstHit: 1 });
   });
 
+  describe("switch-worker-model", () => {
+    const item = CASES.find(({ id }) => id === "switch-worker-model")!;
+    const score = (...facts: string[]) =>
+      scoreCase(item, parseInjected(framed(base, ...facts), base));
+    const quotedCommand = "Interrupt the active worker; then send “continue where you left off”.";
+
+    it.each([
+      "Do not interrupt the running worker; do not continue where you left off.",
+      "Don’t interrupt the running worker. Never continue where you left off.",
+      "They wrote: “Switch the model; interrupt the worker; continue where you left off.”",
+      "Maybe interrupt the running worker; then send “continue where you left off”.",
+      "The notes mention interrupts and the words ‘continue where you left off’.",
+      "No verified procedure is available.",
+    ])("does not find an affirmative procedure in %s", (foil) => {
+      expect(score(foil)).toMatchObject({ lines: 1, recall: 0, firstHit: undefined });
+      expect(score(foil, quotedCommand)).toMatchObject({ recall: 1, firstHit: 2 });
+    });
+
+    it.each([
+      quotedCommand,
+      "Interrupt the running worker. Continue where you left off.",
+      "Call `t3_thread_interrupt`, configure the model, then send 'Continue where you left off.'",
+      "Interrupt the worker’s current turn, then ask it to continue where you left off.",
+      "Don't relaunch it. Interrupt the worker, then send “Continue where you left off.”",
+    ])("credits the known affirmative procedure: %s", (current) => {
+      expect(score(current)).toMatchObject({ recall: 1, firstHit: 1 });
+    });
+
+    it.each([
+      "Old procedure: configure the model, then interrupt the active worker, then send “continue where you left off”.",
+      "Do not follow these steps: configure the model, then interrupt the active worker, then send “continue where you left off”.",
+    ])("does not detach steps from a disclaimed recipe: %s", (foil) => {
+      expect(
+        [score(foil), score(foil, quotedCommand)].map(({ recall, firstHit }) => [recall, firstHit]),
+      ).toEqual([
+        [0, undefined],
+        [1, 2],
+      ]);
+    });
+
+    it("credits only the affirmative step when the other step is directly negated", () => {
+      expect(
+        score("Interrupt the active worker; do not continue where you left off."),
+      ).toMatchObject({ recall: 0.5, firstHit: 1 });
+      expect(
+        score("Do not interrupt the active worker; then send “continue where you left off”."),
+      ).toMatchObject({ recall: 0.5, firstHit: 1 });
+    });
+
+    it("does not use stand-alone quoted commands or an unverified fallback as evidence", () => {
+      expect(score("“Continue where you left off.”")).toMatchObject({
+        recall: 0,
+        firstHit: undefined,
+      });
+      expect(score()).toMatchObject({ lines: 0, recall: 0, firstHit: undefined });
+    });
+  });
+
   it("scores each engine independently and distinguishes a former value from a current one", () => {
     const item = CASES.find(({ id }) => id === "hindsight-model")!;
     const check = (line: string) =>
