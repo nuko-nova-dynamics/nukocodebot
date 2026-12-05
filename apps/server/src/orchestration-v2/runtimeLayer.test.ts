@@ -13846,7 +13846,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
         workspaceRoot: SCRATCH_ROOT,
       });
     }
-    const createThread = (suffix: string, worktreePath: string) =>
+    const createThread = (suffix: string, worktreePath: string, bot = false) =>
       orchestrator
         .dispatch({
           type: "thread.create",
@@ -13861,6 +13861,7 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
           interactionMode: "default",
           branch: null,
           worktreePath,
+          ...(bot ? { botConfig: { enabled: true, muteChildren: false } } : {}),
         })
         .pipe(Effect.as(ThreadId.make(`promotion-${name}-${suffix}`)));
     return { folder, createThread };
@@ -13869,6 +13870,56 @@ it.layer(layerScratchPromotionTest)("turning a No project thread into a project"
     Orchestrator.OrchestratorV2.pipe(
       Effect.flatMap((orchestrator) => orchestrator.getThreadShell(threadId)),
     );
+
+  it.effect.each(["bot", "sibling"] as const)(
+    "never promotes a Bot when %s requests it",
+    (target) =>
+      Effect.gen(function* () {
+        const workspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+        const projects = yield* ProjectService.ProjectService;
+        const { folder, createThread } = yield* setup(`bot-promotion-${target}`);
+        const bot = yield* createThread("bot", folder, true);
+        const sibling = yield* createThread("sibling", folder);
+        const error = yield* workspace
+          .promote({ threadId: target === "bot" ? bot : sibling })
+          .pipe(Effect.flip);
+        assert.match(error.message, /A Bot keeps its project/);
+        assert.equal((yield* shellOf(bot))?.projectId, SCRATCH_PROJECT_ID);
+        assert.equal((yield* shellOf(sibling))?.projectId, SCRATCH_PROJECT_ID);
+        assert.isTrue(Option.isNone(yield* projects.getByWorkspaceRoot(folder)));
+      }),
+  );
+
+  it.effect(
+    "a standalone ordinary folder acquires exactly one persistent project across retries",
+    () =>
+      Effect.gen(function* () {
+        const promotion = yield* ThreadWorkspaceService.ThreadWorkspaceService;
+        const projects = yield* ProjectService.ProjectService;
+        const { folder, createThread } = yield* setup("standalone-ordinary-control");
+        const id = yield* createThread("ordinary", folder);
+        assert.equal((yield* shellOf(id))?.projectId, SCRATCH_PROJECT_ID);
+        assert.equal((yield* shellOf(id))?.worktreePath, folder);
+        const folderOwners = projects.snapshot.pipe(
+          Effect.map(({ projects }) => projects.filter((row) => row.workspaceRoot === folder)),
+        );
+        assert.lengthOf(yield* folderOwners, 0);
+        const first = yield* promotion.promote({ threadId: id });
+        assert.notEqual(first.projectId, SCRATCH_PROJECT_ID);
+        assert.deepEqual(
+          (yield* folderOwners).map((p) => p.id),
+          [first.projectId],
+        );
+        assert.deepEqual(yield* promotion.promote({ threadId: id }), first);
+        assert.deepEqual(
+          (yield* folderOwners).map((p) => p.id),
+          [first.projectId],
+        );
+        const saved = yield* shellOf(id);
+        assert.equal(saved?.projectId, first.projectId);
+        assert.isNull(saved?.worktreePath);
+      }),
+  );
 
   it.effect("moves every thread in the folder and its bound tasks into one project", () =>
     Effect.gen(function* () {
