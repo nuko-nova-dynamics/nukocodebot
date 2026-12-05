@@ -183,7 +183,7 @@ const make = Effect.gen(function* () {
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {
-      return yield* linkedAttachmentError(); // nuko:
+      return yield* linkedAttachmentError(toolName); // nuko:
     }
     if (typeof args.clientRequestId === "string") {
       args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
