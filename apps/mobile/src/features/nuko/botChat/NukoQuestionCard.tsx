@@ -18,7 +18,14 @@ import {
 } from "@t3tools/shared/nuko/chatCards";
 import { T, useGT } from "gt-react-native";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
-import { type LayoutChangeEvent, Platform, Pressable, ScrollView, View } from "react-native";
+import {
+  type LayoutChangeEvent,
+  Platform,
+  Pressable,
+  ScrollView,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import Animated, {
   type DerivedValue,
   type SharedValue,
@@ -499,6 +506,7 @@ export function useNukoAnswerTarget(
 /** Above the message box while typed words target a card or wait for a choice after it closed. */
 export function NukoAnswerLine(props: { readonly target: NukoAnswerTarget }) {
   const gt = useGT();
+  const largeText = useWindowDimensions().fontScale >= 1.5;
   if (props.target.kind === "loading") {
     if (props.target.error === null) return null;
     const { retry, sendAsMessage } = props.target;
@@ -553,14 +561,32 @@ export function NukoAnswerLine(props: { readonly target: NukoAnswerTarget }) {
       </View>
     );
   }
+  const answeringLabel = gt({
+    context: "above the message box: typed words answer this question card",
+  })`Answering: ${{ question: props.target.question }}`;
   return (
-    <View className="flex-row items-center gap-2 bg-screen px-4 py-1.5">
-      <Text className="min-w-0 flex-1 font-sans text-xs text-foreground-muted" numberOfLines={1}>
-        {gt({
-          context: "above the message box: typed words answer this question card",
-        })`Answering: ${{ question: props.target.question }}`}
+    <View
+      className={cn(
+        "gap-2 bg-screen px-4 py-1.5",
+        largeText ? "flex-col items-start" : "flex-row items-center",
+      )}
+    >
+      <Text
+        accessible
+        accessibilityLabel={answeringLabel}
+        className={cn(
+          "font-sans text-xs text-foreground-muted",
+          largeText ? "w-full" : "min-w-0 flex-1",
+        )}
+        numberOfLines={largeText ? 2 : 1}
+      >
+        {answeringLabel}
       </Text>
-      <Pressable accessibilityRole="button" onPress={props.target.sendAsMessage} className="py-1">
+      <Pressable
+        accessibilityRole="button"
+        onPress={props.target.sendAsMessage}
+        className={cn("py-1", !largeText && "max-w-[45%]")}
+      >
         <Text className="font-sans text-xs text-foreground">
           {gt({
             context: "type an ordinary message instead of answering a question card",

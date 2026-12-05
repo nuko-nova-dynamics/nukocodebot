@@ -30,6 +30,7 @@ import {
 const mocks = vi.hoisted(() => {
   let liveState: NukoBotChatState | undefined = undefined;
   let liveError: string | null = null;
+  let fontScale = 1;
   const refresh = vi.fn();
   let document = JSON.stringify({ schemaVersion: 1, drafts: {} });
   let answerHandler: (
@@ -57,6 +58,10 @@ const mocks = vi.hoisted(() => {
   return {
     answers,
     refresh,
+    getFontScale: () => fontScale,
+    setFontScale: (next: number) => {
+      fontScale = next;
+    },
     getLiveState: () => liveState,
     setLiveState: (next: NukoBotChatState | undefined) => {
       liveState = next;
@@ -81,17 +86,22 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
-  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  useWindowDimensions: () => ({ width: 320, height: 600, fontScale: mocks.getFontScale() }),
+  View: (props: { children?: ReactNode; className?: string }) => (
+    <div data-class={props.className}>{props.children}</div>
+  ),
   ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   Pressable: (props: {
     children?: ReactNode;
     accessibilityLabel?: string;
+    className?: string;
     disabled?: boolean;
     onPress?: () => void;
   }) => (
     <button
       type="button"
       aria-label={props.accessibilityLabel}
+      data-class={props.className}
       disabled={props.disabled}
       onClick={props.onPress}
     >
@@ -236,7 +246,20 @@ vi.mock("../../../lib/atomic-file", () => ({
 }));
 
 vi.mock("../../../components/ui/AppText", () => ({
-  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  AppText: (props: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    accessible?: boolean;
+    numberOfLines?: number;
+  }) => (
+    <span
+      aria-label={props.accessibilityLabel}
+      data-accessible={props.accessible}
+      data-lines={props.numberOfLines}
+    >
+      {props.children}
+    </span>
+  ),
 }));
 
 vi.mock("gt-react-native", async (importOriginal) => {
@@ -334,11 +357,65 @@ function mountComposer(threadId: ThreadId) {
 
 afterEach(() => {
   mocks.answers.length = 0;
+  mocks.setFontScale(1);
   mocks.setLiveState(undefined);
   mocks.setDocument(JSON.stringify({ schemaVersion: 1, drafts: {} }));
 });
 
 describe("Bot question card draft targeting on mobile", () => {
+  it("keeps the exact question and draft while the Answering label grows at large text", () => {
+    const threadId = ThreadId.make("bot-mobile-large-answer-label");
+    const draftKey = scopedThreadKey(envId, threadId);
+    const question =
+      "Which release note should the review include after all three safety checks finish?";
+    const cardB = makeCard("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
+    const cardA = makeCard("card-a", question, "2026-12-04T02:00:00.000Z");
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [cardB, cardA] });
+    const ui = mountComposer(threadId);
+    const label = () =>
+      [...ui.container.querySelectorAll("span[data-lines]")].find((node) =>
+        node.textContent?.startsWith("Answering:"),
+      );
+    try {
+      for (const scale of [1, 1.49]) {
+        mocks.setFontScale(scale);
+        ui.rerender();
+        expect(label()?.getAttribute("data-lines")).toBe("1");
+        expect(label()?.parentElement?.dataset.class).toContain("flex-row");
+        expect(ui.container.querySelector("button")?.dataset.class).toContain("max-w-[45%]");
+      }
+      act(() => {
+        setComposerDraftText(draftKey, "Keep the entire draft.\nIncluding this line.", {
+          nukoAnswerOnStart: nukoAnswerOnDraftStart(ui.target()),
+        });
+      });
+      for (const scale of [1.5, 2, 3]) {
+        mocks.setFontScale(scale);
+        ui.rerender();
+        expect(label()?.parentElement?.dataset.class).toContain("flex-col");
+        expect(label()?.getAttribute("data-lines")).toBe("2");
+        expect(label()?.getAttribute("data-accessible")).toBe("true");
+        expect(label()?.getAttribute("aria-label")).toBe(`Answering: ${question}`);
+        expect(ui.target()).toMatchObject({ kind: "answering", questionId: "card-a" });
+        expect(getComposerDraftSnapshot(draftKey).text).toBe(
+          "Keep the entire draft.\nIncluding this line.",
+        );
+      }
+      const button = [...ui.container.querySelectorAll("button")].find((node) =>
+        node.textContent?.includes("Send a message instead"),
+      );
+      expect(button).toBeDefined();
+      act(() => button!.click());
+      expect(getComposerDraftSnapshot(draftKey)).toMatchObject({
+        text: "Keep the entire draft.\nIncluding this line.",
+        nukoAnswer: { kind: "message" },
+      });
+      expect(mocks.answers).toHaveLength(0);
+    } finally {
+      ui.unmount();
+    }
+  });
+
   it("holds a draft when card A is answered elsewhere instead of switching the bar to card B", async () => {
     const threadId = ThreadId.make("bot-mobile-remote");
     const draftKey = scopedThreadKey(envId, threadId);
