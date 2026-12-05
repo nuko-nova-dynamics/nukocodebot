@@ -3033,6 +3033,13 @@ const make = Effect.gen(function* () {
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
+            // A lightweight Antigravity health check can establish installation, not sign-in.
+            ...(constraints.length === 0 &&
+            provider.driver === "antigravity" &&
+            provider.status === "warning" &&
+            provider.auth.status === "unknown"
+              ? { authenticationStatus: "unconfirmed" as const }
+              : {}),
           };
         }),
         features: {

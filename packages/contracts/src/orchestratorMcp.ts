@@ -694,6 +694,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   canRunChildTask: Schema.Boolean,
   canRunCrossProviderChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
+  /** Passive Antigravity status only, not a launch constraint or proof of readiness. */
+  authenticationStatus: Schema.optionalKey(Schema.Literal("unconfirmed")),
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
 

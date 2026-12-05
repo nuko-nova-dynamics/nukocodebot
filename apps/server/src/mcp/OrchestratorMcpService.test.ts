@@ -10,7 +10,7 @@ import {
   MessageId,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  type OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpListScheduledTasksInput,
   type Project,
   OrchestratorMcpTarget,
@@ -86,6 +86,7 @@ import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
+const encodeCapabilities = Schema.encodeSync(OrchestratorMcpCapabilitiesResult);
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
@@ -2336,6 +2337,95 @@ describe("OrchestratorMcpService provider resolution", () => {
             "Provider instance is disabled.",
           ]);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
+      }),
+  );
+
+  it.effect(
+    "distinguishes unconfirmed Antigravity authentication without changing capability",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("antigravity");
+        const idle = providerSnapshot({ instanceId: antigravityInstanceId, driver });
+        const unchecked = {
+          ...idle,
+          status: "warning",
+          auth: { status: "unknown" },
+          message: "Internal status detail that should not be serialized.",
+        } satisfies ServerProvider;
+        const authenticated = ProviderInstanceId.make("antigravity-confirmed-empty");
+        const discovered = ProviderInstanceId.make("antigravity-discovered");
+        const rejected = ProviderInstanceId.make("antigravity-rejected");
+        const disabled = ProviderInstanceId.make("antigravity-disabled-status");
+        const projectDisabled = ProviderInstanceId.make("antigravity-project-disabled-status");
+        const missing = ProviderInstanceId.make("antigravity-not-installed");
+        const otherDriver = ProviderInstanceId.make("codex-unchecked-status");
+        const providers: ReadonlyArray<ServerProvider> = [
+          unchecked,
+          { ...idle, instanceId: authenticated },
+          providerSnapshot({ instanceId: discovered, driver, model: "gemini-4-neon" }),
+          { ...idle, instanceId: rejected, status: "warning", auth: { status: "unauthenticated" } },
+          { ...unchecked, instanceId: disabled, enabled: false },
+          { ...unchecked, instanceId: projectDisabled },
+          { ...unchecked, instanceId: missing, installed: false },
+          { ...unchecked, instanceId: otherDriver, driver: ProviderDriverKind.make("codex") },
+        ];
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () => Effect.succeed(parentProjection([])),
+          }),
+          ServerSettings.layerTest({
+            providerInstances: Object.fromEntries(
+              providers.map((entry) => [
+                entry.instanceId,
+                { driver: entry.driver, enabled: entry.enabled },
+              ]),
+            ),
+            projectSettingsOverrides: {
+              [projectId]: { providerInstances: { [projectDisabled]: { enabled: false } } },
+            },
+          }),
+          providerRegistryLayer(providers),
+          adapterRegistryLayer(providers.map((entry) => entry.instanceId)),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        const response = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.capabilities(scope);
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+        const wire = encodeCapabilities(response);
+        assert.deepEqual(
+          wire.providers.map((entry) => [
+            entry.providerInstanceId,
+            entry.canRunChildTask,
+            entry.canRunCrossProviderChildTask,
+            entry.constraints,
+            entry.models.map((model) => model.id),
+          ]),
+          [
+            [antigravityInstanceId, true, true, [], []],
+            [authenticated, true, true, [], []],
+            [discovered, true, true, [], ["gemini-4-neon"]],
+            [rejected, false, false, ["Provider is not authenticated."], []],
+            [disabled, false, false, ["Provider instance is disabled."], []],
+            [projectDisabled, false, false, ["Provider instance is disabled."], []],
+            [missing, false, false, ["Provider executable is not installed."], []],
+            [otherDriver, true, true, [], []],
+          ],
+        );
+        assert.notInclude(JSON.stringify(wire), unchecked.message);
+        assert.deepEqual(
+          wire.providers.flatMap((entry) =>
+            "authenticationStatus" in entry
+              ? [[entry.providerInstanceId, entry.authenticationStatus]]
+              : [],
+          ),
+          [[antigravityInstanceId, "unconfirmed"]],
+        );
       }),
   );
 
