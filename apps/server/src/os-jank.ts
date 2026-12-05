@@ -5,6 +5,7 @@ import {
   extractEnvironmentValues,
   listExistingPosixCliDirs,
   listLoginShellCandidates,
+  loginShellProbeEnvironment,
   mergePathEntries,
   mergePathValues,
   readEnvironmentFromLoginShell,
@@ -44,12 +45,19 @@ const LOGIN_SHELL_ENV_NAMES = [
 const LOGIN_SHELL_TIMEOUT = Duration.seconds(5);
 const SLOW_LOGIN_SHELL_TIMEOUT_MS = 20_000;
 
-function readSlowLoginShellEnvironment(shell: string): Partial<Record<string, string>> {
-  return readEnvironmentFromLoginShell(shell, LOGIN_SHELL_ENV_NAMES, (file, args, options) =>
-    NodeChildProcess.execFileSync(file, args, {
-      ...options,
-      timeout: SLOW_LOGIN_SHELL_TIMEOUT_MS,
-    }),
+function readSlowLoginShellEnvironment(
+  shell: string,
+  environment: NodeJS.ProcessEnv,
+): Partial<Record<string, string>> {
+  return readEnvironmentFromLoginShell(
+    shell,
+    LOGIN_SHELL_ENV_NAMES,
+    (file, args, options) =>
+      NodeChildProcess.execFileSync(file, args, {
+        ...options,
+        timeout: SLOW_LOGIN_SHELL_TIMEOUT_MS,
+      }),
+    environment,
   );
 }
 
@@ -101,7 +109,12 @@ function hydratePosixPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): vo
   let waitedForSlowShell = false;
   for (const shell of listLoginShellCandidates(platform, env.SHELL)) {
     try {
-      shellEnvironment = readEnvironmentFromLoginShell(shell, LOGIN_SHELL_ENV_NAMES);
+      shellEnvironment = readEnvironmentFromLoginShell(
+        shell,
+        LOGIN_SHELL_ENV_NAMES,
+        undefined,
+        env,
+      );
     } catch (error) {
       logPathHydrationWarning(`Failed to read PATH from login shell ${shell}.`, error);
       // A profile can be slow only while the machine boots. Wait for it once,
@@ -110,7 +123,7 @@ function hydratePosixPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): vo
       if (!waitedForSlowShell && (error as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT") {
         waitedForSlowShell = true;
         try {
-          shellEnvironment = readSlowLoginShellEnvironment(shell);
+          shellEnvironment = readSlowLoginShellEnvironment(shell, env);
         } catch (retryError) {
           logPathHydrationWarning(
             `Failed to read PATH from slow login shell ${shell}.`,
@@ -196,10 +209,13 @@ export const fixPath = Effect.fn("fixPath")(function* (options?: {
 });
 
 const readLoginShellOutput = Effect.fn("readLoginShellOutput")(
-  function* (shell: string, names: ReadonlyArray<string>) {
+  function* (shell: string, names: ReadonlyArray<string>, environment: NodeJS.ProcessEnv) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const env = loginShellProbeEnvironment(environment);
     const child = yield* spawner.spawn(
-      ChildProcess.make(shell, ["-ilc", buildEnvironmentCaptureCommand(shell, names)], {
+      ChildProcess.make(shell, ["-ilc", buildEnvironmentCaptureCommand(shell, names, env)], {
+        env,
+        extendEnv: false,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "ignore",
@@ -232,7 +248,7 @@ export const refreshPathFromLoginShell = Effect.fn("refreshPathFromLoginShell")(
   const [shell] = listLoginShellCandidates(platform, env.SHELL);
   if (!shell) return;
 
-  const output = yield* readLoginShellOutput(shell, LOGIN_SHELL_ENV_NAMES).pipe(
+  const output = yield* readLoginShellOutput(shell, LOGIN_SHELL_ENV_NAMES, env).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning(`Failed to read PATH from login shell ${shell}.`, cause).pipe(
         Effect.as(Option.some("")),
@@ -262,9 +278,10 @@ export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(func
 ) {
   const platform = yield* HostProcess.Platform;
   if (names.length === 0 || (platform !== "darwin" && platform !== "linux")) return {};
-  const [shell] = listLoginShellCandidates(platform, (yield* HostProcess.Environment).SHELL);
+  const env = yield* HostProcess.Environment;
+  const [shell] = listLoginShellCandidates(platform, env.SHELL);
   if (!shell) return {};
-  const output = yield* readLoginShellOutput(shell, names).pipe(
+  const output = yield* readLoginShellOutput(shell, names, env).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning(`Failed to read variables from login shell ${shell}.`, cause).pipe(
         Effect.as(Option.none<string>()),

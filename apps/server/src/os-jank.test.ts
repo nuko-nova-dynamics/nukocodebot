@@ -4,6 +4,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import type * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Observe the existing synchronous shell probe without launching the user's login shell.
 import * as NodeChildProcess from "node:child_process";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- The fake login shell is a script the real probe spawns.
@@ -16,6 +20,7 @@ import { assert, it, vi } from "vite-plus/test";
 import {
   fixPath,
   hydratePosixHome,
+  readLoginShellVariables,
   refreshPathFromLoginShell,
   refreshWindowsPath,
 } from "./os-jank.ts";
@@ -50,16 +55,34 @@ it("preserves an explicitly configured HOME", () => {
   assert.equal(env.HOME, "/custom/home");
 });
 
-effectIt.effect("hydrates PATH when the desktop handoff is absent", () =>
+const bootstrapEnvironment = {
+  HOME: "/fixture/home",
+  PATH: "/fixture/bin:/usr/bin",
+  SHELL: "/fixture/bin/bash",
+  USER: "fixture-user",
+  LANG: "C",
+  ZDOTDIR: "/fixture/shell-config",
+  XDG_CONFIG_HOME: "/fixture/config",
+  FNM_MULTISHELL_PATH: "/fixture/fnm",
+};
+const inheritedEnvironment = () => ({
+  ...bootstrapEnvironment,
+  OP_SERVICE_ACCOUNT_TOKEN: "fixture-for-authorized-cli-only",
+  UNLISTED_FIXTURE_VALUE: "fixture-parent-only",
+  __MISE_DIFF: "opaque-parent-fixture",
+});
+const fixturePath = "/opt/tools/bin";
+const fixturePathOutput = `__T3CODE_ENV_PATH_START__\n${fixturePath}\n__T3CODE_ENV_PATH_END__\n`;
+const mergedFixturePath = `${fixturePath}:${bootstrapEnvironment.PATH}`;
+
+effectIt.effect("hydrates PATH when the desktop handoff is absent without inheriting secrets", () =>
   Effect.acquireUseRelease(
     Effect.sync(() =>
-      vi
-        .spyOn(NodeChildProcess, "execFileSync")
-        .mockReturnValue("__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n"),
+      vi.spyOn(NodeChildProcess, "execFileSync").mockReturnValue(fixturePathOutput),
     ),
     (probe) =>
       Effect.gen(function* () {
-        const env: NodeJS.ProcessEnv = { SHELL: "/bin/bash", PATH: "/usr/bin" };
+        const env: NodeJS.ProcessEnv = inheritedEnvironment();
 
         yield* fixPath().pipe(
           Effect.provideService(HostProcess.Platform, "linux"),
@@ -68,7 +91,10 @@ effectIt.effect("hydrates PATH when the desktop handoff is absent", () =>
         );
 
         assert.equal(probe.mock.calls.length, 1);
-        assert.equal(env.PATH, "/opt/tools/bin:/usr/bin");
+        const [, args, options] = probe.mock.calls[0]!;
+        assert.deepEqual(options?.env, bootstrapEnvironment);
+        assert.include(args?.[1], bootstrapEnvironment.PATH);
+        assert.deepEqual(env, { ...inheritedEnvironment(), PATH: mergedFixturePath });
       }),
     (probe) => Effect.sync(() => probe.mockRestore()),
   ),
@@ -133,18 +159,18 @@ effectIt.effect("falls back to existing CLI dirs when probes return no PATH", ()
 const timedOut = (file: string) =>
   Object.assign(new Error(`spawnSync ${file} ETIMEDOUT`), { code: "ETIMEDOUT" });
 
-effectIt.effect("waits longer for a login shell that times out at startup", () =>
+effectIt.effect("waits longer for a login shell at startup without expanding its environment", () =>
   Effect.acquireUseRelease(
     Effect.sync(() =>
       vi.spyOn(NodeChildProcess, "execFileSync").mockImplementation((file, _args, options) => {
         // This profile takes 8 seconds while the machine is under load.
         if ((options?.timeout ?? 0) < 8_000) throw timedOut(String(file));
-        return "__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n";
+        return fixturePathOutput;
       }),
     ),
-    () =>
+    (probe) =>
       Effect.gen(function* () {
-        const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+        const env: NodeJS.ProcessEnv = inheritedEnvironment();
 
         yield* fixPath().pipe(
           Effect.provideService(HostProcess.Platform, "linux"),
@@ -152,10 +178,68 @@ effectIt.effect("waits longer for a login shell that times out at startup", () =
           Effect.provide(NodeServices.layer),
         );
 
-        assert.equal(env.PATH, "/opt/tools/bin:/usr/bin");
+        assert.deepEqual(
+          probe.mock.calls.map(([, , options]) => [options?.timeout, options?.env]),
+          [
+            [5_000, bootstrapEnvironment],
+            [20_000, bootstrapEnvironment],
+          ],
+        );
+        assert.deepEqual(env, { ...inheritedEnvironment(), PATH: mergedFixturePath });
       }),
     (probe) => Effect.sync(() => probe.mockRestore()),
   ),
+);
+
+effectIt.effect("refreshes and reads POSIX login variables without seeding unlisted names", () =>
+  Effect.gen(function* () {
+    const env: NodeJS.ProcessEnv = inheritedEnvironment();
+    const captured: Array<ChildProcess.StandardCommand> = [];
+    const output = Stream.make(
+      new TextEncoder().encode(
+        fixturePathOutput +
+          "__T3CODE_ENV_UNLISTED_FIXTURE_VALUE_START__\nfrom-fixture-profile\n" +
+          "__T3CODE_ENV_UNLISTED_FIXTURE_VALUE_END__\n",
+      ),
+    );
+    const spawner = ChildProcessSpawner.make((command) =>
+      Effect.sync(() => {
+        if (command._tag !== "StandardCommand") throw new Error("Expected a standard command");
+        captured.push(command);
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: output,
+          stderr: Stream.empty,
+          all: output,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        });
+      }),
+    );
+    const selected = yield* refreshPathFromLoginShell().pipe(
+      Effect.andThen(readLoginShellVariables(["UNLISTED_FIXTURE_VALUE"])),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, env),
+    );
+
+    assert.deepEqual(selected, { UNLISTED_FIXTURE_VALUE: "from-fixture-profile" });
+    assert.deepEqual(
+      captured.map(({ options }) => [options.extendEnv, options.env]),
+      [
+        [false, bootstrapEnvironment],
+        [false, { ...bootstrapEnvironment, PATH: mergedFixturePath }],
+      ],
+    );
+    assert.include(captured[0]?.args[1], bootstrapEnvironment.PATH);
+    assert.deepEqual(env, { ...inheritedEnvironment(), PATH: mergedFixturePath });
+  }),
 );
 
 effectIt.effect("waits longer for only one hung login shell", () =>
