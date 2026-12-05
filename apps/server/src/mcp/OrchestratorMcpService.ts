@@ -132,6 +132,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"; // nuko:
 import { nukoActiveRunActivity } from "../nuko/workerStallWatch.ts"; // nuko:
+import * as SqlClient from "effect/sql/SqlClient"; // nuko:
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
@@ -1475,6 +1476,7 @@ const make = Effect.gen(function* () {
   const commandOutput = Option.getOrUndefined(
     yield* Effect.serviceOption(CommandOutputHub.CommandOutputHub),
   ); // nuko:
+  const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient)); // nuko:
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3859,6 +3861,7 @@ const make = Effect.gen(function* () {
         baseThread.activeRunId === null
           ? {}
           : yield* nukoActiveRunActivity({
+              ...(sql === undefined ? {} : { sql }),
               readRecords: (threadId, runId) =>
                 threadManagement
                   .getThreadRecords(threadId, ["turnItems", "messages", "providerThreads"], {

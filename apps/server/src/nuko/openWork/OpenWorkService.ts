@@ -152,11 +152,12 @@ export class OpenWork extends Context.Service<
       readonly environmentId: string;
       readonly threadId: ThreadId;
     }) => Effect.Effect<void>;
-    /** True when OpenWork already sent its own 45-minute stall wake for this running item. */
+    /** True when OpenWork already sent its own 45-minute stall wake for this quiet stretch. */
     readonly hasStallAlerted: (input: {
       readonly botThreadId: ThreadId;
       readonly environmentId: string;
       readonly threadId: ThreadId;
+      readonly lastActivityAtMs: number;
     }) => Effect.Effect<boolean>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
@@ -1027,6 +1028,7 @@ const make = Effect.gen(function* () {
               .getRun(threadId, shell.activeRunId)
               .pipe(Effect.orElseSucceed(() => undefined));
             const live = yield* nukoActiveRunActivity({
+              sql,
               readRecords: (id, runId) =>
                 projections
                   .getThreadRecords(id, ["turnItems", "messages", "providerThreads"], {
@@ -1100,8 +1102,10 @@ const make = Effect.gen(function* () {
       function* (input) {
         const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
         if (row === undefined || row.state !== "running" || row.stalled_woken !== 1) return false;
+        const rowActivityMs = ms(row.last_activity_at);
+        if (input.lastActivityAtMs > rowActivityMs) return false;
         const now = yield* Clock.currentTimeMillis;
-        return now - ms(row.last_activity_at) >= OPEN_WORK_THRESHOLDS.stalledMs;
+        return now - rowActivityMs >= OPEN_WORK_THRESHOLDS.stalledMs;
       },
       Effect.orElseSucceed(() => false),
     ),

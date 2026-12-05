@@ -2,11 +2,13 @@ import {
   type EnvironmentId,
   type NukoWorkerLastItem,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2RunStatus,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   type OrchestratorMcpThreadTimelineItem,
+  type ProviderThreadId,
   type RunId,
   type ThreadId,
   type TurnItemId,
@@ -104,7 +106,155 @@ export interface ActiveRunActivitySnapshot {
   readonly nukoAwaitingBackgroundWork?: boolean;
 }
 
+const parsePendingBackgroundTasks = (
+  raw: string | null,
+): ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "kind" | "awaited">> => {
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Reads active-run stall metadata directly from indexed projection columns without loading or
+ * decoding full run payloads (`payload_json` tool outputs/diffs). Returns `undefined` when the run
+ * is not persisted in SQLite projection tables (such as in-memory mock tests) so callers fall back.
+ */
+const readActiveRunActivitySql = Effect.fn("Nuko.readActiveRunActivitySql")(
+  function* (
+    sql: SqlClient.SqlClient,
+    threadId: ThreadId,
+    runId: RunId,
+    activeProviderThreadId: ProviderThreadId | null,
+  ) {
+    const runRows = yield* sql<{ readonly present: number }>`
+      SELECT 1 AS present
+      FROM orchestration_v2_projection_runs
+      WHERE run_id = ${runId} AND thread_id = ${threadId}
+      LIMIT 1
+    `;
+    if (runRows.length === 0) return undefined;
+
+    const [latestItems, messageRows, liveItems, providerThreadRows] = yield* Effect.all([
+      sql<{
+        readonly type: string;
+        readonly status: NukoWorkerLastItem["status"];
+        readonly updatedAt: string;
+        readonly summary: string | null;
+      }>`
+        SELECT
+          type,
+          status,
+          updated_at AS updatedAt,
+          COALESCE(
+            NULLIF(TRIM(json_extract(payload_json, '$.title')), ''),
+            CASE type
+              WHEN 'command_execution' THEN '$ ' || COALESCE(json_extract(payload_json, '$.input'), '')
+              WHEN 'dynamic_tool' THEN json_extract(payload_json, '$.toolName')
+              WHEN 'file_change' THEN json_extract(payload_json, '$.fileName')
+              WHEN 'file_search' THEN json_extract(payload_json, '$.pattern')
+              WHEN 'subagent' THEN json_extract(payload_json, '$.prompt')
+              WHEN 'assistant_message' THEN SUBSTR(json_extract(payload_json, '$.text'), 1, 200)
+              WHEN 'user_message' THEN SUBSTR(json_extract(payload_json, '$.text'), 1, 200)
+              WHEN 'reasoning' THEN SUBSTR(json_extract(payload_json, '$.text'), 1, 200)
+              ELSE NULL
+            END
+          ) AS summary
+        FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = (
+          SELECT turn_item_id
+          FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND run_id = ${runId}
+          ORDER BY updated_at DESC, ordinal DESC
+          LIMIT 1
+        )
+      `,
+      sql<{ readonly updatedAt: string | null }>`
+        SELECT MAX(updated_at) AS updatedAt
+        FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${threadId} AND run_id = ${runId}
+      `,
+      sql<{ readonly id: TurnItemId; readonly type: string; readonly status: string }>`
+        SELECT turn_item_id AS id, type, status
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${threadId} AND run_id = ${runId}
+          AND status IN ('pending', 'running', 'waiting')
+          AND type IN ('command_execution', 'subagent')
+      `,
+      activeProviderThreadId === null
+        ? sql<{ readonly updatedAt: string | null; readonly pendingJson: string | null }>`
+            SELECT
+              updated_at AS updatedAt,
+              json_extract(payload_json, '$.pendingBackgroundTasks') AS pendingJson
+            FROM orchestration_v2_projection_provider_threads
+            WHERE thread_id = ${threadId}
+          `
+        : sql<{ readonly updatedAt: string | null; readonly pendingJson: string | null }>`
+            SELECT
+              updated_at AS updatedAt,
+              json_extract(payload_json, '$.pendingBackgroundTasks') AS pendingJson
+            FROM orchestration_v2_projection_provider_threads
+            WHERE thread_id = ${threadId} AND provider_thread_id = ${activeProviderThreadId}
+          `,
+    ]);
+
+    const latest = latestItems[0];
+    const summary = latest === undefined ? undefined : compactSummary(latest.summary);
+    const lastItem: NukoWorkerLastItem | undefined =
+      latest === undefined
+        ? undefined
+        : {
+            type: latest.type,
+            status: latest.status,
+            ...(summary === undefined ? {} : { summary }),
+            updatedAt: latest.updatedAt,
+          };
+    const msgAt = messageRows[0]?.updatedAt;
+    const maxMessageAtMs = msgAt == null ? undefined : Date.parse(msgAt);
+    const activeCommandItemIds: Array<TurnItemId> = [];
+    let hasActiveSubagent = false;
+    for (const row of liveItems) {
+      if (row.type === "command_execution") activeCommandItemIds.push(row.id);
+      else if (row.type === "subagent" && (row.status === "running" || row.status === "waiting")) {
+        hasActiveSubagent = true;
+      }
+    }
+    let maxProviderThreadAtMs: number | undefined;
+    let providerAwaitingBackground = false;
+    for (const row of providerThreadRows) {
+      if (backgroundWorkHoldsCompletion(parsePendingBackgroundTasks(row.pendingJson))) {
+        providerAwaitingBackground = true;
+      }
+      if (row.updatedAt !== null) {
+        const parsed = Date.parse(row.updatedAt);
+        if (
+          Number.isFinite(parsed) &&
+          (maxProviderThreadAtMs === undefined || parsed > maxProviderThreadAtMs)
+        ) {
+          maxProviderThreadAtMs = parsed;
+        }
+      }
+    }
+    return {
+      lastItem,
+      maxMessageAtMs:
+        maxMessageAtMs !== undefined && Number.isFinite(maxMessageAtMs)
+          ? maxMessageAtMs
+          : undefined,
+      maxProviderThreadAtMs,
+      hasActiveSubagent,
+      providerAwaitingBackground,
+      activeCommandItemIds,
+    };
+  },
+  Effect.orElseSucceed(() => undefined),
+);
+
 export const nukoActiveRunActivity = Effect.fn("Nuko.activeRunActivity")(function* (input: {
+  readonly sql?: SqlClient.SqlClient;
   readonly readRecords: (
     threadId: ThreadId,
     runId: RunId,
@@ -123,7 +273,7 @@ export const nukoActiveRunActivity = Effect.fn("Nuko.activeRunActivity")(functio
   readonly shell: Pick<
     OrchestrationV2ThreadShell,
     "blockedOnThreadWait" | "pendingBackgroundTasks"
-  >;
+  > & { readonly activeProviderThreadId?: OrchestrationV2ThreadShell["activeProviderThreadId"] };
   readonly activeRun:
     | {
         readonly id: RunId;
@@ -140,42 +290,82 @@ export const nukoActiveRunActivity = Effect.fn("Nuko.activeRunActivity")(functio
   const runStartedAtMs = runStartedAt == null ? 0 : DateTime.toEpochMillis(runStartedAt);
   let lastActivityAtMs = runStartedAtMs;
   let lastItem: NukoWorkerLastItem | undefined;
-  let lastItemUpdatedAtMs = -Infinity;
   let hasActiveSubagent = false;
+  let providerAwaitingBackground = false;
   const activeCommandItemIds: Array<TurnItemId> = [];
+  const activeProviderThreadId = input.shell.activeProviderThreadId ?? null;
 
-  const records = yield* input
-    .readRecords(input.threadId, input.activeRun.id)
-    .pipe(Effect.orElseSucceed(() => undefined));
+  const sqlSnapshot =
+    input.sql === undefined
+      ? undefined
+      : yield* readActiveRunActivitySql(
+          input.sql,
+          input.threadId,
+          input.activeRun.id,
+          activeProviderThreadId,
+        );
 
-  if (records !== undefined) {
-    for (const item of records.turnItems ?? []) {
-      if (item.runId !== input.activeRun.id) continue;
-      const updatedMs = DateTime.toEpochMillis(item.updatedAt);
-      if (updatedMs > lastActivityAtMs) lastActivityAtMs = updatedMs;
-      if (updatedMs >= lastItemUpdatedAtMs) {
-        lastItemUpdatedAtMs = updatedMs;
-        lastItem = summarizeTurnItem(item);
-      }
-      if (item.type === "command_execution") {
-        activeCommandItemIds.push(item.id);
-      } else if (
-        item.type === "subagent" &&
-        (item.status === "running" || item.status === "waiting")
-      ) {
-        hasActiveSubagent = true;
-      }
+  if (sqlSnapshot !== undefined) {
+    if (sqlSnapshot.lastItem !== undefined) {
+      lastItem = sqlSnapshot.lastItem;
+      const itemMs = Date.parse(sqlSnapshot.lastItem.updatedAt);
+      if (Number.isFinite(itemMs) && itemMs > lastActivityAtMs) lastActivityAtMs = itemMs;
     }
-    for (const message of records.messages ?? []) {
-      if (message.runId !== input.activeRun.id) continue;
-      const updatedMs = DateTime.toEpochMillis(message.updatedAt);
-      if (updatedMs > lastActivityAtMs) lastActivityAtMs = updatedMs;
+    if (sqlSnapshot.maxMessageAtMs !== undefined && sqlSnapshot.maxMessageAtMs > lastActivityAtMs) {
+      lastActivityAtMs = sqlSnapshot.maxMessageAtMs;
     }
-    for (const providerThread of records.providerThreads ?? []) {
-      if (providerThread.updatedAt == null) continue;
-      const updatedMs = DateTime.toEpochMillis(providerThread.updatedAt);
-      if (updatedMs >= runStartedAtMs && updatedMs > lastActivityAtMs) {
-        lastActivityAtMs = updatedMs;
+    if (
+      sqlSnapshot.maxProviderThreadAtMs !== undefined &&
+      sqlSnapshot.maxProviderThreadAtMs >= runStartedAtMs &&
+      sqlSnapshot.maxProviderThreadAtMs > lastActivityAtMs
+    ) {
+      lastActivityAtMs = sqlSnapshot.maxProviderThreadAtMs;
+    }
+    hasActiveSubagent = sqlSnapshot.hasActiveSubagent;
+    providerAwaitingBackground = sqlSnapshot.providerAwaitingBackground;
+    activeCommandItemIds.push(...sqlSnapshot.activeCommandItemIds);
+  } else {
+    let lastItemUpdatedAtMs = -Infinity;
+    const records = yield* input
+      .readRecords(input.threadId, input.activeRun.id)
+      .pipe(Effect.orElseSucceed(() => undefined));
+
+    if (records !== undefined) {
+      for (const item of records.turnItems ?? []) {
+        if (item.runId !== input.activeRun.id) continue;
+        const updatedMs = DateTime.toEpochMillis(item.updatedAt);
+        if (updatedMs > lastActivityAtMs) lastActivityAtMs = updatedMs;
+        if (updatedMs >= lastItemUpdatedAtMs) {
+          lastItemUpdatedAtMs = updatedMs;
+          lastItem = summarizeTurnItem(item);
+        }
+        if (item.type === "command_execution") {
+          activeCommandItemIds.push(item.id);
+        } else if (
+          item.type === "subagent" &&
+          (item.status === "running" || item.status === "waiting")
+        ) {
+          hasActiveSubagent = true;
+        }
+      }
+      for (const message of records.messages ?? []) {
+        if (message.runId !== input.activeRun.id) continue;
+        const updatedMs = DateTime.toEpochMillis(message.updatedAt);
+        if (updatedMs > lastActivityAtMs) lastActivityAtMs = updatedMs;
+      }
+      const ownedProviderThreads =
+        activeProviderThreadId === null
+          ? (records.providerThreads ?? [])
+          : (records.providerThreads ?? []).filter((pt) => pt.id === activeProviderThreadId);
+      for (const providerThread of ownedProviderThreads) {
+        if (backgroundWorkHoldsCompletion(providerThread.pendingBackgroundTasks ?? [])) {
+          providerAwaitingBackground = true;
+        }
+        if (providerThread.updatedAt == null) continue;
+        const updatedMs = DateTime.toEpochMillis(providerThread.updatedAt);
+        if (updatedMs >= runStartedAtMs && updatedMs > lastActivityAtMs) {
+          lastActivityAtMs = updatedMs;
+        }
       }
     }
   }
@@ -194,9 +384,7 @@ export const nukoActiveRunActivity = Effect.fn("Nuko.activeRunActivity")(functio
     input.shell.blockedOnThreadWait === true ||
     backgroundWorkHoldsCompletion(input.shell.pendingBackgroundTasks ?? []) ||
     hasActiveSubagent ||
-    (records?.providerThreads ?? []).some((providerThread) =>
-      backgroundWorkHoldsCompletion(providerThread.pendingBackgroundTasks ?? []),
-    );
+    providerAwaitingBackground;
 
   return {
     ...(lastActivityAtMs > 0
@@ -447,6 +635,7 @@ export const makeLocalWorkerStallWatcher = (deps: {
         if (run === undefined || !ACTIVE_RUN_STATUSES.has(run.status)) continue;
 
         const activity = yield* nukoActiveRunActivity({
+          ...(deps.sql === undefined ? {} : { sql: deps.sql }),
           readRecords: (threadId, runId) =>
             deps.projections
               .getThreadRecords(threadId, ["turnItems", "messages", "providerThreads"], {
@@ -487,6 +676,7 @@ export const makeLocalWorkerStallWatcher = (deps: {
               botThreadId: botId,
               environmentId: "",
               threadId: workerId,
+              lastActivityAtMs: alert.lastActivityAtMs,
             }))
           ) {
             continue;

@@ -315,6 +315,7 @@ export const followLinkedWorker = Effect.fn("Nuko.followLinkedWorker")(function*
               botThreadId,
               environmentId: target.environmentId,
               threadId: target.threadId,
+              lastActivityAtMs: alert.lastActivityAtMs,
             });
       if (!alreadyAlerted) {
         const detail = formatWorkerStallDetail({

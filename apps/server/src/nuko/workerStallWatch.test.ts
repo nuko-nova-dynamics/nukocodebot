@@ -446,6 +446,7 @@ it.effect(
               botThreadId: bot.id,
               environmentId: remoteEnv,
               threadId: remoteWorker,
+              lastActivityAtMs: reconnectedAt,
             }),
           );
 
@@ -481,7 +482,7 @@ it.effect(
 );
 
 it.effect(
-  "if OpenWork sweeps first at 45m, the active-run watcher does not send a second wake",
+  "if OpenWork sweeps first at 45m, the active-run watcher does not send a second wake until new activity stalls again",
   () => {
     const orchestration = makeOrchestration();
     const bot = orchestration.addThread("bot:nico", {
@@ -494,16 +495,34 @@ it.effect(
       pendingBackgroundTasks: [],
     });
     const runId = RunId.make("run:ow-first");
+    const cmdId = TurnItemId.make("item:ow-first-cmd");
     worker.activeRunId = runId;
     worker.latestRunId = runId;
     orchestration.workerRuns.set(runId, {
       threadId: worker.id,
       run: activeRunOf(runId),
       messages: [],
+      turnItems: [
+        commandTurnItem({
+          id: cmdId,
+          threadId: worker.id,
+          runId,
+          command: "npm test",
+          updatedAt: START_ISO,
+        }),
+      ],
     });
 
     return Effect.gen(function* () {
       yield* TestClock.setTime(START_MS);
+      const commandOutput = yield* CommandOutputHub.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(EventSink.EventSinkV2)({}),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+          ),
+        ),
+      );
       const runtime = OpenWork.layer.pipe(Layer.provideMerge(botLayer(orchestration)));
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -535,6 +554,7 @@ it.effect(
                 orchestration.layer,
                 MilestoneHub.layer,
                 Layer.succeed(OpenWork.OpenWork, openWork),
+                Layer.succeed(CommandOutputHub.CommandOutputHub, commandOutput),
                 Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
               ),
             ),
@@ -549,8 +569,165 @@ it.effect(
             1,
             "active-run watcher sees OpenWork already alerted",
           );
+
+          // Live command output resumes without an OpenWork domain event, then stalls for 15m:
+          // the watcher must alert for the new quiet stretch instead of staying suppressed.
+          yield* commandOutput.append({
+            threadId: worker.id,
+            itemId: cmdId,
+            chunk: "resumed output\n",
+          });
+          yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 60_000);
+          assert.lengthOf(
+            orchestration.sent,
+            2,
+            "new quiet stretch after resumed command output alerts once",
+          );
+          assert.include(orchestration.sent[1]!.text, "looks stalled");
         }).pipe(Effect.provide(runtime)),
       );
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect(
+  "nukoActiveRunActivity reads projection metadata via SQL without reloading full run payloads and scopes provider threads to activeProviderThreadId",
+  () => {
+    const orchestration = makeOrchestration();
+    const threadId = ThreadId.make("worker:sql-meta");
+    const runId = RunId.make("run:sql-meta");
+    const activeCmdId = TurnItemId.make("item:sql-cmd-live");
+    const oldProviderThreadId = ProviderThreadId.make("pt:old-provider");
+    const activeProviderThreadId = ProviderThreadId.make("pt:active-provider");
+    const cmdIso = "2026-12-05T05:43:00.000Z";
+    const msgIso = "2026-12-05T05:42:00.000Z";
+
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-05T05:46:00.000Z"));
+      const sql = yield* SqlClient;
+      const commandOutput = yield* CommandOutputHub.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(EventSink.EventSinkV2)({}),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+          ),
+        ),
+      );
+
+      // Fallback path also scopes providerThreads to shell.activeProviderThreadId.
+      const fallbackActivity = yield* nukoActiveRunActivity({
+        readRecords: () =>
+          Effect.succeed({
+            turnItems: [],
+            messages: [],
+            providerThreads: [
+              {
+                id: oldProviderThreadId,
+                updatedAt: DateTime.makeUnsafe("2026-12-05T05:45:00.000Z"),
+                pendingBackgroundTasks: [
+                  { taskId: "old-task", kind: "background_task", awaited: true },
+                ],
+              } as unknown as OrchestrationV2ProviderThread,
+              {
+                id: activeProviderThreadId,
+                updatedAt: DateTime.makeUnsafe(START_ISO),
+                pendingBackgroundTasks: [],
+              } as unknown as OrchestrationV2ProviderThread,
+            ],
+          }),
+        commandOutput,
+        threadId,
+        shell: {
+          blockedOnThreadWait: false,
+          pendingBackgroundTasks: [],
+          activeProviderThreadId,
+        },
+        activeRun: activeRunOf(runId),
+      });
+      assert.isUndefined(fallbackActivity.nukoAwaitingBackgroundWork);
+      assert.strictEqual(fallbackActivity.nukoLastActivityAt, START_ISO);
+
+      // SQL metadata path reads indexed columns only and never calls readRecords.
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, payload_json
+        ) VALUES (
+          ${runId}, ${threadId}, 1, 'claudeAgent', ${activeProviderThreadId}, 'running', ${START_ISO}, '{}'
+        )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_turn_items (
+          turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
+        ) VALUES (
+          ${activeCmdId},
+          ${threadId},
+          ${runId},
+          1,
+          'command_execution',
+          'running',
+          ${cmdIso},
+          ${JSON.stringify({ input: "find / -name needle", output: "x".repeat(4096) })}
+        )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages (
+          message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
+        ) VALUES (
+          'msg:sql-1', ${threadId}, ${runId}, 'assistant', 0, ${msgIso}, ${msgIso}, '{}'
+        )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_provider_threads (
+          provider_thread_id, thread_id, provider, status, updated_at, payload_json
+        ) VALUES
+          (
+            ${oldProviderThreadId},
+            ${threadId},
+            'codex',
+            'ready',
+            '2026-12-05T05:50:00.000Z',
+            ${JSON.stringify({
+              pendingBackgroundTasks: [
+                { taskId: "stale-bg", kind: "background_task", awaited: true },
+              ],
+            })}
+          ),
+          (
+            ${activeProviderThreadId},
+            ${threadId},
+            'claudeAgent',
+            'ready',
+            ${START_ISO},
+            ${JSON.stringify({ pendingBackgroundTasks: [] })}
+          )
+      `;
+
+      yield* commandOutput.append({
+        threadId,
+        itemId: activeCmdId,
+        chunk: "still searching\n",
+      });
+
+      const sqlActivity = yield* nukoActiveRunActivity({
+        sql,
+        readRecords: () => Effect.die(new Error("must not reload full run payloads")),
+        commandOutput,
+        threadId,
+        shell: {
+          blockedOnThreadWait: false,
+          pendingBackgroundTasks: [],
+          activeProviderThreadId,
+        },
+        activeRun: activeRunOf(runId),
+      });
+      assert.isUndefined(sqlActivity.nukoAwaitingBackgroundWork);
+      assert.strictEqual(sqlActivity.nukoLastActivityAt, "2026-12-05T05:46:00.000Z");
+      assert.deepStrictEqual(sqlActivity.nukoLastItem, {
+        type: "command_execution",
+        status: "running",
+        summary: "$ find / -name needle",
+        updatedAt: cmdIso,
+      });
     }).pipe(provideBots(orchestration));
   },
 );
