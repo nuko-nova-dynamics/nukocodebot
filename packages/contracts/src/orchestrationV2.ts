@@ -3498,7 +3498,9 @@ export const OrchestrationV2Command = Schema.Union([
     /** Groups the new thread as a worker; a worker's leader is used instead. Dropped when invalid. */
     groupedUnderThreadId: Schema.optional(ThreadId),
     /** Only the server sets this, for a Bot it starts (Home, or Start a Bot from a thread). */
-    botConfig: Schema.optional(ThreadBotConfig),
+    botConfig: Schema.optional(
+      ThreadBotConfig.mapFields(({ setupPromptId: _, ...fields }) => fields),
+    ),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({

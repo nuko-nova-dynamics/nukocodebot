@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  MessageId,
   type ModelSelection,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -15,13 +16,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { TextGeneration } from "../../textGeneration/TextGeneration.ts";
 import { checkStandbyReadiness } from "./readiness.ts";
-import type { StandbySnapshot } from "./snapshot.ts";
+import { StandbySnapshot } from "./snapshot.ts";
 import { generateStandbyReply, standbyReplyModel } from "./standbyReply.ts";
 
 const codex = { instanceId: ProviderInstanceId.make("standby-codex"), model: "fixture-codex" };
@@ -82,6 +84,20 @@ const copy: StandbySnapshot = {
   providerDriver: claudeDriver,
   summary: { text: "", cursor: null, coveredAt: null },
 };
+
+it("keeps the home Bot setup identity out of Standby snapshot encoding", () => {
+  const copiedConfig = { ...copy.botConfig, title: "Fixture role", muteChildren: true };
+  const homeBotConfig = { ...copiedConfig, setupPromptId: MessageId.make("fixture-home-setup") };
+  const homeSnapshot = { ...copy, botConfig: homeBotConfig };
+  const toJson = Schema.fromJsonString(Schema.toCodecJson(StandbySnapshot));
+  const encoded = Schema.encodeSync(toJson)(homeSnapshot);
+  assert.deepStrictEqual(JSON.parse(encoded).botConfig, copiedConfig);
+  assert.deepStrictEqual(
+    Schema.decodeSync(toJson)(JSON.stringify(homeSnapshot)).botConfig,
+    copiedConfig,
+  );
+  assert.strictEqual(homeBotConfig.setupPromptId, "fixture-home-setup");
+});
 
 const instances = [instance(codex, codexDriver, false), instance(claude, claudeDriver, true)];
 const registry = Layer.mock(ProviderInstanceRegistry)({

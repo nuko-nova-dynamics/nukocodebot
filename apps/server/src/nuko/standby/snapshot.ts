@@ -44,7 +44,7 @@ export const StandbySnapshot = Schema.Struct({
   homeEnvironmentId: EnvironmentId,
   botThreadId: ThreadId,
   name: Schema.String,
-  botConfig: ThreadBotConfig,
+  botConfig: ThreadBotConfig.mapFields(({ setupPromptId: _, ...fields }) => fields),
   archivedAt: Schema.NullOr(IsoDateTime),
   chain: Schema.Struct({
     chief: Schema.NullOr(Identity),
@@ -104,7 +104,8 @@ export const buildStandbySnapshot = Effect.fn("Standby.buildSnapshot")(function*
   const thread = yield* projection.findThread(botThreadId);
   if (!nukoIsBot(thread) || thread.deletedAt)
     return yield* new BotError({ threadId: botThreadId, reason: "not_a_bot" });
-  const botConfig = thread.botConfig;
+  // The home setup id is only useful in its original local thread.
+  const { setupPromptId: _homeSetupId, ...botConfig } = thread.botConfig;
   const homeEnvironmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
   const instance = yield* (yield* ProviderInstanceRegistry).getInstance(
     thread.modelSelection.instanceId,

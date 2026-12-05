@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   IsoDateTime,
+  MessageId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -148,6 +149,8 @@ export const ThreadBotConfig = Schema.Struct({
   muteChildren: Schema.Boolean,
   /** Its chat opens with the Bot asking what to look after, and the user's reply is its first turn. */
   greets: Schema.optional(Schema.Literal(true)),
+  /** The exact setup message committed with this Bot, set by the server at creation. */
+  setupPromptId: Schema.optionalKey(MessageId),
   /** Absent: the avatar is picked from the thread id. */
   avatar: Schema.optional(BotAvatarChoice),
   /**

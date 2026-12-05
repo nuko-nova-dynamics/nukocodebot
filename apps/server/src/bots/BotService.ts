@@ -1589,6 +1589,7 @@ const make = Effect.gen(function* () {
         interactionMode: "default",
         workspaceStrategy: { type: "root" },
         initialMessage: { text, attachments: [] },
+        nukoBotSetupPrompt: true, // nuko:
         createdBy: "user",
         creationSource: "server",
         botConfig: { enabled: true, muteChildren: false },
@@ -1659,7 +1660,9 @@ const make = Effect.gen(function* () {
         runtimeMode: "full-access",
         interactionMode: "default",
         workspaceStrategy: { type: "root" },
-        ...(text === null ? {} : { initialMessage: { text, attachments: [] } }),
+        ...(text === null
+          ? {}
+          : { initialMessage: { text, attachments: [] }, nukoBotSetupPrompt: true }), // nuko:
         createdBy: "user",
         creationSource: "server",
         botConfig: {
