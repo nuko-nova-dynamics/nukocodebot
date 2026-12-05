@@ -319,7 +319,9 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       sql`UPDATE nuko_open_work SET title = ${title} WHERE id = ${id} AND title <> ${title}`,
     touch: (id: string, at: string) =>
       sql`
-        UPDATE nuko_open_work SET last_activity_at = ${at}
+        UPDATE nuko_open_work
+        SET last_activity_at = ${at},
+            stalled_woken = CASE WHEN stalled_woken = 2 THEN 0 ELSE stalled_woken END
         WHERE id = ${id} AND last_activity_at < ${at}
       `,
     touchRead: (id: string, runId: string | null, at: string) =>
@@ -349,6 +351,12 @@ export const makeOpenWorkStore = (sql: SqlClient.SqlClient) => {
       kind === "unreported"
         ? sql`UPDATE nuko_open_work SET unreported_woken = 1 WHERE id = ${id} AND round = ${round}`
         : sql`UPDATE nuko_open_work SET stalled_woken = 1 WHERE id = ${id} AND round = ${round}`,
+    /** Marks an active-run stall already alerted (`2`) without suppressing a later unreachable notice (`1`). */
+    markActiveStallAlerted: (id: string, round: number) =>
+      sql`
+        UPDATE nuko_open_work SET stalled_woken = 2
+        WHERE id = ${id} AND round = ${round} AND stalled_woken = 0
+      `,
     markEscalated: (id: string, round: number, at: string) =>
       sql<{ id: string }>`
         UPDATE nuko_open_work SET escalated_at = ${at}

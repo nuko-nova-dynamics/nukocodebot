@@ -59,6 +59,7 @@ export * from "./nuko/pushStatus.ts"; // nuko:
 export * from "./nuko/standby.ts"; // nuko:
 export * from "./nuko/standbyChat.ts"; // nuko:
 export * from "./nuko/botChat.ts"; // nuko:
+export { type NukoWorkerLastItem } from "./nuko/workerActivity.ts"; // nuko:
 export * from "./threadTitle.ts";
 export * from "./t3ProjectFile.ts";
 export * from "./editor.ts";

@@ -21,6 +21,8 @@ export const OPEN_WORK_THRESHOLDS = {
   unreportedEscalateMs: scaled(60 * MINUTE),
   /** Running with no activity on its thread this long: it wakes its Bot once as stalled. */
   stalledMs: scaled(45 * MINUTE),
+  /** Active run with no new items, streaming output, or awaited background work this long: wakes its watching Bot once. */
+  activeRunStalledMs: scaled(15 * MINUTE),
   /** Reported and closed items are kept this long, then pruned. */
   keepSettledMs: scaled(7 * DAY),
   /** At most this many settled items per Bot are kept, however recent. */

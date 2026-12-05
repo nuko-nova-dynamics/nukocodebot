@@ -24,17 +24,20 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotTurnByPerson, nukoBotTurnOrigin } from "../botTurnNote.ts";
 import { makeRestartContinuationEnd } from "../restartContinuation.ts";
 import { isRoutineRunThread } from "../routines/routineStore.ts";
+import { nukoActiveRunActivity } from "../workerStallWatch.ts";
 import {
   ensureOpenWorkTable,
   expectRead,
@@ -143,6 +146,18 @@ export class OpenWork extends Context.Service<
       readonly reason: string;
       readonly by: "bot" | "julio";
     }) => Effect.Effect<boolean>;
+    /** Marks a running item already stall-alerted so the 45-minute open-work sweep does not repeat it. */
+    readonly noteStallAlerted: (input: {
+      readonly botThreadId: ThreadId;
+      readonly environmentId: string;
+      readonly threadId: ThreadId;
+    }) => Effect.Effect<void>;
+    /** True when OpenWork already sent its own 45-minute stall wake for this running item. */
+    readonly hasStallAlerted: (input: {
+      readonly botThreadId: ThreadId;
+      readonly environmentId: string;
+      readonly threadId: ThreadId;
+    }) => Effect.Effect<boolean>;
     /** Ends local items whose run settled or whose thread is gone while no event reached us. */
     readonly reconcile: Effect.Effect<void>;
     /** Fires due wakes, moves long-unreported items to Julio's list and prunes. */
@@ -244,6 +259,9 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const bots = yield* BotService.BotService;
+  const commandOutput = Option.getOrUndefined(
+    yield* Effect.serviceOption(CommandOutputHub.CommandOutputHub),
+  );
   const homeEnvironmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
   const random = yield* SecureRandom.SecureRandom;
   const newId = random.uuidV4().pipe(Effect.orDie);
@@ -989,9 +1007,51 @@ const make = Effect.gen(function* () {
         }
       } else if (
         row.state === "running" &&
-        row.stalled_woken === 0 &&
+        row.stalled_woken !== 1 &&
         now - ms(row.last_activity_at) >= OPEN_WORK_THRESHOLDS.stalledMs
       ) {
+        const isLinkedUnreachable =
+          row.environment_id !== HOME &&
+          now - (row.last_read_at === null ? ms(row.changed_at) : ms(row.last_read_at)) >=
+            OPEN_WORK_THRESHOLDS.stalledMs;
+        // An active-run stall alert (`stalled_woken = 2`) suppresses a duplicate 45-min "no
+        // activity" wake, while preserving the 45-min unreachable notice if a linked host dies.
+        if (row.stalled_woken === 2 && !isLinkedUnreachable) continue;
+        if (row.environment_id === HOME) {
+          const threadId = ThreadId.make(row.thread_id);
+          const shell = yield* threads
+            .getThreadShell(threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (shell?.activeRunId != null) {
+            const activeRun = yield* projections
+              .getRun(threadId, shell.activeRunId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const live = yield* nukoActiveRunActivity({
+              readRecords: (id, runId) =>
+                projections
+                  .getThreadRecords(id, ["turnItems", "messages", "providerThreads"], {
+                    turnItemRunId: runId,
+                    messageRunIds: [runId],
+                  })
+                  .pipe(Effect.orElseSucceed(() => undefined)),
+              commandOutput,
+              threadId,
+              shell,
+              activeRun,
+            });
+            if (live.nukoAwaitingBackgroundWork === true) {
+              yield* store.touch(row.id, iso(now));
+              continue;
+            }
+            if (live.nukoLastActivityAt !== undefined) {
+              const liveAt = ms(live.nukoLastActivityAt);
+              if (Number.isFinite(liveAt) && now - liveAt < OPEN_WORK_THRESHOLDS.stalledMs) {
+                yield* store.touch(row.id, live.nukoLastActivityAt);
+                continue;
+              }
+            }
+          }
+        }
         if (yield* wake(row, "stalled", now)) touched.add(row.bot_thread_id);
       }
     }
@@ -1028,6 +1088,23 @@ const make = Effect.gen(function* () {
     linkedResumed,
     markReported,
     close,
+    noteStallAlerted: Effect.fn("OpenWork.noteStallAlerted")(
+      function* (input) {
+        const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
+        if (row === undefined || row.state !== "running" || row.stalled_woken !== 0) return;
+        yield* store.markActiveStallAlerted(row.id, row.round);
+      },
+      Effect.ignoreCause({ log: true }),
+    ),
+    hasStallAlerted: Effect.fn("OpenWork.hasStallAlerted")(
+      function* (input) {
+        const row = yield* store.byKey(input.botThreadId, input.environmentId, input.threadId);
+        if (row === undefined || row.state !== "running" || row.stalled_woken !== 1) return false;
+        const now = yield* Clock.currentTimeMillis;
+        return now - ms(row.last_activity_at) >= OPEN_WORK_THRESHOLDS.stalledMs;
+      },
+      Effect.orElseSucceed(() => false),
+    ),
     reconcile,
     sweep,
   });

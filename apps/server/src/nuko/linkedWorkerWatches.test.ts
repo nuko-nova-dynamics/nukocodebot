@@ -23,6 +23,7 @@ import {
   repairLinkedItems,
 } from "./linkedWorkerWatches.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
+import { makeWorkerStallTracker, WORKER_STALL_THRESHOLD_MS } from "./workerStallWatch.ts";
 
 const botThreadId = ThreadId.make("bot");
 const target = { environmentId: EnvironmentId.make("remote"), threadId: ThreadId.make("worker") };
@@ -741,4 +742,286 @@ it.effect("an old peer gets one cursor probe per hour across its watches", () =>
     yield* follow(target.threadId);
     expect(attempts.at(-1)).toBe(true);
   }),
+);
+
+it.effect("wakes the Bot once when a watched linked worker's active run goes quiet", () =>
+  Effect.gen(function* () {
+    const startMs = Date.parse("2026-12-05T05:40:00.000Z");
+    yield* TestClock.setTime(startMs);
+    const wakes: BotWake[] = [];
+    const bots = {
+      wakeLinkedWorker: (wake: BotWake) =>
+        Effect.sync(() => {
+          wakes.push(wake);
+        }),
+    };
+    const runningWithFind = {
+      thread: {
+        title: "Neon worker",
+        activeRunId: RunId.make("run-4"),
+        latestRunId: RunId.make("run-4"),
+        pendingRequestCount: 0,
+        blockedOnThreadWait: false,
+        pendingBackgroundTasks: [],
+      },
+      recentRuns: [
+        {
+          runId: RunId.make("run-4"),
+          status: "running",
+          ordinal: 4,
+          requestedAt: "2026-12-05T04:23:00.000Z",
+          startedAt: "2026-12-05T04:23:00.000Z",
+          completedAt: null,
+        },
+      ],
+      items: [
+        {
+          itemId: "item-find",
+          type: "command_execution",
+          visibility: "local",
+          status: "running",
+          title: "$ find / -name foo",
+          position: 1,
+          updatedAt: "2026-12-05T05:40:00.000Z",
+        },
+      ],
+      hasMore: false,
+      nextPosition: 1,
+    } as unknown as OrchestratorMcpThreadReadResult;
+    const quietRead = {
+      ...runningWithFind,
+      items: [],
+      nextPosition: null,
+    } as unknown as OrchestratorMcpThreadReadResult;
+
+    const watched = { ...target, runId: RunId.make("run-4") };
+    const stallTracker = makeWorkerStallTracker();
+    const pos = yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(runningWithFind) },
+      bots,
+      scope,
+      botThreadId,
+      watched,
+      0,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      stallTracker,
+    );
+    expect(wakes).toHaveLength(0);
+    yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 60_000);
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(quietRead) },
+      bots,
+      scope,
+      botThreadId,
+      watched,
+      pos,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      stallTracker,
+    );
+    // Repeated quiet polls do not repeat the stall alert.
+    yield* TestClock.adjust("5 minutes");
+    yield* followLinkedWorker(
+      { readThread: () => Effect.succeed(quietRead) },
+      bots,
+      scope,
+      botThreadId,
+      watched,
+      pos,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      stallTracker,
+    );
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.text).toContain("looks stalled");
+    expect(wakes[0]?.text).toContain("2026-12-05T05:40:00.000Z");
+    expect(wakes[0]?.text).toContain("find");
+    expect(wakes[0]?.urgent).toBe(true);
+    expect(wakes[0]?.ends).toEqual([]);
+  }),
+);
+
+it.effect(
+  "linked stall watch skips streaming output and awaited background work, and alerts once per stall",
+  () =>
+    Effect.gen(function* () {
+      const startMs = Date.parse("2026-12-05T05:40:00.000Z");
+      yield* TestClock.setTime(startMs);
+      const wakes: BotWake[] = [];
+      const bots = {
+        wakeLinkedWorker: (wake: BotWake) =>
+          Effect.sync(() => {
+            wakes.push(wake);
+          }),
+      };
+      const base = {
+        thread: {
+          title: "Neon worker",
+          activeRunId: RunId.make("run-4"),
+          latestRunId: RunId.make("run-4"),
+          pendingRequestCount: 0,
+          blockedOnThreadWait: false,
+          pendingBackgroundTasks: [],
+        },
+        recentRuns: [
+          {
+            runId: RunId.make("run-4"),
+            status: "running",
+            ordinal: 4,
+            requestedAt: "2026-12-05T05:40:00.000Z",
+            startedAt: "2026-12-05T05:40:00.000Z",
+            completedAt: null,
+          },
+        ],
+        items: [],
+        hasMore: false,
+        nextPosition: null,
+      } as unknown as OrchestratorMcpThreadReadResult;
+      const watched = { ...target, runId: RunId.make("run-4") };
+      const stallTracker = makeWorkerStallTracker();
+      const openWorkTouches: Array<number | undefined> = [];
+      const openWork = {
+        linkedRead: (input: { readonly activityAtMs: number | undefined }) =>
+          Effect.sync(() => {
+            openWorkTouches.push(input.activityAtMs);
+          }),
+        linkedEnded: () => Effect.void,
+      };
+      const poll = (read: OrchestratorMcpThreadReadResult, tracker = stallTracker) =>
+        followLinkedWorker(
+          { readThread: () => Effect.succeed(read) },
+          bots,
+          scope,
+          botThreadId,
+          watched,
+          0,
+          openWork,
+          undefined,
+          undefined,
+          undefined,
+          tracker,
+        );
+
+      // Streaming tool output updates nukoLastActivityAt every 10 minutes: no stall alert.
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoLastActivityAt: "2026-12-05T05:40:00.000Z",
+          nukoLastItem: {
+            type: "command_execution",
+            status: "running",
+            summary: "$ vp test",
+            updatedAt: "2026-12-05T05:40:00.000Z",
+          },
+        },
+      });
+      yield* TestClock.adjust("10 minutes");
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoLastActivityAt: "2026-12-05T05:50:00.000Z",
+          nukoLastItem: {
+            type: "command_execution",
+            status: "running",
+            summary: "$ vp test",
+            updatedAt: "2026-12-05T05:40:00.000Z",
+          },
+        },
+      });
+      yield* TestClock.adjust("10 minutes");
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoLastActivityAt: "2026-12-05T06:00:00.000Z",
+          nukoLastItem: {
+            type: "command_execution",
+            status: "running",
+            summary: "$ vp test",
+            updatedAt: "2026-12-05T05:40:00.000Z",
+          },
+        },
+      });
+      expect(wakes).toHaveLength(0);
+
+      // Awaiting a declared background task for 50 minutes: no 15m or 45m OpenWork stall alert.
+      yield* TestClock.adjust("50 minutes");
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoLastActivityAt: "2026-12-05T06:00:00.000Z",
+          nukoAwaitingBackgroundWork: true,
+        },
+      });
+      expect(wakes).toHaveLength(0);
+      expect(openWorkTouches.at(-1)).toBe(Date.parse("2026-12-05T06:50:00.000Z"));
+
+      // Resumes from background wait at 06:50; does not false-alarm right away.
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoLastActivityAt: "2026-12-05T06:00:00.000Z",
+          nukoAwaitingBackgroundWork: false,
+        },
+      });
+      expect(wakes).toHaveLength(0);
+
+      // Goes quiet for 15 minutes from 06:50 -> alerts once at 07:05, reporting true last activity 06:00.
+      yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS);
+      const stalledAfterWait = {
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoLastActivityAt: "2026-12-05T06:00:00.000Z",
+          nukoAwaitingBackgroundWork: false,
+        },
+      };
+      yield* poll(stalledAfterWait);
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]?.text).toContain("2026-12-05T06:00:00.000Z");
+
+      // A fresh tracker after restart produces the exact same wake key (durable dedupe).
+      yield* poll(stalledAfterWait, makeWorkerStallTracker());
+      expect(wakes).toHaveLength(2);
+      expect(wakes[1]?.key).toBe(wakes[0]?.key);
+
+      // New activity at 07:10 sends no "resumed" note, then a second 15m quiet stretch alerts once.
+      yield* TestClock.adjust("5 minutes");
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoLastActivityAt: "2026-12-05T07:10:00.000Z",
+          nukoLastItem: {
+            type: "reasoning",
+            status: "running",
+            summary: "Checking build logs",
+            updatedAt: "2026-12-05T07:10:00.000Z",
+          },
+        },
+      });
+      expect(wakes).toHaveLength(2);
+      yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS);
+      yield* poll({
+        ...base,
+        thread: {
+          ...base.thread,
+          nukoLastActivityAt: "2026-12-05T07:10:00.000Z",
+        },
+      });
+      expect(wakes).toHaveLength(3);
+      expect(wakes[2]?.key).not.toBe(wakes[0]?.key);
+      expect(wakes[2]?.text).toContain("Checking build logs");
+    }),
 );
