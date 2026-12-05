@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -218,6 +219,16 @@ export function mergeRecalls(
   };
 }
 
+/** Creates a reader for the remaining budget, independent of wall-clock corrections. */
+export const recallTimeRemaining = (timeoutMs: number) =>
+  Clock.monotonicTimeNanos.pipe(
+    Effect.map((startedAt) =>
+      Clock.monotonicTimeNanos.pipe(
+        Effect.map((now) => timeoutMs - Duration.toMillis(Duration.nanos(now - startedAt))),
+      ),
+    ),
+  );
+
 /**
  * Runs `run` for each item, at most `concurrency` at a time, all under one deadline. An item that
  * fails or is still running at the deadline is None.
@@ -227,12 +238,12 @@ export const withinDeadline = Effect.fn("NukoMemory.withinDeadline")(function* <
   run: (item: A, timeoutMs: number) => Effect.Effect<B, E>,
   budget: Pick<RecallBudget, "timeoutMs" | "concurrency">,
 ) {
-  const deadline = (yield* Clock.currentTimeMillis) + budget.timeoutMs;
+  const remaining = yield* recallTimeRemaining(budget.timeoutMs);
   return yield* Effect.forEach(
     items,
     (item) =>
       Effect.gen(function* () {
-        const left = deadline - (yield* Clock.currentTimeMillis);
+        const left = yield* remaining;
         if (left <= 0) return Option.none<B>();
         return yield* run(item, left).pipe(Effect.timeout(left), Effect.option);
       }),

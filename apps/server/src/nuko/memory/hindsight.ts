@@ -15,6 +15,7 @@ import {
   interleave,
   type RecallBudget,
   type RecallScope,
+  recallTimeRemaining,
   type RetireResult,
   withinDeadline,
 } from "./engines.ts";
@@ -213,7 +214,7 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
     unique,
     (bank, timeoutMs) =>
       Effect.gen(function* () {
-        const startedAt = yield* Clock.currentTimeMillis;
+        const timeLeft = yield* recallTimeRemaining(timeoutMs);
         const response = yield* post(
           config,
           bank,
@@ -224,7 +225,7 @@ const recallEachBank = Effect.fn("Hindsight.recallEachBank")(function* (
         if (!hasUnresolvedObservationSources(response)) return response;
         // Source-fact provenance was truncated or missing: fall back to raw facts only so expired
         // observations cannot surface as current without their source expiries.
-        const remaining = timeoutMs - ((yield* Clock.currentTimeMillis) - startedAt);
+        const remaining = yield* timeLeft;
         if (remaining <= 0) return yield* new MemoryUnavailable();
         const fallback = yield* post(
           config,
