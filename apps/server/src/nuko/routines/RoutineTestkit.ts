@@ -99,6 +99,7 @@ export const makeRoutineWorld = () => {
   let clock = 1;
   /** When false, a wake send is lost before it reaches the Bot's thread. */
   let deliverWakes = true;
+  let failBotProjection = false;
 
   const addThread = (id: ThreadId, fields: Partial<Omit<FakeThread, "id">> = {}) => {
     const thread: FakeThread = {
@@ -282,7 +283,14 @@ export const makeRoutineWorld = () => {
   });
 
   const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-    findThread: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
+    findThread: (threadId) =>
+      Effect.suspend(() => {
+        if (threadId === botId && failBotProjection) {
+          failBotProjection = false;
+          return Effect.fail(new ProjectionStore.ProjectionStoreReadError({ threadId }));
+        }
+        return Effect.succeed((threads.get(threadId) ?? null) as never);
+      }),
     listBots: () =>
       Effect.sync(() =>
         [...threads.values()]
@@ -355,6 +363,9 @@ export const makeRoutineWorld = () => {
     },
     setDeliverWakes: (value: boolean) => {
       deliverWakes = value;
+    },
+    failNextBotProjectionRead: () => {
+      failBotProjection = true;
     },
     layer,
   };

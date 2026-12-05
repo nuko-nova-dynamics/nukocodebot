@@ -817,7 +817,15 @@ const make = Effect.gen(function* () {
     const bot =
       owner === null
         ? null
-        : yield* projections.findThread(owner.botThreadId).pipe(Effect.orElseSucceed(() => null));
+        : yield* projections.findThread(owner.botThreadId).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not verify the routine wake owner; wake left pending.", {
+                errorKind: error._tag,
+              }).pipe(Effect.as(undefined)),
+            ),
+          );
+    // A failed projection read is not a missing Bot. Reconcile can retry this exact wake.
+    if (bot === undefined) return;
     if (
       owner === null ||
       bot === null ||

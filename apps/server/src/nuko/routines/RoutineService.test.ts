@@ -14,7 +14,12 @@ import { nukoIsJulioMessage } from "../botCreateTool.ts";
 import { routineRunCheck } from "./routineQuiet.ts";
 import * as RoutineService from "./RoutineService.ts";
 import { acme, botId, commandFor, makeRoutineWorld, model, scratch } from "./RoutineTestkit.ts";
-import { insertOccurrence, lastStartedAt, routineRunOwner } from "./routineStore.ts";
+import {
+  findOccurrenceByThread,
+  insertOccurrence,
+  lastStartedAt,
+  routineRunOwner,
+} from "./routineStore.ts";
 import { routineLaunches } from "./routineTasks.ts";
 
 const fifteenMinutes = { type: "interval", everyMs: 15 * 60_000 } as const;
@@ -618,6 +623,60 @@ it.effect("finishes what a restart interrupted: launches, results and wakes (3)"
     }),
   );
 });
+
+it.effect.each(["read failed", "missing Bot", "archived Bot"] as const)(
+  "settles a routine without sending to an unverified Bot owner: %s",
+  (owner) => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const heartbeat = yield* routines.save(
+          { botThreadId: botId, kind: "heartbeat" },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: heartbeat.task.id });
+        const worker = world.launched.at(-1)!.threadId!;
+        const settled = world.finishRun(worker, "failed", "The synthetic model is unavailable.");
+        if (owner === "read failed") world.failNextBotProjectionRead();
+        if (owner === "missing Bot") world.threads.delete(botId);
+        if (owner === "archived Bot") world.bot.archivedAt = "2026-12-05T00:00:00.000Z";
+
+        // Handled means the decorator must not emit a second generic worker wake.
+        assert.isTrue(
+          yield* routines.handleRunSettled({
+            threadId: worker,
+            runId: settled.id,
+            outcome: "failed",
+          }),
+        );
+        assert.lengthOf(world.sent, 0);
+        const first = yield* findOccurrenceByThread(sql, worker);
+        assert.strictEqual(first?.wakeState, owner === "read failed" ? "pending" : "dropped");
+        assert.strictEqual(first?.resultKind, "failed");
+
+        world.threads.set(botId, world.bot);
+        world.bot.archivedAt = null;
+        yield* routines.reconcile();
+        yield* routines.reconcile();
+        const last = yield* findOccurrenceByThread(sql, worker);
+        if (owner === "read failed") {
+          assert.strictEqual(last?.wakeState, "sent");
+          assert.include(first!.wakeId, "routine-wake:");
+          assert.deepStrictEqual(
+            world.sent.map(({ commandId }) => commandId),
+            [first!.wakeId],
+          );
+        } else {
+          assert.strictEqual(last?.wakeState, "dropped");
+          assert.lengthOf(world.sent, 0);
+        }
+      }),
+    );
+  },
+);
 
 it.effect("skips an occurrence while the last run works, and keeps the newest result (4)", () => {
   const world = makeRoutineWorld();
