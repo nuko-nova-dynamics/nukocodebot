@@ -2876,8 +2876,11 @@ describe("orphan worktree reports", () => {
         const nonGitRoot = yield* fixture.fs.realPath(
           yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-non-git-" }),
         );
+        // Empty sandbox-style markers are not checkouts and must not invoke Git.
+        yield* fixture.fs.makeDirectory(path.join(nonGitRoot, ".git"));
         const repoSubdir = path.join(fixture.repo, "packages", "app");
-        yield* fixture.fs.makeDirectory(repoSubdir, { recursive: true });
+        // An empty marker inside a checkout must still resolve to the enclosing repository.
+        yield* fixture.fs.makeDirectory(path.join(repoSubdir, ".git"), { recursive: true });
         const symlinkParent = yield* fixture.fs.realPath(
           yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-symlink-" }),
         );
