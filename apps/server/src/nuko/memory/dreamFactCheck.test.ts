@@ -78,6 +78,70 @@ describe("dreamFactCheck", () => {
     ).toBe(false);
   });
 
+  it.each([
+    "Si el cliente aprueba, la tarifa es 49.",
+    "Si el cliente aprueba: la tarifa es 49.",
+    "El cliente llegó. Si renueva, la tarifa es 49.",
+    "Supongamos que la tarifa es 49.",
+    "La tarifa es 49, siempre y cuando aprueben.",
+    "En caso de que renueve: la tarifa es 49.",
+    "La tarifa es 49 a menos que cambie el contrato.",
+  ])("does not learn a hypothetical Spanish price as settled: %s", (message) => {
+    const quote = message.includes("La tarifa") ? "La tarifa es 49" : "la tarifa es 49";
+    expect(
+      verifyDreamClaim({
+        text: "The rate is 49.",
+        evidence: [quote],
+        from: [1],
+        ownerMessages: [message],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it.each([
+    ["La tarifa es 49.", "La tarifa es 49"],
+    ["Sí, la tarifa es 49.", "la tarifa es 49"],
+    ["Sí, la tarifa es 49.", "la tarifa es 49"],
+    ["Nuestro equipo se llama Si. La tarifa es 49.", "La tarifa es 49"],
+    ["SI Labs, nuestro proveedor, dice: la tarifa es 49.", "la tarifa es 49"],
+  ])("keeps stated Spanish prices and accented yes eligible: %s", (message, quote) => {
+    expect(
+      verifyDreamClaim({
+        text: "The rate is 49.",
+        evidence: [quote],
+        from: [1],
+        ownerMessages: [message],
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("blocks conditional learned and outdated suggestions without losing the stated preference", () => {
+    const messages = [
+      "En caso de que se firme: la tarifa es 49.",
+      "Sí, prefiero un informe semanal.",
+    ];
+    const conditional = { from: [1], evidence: ["la tarifa es 49"] };
+    const parsed = parseDreamProposals(
+      JSON.stringify({
+        learned: [
+          { text: "The rate is 49.", ...conditional, confidence: 0.99 },
+          {
+            text: "I prefer a weekly report.",
+            from: [2],
+            evidence: ["prefiero un informe semanal"],
+            confidence: 0.9,
+          },
+        ],
+        outdated: [{ target: "preferences.md", now: "The rate is 49.", ...conditional }],
+        ideas: [],
+      }),
+      messages,
+    )!;
+    expect(parsed.learned.map(({ text }) => text)).toEqual(["I prefer a weekly report."]);
+    expect(parsed.outdated).toEqual([]);
+    expect(parsed.rejected).toHaveLength(2);
+  });
+
   it("enforces grounded numbers (with sign), case-sensitive paths, relative paths, and URLs", () => {
     expect(
       verifyDreamClaim({

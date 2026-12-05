@@ -10,6 +10,11 @@ import { holdsSecret } from "./secrets.ts";
 const QUESTION_MARK = /[?？¿]/u;
 const HYPOTHETICAL =
   /\b(?:suppose|imagine|what\s+if|if|hypothetically|pretend|assume\s+for\s+a\s+second|for\s+example|say\s+we|unless|assuming|in\s+case|provided\s+that|subject\s+to|contingent\s+(?:on|upon)|pending\s+(?:approval|confirmation|review|sign-?off)|depending\s+on|barring)\b/iu;
+// Explicit Spanish conditional cues only, not an intent classifier.
+const SPANISH_HYPOTHETICAL =
+  /(?<![\p{L}\p{M}\p{N}_])(?:supongamos\s+que|imaginemos\s+que|en\s+caso\s+de\s+que|a\s+menos\s+que|siempre\s+y\s+cuando)(?![\p{L}\p{M}\p{N}_])/iu;
+// Match a delimited leading `si` clause, not accented `sí` or an all-capitals `SI` name.
+const SPANISH_LEADING_IF = /(?:^|[.!;:\n]\s*)[Ss]i[ \t]+[^,;:\n]+[,:]/u;
 const LOCATION_PATTERN =
   /https?:\/\/[^\s<>[\]()]+|(?:~\/|\.\.?\/|(?<![\p{L}\p{N}_-])\/[\p{L}\p{N}_.]|[A-Za-z]:\\)[^\s<>[\](),;]*|(?<![\p{L}\p{N}_/@:-])(?:[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+)*\/[\p{L}\p{N}_-]+\.[A-Za-z0-9]{1,8}|[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+){2,})/gu;
 const NUMBER_PATTERN = /(?:(?<![\p{L}\p{N}_])-)?\p{N}+(?:[.,:/-]\p{N}+)*%?/gu;
@@ -91,7 +96,12 @@ export function statedInOwnerMessage(ownerMessage: string, quote: string): boole
   const message = ownerMessage.trim();
   if (trimmed.length < 3 || !message.includes(trimmed)) return false;
   if (isTruncatedMessage(message)) return false;
-  return !QUESTION_MARK.test(message) && !HYPOTHETICAL.test(message);
+  return (
+    !QUESTION_MARK.test(message) &&
+    !HYPOTHETICAL.test(message) &&
+    !SPANISH_HYPOTHETICAL.test(message) &&
+    !SPANISH_LEADING_IF.test(message)
+  );
 }
 
 /**
