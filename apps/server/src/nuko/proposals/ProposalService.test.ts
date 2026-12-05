@@ -111,6 +111,146 @@ it.effect(
     ),
 );
 
+const fixtureProposal = {
+  botThreadId: botId,
+  dedupKey: "fictional-exhibit-index",
+  title: "Index the sample exhibit",
+  rationale: "The fixture catalog is hard to navigate.",
+  proposedAction: "Make a read-only index of the sample exhibit.",
+};
+
+it.effect("remembers the owner's exact dismissal when a later Bot turn uses a new key", () =>
+  Effect.gen(function* () {
+    const originalId = yield* Effect.gen(function* () {
+      const proposals = yield* ProposalService.ProposalService;
+      const original = yield* proposals.propose(fixtureProposal);
+      yield* proposals.dismiss(botId, original.proposalId);
+      return original.proposalId;
+    }).pipe(Effect.provide(ProposalService.layer));
+
+    // A fresh service reads the original decision from the same SQLite database.
+    yield* Effect.gen(function* () {
+      const proposals = yield* ProposalService.ProposalService;
+      const result = yield* proposals
+        .propose({ ...fixtureProposal, dedupKey: "fictional-exhibit-index-v2" })
+        .pipe(
+          Effect.match({
+            onSuccess: () => "queued",
+            onFailure: ({ message }) => message,
+          }),
+        );
+      const rows = yield* proposals.list(botId, true);
+      assert.deepStrictEqual(
+        {
+          dismissed: rows
+            .filter(({ state }) => state === "dismissed")
+            .map(({ proposalId, decidedBy }) => ({ proposalId, decidedBy })),
+          pending: rows.filter(({ state }) => state === "pending").length,
+          outcome: result,
+        },
+        {
+          dismissed: [{ proposalId: originalId, decidedBy: "julio" }],
+          pending: 0,
+          outcome: "Julio already dismissed this exact proposal. No new proposal was queued.",
+        },
+      );
+    }).pipe(Effect.provide(ProposalService.layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "does not reuse a dismissal for changes in the proposal, a different Bot or a withdrawal",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const proposals = yield* ProposalService.ProposalService;
+        const original = yield* proposals.propose(fixtureProposal);
+        yield* proposals.dismiss(botId, original.proposalId);
+
+        const other = ThreadId.make("other-bot");
+        const variants = [
+          { title: "Index the separate sample exhibit" },
+          { rationale: "New fixture scope after catalog relocation." },
+          { proposedAction: "Make a read-only index of the sample gallery." },
+          { botThreadId: other },
+        ];
+        for (const [index, changes] of variants.entries()) {
+          const distinct = yield* proposals.propose({
+            ...fixtureProposal,
+            ...changes,
+            dedupKey: `fictional-variant-${index}`,
+          });
+          assert.isTrue(
+            distinct.proposals.some(({ proposalId }) => proposalId === distinct.proposalId),
+          );
+        }
+
+        const changed = {
+          ...fixtureProposal,
+          title: "Index a separate exhibit",
+          dedupKey: "withdraw-me",
+        };
+        const pending = yield* proposals.propose(changed);
+        yield* proposals.withdraw(botId, pending.proposalId);
+        const reoffered = yield* proposals.propose({ ...changed, dedupKey: "reoffer-withdrawn" });
+        assert.notStrictEqual(reoffered.proposalId, pending.proposalId);
+      }),
+    ),
+);
+
+it.effect(
+  "does not infer a dismissal when exact old cards record conflicting owner decisions",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const proposals = yield* ProposalService.ProposalService;
+        const original = yield* proposals.propose(fixtureProposal);
+        const stillPending = yield* proposals.propose({
+          ...fixtureProposal,
+          dedupKey: "other-pending-key",
+        });
+        yield* proposals.dismiss(botId, original.proposalId);
+        yield* proposals.accept(botId, stillPending.proposalId);
+        const next = yield* proposals.propose({
+          ...fixtureProposal,
+          dedupKey: "after-conflicting-decisions",
+        });
+        assert.notStrictEqual(next.proposalId, original.proposalId);
+        assert.lengthOf(next.proposals, 1);
+        assert.strictEqual(next.proposals[0]!.state, "pending");
+      }),
+    ),
+);
+
+it.effect("does not equate full proposals with the same clipped action", () =>
+  run(
+    Effect.gen(function* () {
+      const proposals = yield* ProposalService.ProposalService;
+      const prefix = "Check the sample exhibit record. ".repeat(14);
+      const first = yield* proposals.propose({
+        ...fixtureProposal,
+        proposedAction: prefix + "first sample",
+      });
+      yield* proposals.dismiss(botId, first.proposalId);
+      const displayed = first.proposals[0]!.proposedAction;
+      assert.isTrue(displayed.endsWith("…"));
+      // Both look like the old saved text; it cannot attest which original action the owner saw.
+      const second = yield* proposals.propose({
+        ...fixtureProposal,
+        dedupKey: "different-visible-tail",
+        proposedAction: prefix + "different sample",
+      });
+      assert.strictEqual(second.proposals[0]!.proposedAction, displayed);
+      const literal = yield* proposals.propose({
+        ...fixtureProposal,
+        dedupKey: "literal-ellipsis-action",
+        proposedAction: displayed,
+      });
+      assert.notStrictEqual(literal.proposalId, first.proposalId);
+    }),
+  ),
+);
+
 it.effect(
   "enforces max 5 pending proposals cap, accepts, supports withdraw, and rejects secrets",
   () =>

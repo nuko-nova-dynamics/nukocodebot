@@ -250,14 +250,27 @@ const make = Effect.gen(function* () {
       );
       const proposalId = `prop_${uuid.slice(0, 8)}`;
 
+      const content = {
+        title: nukoClip(title, 160),
+        rationale: nukoClip(rationale, 500),
+        proposedAction: nukoClip(proposedAction, 400),
+      };
+      // A historical clipped value always ends with an ellipsis. A stored replacement
+      // character cannot distinguish the original invalid UTF-16 from the literal character.
+      const canMatchFullContent =
+        content.title === title &&
+        content.rationale === rationale &&
+        content.proposedAction === proposedAction &&
+        [title, rationale, proposedAction].every(
+          (part) => part.isWellFormed() && !part.endsWith("…") && !/[\u0000\uFFFD]/u.test(part),
+        );
       const outcome = yield* Effect.uninterruptible(
         insertProposalIfAllowed(sql, {
           proposalId,
           botThreadId: input.botThreadId,
           dedupKey,
-          title: nukoClip(title, 160),
-          rationale: nukoClip(rationale, 500),
-          proposedAction: nukoClip(proposedAction, 400),
+          ...content,
+          canMatchFullContent,
           createdAt: nowIso,
         }).pipe(
           Effect.mapError(storageFail),
@@ -277,6 +290,11 @@ const make = Effect.gen(function* () {
       if (outcome._tag === "dismissed") {
         return yield* fail(
           `Julio permanently dismissed proposal '${dedupKey}'. Do not re-propose it.`,
+        );
+      }
+      if (outcome._tag === "same_dismissed_proposal") {
+        return yield* fail(
+          "Julio already dismissed this exact proposal. No new proposal was queued.",
         );
       }
       if (outcome._tag === "duplicate") {

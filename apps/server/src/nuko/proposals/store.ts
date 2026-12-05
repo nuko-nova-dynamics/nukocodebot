@@ -80,6 +80,13 @@ export const ensureProposalsTable = Effect.fn("NukoProposals.ensureTable")(funct
     CREATE INDEX IF NOT EXISTS nuko_bot_proposals_bot_state_idx
     ON nuko_bot_proposals (bot_thread_id, state, created_at)
   `;
+  // The exact-card read is inside the insert transaction; unrelated history must not
+  // hold the writer. Index only the owner's terminal decisions, not pending proposals.
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_bot_proposals_owner_content_idx
+    ON nuko_bot_proposals (bot_thread_id, title, rationale, proposed_action, state)
+    WHERE state IN ('accepted', 'dismissed') AND decided_by = 'julio' AND decided_at IS NOT NULL
+  `;
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_bot_proposals_wake_pending_idx
     ON nuko_bot_proposals (decided_at)
@@ -91,8 +98,25 @@ export type ProposalInsertResult =
   | { readonly _tag: "inserted" }
   | { readonly _tag: "already_pending"; readonly proposalId: string }
   | { readonly _tag: "dismissed" }
+  | { readonly _tag: "same_dismissed_proposal" }
   | { readonly _tag: "duplicate"; readonly state: ProposalState }
   | { readonly _tag: "cap_reached" };
+
+/** Probe only the exact card identity. Accepted sorts first, so conflicting history is ambiguous. */
+export const priorOwnerDecision = (
+  sql: SqlClient.SqlClient,
+  input: Pick<BotProposalRecord, "botThreadId" | "title" | "rationale" | "proposedAction">,
+) =>
+  sql<{ readonly state: "accepted" | "dismissed" }>`
+    SELECT state FROM nuko_bot_proposals
+    WHERE bot_thread_id = ${input.botThreadId}
+      AND state IN ('accepted', 'dismissed')
+      AND decided_by = 'julio' AND decided_at IS NOT NULL
+      AND title = ${input.title} AND rationale = ${input.rationale}
+      AND proposed_action = ${input.proposedAction}
+    ORDER BY state ASC
+    LIMIT 1
+  `;
 
 export const insertProposalIfAllowed = (
   sql: SqlClient.SqlClient,
@@ -103,6 +127,7 @@ export const insertProposalIfAllowed = (
     readonly title: string;
     readonly rationale: string;
     readonly proposedAction: string;
+    readonly canMatchFullContent: boolean;
     readonly createdAt: string;
   },
 ) =>
@@ -127,6 +152,12 @@ export const insertProposalIfAllowed = (
           _tag: "duplicate",
           state: existing[0].state === "accepted" ? "accepted" : "pending",
         } as ProposalInsertResult;
+      }
+      if (input.canMatchFullContent) {
+        const [prior] = yield* priorOwnerDecision(sql, input);
+        if (prior?.state === "dismissed") {
+          return { _tag: "same_dismissed_proposal" } as ProposalInsertResult;
+        }
       }
       const [countRow] = yield* sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count
