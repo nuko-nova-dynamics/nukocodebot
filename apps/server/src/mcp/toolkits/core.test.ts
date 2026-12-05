@@ -453,6 +453,12 @@ it.effect("captures send_to_user results for providers that drop MCP outputs", (
     expect(yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: "" })).toEqual({
       isError: true,
     });
+
+    // Accepting one message for the thread is not evidence that a client displayed it.
+    expect(result.structuredContent).toEqual({
+      sentMessage: draft,
+      message: "Accepted for this thread. Display is not confirmed. Don't repeat it.",
+    });
   }).pipe(
     Effect.provide(
       McpHttpServer.layerMessageToolkit.pipe(

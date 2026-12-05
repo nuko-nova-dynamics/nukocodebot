@@ -9,7 +9,7 @@ const handlers = {
     nukoGuardSendToUser.pipe(
       Effect.map(({ suppressUrgent }) => ({
         sentMessage: input.message,
-        message: "Shown to the user. Don't repeat it.",
+        message: "Accepted for this thread. Display is not confirmed. Don't repeat it.",
         ...(input.urgent === true && !suppressUrgent ? { urgent: true as const } : {}),
       })),
     ),
