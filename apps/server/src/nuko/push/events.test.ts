@@ -254,6 +254,82 @@ it.effect("uses live messages and checks quiet hours again when a send starts", 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("records each initial already-visited decision once without recording late reads", () =>
+  Effect.gen(function* () {
+    const { setBot, shells, emit, next, sql } = yield* setup();
+    const secondVisited = ThreadId.make("thread-second-visited");
+    const staleId = ThreadId.make("thread-replaced-message");
+    const unreadId = ThreadId.make("thread-unread");
+    const config = botConfig({
+      messagedAt: timeText(baseTime),
+      messagePreview: "synthetic content must not reach the audit",
+    });
+    const visited = (id: ThreadId, bot: ThreadBotConfig = config) =>
+      createShell(id, { botConfig: bot, lastVisitedAt: DateTime.makeUnsafe(baseTime + 1) });
+    for (const id of [botId, secondVisited]) shells.set(id, visited(id));
+    yield* emit(botId, "thread.metadata-updated", shells.get(botId));
+    yield* TestClock.adjust("1 millis");
+    yield* emit(botId, "thread.metadata-updated", shells.get(botId));
+    yield* emit(secondVisited, "thread.metadata-updated", shells.get(secondVisited));
+
+    shells.set(staleId, visited(staleId, { ...config, messagedAt: timeText(baseTime + 1) }));
+    yield* emit(staleId, "thread.metadata-updated", visited(staleId));
+    yield* setBot(config, unreadId);
+
+    // This event travels through the same ordered source as the preceding skips.
+    const unread = yield* next;
+    assert.equal(unread.id, JSON.stringify(["message", unreadId, config.messagedAt]));
+    shells.set(unreadId, visited(unreadId));
+    assert.isNull(yield* unread.read);
+    assert.isNull(yield* unread.read);
+
+    yield* TestClock.adjust("30 seconds");
+    const hasAudit = yield* sql`
+      SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nuko_push_decision_audit'
+    `;
+    const rows =
+      hasAudit.length === 0
+        ? []
+        : yield* sql`
+            SELECT environment_id, bot_thread_id, message_at_ms, reason
+            FROM nuko_push_decision_audit ORDER BY bot_thread_id
+          `;
+    assert.deepEqual(
+      rows,
+      [botId, secondVisited].map((id) => ({
+        environment_id: environmentId,
+        bot_thread_id: id,
+        message_at_ms: baseTime,
+        reason: "already_visited",
+      })),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("keeps push event evaluation running when the metadata audit cannot write", () =>
+  Effect.gen(function* () {
+    const { setBot, shells, emit, next, sql } = yield* setup();
+    // A broken audit table in this disposable database must not affect delivery.
+    yield* sql`CREATE TABLE nuko_push_decision_audit (wrong_schema INTEGER)`;
+    const visited = createShell(botId, {
+      botConfig: botConfig({ messagedAt: timeText(baseTime) }),
+      lastVisitedAt: DateTime.makeUnsafe(baseTime),
+    });
+    shells.set(botId, visited);
+    yield* emit(botId, "thread.metadata-updated", visited);
+    yield* setBot(botConfig({ messagedAt: timeText(baseTime) }), workerId);
+    const before = yield* next;
+    assert.equal(before.id, JSON.stringify(["message", workerId, timeText(baseTime)]));
+
+    yield* TestClock.adjust("30 seconds");
+    const afterAt = timeText(baseTime + 30_000);
+    yield* setBot(botConfig({ messagedAt: afterAt }), workerId);
+    const after = yield* next;
+    assert.equal(after.id, JSON.stringify(["message", workerId, afterAt]));
+    assert.isNotNull(yield* after.read);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
   Effect.gen(function* () {
     const { setBot, request, next } = yield* setup();
