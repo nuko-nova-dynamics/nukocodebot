@@ -54,7 +54,11 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { routineRunCheck } from "../nuko/routines/routineQuiet.ts";
-import { nukoRelaySnapshot } from "../nuko/notifications/relay.ts"; // nuko:
+import {
+  nukoAllowsSettledCompletion,
+  nukoRelaySnapshot,
+  readNukoRelayShell,
+} from "../nuko/notifications/relay.ts"; // nuko:
 import { forkParked } from "../serverActivation.ts";
 
 export class AgentAwarenessRelay extends Context.Service<
@@ -609,7 +613,11 @@ export const make = Effect.gen(function* () {
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
-    const snapshot = yield* nukoRelaySnapshot(threads, thread, resolved, enqueueTopLevelPublish); // nuko:
+    // Use one scoped Bot-config read for both the projected state and any held replay.
+    const botShell = Option.isSome(thread) ? yield* readNukoRelayShell(threads, threadId) : null;
+    const snapshot = yield* nukoRelaySnapshot(threads, thread, resolved, enqueueTopLevelPublish, {
+      shell: botShell,
+    }); // nuko:
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (
@@ -678,20 +686,28 @@ export const make = Effect.gen(function* () {
               pendingSubagentRequest: null,
             })
           : null;
-      if (unsettled?.state?.phase === "completed") {
-        const completion = unsettled.state;
-        yield* publishState({
-          projectId: unsettled.projectId,
-          state: completion,
-          reason: unsettled.reason,
-        }).pipe(withRelayClientTracing);
-        heldCompletions.delete(threadId);
-        publishConfirmDeadlines.set(threadId, nowMs + 5_000);
-        yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
-          new Map(publishedStates).set(threadId, agentAwarenessPublishIdentity(completion)),
-        );
-        yield* schedulePublishConfirm(threadId);
-        return;
+      if (unsettled?.state?.phase === "completed" && Option.isSome(thread)) {
+        if (nukoAllowsSettledCompletion(botShell ?? thread.value, nowMs)) {
+          const completion = unsettled.state;
+          yield* publishState({
+            projectId: unsettled.projectId,
+            state: completion,
+            reason: unsettled.reason,
+          }).pipe(withRelayClientTracing);
+          heldCompletions.delete(threadId);
+          publishConfirmDeadlines.set(threadId, nowMs + 5_000);
+          yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
+            new Map(publishedStates).set(threadId, agentAwarenessPublishIdentity(completion)),
+          );
+          yield* schedulePublishConfirm(threadId);
+          return;
+        }
+        // When the relay already has this tombstone, denying the replay has nothing to publish.
+        if (publishedStateByThread.get(threadId) === publishIdentity) {
+          heldCompletions.delete(threadId);
+          publishConfirmDeadlines.delete(threadId);
+          return;
+        }
       }
     } else {
       publishConfirmDeadlines.delete(threadId);

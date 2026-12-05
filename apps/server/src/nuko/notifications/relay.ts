@@ -8,6 +8,7 @@ import {
   type NukoBotCandidate,
   type NukoNotifyBotConfig,
   type NukoNotifyKind,
+  type OrchestrationV2ThreadShell,
   nukoNotifyDecision,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -42,20 +43,30 @@ interface RelayThread extends NukoBotCandidate<RelayBotConfig> {
 }
 
 /** What a published phase is, for a Bot or for one of its workers; null when no setting governs it. */
-function nukoRelayKind(
-  phase: string,
-  asBot: boolean,
-  botConfig: NukoNotifyBotConfig,
-): NukoNotifyKind | null {
+function nukoRelayRequestKind(phase: string): NukoNotifyKind | null {
   if (phase === "waiting_for_approval") return "approval";
   if (phase === "waiting_for_input") return "question";
-  if (phase === "completed" && asBot) return nukoBotMessageKind(botConfig);
   return null;
 }
 
+const nukoBotCompletionDecision = (config: NukoNotifyBotConfig, now: number) =>
+  nukoNotifyDecision({
+    settings: config.notifications,
+    kind: nukoBotMessageKind(config),
+    now,
+    listOnly: nukoBotMessageListOnly(config),
+    urgent: nukoBotMessageUrgent(config),
+  });
+
 // A shell that cannot be read, for any reason, leaves the relay's snapshot as it was.
-const readShell = (threads: Threads, threadId: ThreadId) =>
+export const readNukoRelayShell = (threads: Threads, threadId: ThreadId) =>
   threads.getThreadShell(threadId).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+/** Replaying a held completion must respect current settings, without rescheduling other cards. */
+export function nukoAllowsSettledCompletion(source: RelayThread, now: number): boolean {
+  if (nukoIsBot(source, true) && source.botConfig.standbyOf !== undefined) return false;
+  return !nukoIsBot(source) || nukoBotCompletionDecision(source.botConfig, now) === "notify";
+}
 
 /** Whether an approval asks for a person (an app, or Nuko itself), as the Bot's rules read it. */
 const forPerson = (threads: Threads, threadId: ThreadId, request: { id: string; kind: string }) =>
@@ -137,11 +148,13 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
   thread: Option.Option<RelayThread>,
   snapshot: S,
   republish: (threadId: ThreadId) => Effect.Effect<void>,
+  scoped?: { readonly shell: OrchestrationV2ThreadShell | null },
 ) {
   if (Option.isNone(thread)) return snapshot;
   yield* watchRoutines(republish);
   const hidden = { ...snapshot, state: null, subagentWait: null };
-  const shell = yield* readShell(threads, thread.value.id);
+  const shell =
+    scoped === undefined ? yield* readNukoRelayShell(threads, thread.value.id) : scoped.shell;
   // The awareness snapshot carries no Bot config, so the shell is read for it.
   const source = shell ?? thread.value;
   // A standby's stand-in is hidden from the lists, and raises nothing either.
@@ -192,7 +205,7 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
     if (phase !== "waiting_for_approval" && phase !== "waiting_for_input") return snapshot;
     const botId = shell?.groupedUnderThreadId;
     if (botId == null) return snapshot;
-    const bot = yield* readShell(threads, botId);
+    const bot = yield* readNukoRelayShell(threads, botId);
     // With its Bot gone, the worker's request takes the ordinary path.
     if (!nukoIsBot(bot) || bot.archivedAt != null) return snapshot;
     botConfig = bot.botConfig;
@@ -209,17 +222,19 @@ export const nukoRelaySnapshot = Effect.fnUntraced(function* <
     }
   }
   if (botConfig == null) return snapshot;
-  const kind = nukoRelayKind(phase, ownConfig != null, botConfig);
-  if (kind === null) return snapshot;
-  const level = nukoNotifyDecision({
-    settings: botConfig.notifications,
-    kind,
-    now,
-    listOnly: phase === "completed" && ownConfig != null && nukoBotMessageListOnly(botConfig),
-    urgent: phase === "completed" && ownConfig != null && nukoBotMessageUrgent(botConfig),
-    ...(surfacesAt === undefined ? {} : { surfacesAt }),
-  });
-  if (level === "notify") return snapshot;
+  const kind = nukoRelayRequestKind(phase);
+  const level =
+    phase === "completed" && ownConfig != null
+      ? nukoBotCompletionDecision(ownConfig, now)
+      : kind === null
+        ? null
+        : nukoNotifyDecision({
+            settings: botConfig.notifications,
+            kind,
+            now,
+            ...(surfacesAt === undefined ? {} : { surfacesAt }),
+          });
+  if (level === null || level === "notify") return snapshot;
   const request = thread.value.pendingRuntimeRequest;
   if (surfacesAt !== undefined && now < surfacesAt && Number.isFinite(surfacesAt) && request) {
     const key = `due:${thread.value.id}:${request.id}`;
