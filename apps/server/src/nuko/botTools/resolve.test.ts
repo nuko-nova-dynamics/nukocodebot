@@ -601,6 +601,39 @@ describe("nukoResolveBotTools", () => {
     expect(runNote).toMatch(/- release.*only when the task names it\)/);
   });
 
+  it("clips carried skill descriptions without splitting a Unicode code point", () => {
+    const descriptions = [
+      "a".repeat(1_025),
+      "a".repeat(1_022) + "🧪tail",
+      "a".repeat(1_023) + "🧪tail",
+    ];
+    const skills = descriptions.map((description, index) => ({
+      name: `fixture-${index}`,
+      folder: `fixture-${index}`,
+      path: `/fixture/.agents/skills/fixture-${index}`,
+      description,
+      provider: "Claude",
+    }));
+    const resolved = nukoResolveBotTools(
+      { skills: skills.map(({ name }) => ({ name, from: { kind: "machine" } })) },
+      inventory({ driver: "codex", otherMachineSkills: skills }),
+    );
+    expect(resolved.refusal).toBeNull();
+    const carried = resolved.carriedSkills.map(({ description }) => description!);
+    const botNote = nukoCarriedSkillsNote(resolved.carriedSkills)!;
+    const routineNote = nukoCarriedSkillsNote(resolved.carriedSkills, true)!;
+    expect({
+      descriptionsWellFormed: carried.map((description) => description.isWellFormed()),
+      botNoteWellFormed: botNote.isWellFormed(),
+      routineNoteWellFormed: routineNote.isWellFormed(),
+    }).toEqual({
+      descriptionsWellFormed: [true, true, true],
+      botNoteWellFormed: true,
+      routineNoteWellFormed: true,
+    });
+    expect(carried).toEqual(["a".repeat(1_024), "a".repeat(1_022) + "🧪", "a".repeat(1_023)]);
+  });
+
   it("refuses a project on another machine", () => {
     const tools: NukoBotTools = {
       skills: [{ name: "deploy", from: { kind: "project", project: remote } }],

@@ -45,6 +45,16 @@ export interface NukoCarriedSkill {
 /** The Agent Skills limit on a description; longer ones are cut where Nuko lists them. */
 const NUKO_SKILL_DESCRIPTION_MAX_CHARS = 1024;
 
+function clipCarriedSkillDescription(description: string): string {
+  const limit = NUKO_SKILL_DESCRIPTION_MAX_CHARS;
+  if (description.length <= limit) return description;
+  const before = description.charCodeAt(limit - 1);
+  const after = description.charCodeAt(limit);
+  const splitsSurrogatePair =
+    before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+  return description.slice(0, splitsSurrogatePair ? limit - 1 : limit);
+}
+
 export interface NukoProjectInventory {
   readonly title: string;
   readonly root: string;
@@ -335,7 +345,7 @@ export function nukoResolveBotTools(
         name: skill.name,
         ...(skill.description === undefined
           ? {}
-          : { description: skill.description.slice(0, NUKO_SKILL_DESCRIPTION_MAX_CHARS) }),
+          : { description: clipCarriedSkillDescription(skill.description) }),
         path: skill.path,
         userInvokedOnly: skill.userInvokedOnly === true,
       });
