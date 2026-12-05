@@ -309,12 +309,16 @@ export const nukoDeliverBotReply = Effect.fn("Nuko.deliverBotReply")(
     }
     const run = chain[0];
     if (run === undefined || run.status !== "completed") return;
-    // The turn ended but work it awaits goes on: the answer comes when that work ends, so the
-    // asker hears that, not that the turn is done.
+    const runIds = chain.map((candidate) => candidate.id);
+    const inChain = new Set(runIds);
+    // Only work from this chain holds its reply. A legacy task with no run keeps holding it.
     const stillWorking =
       runOutcome(run) !== "completed" ||
-      backgroundWorkHoldsCompletion(bot.pendingBackgroundTasks ?? []);
-    const runIds = chain.map((candidate) => candidate.id);
+      backgroundWorkHoldsCompletion(
+        (bot.pendingBackgroundTasks ?? []).filter(
+          (task) => task.runId === undefined || inChain.has(task.runId),
+        ),
+      );
     const records = yield* threads.getThreadRecords(bot.id, ["messages", "turnItems"], {
       messageRunIds: runIds,
       turnItemRunIds: runIds,

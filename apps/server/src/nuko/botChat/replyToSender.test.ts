@@ -11,7 +11,9 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   type RuntimeMode,
   type ThreadBotConfig,
@@ -59,6 +61,11 @@ const worker = ThreadId.make("thread-worker");
 const filmThread = ThreadId.make("thread-film");
 const runId = RunId.make("run-ahf-1");
 const ask = MessageId.make("message-ask");
+const olderRun = {
+  id: RunId.make("run-ahf-previous"),
+  status: "completed",
+  userMessageId: MessageId.make("message-previous"),
+};
 
 const isNotDelivered = Schema.is(NukoBotReplyNotDeliveredError);
 
@@ -1066,6 +1073,79 @@ it.effect(
   },
 );
 
+it.effect.each([
+  { name: "an older unrelated run", owner: { runId: olderRun.id }, holds: false },
+  { name: "the completing run", owner: { runId }, holds: true },
+  { name: "a legacy task with no run", owner: {}, holds: true },
+])("scopes reply completion with awaited work from $name", ({ owner, holds }) => {
+  const background = [{ taskId: "task-build", kind: "command", awaited: true, ...owner }];
+  const text = "The watch was refused.";
+  const sole = world({
+    messages: [fromBot(chief), answer(text)],
+    runs: [olderRun, { id: runId, status: "completed", userMessageId: ask }],
+    background,
+  });
+  const joined = world({
+    messages: [fromJulio, fromBot(chief), answer(text)],
+    runs: [olderRun, { id: runId, status: "completed", userMessageId: fromJulio.id }],
+    background,
+  });
+  return Effect.gen(function* () {
+    yield* reply(sole.threads);
+    yield* reply(joined.threads);
+    const read = "read it with t3_thread_read, threadId bot-ahf";
+    assert.deepStrictEqual(
+      [...sole.sent, ...joined.sent].map((send) => [send.threadId, send.text]),
+      [
+        [
+          chief,
+          holds
+            ? `SH AHF ended the turn your message started while work it started still runs. What it wrote so far:\n\n${text}`
+            : `SH AHF's answer to your message:\n\n${text}`,
+        ],
+        [
+          chief,
+          holds
+            ? `SH AHF ended the turn your message joined while work it started still runs, so ${read} once that work is done.`
+            : `SH AHF finished the turn your message joined. It also answered other requests in it, so ${read}.`,
+        ],
+      ],
+    );
+  });
+});
+
+it.effect(
+  "holds a continued reply for its source run's work but never quotes old commentary",
+  () => {
+    const oldProgress = { ...answer("Old progress.", "message-old-progress"), streaming: false };
+    const { threads, sent } = world({
+      messages: [fromBot(chief), oldProgress, continuePrompt],
+      runs: [
+        { id: runId, status: "interrupted", userMessageId: ask },
+        {
+          id: continued,
+          status: "completed",
+          userMessageId: continuePrompt.id,
+          restartContinuationOfRunId: runId,
+        },
+      ],
+      toolCalls: [
+        { type: "assistant_message", messageId: oldProgress.id, phase: "commentary", ordinal: 1 },
+      ],
+      background: [{ taskId: "task-check", kind: "subagent", runId }],
+    });
+    return Effect.gen(function* () {
+      yield* reply(threads, continued);
+      assert.deepStrictEqual(
+        sent.map((send) => send.text),
+        [
+          "SH AHF ended the turn your message started while work it started still runs, so read it with t3_thread_read, threadId bot-ahf once that work is done.",
+        ],
+      );
+    });
+  },
+);
+
 // As restart recovery continues a turn: a continuation that failed before its prompt is itself
 // continued, keyed by its own run, so the chain runs through a failed, unstarted run.
 it.effect("answers once through a continuation whose first start failed", () => {
@@ -1252,6 +1332,42 @@ describe("a Bot's owed answer across a restart", () => {
 
   const asked = [fromBot(chief), answer("The watch was refused.")];
 
+  it.effect(
+    "delivers the finished answer through the outbox while an older task still runs",
+    () => {
+      const { threads, sent } = world({
+        messages: asked,
+        runs: [olderRun, { id: runId, status: "completed", userMessageId: ask }],
+        background: [{ taskId: "task-old", kind: "subagent", runId: olderRun.id }],
+      });
+      return Effect.gen(function* () {
+        yield* inProcess(
+          threads,
+          Effect.gen(function* () {
+            yield* project({
+              runs: [olderRun, { id: runId, status: "running" }],
+              messages: asked,
+            });
+            yield* settle(runId);
+          }),
+        );
+        assert.deepStrictEqual(yield* owed, [{ status: "pending" }]);
+        assert.strictEqual(yield* inProcess(threads, restart), 1);
+        assert.strictEqual(yield* inProcess(threads, restart), 0);
+        assert.deepStrictEqual(yield* owed, [{ status: "succeeded" }]);
+        assert.deepStrictEqual(
+          sent.map((send) => [send.messageId, send.text]),
+          [
+            [
+              `nuko-bot-reply:${runId}:${chief}`,
+              "SH AHF's answer to your message:\n\nThe watch was refused.",
+            ],
+          ],
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistence.layerMemory, NodeServices.layer)));
+    },
+  );
+
   it.effect("before the turn settles: nothing is owed until its continuation completes", () => {
     const { threads, sent } = restartedWorld();
     return Effect.gen(function* () {
@@ -1402,71 +1518,76 @@ describe("the event sink", () => {
     Layer.provideMerge(SqlitePersistence.layerMemory),
   );
 
+  const replyFixture = (now: DateTime.Utc) => {
+    const providerInstanceId = ProviderInstanceId.make("claudeAgent");
+    const modelSelection = { instanceId: providerInstanceId, model: "claude-opus-5-5" };
+    const thread = (id: ThreadId, bot: boolean): OrchestrationV2AppThread => ({
+      id,
+      projectId: ProjectId.make("project"),
+      title: id,
+      createdBy: "user",
+      creationSource: "web",
+      providerInstanceId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+      forkedFrom: null,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+      deletedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      snoozedUntil: null,
+      snoozedAt: null,
+      lastVisitedAt: null,
+      ...(bot ? { botConfig: { enabled: true, muteChildren: false } } : {}),
+    });
+    const run = (threadId: ThreadId, id: RunId, completed: boolean): OrchestrationV2Run => ({
+      id,
+      threadId,
+      ordinal: 1,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make(`ask:${id}`),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: completed ? "completed" : "running",
+      requestedAt: now,
+      startedAt: now,
+      completedAt: completed ? now : null,
+      checkpointId: null,
+      contextHandoffId: null,
+    });
+    const askFromNico = (threadId: ThreadId, id: RunId): OrchestrationV2ConversationMessage => ({
+      id: MessageId.make(`ask:${id}`),
+      threadId,
+      runId: id,
+      nodeId: null,
+      role: "user",
+      text: "Take over the AHF mail watch.",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: chief,
+    });
+    return { thread, run, askFromNico, providerInstanceId };
+  };
+
   it.effect("records a Bot's owed answer in the commit that completes its turn, once", () =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
       const sql = yield* SqlClient.SqlClient;
       const now = yield* DateTime.now;
-      const providerInstanceId = ProviderInstanceId.make("claudeAgent");
-      const modelSelection = { instanceId: providerInstanceId, model: "claude-opus-5-5" };
-      const thread = (id: ThreadId, bot: boolean): OrchestrationV2AppThread => ({
-        id,
-        projectId: ProjectId.make("project"),
-        title: id,
-        createdBy: "user",
-        creationSource: "web",
-        providerInstanceId,
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-        activeProviderThreadId: null,
-        lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        deletedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        snoozedUntil: null,
-        snoozedAt: null,
-        lastVisitedAt: null,
-        ...(bot ? { botConfig: { enabled: true, muteChildren: false } } : {}),
-      });
-      const run = (threadId: ThreadId, id: RunId, completed: boolean): OrchestrationV2Run => ({
-        id,
-        threadId,
-        ordinal: 1,
-        providerInstanceId,
-        modelSelection,
-        providerThreadId: null,
-        userMessageId: MessageId.make(`ask:${id}`),
-        rootNodeId: null,
-        activeAttemptId: null,
-        status: completed ? "completed" : "running",
-        requestedAt: now,
-        startedAt: now,
-        completedAt: completed ? now : null,
-        checkpointId: null,
-        contextHandoffId: null,
-      });
-      const askFromNico = (threadId: ThreadId, id: RunId): OrchestrationV2ConversationMessage => ({
-        id: MessageId.make(`ask:${id}`),
-        threadId,
-        runId: id,
-        nodeId: null,
-        role: "user",
-        text: "Take over the AHF mail watch.",
-        attachments: [],
-        streaming: false,
-        createdAt: now,
-        updatedAt: now,
-        createdBy: "agent",
-        creationSource: "mcp",
-        senderThreadId: chief,
-      });
+      const { thread, run, askFromNico } = replyFixture(now);
       const turn = (threadId: ThreadId, id: RunId, bot: boolean) =>
         sink.write({
           events: [
@@ -1502,6 +1623,98 @@ describe("the event sink", () => {
       assert.deepStrictEqual(
         yield* sql`SELECT effect_id, thread_id, status FROM orchestration_v2_effect_outbox`,
         [{ effect_id: `effect:nuko.bot-reply:${runId}`, thread_id: report, status: "pending" }],
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("keeps the original run on a re-sent provider roster and delivers the new answer", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = DateTime.makeUnsafe("2026-12-03T00:01:00.000Z");
+      const earlier = DateTime.makeUnsafe("2026-12-03T00:00:00.000Z");
+      const { thread, run, providerInstanceId } = replyFixture(now);
+      const providerThreadId = ProviderThreadId.make("provider-thread:reply");
+      const roster = {
+        id: providerThreadId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        providerInstanceId,
+        providerSessionId: null,
+        appThreadId: report,
+        ownerNodeId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "idle" as const,
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks: [{ taskId: "task-old", kind: "command", awaited: true }] as const,
+        createdAt: earlier,
+        updatedAt: earlier,
+      };
+      const body = "The watch was refused.";
+      const finished = { ...run(report, runId, true), providerThreadId, ordinal: 2 };
+      const current = { threadId: report, occurredAt: now, runId };
+      const previous = { threadId: report, occurredAt: earlier, runId: olderRun.id };
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("reply:thread"),
+            threadId: report,
+            occurredAt: earlier,
+            type: "thread.created",
+            payload: {
+              ...thread(report, true),
+              title: "SH AHF",
+              activeProviderThreadId: providerThreadId,
+            },
+          },
+          {
+            id: EventId.make("reply:old-run"),
+            ...previous,
+            type: "run.updated",
+            payload: { ...replyFixture(earlier).run(report, olderRun.id, true), providerThreadId },
+          },
+          {
+            id: EventId.make("reply:old-roster"),
+            ...previous,
+            type: "provider-thread.updated",
+            payload: roster,
+          },
+          {
+            id: EventId.make("reply:new-run"),
+            ...current,
+            type: "run.updated",
+            payload: finished,
+          },
+          {
+            id: EventId.make("reply:new-roster"),
+            ...current,
+            type: "provider-thread.updated",
+            payload: { ...roster, lastRunOrdinal: 2, updatedAt: now },
+          },
+        ],
+      });
+
+      const actual = yield* store.getThreadShell(report);
+      assert.strictEqual(actual?.latestRunId, runId);
+      assert.deepStrictEqual(actual?.pendingBackgroundTasks, [
+        { taskId: "task-old", kind: "command", awaited: true, runId: olderRun.id },
+      ]);
+      const { runs } = yield* store.getThreadRecords(report, ["runs"]);
+      const { threads, sent } = world({
+        runs,
+        messages: [fromBot(chief, { id: finished.userMessageId }), answer(body)],
+      });
+      yield* reply({
+        ...threads,
+        getThreadShell: (threadId) =>
+          threadId === report ? Effect.succeed(actual) : threads.getThreadShell(threadId),
+      });
+      assert.deepStrictEqual(
+        sent.map((send) => [send.threadId, send.text]),
+        [[chief, `SH AHF's answer to your message:\n\n${body}`]],
       );
     }).pipe(Effect.provide(layer)),
   );
