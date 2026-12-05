@@ -463,6 +463,11 @@ export const AntigravityDriver: ProviderDriver<
       AcpErrors.AcpError | ProviderSetupError,
       Scope.Scope
     > {
+      const authRevision = yield* provider.authRevision;
+      const reportAuthRequired = (cause: unknown) =>
+        input.onAuthorizationUrl === undefined && isAntigravitySignInRequiredError(cause)
+          ? provider.onAuthRequired(authRevision)
+          : Effect.void;
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
       const { processEnvironment: threadEnvironment, ...runtimeInput } = input;
@@ -505,15 +510,7 @@ export const AntigravityDriver: ProviderDriver<
               runtime.setMode(antigravitySessionMode(modeId, modeState)),
             ),
           ),
-        start: () =>
-          startCompatible().pipe(
-            Effect.tapError((cause): Effect.Effect<void> =>
-              runtimeInput.onAuthorizationUrl === undefined &&
-              isAntigravitySignInRequiredError(cause)
-                ? provider.onAuthRequired
-                : Effect.void,
-            ),
-          ),
+        start: () => startCompatible().pipe(Effect.tapError(reportAuthRequired)),
       };
     });
 
@@ -865,13 +862,22 @@ export const AntigravityDriver: ProviderDriver<
 
     const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(
       function* () {
+        const authRevision = yield* provider.authRevision;
         const processScope = yield* Scope.make();
         yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
         yield* authFlow
           .withProcess(
             Scope.close(processScope, Exit.void),
             Effect.gen(function* () {
-              const runtime = yield* makeDisposableRuntime({});
+              // Setup errors used to be handled by refresh's outer catch. Starting the
+              // runtime itself already reports its failure with its own revision.
+              const runtime = yield* makeDisposableRuntime({}).pipe(
+                Effect.tapError((cause) =>
+                  isAntigravitySignInRequiredError(cause)
+                    ? provider.onAuthRequired(authRevision)
+                    : Effect.void,
+                ),
+              );
               const started = yield* runtime.start();
               yield* publishCatalog(started, runtime);
             }),
@@ -890,9 +896,6 @@ export const AntigravityDriver: ProviderDriver<
             }),
           ),
       }),
-      Effect.tapError((cause) =>
-        isAntigravitySignInRequiredError(cause) ? provider.onAuthRequired : Effect.void,
-      ),
       Effect.mapError((cause) =>
         cause._tag === "ProviderDriverError"
           ? cause
