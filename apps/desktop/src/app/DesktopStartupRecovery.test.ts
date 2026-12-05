@@ -172,7 +172,7 @@ it.effect.each([
                 changes: Stream.empty,
               }),
               check: () => Deferred.succeed(checked, undefined),
-              isPrivateMacRecoveryFeed: Effect.succeed(false),
+              startupRecoverySource: Effect.succeed("github-feed"),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -265,7 +265,7 @@ it.effect("installs the build the update action downloaded, not the one it offer
               subscribe: Effect.succeed({ latest: offered, changes: Stream.empty }),
               check: () => Effect.void,
               getState: Effect.succeed(offered),
-              isPrivateMacRecoveryFeed: Effect.succeed(true),
+              startupRecoverySource: Effect.succeed("private-feed"),
               // A release published since the offer: the download fetches it instead.
               download: Effect.succeed({
                 accepted: true,
@@ -296,21 +296,21 @@ it.effect("installs the build the update action downloaded, not the one it offer
 it.effect.each([
   {
     name: "private feed with an older remembered build",
-    privateFeed: true,
+    recoverySource: "private-feed" as const,
     remembered: "0.1.2",
     managed: false,
     external: null,
   },
   {
     name: "private feed with no different remembered build",
-    privateFeed: true,
+    recoverySource: "private-feed" as const,
     remembered: "0.1.3",
     managed: false,
     external: null,
   },
   {
     name: "private feed after an offline check failed",
-    privateFeed: true,
+    recoverySource: "private-feed" as const,
     remembered: "0.1.2",
     managed: false,
     offline: true,
@@ -318,21 +318,37 @@ it.effect.each([
   },
   {
     name: "a managed-policy failure on the private feed",
-    privateFeed: true,
+    recoverySource: "private-feed" as const,
     remembered: "0.1.2",
     managed: true,
     external: null,
   },
   {
-    name: "public feed with an older remembered build",
-    privateFeed: false,
+    name: "unreadable packaged Mac recovery metadata with an older remembered build",
+    recoverySource: "unknown" as const,
+    unverified: true,
+    remembered: "0.1.2",
+    managed: false,
+    external: null,
+  },
+  {
+    name: "missing packaged Mac recovery metadata with no different remembered build",
+    recoverySource: "unknown" as const,
+    unverified: true,
+    remembered: "0.1.3",
+    managed: false,
+    external: null,
+  },
+  {
+    name: "an explicitly configured GitHub feed with an older remembered build",
+    recoverySource: "github-feed" as const,
     remembered: "0.1.2",
     managed: false,
     external: "https://github.com/nuko-nova-dynamics/nuko/releases/tag/v0.1.2",
   },
   {
-    name: "public feed without a different remembered build",
-    privateFeed: false,
+    name: "an explicitly configured GitHub feed without a different remembered build",
+    recoverySource: "github-feed" as const,
     remembered: "0.1.3",
     managed: false,
     external: "https://github.com/nuko-nova-dynamics/nuko/releases",
@@ -394,14 +410,16 @@ it.effect.each([
             Layer.succeed(DesktopUpdates.DesktopUpdates, {
               subscribe: Effect.succeed({
                 latest: updateState(
-                  scenario.offline
-                    ? { status: "error", errorContext: "check" }
-                    : { status: "up-to-date" },
+                  scenario.unverified
+                    ? { status: "disabled", enabled: false }
+                    : scenario.offline
+                      ? { status: "error", errorContext: "check" }
+                      : { status: "up-to-date" },
                 ),
                 changes: Stream.empty,
               }),
               check: () => Effect.void,
-              isPrivateMacRecoveryFeed: Effect.succeed(scenario.privateFeed),
+              startupRecoverySource: Effect.succeed(scenario.recoverySource),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -425,7 +443,11 @@ it.effect.each([
         expect(html).not.toContain(`${origin}/reinstall`);
         expect(html).not.toContain(`${origin}/releases`);
         expect(html).toContain(
-          scenario.managed ? "managed policy stopped Nuko" : "No verified recovery download",
+          scenario.managed
+            ? "managed policy stopped Nuko"
+            : scenario.unverified
+              ? "No verified recovery download is available for this installation."
+              : "No verified recovery download is available from this private update channel.",
         );
         click("reinstall");
         click("releases");

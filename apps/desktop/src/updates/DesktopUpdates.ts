@@ -2,8 +2,9 @@ import {
   canOfferNukoUpdate,
   downloadNukoUpdate,
   isAutomaticNukoUpdate,
-  isPackagedNukoRecoveryDistribution,
   isPackagedNukoUpdateFeed,
+  packagedMacRecoverySource,
+  type StartupRecoverySource,
 } from "../nuko/desktopUpdateFeed.ts"; // nuko: private desktop updates.
 import {
   DESKTOP_UPDATE_RESTART_MARKER_FILE,
@@ -220,8 +221,8 @@ export class DesktopUpdates extends Context.Service<
     >;
     readonly emitState: Effect.Effect<void>;
     readonly disabledReason: Effect.Effect<Option.Option<string>>;
-    /** Whether this shipped Mac build has private distribution instead of GitHub archives. */
-    readonly isPrivateMacRecoveryFeed: Effect.Effect<boolean>;
+    /** Embedded recovery destination for a packaged Mac, independent from updater transport. */
+    readonly startupRecoverySource: Effect.Effect<StartupRecoverySource>;
     readonly configure: Effect.Effect<void, never, Scope.Scope>;
     /** `minimumVersion` is a track switch's checked release; nothing older is offered after. */
     readonly setChannel: (
@@ -416,6 +417,10 @@ export const make = Effect.gen(function* () {
   const mockUpdates = config.mockUpdates && policy.message === null;
 
   const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
+  const isPackagedMac = environment.platform === "darwin" && environment.isPackaged;
+  const startupRecoverySourceRef = yield* Ref.make<StartupRecoverySource>(
+    isPackagedMac ? "unknown" : "legacy",
+  );
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
   const installRunningBackendsRef = yield* Ref.make<
     ReadonlyArray<DesktopBackendPool.DesktopBackendInstance>
@@ -485,15 +490,9 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const readAppUpdateYml = fileSystem.readFileString(environment.appUpdateYmlPath, "utf-8").pipe(
-    Effect.option,
-    Effect.flatMap(
-      Option.match({
-        onNone: () => Effect.succeed(Option.none<AppUpdateYmlConfig>()),
-        onSome: parseAppUpdateYml,
-      }),
-    ),
-  );
+  const readAppUpdateYml = fileSystem
+    .readFileString(environment.appUpdateYmlPath, "utf-8")
+    .pipe(Effect.option);
 
   // electron-updater uses this marker to install .deb updates with dpkg.
   const isDebPackage =
@@ -1419,14 +1418,7 @@ export const make = Effect.gen(function* () {
     disabledReason: Ref.get(updateStateRef).pipe(
       Effect.flatMap((state) => resolveStateDisabledReason(state.channel)),
     ),
-    isPrivateMacRecoveryFeed: Ref.get(appUpdateYmlConfigRef).pipe(
-      Effect.map(
-        (config) =>
-          environment.platform === "darwin" &&
-          environment.isPackaged &&
-          isPackagedNukoRecoveryDistribution(Option.getOrUndefined(config)),
-      ),
-    ),
+    startupRecoverySource: Ref.get(startupRecoverySourceRef),
     configure: Effect.gen(function* () {
       const context = yield* Effect.context<never>();
       // Runs synchronously up to the first await, so a check's outcome is applied before the
@@ -1435,8 +1427,22 @@ export const make = Effect.gen(function* () {
         void Effect.runPromiseWith(context)(effect);
       };
 
-      const appUpdateYmlConfig = yield* readAppUpdateYml;
+      const appUpdateYml = yield* readAppUpdateYml;
+      const appUpdateYmlConfig = yield* Option.match(appUpdateYml, {
+        onNone: () => Effect.succeed(Option.none<AppUpdateYmlConfig>()),
+        onSome: parseAppUpdateYml,
+      });
       yield* Ref.set(appUpdateYmlConfigRef, appUpdateYmlConfig);
+      if (isPackagedMac) {
+        // The update transport keeps its existing parse. Recovery requires positive provenance.
+        yield* Ref.set(
+          startupRecoverySourceRef,
+          Option.match(appUpdateYml, {
+            onNone: () => "unknown",
+            onSome: packagedMacRecoverySource,
+          }),
+        );
+      }
 
       const notAppliedVersion = yield* readNotAppliedInstallVersion;
       yield* Ref.set(notAppliedVersionRef, notAppliedVersion);

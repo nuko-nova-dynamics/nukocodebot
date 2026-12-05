@@ -1511,21 +1511,21 @@ describe("DesktopUpdates under a managed policy", () => {
       name: "the packaged Mac tailnet feed",
       platform: "darwin",
       appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
-      privateFeed: true,
+      recoverySource: "private-feed",
     },
     {
       name: "the packaged Mac tailnet feed while development mock transport is enabled",
       platform: "darwin",
       appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
       mock: true,
-      privateFeed: true,
+      recoverySource: "private-feed",
     },
     {
       name: "a public GitHub package with a managed tailnet mirror",
       platform: "darwin",
-      appUpdateYml: "provider: github\nowner: example\nrepo: example\n",
+      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n",
       managedMirror: true,
-      privateFeed: false,
+      recoverySource: "github-feed",
     },
     ...[
       "https://credentials@updates.example.ts.net/x64/",
@@ -1535,25 +1535,88 @@ describe("DesktopUpdates under a managed policy", () => {
       name: `an embedded URL the packager rejects: ${url}`,
       platform: "darwin" as const,
       appUpdateYml: `provider: generic\nurl: ${url}\n`,
-      privateFeed: false,
+      recoverySource: "unknown",
     })),
     {
       name: "the same config on a non-Mac build",
       platform: "linux",
       appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
-      privateFeed: false,
+      recoverySource: "legacy",
     },
     {
-      name: "an ordinary public GitHub feed",
+      name: "an embedded GitHub feed for this fork",
+      platform: "darwin",
+      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n",
+      recoverySource: "github-feed",
+    },
+    {
+      name: "a public GitHub feed with quoted YAML fields and packager cache metadata",
+      platform: "darwin",
+      appUpdateYml: [
+        '"provider": "github"',
+        'owner : "nuko-nova-dynamics"',
+        "repo: nuko # generated fork",
+        '"private" : false',
+        'host: "github.com"',
+        'protocol: "https"',
+        "releaseType: release",
+        "updaterCacheDirName: nuko-updater",
+      ].join("\n"),
+      recoverySource: "github-feed",
+    },
+    {
+      name: "a packaged tailnet feed with a quoted URL",
+      platform: "darwin",
+      appUpdateYml: 'provider: generic\n"url" : "https://updates.example.ts.net/x64/"\n',
+      recoverySource: "private-feed",
+    },
+    ...[
+      '"private" : true',
+      '"private" : "false"',
+      "host : github.example.test",
+      '"protocol": http',
+      '"token": synthetic-placeholder',
+      '"provider": github',
+      "<<: { private: true }",
+      "private: null",
+      "%YAML 1.1\n---\nprivate: off",
+    ].map((extra) => ({
+      name: `ambiguous GitHub recovery metadata: ${extra}`,
+      platform: "darwin" as const,
+      appUpdateYml: extra.startsWith("%")
+        ? `${extra}\nprovider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n`
+        : `provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\n${extra}\n`,
+      recoverySource: "unknown",
+    })),
+    {
+      name: "a GitHub feed using a YAML tag unsupported by the updater",
+      platform: "darwin",
+      appUpdateYml: "provider: github\nowner: !example nuko-nova-dynamics\nrepo: nuko\n",
+      recoverySource: "unknown",
+    },
+    {
+      name: "a packaged Mac without parseable recovery provenance",
+      platform: "darwin",
+      appUpdateYml: "unreadable fixture",
+      recoverySource: "unknown",
+    },
+    {
+      name: "a GitHub feed for a different repository",
       platform: "darwin",
       appUpdateYml: "provider: github\nowner: example\nrepo: example\n",
-      privateFeed: false,
+      recoverySource: "unknown",
+    },
+    {
+      name: "an embedded private GitHub feed",
+      platform: "darwin",
+      appUpdateYml: "provider: github\nowner: nuko-nova-dynamics\nrepo: nuko\nprivate: true\n",
+      recoverySource: "unknown",
     },
     {
       name: "a non-tailnet generic feed",
       platform: "darwin",
       appUpdateYml: "provider: generic\nurl: https://updates.example.com/x64/\n",
-      privateFeed: false,
+      recoverySource: "unknown",
     },
   ] as const)("classifies startup recovery for $name without making updater calls", (scenario) => {
     const harness = makeHarness({
@@ -1569,7 +1632,7 @@ describe("DesktopUpdates under a managed policy", () => {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
         const before = [harness.checkCount(), harness.downloadCount(), harness.quitAndInstalls()];
-        assert.equal(yield* updates.isPrivateMacRecoveryFeed, scenario.privateFeed);
+        assert.equal(yield* updates.startupRecoverySource, scenario.recoverySource);
         assert.deepEqual(
           [harness.checkCount(), harness.downloadCount(), harness.quitAndInstalls()],
           before,

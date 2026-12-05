@@ -13,6 +13,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import type { StartupRecoverySource } from "../nuko/desktopUpdateFeed.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
@@ -36,6 +37,7 @@ export type StartupRecoveryOffer =
   | { readonly _tag: "Reinstall"; readonly version: string }
   | { readonly _tag: "Releases" }
   | { readonly _tag: "PrivateUnavailable" }
+  | { readonly _tag: "Unverified" }
   | { readonly _tag: "ManagedPolicy" };
 
 const STARTUP_RECOVERY_ACTIONS = ["update", "reinstall", "releases", "copy", "quit"] as const;
@@ -46,7 +48,7 @@ export function resolveStartupRecoveryOffer(
   update: DesktopUpdateState,
   lastStartedVersion: string | null,
   managedPolicy = false,
-  privateMacRecoveryFeed = false,
+  recoverySource: StartupRecoverySource = "legacy",
 ): StartupRecoveryOffer {
   if (update.status === "downloading" && update.availableVersion !== null) {
     return {
@@ -67,7 +69,8 @@ export function resolveStartupRecoveryOffer(
     return { _tag: "Checking" };
   }
   // Last-started proves a successful launch, not that its archive is still distributed.
-  if (privateMacRecoveryFeed) return { _tag: "PrivateUnavailable" };
+  if (recoverySource === "private-feed") return { _tag: "PrivateUnavailable" };
+  if (recoverySource === "unknown") return { _tag: "Unverified" };
   if (lastStartedVersion !== null && lastStartedVersion !== update.currentVersion) {
     return { _tag: "Reinstall", version: lastStartedVersion };
   }
@@ -122,6 +125,11 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
         text: m(
           msg("No verified recovery download is available from this private update channel."),
         ),
+        action: "",
+      };
+    case "Unverified":
+      return {
+        text: m(msg("No verified recovery download is available for this installation.")),
         action: "",
       };
     case "ManagedPolicy":
@@ -205,7 +213,7 @@ export const listen: Effect.Effect<
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
   const { latest, changes: updateChanges } = yield* updates.subscribe;
-  const privateMacRecoveryFeed = yield* updates.isPrivateMacRecoveryFeed;
+  const recoverySource = yield* updates.startupRecoverySource;
   const updateStateRef = yield* Ref.make(latest);
 
   const offer = Effect.all([Ref.get(updateStateRef), Ref.get(failureRef)]).pipe(
@@ -214,7 +222,7 @@ export const listen: Effect.Effect<
         state,
         lastStartedVersion,
         Option.exists(failure, ({ managedPolicy }) => managedPolicy),
-        privateMacRecoveryFeed,
+        recoverySource,
       ),
     ),
   );

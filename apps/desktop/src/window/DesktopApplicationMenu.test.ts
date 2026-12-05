@@ -84,7 +84,7 @@ const layerDesktopUpdates = ({ checkResult }: MenuServices) =>
     subscribe: Effect.die("unexpected subscribe"),
     emitState: Effect.void,
     disabledReason: Effect.succeedNone,
-    isPrivateMacRecoveryFeed: Effect.succeed(false),
+    startupRecoverySource: Effect.succeed("legacy"),
     configure: Effect.void,
     setChannel: () => Effect.die("unexpected setChannel"),
     check: () => (checkResult ? Effect.succeed(checkResult) : Effect.die("unexpected check")),
