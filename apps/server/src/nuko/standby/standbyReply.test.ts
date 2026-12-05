@@ -125,6 +125,87 @@ it.effect("generates replies through the local instance for the bot’s model", 
   ),
 );
 
+it.effect(
+  "passes bounded cached open work to the reply generator without presenting it as live",
+  () =>
+    Effect.gen(function* () {
+      const running = {
+        id: "fixture-item",
+        title: 'Review "the sample"\nwith care',
+        threadId: ThreadId.make("fixture-private-thread"),
+        environmentId: EnvironmentId.make("fixture-private-environment"),
+        machine: "Fixture private machine",
+        state: "running" as const,
+        stalled: true as const,
+        startedAt: "2026-12-03T12:00:00.000Z",
+        changedAt: "2026-12-03T12:10:00.000Z",
+      };
+      const openWork = [
+        {
+          ...running,
+          id: "finished",
+          title: "Closed the sample review",
+          state: "ended" as const,
+          outcome: "completed" as const,
+          unreported: true as const,
+          stalled: undefined,
+        },
+        running,
+        ...Array.from({ length: 11 }, (_, index) => ({
+          ...running,
+          id: `extra-${index}`,
+          title: `Extra task ${index}`,
+          stalled: undefined,
+        })),
+        { ...running, id: "closed", state: "closed" as const, reason: "Fixture private reason" },
+      ];
+      const promptFor = (snapshot: StandbySnapshot) =>
+        generateStandbyReply(snapshot, [], "What work is outstanding?").pipe(
+          withGenerator(({ prompt }) => Effect.succeed({ summary: prompt })),
+          Effect.map(({ reply }) => reply),
+        );
+      const prompt = yield* promptFor({
+        ...copy,
+        botConfig: { ...copy.botConfig!, openWork, openWorkHidden: 3 },
+      });
+      const ref = (prompt: string) =>
+        JSON.parse(
+          prompt
+            .split("\n\n")
+            .find((part) => part.startsWith("Reference data: "))!
+            .slice(16),
+        );
+      const cached = ref(prompt).cachedOpenWork;
+      assert.equal(cached?.copyTime, "unavailable");
+      assert.lengthOf(cached.items, 12);
+      assert.equal(cached.omitted, 4);
+      assert.deepEqual(cached.items.slice(0, 2), [
+        {
+          title: "Closed the sample review",
+          state: "ended",
+          outcome: "completed",
+          onYourList: true,
+        },
+        { title: 'Review "the sample" with care', state: "running", stalled: true },
+      ]);
+      for (const value of [
+        "fixture-private-thread",
+        "fixture-private-environment",
+        "Fixture private machine",
+        "Fixture private reason",
+        running.changedAt,
+      ]) {
+        assert.notInclude(prompt, value);
+      }
+      assert.include(prompt, "You have no tools.");
+      assert.include(prompt, "copy time is unavailable");
+      assert.notInclude(prompt.split("Reference data: ")[0], "Review");
+      const legacy = yield* promptFor(copy);
+      assert.isUndefined(ref(legacy).cachedOpenWork);
+      assert.include(legacy, "Missing copied work does not mean there is no outstanding work.");
+    }),
+);
+
 it.effect("keeps the configured tool-free selection when the bot uses a provider with tools", () =>
   standbyReplyModel({ ...copy, modelSelection: codex, providerDriver: codexDriver }).pipe(
     Effect.provide(Layer.mergeAll(registry, testFileSystem, settings(claude))),
