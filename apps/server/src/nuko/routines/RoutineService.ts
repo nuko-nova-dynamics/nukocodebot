@@ -962,7 +962,19 @@ const make = Effect.gen(function* () {
         );
       return;
     }
-    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null));
+    const readShell = Effect.suspend(() => threads.getThreadShell(threadId));
+    const shell = yield* awaitLaterTurns
+      ? readShell.pipe(
+          Effect.retry({ times: 1 }),
+          Effect.catch((error) =>
+            Effect.logWarning("Could not verify the routine worker; settlement left unchanged.", {
+              errorKind: error._tag,
+            }).pipe(Effect.as(undefined)),
+          ),
+        )
+      : readShell.pipe(Effect.orElseSucceed(() => null));
+    // A failed lookup does not prove there is no work left to await.
+    if (shell === undefined) return;
     // Work the run left running reports back in a later turn, and that turn brings the result.
     if (
       awaitLaterTurns &&

@@ -102,6 +102,7 @@ export const makeRoutineWorld = () => {
   /** When false, a wake send is lost before it reaches the Bot's thread. */
   let deliverWakes = true;
   let failBotProjection = false;
+  const threadShellFaults = new Map<ThreadId, { limit: number; used: number }>();
 
   const addThread = (id: ThreadId, fields: Partial<Omit<FakeThread, "id">> = {}) => {
     const thread: FakeThread = {
@@ -231,7 +232,16 @@ export const makeRoutineWorld = () => {
   });
 
   const threadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
-    getThreadShell: (threadId) => Effect.succeed((threads.get(threadId) ?? null) as never),
+    getThreadShell: (threadId) =>
+      Effect.suspend(() => {
+        const fault = threadShellFaults.get(threadId);
+        if (fault !== undefined) {
+          fault.used += 1;
+          if (fault.used >= fault.limit) threadShellFaults.delete(threadId);
+          return Effect.fail(new Orchestrator.OrchestratorProjectionError({ threadId }));
+        }
+        return Effect.succeed((threads.get(threadId) ?? null) as never);
+      }),
     // The scheduler's own follow-up of a run finds nothing to report.
     getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
     getThreadRecords: (threadId, fields, filter) =>
@@ -377,6 +387,11 @@ export const makeRoutineWorld = () => {
     },
     failNextBotProjectionRead: () => {
       failBotProjection = true;
+    },
+    failThreadShellReads: (threadId: ThreadId, limit = 1) => {
+      const fault = { limit, used: 0 };
+      threadShellFaults.set(threadId, fault);
+      return () => fault.used;
     },
     layer,
   };

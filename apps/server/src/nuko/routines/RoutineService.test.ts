@@ -1042,43 +1042,133 @@ it.effect("counts a run handled once the Bot finishes the turn its wake started"
   );
 });
 
-it.effect("takes a run's result only once its background work has reported back (#85)", () => {
-  const world = makeRoutineWorld();
-  return run(
-    world,
-    Effect.gen(function* () {
-      const { routines, scheduled } = yield* services;
-      const routine = yield* routines.save(
-        { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
-        { kind: "user" },
-      );
-      yield* scheduled.runNow({ id: routine.task.id });
-      const worker = world.launched[0]!.threadId!;
-      world.threads.get(worker)!.pendingBackgroundTasks = [{ taskId: "verify", kind: "command" }];
-      const first = world.finishRun(worker, "completed", "Verify is running in the background.");
-      assert.isTrue(
+it.effect.each([
+  "known pending",
+  "temporary read failure",
+  "read fails through reconcile",
+] as const)(
+  "takes a run's result only once background work has reported back (#85): %s",
+  (shellRead) => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "Catch-up", prompt: "Merge and verify." },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: routine.task.id });
+        const worker = world.launched[0]!.threadId!;
+        world.threads.get(worker)!.pendingBackgroundTasks = [{ taskId: "verify", kind: "command" }];
+        const first = world.finishRun(worker, "completed", "Verify is running in the background.");
+        const failures =
+          shellRead === "temporary read failure"
+            ? 1
+            : shellRead === "read fails through reconcile"
+              ? 4
+              : 0;
+        const failedReads = failures > 0 ? world.failThreadShellReads(worker, failures) : () => 0;
+        const capture = Effect.gen(function* () {
+          const row = yield* findOccurrenceByThread(sql, worker);
+          return {
+            state: row?.state,
+            result: row?.resultText,
+            wake: row?.wakeState,
+            sends: world.sent.length,
+          };
+        });
+        const handled = yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: first.id,
+          outcome: "completed",
+        });
+        const firstFailures = failedReads();
+        const interim = yield* capture;
+        // A restart while work is pending records nothing either.
+        yield* routines.reconcile();
+        const throughReconcileFailures = failedReads();
+        const stillPending = yield* capture;
+
+        // Reconcile recovers a report that finished without a live milestone.
+        world.threads.get(worker)!.pendingBackgroundTasks = [];
+        const report = world.startReportRun(worker);
+        world.finishRun(worker, "completed", "The merge failed.");
+        yield* routines.reconcile();
+        yield* routines.handleRunSettled({
+          threadId: worker,
+          runId: report.id,
+          outcome: "completed",
+        });
         yield* routines.handleRunSettled({
           threadId: worker,
           runId: first.id,
           outcome: "completed",
-        }),
-      );
-      // A restart while the work runs records nothing either.
-      yield* routines.reconcile();
-      assert.isNull((yield* routineOf(routine.task.id)).lastResult);
-      assert.lengthOf(world.sent, 0);
+        });
 
-      // The report's turn ends while the server is down; the restart reads that turn.
-      world.threads.get(worker)!.pendingBackgroundTasks = [];
-      world.startReportRun(worker);
-      world.finishRun(worker, "completed", "The merge failed.");
-      yield* routines.reconcile();
-      assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.text, "The merge failed.");
-      assert.lengthOf(world.sent, 1);
-      assert.include(world.sent[0]!.text, "The merge failed.");
-    }),
-  );
-});
+        const waiting = { state: "running", result: null, wake: "none", sends: 0 };
+        assert.deepStrictEqual(
+          {
+            handled,
+            firstFailures,
+            throughReconcileFailures,
+            interim,
+            stillPending,
+            final: yield* capture,
+          },
+          {
+            handled: true,
+            firstFailures: Math.min(failures, 2),
+            throughReconcileFailures: failures,
+            interim: waiting,
+            stillPending: waiting,
+            final: { state: "settled", result: "The merge failed.", wake: "sent", sends: 1 },
+          },
+        );
+        assert.strictEqual(
+          (yield* routineOf(routine.task.id)).lastResult?.text,
+          "The merge failed.",
+        );
+        assert.include(world.sent[0]!.text, "The merge failed.");
+      }),
+    );
+  },
+);
+
+it.effect.each(["ordinary shell", "genuinely missing shell", "temporary read failure"] as const)(
+  "settles finished routine reports without another milestone: %s",
+  (shellRead) => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines, scheduled } = yield* services;
+        const routine = yield* routines.save(
+          { botThreadId: botId, title: "Fixture check", prompt: "Check the fixture." },
+          { kind: "user" },
+        );
+        yield* scheduled.runNow({ id: routine.task.id });
+        const worker = world.launched[0]!.threadId!;
+        const result = "The fixture needs a second check.";
+        const ending = world.finishRun(worker, "completed", result);
+        if (shellRead === "genuinely missing shell") world.threads.delete(worker);
+        const failedReads =
+          shellRead === "temporary read failure" ? world.failThreadShellReads(worker) : undefined;
+        const settlement = { threadId: worker, runId: ending.id, outcome: "completed" as const };
+        assert.isTrue(yield* routines.handleRunSettled(settlement));
+        if (failedReads !== undefined) assert.strictEqual(failedReads(), 1);
+
+        // No new report, replay or reconcile is needed to recover from one transient read error.
+        yield* TestClock.adjust("1 minute");
+        assert.strictEqual((yield* routineOf(routine.task.id)).lastResult?.text, result);
+        assert.lengthOf(world.sent, 1);
+        yield* routines.handleRunSettled(settlement);
+        assert.lengthOf(world.sent, 1);
+      }),
+    );
+  },
+);
 
 it.effect("lets a later turn of the run replace its recorded result (#85)", () => {
   const world = makeRoutineWorld();
