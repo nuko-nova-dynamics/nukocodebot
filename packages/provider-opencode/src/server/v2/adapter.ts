@@ -4005,12 +4005,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             if (ended?.outcome === "missing") {
               return yield* finishTurn(state, { status: "interrupted" }, "broken");
             }
+            // Backfill can prove OpenCode ended this run, just like a live terminal.
+            // Only that proof lets a queued Nuko Bot run acquire its own turn credit.
             const terminal: TurnTerminal =
               ended?.outcome === "succeeded"
-                ? { status: turn.interrupted ? "interrupted" : "completed" }
+                ? {
+                    status: turn.interrupted ? "interrupted" : "completed",
+                    nukoProviderEnded: true,
+                  }
                 : ended?.outcome === "failed"
                   ? {
                       status: "failed",
+                      nukoProviderEnded: true,
                       failure: makeProviderFailure({
                         message:
                           "OpenCode ended the turn with an error while T3 Code was reconnecting.",
