@@ -113,7 +113,6 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     for (const bot of scope.own) groups.set(botGroup(bot), { memory: "own", bot });
     if (scope.shared) groups.set(SHARED_GROUP, { memory: "shared" });
     if (groups.size === 0) return { groups: [], unavailable: [], down: false };
-    const now = yield* Clock.currentTimeMillis;
     const results = yield* withinDeadline(
       [...groups.keys()],
       (group, timeoutMs) =>
@@ -122,6 +121,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         ),
       budget,
     );
+    const now = yield* Clock.currentTimeMillis;
     const matches: MemoryMatch[][] = [];
     const unavailable: string[] = [];
     for (const [index, [group, label]] of [...groups].entries()) {
