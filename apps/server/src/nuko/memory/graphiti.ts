@@ -22,6 +22,7 @@ import { expiryForEpisodes, expiryForRecalledMemory } from "./expiries.ts";
 import { sendJson } from "./http.ts";
 import { formatWithUntil, nearDuplicate, staleness, stalenessDeadlineMs } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
+import { clipRetainedMemoryText } from "./retainText.ts";
 
 const Facts = Schema.Struct({
   facts: Schema.Array(
@@ -226,8 +227,8 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
                 id,
                 body:
                   author === "julio"
-                    ? `Julio: ${clip(text, LINE_LIMIT)}`
-                    : `Bot: ${clip(text, BOT_LINE_LIMIT)}`,
+                    ? `Julio: ${clipRetainedMemoryText(text, LINE_LIMIT)}`
+                    : `Bot: ${clipRetainedMemoryText(text, BOT_LINE_LIMIT)}`,
                 source: "message" as const,
                 description: "Julio's chat with a Nuko bot",
                 author: bot,
@@ -258,9 +259,10 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
         ? raw.slice(0, -suffix.length).trimEnd()
         : raw.trimEnd();
       body =
-        formatWithUntil(clip(base, LINE_LIMIT - suffix.length), until) ?? clip(raw, LINE_LIMIT);
+        formatWithUntil(clipRetainedMemoryText(base, LINE_LIMIT - suffix.length), until) ??
+        clipRetainedMemoryText(raw, LINE_LIMIT);
     } else {
-      body = clip(raw, LINE_LIMIT);
+      body = clipRetainedMemoryText(raw, LINE_LIMIT);
     }
     yield* send(saveGroup(bot, memory), [
       {
