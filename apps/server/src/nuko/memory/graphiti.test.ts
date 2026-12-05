@@ -3,6 +3,7 @@ import { MessageId, RunId, ThreadId, type ThreadBotConfig } from "@t3tools/contr
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import { FetchHttpClient } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as BotMemory from "./BotMemory.ts";
@@ -34,6 +35,157 @@ function julioSays(text: string, runId: string | null = null) {
 
 const fromGraphiti = (memory: "own" | "shared", text: string, from?: ThreadId) =>
   ({ engine: "graphiti", memory, ...(from ? { bot: from } : {}), text }) as const;
+
+const graphitiValidityCases = {
+  started: "The workshop uses metric measurements.",
+  future: "The ferry uses a revised boarding order.",
+  unknown: "Blueprints live in the cabinet.",
+  invalid: "The observatory moved to the valley.",
+  ended: "Store receipts in the blue binder.",
+};
+const graphitiFixtureAt = Date.parse("2026-12-04T15:01:00.000Z");
+const graphitiValidityFixture = (rankFutureCopyFirst = false) => {
+  const url = new URL("https://graphiti-fixture.invalid/");
+  const queriedGroups: string[] = [];
+  const facts = (
+    Object.entries(graphitiValidityCases) as Array<[keyof typeof graphitiValidityCases, string]>
+  ).map(([key, fact]) => ({
+    fact,
+    valid_at: {
+      started: "2026-12-04T15:00:00.000Z",
+      future: "2026-12-04T15:01:02.000Z",
+      unknown: null,
+      invalid: "unknown date",
+      ended: "2026-12-04T15:00:00.000Z",
+    }[key],
+    invalid_at: key === "ended" ? "2026-12-04T15:01:00.000Z" : null,
+    created_at: "2026-12-04T14:00:00.000Z",
+  }));
+  if (rankFutureCopyFirst) {
+    facts.unshift({ ...facts[0]!, valid_at: "2026-12-04T15:03:00.000Z" });
+  }
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url !== new URL("v1/search", url).href || request.method !== "POST")
+      throw new Error("Unexpected fixture Graphiti request");
+    const body: unknown = await request.json();
+    if (typeof body !== "object" || body === null || !("group" in body))
+      throw new Error("Missing fixture Graphiti group");
+    if (body.group !== "nuko-bot-bot-acme" && body.group !== "nuko-shared")
+      throw new Error("Unexpected fixture Graphiti group");
+    queriedGroups.push(body.group);
+    return Response.json({ facts: body.group === "nuko-bot-bot-acme" ? facts : [] });
+  };
+  const turnMemory = makeTurnMemory({ graphiti: { url } }, { background: () => Effect.void });
+  const render = (id: string, wake = false) =>
+    turnMemory(
+      threadId,
+      {
+        id: MessageId.make(id),
+        text: "Recall operational details for the exhibit.",
+        role: "user",
+        runId: null,
+        streaming: false,
+        createdBy: wake ? "agent" : "user",
+        creationSource: wake ? "server" : "web",
+        ...(wake
+          ? {
+              notification: {
+                source: { kind: "system" },
+                outcome: "completed",
+                summary: "Fixture",
+              },
+            }
+          : {}),
+      },
+      [],
+      "Prompt",
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  const read = (id: string, wake = false) =>
+    render(id, wake).pipe(
+      Effect.map((prompt) =>
+        Object.entries(graphitiValidityCases)
+          .filter(([, fact]) => prompt.includes(fact))
+          .map(([key]) => key),
+      ),
+    );
+  const explicit = BotMemory.make({ graphiti: { url } }, () => Effect.succeed(bot))
+    .recall(threadId, "Recall operational details for the exhibit.")
+    .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  return { render, read, explicit, queriedGroups };
+};
+
+it.effect("adds only Graphiti facts valid at the exact turn time", () =>
+  Effect.gen(function* () {
+    const { read, queriedGroups } = graphitiValidityFixture();
+    yield* TestClock.setTime(graphitiFixtureAt);
+    const before = yield* read("graphiti-before-validity");
+    yield* TestClock.adjust(1_999);
+    const lastEarlyTurn = yield* read("graphiti-last-early");
+    yield* TestClock.adjust(1);
+    const atStart = yield* read("graphiti-at-validity");
+
+    expect(queriedGroups).toHaveLength(6); // Three fresh turns, own and shared.
+    // A non-null timestamp we cannot parse is still treated like the existing unknown start.
+    expect([before, lastEarlyTurn, atStart]).toEqual([
+      ["started", "unknown", "invalid"],
+      ["started", "unknown", "invalid"],
+      ["started", "future", "unknown", "invalid"],
+    ]);
+  }),
+);
+
+it.effect(
+  "keeps the Graphiti wake cache before validity without hiding the new fact at its start",
+  () =>
+    Effect.gen(function* () {
+      const { read, queriedGroups } = graphitiValidityFixture();
+      yield* TestClock.setTime(graphitiFixtureAt);
+      const cold = yield* read("graphiti-wake-cold", true);
+      yield* TestClock.adjust(1_999);
+      const hit = yield* read("graphiti-wake-hit", true);
+      expect(queriedGroups).toHaveLength(2); // The earlier wake is served from cache.
+      yield* TestClock.adjust(1);
+      const atStart = yield* read("graphiti-wake-at-validity", true);
+      expect(queriedGroups).toHaveLength(2); // Even the boundary does not need another read.
+      expect([cold, hit, atStart]).toEqual([
+        ["started", "unknown", "invalid"],
+        ["started", "unknown", "invalid"],
+        ["started", "future", "unknown", "invalid"],
+      ]);
+    }),
+);
+
+it.effect("does not let a future Graphiti copy hide a dated current copy", () =>
+  Effect.gen(function* () {
+    const { render } = graphitiValidityFixture(true);
+    yield* TestClock.setTime(graphitiFixtureAt);
+    const prompt = yield* render("graphiti-rank-before");
+    expect(
+      prompt.split("\n").filter((line) => line.includes(graphitiValidityCases.started)),
+    ).toEqual([
+      JSON.stringify(`${graphitiValidityCases.started} (true since 2026-12-04 15:00 UTC)`),
+    ]);
+  }),
+);
+
+it.effect("keeps dated future facts and the same fields in explicit Graphiti search", () =>
+  Effect.gen(function* () {
+    const { explicit } = graphitiValidityFixture();
+    yield* TestClock.setTime(graphitiFixtureAt);
+    const result = yield* explicit;
+    expect(
+      result.matches.find(({ text }) => text.startsWith(graphitiValidityCases.future)),
+    ).toEqual(
+      fromGraphiti(
+        "own",
+        `${graphitiValidityCases.future} (true since 2026-12-04 15:01 UTC)`,
+        threadId,
+      ),
+    );
+    expect(result.unavailable).toEqual([]);
+  }),
+);
 
 it.live(
   "recalls dated facts from the Bot's own graph and the shared one; the chief reads all",
@@ -222,6 +374,7 @@ it.live("never searches with a query that holds a credential", () =>
 
 it.effect("adds Graphiti's facts to the turn and gives up on it after its budget", () =>
   Effect.gen(function* () {
+    yield* TestClock.setTime(graphitiFixtureAt);
     const graphiti = yield* graphitiFixture;
     const turnMemory = makeTurnMemory({ graphiti: graphiti.config });
 

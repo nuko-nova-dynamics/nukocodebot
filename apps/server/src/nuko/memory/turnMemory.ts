@@ -465,8 +465,15 @@ export function makeTurnMemory(
     notified.delete(threadId);
     // A line that ended or reports old work in progress would mislead the turn; a search shows it.
     const sections = recallSections(freshRecalls.flatMap(({ unavailable }) => unavailable));
-    // A copy that does not fit its section cannot hide a copy that fits the other section.
-    mergeRecalls(freshRecalls, "current", sections.accept);
+    // Check dated starts at prompt assembly, even on cache hits. Neither a future copy nor
+    // one that does not fit its section should hide another copy that can enter this prompt.
+    mergeRecalls(
+      freshRecalls,
+      "current",
+      (match) =>
+        (match.validFrom === undefined || match.validFrom <= settledNowMs) &&
+        sections.accept(match),
+    );
     return sections.append(prompt);
   });
 }

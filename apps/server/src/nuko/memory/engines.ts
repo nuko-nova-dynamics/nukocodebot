@@ -18,6 +18,8 @@ export interface MemoryMatch {
   readonly text: string;
   /** Set when the line no longer describes now; turns leave it out, a search ranks it last. */
   readonly stale?: Staleness | undefined;
+  /** Earliest time this fact may enter an automatic turn prompt, in epoch ms. */
+  readonly validFrom?: number | undefined;
   /** When this line stops being true, in epoch ms (`null` = explicitly permanent). */
   readonly expiresAt?: number | null | undefined;
 }

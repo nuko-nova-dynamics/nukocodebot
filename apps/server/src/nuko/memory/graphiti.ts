@@ -163,12 +163,14 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
           };
           const stale = staleness(stalenessInput, now);
           const expiresAt = stalenessDeadlineMs(stalenessInput);
+          const validFrom = Date.parse(fact.valid_at ?? "");
           return {
             engine: "graphiti" as const,
             memory: label.memory,
             ...(botId === undefined ? {} : { bot: botId }),
             text: datedFact(fact),
             ...(stale === undefined ? {} : { stale }),
+            ...(Number.isFinite(validFrom) ? { validFrom } : {}),
             ...(stale === undefined && expiresAt !== undefined && expiresAt > now
               ? { expiresAt }
               : stale === undefined && storedExpiry === null

@@ -204,7 +204,9 @@ export function make(
     );
     const merged = mergeRecalls(recalls);
     return {
-      matches: merged.matches.map(({ expiresAt: _expiresAt, ...match }) => match),
+      matches: merged.matches.map(
+        ({ validFrom: _validFrom, expiresAt: _expiresAt, ...match }) => match,
+      ),
       unavailable: merged.unavailable,
     };
   });
