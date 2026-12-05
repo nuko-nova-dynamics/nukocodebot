@@ -925,7 +925,9 @@ describe("Cards above the message box on mobile", () => {
     mocks.setLiveState({ threadId, proposals: [], saves: [], questions: stranded(count) });
 
   /** The screen as `ThreadDetailScreen` wires it: viewport 500, no header, keyboard closed. */
-  const mountScreen = (input: { readonly slotHidden?: boolean } = {}) => {
+  const mountScreen = (
+    input: { readonly slotHidden?: boolean; readonly keyboardOffset?: number } = {},
+  ) => {
     const keyboard: { translation?: SharedValue<number>; progress?: SharedValue<number> } = {};
     let renders = 0;
     let latest: ReturnType<typeof useNukoComposerCardsMaxHeight> | null = null;
@@ -941,7 +943,7 @@ describe("Cards above the message box on mobile", () => {
         bottomInset: 0,
         keyboardTranslation: keyboard.translation,
         keyboardProgress: keyboard.progress,
-        keyboardOffset: 0,
+        keyboardOffset: input.keyboardOffset ?? 0,
         keyboardStickyEnabled: true,
         initialBelowHeight: 100,
         composerSlotHidden: props.slotHidden,
@@ -981,6 +983,7 @@ describe("Cards above the message box on mobile", () => {
         keyboard.translation!.set(-height);
         keyboard.progress!.set(progress);
       },
+      keyboardProgressTo: (progress: number) => keyboard.progress!.set(progress),
       /** The slot's style as the UI thread holds it; the mock hands back the plain style. */
       slotMaxHeight: () =>
         (latest!.slotStyle as unknown as { readonly maxHeight: number }).maxHeight,
@@ -1111,6 +1114,29 @@ describe("Cards above the message box on mobile", () => {
       expect(screen.slotMaxHeight()).toBe(Math.max(500 - height - 40 - 12, 100));
     }
     expect(screen.renders()).toBe(before);
+  });
+
+  it("updates the card and slot heights when only keyboard progress changes", () => {
+    showCards(3);
+    using screen = mountScreen({ keyboardOffset: 34 });
+    screen.above(40);
+    screen.below(100);
+    const before = screen.renders();
+    screen.keyboardFrame(336, 0);
+
+    // A progress-only frame must run the mapper without updating translation or rendering React.
+    const heights = [0, 0.5, 1, 0.25, 0].map((progress) => {
+      screen.keyboardProgressTo(progress);
+      return [screen.maxHeight(), screen.slotMaxHeight()];
+    });
+    expect(screen.renders()).toBe(before);
+    expect(heights).toEqual([
+      [12, 112],
+      [29, 129],
+      [46, 146],
+      [20.5, 120.5],
+      [12, 112],
+    ]);
   });
 
   it("re-renders nothing while the message box animates its height", () => {
