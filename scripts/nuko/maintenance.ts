@@ -147,6 +147,10 @@ export function maskSecrets(text: string) {
   return text
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@")
     .replace(/\b(?:gh[pousr]_|github_pat_|glpat-)[A-Za-z0-9_-]{8,}/g, "***")
+    .replace(
+      /("authorization"\s*:\s*"(?:bearer|basic|token)[ \t]+)(?:[^"\\\r\n]|\\[^\r\n])+/gi,
+      "$1***",
+    )
     .replace(/(\bauthorization:\s*(?:bearer|basic|token)\s+)\S+/gi, "$1***")
     .replace(/([?&][^=&\s]*(?:token|key|secret|pass|auth|sig)[^=&\s]*=)[^&\s'"#]+/gi, "$1***");
 }

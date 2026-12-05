@@ -10,12 +10,15 @@ import { verifyUpdate } from "./acceptance.ts";
 import {
   agentStep,
   catchUpCycle,
+  checked,
+  commandLog,
   existingBuild,
   git,
   gitFetch,
   job,
   json,
   lineStamper,
+  maskSecrets,
   pointLink,
   refreshMaintenance,
   run,
@@ -24,6 +27,74 @@ import { mergeCatalog } from "./merge.ts";
 import { comparisonError } from "./test-baseline.ts";
 
 const catchUpScript = NodePath.join(import.meta.dirname, "catch-up.ts");
+
+for (const [name, input, expected] of [
+  [
+    "plain header",
+    "authorization: Bearer fixture-token\nnext line",
+    "authorization: Bearer ***\nnext line",
+  ],
+  [
+    "JSON Bearer header",
+    '{"headers":{"authorization":"Bearer fixture-token","accept":"application/json"}}',
+    '{"headers":{"authorization":"Bearer ***","accept":"application/json"}}',
+  ],
+  [
+    "JSON Basic header",
+    '{ "Authorization" : "Basic Zml4dHVyZQ==", "status": "failed" }',
+    '{ "Authorization" : "Basic ***", "status": "failed" }',
+  ],
+  [
+    "JSON Token header",
+    '{"headers":{"AUTHORIZATION":"Token fixture-token"},"body":"retry later"}',
+    '{"headers":{"AUTHORIZATION":"Token ***"},"body":"retry later"}',
+  ],
+  [
+    "ordinary JSON",
+    '{"headers":{"x-authorization-status":"Bearer documentation","accept":"application/json"}}',
+    '{"headers":{"x-authorization-status":"Bearer documentation","accept":"application/json"}}',
+  ],
+]) {
+  NodeTest.test(`authorization redaction: ${name}`, () => {
+    const redacted = maskSecrets(input);
+    NodeAssert.strict.equal(redacted, expected);
+    NodeAssert.strict.equal(maskSecrets(redacted), redacted);
+  });
+}
+
+NodeTest.test("authorization redaction: failed command reason and recorded output", () => {
+  // A local child emits only canned diagnostics. It receives no environment credentials.
+  const output = (scheme, value) =>
+    JSON.stringify({ headers: { Authorization: `${scheme} ${value}` }, kind: "fixture" });
+  const stdout = output("Basic", "Zml4dHVyZQ==");
+  const stderr = output("Bearer", "fixture-token");
+  const args = [
+    "-e",
+    "console.log(process.argv[1]); console.error(process.argv[2]); process.exitCode = 19;",
+    "--",
+    stdout,
+    stderr,
+  ];
+  NodeAssert.throws(
+    () => checked(import.meta.dirname, process.execPath, args, {}),
+    (error) => {
+      const redactedStdout = output("Basic", "***");
+      const redactedStderr = output("Bearer", "***");
+      NodeAssert.strict.equal(error.message, `${process.execPath} failed (19): ${redactedStderr}`);
+      const log = commandLog(error);
+      NodeAssert.ok(log);
+      const [command, stderrLabel, stderrLine, stdoutLabel, stdoutLine] = log.split("\n");
+      NodeAssert.ok(command.includes(redactedStdout));
+      NodeAssert.ok(command.includes(redactedStderr));
+      NodeAssert.strict.deepEqual(
+        [stderrLabel, stderrLine, stdoutLabel, stdoutLine],
+        ["stderr:", redactedStderr, "stdout:", redactedStdout],
+      );
+      NodeAssert.strict.equal(log.includes("fixture-token") || log.includes("Zml4dHVyZQ=="), false);
+      return true;
+    },
+  );
+});
 
 NodeTest.test("the fallback starts the routine's agent until one it started fails", () => {
   const cycle = "2026-12-02T00";
