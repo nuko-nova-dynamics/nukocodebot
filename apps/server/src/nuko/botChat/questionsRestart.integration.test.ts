@@ -190,6 +190,7 @@ it.live("answer queued behind a turn the restart continues: it runs after the co
       Effect.gen(function* () {
         const prompt = answerPrompt(question, { option: 0 });
         const before = provider.received.length;
+        const beforeLook = yield* server.mark;
         // The continuation is still to come: the answer waits for it instead of starting first.
         yield* server.look;
         assert.strictEqual(answersReceived(provider, prompt), 0);
@@ -197,6 +198,7 @@ it.live("answer queued behind a turn the restart continues: it runs after the co
         yield* server.until(
           (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           Effect.void,
+          beforeLook,
         );
         assert.strictEqual(provider.received.length, before + 1);
         assert.strictEqual(answersReceived(provider, prompt), 0);
