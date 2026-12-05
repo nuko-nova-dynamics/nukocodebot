@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import type { GraphitiConfig } from "./config.ts";
 import {
   type ChatLine,
+  type EngineMemoryMatch,
   type EngineRecall,
   type ForgetResult,
   invalidateTurnRecallCache,
@@ -132,7 +133,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
       budget,
     );
     const now = yield* Clock.currentTimeMillis;
-    const matches: MemoryMatch[][] = [];
+    const matches: EngineMemoryMatch[][] = [];
     const unavailable: string[] = [];
     for (const [index, [group, label]] of [...groups].entries()) {
       const result = results[index];
@@ -186,6 +187,9 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
               : stale === undefined && storedExpiry === null
                 ? { expiresAt: null }
                 : {}),
+            ...(budget.includeStalenessWitness && expiresAt !== undefined
+              ? { stalenessWitness: stalenessInput }
+              : {}),
           };
         }),
       );

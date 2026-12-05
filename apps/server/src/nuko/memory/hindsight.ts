@@ -8,6 +8,7 @@ import * as Digest from "effect/crypto/Digest";
 import { banksForBot } from "./banks.ts";
 import type { MemoryConfig } from "./config.ts";
 import {
+  type EngineMemoryMatch,
   type ForgetResult,
   type MemoryEngine,
   type MemoryMatch,
@@ -516,7 +517,7 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
       budget,
     );
     const now = yield* Clock.currentTimeMillis;
-    const groups: MemoryMatch[][] = [];
+    const groups: EngineMemoryMatch[][] = [];
     const unavailable: string[] = [];
     for (const { bank, matches, sourceFacts, partial } of results) {
       const label = labeled.get(bank);
@@ -550,6 +551,9 @@ export function hindsightEngine(config: MemoryConfig): MemoryEngine {
               : stale === undefined && resolvedExpiry === null
                 ? { expiresAt: null }
                 : {}),
+            ...(budget.includeStalenessWitness && expiresAt !== undefined
+              ? { stalenessWitness: stalenessInput }
+              : {}),
           };
         }),
       );

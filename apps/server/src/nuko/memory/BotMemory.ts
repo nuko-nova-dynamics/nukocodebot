@@ -20,7 +20,7 @@ import {
 } from "./engines.ts";
 import { recordMemoryExpiry } from "./expiries.ts";
 import { graphitiEngine, graphitiSaveEpisodeId } from "./graphiti.ts";
-import { isoDayEndMs } from "./hygiene.ts";
+import { isoDayEndMs, staleness } from "./hygiene.ts";
 import {
   hindsightDocumentId,
   hindsightEngine,
@@ -54,7 +54,13 @@ export interface ForgetReceipt {
 const REPLACED = "Replaced by a newer save in the same words.";
 
 /** The chief's search can span every Bot: one deadline, a few requests at a time. */
-const EXPLICIT_BUDGET = { timeoutMs: 10_000, concurrency: 6, maxTokens: 600, limit: 10 };
+const EXPLICIT_BUDGET = {
+  timeoutMs: 10_000,
+  concurrency: 6,
+  maxTokens: 600,
+  limit: 10,
+  includeStalenessWitness: true,
+};
 
 export class BotMemory extends Context.Service<
   BotMemory,
@@ -202,7 +208,21 @@ export function make(
       (engine) => engine.recall(scope, query, EXPLICIT_BUDGET),
       { concurrency: "unbounded" },
     );
-    const merged = mergeRecalls(recalls);
+    // An earlier engine can finish just before its fact ages out. Rank at the shared finish.
+    const settledAt = yield* Clock.currentTimeMillis;
+    const merged = mergeRecalls(
+      recalls.map((recall) => ({
+        ...recall,
+        groups: recall.groups.map((group) =>
+          group.map(({ stalenessWitness, ...match }) => {
+            if (stalenessWitness === undefined || match.stale === "ended") return match;
+            // A wall-clock adjustment must not promote already-observed stale evidence.
+            const stale = staleness(stalenessWitness, settledAt) ?? match.stale;
+            return stale === match.stale ? match : { ...match, stale };
+          }),
+        ),
+      })),
+    );
     return {
       matches: merged.matches.map(
         ({ validFrom: _validFrom, expiresAt: _expiresAt, ...match }) => match,

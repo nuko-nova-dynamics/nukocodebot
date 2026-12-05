@@ -4,7 +4,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { factWords, sameFact, type Staleness } from "./hygiene.ts";
+import { factWords, sameFact, type Staleness, type StalenessFact } from "./hygiene.ts";
 import { holdsSecret } from "./secrets.ts";
 
 export type EngineName = "hindsight" | "honcho" | "graphiti";
@@ -24,9 +24,15 @@ export interface MemoryMatch {
   readonly expiresAt?: number | null | undefined;
 }
 
+/** Data internal to provider recall, not part of the public search match. */
+export interface EngineMemoryMatch extends MemoryMatch {
+  /** Explicit-search only: preserves both end and age evidence until all engines finish. */
+  readonly stalenessWitness?: StalenessFact | undefined;
+}
+
 export interface EngineRecall {
   /** Each group keeps the engine's own ranking. */
-  readonly groups: ReadonlyArray<ReadonlyArray<MemoryMatch>>;
+  readonly groups: ReadonlyArray<ReadonlyArray<EngineMemoryMatch>>;
   /** What could not be read, such as `hindsight: team` or `honcho`. */
   readonly unavailable: ReadonlyArray<string>;
   /** Nothing in this engine answered. */
@@ -68,6 +74,8 @@ export interface RecallBudget {
   readonly maxTokens: number;
   /** Honcho's number of conclusions, and Graphiti's number of facts per group. */
   readonly limit: number;
+  /** Explicit recall needs the original staleness evidence for its final in-process rank. */
+  readonly includeStalenessWitness?: boolean | undefined;
 }
 
 export interface ChatLine {
