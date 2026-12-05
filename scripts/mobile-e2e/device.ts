@@ -3,12 +3,29 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
+import { NUKO_APP_ID, NUKO_DEVELOPMENT_SCHEME } from "@t3tools/shared/nuko/identity";
 import * as Schema from "effect/Schema";
 
+import { developmentClientMetroUrl } from "../lib/nuko/mobileNativeClient.ts";
 import type { Snapshot } from "./checks.ts";
 import type { Pose } from "./poses.ts";
 
-export const BUNDLE_ID = "com.t3tools.t3code.dev";
+// Expo registers the same development id for the iOS bundle and Android package.
+const DEVELOPMENT_APP_ID = `${NUKO_APP_ID}.dev`;
+
+export function mobileE2eMetroArgs(port: number): string[] {
+  return [
+    "exec",
+    "expo",
+    "start",
+    "--dev-client",
+    "--scheme",
+    NUKO_DEVELOPMENT_SCHEME,
+    "--lan",
+    "--port",
+    String(port),
+  ];
+}
 
 export interface RunResult {
   readonly code: number;
@@ -83,6 +100,7 @@ export class Device {
   readonly pose: Pose;
   readonly session: string;
   readonly pool: Pool;
+  readonly appId: string = DEVELOPMENT_APP_ID;
 
   private constructor(pose: Pose, session: string, pool: Pool) {
     this.pose = pose;
@@ -176,12 +194,11 @@ export class Device {
   }
 
   async launch(metroUrl: string) {
-    const url = encodeURIComponent(metroUrl);
     await this.agent(
       [
         "open",
-        BUNDLE_ID,
-        `t3code-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
+        this.appId,
+        developmentClientMetroUrl(metroUrl),
         // A real keyboard, so the layout under it is what people see.
         ...(this.pose.platform === "android" ? ["--no-test-ime"] : []),
       ],
@@ -206,8 +223,13 @@ export class Device {
     return snapshot;
   }
 
+  async openPairing(pairingUrl: string) {
+    const query = new URLSearchParams({ pairingUrl, autoConnect: "1" });
+    await this.openUrl(`${NUKO_DEVELOPMENT_SCHEME}://connections/new?${query}`);
+  }
+
   async openUrl(url: string) {
-    await this.agent(["open", BUNDLE_ID, url]);
+    await this.agent(["open", this.appId, url]);
     await this.acceptOpenPrompt();
   }
 

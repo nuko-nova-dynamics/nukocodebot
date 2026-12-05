@@ -9,7 +9,7 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
-import { Device, type Pool, poolError, run } from "./mobile-e2e/device.ts";
+import { Device, mobileE2eMetroArgs, type Pool, poolError, run } from "./mobile-e2e/device.ts";
 import { runJourney, type StepResult } from "./mobile-e2e/journey.ts";
 import { POSES, type Pose } from "./mobile-e2e/poses.ts";
 import {
@@ -212,34 +212,20 @@ async function main() {
     );
     if (!environment) throw new Error("The fixture server did not start.");
     const metroPort = await reserveAvailablePort();
-    metro = NodeChildProcess.spawn(
-      "vp",
-      [
-        "exec",
-        "expo",
-        "start",
-        "--dev-client",
-        "--scheme",
-        "t3code-dev",
-        "--lan",
-        "--port",
-        String(metroPort),
+    metro = NodeChildProcess.spawn("vp", mobileE2eMetroArgs(metroPort), {
+      cwd: NodePath.join(REPO_ROOT, "apps/mobile"),
+      // Lazily fetched chunks (dynamic import()) sometimes arrive broken on the pool's Android
+      // emulators and throw SyntaxErrors; release builds have no lazy chunks either.
+      env: { ...NodeProcess.env, APP_VARIANT: "development", CI: "1", EXPO_NO_METRO_LAZY: "1" },
+      // The app's console output arrives through Metro; keep it with the run.
+      stdio: [
+        "ignore",
+        NodeFS.openSync(NodePath.join(outputDirectory, "metro.log"), "w"),
+        "inherit",
       ],
-      {
-        cwd: NodePath.join(REPO_ROOT, "apps/mobile"),
-        // Lazily fetched chunks (dynamic import()) sometimes arrive broken on the pool's Android
-        // emulators and throw SyntaxErrors; release builds have no lazy chunks either.
-        env: { ...NodeProcess.env, APP_VARIANT: "development", CI: "1", EXPO_NO_METRO_LAZY: "1" },
-        // The app's console output arrives through Metro; keep it with the run.
-        stdio: [
-          "ignore",
-          NodeFS.openSync(NodePath.join(outputDirectory, "metro.log"), "w"),
-          "inherit",
-        ],
-        // Its own group, so stopping it also stops the expo child that owns the port.
-        detached: true,
-      },
-    );
+      // Its own group, so stopping it also stops the expo child that owns the port.
+      detached: true,
+    });
     await waitForPort(metroPort, "Metro", 120_000);
     // Warm each platform's bundle once, instead of on every device at once, and have its dev
     // client cached before any lease: a cache miss builds, which can outlast a lease.
