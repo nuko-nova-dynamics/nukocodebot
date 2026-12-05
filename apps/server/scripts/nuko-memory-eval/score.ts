@@ -1,4 +1,12 @@
 import { factWords } from "../../src/nuko/memory/hygiene.ts";
+import {
+  ABOUT_JULIO,
+  FOOTER,
+  HEADING,
+  MISSED,
+  OUTAGE_NOTICE,
+  SEARCH_HINT,
+} from "../../src/nuko/memory/turnRecallFrame.ts";
 import type { EvalCase, FactPattern } from "./cases.ts";
 
 /** What a turn's prompt received from memory, read back from the text the turn appended. */
@@ -12,17 +20,25 @@ export interface Injected {
   readonly outage: boolean;
 }
 
-const MISSED = "Not searched this turn (no answer in time): ";
+const frameEnd = SEARCH_HINT + FOOTER;
+const noMemory = (): Injected => ({ memory: [], julio: [], missed: [], outage: false });
 
 export function parseInjected(prompt: string, base: string): Injected {
-  const added = prompt.startsWith(base) ? prompt.slice(base.length) : prompt;
+  // The eval passes precisely the same base as the turn. A mismatch is not a recall sample.
+  if (!prompt.startsWith(base)) return noMemory();
+  const added = prompt.slice(base.length);
+  if (added === OUTAGE_NOTICE) return { ...noMemory(), outage: true };
+  if (!added.startsWith(HEADING) || !added.endsWith(frameEnd)) return noMemory();
+
+  const lines = added.slice(HEADING.length, -frameEnd.length).split("\n");
+  if (lines.pop() !== "") return noMemory();
   const memory: string[] = [];
   const julio: string[] = [];
   let missed: string[] = [];
   let section: "memory" | "julio" = "memory";
-  for (const line of added.split("\n")) {
-    if (line === "About Julio:") section = "julio";
-    else if (line.startsWith(MISSED)) {
+  for (const [index, line] of lines.entries()) {
+    if (line === ABOUT_JULIO.trimEnd() && section === "memory") section = "julio";
+    else if (line.startsWith(MISSED) && index === lines.length - 1) {
       missed = line
         .slice(MISSED.length)
         .split(", ")
@@ -30,13 +46,14 @@ export function parseInjected(prompt: string, base: string): Injected {
     } else if (line.startsWith('"')) {
       try {
         const text: unknown = JSON.parse(line);
-        if (typeof text === "string") (section === "memory" ? memory : julio).push(text);
+        if (typeof text !== "string") return noMemory();
+        (section === "memory" ? memory : julio).push(text);
       } catch {
-        // A line clipped by the character budget is not a recalled line.
+        return noMemory();
       }
-    }
+    } else return noMemory();
   }
-  return { memory, julio, missed, outage: added.includes("[Bot memory is unavailable") };
+  return { memory, julio, missed, outage: false };
 }
 
 const matchesAny = (text: string, patterns: ReadonlyArray<FactPattern>) =>
