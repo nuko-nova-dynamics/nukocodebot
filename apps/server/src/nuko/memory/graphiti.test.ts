@@ -436,6 +436,139 @@ it.live("ends the facts that repeat a line the Bot forgets, as of now", () =>
   }),
 );
 
+const pathForgettingLine = "Keep the staging runbook at `/fixture/Nuko/Runbook.md`.";
+const otherPathLine = "Keep the staging runbook at `/fixture/Nuko/runbook.md`.";
+
+it.effect.each([
+  {
+    label: "case-different path",
+    alternate: otherPathLine,
+    endsAlternate: false,
+  },
+  {
+    label: "same path with different prose case and formatting",
+    alternate: "KEEP THE STAGING RUNBOOK AT /fixture/Nuko/Runbook.md.",
+    endsAlternate: true,
+  },
+])("Graphiti retirement matches the chosen absolute path: $label", ({ alternate, endsAlternate }) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-12-05T09:30:00Z"));
+    const url = new URL("https://graphiti-retire-path-fixture.invalid/");
+    const group = `nuko-bot-${threadId}`;
+    const at = "2026-12-04T08:00:00Z";
+    const reason = "The exhibit changed its instructions.";
+    const edge = (uuid: string, fact: string, invalid_at: string | null = null) => ({
+      uuid,
+      fact,
+      invalid_at,
+      valid_at: null,
+      created_at: at,
+    });
+    const searches: unknown[] = [];
+    const ends: unknown[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const target = new URL(request.url);
+      if (target.origin !== url.origin || request.method !== "POST") {
+        throw new Error("Unexpected fixture request");
+      }
+      const body: unknown = await request.json();
+      if (target.pathname === "/v1/search") {
+        searches.push(body);
+        return Response.json({
+          facts: [
+            edge("alternate", alternate),
+            edge("chosen", pathForgettingLine),
+            edge("already-ended", pathForgettingLine, at),
+          ],
+        });
+      }
+      if (target.pathname === "/v1/facts/end") {
+        ends.push(body);
+        return Response.json({ ended: true });
+      }
+      throw new Error("Unexpected fixture operation");
+    };
+    const memory = BotMemory.make({ graphiti: { url } }, () => Effect.succeed(bot));
+    const receipt = yield* memory
+      .forget(threadId, pathForgettingLine, reason, { ownOnly: true })
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+
+    expect(searches).toEqual([{ group, query: pathForgettingLine, limit: 10 }]);
+    expect(ends).toEqual(
+      (endsAlternate ? ["alternate", "chosen"] : ["chosen"]).map((uuid) => ({
+        group,
+        uuid,
+        reason,
+      })),
+    );
+    expect(receipt).toEqual({
+      forgotten: (endsAlternate ? [alternate, pathForgettingLine] : [pathForgettingLine]).map(
+        (line) => fromGraphiti("own", line),
+      ),
+      unavailable: [],
+    });
+  }),
+);
+
+it.effect("Graphiti retirement leaves a different-case unsent path in the outbox", () => {
+  const url = new URL("https://graphiti-retire-queued-path-fixture.invalid/");
+  const head = "The exhibit handbook has a new introduction.";
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const offered: string[] = [];
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const target = new URL(request.url);
+    if (target.origin !== url.origin || request.method !== "POST") {
+      throw new Error("Unexpected fixture request");
+    }
+    if (target.pathname === "/v1/search") return Response.json({ facts: [] });
+    if (target.pathname !== "/v1/episodes") throw new Error("Unexpected fixture operation");
+    const data: unknown = await request.json();
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      !("group" in data) ||
+      data.group !== `nuko-bot-${threadId}` ||
+      !("body" in data) ||
+      typeof data.body !== "string"
+    ) {
+      throw new Error("Unexpected fixture episode");
+    }
+    offered.push(data.body);
+    if (data.body === head) {
+      entered.resolve();
+      await release.promise;
+    }
+    return Response.json({ added: true });
+  };
+  return Effect.gen(function* () {
+    const memory = BotMemory.make({ graphiti: { url } }, () => Effect.succeed(bot), {
+      background: inline,
+    });
+    const drain = yield* memory.remember(threadId, head).pipe(Effect.forkChild);
+    yield* Effect.promise(() => entered.promise);
+    yield* memory.remember(threadId, otherPathLine);
+    yield* memory.remember(threadId, pathForgettingLine);
+    expect(offered).toEqual([head]);
+
+    const receipt = yield* memory.forget(threadId, pathForgettingLine, "Superseded.", {
+      ownOnly: true,
+    });
+    release.resolve();
+    yield* Fiber.join(drain);
+    expect(offered).toEqual([head, otherPathLine]);
+    expect(receipt).toEqual({
+      forgotten: [fromGraphiti("own", pathForgettingLine)],
+      unavailable: [],
+    });
+  }).pipe(
+    Effect.provideService(FetchHttpClient.Fetch, fetch),
+    Effect.ensuring(Effect.sync(() => release.resolve())),
+  );
+});
+
 it.live(
   "takes back a save Graphiti has not received, and says it may still hold one it was sent",
   () =>

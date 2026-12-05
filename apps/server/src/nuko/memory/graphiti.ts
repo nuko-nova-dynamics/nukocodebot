@@ -21,7 +21,7 @@ import {
 } from "./engines.ts";
 import { expiryForEpisodes, expiryForRecalledMemory } from "./expiries.ts";
 import { sendJson } from "./http.ts";
-import { formatWithUntil, nearDuplicate, staleness, stalenessDeadlineMs } from "./hygiene.ts";
+import { factWords, formatWithUntil, sameFact, staleness, stalenessDeadlineMs } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
 import { clipRetainedMemoryText } from "./retainText.ts";
 
@@ -333,12 +333,15 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     reason: string,
   ) {
     const group = saveGroup(bot, memory);
+    const target = factWords(text, "casefulPaths");
+    const matchesTarget = (candidate: string) =>
+      sameFact(target, factWords(candidate, "casefulPaths"));
     const retired: string[] = [];
     let failure: string | undefined;
     // A save Graphiti has not received yet would bring the line back after this.
     for (const episode of send.pending(group)) {
       const saved = memory === "shared" ? episode.body.replace(SHARED_PREFIX, "") : episode.body;
-      if (episode.source !== "text" || !nearDuplicate(saved, text)) continue;
+      if (episode.source !== "text" || !matchesTarget(saved)) continue;
       // Only a save never sent is surely gone; Graphiti may hold one it was sent.
       const cancelled = yield* send.cancel(group, episode.id);
       if (cancelled === "queued") retired.push(saved);
@@ -361,7 +364,7 @@ export function graphitiEngine(config: GraphitiConfig): MemoryEngine {
     const matches = found.value.facts.filter(
       (fact) =>
         !(fact.invalid_at !== null && Date.parse(fact.invalid_at) <= now) &&
-        nearDuplicate(fact.fact, text),
+        matchesTarget(fact.fact),
     );
     for (const fact of matches) {
       if (fact.uuid === undefined) {
