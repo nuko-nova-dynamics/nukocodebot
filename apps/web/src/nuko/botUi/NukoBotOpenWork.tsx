@@ -23,16 +23,36 @@ function OpenWorkRow(props: { item: NukoOpenWorkItem; threadRef: ScopedThreadRef
   const gt = useGT();
   const navigate = useNavigate();
   const { item } = props;
-  const state =
-    item.state === "running"
-      ? item.stalled === true
+  let state: string;
+  if (item.state === "running") {
+    state =
+      item.stalled === true
         ? gt({ context: "open work: running but quiet for a long time" })`No activity`
-        : gt({ context: "open work state" })`Running`
-      : item.state === "needsInput"
-        ? gt({ context: "open work state" })`Needs input`
-        : item.outcome === "unreadable"
-          ? gt({ context: "open work state" })`Can't be read, not reported`
-          : gt({ context: "open work state" })`Ended, not reported`;
+        : gt({ context: "open work state" })`Running`;
+  } else if (item.state === "needsInput") {
+    state = gt({ context: "open work state" })`Needs input`;
+  } else {
+    switch (item.outcome) {
+      case "completed":
+        state = gt({ context: "open work state" })`Run completed, not reported`;
+        break;
+      case "failed":
+        state = gt({ context: "open work state" })`Run failed, not reported`;
+        break;
+      case "interrupted":
+        state = gt({ context: "open work state" })`Run interrupted, not reported`;
+        break;
+      case "cancelled":
+        state = gt({ context: "open work state" })`Run cancelled, not reported`;
+        break;
+      case "unreadable":
+        state = gt({ context: "open work state" })`Can't be read, not reported`;
+        break;
+      default:
+        state = gt({ context: "open work state" })`Ended, not reported`;
+        break;
+    }
+  }
   const open = () =>
     void navigate({
       to: "/$environmentId/$threadId",
