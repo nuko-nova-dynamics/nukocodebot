@@ -126,7 +126,7 @@ describe("memory eval scoring", () => {
   });
 
   it("scores rank, recall, precision, stale lines and repeats", () => {
-    expect(scoreCase(behest, parseInjected(prompt, base))).toEqual({
+    expect(scoreCase(behest, parseInjected(prompt, base))).toMatchObject({
       lines: 4,
       firstHit: 1,
       recall: 1,
@@ -134,6 +134,51 @@ describe("memory eval scoring", () => {
       stale: ["Hindsight used GPT 6.1 Sol."],
       duplicatePairs: 1,
     });
+  });
+
+  it("makes ordered repeats distinct without changing the legacy lexical score in JSON", () => {
+    const twoSided: EvalCase = {
+      ...behest,
+      id: "fixture-distinct-lines",
+      expect: [
+        [/production approval rule is on/u],
+        [/production approval rule is off/u],
+        [/staging before production/u],
+        [/production before staging/u],
+      ],
+    };
+    const recalled = parseInjected(
+      framed(
+        base,
+        "The production approval rule is on.",
+        "The production approval rule is off.",
+        "Deploy staging before production.",
+        "Deploy production before staging.",
+      ),
+      base,
+    );
+    const savedScore: unknown = JSON.parse(JSON.stringify(scoreCase(twoSided, recalled)));
+    expect(savedScore).toMatchObject({
+      lines: 4,
+      firstHit: 1,
+      recall: 1,
+      precision: 1,
+      stale: [],
+      duplicatePairs: 2,
+    });
+    expect(savedScore).toMatchObject({ orderedRepeatPairs: 0 });
+
+    const exact = "Behest's iPhone app is TestFlight build 6 for Internal Testers.";
+    for (const rendered of [prompt, framed(base, exact, exact)]) {
+      const control = scoreCase(behest, parseInjected(rendered, base));
+      expect(control).toMatchObject({ duplicatePairs: 1, orderedRepeatPairs: 1 });
+    }
+  });
+
+  it("still counts a byte-exact repeated fact", () => {
+    const fact = "Behest's iPhone app is TestFlight build 6 for Internal Testers.";
+    const score = scoreCase(behest, parseInjected(framed(base, fact, fact), base));
+    expect(score).toMatchObject({ lines: 2, firstHit: 1, recall: 1, duplicatePairs: 1 });
   });
 
   it("scores the wording memory holds, not a paraphrase that says otherwise", () => {

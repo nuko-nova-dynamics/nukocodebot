@@ -1,4 +1,4 @@
-import { factWords } from "../../src/nuko/memory/hygiene.ts";
+import { factWords, sameFact } from "../../src/nuko/memory/hygiene.ts";
 import {
   ABOUT_JULIO,
   FOOTER,
@@ -59,18 +59,21 @@ export function parseInjected(prompt: string, base: string): Injected {
 const matchesAny = (text: string, patterns: ReadonlyArray<FactPattern>) =>
   patterns.some((pattern) => pattern.test(text));
 
-/** The share of two lines' distinct words they have in common. */
-export function wordOverlap(a: string, b: string) {
-  const left = new Set(factWords(a));
-  const right = new Set(factWords(b));
+function overlapOfWords(left: ReadonlySet<string>, right: ReadonlySet<string>) {
   if (left.size === 0 || right.size === 0) return 0;
   let shared = 0;
   for (const word of left) if (right.has(word)) shared += 1;
   return shared / (left.size + right.size - shared);
 }
 
-/** Two lines share most of their words: a repeat the turn's stricter check let through. */
-export const overlapping = (a: string, b: string, threshold = 0.6) =>
+/** The share of two lines' distinct words they have in common. */
+export const wordOverlap = (a: string, b: string) =>
+  overlapOfWords(new Set(factWords(a)), new Set(factWords(b)));
+
+const OVERLAP_THRESHOLD = 0.6;
+
+/** Lexical overlap, independent of word order or whether the claims agree. */
+export const overlapping = (a: string, b: string, threshold = OVERLAP_THRESHOLD) =>
   wordOverlap(a, b) >= threshold;
 
 export interface CaseScore {
@@ -82,7 +85,10 @@ export interface CaseScore {
   /** Share of lines that answer or relate to the question. */
   readonly precision: number | undefined;
   readonly stale: ReadonlyArray<string>;
+  /** Historical JSON metric: ≥0.6 distinct-word overlap, not whether the claims agree. */
   readonly duplicatePairs: number;
+  /** Exact repeats or repeats under the shared ordered-word rule. */
+  readonly orderedRepeatPairs: number;
 }
 
 export function scoreCase(evalCase: EvalCase, injected: Injected): CaseScore {
@@ -90,10 +96,20 @@ export function scoreCase(evalCase: EvalCase, injected: Injected): CaseScore {
   const answers = evalCase.expect.flat();
   const hitIndex = lines.findIndex((line) => matchesAny(line, answers));
   const relevant = [...answers, ...(evalCase.related ?? [])];
+  const tokenized = lines.map((text) => {
+    const words = factWords(text);
+    return { text, words, distinct: new Set(words) };
+  });
   let duplicatePairs = 0;
-  for (let i = 0; i < lines.length; i++) {
-    for (let j = i + 1; j < lines.length; j++) {
-      if (overlapping(lines[i]!, lines[j]!)) duplicatePairs += 1;
+  let orderedRepeatPairs = 0;
+  for (let i = 0; i < tokenized.length; i++) {
+    const left = tokenized[i]!;
+    for (let j = i + 1; j < tokenized.length; j++) {
+      const right = tokenized[j]!;
+      if (left.text === right.text || sameFact(left.words, right.words)) orderedRepeatPairs += 1;
+      if (overlapOfWords(left.distinct, right.distinct) >= OVERLAP_THRESHOLD) {
+        duplicatePairs += 1;
+      }
     }
   }
   return {
@@ -110,6 +126,7 @@ export function scoreCase(evalCase: EvalCase, injected: Injected): CaseScore {
         : lines.filter((line) => matchesAny(line, relevant)).length / lines.length,
     stale: lines.filter((line) => matchesAny(line, evalCase.stale ?? [])),
     duplicatePairs,
+    orderedRepeatPairs,
   };
 }
 
