@@ -63,7 +63,7 @@ import {
   DREAM_NEEDS_CLAUDE_REASON,
   ensureDreamTable,
   findDreamRun,
-  verifyDreamReply,
+  verifyDreamReplyAtSettlement,
 } from "../memory/dream.ts";
 import { nukoClaudeManagedHooks } from "../promises/claudeManagedHooks.ts";
 import { markToolFreeThread } from "../promises/toolFree.ts";
@@ -1088,11 +1088,18 @@ const make = Effect.gen(function* () {
           ? { kind: "failed", text: DREAM_FAILED_TEXT }
           : classified.kind === "nothing"
             ? { kind: "nothing", text: "" }
-            : verifyDreamReply(
+            : yield* verifyDreamReplyAtSettlement(
                 finalReply ?? "",
                 yield* findDreamRun(sql, occurrence.occurrenceId).pipe(
                   Effect.orElseSucceed(() => null),
                 ),
+                Option.isSome(maintenance)
+                  ? {
+                      botThreadId: owner.botThreadId,
+                      baseDir: maintenance.value.config.baseDir,
+                      path: maintenance.value.path,
+                    }
+                  : undefined,
               )
         : classified;
     const title = shell?.title ?? "A routine";

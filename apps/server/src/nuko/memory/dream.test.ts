@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   BotError,
   EnvironmentId,
@@ -22,6 +23,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as BotService from "../../bots/BotService.ts";
+import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
@@ -1036,6 +1038,152 @@ const startDreamRoutine = Effect.gen(function* () {
 
 const dreamPrompt = (world: ReturnType<typeof makeRoutineWorld>) =>
   world.launched.at(-1)?.initialMessage?.text ?? "";
+
+it.effect.each([
+  "removed",
+  "present",
+  "mixed",
+  "unreadable",
+  "linked-parent",
+  "linked-bot",
+  "legacy",
+  "expired-shadow",
+] as const)("rechecks captured dream note targets at settlement: %s", (scenario) => {
+  const world = makeRoutineWorld();
+  const config = ServerConfig.layerTest(process.cwd(), { prefix: "t3-dream-note-retired-" }).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+    const sql = yield* SqlClient.SqlClient;
+    const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+    const routines = yield* RoutineService.RoutineService;
+    const { baseDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(NodeServices.layer));
+    const path = yield* Path.Path;
+    const botDirectory = path.join(baseDir, "bots", BotService.memoryFolderName(botId));
+    const folder = path.join(botDirectory, "notes");
+    yield* fs.makeDirectory(folder, { recursive: true });
+    const hasLegacy = scenario === "legacy" || scenario === "expired-shadow";
+    const slug = hasLegacy ? "notes" : "obsolete";
+    const targetPath = path.join(folder, `${slug}.md`);
+    if (hasLegacy) {
+      yield* fs.writeFileString(path.join(botDirectory, "notes.md"), "Original legacy note.");
+    }
+    if (scenario !== "legacy") {
+      yield* fs.writeFileString(
+        targetPath,
+        scenario === "expired-shadow"
+          ? "---\nuntil: 2026-12-04\n---\nCanonical note shadows legacy."
+          : "Current title: old decision.",
+      );
+    }
+    yield* fs.writeFileString(path.join(folder, "still-current.md"), "Keep a separate note.");
+
+    const taskId = yield* startDreamRoutine;
+    const evidence = [
+      "Use the new review checklist.",
+      "Keep short summaries.",
+      "Review before sending.",
+    ];
+    for (const [index, text] of evidence.entries()) {
+      yield* insertProjectionMessage(sql, {
+        id: `dream-note-owner-${index}`,
+        threadId: botId,
+        role: "user",
+        text,
+        createdAt: `2026-12-03T1${index}:00:00.000Z`,
+      });
+    }
+    yield* scheduled.runNow({ id: taskId });
+    assert.lengthOf(world.launched, 1);
+    const launch = world.launched[0]!;
+    assert.deepStrictEqual(
+      [...((yield* findDreamRun(sql, launch.commandId))?.noteSlugs ?? [])].sort(),
+      [slug, "still-current"],
+    );
+
+    if (!hasLegacy && scenario !== "present") yield* fs.remove(targetPath);
+    if (scenario === "expired-shadow") {
+      yield* TestClock.setTime(Date.parse("2026-12-05T12:00:00.000Z"));
+    }
+    if (scenario === "unreadable" || scenario === "mixed") {
+      const other = path.join(baseDir, "uncopied-fixture.txt");
+      yield* fs.writeFileString(other, "Never expose this fixture content.");
+      yield* fs.symlink(
+        other,
+        scenario === "unreadable" ? targetPath : path.join(folder, "unrelated.md"),
+      );
+    }
+    if (scenario === "linked-parent" || scenario === "linked-bot") {
+      const linked = scenario === "linked-parent" ? folder : botDirectory;
+      yield* fs.rename(linked, path.join(baseDir, "old-fixture-notes"));
+      const outside = path.join(baseDir, "unopened-fixture-notes");
+      yield* fs.makeDirectory(outside);
+      yield* fs.symlink(outside, linked);
+    }
+
+    const proposal = (target: string, index: number) => ({
+      target,
+      now: evidence[index],
+      from: [index + 1],
+      evidence: [evidence[index]],
+    });
+    const threadId = launch.threadId!;
+    const run = world.finishRun(
+      threadId,
+      "completed",
+      JSON.stringify({
+        outdated: [
+          proposal(slug, 0),
+          ...(scenario === "mixed"
+            ? [proposal("still-current", 1), proposal("preferences.md", 2)]
+            : []),
+        ],
+      }),
+    );
+    yield* routines.handleRunSettled({ threadId, runId: run.id, outcome: "completed" });
+    const [settled] = yield* sql<{
+      state: string;
+      result_kind: string;
+      wake_text: string | null;
+    }>`
+        SELECT state, result_kind, wake_text FROM nuko_routine_runs
+        WHERE occurrence_id = ${launch.commandId}
+      `;
+    const staleOnly = scenario === "removed" || scenario === "expired-shadow";
+    assert.strictEqual(settled?.state, "settled");
+    assert.deepStrictEqual(
+      [settled?.result_kind, world.sent.length],
+      staleOnly ? ["nothing", 0] : ["attention", 1],
+    );
+    if (staleOnly) {
+      assert.isNull(settled?.wake_text);
+    } else if (scenario === "mixed") {
+      assert.notInclude(world.sent[0]!.text, "Target: obsolete");
+      assert.notInclude(world.sent[0]!.text, evidence[0]!);
+      assert.include(world.sent[0]!.text, "Target: still-current");
+      assert.include(world.sent[0]!.text, "Target: preferences.md");
+    } else {
+      assert.include(world.sent[0]!.text, `Target: ${slug}`);
+      assert.notInclude(world.sent[0]!.text, "Never expose this fixture content.");
+    }
+  }).pipe(
+    Effect.provide(
+      world.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            makeProvidersLayer(),
+            makeNoHooksFsLayer(),
+            Layer.succeed(ServerActivation, Effect.never),
+            SqlitePersistence.layerMemory,
+            config,
+          ),
+        ),
+      ),
+    ),
+  );
+});
 
 describe("nightly dream snapshot", () => {
   it.effect("leaves out the replies of runs that failed, were rewound or are still running", () => {

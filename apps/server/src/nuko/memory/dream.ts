@@ -30,11 +30,12 @@ import {
   nukoRunContinuationChain,
 } from "../notifications/messagedKind.ts";
 import { isToolFreeThread } from "../promises/toolFree.ts";
-import { readBotCopyFiles } from "../standby/botFiles.ts";
+import { readBotCopyFiles, readRetiredBotNoteSlugs } from "../standby/botFiles.ts";
 import {
   checkDreamShrinkGuard,
   formatVerifiedDreamSummary,
   parseDreamProposals,
+  type DreamVerifiedProposals,
 } from "./dreamFactCheck.ts";
 import { holdsSecret, maskSecretsIn } from "./secrets.ts";
 
@@ -749,29 +750,64 @@ export const dreamLaunchParts = Effect.fn("Dream.launchParts")(function* (input:
   } as const;
 });
 
-/**
- * Verifies a completed dream worker reply against the server-persisted owner messages and active
- * note slugs for this occurrence. Non-JSON prose and malformed JSON are dropped (fail-closed).
- */
-export function verifyDreamReply(
+type DreamReplyEvidence = Pick<PersistedDreamRun, "ownerMessages" | "noteSlugs">;
+
+const verifiedDreamProposals = (
   reply: string,
-  persisted: Pick<PersistedDreamRun, "ownerMessages" | "noteSlugs"> | null,
-): { readonly kind: "nothing" | "attention"; readonly text: string } {
-  if (persisted === null || persisted.ownerMessages.length === 0) {
-    return { kind: "nothing", text: "" };
+  persisted: DreamReplyEvidence | null,
+): DreamVerifiedProposals | null =>
+  persisted === null || persisted.ownerMessages.length === 0
+    ? null
+    : parseDreamProposals(reply, persisted.ownerMessages, new Set(persisted.noteSlugs));
+
+const dreamReplyOutcome = (
+  proposals: DreamVerifiedProposals | null,
+): { readonly kind: "nothing" | "attention"; readonly text: string } => {
+  const summary = proposals === null ? null : formatVerifiedDreamSummary(proposals);
+  return summary === null ? { kind: "nothing", text: "" } : { kind: "attention", text: summary };
+};
+
+/** Verifies a completed dream worker reply against its persisted launch evidence. */
+export const verifyDreamReply = (reply: string, persisted: DreamReplyEvidence | null) =>
+  dreamReplyOutcome(verifiedDreamProposals(reply, persisted));
+
+/** Before a wake is stored, drop only note targets confirmed absent from this Bot's active files. */
+export const verifyDreamReplyAtSettlement = Effect.fn("Dream.verifyReplyAtSettlement")(function* (
+  reply: string,
+  persisted: PersistedDreamRun | null,
+  currentFiles?: {
+    readonly botThreadId: ThreadId;
+    readonly baseDir: string;
+    readonly path: Path.Path;
+  },
+) {
+  const proposals = verifiedDreamProposals(reply, persisted);
+  if (
+    proposals === null ||
+    currentFiles === undefined ||
+    currentFiles.botThreadId !== persisted?.botThreadId
+  ) {
+    return dreamReplyOutcome(proposals);
   }
-  const proposals = parseDreamProposals(
-    reply,
-    persisted.ownerMessages,
-    new Set(persisted.noteSlugs),
+  const targets = new Set(
+    proposals.outdated.map(({ target }) => target).filter((target) => target !== "preferences.md"),
   );
-  if (proposals === null) {
-    return { kind: "nothing", text: "" };
-  }
-  const summary = formatVerifiedDreamSummary(proposals);
-  if (summary === null) return { kind: "nothing", text: "" };
-  return { kind: "attention", text: summary };
-}
+  if (targets.size === 0) return dreamReplyOutcome(proposals);
+  const retired = yield* readRetiredBotNoteSlugs(
+    currentFiles.baseDir,
+    currentFiles.botThreadId,
+    targets,
+  ).pipe(
+    Effect.provideService(Path.Path, currentFiles.path),
+    Effect.orElseSucceed(() => null),
+  );
+  // An unreadable scope is not evidence that its notes were retired.
+  if (retired === null) return dreamReplyOutcome(proposals);
+  return dreamReplyOutcome({
+    ...proposals,
+    outdated: proposals.outdated.filter(({ target }) => !retired.has(target)),
+  });
+});
 
 /**
  * Returns the root run id when `botThreadId`'s active run (or any ancestor in its restart
