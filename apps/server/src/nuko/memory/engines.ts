@@ -196,7 +196,7 @@ export function interleave<T extends { readonly text: string }>(
       if (item === undefined) continue;
       const words = factWords(item.text, "recall");
       if (merged.some(({ text }) => text === item.text)) continue;
-      if (seen.some((other) => sameFact(other, words))) continue;
+      if (seen.some((other) => sameFact(other, words, "recall"))) continue;
       if (accept?.(item) === false) continue;
       merged.push(item);
       seen.push(words);

@@ -116,6 +116,10 @@ const CHANGES_MEANING = new Set([
   "jamás",
 ]);
 
+// In recall, don't discard a restriction just because one result omits it. "Solo" can also
+// mean "alone"; either reading can matter. Legacy metadata and write matching keep their rules.
+const RECALL_RESTRICTIONS = new Set(["sin", "solo", "sólo"]);
+
 /**
  * Two lines say nearly the same thing: one's words, in order and ignoring case, punctuation,
  * filler and Graphiti's dates, all appear in the other, which adds at most a quarter more and no
@@ -125,14 +129,19 @@ export function nearDuplicate(a: string, b: string) {
   return sameFact(factWords(a), factWords(b));
 }
 
-export function sameFact(a: ReadonlyArray<string>, b: ReadonlyArray<string>) {
+export function sameFact(a: ReadonlyArray<string>, b: ReadonlyArray<string>, purpose?: "recall") {
   const [small, large] = a.length <= b.length ? [a, b] : [b, a];
   if (small.length === 0 || small.length / large.length < 0.75) return false;
   let next = 0;
   for (const word of large) {
     if (word === small[next]) next += 1;
     // An extra word that is not plain letters changes the fact: "500" is not "1,500", "50%" is not "50".
-    else if (CHANGES_MEANING.has(word) || !/^\p{L}+$/u.test(word)) return false;
+    else if (
+      CHANGES_MEANING.has(word) ||
+      (purpose === "recall" && RECALL_RESTRICTIONS.has(word)) ||
+      !/^\p{L}+$/u.test(word)
+    )
+      return false;
   }
   return next === small.length;
 }
