@@ -172,6 +172,7 @@ it.effect.each([
                 changes: Stream.empty,
               }),
               check: () => Deferred.succeed(checked, undefined),
+              isPrivateMacRecoveryFeed: Effect.succeed(false),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -217,6 +218,7 @@ it.effect("installs the build the update action downloaded, not the one it offer
     Effect.gen(function* () {
       const installed = yield* Deferred.make<string>();
       const shown = yield* Deferred.make<void>();
+      const externalCalls: unknown[] = [];
       let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
       const recovery = {
         isDestroyed: () => false,
@@ -245,10 +247,13 @@ it.effect("installs the build the update action downloaded, not the one it offer
             Layer.succeed(ElectronApp.ElectronApp, {
               on: () => Effect.void,
             } as unknown as ElectronApp.ElectronApp["Service"]),
-            Layer.succeed(
-              ElectronShell.ElectronShell,
-              {} as ElectronShell.ElectronShell["Service"],
-            ),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              openExternal: (url: unknown) =>
+                Effect.sync(() => {
+                  externalCalls.push(url);
+                  return true;
+                }),
+            } as ElectronShell.ElectronShell["Service"]),
             Layer.succeed(ElectronTheme.ElectronTheme, {
               shouldUseDarkColors: Effect.succeed(false),
             } as ElectronTheme.ElectronTheme["Service"]),
@@ -260,6 +265,7 @@ it.effect("installs the build the update action downloaded, not the one it offer
               subscribe: Effect.succeed({ latest: offered, changes: Stream.empty }),
               check: () => Effect.void,
               getState: Effect.succeed(offered),
+              isPrivateMacRecoveryFeed: Effect.succeed(true),
               // A release published since the offer: the download fetches it instead.
               download: Effect.succeed({
                 accepted: true,
@@ -278,8 +284,159 @@ it.effect("installs the build the update action downloaded, not the one it offer
         output: "Failure details",
       });
       yield* Deferred.await(shown);
-      navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
+      for (const action of ["reinstall", "releases", "update"]) {
+        navigate!({ preventDefault: () => {} }, `https://startup-recovery.invalid/${action}`);
+      }
       expect(yield* Deferred.await(installed)).toBe("0.1.5");
+      expect(externalCalls).toEqual([]);
+    }),
+  ).pipe(Effect.provide(DesktopState.layer)),
+);
+
+it.effect.each([
+  {
+    name: "private feed with an older remembered build",
+    privateFeed: true,
+    remembered: "0.1.2",
+    managed: false,
+    external: null,
+  },
+  {
+    name: "private feed with no different remembered build",
+    privateFeed: true,
+    remembered: "0.1.3",
+    managed: false,
+    external: null,
+  },
+  {
+    name: "private feed after an offline check failed",
+    privateFeed: true,
+    remembered: "0.1.2",
+    managed: false,
+    offline: true,
+    external: null,
+  },
+  {
+    name: "a managed-policy failure on the private feed",
+    privateFeed: true,
+    remembered: "0.1.2",
+    managed: true,
+    external: null,
+  },
+  {
+    name: "public feed with an older remembered build",
+    privateFeed: false,
+    remembered: "0.1.2",
+    managed: false,
+    external: "https://github.com/nuko-nova-dynamics/nuko/releases/tag/v0.1.2",
+  },
+  {
+    name: "public feed without a different remembered build",
+    privateFeed: false,
+    remembered: "0.1.3",
+    managed: false,
+    external: "https://github.com/nuko-nova-dynamics/nuko/releases",
+  },
+])("uses an appropriate recovery action for $name", (scenario) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const loaded = yield* Deferred.make<string>();
+      const opened = yield* Deferred.make<string>();
+      const copied = yield* Deferred.make<string>();
+      const quit = yield* Deferred.make<void>();
+      const externalCalls: string[] = [];
+      let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
+      const recovery = {
+        isDestroyed: () => false,
+        loadURL: (url: string) => {
+          Deferred.doneUnsafe(loaded, Effect.succeed(decodeURIComponent(url)));
+          return Promise.resolve();
+        },
+        once: () => {},
+        webContents: {
+          setWindowOpenHandler: () => {},
+          on: (_event: string, listener: typeof navigate) => {
+            navigate = listener;
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+      const state = yield* DesktopState.DesktopState;
+      yield* listen.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            FileSystem.layerNoop({ readFileString: () => Effect.succeed(scenario.remembered) }),
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              appVersion: "0.1.3",
+              platform: "darwin",
+              processArch: "arm64",
+              stateDir: "/task/state",
+              logDir: "/task/logs",
+              path: { join: (...parts: string[]) => parts.join("/") },
+            } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              on: () => Effect.void,
+              quit: Deferred.succeed(quit, undefined).pipe(Effect.asVoid),
+            } as unknown as ElectronApp.ElectronApp["Service"]),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              openExternal: (url: string) =>
+                Effect.sync(() => {
+                  externalCalls.push(url);
+                }).pipe(Effect.andThen(Deferred.succeed(opened, url))),
+              copyText: (text: string) => Deferred.succeed(copied, text).pipe(Effect.asVoid),
+            } as unknown as ElectronShell.ElectronShell["Service"]),
+            Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.succeed(false),
+            } as ElectronTheme.ElectronTheme["Service"]),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              main: Effect.succeedNone,
+              create: () => Effect.succeed(recovery),
+            } as unknown as ElectronWindow.ElectronWindow["Service"]),
+            Layer.succeed(DesktopUpdates.DesktopUpdates, {
+              subscribe: Effect.succeed({
+                latest: updateState(
+                  scenario.offline
+                    ? { status: "error", errorContext: "check" }
+                    : { status: "up-to-date" },
+                ),
+                changes: Stream.empty,
+              }),
+              check: () => Effect.void,
+              isPrivateMacRecoveryFeed: Effect.succeed(scenario.privateFeed),
+            } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+          ),
+        ),
+      );
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "Server failed before readiness",
+        managedPolicy: scenario.managed,
+        output: "Failure details",
+      });
+      const html = yield* Deferred.await(loaded);
+      const origin = "https://startup-recovery.invalid";
+      const click = (action: string) =>
+        navigate!({ preventDefault: () => {} }, `${origin}/${action}`);
+      if (scenario.external !== null) {
+        const action = scenario.external.includes("/tag/") ? "reinstall" : "releases";
+        expect(html).toContain(`${origin}/${action}`);
+        click(action);
+        expect(yield* Deferred.await(opened)).toBe(scenario.external);
+      } else {
+        expect(html).not.toContain(`${origin}/reinstall`);
+        expect(html).not.toContain(`${origin}/releases`);
+        expect(html).toContain(
+          scenario.managed ? "managed policy stopped Nuko" : "No verified recovery download",
+        );
+        click("reinstall");
+        click("releases");
+      }
+      expect(html).toContain(`${origin}/copy`);
+      expect(html).toContain(`${origin}/quit`);
+      click("copy");
+      expect(yield* Deferred.await(copied)).toContain("Failure details");
+      click("quit");
+      yield* Deferred.await(quit);
+      expect(externalCalls).toEqual(scenario.external === null ? [] : [scenario.external]);
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );

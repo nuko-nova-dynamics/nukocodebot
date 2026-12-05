@@ -2,6 +2,7 @@ import {
   canOfferNukoUpdate,
   downloadNukoUpdate,
   isAutomaticNukoUpdate,
+  isPackagedNukoRecoveryDistribution,
   isPackagedNukoUpdateFeed,
 } from "../nuko/desktopUpdateFeed.ts"; // nuko: private desktop updates.
 import {
@@ -219,6 +220,8 @@ export class DesktopUpdates extends Context.Service<
     >;
     readonly emitState: Effect.Effect<void>;
     readonly disabledReason: Effect.Effect<Option.Option<string>>;
+    /** Whether this shipped Mac build has private distribution instead of GitHub archives. */
+    readonly isPrivateMacRecoveryFeed: Effect.Effect<boolean>;
     readonly configure: Effect.Effect<void, never, Scope.Scope>;
     /** `minimumVersion` is a track switch's checked release; nothing older is offered after. */
     readonly setChannel: (
@@ -1415,6 +1418,14 @@ export const make = Effect.gen(function* () {
     emitState,
     disabledReason: Ref.get(updateStateRef).pipe(
       Effect.flatMap((state) => resolveStateDisabledReason(state.channel)),
+    ),
+    isPrivateMacRecoveryFeed: Ref.get(appUpdateYmlConfigRef).pipe(
+      Effect.map(
+        (config) =>
+          environment.platform === "darwin" &&
+          environment.isPackaged &&
+          isPackagedNukoRecoveryDistribution(Option.getOrUndefined(config)),
+      ),
     ),
     configure: Effect.gen(function* () {
       const context = yield* Effect.context<never>();

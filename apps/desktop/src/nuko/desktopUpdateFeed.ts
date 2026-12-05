@@ -2,9 +2,23 @@ import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Effect from "effect/Effect";
 
-function isTailnetFeed(feed: string | undefined): boolean {
+function parseTailnetFeed(feed: string | undefined): URL | null {
   const url = feed === undefined ? null : URL.parse(feed);
-  return url?.protocol === "https:" && url.hostname.endsWith(".ts.net");
+  return url?.protocol === "https:" && url.hostname.endsWith(".ts.net") ? url : null;
+}
+
+function isTailnetFeed(feed: string | undefined): boolean {
+  return parseTailnetFeed(feed) !== null;
+}
+
+/** Recognizes the embedded distribution config, not the updater's managed or mock transport. */
+export function isPackagedNukoRecoveryDistribution(
+  config: Readonly<Record<string, string>> | undefined,
+): boolean {
+  if (config?.provider !== "generic") return false;
+  const url = parseTailnetFeed(config.url);
+  // Match the packager's URL restrictions without changing the updater's transport rules.
+  return url !== null && !url.username && !url.password && !url.search && !url.hash;
 }
 
 export function isPackagedNukoUpdateFeed(

@@ -35,16 +35,18 @@ export type StartupRecoveryOffer =
   | { readonly _tag: "Downloading"; readonly version: string; readonly percent: number | null }
   | { readonly _tag: "Reinstall"; readonly version: string }
   | { readonly _tag: "Releases" }
+  | { readonly _tag: "PrivateUnavailable" }
   | { readonly _tag: "ManagedPolicy" };
 
 const STARTUP_RECOVERY_ACTIONS = ["update", "reinstall", "releases", "copy", "quit"] as const;
 type StartupRecoveryAction = (typeof STARTUP_RECOVERY_ACTIONS)[number];
 
-/** Prefer a newer build, then the last build that started on this machine, then the releases page. */
+/** Prefer a forward update, then a recovery option appropriate to this distribution. */
 export function resolveStartupRecoveryOffer(
   update: DesktopUpdateState,
   lastStartedVersion: string | null,
   managedPolicy = false,
+  privateMacRecoveryFeed = false,
 ): StartupRecoveryOffer {
   if (update.status === "downloading" && update.availableVersion !== null) {
     return {
@@ -64,6 +66,8 @@ export function resolveStartupRecoveryOffer(
   if (update.enabled && (update.status === "idle" || update.status === "checking")) {
     return { _tag: "Checking" };
   }
+  // Last-started proves a successful launch, not that its archive is still distributed.
+  if (privateMacRecoveryFeed) return { _tag: "PrivateUnavailable" };
   if (lastStartedVersion !== null && lastStartedVersion !== update.currentVersion) {
     return { _tag: "Reinstall", version: lastStartedVersion };
   }
@@ -112,6 +116,13 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
       return {
         text: m(msg("Get a different version from the releases page.")),
         action: actionLink("releases", m(msg("Open releases")), true),
+      };
+    case "PrivateUnavailable":
+      return {
+        text: m(
+          msg("No verified recovery download is available from this private update channel."),
+        ),
+        action: "",
       };
     case "ManagedPolicy":
       return {
@@ -194,6 +205,7 @@ export const listen: Effect.Effect<
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
   const { latest, changes: updateChanges } = yield* updates.subscribe;
+  const privateMacRecoveryFeed = yield* updates.isPrivateMacRecoveryFeed;
   const updateStateRef = yield* Ref.make(latest);
 
   const offer = Effect.all([Ref.get(updateStateRef), Ref.get(failureRef)]).pipe(
@@ -202,6 +214,7 @@ export const listen: Effect.Effect<
         state,
         lastStartedVersion,
         Option.exists(failure, ({ managedPolicy }) => managedPolicy),
+        privateMacRecoveryFeed,
       ),
     ),
   );
@@ -245,7 +258,7 @@ export const listen: Effect.Effect<
         }
         return;
       case "releases":
-        yield* electronShell.openExternal(RELEASES_URL);
+        if (current._tag === "Releases") yield* electronShell.openExternal(RELEASES_URL);
         return;
       case "copy": {
         const failure = yield* Ref.get(failureRef);

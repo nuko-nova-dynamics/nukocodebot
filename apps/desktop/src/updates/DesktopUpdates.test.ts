@@ -1506,6 +1506,78 @@ describe("DesktopUpdates under a managed policy", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect.each([
+    {
+      name: "the packaged Mac tailnet feed",
+      platform: "darwin",
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
+      privateFeed: true,
+    },
+    {
+      name: "the packaged Mac tailnet feed while development mock transport is enabled",
+      platform: "darwin",
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
+      mock: true,
+      privateFeed: true,
+    },
+    {
+      name: "a public GitHub package with a managed tailnet mirror",
+      platform: "darwin",
+      appUpdateYml: "provider: github\nowner: example\nrepo: example\n",
+      managedMirror: true,
+      privateFeed: false,
+    },
+    ...[
+      "https://credentials@updates.example.ts.net/x64/",
+      "https://updates.example.ts.net/x64/?token=unexpected",
+      "https://updates.example.ts.net/x64/#unexpected",
+    ].map((url) => ({
+      name: `an embedded URL the packager rejects: ${url}`,
+      platform: "darwin" as const,
+      appUpdateYml: `provider: generic\nurl: ${url}\n`,
+      privateFeed: false,
+    })),
+    {
+      name: "the same config on a non-Mac build",
+      platform: "linux",
+      appUpdateYml: "provider: generic\nurl: https://updates.example.ts.net/x64/\n",
+      privateFeed: false,
+    },
+    {
+      name: "an ordinary public GitHub feed",
+      platform: "darwin",
+      appUpdateYml: "provider: github\nowner: example\nrepo: example\n",
+      privateFeed: false,
+    },
+    {
+      name: "a non-tailnet generic feed",
+      platform: "darwin",
+      appUpdateYml: "provider: generic\nurl: https://updates.example.com/x64/\n",
+      privateFeed: false,
+    },
+  ] as const)("classifies startup recovery for $name without making updater calls", (scenario) => {
+    const harness = makeHarness({
+      platform: scenario.platform,
+      appUpdateYml: scenario.appUpdateYml,
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: "mock" in scenario ? "true" : undefined },
+      ...("managedMirror" in scenario
+        ? { policy: managed({ feedUrl: "https://updates.example.ts.net/x64/" }) }
+        : {}),
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        const before = [harness.checkCount(), harness.downloadCount(), harness.quitAndInstalls()];
+        assert.equal(yield* updates.isPrivateMacRecoveryFeed, scenario.privateFeed);
+        assert.deepEqual(
+          [harness.checkCount(), harness.downloadCount(), harness.quitAndInstalls()],
+          before,
+        );
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect.each(["latest", "nightly"] as const)(
     "downloads from the packaged tailnet feed with %s selected",
     (savedChannel) => {
