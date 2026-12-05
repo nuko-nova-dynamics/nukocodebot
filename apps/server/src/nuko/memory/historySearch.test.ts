@@ -8,6 +8,13 @@ import { nukoQuestionAnswerMessageId } from "../botChat/answerMessage.ts";
 import { ensureBotChatTables } from "../botChat/store.ts";
 import { HISTORY_SEARCH_MAX_CHARS, searchBotHistory } from "./HistorySearchService.ts";
 
+import {
+  legacyExclusions,
+  legacyMessageId,
+  legacyTypedText,
+  seedLegacyAnswer,
+} from "./legacyAnswerTestkit.ts";
+
 const botA = ThreadId.make("bot-hist-a");
 const botB = ThreadId.make("bot-hist-b");
 const workerA = ThreadId.make("worker-hist-a");
@@ -490,5 +497,43 @@ it.effect("finds a card answer only once it reached the Bot", () =>
       result.hits.map((hit) => hit.messageId),
       [nukoQuestionAnswerMessageId("q-again", 1)],
     );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+// A legacy "answered" card and its projected message existed even when the queue never ran.
+it.effect("legacy card exclusions never credit an unconsumed or Bot-authored answer", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedThread(sql, { threadId: botA, isBot: true });
+    for (const kind of legacyExclusions) {
+      yield* seedLegacyAnswer(sql, botA, kind);
+    }
+    const result = yield* searchBotHistory(sql, {
+      botThreadId: botA,
+      role: "julio",
+      query: "Violet",
+    });
+    assert.deepStrictEqual(result.hits, []);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("legacy card history finds only the typed words of a consumed first answer", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* seedThread(sql, { threadId: botA, isBot: true });
+    yield* seedLegacyAnswer(sql, botA, "taken");
+    const search = (query: string) =>
+      searchBotHistory(sql, { botThreadId: botA, role: "julio", query });
+    // ASCII words use FTS; short tokens use the separate scoped keyset scan.
+    assert.deepStrictEqual((yield* search("Cobalt instrument")).hits, []);
+    assert.deepStrictEqual((yield* search("Co")).hits, []);
+    for (const query of ["Violet", "Vi"]) {
+      const result = yield* search(query);
+      assert.deepStrictEqual(
+        result.hits.map(({ messageId, snippet }) => [messageId, snippet]),
+        [[legacyMessageId("taken"), legacyTypedText("taken")]],
+        query,
+      );
+    }
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -10,6 +10,7 @@ import {
   nonPlaceholderMessageCondition,
 } from "../../orchestration-v2/messageSearchIndex.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
+import { readLegacyTypedAnswers } from "../botChat/legacyAnswerEvidence.ts";
 import { deliveredAnswerMessageIds } from "../botChat/store.ts";
 import { maskSecretsIn } from "./secrets.ts";
 
@@ -335,12 +336,30 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
   };
   const topMatches: Array<RankedHit> = [];
   let overflowedMatches = false;
-  const evaluateBatch = (batch: ReadonlyArray<CandidateRow>) => {
+  const pageLegacyAnswers = (batch: ReadonlyArray<CandidateRow>) =>
+    readLegacyTypedAnswers(
+      sql,
+      input.botThreadId,
+      batch
+        .filter(
+          (row) =>
+            row.threadId === input.botThreadId &&
+            row.role === "user" &&
+            !deliveredAnswers.has(row.messageId),
+        )
+        .map((row) => row.messageId),
+    );
+  const evaluateBatch = (
+    batch: ReadonlyArray<CandidateRow>,
+    legacyAnswers: ReadonlyMap<string, string>,
+  ) => {
     for (const row of batch) {
-      if (nukoIsQuestionAnswerMessage(row.messageId) && !deliveredAnswers.has(row.messageId)) {
-        continue;
-      }
-      const redacted = maskSecretsIn(row.text).text;
+      const text =
+        nukoIsQuestionAnswerMessage(row.messageId) && !deliveredAnswers.has(row.messageId)
+          ? legacyAnswers.get(row.messageId)
+          : row.text;
+      if (text === undefined) continue;
+      const redacted = maskSecretsIn(text).text;
       const normalized = normalizeExact(redacted);
       let allPresent = true;
       let occurrences = 0;
@@ -409,7 +428,7 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
       if (batch.length === 0) break;
       inspected += batch.length;
       cursorRowid = batch.at(-1)!.rowid;
-      evaluateBatch(batch);
+      evaluateBatch(batch, yield* pageLegacyAnswers(batch));
       if (batch.length < remaining) break;
       if (inspected >= MAX_FTS_CANDIDATES) scanCapped = true;
     }
@@ -440,6 +459,7 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
       cursorCreatedAt: string | null;
       cursorMessageId: string | null;
       buffer: ReadonlyArray<CandidateRow>;
+      legacyAnswers: ReadonlyMap<string, string>;
       offset: number;
       exhausted: boolean;
     }
@@ -452,6 +472,7 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
       const byTime = compareUtf8(aCreatedAt, bCreatedAt);
       return byTime !== 0 ? byTime : compareUtf8(aMessageId, bMessageId);
     };
+    const noLegacyAnswers = new Map<string, string>();
     const cursors: Array<ThreadCursor> = [];
     for (const threadId of scopedThreadIds) {
       const head = yield* sql<{ readonly createdAt: string; readonly messageId: string }>`
@@ -473,6 +494,7 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
         cursorCreatedAt: null,
         cursorMessageId: null,
         buffer: [],
+        legacyAnswers: noLegacyAnswers,
         offset: 0,
         exhausted: false,
       });
@@ -509,6 +531,7 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
         LIMIT ${pageSize}
       `;
       cursor.buffer = batch;
+      cursor.legacyAnswers = yield* pageLegacyAnswers(batch);
       cursor.offset = 0;
       if (batch.length === 0) {
         if (lowerBound === null) {
@@ -602,13 +625,14 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
       const row = best.buffer[best.offset]!;
       best.offset += 1;
       inspected += 1;
-      evaluateBatch([row]);
+      evaluateBatch([row], best.legacyAnswers);
       if (best.offset < best.buffer.length) {
         const nextRow = best.buffer[best.offset]!;
         best.peekCreatedAt = nextRow.createdAt;
         best.peekMessageId = nextRow.messageId;
       } else {
         best.buffer = [];
+        best.legacyAnswers = noLegacyAnswers;
         best.offset = 0;
         if (best.exhausted) {
           best.peekCreatedAt = null;

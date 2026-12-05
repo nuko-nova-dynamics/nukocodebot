@@ -22,6 +22,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 import { nukoAnswerTurnItemTypes, nukoRunAnswerText } from "../botChat/replyToSender.ts";
 import { isServerPreCompactionFlushMessage } from "../botCompaction.ts";
 import { nukoIsQuestionAnswerMessage } from "../botChat/answerMessage.ts";
+import { readLegacyTypedAnswers } from "../botChat/legacyAnswerEvidence.ts";
 import { deliveredAnswerMessageIds } from "../botChat/store.ts";
 import { nukoIsJulioMessage } from "../julioMessage.ts";
 import {
@@ -437,11 +438,18 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
 
   // A card answer counts once it reached the Bot. One that did not waits on Send again, and the
   // dream reads each message once, so an answer still on its way is left to the Bot's own turn.
-  const deliveredAnswers = userRows.some((row) => nukoIsQuestionAnswerMessage(row.message_id))
-    ? yield* deliveredAnswerMessageIds(sql, botThreadId).pipe(
-        Effect.orElseSucceed(() => new Set<string>()),
-      )
-    : new Set<string>();
+  const cardMessageIds = userRows.map((row) => row.message_id).filter(nukoIsQuestionAnswerMessage);
+  const deliveredAnswers =
+    cardMessageIds.length > 0
+      ? yield* deliveredAnswerMessageIds(sql, botThreadId).pipe(
+          Effect.orElseSucceed(() => new Set<string>()),
+        )
+      : new Set<string>();
+  const legacyAnswers = yield* readLegacyTypedAnswers(
+    sql,
+    botThreadId,
+    cardMessageIds.filter((id) => !deliveredAnswers.has(id)),
+  );
 
   const attestedUsers: Array<{
     readonly at: string;
@@ -450,12 +458,13 @@ const readDreamExchanges = Effect.fn("Dream.readExchanges")(function* (
   }> = [];
 
   for (const row of [...userRows].reverse()) {
-    if (nukoIsQuestionAnswerMessage(row.message_id) && !deliveredAnswers.has(row.message_id)) {
-      continue;
-    }
     const decoded = decodeMessage(row.payload_json);
     if (Option.isNone(decoded)) continue;
-    const message = decoded.value;
+    const legacy =
+      nukoIsQuestionAnswerMessage(row.message_id) && !deliveredAnswers.has(row.message_id);
+    const typed = legacy ? legacyAnswers.get(row.message_id) : undefined;
+    if (legacy && typed === undefined) continue;
+    const message = typed === undefined ? decoded.value : { ...decoded.value, text: typed };
     if (!isAttestedDreamOwnerMessage(message)) continue;
     if (holdsSecret(message.text)) continue;
     const text = cleanLine(message.text, DREAM_OWNER_LINE_MAX_CHARS);

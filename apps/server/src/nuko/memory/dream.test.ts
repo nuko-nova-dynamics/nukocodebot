@@ -47,6 +47,8 @@ import {
   verifyDreamReply,
 } from "./dream.ts";
 
+import { legacyExclusions, legacyTypedText, seedLegacyAnswer } from "./legacyAnswerTestkit.ts";
+
 const claudeModel: ModelSelection = {
   instanceId: ProviderInstanceId.make("claude"),
   model: "claude-sonnet-4-6",
@@ -506,6 +508,53 @@ describe("nightly dream routine", () => {
         ),
       ),
     );
+  });
+
+  it.effect("legacy card dream retains only the typed words of a consumed first answer", () => {
+    const world = makeRoutineWorld();
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-04T02:30:00.000Z"));
+      const routines = yield* RoutineService.RoutineService;
+      const scheduled = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const created = yield* routines.save(
+        { botThreadId: botId, kind: "dream", modelSelection: claudeModel, enabled: true },
+        { kind: "user" },
+      );
+      // Reach the three-message minimum independently. A skipped dream does not prove
+      // that false owner evidence was withheld from the worker or its persisted snapshot.
+      for (const id of ["one", "two", "three"]) {
+        yield* insertProjectionMessage(sql, {
+          id,
+          threadId: botId,
+          role: "user",
+          text: `Synthetic baseline ${id}.`,
+          createdAt: "2026-12-03T10:00:00.000Z",
+        });
+      }
+      for (const kind of legacyExclusions) yield* seedLegacyAnswer(sql, botId, kind);
+      yield* seedLegacyAnswer(sql, botId, "taken");
+      yield* scheduled.runNow({ id: created.task.id });
+      assert.lengthOf(world.launched, 1);
+      const launch = world.launched[0]!;
+      const persisted = yield* findDreamRun(sql, launch.commandId);
+      assert.isNotNull(persisted);
+      const prompt = launch.initialMessage!.text;
+      const owners = persisted!.ownerMessages;
+      for (const forbidden of [
+        "Cobalt instrument?",
+        "A different answer.",
+        ...legacyExclusions.map(legacyTypedText),
+      ]) {
+        assert.notInclude(prompt, forbidden);
+        assert.isFalse(owners.some((text) => text.includes(forbidden)));
+      }
+      const taken = legacyTypedText("taken");
+      assert.deepStrictEqual(
+        { inPrompt: prompt.includes(`Julio: ${taken}`), inOwnerSnapshot: owners.includes(taken) },
+        { inPrompt: true, inOwnerSnapshot: true },
+      );
+    }).pipe(Effect.provide(dreamTestLayer(world)));
   });
 
   it.effect("skips nightly dream when Claude managed hooks are active", () => {
