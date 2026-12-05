@@ -433,10 +433,31 @@ describe("GitHub reads", () => {
     // A symlink is a blob with another mode: never followed.
     expect(
       parseMergePolicyTree(tree({ name: "nuko-merge.json", type: "blob", mode: 40960, ...policy })),
-    ).toBeNull();
+    ).toBe("unreadable");
     expect(parseMergePolicyTree(JSON.stringify({ data: { repository: { object: null } } }))).toBe(
       null,
     );
+  });
+
+  it("keeps an unreadable base policy distinct from an absent one", () => {
+    const payload = (object: unknown) => JSON.stringify({ data: { repository: { object } } });
+    const policy = (text: unknown) =>
+      payload({
+        entries: [{ name: "nuko-merge.json", type: "blob", mode: 33188, object: { text } }],
+      });
+    expect(parseMergePolicyTree(payload({ entries: [] }))).toBeNull();
+    expect(parseMergePolicyTree(policy(null))).toBe("unreadable");
+    expect(parseMergePolicyTree(policy("not json"))).toBe("unreadable");
+    expect(parseMergePolicyTree(payload({}))).toBe("unreadable");
+    expect(parseMergePolicyTree(JSON.stringify({ errors: [{ message: "unavailable" }] }))).toBe(
+      "unreadable",
+    );
+  });
+
+  it("requires review when the base policy could not be verified", () => {
+    const verdict = nukoMergeGate({ ...lowRisk, localChecksPolicy: "unreadable" });
+    expect(verdict.autoMerge).toBe(false);
+    expect(verdict.reasons.join(" ")).toContain("could not verify");
   });
 
   it("sorts open pull requests into working, ready and blocked", () => {

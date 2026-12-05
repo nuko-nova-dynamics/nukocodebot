@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { nukoLoginPath } from "../loginPath.ts";
-import type { MergeGateFile } from "./mergeGate.ts";
+import type { LocalChecksPolicy, MergeGateFile } from "./mergeGate.ts";
 
 export class NukoGhError extends Schema.TaggedError<NukoGhError>()("NukoGhError", {
   message: Schema.String,
@@ -66,8 +66,8 @@ export interface PullRequestFacts {
   readonly repositoryHasCi: boolean | null;
   readonly defaultBranch: string;
   readonly mergeQueue: boolean | null;
-  /** Local checks the base branch's `.github/nuko-merge.json` requires; null when it has none. */
-  readonly localChecksPolicy: ReadonlyArray<string> | null;
+  /** Required local checks from the exact base commit, or the policy's read state. */
+  readonly localChecksPolicy: LocalChecksPolicy;
 }
 
 const MERGE_POLICY_NAME = "nuko-merge.json";
@@ -81,7 +81,7 @@ const CHECK_FIELDS = `pageInfo { hasNextPage endCursor }
           ... on StatusContext { context state }
         }`;
 
-/** `{ "localChecks": ["vp run check:changed"] }`; anything else counts as no policy. */
+/** `{ "localChecks": ["vp run check:changed"] }`; anything else is invalid. */
 export const parseMergePolicy = (content: string): ReadonlyArray<string> | null => {
   try {
     const checks = record(JSON.parse(content) as unknown).localChecks;
@@ -200,14 +200,23 @@ const POLICY_QUERY = `query($owner: String!, $repo: String!, $expression: String
   }
 }`;
 
-/** The local checks in `.github`'s tree, from POLICY_QUERY; null when it has no policy. */
-export const parseMergePolicyTree = (stdout: string): ReadonlyArray<string> | null => {
-  const tree = record(record(record(record(JSON.parse(stdout) as unknown).data).repository).object);
-  const entry = list(tree.entries).find(
-    (item) =>
-      item.name === MERGE_POLICY_NAME && item.type === "blob" && item.mode === REGULAR_FILE_MODE,
-  );
-  return entry === undefined ? null : parseMergePolicy(text(record(entry.object).text));
+/** Only a successful lookup can establish that the repository has no policy. */
+export const parseMergePolicyTree = (stdout: string): LocalChecksPolicy => {
+  const response = record(JSON.parse(stdout) as unknown);
+  if (response.errors !== undefined) return "unreadable";
+  const tree = record(record(response.data).repository).object;
+  if (tree === null) return null;
+  const entries = record(tree).entries;
+  if (!Array.isArray(entries)) return "unreadable";
+  const matches = list(entries).filter((item) => item.name === MERGE_POLICY_NAME);
+  if (matches.length === 0) {
+    return entries.every((entry) => typeof record(entry).name === "string") ? null : "unreadable";
+  }
+  const entry = matches[0]!;
+  if (matches.length !== 1 || entry.type !== "blob" || entry.mode !== REGULAR_FILE_MODE) {
+    return "unreadable";
+  }
+  return parseMergePolicy(text(record(entry.object).text)) ?? "unreadable";
 };
 
 /** The REST file list, pages slurped: it names where a renamed file came from. */
@@ -260,9 +269,9 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
     );
   // Read from the base commit's tree, so the pull request under review cannot write its own
   // policy, and as a regular file, never through a symlink pointing outside .github/.
-  const localChecksPolicy = (baseSha: string) =>
+  const localChecksPolicy = (baseSha: string): Effect.Effect<LocalChecksPolicy> =>
     baseSha === ""
-      ? Effect.succeed(null)
+      ? Effect.succeed("unreadable")
       : gh
           .run([
             "api",
@@ -283,7 +292,7 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
                 catch: readFailed("gh returned a merge policy Nuko could not read."),
               }),
             ),
-            Effect.orElseSucceed(() => null),
+            Effect.orElseSucceed(() => "unreadable" as const),
           );
   // Like `gh pr view`, read every page of checks; one GitHub could not list counts as not passed.
   const allChecks = Effect.fn("Nuko.pullRequestChecks")(function* (

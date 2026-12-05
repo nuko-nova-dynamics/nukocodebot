@@ -14,6 +14,9 @@ export interface MergeGateFile {
   readonly deletions: number;
 }
 
+/** null is a confirmed absence, not a failed read or invalid policy. */
+export type LocalChecksPolicy = ReadonlyArray<string> | null | "unreadable";
+
 export interface MergeGateInput {
   readonly state: string;
   readonly isDraft: boolean;
@@ -39,10 +42,10 @@ export interface MergeGateInput {
   /** The base branch merges through a queue, which merges later on its own; null when unknown. */
   readonly mergeQueue: boolean | null;
   /**
-   * For a repository with no CI, the local checks its base branch's merge policy requires; null
-   * when it has none, and then local checks alone never suffice.
+   * Local checks required by the base policy, regardless of CI. An unreadable policy
+   * cannot authorize a merge; without a policy, local checks alone do not suffice.
    */
-  readonly localChecksPolicy: ReadonlyArray<string> | null;
+  readonly localChecksPolicy: LocalChecksPolicy;
   readonly codexApproved: boolean;
   /** The commit the approving Codex round reviewed, and the branch it was compared against. */
   readonly reviewedSha: string;
@@ -290,7 +293,9 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   }
   // A policy's local checks are always required: a passing status can come from a review bot or
   // a deploy, which runs no tests, and a deploy status on the base can even make it look like CI.
-  if (input.localChecksPolicy !== null) {
+  if (input.localChecksPolicy === "unreadable") {
+    reasons.push("Nuko could not verify .github/nuko-merge.json at the base commit.");
+  } else if (input.localChecksPolicy !== null) {
     const passed = new Set(
       input.proof.checks
         .filter((check) => check.result === "passed")

@@ -122,6 +122,19 @@ it.effect("sends a billing change to Julio with the proof, and lets a footer fix
   }),
 );
 
+it.effect("requires review if GitHub cannot read the base's merge policy", () =>
+  Effect.gen(function* () {
+    const footer = answers("apps/server/src/components/Footer.ts");
+    const mock = withGh((args) => {
+      if (args.includes(`expression=${BASE}:.github`)) throw new Error("Timed out reading policy");
+      return footer(args);
+    });
+    const result = yield* nukoBotMergeCheckAction(input).pipe(mock.provide);
+    assert.isFalse(result.autoMerge);
+    assert.match(result.reasons.join(" "), /could not verify/);
+  }),
+);
+
 it.effect("reads checks past the first page at the head commit, as gh pr view did", () =>
   Effect.gen(function* () {
     const firstPage = JSON.parse(facts) as {
