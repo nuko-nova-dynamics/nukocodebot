@@ -41,9 +41,11 @@ import * as Socket from "effect/socket/Socket";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
+  type NetworkStatus,
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { RpcPermissionGuard } from "../rpc/client.ts";
@@ -917,6 +919,71 @@ describe("server state projection", () => {
       }).stage,
     ).toBe("installing");
   });
+
+  it.effect("keeps an unresolved Nuko restart request without inventing a reported step", () =>
+    Effect.gen(function* () {
+      // The rebooted host still advertises this request, but never wrote a step or a result.
+      const active = {
+        id: "nuko-00000000-0000-4000-8000-000000000001",
+        targetVersion: "b".repeat(40),
+        startedAt: Date.parse("2026-12-02T05:00:00Z"),
+        stillRunning: true, // This legacy wire bit means old, not that any process is running.
+      };
+      const installedCommit = "a".repeat(40);
+      const configValue = (step?: string): ServerConfig => ({
+        ...CONFIG,
+        environment: {
+          ...CONFIG.environment,
+          capabilities: {
+            repositoryIdentity: false,
+            nukoUpdate: {
+              activeUpdate: step === undefined ? active : { ...active, step },
+              installedCommit,
+            },
+          },
+        },
+      });
+      const config = Atom.make(configValue());
+      const entries = yield* SubscriptionRef.make<
+        ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
+      >(new Map());
+      const networkStatus = yield* SubscriptionRef.make<NetworkStatus>("unknown");
+      const runtime = Atom.runtime(
+        Layer.mergeAll(
+          Layer.mock(EnvironmentRegistry.EnvironmentRegistry)({
+            entries,
+            networkStatus,
+            runStream: () => Stream.never,
+          }),
+          Layer.mock(Persistence.EnvironmentCacheStore)({
+            loadServerConfig: () => Effect.succeedNone,
+          }),
+        ),
+      );
+      const atoms = createServerEnvironmentAtoms(runtime, { initialConfigValueAtom: () => config });
+      const registry = AtomRegistry.make();
+      try {
+        const update = atoms.updateStateAtom(TARGET.environmentId);
+        expect(registry.get(update)).toEqual({
+          status: "running",
+          stage: "installing",
+          updateId: active.id,
+          fromVersion: installedCommit,
+          targetVersion: active.targetVersion,
+        });
+
+        // Read a later progress report for the exact same request without changing its busy state.
+        registry.set(config, configValue("Build server and web app"));
+        expect(registry.get(update)).toMatchObject({
+          status: "running",
+          updateId: active.id,
+          nukoStep: "Build server and web app",
+        });
+      } finally {
+        registry.dispose();
+      }
+    }),
+  );
 
   it("keeps active update state and hides stale failures after a version change", () => {
     const running = {

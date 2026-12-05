@@ -452,6 +452,17 @@ export function localizeServerSelfUpdateError<E>(error: E): E {
   );
 }
 
+/** A Nuko request or saved step is not evidence that its updater is still running. */
+export function nukoUpdateProgressText(
+  state: Extract<ServerUpdateState, { status: "running" }>,
+  resolve: M = mFallback,
+): string | undefined {
+  if (!state.updateId?.startsWith("nuko-")) return undefined;
+  return state.nukoStep === undefined
+    ? resolve(msg("Update requested. Progress not confirmed."))
+    : resolve(msg`Last reported step: ${{ step: state.nukoStep }}`);
+}
+
 export function serverUpdateFailureText(
   state: Extract<ServerUpdateState, { status: "failed" }>,
   resolve: M = mFallback,
@@ -1127,11 +1138,7 @@ export function createServerEnvironmentAtoms<R, E>(
         fromVersion: source.installedCommit,
         targetVersion: active.targetVersion,
         updateId: active.id,
-        ...(active.step !== undefined
-          ? { nukoStep: active.step }
-          : active.stillRunning
-            ? { nukoStep: mFallback(msg("Update is still running.")) }
-            : {}),
+        ...(active.step === undefined ? {} : { nukoStep: active.step }),
       };
     }).pipe(Atom.withLabel(`environment-data:server:update-state-value:${environmentId}`)),
   );

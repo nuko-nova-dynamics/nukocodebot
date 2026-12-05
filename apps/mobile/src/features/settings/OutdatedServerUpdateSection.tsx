@@ -1,6 +1,9 @@
 import { useGT, useMessages } from "gt-react-native";
 import { useAtom, useAtomValue } from "@effect/atom-react";
-import { serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
+import {
+  nukoUpdateProgressText,
+  serverUpdateFailureText,
+} from "@t3tools/client-runtime/state/server";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
@@ -84,7 +87,7 @@ export function OutdatedServerUpdateSection({
         </Text>
         <Text className="text-sm text-foreground-muted">
           {state.status === "running"
-            ? (state.nukoStep ??
+            ? (nukoUpdateProgressText(state, messages) ??
               (state.stage === "resuming"
                 ? gt`Restarting and reconnecting…`
                 : state.stage === "installing"

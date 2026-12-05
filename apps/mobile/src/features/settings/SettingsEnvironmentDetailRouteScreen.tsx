@@ -1,5 +1,9 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { isNukoUpdateSkip, serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
+import {
+  isNukoUpdateSkip,
+  nukoUpdateProgressText,
+  serverUpdateFailureText,
+} from "@t3tools/client-runtime/state/server";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtom, useAtomValue } from "@effect/atom-react";
@@ -303,7 +307,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     ) : null}
                     {running ? (
                       <Text className="text-sm text-foreground-muted">
-                        {updateState.nukoStep ??
+                        {nukoUpdateProgressText(updateState, messages) ??
                           (updateState.stage === "resuming"
                             ? gt`Restarting and reconnecting…`
                             : gt`Installing update…`)}

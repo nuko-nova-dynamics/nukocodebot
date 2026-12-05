@@ -3833,6 +3833,9 @@
     "."
   ],
   "bea831d808c58a30": "Échec de la mise à jour du serveur :",
+  "516fdbf1d7f06bba": "Mise à jour demandée. Progression non confirmée.",
+  "e8be531f9546b7b9": ["Dernière étape signalée : ", ["step"]],
+  "39ca66ceacce50ab": "État de la mise à jour du serveur",
   "557108583c3e083b": "La mise à jour est toujours en cours.",
   "7d58eea9b7b3617b": "Impossible de synchroniser les données de l’environnement.",
   "1f18ce565b54190e": [

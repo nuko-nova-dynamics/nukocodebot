@@ -16,6 +16,7 @@ import type {
   ServerSelfUpdateCapability,
 } from "@t3tools/contracts";
 import {
+  nukoUpdateProgressText,
   serverUpdateFailureText,
   ServerUpdateTerminalError, // nuko:
   type ServerUpdateStage,
@@ -315,7 +316,9 @@ export function ServerUpdateProgress({
   return (
     <div className="mt-1 flex items-center gap-2 text-xs font-medium text-foreground">
       <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />
-      <span>{state.nukoStep ?? serverUpdateStageLabel(state.stage, messages)}</span>
+      <span>
+        {nukoUpdateProgressText(state, messages) ?? serverUpdateStageLabel(state.stage, messages)}
+      </span>
     </div>
   );
 }

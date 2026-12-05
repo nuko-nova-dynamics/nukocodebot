@@ -3723,6 +3723,9 @@
     "."
   ],
   "bea831d808c58a30": "Server update failed:",
+  "516fdbf1d7f06bba": "Update requested. Progress not confirmed.",
+  "e8be531f9546b7b9": ["Last reported step: ", ["step"]],
+  "39ca66ceacce50ab": "Server update status",
   "557108583c3e083b": "Update is still running.",
   "7d58eea9b7b3617b": "Could not synchronize environment data.",
   "1f18ce565b54190e": [

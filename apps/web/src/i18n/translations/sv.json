@@ -3779,6 +3779,9 @@
     " igen."
   ],
   "bea831d808c58a30": "Serveruppdateringen misslyckades:",
+  "516fdbf1d7f06bba": "Uppdatering begärd. Förloppet har inte bekräftats.",
+  "e8be531f9546b7b9": ["Senast rapporterade steg: ", ["step"]],
+  "39ca66ceacce50ab": "Status för serveruppdatering",
   "557108583c3e083b": "Uppdateringen pågår fortfarande.",
   "7d58eea9b7b3617b": "Kunde inte synkronisera miljöns data.",
   "1f18ce565b54190e": [

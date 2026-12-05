@@ -4451,6 +4451,9 @@
     "."
   ],
   "bea831d808c58a30": "Aktualizacja serwera nie powiodła się:",
+  "516fdbf1d7f06bba": "Zażądano aktualizacji. Postęp niepotwierdzony.",
+  "e8be531f9546b7b9": ["Ostatni zgłoszony etap: ", ["step"]],
+  "39ca66ceacce50ab": "Stan aktualizacji serwera",
   "557108583c3e083b": "Aktualizacja wciąż trwa.",
   "7d58eea9b7b3617b": "Nie udało się zsynchronizować danych środowiska.",
   "1f18ce565b54190e": [

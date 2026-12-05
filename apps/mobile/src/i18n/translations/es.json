@@ -3804,7 +3804,8 @@
     "."
   ],
   "bea831d808c58a30": "Falló la actualización del servidor:",
-  "557108583c3e083b": "La actualización sigue en curso.",
+  "516fdbf1d7f06bba": "Actualización solicitada. Progreso sin confirmar.",
+  "e8be531f9546b7b9": ["Último paso registrado: ", ["step"]],
   "7d58eea9b7b3617b": "No se pudieron sincronizar los datos del entorno.",
   "1f18ce565b54190e": [
     [

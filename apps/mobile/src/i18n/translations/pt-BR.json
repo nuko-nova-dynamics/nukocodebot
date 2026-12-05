@@ -3810,7 +3810,8 @@
     "."
   ],
   "bea831d808c58a30": "Falha ao atualizar o servidor:",
-  "557108583c3e083b": "A atualização continua em andamento.",
+  "516fdbf1d7f06bba": "Atualização solicitada. Progresso não confirmado.",
+  "e8be531f9546b7b9": ["Última etapa informada: ", ["step"]],
   "7d58eea9b7b3617b": "Não foi possível sincronizar os dados do ambiente.",
   "1f18ce565b54190e": [
     [

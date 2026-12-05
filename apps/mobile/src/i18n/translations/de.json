@@ -3849,7 +3849,8 @@
     " erneut zu versuchen."
   ],
   "bea831d808c58a30": "Server-Update fehlgeschlagen:",
-  "557108583c3e083b": "Das Update läuft noch.",
+  "516fdbf1d7f06bba": "Aktualisierung angefordert. Fortschritt nicht bestätigt.",
+  "e8be531f9546b7b9": ["Zuletzt gemeldeter Schritt: ", ["step"]],
   "7d58eea9b7b3617b": "Die Umgebungsdaten konnten nicht synchronisiert werden.",
   "1f18ce565b54190e": [
     [

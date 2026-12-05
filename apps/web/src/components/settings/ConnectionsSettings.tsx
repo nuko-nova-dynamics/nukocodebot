@@ -124,6 +124,7 @@ import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
+import { nukoUpdateProgressText } from "@t3tools/client-runtime/state/server";
 import {
   ServerUpdateAction,
   ServerUpdateProgress,
@@ -306,16 +307,16 @@ function ConnectionsSettingsContent({
   );
   const savedServerUpdateStates = savedEnvironments.map((environment, index) => ({
     environment,
-    updateStatus: savedUpdateStates[index]!.status,
+    updateState: savedUpdateStates[index]!,
   }));
   const savedServerUpdateTargets = savedServerUpdateStates.flatMap(
-    ({ environment, updateStatus }): ServerUpdateTarget[] => {
+    ({ environment, updateState }): ServerUpdateTarget[] => {
       const mismatch = resolveServerConfigVersionMismatch(environment.serverConfig, m);
       const selfUpdate = resolveServerSelfUpdateCapability(environment.serverConfig);
       const desktopAppUpdate = supportsDesktopAppUpdate(environment.serverConfig);
       if (
         !mismatch ||
-        updateStatus === "running" ||
+        updateState.status === "running" ||
         !environment.entry.enabled ||
         environment.connection.phase !== "connected" ||
         isDesktopLocalConnectionTarget(environment.entry.target) ||
@@ -442,7 +443,7 @@ function ConnectionsSettingsContent({
     primarySourceTarget && primaryServerUpdateState.status !== "running"
       ? [...savedServerUpdateTargets, primarySourceTarget]
       : savedServerUpdateTargets;
-  const omittedNukoMachines = savedServerUpdateStates.flatMap(({ environment, updateStatus }) => {
+  const omittedNukoMachines = savedServerUpdateStates.flatMap(({ environment, updateState }) => {
     if (
       allServerUpdateTargets.some(
         ({ environmentId }) => environmentId === environment.environmentId,
@@ -453,8 +454,8 @@ function ConnectionsSettingsContent({
     const reason =
       !environment.entry.enabled || environment.connection.phase !== "connected"
         ? gt`Not connected`
-        : updateStatus === "running"
-          ? gt`Update is still running.`
+        : updateState.status === "running"
+          ? (nukoUpdateProgressText(updateState, m) ?? gt`Update is still running.`)
           : !source
             ? gt`Updates unavailable`
             : source.latestCommit === source.installedCommit

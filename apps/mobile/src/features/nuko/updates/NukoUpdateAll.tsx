@@ -4,7 +4,10 @@ import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
-import { serverUpdateFailureText } from "@t3tools/client-runtime/state/server";
+import {
+  nukoUpdateProgressText,
+  serverUpdateFailureText,
+} from "@t3tools/client-runtime/state/server";
 import { AppText } from "../../../components/ui/AppText";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { serverEnvironment } from "../../../state/server";
@@ -97,7 +100,7 @@ export function NukoUpdateAll({
             update.status === "failed"
               ? serverUpdateFailureText(update, messages)
               : update.status === "running"
-                ? (update.nukoStep ?? gt`Installing update…`)
+                ? (nukoUpdateProgressText(update, messages) ?? gt`Installing update…`)
                 : !connection
                   ? gt`Not connected`
                   : (denied ??
