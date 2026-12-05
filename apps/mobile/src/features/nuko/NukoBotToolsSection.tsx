@@ -502,6 +502,7 @@ export function NukoBotToolsSection(props: {
     return (
       <View key={`${row.kind}:${row.name}:${sourceLabel(row.from)}`} className="bg-grouped-card">
         <ListRowLayout
+          iconTone={row.check?.status === "missing" ? "danger" : "default"}
           icon={
             row.check?.status === "missing"
               ? "exclamationmark.triangle"

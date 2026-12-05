@@ -5,6 +5,8 @@ import { cn } from "../../lib/cn";
 import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 
+type ListRowTone = "default" | "danger";
+
 export interface ListRowContentProps {
   readonly icon?: AppSymbolName;
   /** Drawn in the icon column for marks a single symbol can't express. */
@@ -27,7 +29,12 @@ export function ListRowLayout({
   disabled,
   accessory,
   tone = "default",
-}: ListRowContentProps & { readonly accessory?: ReactNode; readonly tone?: "default" | "danger" }) {
+  iconTone = tone,
+}: ListRowContentProps & {
+  readonly accessory?: ReactNode;
+  readonly tone?: ListRowTone;
+  readonly iconTone?: ListRowTone;
+}) {
   const { fontScale } = useWindowDimensions();
   const stackDetail = fontScale >= 1.5;
   return (
@@ -43,7 +50,7 @@ export function ListRowLayout({
           <SymbolView
             name={icon}
             size={Platform.OS === "android" ? 24 : 22}
-            tintColorClassName={tone === "danger" ? "accent-danger-foreground" : "accent-icon"}
+            tintColorClassName={iconTone === "danger" ? "accent-danger-foreground" : "accent-icon"}
             type="monochrome"
             weight="regular"
           />

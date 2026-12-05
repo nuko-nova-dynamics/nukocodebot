@@ -33,6 +33,7 @@ const reactTests = [
   "src/components/ui/Dialog.android.test.tsx",
   "src/components/ui/ListToggleRow.test.tsx",
   "src/features/nuko/NukoBotGoalsSection.test.tsx", // nuko: a Bot's goals on its page
+  "src/features/nuko/NukoBotToolsSection.test.tsx", // nuko: a Bot's tool status cues
   "src/features/nuko/botChat/NukoQuestionCard.test.tsx", // nuko: question card draft targeting
   "src/features/pull-requests/usePullRequestList.test.tsx",
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
