@@ -15,7 +15,6 @@ import {
   nukoComposerQuestions,
   nukoDraftAnswerMeta,
   nukoDraftCanAnswerByText,
-  nukoOpenQuestionIds,
   nukoOptionLetter,
   nukoQuestionCardView,
   nukoQuestionTicks,
@@ -33,6 +32,7 @@ import type { ComposerHandleRef } from "~/composerHandleContext";
 import {
   type ComposerThreadTarget,
   composerDraftHasUserContent,
+  composerTargetKey,
   useComposerDraftStore,
 } from "~/composerDraftStore";
 import { isElectron } from "~/env";
@@ -41,6 +41,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
 import {
+  clearNukoAnswerChoice,
   getNukoAnswerChoice,
   setNukoAnswerChoice,
   subscribeNukoAnswerChoice,
@@ -220,6 +221,10 @@ function QuestionCard(props: {
       .then((result) => {
         if (result._tag === "Success" && result.value.accepted) {
           nukoQuestionTicks.clear(props.questionId);
+          clearNukoAnswerChoice(
+            scopedThreadKey(scopeThreadRef(props.environmentId, props.botThreadId)),
+            props.questionId,
+          );
         }
       })
       .finally(() => setBusy(false));
@@ -286,6 +291,7 @@ function QuestionCard(props: {
                     kind: "question",
                     questionId: props.questionId,
                     question: props.question,
+                    explicit: true,
                   });
                   focusComposer(
                     document.querySelector(
@@ -400,7 +406,7 @@ export type NukoAnswerTarget =
       readonly kind: "answering";
       readonly questionId: string;
       readonly question: string;
-      /** Typed words go out as an ordinary message until a card not open now arrives. */
+      /** Typed words go out as an ordinary message instead of answering this card. */
       readonly sendAsMessage: () => void;
     }
   | {
@@ -464,7 +470,7 @@ export function useNukoAnswerTarget(
   });
   if (resolved.kind === "none") return null;
   const sendAsMessage = () => {
-    setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) });
+    clearNukoAnswerChoice(key);
     useComposerDraftStore.getState().setNukoAnswer(threadRef, { kind: "message" });
   };
   if (resolved.kind === "loading") {
@@ -501,6 +507,7 @@ export function useNukoAnswerTarget(
               kind: "question",
               questionId: next.questionId,
               question: next.question,
+              explicit: true,
             });
           },
   };
@@ -583,11 +590,9 @@ export function useNukoAnswerBanner(target: NukoAnswerTarget | null) {
   ];
 }
 
-/** The composer's line while a question card waits, as in Grok Bot's chat. */
+/** The composer's placeholder while answering a question card chosen via Something else. */
 export function nukoQuestionPlaceholder(gt: ReturnType<typeof useGT>) {
-  return gt({
-    context: "composer placeholder while a Bot's question card waits for an answer",
-  })`Type your answer, or talk about something else`;
+  return gt`Type your answer`;
 }
 
 /** Sends typed words as the answer to a question card; true once the card holds them. */
@@ -646,7 +651,7 @@ export async function nukoSendAsAnswer(input: {
     return input.send();
   }
   const binding = store.getComposerDraft(input.draftTarget)?.nukoAnswer ?? null;
-  if (binding?.kind !== "question") return input.send();
+  if (binding?.kind !== "question" || binding.explicit !== true) return input.send();
   // Stale closure guard: never answer a different card or silently send an ordinary message.
   if (binding.questionId !== input.questionId) {
     input.event?.preventDefault();
@@ -654,6 +659,7 @@ export async function nukoSendAsAnswer(input: {
   }
   input.event?.preventDefault();
   if (!(await input.answer(input.questionId, text))) return;
+  clearNukoAnswerChoice(composerTargetKey(input.draftTarget), input.questionId);
   // Keep the composer intact if the user edited, added context, or reassigned the draft while in flight.
   const now = store.getComposerDraft(input.draftTarget);
   if (

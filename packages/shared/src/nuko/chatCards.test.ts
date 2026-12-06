@@ -10,12 +10,13 @@ import {
   nukoDraftAnswerMeta,
   nukoDraftCanAnswerByText,
   nukoNextDraftAnswerBinding,
-  nukoOpenQuestionIds,
+  nukoNormalizeDraftAnswerBinding,
   nukoQuestionAnswerDisplayText,
   nukoQuestionAnswerMessageId,
   nukoQuestionAnswerQuestionId,
   nukoQuestionCardView,
   nukoQuestionTicks,
+  nukoResolveDictationBinding,
   nukoTypedAnswer,
 } from "./chatCards.ts";
 
@@ -37,7 +38,12 @@ describe("Nuko chat cards", () => {
   const b = card("b", "2026-12-03T10:00:00.000Z", { question: "Use staging?" });
   const a = card("a", "2026-12-03T11:00:00.000Z", { question: "Ship tonight?" });
   const answeredA = { ...a, status: "answered" as const, answer: { option: 0 } };
-  const boundToA = { kind: "question", questionId: "a", question: "Ship tonight?" } as const;
+  const boundToA = {
+    kind: "question",
+    questionId: "a",
+    question: "Ship tonight?",
+    explicit: true,
+  } as const;
   const metaOf = (
     text: string,
     opts?: { hasAttachmentsOrContext?: boolean; freshContext?: boolean; maxChars?: number },
@@ -49,22 +55,27 @@ describe("Nuko chat cards", () => {
       maxChars: opts?.maxChars ?? 4000,
     });
 
-  it("targets the picked card while open, falls back to newest open, and honors detach until a new card arrives", () => {
+  it("targets only an explicitly picked open card and never auto-targets or falls back to another card", () => {
     const pickedB = { kind: "card", questionId: "b" } as const;
     const answeredB = { ...b, status: "answered" as const, answer: { option: 0 } };
+    expect(nukoAnswerTarget([b, a], undefined)).toBeNull();
     expect(nukoAnswerTarget([b, a], pickedB)?.questionId).toBe("b");
-    expect(nukoAnswerTarget([answeredB, a], pickedB)?.questionId).toBe("a");
-    const detached = { kind: "detached", openIds: nukoOpenQuestionIds([b, a]) } as const;
-    expect(nukoAnswerTarget([b, a], detached)).toBeNull();
-    expect(
-      nukoAnswerTarget([b, a, card("c", "2026-12-03T12:00:00.000Z")], detached)?.questionId,
-    ).toBe("c");
+    expect(nukoAnswerTarget([answeredB, a], pickedB)).toBeNull();
   });
 
   it.each([
     [
-      "empty composer previews newest open card",
+      "empty composer with open cards stays a plain message until a card is picked",
       [b, a],
+      undefined,
+      metaOf(""),
+      null,
+      { kind: "none" },
+    ],
+    [
+      "empty composer previews the card explicitly picked via Something else",
+      [b, a],
+      { kind: "card", questionId: "a" } as const,
       metaOf(""),
       null,
       { kind: "answering", questionId: "a", question: "Ship tonight?" },
@@ -72,6 +83,7 @@ describe("Nuko chat cards", () => {
     [
       "remote answer enters answered with next=B",
       [b, answeredA],
+      undefined,
       metaOf("Only after the release."),
       boundToA,
       {
@@ -84,6 +96,7 @@ describe("Nuko chat cards", () => {
     [
       "attachment does not bypass closed-card warning",
       [b, answeredA],
+      undefined,
       metaOf("Only after the release.", { hasAttachmentsOrContext: true }),
       boundToA,
       { kind: "answered", questionId: "a", question: "Ship tonight?", next: null },
@@ -91,12 +104,14 @@ describe("Nuko chat cards", () => {
     [
       "overlong draft does not bypass closed-card warning",
       [b, answeredA],
+      undefined,
       metaOf("x".repeat(4001)),
       boundToA,
       { kind: "answered", questionId: "a", question: "Ship tonight?", next: null },
     ],
     [
       "reload before live questions keeps binding to A",
+      undefined,
       undefined,
       metaOf("Only after the release."),
       boundToA,
@@ -105,6 +120,7 @@ describe("Nuko chat cards", () => {
     [
       "older server without question cards (null) clears bar",
       null,
+      undefined,
       metaOf("Only after the release."),
       boundToA,
       { kind: "none" },
@@ -112,6 +128,7 @@ describe("Nuko chat cards", () => {
     [
       "card rotated out of live window still names A",
       [],
+      undefined,
       metaOf("Only after the release."),
       boundToA,
       { kind: "answered", questionId: "a", question: "Ship tonight?", next: null },
@@ -119,6 +136,7 @@ describe("Nuko chat cards", () => {
     [
       "message-bound draft is never claimed by open cards",
       [b, a],
+      undefined,
       metaOf("Check the logs"),
       { kind: "message" } as const,
       { kind: "none" },
@@ -126,13 +144,23 @@ describe("Nuko chat cards", () => {
     [
       "legacy unbound draft is never claimed by open cards",
       [b, a],
+      undefined,
       metaOf("Check the logs"),
       null,
       { kind: "none" },
     ],
-    ["slash command hides bar", [b, a], metaOf("/clear"), boundToA, { kind: "none" }],
+    [
+      "legacy persisted question binding without explicit flag never auto-answers an open card",
+      [b, a],
+      undefined,
+      metaOf("Check the logs"),
+      { kind: "question", questionId: "a", question: "Ship tonight?" } as never,
+      { kind: "none" },
+    ],
+    ["slash command hides bar", [b, a], undefined, metaOf("/clear"), boundToA, { kind: "none" }],
     [
       "pre-feed bound draft with attachment holds as loading",
+      undefined,
       undefined,
       metaOf("Only after the release.", { hasAttachmentsOrContext: true }),
       boundToA,
@@ -141,30 +169,40 @@ describe("Nuko chat cards", () => {
     [
       "pre-feed overlong bound draft holds as loading",
       undefined,
+      undefined,
       metaOf("x".repeat(4001)),
       boundToA,
       { kind: "loading", questionId: "a", question: "Ship tonight?" },
     ],
-  ] as const)("nukoComposerAnswerState: %s", (_label, questions, meta, binding, expected) => {
-    expect(nukoComposerAnswerState({ questions, choice: undefined, meta, binding })).toEqual(
-      expected,
-    );
-  });
+  ] as const)(
+    "nukoComposerAnswerState: %s",
+    (_label, questions, choice, meta, binding, expected) => {
+      expect(nukoComposerAnswerState({ questions, choice, meta, binding })).toEqual(expected);
+    },
+  );
 
   it("locks binding on draft start, preserves across edits, clears on empty, and rejects ineligible drafts", () => {
-    const preview = nukoComposerAnswerState({
+    const plain = nukoComposerAnswerState({
       questions: [b, a],
       choice: undefined,
       meta: metaOf(""),
       binding: null,
     });
-    expect(nukoAnswerOnDraftStart(preview)).toEqual(boundToA);
+    expect(nukoAnswerOnDraftStart(plain)).toEqual({ kind: "message" });
+    const picked = nukoComposerAnswerState({
+      questions: [b, a],
+      choice: { kind: "card", questionId: "a" },
+      meta: metaOf(""),
+      binding: null,
+    });
+    expect(nukoAnswerOnDraftStart(picked)).toEqual(boundToA);
     expect(nukoNextDraftAnswerBinding("", null, "O", boundToA)).toEqual(boundToA);
     expect(
       nukoNextDraftAnswerBinding("Only", boundToA, "Only!", {
         kind: "question",
         questionId: "b",
         question: "Use staging?",
+        explicit: true,
       }),
     ).toEqual(boundToA);
     expect(nukoNextDraftAnswerBinding("Only!", boundToA, "   ", boundToA)).toBeNull();
@@ -184,6 +222,57 @@ describe("Nuko chat cards", () => {
         maxChars: 4000,
       }),
     ).toBe(false);
+    // Legacy bindings without explicit: true are dropped while keeping explicit & message bindings.
+    expect(
+      nukoNormalizeDraftAnswerBinding({
+        kind: "question",
+        questionId: "a",
+        question: "Ship tonight?",
+      }),
+    ).toBeNull();
+    expect(nukoNormalizeDraftAnswerBinding(boundToA)).toEqual(boundToA);
+    expect(nukoNormalizeDraftAnswerBinding({ kind: "message" })).toEqual({ kind: "message" });
+  });
+
+  it("honors a later Send-a-message-instead or card switch when dictation finishes", () => {
+    const boundToB = {
+      kind: "question",
+      questionId: "b",
+      question: "Use staging?",
+      explicit: true,
+    } as const;
+    // Tapped "Something else" on A -> started dictation -> tapped "Send a message instead".
+    expect(
+      nukoResolveDictationBinding({
+        captured: boundToA,
+        currentChoice: undefined,
+        currentOnStart: { kind: "message" },
+      }),
+    ).toEqual({ kind: "message" });
+    // Same, then navigated away before transcription finished.
+    expect(
+      nukoResolveDictationBinding({
+        captured: boundToA,
+        currentChoice: undefined,
+        currentOnStart: undefined,
+      }),
+    ).toEqual({ kind: "message" });
+    // Still targeting A when transcription finishes.
+    expect(
+      nukoResolveDictationBinding({
+        captured: boundToA,
+        currentChoice: { kind: "card", questionId: "a" },
+        currentOnStart: boundToA,
+      }),
+    ).toEqual(boundToA);
+    // Started in plain mode, then explicitly picked B during dictation.
+    expect(
+      nukoResolveDictationBinding({
+        captured: { kind: "message" },
+        currentChoice: { kind: "card", questionId: "b" },
+        currentOnStart: boundToB,
+      }),
+    ).toEqual(boundToB);
   });
 
   it("reports delivery state and filters unanchored composer cards", () => {

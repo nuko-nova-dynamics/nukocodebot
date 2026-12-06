@@ -1,5 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import {
   NUKO_BOT_CHAT_WS_METHODS,
   type NukoBotChatState,
@@ -142,6 +143,7 @@ async function openBotChat(name: string, initial: ReadonlyArray<NukoBotQuestion>
   await router.load();
   const screen = await render(<AppRoot router={router} />, { router: false });
   const dispose = async () => {
+    clearNukoAnswerChoice(scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, bot.id)));
     useComposerDraftStore.getState().clearComposerContent(scopeThreadRef(ENVIRONMENT_ID, bot.id));
     await screen[Symbol.asyncDispose]();
     answerHandler[Symbol.dispose]();
@@ -176,13 +178,130 @@ async function openBotChat(name: string, initial: ReadonlyArray<NukoBotQuestion>
 }
 
 describe("Bot question card draft targeting on web", () => {
+  it("sends a plain message as a plain message while a card is open and leaves the card answerable", async () => {
+    const openCard = question("card-292", "Close #292?", "2026-12-04T02:00:00.000Z", {
+      unanchored: true,
+    });
+    await using ctx = await openBotChat("bot-plain-message-open-card", [openCard]);
+
+    await expect.element(page.getByText("Close #292?")).toBeVisible();
+    await expect.element(page.getByText("Answering: Close #292?")).not.toBeInTheDocument();
+
+    await userEvent.click(ctx.editor);
+    await userEvent.type(ctx.editor, "What is it with the catchup - did we catch up or no");
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(1),
+    );
+    expect(ctx.answers).toEqual([]);
+
+    // The card stayed open and its options still work later.
+    await userEvent.click(page.getByRole("button", { name: "Yes" }));
+    await vi.waitFor(() =>
+      expect(ctx.answers).toEqual([
+        expect.objectContaining({
+          questionId: "card-292",
+          answer: { option: 0 },
+        }),
+      ]),
+    );
+  });
+
+  it("answers via Something else and clears the target so a follow-up message stays plain while another card is open", async () => {
+    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z", {
+      unanchored: true,
+    });
+    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z", {
+      unanchored: true,
+    });
+    await using ctx = await openBotChat("bot-something-else-then-plain", [cardB, cardA]);
+
+    const cardAContainer = page.elementLocator(
+      ctx.screen.container.querySelector('[data-nuko-question-card="card-a"]')!,
+    );
+    await userEvent.click(cardAContainer.getByRole("button", { name: "Something else" }));
+    await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
+    await expect.element(page.getByText("Type your answer", { exact: true })).toBeVisible();
+    await userEvent.type(ctx.editor, "Only after the release.");
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+
+    await vi.waitFor(() =>
+      expect(ctx.answers).toEqual([
+        expect.objectContaining({
+          questionId: "card-a",
+          answer: { text: "Only after the release." },
+        }),
+      ]),
+    );
+    ctx.feed.push([
+      cardB,
+      {
+        ...cardA,
+        status: "answered",
+        answer: { text: "Only after the release." },
+        answeredAt: "2026-12-04T02:01:00.000Z",
+        delivery: "delivered",
+      },
+    ]);
+
+    // Answering card A must not auto-target card B; the next message goes out as a plain message.
+    await expect.element(page.getByText("Answering: Ship tonight?")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
+    await userEvent.click(ctx.editor);
+    await userEvent.type(ctx.editor, "What is the bridge");
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(1),
+    );
+    expect(ctx.answers).toHaveLength(1);
+    await expect.element(page.getByText("Use staging?")).toBeVisible();
+  });
+
+  it("clears the card choice after an ordinary send so the next plain message does not answer the open card", async () => {
+    const openCard = question("card-open", "Close #292?", "2026-12-04T02:00:00.000Z", {
+      unanchored: true,
+    });
+    await using ctx = await openBotChat("bot-ordinary-send-clears-choice", [openCard]);
+
+    await userEvent.click(page.getByRole("button", { name: "Something else" }));
+    await expect.element(page.getByText("Answering: Close #292?")).toBeVisible();
+
+    // Sending a slash command sends an ordinary message while leaving the card open.
+    await userEvent.type(ctx.editor, "/status");
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(1),
+    );
+    expect(ctx.answers).toEqual([]);
+
+    // The earlier card choice must not survive onto the next plain draft.
+    await expect.element(page.getByText("Answering: Close #292?")).not.toBeInTheDocument();
+    await userEvent.click(ctx.editor);
+    await userEvent.type(ctx.editor, "What is the bridge");
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(2),
+    );
+    expect(ctx.answers).toEqual([]);
+  });
+
   it("holds a draft when its card is answered elsewhere instead of switching the bar to card B while sending a message", async () => {
-    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
-    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z", {
+      unanchored: true,
+    });
+    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z", {
+      unanchored: true,
+    });
     await using ctx = await openBotChat("bot-remote-answer-next", [cardB, cardA]);
 
+    const cardAContainer = page.elementLocator(
+      ctx.screen.container.querySelector('[data-nuko-question-card="card-a"]')!,
+    );
+    await userEvent.click(cardAContainer.getByRole("button", { name: "Something else" }));
     await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
-    await userEvent.click(ctx.editor);
+    await expect.element(page.getByText("Type your answer", { exact: true })).toBeVisible();
     await userEvent.type(ctx.editor, "Only after the release.");
 
     // Another device answers card A while card B still waits.
@@ -231,16 +350,24 @@ describe("Bot question card draft targeting on web", () => {
   // while the box was empty and never binding to B on its own.
   it("restores card A's binding on undo after A closed elsewhere, holding Send instead of binding to B", async () => {
     const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
-    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
-    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z", {
+      unanchored: true,
+    });
+    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z", {
+      unanchored: true,
+    });
     await using ctx = await openBotChat("bot-undo-after-close", [cardB, cardA]);
 
+    const cardAContainer = page.elementLocator(
+      ctx.screen.container.querySelector('[data-nuko-question-card="card-a"]')!,
+    );
+    await userEvent.click(cardAContainer.getByRole("button", { name: "Something else" }));
     await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
-    await userEvent.click(ctx.editor);
+    await expect.element(page.getByText("Type your answer", { exact: true })).toBeVisible();
     await userEvent.type(ctx.editor, "Only after the release.");
     await userEvent.keyboard(`{${mod}>}a{/${mod}}{Backspace}`);
 
-    // Another device answers card A while the composer is empty; bar moves to card B.
+    // Another device answers card A while the composer is empty; bar clears instead of moving to B.
     ctx.feed.push([
       cardB,
       {
@@ -251,7 +378,8 @@ describe("Bot question card draft targeting on web", () => {
         delivery: "delivered",
       },
     ]);
-    await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
+    await expect.element(page.getByText("Answering: Ship tonight?")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
 
     // Undo restores A's deleted words with A's binding -> "Already answered: Ship tonight?" and
     // Send held, never binding to card B or sending an ordinary message unasked.
@@ -286,16 +414,25 @@ describe("Bot question card draft targeting on web", () => {
         writePromptStashStorageForTest("");
       },
     };
-    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z");
-    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z");
+    const cardB = question("card-b", "Use staging?", "2026-12-04T01:00:00.000Z", {
+      unanchored: true,
+    });
+    const cardA = question("card-a", "Ship tonight?", "2026-12-04T02:00:00.000Z", {
+      unanchored: true,
+    });
     await using ctx = await openBotChat("bot-stash-restore", [cardB, cardA]);
 
+    const cardAContainer = page.elementLocator(
+      ctx.screen.container.querySelector('[data-nuko-question-card="card-a"]')!,
+    );
+    await userEvent.click(cardAContainer.getByRole("button", { name: "Something else" }));
     await expect.element(page.getByText("Answering: Ship tonight?")).toBeVisible();
-    await userEvent.click(ctx.editor);
+    await expect.element(page.getByText("Type your answer", { exact: true })).toBeVisible();
     await userEvent.type(ctx.editor, "Only after the release.");
 
     await userEvent.keyboard(`{${mod}>}s{/${mod}}`);
     await vi.waitFor(() => expect(usePromptStashStore.getState().entries).toHaveLength(1));
+    await expect.element(page.getByText("Answering: Ship tonight?")).not.toBeInTheDocument();
 
     ctx.feed.push([
       cardB,
@@ -307,7 +444,7 @@ describe("Bot question card draft targeting on web", () => {
         delivery: "delivered",
       },
     ]);
-    await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
+    await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
 
     await userEvent.click(page.getByRole("button", { name: /Open stash/ }));
     await userEvent.click(
@@ -318,9 +455,13 @@ describe("Bot question card draft targeting on web", () => {
     await userEvent.click(ctx.editor);
     await userEvent.keyboard(`{${mod}>}s{/${mod}}`);
     await vi.waitFor(() => expect(usePromptStashStore.getState().entries).toHaveLength(1));
-    await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
+    await expect.element(page.getByText("Answering: Use staging?")).not.toBeInTheDocument();
 
-    await userEvent.click(ctx.editor);
+    const cardBContainer = page.elementLocator(
+      ctx.screen.container.querySelector('[data-nuko-question-card="card-b"]')!,
+    );
+    await userEvent.click(cardBContainer.getByRole("button", { name: "Something else" }));
+    await expect.element(page.getByText("Answering: Use staging?")).toBeVisible();
     await userEvent.type(ctx.editor, "Yes use staging.");
     await userEvent.click(page.getByRole("button", { name: /Open stash/ }));
     await userEvent.click(

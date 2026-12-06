@@ -26,7 +26,11 @@ import {
   hasProviderUsageLimits,
   isUsageLimitsCommand,
 } from "@t3tools/shared/usageLimits";
-import type { NukoDraftAnswerBinding } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import { getNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
+import {
+  nukoResolveDictationBinding,
+  type NukoDraftAnswerBinding,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
@@ -472,12 +476,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     readDraftMessage: () => getComposerDraftSnapshot(composerDraftKey).text,
     selection: composerMenu.selection,
     hidden: props.hidden,
-    onChangeDraftMessage: (text) =>
-      props.nukoAnswerOnStart === undefined
-        ? setComposerDraftText(composerDraftKey, text)
-        : setComposerDraftText(composerDraftKey, text, {
-            nukoAnswerOnStart: props.nukoAnswerOnStart,
-          }),
+    onChangeDraftMessage: (text) => {
+      const binding = nukoResolveDictationBinding({
+        captured: props.nukoAnswerOnStart,
+        currentChoice: getNukoAnswerChoice(composerDraftKey),
+        currentOnStart: undefined,
+      });
+      if (binding === undefined) setComposerDraftText(composerDraftKey, text);
+      else setComposerDraftText(composerDraftKey, text, { nukoAnswerOnStart: binding });
+    },
     onChangeSelection: composerMenu.onSelectionChange,
   });
   const isSubmissionLocked =

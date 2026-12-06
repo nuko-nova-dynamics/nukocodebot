@@ -13,7 +13,6 @@ import {
   nukoComposerAnswerState,
   nukoComposerQuestions,
   nukoDraftCanAnswerByText,
-  nukoOpenQuestionIds,
   nukoOptionLetter,
   nukoQuestionCardView,
   nukoQuestionTicks,
@@ -59,6 +58,7 @@ import {
 } from "./composerCardsLayout";
 
 import {
+  clearNukoAnswerChoice,
   getNukoAnswerChoice,
   setNukoAnswerChoice,
   subscribeNukoAnswerChoice,
@@ -181,7 +181,7 @@ function QuestionCard(props: {
   readonly multiSelect: boolean;
 }) {
   const gt = useGT();
-  // "Something else" puts the caret in the message box, where typed words answer the newest card.
+  // "Something else" puts the caret in the message box so typed words answer this card.
   const composer = useNukoComposerQuoteTarget(
     scopedThreadKey(props.environmentId, props.botThreadId),
   );
@@ -226,7 +226,13 @@ function QuestionCard(props: {
     })
       .then((result) => {
         const accepted = result._tag === "Success" && result.value.accepted;
-        if (accepted) nukoQuestionTicks.clear(props.questionId);
+        if (accepted) {
+          nukoQuestionTicks.clear(props.questionId);
+          clearNukoAnswerChoice(
+            scopedThreadKey(props.environmentId, props.botThreadId),
+            props.questionId,
+          );
+        }
         void Haptics.notificationAsync(
           accepted
             ? Haptics.NotificationFeedbackType.Success
@@ -299,6 +305,7 @@ function QuestionCard(props: {
                     kind: "question",
                     questionId: props.questionId,
                     question: props.question,
+                    explicit: true,
                   });
                   // The tap's own end can take focus back; focus on the next frame, after it.
                   requestAnimationFrame(() => composer.editorRef.current?.focus());
@@ -501,7 +508,7 @@ export type NukoAnswerTarget =
       readonly kind: "answering";
       readonly questionId: string;
       readonly question: string;
-      /** Typed words go out as an ordinary message until a card not open now arrives. */
+      /** Typed words go out as an ordinary message instead of answering this card. */
       readonly sendAsMessage: () => void;
     }
   | {
@@ -538,7 +545,7 @@ export function useNukoAnswerTarget(
   });
   if (resolved.kind === "none") return null;
   const sendAsMessage = () => {
-    setChoice(key, { kind: "detached", openIds: nukoOpenQuestionIds(state?.questions) });
+    clearNukoAnswerChoice(key);
     setComposerDraftNukoAnswer(key, { kind: "message" });
   };
   if (resolved.kind === "loading") {
@@ -575,6 +582,7 @@ export function useNukoAnswerTarget(
               kind: "question",
               questionId: next.questionId,
               question: next.question,
+              explicit: true,
             });
           },
   };
@@ -694,7 +702,7 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
       })
     )
       return false;
-    if (draft.nukoAnswer?.kind !== "question") return false;
+    if (draft.nukoAnswer?.kind !== "question" || draft.nukoAnswer.explicit !== true) return false;
     // Stale closure guard: never answer a different card or silently fall through to a message.
     if (draft.nukoAnswer.questionId !== questionId) return true;
     const result = await answer({
@@ -708,6 +716,7 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
     });
     if (result._tag !== "Success" || !result.value.accepted) return true;
     nukoQuestionTicks.clear(questionId);
+    clearNukoAnswerChoice(draftKey, questionId);
     const now = getComposerDraftSnapshot(draftKey);
     if (
       now.text === draft.text &&

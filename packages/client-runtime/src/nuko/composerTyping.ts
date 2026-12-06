@@ -17,7 +17,7 @@ export function nukoOnComposerTyping(listener: Listener): () => void {
   };
 }
 
-// Per Bot chat: pre-typing choice for an empty composer (picked Something else, or detached).
+// Per Bot chat: explicit pre-typing choice for an empty composer (picked "Something else" or "Answer next").
 const choices = new Map<string, NukoAnswerChoice>();
 const choiceListeners = new Set<() => void>();
 
@@ -33,5 +33,13 @@ export const getNukoAnswerChoice = (key: string | null): NukoAnswerChoice | unde
 
 export function setNukoAnswerChoice(key: string, choice: NukoAnswerChoice) {
   choices.set(key, choice);
+  for (const listener of choiceListeners) listener();
+}
+
+export function clearNukoAnswerChoice(key: string, questionId?: string) {
+  const existing = choices.get(key);
+  if (existing === undefined) return;
+  if (questionId !== undefined && existing.questionId !== questionId) return;
+  choices.delete(key);
   for (const listener of choiceListeners) listener();
 }

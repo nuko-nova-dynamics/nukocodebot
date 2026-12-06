@@ -450,3 +450,39 @@ it.live("hands a fresh session a settled card answer beyond the 50-run window (#
     },
   ),
 );
+
+it.live(
+  "an ordinary plain message dispatched while a card is open leaves the card open and answerable later",
+  () =>
+    oneServer((server, provider) =>
+      Effect.gen(function* () {
+        const questionId = yield* server.ask(question);
+        // Dispatch a real ordinary user message on the Bot's thread while the card is open.
+        yield* server.startTurn("What is the bridge");
+        yield* server.finishTurn;
+        yield* server.look;
+        // The Bot receives the plain message unquoted, and the card stays open.
+        assert.isTrue(
+          provider.received.some(
+            (text) =>
+              (text === "What is the bridge" || text.startsWith("What is the bridge\n\n")) &&
+              !text.includes(`> ${question}`),
+          ),
+        );
+        assert.strictEqual((yield* server.card(questionId)).status, "open");
+        assert.isNull((yield* server.card(questionId)).answer);
+        assert.strictEqual(yield* server.needsYou, 1);
+        // Explicitly answering the card afterward still delivers its quoted answer.
+        yield* server.until(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          server.answer(questionId, { option: 0 }).pipe(Effect.asVoid),
+        );
+        yield* server.finishTurn;
+        yield* server.look;
+        assert.strictEqual((yield* server.card(questionId)).status, "answered");
+        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
+        assert.strictEqual(yield* server.needsYou, 0);
+        assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
+      }),
+    ),
+);

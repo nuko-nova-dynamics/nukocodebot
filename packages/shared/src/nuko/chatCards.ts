@@ -54,21 +54,48 @@ export function nukoKeyedLines(side: string, lines: ReadonlyArray<string>) {
 }
 
 /**
- * Which card an empty composer will target. `card`: the one whose Something else Julio picked,
- * while it is open. `detached`: he chose to send a message instead, until a card that was not open
- * then arrives. Once text is in the composer, `NukoDraftAnswerBinding` owns the draft instead.
+ * Which card an empty composer will target: only the one whose "Something else" (or "Answer next")
+ * Julio explicitly picked, while it is open. Once text is in the composer, `NukoDraftAnswerBinding`
+ * owns the draft instead.
  */
-export type NukoAnswerChoice =
-  | { readonly kind: "card"; readonly questionId: string }
-  | { readonly kind: "detached"; readonly openIds: ReadonlyArray<string> };
+export type NukoAnswerChoice = { readonly kind: "card"; readonly questionId: string };
 
 /**
  * Persisted card binding for a non-empty composer draft: either a specific `question` (keeping
  * its text in case live state has not loaded or rolled past it) or an ordinary `message`.
+ * `explicit: true` distinguishes bindings created after opt-in card targeting from legacy
+ * auto-bound drafts persisted by older builds.
  */
 export type NukoDraftAnswerBinding =
-  | { readonly kind: "question"; readonly questionId: string; readonly question: string }
+  | {
+      readonly kind: "question";
+      readonly questionId: string;
+      readonly question: string;
+      readonly explicit: true;
+    }
   | { readonly kind: "message" };
+
+/** Legacy persisted shape before opt-in targeting, which may lack `explicit: true`. */
+export type NukoPersistedDraftAnswerBinding =
+  | {
+      readonly kind: "question";
+      readonly questionId: string;
+      readonly question: string;
+      readonly explicit?: true | undefined;
+    }
+  | { readonly kind: "message" };
+
+/**
+ * Accepts only explicit question bindings or ordinary message bindings; drops legacy pre-opt-in
+ * `question` bindings whose intent is unknown while leaving the draft's text intact.
+ */
+export function nukoNormalizeDraftAnswerBinding(
+  binding: NukoPersistedDraftAnswerBinding | null | undefined,
+): NukoDraftAnswerBinding | null {
+  if (binding == null) return null;
+  if (binding.kind === "message") return binding;
+  return binding.explicit === true ? (binding as NukoDraftAnswerBinding) : null;
+}
 
 /** Narrow draft summary for card targeting so typing does not re-render whole chat screens. */
 export interface NukoDraftAnswerMeta {
@@ -162,7 +189,7 @@ export function nukoComposerAnswerState(input: {
       : { kind: "answering", questionId: target.questionId, question: target.question };
   }
   if (meta.isSlash) return { kind: "none" };
-  const binding = input.binding;
+  const binding = nukoNormalizeDraftAnswerBinding(input.binding);
   if (binding?.kind !== "question") return { kind: "none" };
   // Older server without question cards: do not advertise a card that cannot be answered.
   if (input.questions === null) return { kind: "none" };
@@ -179,7 +206,7 @@ export function nukoComposerAnswerState(input: {
       : { kind: "none" };
   }
   // Keep holding a closed card's draft even if attachments or length were added before deciding.
-  const nextOpen = canAnswerByText ? nukoAnswerTarget(input.questions, undefined) : null;
+  const nextOpen = canAnswerByText ? newestOpenQuestion(input.questions) : null;
   return {
     kind: "answered",
     questionId: binding.questionId,
@@ -194,35 +221,57 @@ export function nukoAnswerOnDraftStart(
   state: NukoComposerAnswerState | null,
 ): NukoDraftAnswerBinding {
   return state?.kind === "answering"
-    ? { kind: "question", questionId: state.questionId, question: state.question }
+    ? {
+        kind: "question",
+        questionId: state.questionId,
+        question: state.question,
+        explicit: true,
+      }
     : { kind: "message" };
 }
 
-/** The cards open now, for a choice to remember. */
-export const nukoOpenQuestionIds = (questions: ReadonlyArray<NukoBotQuestion> | undefined) =>
-  (questions ?? []).flatMap((question) =>
-    question.status === "open" ? [question.questionId] : [],
-  );
+/**
+ * Resolves the draft binding when dictation finishes: honors any explicit choice made since
+ * recording started ("Send a message instead" or picking another card) instead of re-attaching
+ * a card captured when recording began.
+ */
+export function nukoResolveDictationBinding(input: {
+  readonly captured: NukoDraftAnswerBinding | undefined;
+  readonly currentChoice: NukoAnswerChoice | undefined;
+  readonly currentOnStart: NukoDraftAnswerBinding | undefined;
+}): NukoDraftAnswerBinding | undefined {
+  const { captured, currentChoice, currentOnStart } = input;
+  if (captured?.kind === "question") {
+    return currentChoice?.questionId === captured.questionId
+      ? captured
+      : (currentOnStart ?? { kind: "message" });
+  }
+  return currentOnStart ?? captured;
+}
 
-/** The card typed words answer: the one Julio picked, else the newest open one; null for none. */
+/** The newest open card, or null if none are open. */
+function newestOpenQuestion(
+  questions: ReadonlyArray<NukoBotQuestion> | undefined,
+): NukoBotQuestion | null {
+  let newest: NukoBotQuestion | null = null;
+  for (const question of questions ?? []) {
+    if (question.status !== "open") continue;
+    if (newest === null || question.createdAt > newest.createdAt) newest = question;
+  }
+  return newest;
+}
+
+/** The card typed words answer: only the open card Julio explicitly picked, or null for a plain message. */
 export function nukoAnswerTarget(
   questions: ReadonlyArray<NukoBotQuestion> | undefined,
   choice: NukoAnswerChoice | undefined,
 ): NukoBotQuestion | null {
-  let open = (questions ?? []).filter((question) => question.status === "open");
-  if (choice?.kind === "card") {
-    const picked = open.find((question) => question.questionId === choice.questionId);
-    if (picked !== undefined) return picked;
-  }
-  if (choice?.kind === "detached") {
-    const before = new Set(choice.openIds);
-    open = open.filter((question) => !before.has(question.questionId));
-  }
-  let newest: NukoBotQuestion | null = null;
-  for (const question of open) {
-    if (newest === null || question.createdAt > newest.createdAt) newest = question;
-  }
-  return newest;
+  if (choice?.kind !== "card") return null;
+  return (
+    (questions ?? []).find(
+      (question) => question.status === "open" && question.questionId === choice.questionId,
+    ) ?? null
+  );
 }
 
 /** An option's letter on a question card: A, B, C and on. */

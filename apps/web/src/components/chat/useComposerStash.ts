@@ -1,6 +1,8 @@
 import { msg, plural, part } from "gt-react";
 import { m } from "~/i18n/messages";
 import type { ChatComposerProps } from "./ChatComposer";
+import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
+import { nukoNormalizeDraftAnswerBinding } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import {
   type ComposerContextRecord,
   type EnvironmentId,
@@ -308,7 +310,7 @@ export function useComposerStash(input: {
     const currentKey = composerTargetKey(composerDraftTarget);
     const sameThreadBinding =
       entry.nukoAnswer !== undefined && entry.nukoAnswerThreadKey === currentKey
-        ? entry.nukoAnswer
+        ? nukoNormalizeDraftAnswerBinding(entry.nukoAnswer)
         : null;
     const currentPrompt = promptRef.current;
     const hadText = currentPrompt.trim().length > 0;
@@ -336,6 +338,7 @@ export function useComposerStash(input: {
           sameThreadBinding.questionId === existingBinding.questionId
         )
       ) {
+        clearNukoAnswerChoice(currentKey, existingBinding.questionId);
         useComposerDraftStore.getState().setNukoAnswer(composerDraftTarget, { kind: "message" });
       }
       setComposerCursor(collapseExpandedComposerCursor(nextPrompt, nextPrompt.length));
@@ -795,6 +798,7 @@ export function useComposerStash(input: {
           removeComposerDraftPreviewAnnotation(stashTarget, annotation.id);
         }
         setComposerDraftPrompt(stashTarget, "");
+        clearNukoAnswerChoice(composerTargetKey(stashTarget));
         for (const image of images) {
           releaseAttachmentUpload(image.id);
         }

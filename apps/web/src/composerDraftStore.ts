@@ -103,8 +103,10 @@ import {
   toComposerContextId,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
+import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 import {
   nukoNextDraftAnswerBinding,
+  nukoNormalizeDraftAnswerBinding,
   type NukoDraftAnswerBinding,
 } from "@t3tools/shared/nuko/chatCards";
 import { UnifiedSettings } from "@t3tools/contracts/settings";
@@ -345,6 +347,7 @@ export const PersistedNukoDraftAnswerBinding = Schema.Union([
     kind: Schema.Literal("question"),
     questionId: Schema.String,
     question: Schema.String,
+    explicit: Schema.optionalKey(Schema.Literal(true)),
   }),
   Schema.Struct({
     kind: Schema.Literal("message"),
@@ -2227,7 +2230,7 @@ function normalizePersistedDraftsByThreadId(
       : [];
     const replyTo = isResponseContextRecord(draftCandidate.replyTo) ? draftCandidate.replyTo : null;
     const nukoAnswer = isPersistedNukoDraftAnswerBinding(draftCandidate.nukoAnswer)
-      ? draftCandidate.nukoAnswer
+      ? nukoNormalizeDraftAnswerBinding(draftCandidate.nukoAnswer)
       : null;
     const legacyElements =
       "elementContexts" in draftValue && Array.isArray(draftValue.elementContexts)
@@ -2828,7 +2831,9 @@ function toHydratedThreadDraft(
     environmentContexts: persistedDraft.environmentContexts?.map((record) => ({ ...record })) ?? [],
     replyTo: persistedDraft.replyTo ?? null,
     nukoAnswer:
-      persistedDraft.prompt.trim().length > 0 ? (persistedDraft.nukoAnswer ?? null) : null,
+      persistedDraft.prompt.trim().length > 0
+        ? nukoNormalizeDraftAnswerBinding(persistedDraft.nukoAnswer)
+        : null,
     modelSelectionByProvider,
     activeProvider,
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
@@ -4609,6 +4614,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           if (threadKey.length === 0) {
             return;
           }
+          clearNukoAnswerChoice(threadKey);
           set((state) => {
             const current = state.draftsByThreadKey[threadKey];
             if (!current) {

@@ -130,8 +130,18 @@ import { ComposerEditor } from "./ComposerEditor";
 it("restores card A's binding on Android native undo (and redo) and never matches pasted identical text", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const draftKey = "environment:bot-android-undo";
-  const cardA = { kind: "question", questionId: "card-a", question: "Ship tonight?" } as const;
-  const cardB = { kind: "question", questionId: "card-b", question: "Use staging?" } as const;
+  const cardA = {
+    kind: "question",
+    questionId: "card-a",
+    question: "Ship tonight?",
+    explicit: true,
+  } as const;
+  const cardB = {
+    kind: "question",
+    questionId: "card-b",
+    question: "Use staging?",
+    explicit: true,
+  } as const;
   let activeCard: typeof cardA | typeof cardB = cardA;
 
   function BotComposer() {

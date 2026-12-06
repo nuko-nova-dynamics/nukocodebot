@@ -282,8 +282,18 @@ it("sends the autocorrection the Send tap accepted, and its late event cannot re
 it("restores short card bindings only on native iOS undo and binds pasted identical text to the active card", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const draftKey = "environment:bot-ios-undo";
-  const cardA = { kind: "question", questionId: "card-a", question: "Ship tonight?" } as const;
-  const cardB = { kind: "question", questionId: "card-b", question: "Use staging?" } as const;
+  const cardA = {
+    kind: "question",
+    questionId: "card-a",
+    question: "Ship tonight?",
+    explicit: true,
+  } as const;
+  const cardB = {
+    kind: "question",
+    questionId: "card-b",
+    question: "Use staging?",
+    explicit: true,
+  } as const;
   let activeCard: typeof cardA | typeof cardB = cardA;
 
   function BotComposer() {

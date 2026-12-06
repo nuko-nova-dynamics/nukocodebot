@@ -98,10 +98,16 @@ import {
   replaceTextRange,
 } from "../../composer-logic";
 import { DEFAULT_COMPOSER_PLACEHOLDER } from "../../composerPlaceholder";
-import type { NukoDraftAnswerBinding } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import {
+  nukoResolveDictationBinding,
+  type NukoDraftAnswerBinding,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { nukoBotComposerPlaceholder } from "~/nuko/botUi/NukoBotChat"; // nuko:
 import { nukoQuestionPlaceholder } from "~/nuko/botUi/NukoQuestionCard"; // nuko:
-import { nukoNotifyComposerTyping } from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
+import {
+  getNukoAnswerChoice,
+  nukoNotifyComposerTyping,
+} from "@t3tools/client-runtime/nuko/composer-typing"; // nuko:
 import { deriveComposerSendState, getAntigravitySendBlockReason } from "../ChatView.logic";
 import { threadHasStarted } from "../../lib/chatThreadActions";
 import {
@@ -2117,7 +2123,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             const captured = dictationNukoAnswerByOwner.get(speechOwnerKey);
             dictationNukoAnswerByOwner.delete(speechOwnerKey);
             const live = resolveLiveComposerDraftTarget(composerDraftTarget);
-            if (live !== null) setComposerDraftPrompt(live, text, captured ?? nukoAnswerOnStart);
+            if (live !== null) {
+              const binding = nukoResolveDictationBinding({
+                captured,
+                currentChoice: getNukoAnswerChoice(composerTargetKey(live)),
+                currentOnStart: undefined,
+              });
+              setComposerDraftPrompt(live, text, binding);
+            }
           },
           // The route, not the draft target: a queued-message edit has a draft id but no route.
           open: () =>
@@ -2145,10 +2158,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const captured = dictationNukoAnswerByOwner.get(speechOwnerKey);
       dictationNukoAnswerByOwner.delete(speechOwnerKey);
       const snapshot = readComposerSnapshot();
+      const binding = nukoResolveDictationBinding({
+        captured,
+        currentChoice: getNukoAnswerChoice(speechOwnerKey),
+        currentOnStart: nukoAnswerOnStart,
+      });
       const applied = applyPromptReplacement(0, snapshot.value.length, text, {
         expectedText: snapshot.value,
         focusEditorAfterReplace: false,
-        nukoAnswerOnStart: captured ?? nukoAnswerOnStart,
+        nukoAnswerOnStart: binding,
       });
       if (!applied) return;
       const cursor = collapseExpandedComposerCursor(text, selection.start, isLiteralPendingAnswer);

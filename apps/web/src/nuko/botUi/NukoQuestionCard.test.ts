@@ -10,8 +10,18 @@ import { nukoDetachedSendAsAnswer, nukoSendAsAnswer } from "./NukoQuestionCard";
 const environmentId = EnvironmentId.make("env-qcards-unit");
 const threadId = ThreadId.make("bot-qcards-unit");
 const draftTarget = scopeThreadRef(environmentId, threadId);
-const bindingA = { kind: "question" as const, questionId: "card-a", question: "Ship tonight?" };
-const bindingB = { kind: "question" as const, questionId: "card-b", question: "Use staging?" };
+const bindingA = {
+  kind: "question" as const,
+  questionId: "card-a",
+  question: "Ship tonight?",
+  explicit: true as const,
+};
+const bindingB = {
+  kind: "question" as const,
+  questionId: "card-b",
+  question: "Use staging?",
+  explicit: true as const,
+};
 
 afterEach(() => {
   useComposerDraftStore.getState().clearComposerContent(draftTarget);
@@ -198,6 +208,50 @@ describe("sending the composer's words while a card waits", () => {
         prompt: "Only after the release.!",
         nukoAnswer: bindingA,
       });
+
+      // Clearing composer content (e.g. after an ordinary send) clears any pre-typing card choice.
+      const typing = await import("@t3tools/client-runtime/nuko/composer-typing");
+      typing.setNukoAnswerChoice(scopedThreadKey(draftTarget), {
+        kind: "card",
+        questionId: "card-a",
+      });
+      after.useComposerDraftStore.getState().clearComposerContent(draftTarget);
+      expect(typing.getNukoAnswerChoice(scopedThreadKey(draftTarget))).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
+  it("preserves text from legacy persisted drafts while dropping pre-opt-in question bindings", async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal("localStorage", storage);
+    vi.stubGlobal("window", new EventTarget());
+    vi.resetModules();
+    try {
+      const mod = await import("~/composerDraftStore");
+      const key = scopedThreadKey(draftTarget);
+      await storage.setItem(
+        mod.COMPOSER_DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          state: {
+            draftsByThreadKey: {
+              [key]: {
+                prompt: "What is the bridge",
+                attachments: [],
+                // Pre-opt-in build persisted a question binding without `explicit: true`.
+                nukoAnswer: { kind: "question", questionId: "card-a", question: "Ship tonight?" },
+              },
+            },
+          },
+        }),
+      );
+      vi.resetModules();
+      const reloaded = await import("~/composerDraftStore");
+      const draft = reloaded.useComposerDraftStore.getState().getComposerDraft(draftTarget);
+      expect(draft?.prompt).toBe("What is the bridge");
+      expect(draft?.nukoAnswer).toBeNull();
     } finally {
       vi.unstubAllGlobals();
       vi.resetModules();

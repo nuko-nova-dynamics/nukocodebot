@@ -45,11 +45,14 @@ import {
   replaceComposerContextReferences,
 } from "@t3tools/shared/composerContextReferences";
 import { imageMimeType } from "@t3tools/shared/image";
+import { clearNukoAnswerChoice } from "@t3tools/client-runtime/nuko/composer-typing";
 import {
   nukoDraftAnswerMeta,
   nukoNextDraftAnswerBinding,
+  nukoNormalizeDraftAnswerBinding,
   type NukoDraftAnswerBinding,
   type NukoDraftAnswerMeta,
+  type NukoPersistedDraftAnswerBinding,
 } from "@t3tools/shared/nuko/chatCards";
 import { videoMimeType } from "@t3tools/shared/video";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
@@ -610,6 +613,7 @@ const NukoDraftAnswerBindingSchema = Schema.Union([
     kind: Schema.Literal("question"),
     questionId: Schema.String,
     question: Schema.String,
+    explicit: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     kind: Schema.Literal("message"),
@@ -787,7 +791,9 @@ function normalizeDraft(draft: ComposerDraft | undefined): ComposerDraft {
   if (!draft) {
     return EMPTY_DRAFT;
   }
-  if (draft.text.trim() === "" && draft.nukoAnswer !== undefined) {
+  const normalizedAnswer =
+    draft.text.trim() === "" ? null : nukoNormalizeDraftAnswerBinding(draft.nukoAnswer);
+  if (draft.nukoAnswer !== undefined && normalizedAnswer === null) {
     const { nukoAnswer: _nukoAnswer, ...rest } = draft;
     return {
       ...rest,
@@ -800,6 +806,17 @@ function normalizeDraft(draft: ComposerDraft | undefined): ComposerDraft {
     text: draft.text,
     attachments: draft.attachments,
   };
+}
+
+function normalizePersistedDraft(
+  draft: Omit<ComposerDraft, "nukoAnswer"> & {
+    readonly nukoAnswer?: NukoPersistedDraftAnswerBinding | undefined;
+  },
+): ComposerDraft {
+  const { nukoAnswer, ...rest } = draft;
+  const normalizedAnswer =
+    draft.text.trim() === "" ? null : nukoNormalizeDraftAnswerBinding(nukoAnswer);
+  return normalizedAnswer === null ? rest : { ...rest, nukoAnswer: normalizedAnswer };
 }
 
 export function getComposerDraftSnapshot(draftKey: string): ComposerDraft {
@@ -875,8 +892,9 @@ export function decodePersistedComposerState(value: unknown): {
   return {
     drafts: Object.fromEntries(
       Object.entries(parsed.drafts)
-        .map(([key, draft]) =>
-          migrateLegacyNewTaskDraft(
+        .map(([key, rawDraft]) => {
+          const draft = normalizePersistedDraft(rawDraft);
+          return migrateLegacyNewTaskDraft(
             key,
             isNewTaskDraftKey(key) &&
               draft.modelSelection &&
@@ -888,8 +906,8 @@ export function decodePersistedComposerState(value: unknown): {
               ? { ...draft, modelSelection: undefined }
               : draft,
             now,
-          ),
-        )
+          );
+        })
         // Retain contentless drafts with import receipts to prevent re-importing native shares after restart.
         .filter(([, draft]) => !isEmptyDraft(draft) || (draft.importedShareIds?.length ?? 0) > 0)
         // Queued-edit sessions are memory-only; persisted drafts would outlive their run association and become unreachable.
@@ -905,7 +923,7 @@ export function decodePersistedComposerState(value: unknown): {
           {
             drafts: Object.fromEntries(
               Object.entries(saved.drafts).map(([key, draft]) =>
-                migrateLegacyNewTaskDraft(key, draft, now),
+                migrateLegacyNewTaskDraft(key, normalizePersistedDraft(draft), now),
               ),
             ),
             queuedMessages: saved.queuedMessages.map(decodeQueuedThreadMessage),
@@ -2162,6 +2180,7 @@ export function clearComposerDraftContent(
   },
 ): void {
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
+  clearNukoAnswerChoice(draftKey);
   markComposerDraftReset(draftKey);
   updateComposerDrafts((current) => clearComposerDraftContentState(current, draftKey, options));
   if (!options?.deferAttachmentCleanup) {
@@ -2174,6 +2193,7 @@ export function clearComposerDraft(
   options?: { readonly deferAttachmentCleanup?: boolean },
 ): void {
   abortComposerDraftOperations(draftKey);
+  clearNukoAnswerChoice(draftKey);
   markComposerDraftReset(draftKey);
   const previousAttachments = getComposerDraftSnapshot(draftKey).attachments;
   updateComposerDrafts((current) => {
