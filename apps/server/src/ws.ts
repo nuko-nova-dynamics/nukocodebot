@@ -166,6 +166,7 @@ import {
 } from "./nuko/push/rpc.ts"; // nuko:
 import {
   nukoUpdateLifecycle,
+  keepNukoUpdateTip,
   nukoUpdateTipChanges,
   withNukoUpdateCapability,
 } from "./nuko/serverUpdate.ts"; // nuko:
@@ -4628,7 +4629,7 @@ export const layerWsRpc = (
                 rpcInitialItems([
                   { version: 1 as const, type: "snapshot" as const, config: initialConfig },
                 ]),
-                nukoTip ? Stream.merge(configUpdates, nukoTip) : configUpdates, // nuko:
+                nukoTip ? keepNukoUpdateTip(Stream.merge(configUpdates, nukoTip)) : configUpdates, // nuko:
               );
               return keybindingsOverridesOnly || modelCapabilityProfiles || sparseSettings
                 ? events.pipe(
