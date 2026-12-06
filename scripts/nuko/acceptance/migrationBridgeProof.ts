@@ -126,11 +126,20 @@ const supervisor = await startSupervisor({
   deadlineMs: Date.now() + 90 * 60_000,
   removeOnStop: [],
 });
+/** Removes the run folder unless `--keep`; a failure is reported, never thrown. */
+const removeRoot = () => {
+  if (flags.keep) return console.log(`\nKept ${root}`);
+  try {
+    removeRunFolder(root, identity);
+  } catch (error) {
+    console.error(`Could not remove ${root}: ${error instanceof Error ? error.message : error}`);
+  }
+};
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
   process.on(signal, () => {
-    void supervisor.stop().then(() => {
-      // The run's finally does not run after an interrupt; clean up here.
-      if (!flags.keep) removeRunFolder(root, identity);
+    // The run's finally does not run after an interrupt; clean up here, then exit 130 regardless.
+    void supervisor.stop().finally(() => {
+      removeRoot();
       process.exit(130);
     });
   });
@@ -631,8 +640,7 @@ try {
   console.error(`Proof stopped: ${errorText(error)}`);
 } finally {
   await supervisor.stop();
-  if (flags.keep) console.log(`\nKept ${root}`);
-  else removeRunFolder(root, identity);
+  removeRoot();
 }
 console.log(passed ? "\nPASS" : "\nFAIL");
 process.exit(passed ? 0 : 1);
