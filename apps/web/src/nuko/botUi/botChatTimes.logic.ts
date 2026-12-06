@@ -1,4 +1,5 @@
 import { nukoOpensTimeGap } from "@t3tools/client-runtime/nuko/bot-chat-times";
+import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import type { MessagesTimelineRow } from "~/components/chat/MessagesTimeline.logic";
 
 export { nukoChatDayKey } from "@t3tools/client-runtime/nuko/bot-chat-times";
@@ -13,7 +14,12 @@ const opensGroup = new WeakSet<MessagesTimelineRow>();
 export function nukoMarkTimeGaps(rows: MessagesTimelineRow[]): MessagesTimelineRow[] {
   let previousAt: string | null = null;
   for (const row of rows) {
-    if (row.kind !== "message" || Number.isNaN(Date.parse(row.createdAt))) continue;
+    if (
+      row.kind !== "message" ||
+      nukoIsFoldedCardAnswerMessage(row.message) ||
+      Number.isNaN(Date.parse(row.createdAt))
+    )
+      continue;
     if (nukoOpensTimeGap(row.createdAt, previousAt)) opensGroup.add(row);
     previousAt = row.createdAt;
   }

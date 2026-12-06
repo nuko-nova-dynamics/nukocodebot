@@ -48,29 +48,40 @@ export function useIncrementalTimelineRows(
   bot: {
     readonly greeting: BotGreeting | null;
     readonly chatRunIds: ReadonlySet<string>;
+    readonly foldedQuestionIds?: ReadonlySet<string>;
   } | null,
 ): MessagesTimelineRow[] {
   // Keyed on the locale: without a GTProvider, useMessages() returns a new function every render.
   const locale = useLocale();
   const resolve = useMessages();
   const chatRunIds = bot?.chatRunIds ?? null;
+  const foldedQuestionIds = bot?.foldedQuestionIds ?? null;
   const derive = (previous: ReturnType<typeof deriveMessagesTimelineRowsWithState> | null) =>
     bot !== null
-      ? { input, rows: deriveBotTimelineRows(input, bot.greeting, bot.chatRunIds) }
+      ? {
+          input,
+          rows: deriveBotTimelineRows(input, bot.greeting, bot.chatRunIds, bot.foldedQuestionIds),
+        }
       : deriveMessagesTimelineRowsWithState(input, previous, resolve);
   const [state, setState] = useState(() => ({
     identity,
     input,
     locale,
     chatRunIds,
+    foldedQuestionIds,
     projection: derive(null),
   }));
   const reusable = state.identity === identity && state.locale === locale;
-  if (reusable && sameRowsInput(state.input, input) && sameRunIds(state.chatRunIds, chatRunIds)) {
+  if (
+    reusable &&
+    sameRowsInput(state.input, input) &&
+    sameRunIds(state.chatRunIds, chatRunIds) &&
+    sameRunIds(state.foldedQuestionIds, foldedQuestionIds)
+  ) {
     return state.projection.rows;
   }
   const projection = derive(reusable ? state.projection : null);
-  setState({ identity, input, locale, chatRunIds, projection });
+  setState({ identity, input, locale, chatRunIds, foldedQuestionIds, projection });
   return projection.rows;
 }
 

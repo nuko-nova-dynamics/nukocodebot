@@ -6,6 +6,7 @@ import type {
   TurnItemId,
 } from "@t3tools/contracts";
 import { botChatRunIds } from "@t3tools/contracts";
+import { nukoDrawnQuestionIdOfTurnItem } from "./nukoQuestionCards.ts"; // nuko:
 import * as Schema from "effect/Schema";
 
 /**
@@ -733,10 +734,20 @@ export function buildBoundedThreadProjection(input: {
   }
   const chatRuns = botChatRunIds(input.projection);
   const chatRunIds = input.projection.runs.flatMap((run) => (chatRuns.has(run.id) ? [run.id] : []));
+  const allDrawnQuestionIds = (() => {
+    if (input.projection.thread.botConfig?.enabled !== true) return [];
+    const ids = new Set<string>(input.projection.nukoFoldedQuestionIds ?? []);
+    for (const row of input.projection.visibleTurnItems) {
+      const drawn = nukoDrawnQuestionIdOfTurnItem(row.item);
+      if (drawn !== null) ids.add(drawn);
+    }
+    return [...ids].toSorted();
+  })();
   const controlProjection = {
     ...input.projection,
     // Charged with the control state, before the window takes its rows.
     nukoChatRunIds: chatRunIds,
+    ...(allDrawnQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds: allDrawnQuestionIds }),
     plans: input.projection.plans.filter(
       (plan) => plan.status === "active" || plan.id === latestTodoList?.id,
     ),
@@ -833,14 +844,27 @@ export function buildBoundedThreadProjection(input: {
   const nukoChatRunIds = chatRunIds.filter(
     (id) => windowRunIds.has(id) && !shownChatRunIds.has(id),
   );
+  // nuko: keep every drawn question id whose card fell outside the bounded window so
+  // in-window answers, pending/requeued turns, and live retries fold in lockstep with Find.
+  const nukoFoldedQuestionIds = (() => {
+    if (allDrawnQuestionIds.length === 0) return [];
+    const drawnInWindow = new Set<string>();
+    for (const row of visibleTurnItems) {
+      const drawn = nukoDrawnQuestionIdOfTurnItem(row.item);
+      if (drawn !== null) drawnInWindow.add(drawn);
+    }
+    return allDrawnQuestionIds.filter((questionId) => !drawnInWindow.has(questionId));
+  })();
+  const { nukoFoldedQuestionIds: _allFolded, ...cleanControl } = control;
   const projection = {
-    ...control,
+    ...cleanControl,
     plans,
     contextHandoffs,
     messages,
     turnItems,
     visibleTurnItems,
     ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
+    ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
   };
   return {
     projection,

@@ -19,6 +19,11 @@ import {
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  nukoIsFoldedCardAnswerMessage,
+  nukoMarkFoldedCardAnswerMessage,
+  nukoQuestionAnswerQuestionId,
+} from "@t3tools/shared/nuko/chatCards";
 import { nukoBotActionOf, type NukoBotAction } from "@t3tools/shared/nuko/chatEvent";
 
 import {
@@ -62,7 +67,12 @@ const opensTimeGroup = new Map<string, boolean>();
 function markTimeGroups(rows: ReadonlyArray<ThreadFeedEntry>) {
   let previousAt: string | null = null;
   for (const row of rows) {
-    if (row.type !== "message" || routineRuns.has(row.message)) continue;
+    if (
+      row.type !== "message" ||
+      routineRuns.has(row.message) ||
+      nukoIsFoldedCardAnswerMessage(row.message)
+    )
+      continue;
     opensTimeGroup.set(row.id, nukoOpensTimeGap(row.createdAt, previousAt));
     previousAt = row.createdAt;
   }
@@ -88,6 +98,8 @@ export interface BotFeedInput {
   readonly greeting: BotGreeting | null;
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   readonly chatRunIds?: ReadonlySet<string>;
+  /** Question ids whose drawn card lies above the loaded rows. */
+  readonly foldedQuestionIds?: ReadonlySet<string>;
 }
 
 type ActivityGroup = Extract<ThreadFeedEntry, { readonly type: "activity-group" }>;
@@ -317,7 +329,17 @@ export function createBotFeedDeriver() {
   };
 
   const sentRows = new WeakMap<SentMessageEntry, MessageEntry>();
+  const foldedCardAnswerRows = new WeakMap<MessageEntry, MessageEntry>();
   const routineRows = new Map<string, MessageEntry>();
+
+  const foldedCardAnswerRow = (entry: MessageEntry): MessageEntry => {
+    let row = foldedCardAnswerRows.get(entry);
+    if (row === undefined) {
+      row = { ...entry, message: nukoMarkFoldedCardAnswerMessage({ ...entry.message }) };
+      foldedCardAnswerRows.set(entry, row);
+    }
+    return row;
+  };
 
   /** The row for a routine's line, kept while its runs stay the same. */
   const routineRow = (line: NukoRoutineRun, prompt: MessageEntry, threadId: ThreadId) => {
@@ -418,6 +440,16 @@ export function createBotFeedDeriver() {
       }
     }
     const replies = botReplies(feed, chatInputIds);
+    // nuko: a card already displays the question, selected option(s), and any typed answer; fold
+    // its delivery user message whenever its card is drawn in this thread (in-feed or earlier).
+    const drawnQuestionIds = new Set<string>(input.foldedQuestionIds);
+    for (const entry of feed) {
+      if (entry.type !== "activity-group") continue;
+      for (const activity of entry.activities) {
+        const action = nukoBotActionOf(activity.projectedItem.item);
+        if (action?.kind === "question") drawnQuestionIds.add(action.questionId);
+      }
+    }
     const rows: ThreadFeedEntry[] = input.greeting === null ? [] : [greeting(input.greeting)];
     // nuko: each routine line by the prompt that stands for it until the rows are done.
     const routineLines = new Map<ThreadFeedEntry, NukoRoutineRun>();
@@ -425,17 +457,28 @@ export function createBotFeedDeriver() {
       if (entry.id === setupPromptId) continue;
       if (entry.type === "message") {
         const { message } = entry;
-        if (message.role === "user" && message.scheduledTaskId !== undefined) {
-          // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
-          const last = rows.at(-1);
-          const { line, merged } = nukoRoutineRunLine(
-            last === undefined ? null : (routineLines.get(last) ?? null),
-            { id: entry.id, createdAt: entry.createdAt, taskId: message.scheduledTaskId },
-          );
-          if (merged) rows.pop();
-          routineLines.set(entry, line);
-          rows.push(entry);
-          continue;
+        if (message.role === "user") {
+          if (message.scheduledTaskId !== undefined) {
+            // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
+            const last = rows.at(-1);
+            const { line, merged } = nukoRoutineRunLine(
+              last === undefined ? null : (routineLines.get(last) ?? null),
+              { id: entry.id, createdAt: entry.createdAt, taskId: message.scheduledTaskId },
+            );
+            if (merged) rows.pop();
+            routineLines.set(entry, line);
+            rows.push(entry);
+            continue;
+          }
+          const answerQuestionId = nukoQuestionAnswerQuestionId(message.id);
+          if (answerQuestionId !== null && drawnQuestionIds.has(answerQuestionId)) {
+            const item = message.projectedItem?.item;
+            const hasDivider =
+              item?.type === "user_message" &&
+              (item.modelSwitch !== undefined || item.freshContext === true);
+            if (hasDivider) rows.push(foldedCardAnswerRow(entry));
+            continue;
+          }
         }
         if (
           message.role === "assistant" &&

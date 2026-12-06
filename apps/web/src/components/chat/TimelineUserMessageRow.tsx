@@ -1,3 +1,4 @@
+import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
@@ -278,7 +279,7 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
       {modelSwitch ? (
         <ModelSwitchRow environmentId={ctx.activeThreadEnvironmentId} modelSwitch={modelSwitch} />
       ) : null}
-      <UserMessageContent row={row} />
+      {nukoIsFoldedCardAnswerMessage(row.message) ? null : <UserMessageContent row={row} />}
     </>
   );
 }

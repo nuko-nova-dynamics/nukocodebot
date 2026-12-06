@@ -7,6 +7,7 @@ import { LIVE_ACTIVITY_ROW_ID, type ThreadFeedEntry } from "../../lib/threadActi
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
+import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -89,6 +90,7 @@ export function createThreadFeedGrouping() {
       return entry?.type === "message" &&
         entry.message.role === "user" &&
         !isCompactionCommandFeedEntry(entry) &&
+        !nukoIsFoldedCardAnswerMessage(entry.message) && // nuko: divider-only folded card answer
         entry.message.id !== options.workflowOpeningMessageId
         ? entry.message
         : undefined;

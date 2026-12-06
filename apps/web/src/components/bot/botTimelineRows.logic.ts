@@ -1,4 +1,9 @@
 import { isBotChatMessage, MessageId } from "@t3tools/contracts";
+import {
+  nukoMarkFoldedCardAnswerMessage,
+  nukoQuestionAnswerQuestionId,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
+import { nukoBotActionOf } from "@t3tools/shared/nuko/chatEvent"; // nuko:
 
 import type { TimelineEntry } from "../../session-logic";
 import {
@@ -47,6 +52,8 @@ export function deriveBotTimelineRows(
   greeting: BotGreeting | null = null,
   /** `botChatRunIds` of the thread, which reach above the loaded rows. */
   knownChatRunIds: ReadonlySet<string> = EMPTY_RUN_IDS,
+  /** Question ids whose drawn card lies outside the loaded history window. */
+  knownFoldedQuestionIds: ReadonlySet<string> = EMPTY_RUN_IDS,
 ): MessagesTimelineRow[] {
   const running = input.isWorking && input.latestRun?.turnEnded !== true;
   const activeRunId = running
@@ -75,17 +82,44 @@ export function deriveBotTimelineRows(
     knownChatRunIds,
   );
   const { setupPromptId, chatRunIds } = rules;
+  // nuko: a card already displays the question, selected option(s), and any typed answer; fold
+  // its delivery user message whenever its card is drawn in this thread (in-window or earlier).
+  const drawnQuestionIds = new Set<string>(knownFoldedQuestionIds);
+  for (const entry of input.timelineEntries) {
+    const item =
+      entry.kind === "work"
+        ? entry.entry.projectedItem?.item
+        : entry.kind === "event"
+          ? entry.projectedItem.item
+          : undefined;
+    const action = item === undefined ? null : nukoBotActionOf(item);
+    if (action?.kind === "question") drawnQuestionIds.add(action.questionId);
+  }
   const rows: MessagesTimelineRow[] = greeting === null ? [] : [greetingRow(greeting)];
   for (const entry of input.timelineEntries) {
     if (entry.id === setupPromptId) continue;
-    if (
-      entry.kind === "message" &&
-      entry.message.role === "user" &&
-      entry.message.scheduledTaskId !== undefined
-    ) {
-      // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
-      nukoAddRoutineRun(rows, entry.id, entry.createdAt, entry.message.scheduledTaskId);
-      continue;
+    if (entry.kind === "message" && entry.message.role === "user") {
+      if (entry.message.scheduledTaskId !== undefined) {
+        // nuko: a routine's prompt is written for the Bot; the chat says only that it ran.
+        nukoAddRoutineRun(rows, entry.id, entry.createdAt, entry.message.scheduledTaskId);
+        continue;
+      }
+      const answerQuestionId = nukoQuestionAnswerQuestionId(entry.message.id);
+      if (answerQuestionId !== null && drawnQuestionIds.has(answerQuestionId)) {
+        const item = entry.projectedItem?.item;
+        const hasDivider =
+          item?.type === "user_message" &&
+          (item.modelSwitch !== undefined || item.freshContext === true);
+        if (!hasDivider) continue;
+        const row = botRow(entry, rules, activeRunId, input.pendingApprovalRequestIds);
+        if (row?.kind === "message") {
+          rows.push({
+            ...row,
+            message: nukoMarkFoldedCardAnswerMessage({ ...row.message }),
+          });
+        }
+        continue;
+      }
     }
     const row = botRow(entry, rules, activeRunId, input.pendingApprovalRequestIds);
     if (row !== null) rows.push(row);

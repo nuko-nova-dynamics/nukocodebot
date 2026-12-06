@@ -11,6 +11,9 @@ import {
   nukoDraftCanAnswerByText,
   nukoNextDraftAnswerBinding,
   nukoOpenQuestionIds,
+  nukoQuestionAnswerDisplayText,
+  nukoQuestionAnswerMessageId,
+  nukoQuestionAnswerQuestionId,
   nukoQuestionCardView,
   nukoQuestionTicks,
   nukoTypedAnswer,
@@ -239,5 +242,55 @@ describe("Nuko chat cards", () => {
     expect(nukoQuestionTicks.snapshot()).toEqual({ fresh: [1], saved: [0, 3] });
     nukoQuestionTicks.clear("fresh");
     nukoQuestionTicks.clear("saved");
+  });
+
+  it("parses question ids and compact display text from card-answer messages", () => {
+    expect(nukoQuestionAnswerQuestionId(nukoQuestionAnswerMessageId("q-1", 0))).toBe("q-1");
+    expect(nukoQuestionAnswerQuestionId(nukoQuestionAnswerMessageId("q-1", 2))).toBe("q-1");
+    expect(nukoQuestionAnswerQuestionId("nuko-question-answer:")).toBeNull();
+    expect(nukoQuestionAnswerQuestionId("message:regular")).toBeNull();
+
+    const singleCard = card("q-1", "2026-12-03T10:00:00.000Z", {
+      options: [
+        { label: "API token on each" },
+        { label: "Full sign-in on each", detail: "Run instabox login on both" },
+      ],
+      status: "answered",
+      answer: { option: 1 },
+      picked: [1],
+      delivery: "sent",
+    });
+    expect(
+      nukoQuestionAnswerDisplayText(
+        "> Instabox: buypower and hopper can't reach Pro.\n>\n> B. Full sign-in on each\n> Run instabox login on both\n\nB",
+        singleCard,
+      ),
+    ).toBe("B. Full sign-in on each");
+
+    const multiWithTrickyDetail = card("q-multi", "2026-12-03T10:00:00.000Z", {
+      multiSelect: true,
+      options: [{ label: "First", detail: "B. Not the second option" }, { label: "Second" }],
+      status: "answered",
+      answer: { text: "And the Mac app." },
+      picked: [0, 1],
+      delivery: "sent",
+    });
+    expect(
+      nukoQuestionAnswerDisplayText(
+        "> Pick any\n>\n> A. First\n> B. Not the second option\n> B. Second\n\nA, B\n\nAnd the Mac app.",
+        multiWithTrickyDetail,
+      ),
+    ).toBe("A. First, B. Second: And the Mac app.");
+
+    // Without structured card state, never copy Bot-authored lines out of the quote.
+    expect(nukoQuestionAnswerDisplayText("> Context.\n>\n> B. Apply to prod\n\nB")).toBe("B");
+    expect(
+      nukoQuestionAnswerDisplayText(
+        "> Pick any\n>\n> A. First\n> B. Not the second option\n> B. Second\n\nA, B",
+      ),
+    ).toBe("A, B");
+    expect(
+      nukoQuestionAnswerDisplayText("> Enable nightly checks?\n\nOnly on weekdays, skip weekends."),
+    ).toBe("Only on weekdays, skip weekends.");
   });
 });

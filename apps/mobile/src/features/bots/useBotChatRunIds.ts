@@ -20,3 +20,20 @@ export function useBotChatRunIds(
   );
   return new Set(key === "" ? [] : key.split("\n"));
 }
+
+/**
+ * Question ids whose drawn `t3_bot_ask` card lies outside the loaded history window. Read as a
+ * string key so streamed text leaves the set and the feed unchanged.
+ */
+export function useBotFoldedQuestionIds(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  isBot: boolean,
+): ReadonlySet<string> {
+  const key = useAtomValue(
+    environmentThreadDetails.quietThreadAtom(scopeThreadRef(environmentId, threadId)),
+    (thread) =>
+      isBot ? [...(thread?.projection.nukoFoldedQuestionIds ?? [])].sort().join("\n") : "",
+  );
+  return new Set(key === "" ? [] : key.split("\n"));
+}
