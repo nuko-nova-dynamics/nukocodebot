@@ -2,10 +2,14 @@ import { definePlugin } from "@oxlint/plugins";
 
 import maxSettingsDescriptionLength from "./rules/max-settings-description-length.ts";
 import namespaceNodeImports from "./rules/namespace-node-imports.ts";
+import noAgentActInScenarios from "./rules/no-agent-act-in-scenarios.ts";
+import noComposerBannerIconRestyle from "./rules/no-composer-banner-icon-restyle.ts";
 import noDomTestEnvironment from "./rules/no-dom-test-environment.ts";
 import noEmDashCopy from "./rules/no-em-dash-copy.ts";
 import noFrameWaitsInBrowserTests from "./rules/no-frame-waits-in-browser-tests.ts";
 import noGlobalProcessRuntime from "./rules/no-global-process-runtime.ts";
+import noGtDefaultParam from "./rules/no-gt-default-param.ts";
+import noGtReexport from "./rules/no-gt-reexport.ts";
 import noHermesUnsupportedApis from "./rules/no-hermes-unsupported-apis.ts";
 import noHooklessUseFunction from "./rules/no-hookless-use-function.ts";
 import noInlineSchemaCompile from "./rules/no-inline-schema-compile.ts";
@@ -29,6 +33,10 @@ import noRealTimeWaitInTests from "./rules/no-real-time-wait-in-tests.ts";
 import noTestInLoop from "./rules/no-test-in-loop.ts";
 import noTestTimeoutOrUnreasonedSkip from "./rules/no-test-timeout-or-unreasoned-skip.ts";
 import noRpcPermissionBypass from "./rules/no-rpc-permission-bypass.ts";
+import noServiceLayerAlias from "./rules/no-service-layer-alias.ts";
+import noSyncFsInHotPaths from "./rules/no-sync-fs-in-hot-paths.ts";
+import noTrivialLayerEffect from "./rules/no-trivial-layer-effect.ts";
+import noTrivialSchemaPredicateWrapper from "./rules/no-trivial-schema-predicate-wrapper.ts";
 import noUnscopedHas from "./rules/no-unscoped-has.ts";
 import noWallClockInTests from "./rules/no-wall-clock-in-tests.ts";
 import preferCatchTags from "./rules/prefer-catch-tags.ts";
@@ -44,10 +52,14 @@ export default definePlugin({
   rules: {
     "max-settings-description-length": maxSettingsDescriptionLength,
     "namespace-node-imports": namespaceNodeImports,
+    "no-agent-act-in-scenarios": noAgentActInScenarios,
+    "no-composer-banner-icon-restyle": noComposerBannerIconRestyle,
     "no-dom-test-environment": noDomTestEnvironment,
     "no-em-dash-copy": noEmDashCopy,
     "no-frame-waits-in-browser-tests": noFrameWaitsInBrowserTests,
     "no-global-process-runtime": noGlobalProcessRuntime,
+    "no-gt-default-param": noGtDefaultParam,
+    "no-gt-reexport": noGtReexport,
     "no-hermes-unsupported-apis": noHermesUnsupportedApis,
     "no-hookless-use-function": noHooklessUseFunction,
     "no-inline-schema-compile": noInlineSchemaCompile,
@@ -71,6 +83,10 @@ export default definePlugin({
     "no-test-in-loop": noTestInLoop,
     "no-test-timeout-or-unreasoned-skip": noTestTimeoutOrUnreasonedSkip,
     "no-rpc-permission-bypass": noRpcPermissionBypass,
+    "no-service-layer-alias": noServiceLayerAlias,
+    "no-sync-fs-in-hot-paths": noSyncFsInHotPaths,
+    "no-trivial-layer-effect": noTrivialLayerEffect,
+    "no-trivial-schema-predicate-wrapper": noTrivialSchemaPredicateWrapper,
     "no-unscoped-has": noUnscopedHas,
     "no-wall-clock-in-tests": noWallClockInTests,
     "prefer-catch-tags": preferCatchTags,
