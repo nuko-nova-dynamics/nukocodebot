@@ -11,7 +11,6 @@
 // once, so no turn can reach a model. Messages are written with `defer_start`, which records the
 // message and a preparing run without starting a provider turn. Only process groups this script
 // started are signalled.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -25,6 +24,7 @@ import {
   folderIdentity,
   freePort,
   removeRunFolder,
+  startSupervisor,
   repo as bridgeCheckout,
   sleep,
   waitFor,
@@ -101,86 +101,38 @@ const env = {
   DO_NOT_TRACK: "1",
 };
 
-/** Process groups this script started and has not seen exit; the only groups it signals. */
-const liveGroups = new Set<number>();
-const killGroup = (pid: number, signal: NodeJS.Signals) => {
-  if (!liveGroups.has(pid)) return;
-  try {
-    process.kill(-pid, signal);
-  } catch {}
-};
-process.on("exit", () => {
-  for (const pid of liveGroups) killGroup(pid, "SIGKILL");
+// Every server and subprocess runs under the acceptance supervisor (supervisor.ts). It starts
+// each group itself, signals only groups it started, and ends them all when this runner exits,
+// crashes, is killed outright, or loses its terminal, so no server outlives the run.
+const supervisor = await startSupervisor({
+  deadlineMs: Date.now() + 90 * 60_000,
+  removeOnStop: [],
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-  process.on(signal, () => {
-    for (const pid of liveGroups) killGroup(pid, "SIGKILL");
-    process.exit(130);
-  });
+  process.on(signal, () => void supervisor.stop().then(() => process.exit(130)));
 
-// A runner killed outright (SIGKILL) or crashed runs no handler above. This reaper, in its own
-// group, sees the IPC channel close and ends every group the runner registered.
-const REAPER = `
-const NodeFS = require("node:fs");
-const [root, keep] = process.argv.slice(1);
-const groups = new Set();
-process.on("message", (message) => {
-  if (message.add) groups.add(message.add);
-  if (message.remove) groups.delete(message.remove);
-});
-process.on("disconnect", () => {
-  for (const pid of groups) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {}
-  }
-  if (groups.size > 0 && keep !== "keep") NodeFS.rmSync(root, { recursive: true, force: true });
-  process.exit(0);
-});
-`;
-const reaper = NodeChildProcess.spawn(
-  process.execPath,
-  ["--eval", REAPER, root, flags.keep ? "keep" : "remove"],
-  { detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] },
-);
-reaper.unref();
-reaper.channel?.unref();
-const tellReaper = (message: { add?: number; remove?: number }) => {
-  if (reaper.connected) reaper.send(message);
-};
-
-function spawnGroup(command: string, args: Array<string>, cwd: string, outputFile: string) {
-  const output = NodeFS.openSync(outputFile, "a", 0o600);
-  const child = NodeChildProcess.spawn(command, args, {
+function spawnGroup(
+  command: string,
+  args: Array<string>,
+  cwd: string,
+  outputFile: string,
+  timeoutMs?: number,
+) {
+  return supervisor.spawn({
+    command,
+    args,
     cwd,
     env,
-    stdio: ["ignore", output, output],
-    detached: true,
+    outputFile,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
-  NodeFS.closeSync(output);
-  const pid = child.pid;
-  if (pid === undefined) throw new Error(`Could not start ${command} ${args.join(" ")}`);
-  liveGroups.add(pid);
-  tellReaper({ add: pid });
-  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
-    child.once("exit", (code, signal) => {
-      // Members can outlive the leader; end them while the group id is still ours.
-      killGroup(pid, "SIGKILL");
-      liveGroups.delete(pid);
-      tellReaper({ remove: pid });
-      resolve({ code, signal });
-    }),
-  );
-  return { pid, exit };
 }
 
 /** Runs a node script to completion in its own group and returns its output. */
 async function runNode(args: Array<string>, cwd: string, outputFile: string, timeoutMs = 120_000) {
-  const child = spawnGroup(process.execPath, args, cwd, outputFile);
-  const timer = setTimeout(() => killGroup(child.pid, "SIGKILL"), timeoutMs);
-  const { code, signal } = await child.exit;
-  clearTimeout(timer);
-  return { code, signal, output: NodeFS.readFileSync(outputFile, "utf8") };
+  const child = await spawnGroup(process.execPath, args, cwd, outputFile, timeoutMs);
+  const code = await child.exit;
+  return { code, output: NodeFS.readFileSync(outputFile, "utf8") };
 }
 
 const tail = (file: string, lines = 25) =>
@@ -199,7 +151,7 @@ async function startServer(build: Build, base: string, label: string) {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const logFile = NodePath.join(base, `${label}.log`);
-  const server = spawnGroup(
+  const server = await spawnGroup(
     process.execPath,
     [
       cliOf(build),
@@ -214,17 +166,17 @@ async function startServer(build: Build, base: string, label: string) {
     build.checkout,
     logFile,
   );
-  let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
-  void server.exit.then((result) => (exited = result));
+  let exited: { code: number | null } | undefined;
+  void server.exit.then((code) => (exited = { code }));
   const stop = async () => {
     if (exited) return { ...exited, forced: false };
-    killGroup(server.pid, "SIGTERM");
+    supervisor.signal(server.pid, "SIGTERM");
     const forced = await Promise.race([
       server.exit.then(() => false),
       sleep(30_000).then(() => true),
     ]);
-    if (forced) killGroup(server.pid, "SIGKILL");
-    return { ...(await server.exit), forced };
+    if (forced) supervisor.signal(server.pid, "SIGKILL");
+    return { code: await server.exit, forced };
   };
   try {
     await waitFor(
@@ -401,7 +353,7 @@ async function migrateWithCatchUp(base: string, through: number) {
   );
   if (result.code !== 0)
     throw new Error(
-      `catch-up migrator exited ${result.code ?? result.signal}:\n${result.output.slice(-3000)}`,
+      `catch-up migrator exited ${result.code ?? "on a signal"}:\n${result.output.slice(-3000)}`,
     );
   return /MIGRATED (.*)/.exec(result.output)?.[1] ?? "[]";
 }
@@ -654,7 +606,7 @@ try {
 } catch (error) {
   console.error(`Proof stopped: ${errorText(error)}`);
 } finally {
-  for (const pid of liveGroups) killGroup(pid, "SIGKILL");
+  await supervisor.stop();
   if (flags.keep) console.log(`\nKept ${root}`);
   else removeRunFolder(root, identity);
 }
