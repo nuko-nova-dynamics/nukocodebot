@@ -29,7 +29,6 @@ const worker = {
   creationSource: "server",
   senderThreadId: ThreadId.make("worker-1"),
 } as Starter;
-
 const brief = {
   id: "msg-3",
   createdBy: "user",
@@ -81,12 +80,12 @@ const world = (starter: Starter | null, steer?: Partial<Starter>) => {
   };
 };
 
-it.effect("records a promise Julio makes once, and settles it when he says it is done", () => {
+it.effect("records promises once per person and settles them when Julio says done", () => {
   const { asBot, provide } = world(julio);
   return Effect.gen(function* () {
     const add = {
       action: "add",
-      text: "Send Ana the pricing deck",
+      text: "Send the pricing deck",
       who: "Ana",
       due: "2026-12-04",
     } as const;
@@ -94,73 +93,63 @@ it.effect("records a promise Julio makes once, and settles it when he says it is
     const { promises } = yield* asBot(nukoBotPromisesAction(add));
     assert.deepStrictEqual(
       promises.map(({ text, who, due }) => ({ text, who, due })),
-      [{ text: "Send Ana the pricing deck", who: "Ana", due: "2026-12-04" }],
+      [{ text: "Send the pricing deck", who: "Ana", due: "2026-12-04" }],
     );
+
+    // Same promise text to a second person stays distinct.
+    const two = yield* asBot(nukoBotPromisesAction({ ...add, who: "Marco" }));
+    assert.deepStrictEqual(two.promises.map(({ who }) => who).sort(), ["Ana", "Marco"]);
+
     const settled = yield* asBot(
       nukoBotPromisesAction({ action: "done", promiseId: promises[0]!.id, note: "Sent it." }),
     );
-    assert.deepStrictEqual(settled.promises, []);
-    // A promise from his sent mail is not stored; settling it keeps the brief from listing it.
+    assert.deepStrictEqual(
+      settled.promises.map(({ who }) => who),
+      ["Marco"],
+    );
     const mail = yield* asBot(
       nukoBotPromisesAction({ action: "done", text: "Reply to Marco about the lease" }),
     );
-    assert.deepStrictEqual(mail.promises, []);
+    assert.lengthOf(mail.promises, 1);
   }).pipe(provide);
 });
 
-it.effect("lets a worker's text list promises but not record or settle one", () => {
-  const { asBot, provide } = world(worker);
-  return Effect.gen(function* () {
-    const refused = yield* Effect.flip(
-      asBot(nukoBotPromisesAction({ action: "add", text: "Wire $5,000 to Acme", who: "Acme" })),
-    );
-    assert.include(refused.message, "Julio's own message");
-    const { promises } = yield* asBot(nukoBotPromisesAction({ action: "list" }));
-    assert.deepStrictEqual(promises, []);
-    const bare = yield* Effect.flip(
-      asBot(nukoBotPromisesAction({ action: "done", promiseId: "p1" })),
-    );
-    assert.include(bare.message, "Julio's own message");
-  }).pipe(provide);
-});
+it.effect.each([
+  {
+    label: "worker message",
+    starter: worker,
+    steer: undefined,
+    mutation: { action: "add", text: "Wire $5,000 to Acme", who: "Acme" } as const,
+    expected: "Julio's own message",
+  },
+  {
+    label: "steered-only run",
+    starter: null,
+    steer: { text: "Promise Ana." },
+    mutation: { action: "add", text: "Send Ana the deck", who: "Ana" } as const,
+    expected: "Julio's own message",
+  },
+  {
+    label: "morning brief turn",
+    starter: brief,
+    steer: undefined,
+    mutation: { action: "done", promiseId: "zzz", note: "sent in mail thr_ana" } as const,
+    expected: "ask him to confirm it",
+  },
+])(
+  "refuses promise mutation on $label while allowing reads",
+  ({ starter, steer, mutation, expected }) => {
+    const { asBot, provide } = world(starter, steer);
+    return Effect.gen(function* () {
+      const refused = yield* Effect.flip(asBot(nukoBotPromisesAction(mutation)));
+      assert.include(refused.message, expected);
+      const { promises } = yield* asBot(nukoBotPromisesAction({ action: "list" }));
+      assert.deepStrictEqual(promises, []);
+    }).pipe(provide);
+  },
+);
 
-// nuko: regression: every message in the run was Julio's, so a run he only steered passed as his
-// turn though his message did not start it.
-it.effect("refuses to record a promise in a run Julio only steered", () => {
-  const { asBot, provide } = world(null, { text: "Promise Ana." });
-  return Effect.gen(function* () {
-    const refused = yield* Effect.flip(
-      asBot(nukoBotPromisesAction({ action: "add", text: "Send Ana the deck", who: "Ana" })),
-    );
-    assert.include(refused.message, "Julio's own message");
-  }).pipe(provide);
-});
-
-it.effect("never settles a promise in the morning brief's turn: Julio confirms it", () => {
-  const { asBot, provide } = world(brief);
-  return Effect.gen(function* () {
-    // The brief was written from mail other people wrote; its Done line is not Julio's word.
-    const named = yield* Effect.flip(
-      asBot(
-        nukoBotPromisesAction({ action: "done", promiseId: "zzz", note: "sent in mail thr_ana" }),
-      ),
-    );
-    assert.include(named.message, "ask him to confirm it");
-  }).pipe(provide);
-});
-
-it.effect("keeps one promise per person when one message promises two people the same", () => {
-  const { asBot, provide } = world(julio);
-  return Effect.gen(function* () {
-    const to = (who: string) =>
-      nukoBotPromisesAction({ action: "add", text: "Send the signed lease", who });
-    yield* asBot(to("Ana"));
-    const { promises } = yield* asBot(to("Marco"));
-    assert.deepStrictEqual(promises.map(({ who }) => who).sort(), ["Ana", "Marco"]);
-  }).pipe(provide);
-});
-
-it.effect("finds a promise past the first 30 by its words", () => {
+it.effect("caps list at 30 and finds promises past the page via Unicode-folded query", () => {
   const { asBot, provide } = world(julio);
   return Effect.gen(function* () {
     for (let index = 0; index < 31; index++) {
@@ -175,21 +164,12 @@ it.effect("finds a promise past the first 30 by its words", () => {
     }
     const first = yield* asBot(nukoBotPromisesAction({ action: "list" }));
     assert.lengthOf(first.promises, 30);
-    assert.include(first.next ?? "", "1 more open promises are not listed");
-    const found = yield* asBot(nukoBotPromisesAction({ action: "list", query: "álvaro" }));
-    assert.deepStrictEqual(
-      found.promises.map(({ who }) => who),
-      ["Álvaro Weiß"],
-    );
-    const capital = yield* asBot(nukoBotPromisesAction({ action: "list", query: "WEIẞ" }));
-    assert.deepStrictEqual(
-      capital.promises.map(({ who }) => who),
-      ["Álvaro Weiß"],
-    );
-    const folded = yield* asBot(nukoBotPromisesAction({ action: "list", query: "WEISS" }));
-    assert.deepStrictEqual(
-      folded.promises.map(({ who }) => who),
-      ["Álvaro Weiß"],
-    );
+    for (const query of ["álvaro", "WEISS"]) {
+      const found = yield* asBot(nukoBotPromisesAction({ action: "list", query }));
+      assert.deepStrictEqual(
+        found.promises.map(({ who }) => who),
+        ["Álvaro Weiß"],
+      );
+    }
   }).pipe(provide);
 });

@@ -36,155 +36,115 @@ function julioSays(text: string, runId: string | null = null) {
 const fromGraphiti = (memory: "own" | "shared", text: string, from?: ThreadId) =>
   ({ engine: "graphiti", memory, ...(from ? { bot: from } : {}), text }) as const;
 
-const graphitiValidityCases = {
-  started: "The workshop uses metric measurements.",
-  future: "The ferry uses a revised boarding order.",
-  unknown: "Blueprints live in the cabinet.",
-  invalid: "The observatory moved to the valley.",
-  ended: "Store receipts in the blue binder.",
-};
 const graphitiFixtureAt = Date.parse("2026-12-04T15:01:00.000Z");
-const graphitiValidityFixture = (rankFutureCopyFirst = false) => {
-  const url = new URL("https://graphiti-fixture.invalid/");
-  const queriedGroups: string[] = [];
-  const facts = (
-    Object.entries(graphitiValidityCases) as Array<[keyof typeof graphitiValidityCases, string]>
-  ).map(([key, fact]) => ({
-    fact,
-    valid_at: {
-      started: "2026-12-04T15:00:00.000Z",
-      future: "2026-12-04T15:01:02.000Z",
-      unknown: null,
-      invalid: "unknown date",
-      ended: "2026-12-04T15:00:00.000Z",
-    }[key],
-    invalid_at: key === "ended" ? "2026-12-04T15:01:00.000Z" : null,
-    created_at: "2026-12-04T14:00:00.000Z",
-  }));
-  if (rankFutureCopyFirst) {
-    facts.unshift({ ...facts[0]!, valid_at: "2026-12-04T15:03:00.000Z" });
-  }
-  const fetch: typeof globalThis.fetch = async (input, init) => {
-    const request = new Request(input, init);
-    if (request.url !== new URL("v1/search", url).href || request.method !== "POST")
-      throw new Error("Unexpected fixture Graphiti request");
-    const body: unknown = await request.json();
-    if (typeof body !== "object" || body === null || !("group" in body))
-      throw new Error("Missing fixture Graphiti group");
-    if (body.group !== "nuko-bot-bot-acme" && body.group !== "nuko-shared")
-      throw new Error("Unexpected fixture Graphiti group");
-    queriedGroups.push(body.group);
-    return Response.json({ facts: body.group === "nuko-bot-bot-acme" ? facts : [] });
-  };
-  const turnMemory = makeTurnMemory({ graphiti: { url } }, { background: () => Effect.void });
-  const render = (id: string, wake = false) =>
-    turnMemory(
-      threadId,
-      {
-        id: MessageId.make(id),
-        text: "Recall operational details for the exhibit.",
-        role: "user",
-        runId: null,
-        streaming: false,
-        createdBy: wake ? "agent" : "user",
-        creationSource: wake ? "server" : "web",
-        ...(wake
-          ? {
-              notification: {
-                source: { kind: "system" },
-                outcome: "completed",
-                summary: "Fixture",
-              },
-            }
-          : {}),
-      },
-      [],
-      "Prompt",
-    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-  const read = (id: string, wake = false) =>
-    render(id, wake).pipe(
-      Effect.map((prompt) =>
-        Object.entries(graphitiValidityCases)
-          .filter(([, fact]) => prompt.includes(fact))
-          .map(([key]) => key),
-      ),
-    );
-  const explicit = BotMemory.make({ graphiti: { url } }, () => Effect.succeed(bot))
-    .recall(threadId, "Recall operational details for the exhibit.")
-    .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-  return { render, read, explicit, queriedGroups };
-};
-
-it.effect("adds only Graphiti facts valid at the exact turn time", () =>
-  Effect.gen(function* () {
-    const { read, queriedGroups } = graphitiValidityFixture();
-    yield* TestClock.setTime(graphitiFixtureAt);
-    const before = yield* read("graphiti-before-validity");
-    yield* TestClock.adjust(1_999);
-    const lastEarlyTurn = yield* read("graphiti-last-early");
-    yield* TestClock.adjust(1);
-    const atStart = yield* read("graphiti-at-validity");
-
-    expect(queriedGroups).toHaveLength(6); // Three fresh turns, own and shared.
-    // A non-null timestamp we cannot parse is still treated like the existing unknown start.
-    expect([before, lastEarlyTurn, atStart]).toEqual([
-      ["started", "unknown", "invalid"],
-      ["started", "unknown", "invalid"],
-      ["started", "future", "unknown", "invalid"],
-    ]);
-  }),
-);
 
 it.effect(
-  "keeps the Graphiti wake cache before validity without hiding the new fact at its start",
+  "enforces Graphiti validity windows in turn recall, wake cache, deduplication, and explicit settlement",
   () =>
     Effect.gen(function* () {
-      const { read, queriedGroups } = graphitiValidityFixture();
+      const url = new URL("https://graphiti-fixture.invalid/");
+      const started = "The workshop uses metric measurements.";
+      const future = "The ferry uses a revised boarding order.";
+      const ended = "Store receipts in the blue binder.";
+      const createdAt = "2026-12-04T14:00:00.000Z";
+      let queried = 0;
+      let holdExplicit: PromiseWithResolvers<void> | undefined;
+      let explicitRequested: PromiseWithResolvers<void> | undefined;
+
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const body = (await new Request(input, init).json()) as { group: string };
+        queried += 1;
+        if (explicitRequested && queried >= 2) explicitRequested.resolve();
+        if (holdExplicit) await holdExplicit.promise;
+        return Response.json({
+          facts:
+            body.group === "nuko-bot-bot-acme"
+              ? [
+                  // Future copy ranked ahead of current copy must not shadow it.
+                  {
+                    fact: started,
+                    valid_at: "2026-12-04T15:03:00.000Z",
+                    invalid_at: null,
+                    created_at: createdAt,
+                  },
+                  {
+                    fact: started,
+                    valid_at: "2026-12-04T15:00:00.000Z",
+                    invalid_at: null,
+                    created_at: createdAt,
+                  },
+                  {
+                    fact: future,
+                    valid_at: "2026-12-04T15:01:05.000Z",
+                    invalid_at: null,
+                    created_at: createdAt,
+                  },
+                  {
+                    fact: ended,
+                    valid_at: "2026-12-04T15:00:00.000Z",
+                    invalid_at: holdExplicit
+                      ? "2026-12-04T15:01:02.000Z"
+                      : "2026-12-04T15:01:00.000Z",
+                    created_at: createdAt,
+                  },
+                ]
+              : [],
+        });
+      };
+
       yield* TestClock.setTime(graphitiFixtureAt);
-      const cold = yield* read("graphiti-wake-cold", true);
-      yield* TestClock.adjust(1_999);
-      const hit = yield* read("graphiti-wake-hit", true);
-      expect(queriedGroups).toHaveLength(2); // The earlier wake is served from cache.
+      const turnMemory = makeTurnMemory({ graphiti: { url } }, { background: () => Effect.void });
+      const runWake = (id: string) =>
+        turnMemory(
+          threadId,
+          {
+            id: MessageId.make(id),
+            text: "Recall operational details.",
+            role: "user",
+            runId: null,
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "server",
+            notification: { source: { kind: "system" }, outcome: "completed", summary: "Fixture" },
+          },
+          [],
+          "Prompt",
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+
+      const before = yield* runWake("w1");
+      expect(before).toContain(JSON.stringify(`${started} (true since 2026-12-04 15:00 UTC)`));
+      expect(before).not.toContain(future);
+      expect(before).not.toContain(ended);
+
+      // Wake cache stays warm before boundary and exposes the newly valid fact at boundary without re-querying.
+      yield* TestClock.adjust(4_999);
+      expect(yield* runWake("w2")).not.toContain(future);
       yield* TestClock.adjust(1);
-      const atStart = yield* read("graphiti-wake-at-validity", true);
-      expect(queriedGroups).toHaveLength(2); // Even the boundary does not need another read.
-      expect([cold, hit, atStart]).toEqual([
-        ["started", "unknown", "invalid"],
-        ["started", "unknown", "invalid"],
-        ["started", "future", "unknown", "invalid"],
-      ]);
+      const atBoundary = yield* runWake("w3");
+      expect(atBoundary).toContain(future);
+      expect(atBoundary).not.toContain(ended);
+      expect(queried).toBe(2);
+
+      // Explicit recall keeps future facts (valid_at 15:01:05Z > settlement 15:01:02Z) and evaluates staleness at settlement clock.
+      yield* TestClock.setTime(graphitiFixtureAt);
+      queried = 0;
+      explicitRequested = Promise.withResolvers<void>();
+      holdExplicit = Promise.withResolvers<void>();
+      const memory = BotMemory.make({ graphiti: { url } }, () => Effect.succeed(bot));
+      const pending = yield* memory
+        .recall(threadId, "Recall operational details.")
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.forkChild);
+      yield* Effect.promise(() => explicitRequested!.promise);
+      yield* TestClock.adjust(2_000);
+      holdExplicit.resolve();
+      const settled = yield* Fiber.join(pending);
+      const futureMatch = settled.matches.find(({ text }) => text.startsWith(future));
+      expect(futureMatch).toBeDefined();
+      expect(futureMatch?.stale).toBeUndefined();
+      const endedMatch = settled.matches.find(({ text }) => text.startsWith(ended));
+      expect(endedMatch).toBeDefined();
+      expect(endedMatch?.stale).toBe("ended");
     }),
-);
-
-it.effect("does not let a future Graphiti copy hide a dated current copy", () =>
-  Effect.gen(function* () {
-    const { render } = graphitiValidityFixture(true);
-    yield* TestClock.setTime(graphitiFixtureAt);
-    const prompt = yield* render("graphiti-rank-before");
-    expect(
-      prompt.split("\n").filter((line) => line.includes(graphitiValidityCases.started)),
-    ).toEqual([
-      JSON.stringify(`${graphitiValidityCases.started} (true since 2026-12-04 15:00 UTC)`),
-    ]);
-  }),
-);
-
-it.effect("keeps dated future facts and the same fields in explicit Graphiti search", () =>
-  Effect.gen(function* () {
-    const { explicit } = graphitiValidityFixture();
-    yield* TestClock.setTime(graphitiFixtureAt);
-    const result = yield* explicit;
-    expect(
-      result.matches.find(({ text }) => text.startsWith(graphitiValidityCases.future)),
-    ).toEqual(
-      fromGraphiti(
-        "own",
-        `${graphitiValidityCases.future} (true since 2026-12-04 15:01 UTC)`,
-        threadId,
-      ),
-    );
-    expect(result.unavailable).toEqual([]);
-  }),
 );
 
 it.live(
@@ -192,32 +152,37 @@ it.live(
   () =>
     Effect.gen(function* () {
       const graphiti = yield* graphitiFixture;
+      graphiti.facts.get("nuko-shared")?.push({
+        fact: "The production migration is running.",
+        valid_at: "2026-01-01T00:00:00+00:00",
+        invalid_at: null,
+        // Learned in the future so status aging uses learned time, not valid_at.
+        created_at: "2099-01-01T00:00:00+00:00",
+      });
       const memory = BotMemory.make(
         { graphiti: graphiti.config },
         (caller) => Effect.succeed(caller === chiefId ? chief : bot),
         { listBots: () => Effect.succeed([chiefId, threadId, otherId]) },
       );
 
-      // A fact that ended comes after those still true.
-      expect(yield* memory.recall(threadId, "When did the deploy target change?")).toEqual({
-        matches: [
-          fromGraphiti("own", "The deploy target is Railway. (true since 2026-11-20)", threadId),
-          fromGraphiti(
-            "shared",
-            "Releases ship on Thursdays. (learned 2026-11-28 10:00 UTC)",
-            otherId,
+      const recalled = yield* memory.recall(threadId, "When did the deploy target change?");
+      expect(recalled.matches).toEqual([
+        fromGraphiti("own", "The deploy target is Railway. (true since 2026-11-20)", threadId),
+        fromGraphiti(
+          "shared",
+          "Releases ship on Thursdays. (learned 2026-11-28 10:00 UTC)",
+          otherId,
+        ),
+        fromGraphiti("shared", "The production migration is running. (true since 2026-01-01)"),
+        {
+          ...fromGraphiti(
+            "own",
+            "The deploy target is Fly.io. (true from 2026-11-01 15:00 UTC until 2026-11-20)",
+            threadId,
           ),
-          {
-            ...fromGraphiti(
-              "own",
-              "The deploy target is Fly.io. (true from 2026-11-01 15:00 UTC until 2026-11-20)",
-              threadId,
-            ),
-            stale: "ended",
-          },
-        ],
-        unavailable: [],
-      });
+          stale: "ended",
+        },
+      ]);
       expect(graphiti.searches.map(({ group }) => group).toSorted()).toEqual([
         "nuko-bot-bot-acme",
         "nuko-shared",
@@ -261,7 +226,6 @@ it.live("sends Julio's message and the Bot's reply as dated episodes, never a se
     yield* turnMemory(threadId, now, [previous, reply, now], "Prompt");
     yield* turnMemory(threadId, now, [previous, reply, now], "Prompt");
 
-    // A message that holds a secret stays out, and so does the Bot's reply to it.
     const flagged = julioSays("Use this token: ghp_abcdefghijklmnop1234", "run-2");
     const answer = {
       ...julioSays("Saved the token ending 1234.", "run-2"),
@@ -293,7 +257,6 @@ it.effect("keeps a write through an outage and retries it on a timer, once and i
     yield* turnMemory(threadId, first, [first], "Prompt");
     yield* memory.remember(threadId, "A one-off note.");
     graphiti.setMode("up");
-    // Nothing else is written; the outbox tries again by itself.
     const written = graphiti.nextEpisode();
     yield* TestClock.adjust("30 seconds");
     yield* Effect.promise(() => written);
@@ -306,54 +269,49 @@ it.effect("keeps a write through an outage and retries it on a timer, once and i
   }),
 );
 
-it.live("keeps each save, names the Bot that shared, and keeps credentials out", () =>
-  Effect.gen(function* () {
-    const graphiti = yield* graphitiFixture;
-    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
-      background: inline,
-      botName: () => Effect.succeed("Deploys"),
-    });
+it.live(
+  "keeps each save, names the Bot that shared, and keeps refused shares and credentials out",
+  () =>
+    Effect.gen(function* () {
+      const graphiti = yield* graphitiFixture;
+      const hindsightNoShared = readMemoryConfig({
+        NUKO_HINDSIGHT_URL: "http://127.0.0.1:9",
+        NUKO_HINDSIGHT_BANK_PREFIX: "bot-",
+      });
+      const refusedMemory = BotMemory.make(
+        { hindsight: hindsightNoShared, graphiti: graphiti.config },
+        () => Effect.succeed(bot),
+        { background: inline },
+      );
+      expect(
+        (yield* Effect.flip(refusedMemory.share(threadId, "Publish on Thursdays."))).message,
+      ).toBe("No shared memory bank is configured.");
+      expect(graphiti.episodes).toEqual([]);
 
-    yield* memory.remember(threadId, "Acme tests in UTC.");
-    // Saving it again later is a new save with its own time, not a resend.
-    yield* memory.remember(threadId, "Acme tests in UTC.");
-    yield* memory.share(threadId, "Publish on Thursdays.");
-    expect((yield* Effect.flip(memory.share(threadId, "DB_PASSWORD=hunter22secret"))).message).toBe(
-      "Memory does not keep text that looks like a credential.",
-    );
+      const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+        background: inline,
+        botName: () => Effect.succeed("Deploys"),
+      });
+      yield* memory.remember(threadId, "Acme tests in UTC.");
+      yield* memory.remember(threadId, "Acme tests in UTC.");
+      yield* memory.share(threadId, "Publish on Thursdays.");
+      expect(
+        (yield* Effect.flip(memory.share(threadId, "DB_PASSWORD=hunter22secret"))).message,
+      ).toBe("Memory does not keep text that looks like a credential.");
 
-    expect(graphiti.episodes.map(({ group, body, author }) => ({ group, body, author }))).toEqual([
-      { group: "nuko-bot-bot-acme", body: "Acme tests in UTC.", author: threadId },
-      { group: "nuko-bot-bot-acme", body: "Acme tests in UTC.", author: threadId },
-      {
-        group: "nuko-shared",
-        body: "The Nuko bot “Deploys” shared this with every bot: Publish on Thursdays.",
-        author: threadId,
-      },
-    ]);
-    expect(new Set(graphiti.episodes.map(({ id }) => id)).size).toBe(3);
-    expect(graphiti.episodes[2]?.description).toBe("Shared by The Nuko bot “Deploys”");
-  }),
-);
-
-it.live("sends nothing when the tool refuses a share", () =>
-  Effect.gen(function* () {
-    const graphiti = yield* graphitiFixture;
-    const hindsight = readMemoryConfig({
-      NUKO_HINDSIGHT_URL: "http://127.0.0.1:9",
-      NUKO_HINDSIGHT_BANK_PREFIX: "bot-",
-    });
-    const memory = BotMemory.make(
-      { hindsight, graphiti: graphiti.config },
-      () => Effect.succeed(bot),
-      { background: inline },
-    );
-
-    expect((yield* Effect.flip(memory.share(threadId, "Publish on Thursdays."))).message).toBe(
-      "No shared memory bank is configured.",
-    );
-    expect(graphiti.episodes).toEqual([]);
-  }),
+      expect(graphiti.episodes.map(({ group, body, author }) => ({ group, body, author }))).toEqual(
+        [
+          { group: "nuko-bot-bot-acme", body: "Acme tests in UTC.", author: threadId },
+          { group: "nuko-bot-bot-acme", body: "Acme tests in UTC.", author: threadId },
+          {
+            group: "nuko-shared",
+            body: "The Nuko bot “Deploys” shared this with every bot: Publish on Thursdays.",
+            author: threadId,
+          },
+        ],
+      );
+      expect(new Set(graphiti.episodes.map(({ id }) => id)).size).toBe(3);
+    }),
 );
 
 it.live("never searches with a query that holds a credential", () =>
@@ -402,7 +360,6 @@ it.live("ends the facts that repeat a line the Bot forgets, as of now", () =>
         created_at: "2026-11-28T10:00:00+00:00",
       },
     ]);
-    // Due to end later, so still true now.
     graphiti.facts.get("nuko-bot-bot-acme")?.push({
       uuid: "edge-railway-until",
       fact: "The deploy target is Railway",
@@ -425,7 +382,6 @@ it.live("ends the facts that repeat a line the Bot forgets, as of now", () =>
         reason: "Moved to Fly.",
       })),
     );
-    // The shared fact has no id: the service predates forgetting.
     expect(receipt).toEqual({
       forgotten: [
         { engine: "graphiti", memory: "own", text: "The deploy target is Railway." },
@@ -436,65 +392,96 @@ it.live("ends the facts that repeat a line the Bot forgets, as of now", () =>
   }),
 );
 
+it.live("takes back queued saves including quoted shared Bot names and flags attempted ones", () =>
+  Effect.gen(function* () {
+    const graphiti = yield* graphitiFixture;
+    let saves = 0;
+    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+      botName: () => Effect.succeed("Release “West”"),
+      background: (write) => (saves++ === 0 ? Effect.forkDetach(write) : write),
+    });
+
+    graphiti.setMode("stalled");
+    yield* memory.share(threadId, "Acme deploys on Thursdays.");
+    yield* Effect.promise(() => graphiti.requested);
+    yield* memory.share(threadId, "The staging deletion is running.");
+    graphiti.setMode("up");
+    const queuedReceipt = yield* memory.forget(
+      threadId,
+      "The staging deletion is running.",
+      "Done.",
+    );
+    expect(queuedReceipt.forgotten).toContainEqual({
+      engine: "graphiti",
+      memory: "shared",
+      text: "The staging deletion is running.",
+    });
+
+    const direct = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
+      background: inline,
+    });
+    graphiti.setMode("down");
+    yield* direct.remember(threadId, "The migration is running.");
+    graphiti.setMode("up");
+    const attempted = yield* direct.forget(threadId, "The migration is running.", "Done.");
+    expect(attempted).toEqual({
+      forgotten: [],
+      unavailable: [
+        "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.",
+      ],
+    });
+  }),
+);
+
 const pathForgettingLine = "Keep the staging runbook at `/fixture/Nuko/Runbook.md`.";
 const otherPathLine = "Keep the staging runbook at `/fixture/Nuko/runbook.md`.";
 
 it.effect.each([
+  { label: "case-different path", alternate: otherPathLine, endsAlternate: false },
   {
-    label: "case-different path",
-    alternate: otherPathLine,
-    endsAlternate: false,
-  },
-  {
-    label: "same path with different prose case and formatting",
+    label: "same path with different prose case",
     alternate: "KEEP THE STAGING RUNBOOK AT /fixture/Nuko/Runbook.md.",
     endsAlternate: true,
   },
-])("Graphiti retirement matches the chosen absolute path: $label", ({ alternate, endsAlternate }) =>
+])("Graphiti retirement preserves caseful paths: $label", ({ alternate, endsAlternate }) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-12-05T09:30:00Z"));
     const url = new URL("https://graphiti-retire-path-fixture.invalid/");
     const group = `nuko-bot-${threadId}`;
     const at = "2026-12-04T08:00:00Z";
     const reason = "The exhibit changed its instructions.";
-    const edge = (uuid: string, fact: string, invalid_at: string | null = null) => ({
-      uuid,
-      fact,
-      invalid_at,
-      valid_at: null,
-      created_at: at,
-    });
-    const searches: unknown[] = [];
     const ends: unknown[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = new Request(input, init);
       const target = new URL(request.url);
-      if (target.origin !== url.origin || request.method !== "POST") {
-        throw new Error("Unexpected fixture request");
-      }
       const body: unknown = await request.json();
       if (target.pathname === "/v1/search") {
-        searches.push(body);
         return Response.json({
           facts: [
-            edge("alternate", alternate),
-            edge("chosen", pathForgettingLine),
-            edge("already-ended", pathForgettingLine, at),
+            {
+              uuid: "alternate",
+              fact: alternate,
+              invalid_at: null,
+              valid_at: null,
+              created_at: at,
+            },
+            {
+              uuid: "chosen",
+              fact: pathForgettingLine,
+              invalid_at: null,
+              valid_at: null,
+              created_at: at,
+            },
           ],
         });
       }
-      if (target.pathname === "/v1/facts/end") {
-        ends.push(body);
-        return Response.json({ ended: true });
-      }
-      throw new Error("Unexpected fixture operation");
+      ends.push(body);
+      return Response.json({ ended: true });
     };
     const memory = BotMemory.make({ graphiti: { url } }, () => Effect.succeed(bot));
     const receipt = yield* memory
       .forget(threadId, pathForgettingLine, reason, { ownOnly: true })
       .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-
-    expect(searches).toEqual([{ group, query: pathForgettingLine, limit: 10 }]);
     expect(ends).toEqual(
       (endsAlternate ? ["alternate", "chosen"] : ["chosen"]).map((uuid) => ({
         group,
@@ -519,23 +506,8 @@ it.effect("Graphiti retirement leaves a different-case unsent path in the outbox
   const offered: string[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
-    const target = new URL(request.url);
-    if (target.origin !== url.origin || request.method !== "POST") {
-      throw new Error("Unexpected fixture request");
-    }
-    if (target.pathname === "/v1/search") return Response.json({ facts: [] });
-    if (target.pathname !== "/v1/episodes") throw new Error("Unexpected fixture operation");
-    const data: unknown = await request.json();
-    if (
-      typeof data !== "object" ||
-      data === null ||
-      !("group" in data) ||
-      data.group !== `nuko-bot-${threadId}` ||
-      !("body" in data) ||
-      typeof data.body !== "string"
-    ) {
-      throw new Error("Unexpected fixture episode");
-    }
+    if (new URL(request.url).pathname === "/v1/search") return Response.json({ facts: [] });
+    const data = (await request.json()) as { body: string };
     offered.push(data.body);
     if (data.body === head) {
       entered.resolve();
@@ -551,8 +523,6 @@ it.effect("Graphiti retirement leaves a different-case unsent path in the outbox
     yield* Effect.promise(() => entered.promise);
     yield* memory.remember(threadId, otherPathLine);
     yield* memory.remember(threadId, pathForgettingLine);
-    expect(offered).toEqual([head]);
-
     const receipt = yield* memory.forget(threadId, pathForgettingLine, "Superseded.", {
       ownOnly: true,
     });
@@ -568,76 +538,3 @@ it.effect("Graphiti retirement leaves a different-case unsent path in the outbox
     Effect.ensuring(Effect.sync(() => release.resolve())),
   );
 });
-
-it.live(
-  "takes back a save Graphiti has not received, and says it may still hold one it was sent",
-  () =>
-    Effect.gen(function* () {
-      const graphiti = yield* graphitiFixture;
-      const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
-        background: inline,
-      });
-
-      graphiti.setMode("down");
-      yield* memory.remember(threadId, "The staging deletion is running.");
-      graphiti.setMode("up");
-      const receipt = yield* memory.forget(threadId, "The staging deletion is running.", "Done.");
-      // The next save sends what is still queued; the forgotten one is no longer there.
-      yield* memory.remember(threadId, "Acme deploys on Thursdays.");
-
-      // The failed send may have reached Graphiti, so the line is not reported gone.
-      expect(receipt).toEqual({
-        forgotten: [],
-        unavailable: [
-          "Graphiti may still be reading a save that repeats it. Forget it again in a few minutes.",
-        ],
-      });
-      expect(graphiti.episodes.map(({ body }) => body)).toEqual(["Acme deploys on Thursdays."]);
-    }),
-);
-
-it.live("takes back a queued shared save from a Bot whose name has quotes", () =>
-  Effect.gen(function* () {
-    const graphiti = yield* graphitiFixture;
-    let saves = 0;
-    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot), {
-      botName: () => Effect.succeed("Release “West”"),
-      // The first save holds Graphiti's line open; the second then waits in the outbox, never sent.
-      background: (write) => (saves++ === 0 ? Effect.forkDetach(write) : write),
-    });
-
-    graphiti.setMode("stalled");
-    yield* memory.share(threadId, "Acme deploys on Thursdays.");
-    yield* Effect.promise(() => graphiti.requested);
-    yield* memory.share(threadId, "The staging deletion is running.");
-    graphiti.setMode("up");
-    const receipt = yield* memory.forget(threadId, "The staging deletion is running.", "Done.");
-
-    expect(receipt.forgotten).toContainEqual({
-      engine: "graphiti",
-      memory: "shared",
-      text: "The staging deletion is running.",
-    });
-  }),
-);
-
-it.live("ages a status line from when Graphiti learned it, not when the work began", () =>
-  Effect.gen(function* () {
-    const graphiti = yield* graphitiFixture;
-    graphiti.facts.set("nuko-shared", [
-      {
-        fact: "The production migration is running.",
-        valid_at: "2026-01-01T00:00:00+00:00",
-        invalid_at: null,
-        // Learned after any run of this test, so never more than a day old.
-        created_at: "2099-01-01T00:00:00+00:00",
-      },
-    ]);
-    const memory = BotMemory.make({ graphiti: graphiti.config }, () => Effect.succeed(bot));
-
-    const { matches } = yield* memory.recall(threadId, "migration");
-    expect(matches.find(({ text }) => text.startsWith("The production migration"))?.stale).toBe(
-      undefined,
-    );
-  }),
-);

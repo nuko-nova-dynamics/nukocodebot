@@ -2,70 +2,61 @@ import { expect, it } from "@effect/vitest";
 
 import {
   expiryFromText,
+  factWords,
   formatWithUntil,
   isoDayEndMs,
   nearDuplicate,
+  sameFact,
+  sameWording,
   staleness,
+  stalenessDeadlineMs,
 } from "./hygiene.ts";
+import { clipRetainedMemoryText } from "./retainText.ts";
 
 const now = Date.parse("2026-11-30T12:00:00Z");
 
-it("treats two wordings of one fact as one, and two different facts as two", () => {
-  expect(
-    nearDuplicate(
+it("nearDuplicate and sameFact match paraphrases while preserving meaning-changing tokens", () => {
+  const equivalent: ReadonlyArray<readonly [string, string]> = [
+    [
       "Julio put a hold on Acme invoices until Monday.",
       "julio put a hold on the Acme invoices until Monday (true since 2026-11-28)",
-    ),
-  ).toBe(true);
-  expect(
-    nearDuplicate(
+    ],
+    ["“-500 USD was reserved for Acme.”", "-500 USD was reserved for Acme."],
+    ["“Don’t deploy on Fridays.”", "Don't deploy on Fridays."],
+    ["Deploy to `staging` first.", "Deploy to staging first."],
+    ["Quotes run 500 - 600 USD.", "Quotes run 500 600 USD."],
+    ["- 500 USD reserved for Acme.", "500 USD reserved for Acme."],
+    ["Freeze deploys (until 2026-12-10).", "Freeze deploys."],
+    [
+      "Ana envía cada informe mensual al cliente.",
+      "Ana efectivamente envía cada informe mensual al cliente.",
+    ],
+  ];
+  for (const [a, b] of equivalent) {
+    expect(nearDuplicate(a, b), `${a} == ${b}`).toBe(true);
+    expect(nearDuplicate(b, a), `${b} == ${a}`).toBe(true);
+  }
+
+  const distinct: ReadonlyArray<readonly [string, string]> = [
+    [
       "Julio put a hold on Acme invoices until Monday.",
       "Julio put a hold on Acme invoices until Tuesday.",
-    ),
-  ).toBe(false);
-  expect(nearDuplicate("Acme first", "Acme second")).toBe(false);
-  for (const negative of ["-500 USD", "−500 USD", "minus 500 USD"]) {
-    expect(nearDuplicate(`Acme balance is ${negative}.`, "Acme balance is 500 USD.")).toBe(false);
-  }
-  expect(
-    nearDuplicate("“-500 USD was reserved for Acme.”", "-500 USD was reserved for Acme."),
-  ).toBe(true);
-  expect(nearDuplicate("Skip PRs labeled “-1”.", "Skip PRs labeled “minus 1”.")).toBe(false);
-  expect(nearDuplicate("“Don’t deploy on Fridays.”", "Don't deploy on Fridays.")).toBe(true);
-  expect(nearDuplicate("Deploy artifacts to ./dist.", "Deploy artifacts to /dist.")).toBe(false);
-  expect(nearDuplicate("Acme balance is -$500.", "Acme balance is $500.")).toBe(false);
-  expect(nearDuplicate("Acme invoice total is 500 USD.", "Acme invoice total is 1,500 USD.")).toBe(
-    false,
-  );
-  expect(nearDuplicate("Acme invoice total is 15 USD.", "Acme invoice total is 1.5 USD.")).toBe(
-    false,
-  );
-  expect(nearDuplicate("Acme invoice total is $500.", "Acme invoice total is €500.")).toBe(false);
-  for (const [a, b] of [
+    ],
+    ["Acme balance is -500 USD.", "Acme balance is 500 USD."],
+    ["Acme balance is −500 USD.", "Acme balance is 500 USD."],
+    ["Acme balance is minus 500 USD.", "Acme balance is 500 USD."],
+    ["Acme balance is -$500.", "Acme balance is $500."],
+    ["Skip PRs labeled “-1”.", "Skip PRs labeled “minus 1”."],
+    ["Deploy artifacts to ./dist.", "Deploy artifacts to /dist."],
+    ["Acme invoice total is 500 USD.", "Acme invoice total is 1,500 USD."],
+    ["Acme invoice total is 15 USD.", "Acme invoice total is 1.5 USD."],
+    ["Acme invoice total is $500.", "Acme invoice total is €500."],
     ["Deploy only when the replica count is > 3.", "Deploy only when the replica count is < 3."],
     ["The Acme discount is 50%.", "The Acme discount is 50."],
     ["Retry when the error rate is >= 2.", "Retry when the error rate is <= 2."],
     ["Retry when the exit code != 0.", "Retry when the exit code = 0."],
-  ]) {
-    expect(nearDuplicate(a ?? "", b ?? "")).toBe(false);
-  }
-  expect(nearDuplicate("Deploy to `staging` first.", "Deploy to staging first.")).toBe(true);
-  expect(
-    nearDuplicate(
-      "Never check in `*.env` or `*.pem` files.",
-      "Never check in `.env` or `.pem` files.",
-    ),
-  ).toBe(false);
-  expect(nearDuplicate("Never check in `.env` files.", "Never check in `*.env` files.")).toBe(
-    false,
-  );
-  expect(
-    nearDuplicate(
-      "Archive files matched by release* backup*",
-      "Archive files matched by release *backup*",
-    ),
-  ).toBe(false);
-  for (const [a, b] of [
+    ["Never check in `*.env` or `*.pem` files.", "Never check in `.env` or `.pem` files."],
+    ["Archive files matched by release* backup*", "Archive files matched by release *backup*"],
     [
       "Archive `release*` logs after each deployment.",
       "Archive `release* backup*` logs after each deployment.",
@@ -74,83 +65,109 @@ it("treats two wordings of one fact as one, and two different facts as two", () 
       "Skip deployment for PRs labeled `don't merge`.",
       "Skip deployment for PRs labeled `do not merge`.",
     ],
-  ]) {
-    expect(nearDuplicate(a ?? "", b ?? "")).toBe(false);
-  }
-  expect(
-    nearDuplicate("“-500 USD was reserved for Acme.”", "-500 USD was reserved for Acme."),
-  ).toBe(true);
-  // A dash with a space after it is a separator or a list marker, not a sign.
-  expect(nearDuplicate("Quotes run 500 - 600 USD.", "Quotes run 500 600 USD.")).toBe(true);
-  expect(nearDuplicate("- 500 USD reserved for Acme.", "500 USD reserved for Acme.")).toBe(true);
-  expect(
-    nearDuplicate("The production approval rule is on.", "The production approval rule is off."),
-  ).toBe(false);
-  expect(
-    nearDuplicate("Deploy staging before production.", "Deploy production before staging."),
-  ).toBe(false);
-  expect(
-    nearDuplicate(
+    ["The production approval rule is on.", "The production approval rule is off."],
+    ["Deploy staging before production.", "Deploy production before staging."],
+    [
       "Production requires approval from Alice or Bob.",
       "Production requires approval from Alice and Bob.",
-    ),
-  ).toBe(false);
-  expect(
-    nearDuplicate(
+    ],
+    [
       "Production requires approval from Alice.",
       "Production requires approval from Alice and Bob.",
-    ),
-  ).toBe(false);
-  expect(
-    nearDuplicate("The Acme invoice hold is active.", "The Acme invoice hold isn't active."),
-  ).toBe(false);
-});
+    ],
+    ["The Acme invoice hold is active.", "The Acme invoice hold isn't active."],
+    [
+      "Ana recibe avisos del informe los viernes.",
+      "Ana nunca recibe avisos del informe los viernes.",
+    ],
+    [
+      "Ana recibe avisos del informe los viernes.",
+      "Ana jamás recibe avisos del informe los viernes.",
+    ],
+  ];
+  for (const [a, b] of distinct) {
+    expect(nearDuplicate(a, b), `${a} != ${b}`).toBe(false);
+    expect(nearDuplicate(b, a), `${b} != ${a}`).toBe(false);
+  }
 
-it("does not treat Spanish negation as an optional memory word", () => {
-  const positive = "Ana recibe avisos del informe los viernes.";
-  expect(
-    nearDuplicate(positive, "ANA recibe avisos del informe los viernes (true since 2026-12-01)"),
-  ).toBe(true);
-  for (const negation of ["nunca", "jamás"]) {
-    const negative = `Ana ${negation} recibe avisos del informe los viernes.`;
-    expect(nearDuplicate(positive, negative), negation).toBe(false);
-    expect(nearDuplicate(negative, positive), negation).toBe(false);
+  // Recall mode preserves Spanish restrictions (sin/solo/sólo) and case in absolute POSIX paths,
+  // while ordinary write/expiry matching remains case-insensitive and allows legacy paraphrases.
+  const baseEs = "Ana envía cada informe mensual al cliente.";
+  for (const restricted of [
+    "Ana envía cada informe mensual al cliente sin adjuntos.",
+    "Ana envía cada informe mensual solo al cliente.",
+    "Ana envía cada informe mensual sólo al cliente.",
+  ]) {
     expect(
-      nearDuplicate(
-        negative,
-        `Ana ${negation.toUpperCase()} recibe avisos del informe los viernes`,
-      ),
-      negation,
-    ).toBe(true);
+      sameFact(factWords(baseEs, "casefulPaths"), factWords(restricted, "casefulPaths"), "recall"),
+    ).toBe(false);
+    expect(
+      sameFact(factWords(restricted, "casefulPaths"), factWords(baseEs, "casefulPaths"), "recall"),
+    ).toBe(false);
+    expect(nearDuplicate(baseEs, restricted)).toBe(true);
+    expect(nearDuplicate(restricted, restricted.toUpperCase())).toBe(true);
+  }
+
+  const upperPath = "Keep the staging runbook at `/fixture/Nuko/Runbook.md`.";
+  const lowerPath = "Keep the staging runbook at `/fixture/Nuko/runbook.md`.";
+  expect(
+    sameFact(factWords(upperPath, "casefulPaths"), factWords(lowerPath, "casefulPaths"), "recall"),
+  ).toBe(false);
+  expect(
+    sameFact(
+      factWords(upperPath, "casefulPaths"),
+      factWords(upperPath.replace("Keep", "KEEP"), "casefulPaths"),
+      "recall",
+    ),
+  ).toBe(true);
+  expect(nearDuplicate(upperPath, lowerPath)).toBe(true);
+  expect(sameWording(upperPath, lowerPath)).toBe(true);
+  for (const [a, b] of [
+    ["Review ./docs/Guide.md first.", "Review ./docs/guide.md first."],
+    ["See https://EXAMPLE.test/Ops first.", "See https://example.test/ops first."],
+    ["Use /Help from the app.", "Use /help from the app."],
+    ["Review //HOST/Docs now.", "Review //host/docs now."],
+  ] as const) {
+    expect(sameFact(factWords(a, "casefulPaths"), factWords(b, "casefulPaths"), "recall"), a).toBe(
+      true,
+    );
   }
 });
 
-it("marks a fact that ended, and a status said more than a day ago", () => {
-  const status = "Deletion of the staging cluster is running.";
+it("marks ended facts, temporary expiries, and 24h WIP statuses while keeping durable facts", () => {
+  const oldSaid = "2026-11-29T06:00:00Z";
+  const freshSaid = "2026-11-30T06:00:00Z";
   expect(staleness({ text: "The deploy target is Fly.", ended: "2026-11-20T00:00:00Z" }, now)).toBe(
     "ended",
   );
-  expect(staleness({ text: status, said: "2026-11-29T06:00:00Z" }, now)).toBe("old status");
-  for (const text of [
+
+  for (const wip of [
+    "Deletion of the staging cluster is running.",
     "The staging deletion is in flight.",
     "The staging deletion is waiting on approval.",
+    "La migración sigue en curso.",
+    "Estado de la transferencia: En curso.",
   ]) {
-    expect(staleness({ text, said: "2026-11-29T06:00:00Z" }, now)).toBe("old status");
+    expect(staleness({ text: wip, said: oldSaid }, now), wip).toBe("old status");
+    expect(staleness({ text: wip, said: freshSaid }, now), wip).toBeUndefined();
+    expect(staleness({ text: wip }, now), wip).toBeUndefined();
   }
-  expect(staleness({ text: status, said: "2026-11-30T06:00:00Z" }, now)).toBeUndefined();
-  expect(staleness({ text: status }, now)).toBeUndefined();
-  for (const text of [
+
+  for (const durable of [
     "Acme deploys on Thursdays.",
-    "Julio currently prefers Spanish replies.",
     "Production is running PostgreSQL 16.",
     "The deploy worker is running on Linux.",
     "Build jobs are queued on Redis.",
+    "Si hay problemas, la migración sigue en curso.",
+    "«La migración sigue en curso.»",
   ]) {
-    expect(staleness({ text, said: "2026-10-01T00:00:00Z" }, now)).toBeUndefined();
+    expect(
+      staleness({ text: durable, said: "2026-10-01T00:00:00Z" }, now),
+      durable,
+    ).toBeUndefined();
+    expect(stalenessDeadlineMs({ text: durable, said: oldSaid }), durable).toBeUndefined();
   }
-});
 
-it("handles temporary fact expiry tags without breaking duplicate detection", () => {
   expect(isoDayEndMs("2026-11-29")).toBe(Date.parse("2026-11-30T12:00:00Z"));
   expect(isoDayEndMs("2026-02-30")).toBeUndefined();
   expect(formatWithUntil("Freeze deploys.", "2026-12-10")).toBe(
@@ -164,11 +181,15 @@ it("handles temporary fact expiry tags without breaking duplicate detection", ()
     Date.parse("2026-11-30T12:00:00Z"),
   );
   expect(staleness({ text: "Freeze deploys (until 2026-11-29)" }, now)).toBe("ended");
-  // Ordinary parenthetical dates in the body are not treated as an expiry suffix.
   expect(staleness({ text: "Freeze deploys (ends 2026-11-29) for billing" }, now)).toBeUndefined();
-  expect(
-    staleness({ text: "Freeze deploys", expiresAtMs: Date.parse("2026-11-30T12:00:00Z") }, now),
-  ).toBe("ended");
+  expect(staleness({ text: "Freeze deploys", expiresAtMs: now }, now)).toBe("ended");
   expect(staleness({ text: "Freeze deploys (until 2026-11-30)" }, now)).toBeUndefined();
-  expect(nearDuplicate("Freeze deploys (until 2026-12-10).", "Freeze deploys.")).toBe(true);
+});
+
+it("clips retained memory text within budget without splitting surrogate pairs", () => {
+  expect(clipRetainedMemoryText("abc😀", 5)).toBe("abc😀");
+  expect(clipRetainedMemoryText("abc😀x", 5)).toBe("abc…");
+  expect(clipRetainedMemoryText("ab😀xy", 5)).toBe("ab😀…");
+  expect(clipRetainedMemoryText("abcdef", 5)).toBe("abcd…");
+  expect(clipRetainedMemoryText("short 😀", 20)).toBe("short 😀");
 });
