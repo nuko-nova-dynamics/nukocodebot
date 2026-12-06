@@ -19,6 +19,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import { migrationFile, migrations } from "../maintenance.ts";
+import { runExit } from "./runExit.ts";
 import { minimalEnvironment } from "../providerSettings.ts";
 import {
   connect,
@@ -135,14 +136,16 @@ const removeRoot = () => {
     console.error(`Could not remove ${root}: ${error instanceof Error ? error.message : error}`);
   }
 };
+const shutdown = runExit({
+  stop: () => supervisor.stop(),
+  cleanUp: removeRoot,
+  exit: (code) => {
+    console.log(code === 0 ? "\nPASS" : code === 130 ? "\nINTERRUPTED" : "\nFAIL");
+    process.exit(code);
+  },
+});
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-  process.on(signal, () => {
-    // The run's finally does not run after an interrupt; clean up here, then exit 130 regardless.
-    void supervisor.stop().finally(() => {
-      removeRoot();
-      process.exit(130);
-    });
-  });
+  process.on(signal, () => void shutdown.interrupt());
 
 function spawnGroup(
   command: string,
@@ -638,9 +641,5 @@ try {
   passed = await main();
 } catch (error) {
   console.error(`Proof stopped: ${errorText(error)}`);
-} finally {
-  await supervisor.stop();
-  removeRoot();
 }
-console.log(passed ? "\nPASS" : "\nFAIL");
-process.exit(passed ? 0 : 1);
+await shutdown.finish(passed);

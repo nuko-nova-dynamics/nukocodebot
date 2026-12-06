@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Exercise the standalone installer with disposable files.
 import * as NodeAssert from "node:assert";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -45,6 +46,7 @@ import {
 } from "./maintenance.ts";
 import { mergeCatalog, unstaged, verifyMigrations } from "./merge.ts";
 import { comparisonError } from "./test-baseline.ts";
+import { runExit } from "./acceptance/runExit.ts";
 
 const catchUpScript = NodePath.join(import.meta.dirname, "catch-up.ts");
 
@@ -1652,5 +1654,84 @@ export function layerFromPath(file) {
         else process.env.VITE_PLUS_BIN_DIR = previous;
       }
     });
+  },
+);
+
+const exitProbe = () => {
+  const calls = { exit: [], cleanUp: 0 };
+  let release;
+  const stopped = new Promise((resolve) => (release = resolve));
+  const shutdown = runExit({
+    stop: () => stopped,
+    cleanUp: () => calls.cleanUp++,
+    exit: (code) => calls.exit.push(code),
+  });
+  return { calls, release, shutdown };
+};
+
+NodeTest.test("a run that ends on its own exits by its result, after one cleanup", async () => {
+  for (const [result, code] of [
+    [true, 0],
+    [false, 1],
+  ]) {
+    const { calls, release, shutdown } = exitProbe();
+    const finished = shutdown.finish(result);
+    release();
+    await finished;
+    NodeAssert.deepStrictEqual(calls, { exit: [code], cleanUp: 1 });
+  }
+});
+
+NodeTest.test("an interrupt during shutdown still exits 130, once", async () => {
+  const { calls, release, shutdown } = exitProbe();
+  // The run passed and is stopping its servers when SIGINT arrives.
+  const finished = shutdown.finish(true);
+  const interrupted = shutdown.interrupt();
+  release();
+  await Promise.all([finished, interrupted]);
+  NodeAssert.deepStrictEqual(calls, { exit: [130], cleanUp: 1 });
+});
+
+NodeTest.test(
+  "an interrupt before the run ends exits 130 even if the run then passes",
+  async () => {
+    const { calls, release, shutdown } = exitProbe();
+    const interrupted = shutdown.interrupt();
+    const finished = shutdown.finish(true);
+    release();
+    await Promise.all([interrupted, finished]);
+    NodeAssert.deepStrictEqual(calls, { exit: [130], cleanUp: 1 });
+  },
+);
+
+NodeTest.test(
+  "a real SIGINT during synchronous cleanup still exits 130",
+  { timeout: 30_000 },
+  async (t) => {
+    // The child runs a passing finish from inside an I/O callback, as the proof does after awaiting
+    // its supervisor, and sends itself SIGINT during the synchronous cleanup: no timing handshake.
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+      import * as NodeFS from "node:fs";
+      import { runExit } from ${JSON.stringify(NodePath.join(import.meta.dirname, "acceptance/runExit.ts"))};
+      const shutdown = runExit({
+        stop: async () => {},
+        // The signal is pending until this synchronous cleanup returns.
+        cleanUp: () => void process.kill(process.pid, "SIGINT"),
+        exit: (code) => process.exit(code),
+      });
+      process.on("SIGINT", () => void shutdown.interrupt());
+      NodeFS.stat(process.execPath, () => void shutdown.finish(true));
+      `,
+      ],
+      // A timed-out test aborts its signal, which kills a child that stalled instead of exiting.
+      { stdio: ["ignore", "ignore", "inherit"], signal: t.signal, killSignal: "SIGKILL" },
+    );
+    const [code, signal] = await NodeEvents.once(child, "exit");
+    NodeAssert.deepStrictEqual({ code, signal }, { code: 130, signal: null });
   },
 );

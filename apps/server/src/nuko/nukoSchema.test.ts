@@ -149,6 +149,21 @@ describe("Nuko schema", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("refuses an upstream name above a bounded run's cutoff", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 55 });
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (56, 'ScheduledRunPromptIndex')`;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations({ toMigrationInclusive: 55 }));
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.include(String(exit), "56_ScheduledRunPromptIndex");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("creates Nuko's schema on a new database", () =>
     Effect.gen(function* () {
       yield* runMigrations();
