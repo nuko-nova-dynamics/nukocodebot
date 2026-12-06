@@ -20,6 +20,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
 import * as McpSignIn from "./McpSignIn.ts";
 
 const threadId = ThreadId.make("thread-a");
@@ -51,9 +52,16 @@ const harness = (options: {
     native: [] as Array<string>,
     released: 0,
     reconnected: [] as Array<string>,
+    botSignedIn: [] as Array<string>,
   };
   const layer = McpSignIn.layer.pipe(
     Layer.provide(Layer.mock(McpSignInNotices.McpSignInNotices)({})),
+    Layer.provide(
+      Layer.mock(NukoBotToolsService)({
+        signedIn: (thread, instance, server) =>
+          Effect.sync(() => void calls.botSignedIn.push(`${thread}/${instance}/${server}`)),
+      }),
+    ),
     Layer.provide(
       Layer.mock(McpGateway.McpGateway)({
         routes: () => Effect.succeed(options.routed === true),
@@ -167,6 +175,25 @@ it.effect("signs a gateway server in through T3, then reopens the idle agent thr
       assert.deepStrictEqual(calls.t3Completed, [callbackUrl]);
       assert.deepStrictEqual(calls.native, []);
       assert.strictEqual(calls.released, 1);
+    }
+  }),
+);
+
+// nuko: a Bot's tools page shows "Needs sign-in" from its checked provider's saved report.
+it.effect("a T3 sign-in clears the report on the Bot's checked provider", () =>
+  Effect.gen(function* () {
+    const codex = ProviderInstanceId.make("codex");
+    for (const [checkedInstanceId, expected] of [
+      [undefined, claude],
+      [codex, codex],
+    ] as const) {
+      const { calls, signIn } = harness({ enabled: true });
+      const service = yield* signIn;
+      const request = checkedInstanceId === undefined ? input : { ...input, checkedInstanceId };
+      yield* service.start(request);
+      yield* service.complete({ ...request, callbackUrl });
+      assert.deepStrictEqual(calls.t3Completed, [callbackUrl]);
+      assert.deepStrictEqual(calls.botSignedIn, [`${threadId}/${expected}/logs`]);
     }
   }),
 );

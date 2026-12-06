@@ -7,7 +7,7 @@ import {
   resolveBotAvatarStatus,
 } from "@t3tools/client-runtime/state/bot-avatar";
 
-import { resolveSidebarRowStatus } from "../Sidebar.logic";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 
 export { botLiveMomentMs, type BotAvatarState } from "@t3tools/client-runtime/state/bot-avatar";
 
@@ -17,7 +17,7 @@ export function resolveBotStatus(
   bot: EnvironmentThreadShell,
   board: BotWorkersBoard<EnvironmentThreadShell>,
 ): BotStatus {
-  const botStatus = resolveSidebarRowStatus(bot);
+  const botStatus = resolveThreadListRowStatus(bot);
   return resolveBotAvatarStatus({
     failed: botStatus === "failed" || botStatus === "limited",
     botNeedsInput: workerStatus(bot) === "needs-input",

@@ -1,6 +1,6 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
-import type { ThreadFeedEntry } from "../../../lib/threadActivity";
+import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import { nukoBotFeedAction, nukoBotRowIsMeasured } from "../../bots/botFeed.logic";
 import { NukoBotActionRow } from "./NukoBotActionRow";
 

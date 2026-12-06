@@ -207,7 +207,7 @@ const make = Effect.gen(function* () {
     const [server] = routed === candidate ? [candidate] : yield* expanded([candidate]);
     return server?.transport.type === "http" &&
       parseCredentialDestination(server.transport.url) !== undefined
-      ? { server, oauth: oauth.value }
+      ? { server, oauth: oauth.value, providerInstanceId: providerThread.providerInstanceId }
       : undefined;
   });
 
@@ -442,6 +442,10 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
         forget();
         yield* connectSignedIn(input);
+        // nuko: T3 now holds the sign-in, which answers the report the Bot's checked provider saved.
+        yield* signedIn(input, {
+          providerInstanceId: input.checkedInstanceId ?? target.providerInstanceId,
+        });
         return { signedInAt: DateTime.formatIso(yield* DateTime.now) };
       }
       const { providerThread, mcpSignIn } = yield* resolve(input);
