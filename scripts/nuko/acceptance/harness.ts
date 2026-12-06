@@ -101,6 +101,8 @@ export async function startSupervisor(options: {
         );
       return { pid: event.pid, exit };
     },
+    /** Signals one group the supervisor started; it ignores any other group. */
+    signal: (pid: number, signal: NodeJS.Signals) => request({ type: "signal", pid, signal }),
     /** Ends every group the supervisor started, then the supervisor. Safe to call more than once. */
     stop: () => {
       stopping ??= new Promise<Array<number>>((resolve) => {
