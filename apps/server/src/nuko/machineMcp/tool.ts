@@ -2,7 +2,6 @@ import { EnvironmentId, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -20,6 +19,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import { IMAGE_READ_MAX_BYTES } from "../fileRead/tool.ts";
 import { LINKED_MCP, linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
 import { nukoLoginPath } from "../loginPath.ts";
+import { enabledForThreadOrLinked, mcpFailure } from "../mcpHelpers.ts";
 import { nukoMachineMcpServers, type NukoMachineMcpServer } from "./discovery.ts";
 import { NukoMcpOAuthStore } from "./oauth.ts";
 import { NukoMachineMcpError, NukoMachineMcpPool } from "./sessions.ts";
@@ -135,13 +135,7 @@ const CallResult = Schema.Struct({
 });
 export type NukoMachineMcpCallResult = typeof CallResult.Type;
 
-const enabledHere = () => {
-  const fiber = Fiber.getCurrent();
-  const scope =
-    fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
-  // Any thread, Bot or worker; a linked server forwards one's call. The handler decides.
-  return scope?.thread !== undefined || scope?.client?.linked === true;
-};
+const enabledHere = enabledForThreadOrLinked;
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -184,7 +178,7 @@ export const NukoBotMcpCall = Tool.make("t3_bot_mcp_call", {
   .annotate(McpSchema.EnabledWhen, enabledHere);
 
 const failure = (message: string, code: OrchestratorMcpFailure["code"] = "orchestration_error") =>
-  new OrchestratorMcpFailure({ code, message });
+  mcpFailure(message, code);
 
 const poolHere = Effect.fn("Nuko.machineMcpPool")(function* () {
   const holder = yield* NukoMachineMcpPoolHolder;

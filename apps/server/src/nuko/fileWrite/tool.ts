@@ -9,9 +9,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodePath from "node:path";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
@@ -25,6 +23,7 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import { linkedEnvironmentsOff, PeerForwarding, remoteTarget } from "../../peer/PeerForwarding.ts";
 import { PeerLinks } from "../../peer/PeerLinks.ts";
 import { LINKED_FILE_WRITE, linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
+import { enabledForBotOrLinked, mcpFailure } from "../mcpHelpers.ts";
 import * as Project from "../../project/ProjectService.ts";
 import { refusedHomePath, refusedWritePath } from "./refusedPaths.ts";
 import { errno, isWriteRefusal, prepareChange, realOrSelf, writeRefusal } from "./change.ts";
@@ -50,14 +49,7 @@ const Parameters = Schema.Union([
 ]);
 type Parameters = typeof Parameters.Type;
 
-const enabledHere = () => {
-  if (McpInvocationContext.hiddenFromNonBots()) return true;
-  const fiber = Fiber.getCurrent();
-  const scope =
-    fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
-  // A linked server forwards a Bot's call; the handler decides whether it may write.
-  return scope?.thread === undefined && scope?.client?.linked === true;
-};
+const enabledHere = enabledForBotOrLinked;
 
 export const NukoBotFileWrite = Tool.make("t3_bot_file_write", {
   failure: OrchestratorMcpFailure,
@@ -89,8 +81,7 @@ export const NukoBotFileWrite = Tool.make("t3_bot_file_write", {
 
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
 
-const failure = (message: string, code: OrchestratorMcpFailure["code"] = "invalid_request") =>
-  new OrchestratorMcpFailure({ code, message });
+const failure = mcpFailure;
 
 const fs = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({

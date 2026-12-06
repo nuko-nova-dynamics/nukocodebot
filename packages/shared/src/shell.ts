@@ -559,13 +559,7 @@ export const readEnvironmentFromWindowsShell = Effect.fn("shell.readEnvironmentF
         timeout: WINDOWS_SHELL_PROBE_TIMEOUT_MS,
       }).pipe(Effect.timeoutOption(WINDOWS_SHELL_PROBE_DEADLINE), Effect.map(Option.flatten));
       if (Option.isNone(output)) continue;
-
-      const environment: Partial<Record<string, string>> = {};
-      for (const name of names) {
-        const value = extractEnvironmentValue(output.value, name);
-        if (value !== undefined) environment[name] = value;
-      }
-      return environment;
+      return extractEnvironmentValues(output.value, names);
     }
 
     return {};

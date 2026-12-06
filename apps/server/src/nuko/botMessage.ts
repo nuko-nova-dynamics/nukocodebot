@@ -6,9 +6,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -28,6 +26,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { enabledForThreadOrLinked, mcpFailure } from "./mcpHelpers.ts";
 import { nukoMarkHandoff } from "./botChat/handoff.ts";
 
 const BotEntry = Schema.Struct({
@@ -50,13 +49,7 @@ const ListResult = Schema.Struct({
   unreachable: Schema.optional(Schema.Array(Unreachable)),
 });
 
-// Any thread, Bot or worker, and a linked server listing this one's Bots for its own thread.
-const enabledHere = () => {
-  const fiber = Fiber.getCurrent();
-  const scope =
-    fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
-  return scope?.thread !== undefined || scope?.client?.linked === true;
-};
+const enabledHere = enabledForThreadOrLinked;
 
 export const NukoBotList = Tool.make("t3_bot_list", {
   failure: OrchestratorMcpFailure,
@@ -120,7 +113,7 @@ export const NukoBotMessage = Tool.make("t3_bot_message", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const failure = (code: OrchestratorMcpFailure["code"], message: string) =>
-  new OrchestratorMcpFailure({ code, message });
+  mcpFailure(message, code);
 
 /** No thread has this id, so a call from outside any thread leaves out no Bot. */
 const NO_THREAD = ThreadId.make("nuko:no-calling-thread");

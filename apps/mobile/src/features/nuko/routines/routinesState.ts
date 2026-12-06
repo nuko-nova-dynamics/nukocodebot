@@ -1,6 +1,5 @@
 import {
   createRoutineEnvironmentAtoms,
-  isRoutineRunThread,
   routineApprovals,
 } from "@t3tools/client-runtime/nuko/routines";
 import type { EnvironmentId, RoutineListResult } from "@t3tools/contracts";
@@ -24,10 +23,4 @@ export const routineApprovalsAtom = Atom.family((key: string) => {
       routineApprovals(environmentId, liveRoutines(get, environmentId)),
     ),
   );
-});
-
-/** Whether the thread in `key`, a JSON `[environmentId, threadId]`, is a routine's run. */
-export const routineRunThreadAtom = Atom.family((key: string) => {
-  const [environmentId, threadId] = JSON.parse(key) as [EnvironmentId, string];
-  return Atom.make((get) => isRoutineRunThread(liveRoutines(get, environmentId), threadId));
 });

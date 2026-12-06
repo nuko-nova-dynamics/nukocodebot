@@ -7,6 +7,7 @@ import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 
 import { expandEnvironmentReferences } from "../../mcp/mcpEnvironmentReferences.ts";
 import { nukoCodexConfigServers, nukoMcpJsonTransport } from "../botTools/inventory.ts";
+import { asRecord } from "../records.ts";
 
 /** One MCP server configured on this machine, as a Bot can reach it. */
 export interface NukoMachineMcpServer {
@@ -39,11 +40,6 @@ type Found = {
   /** Values only this source defines, such as a plugin's CLAUDE_PLUGIN_ROOT. */
   readonly variables?: Readonly<Record<string, string>>;
 };
-
-const asRecord = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 
 const parseJson = (text: string) => {
   const errors: ParseError[] = [];

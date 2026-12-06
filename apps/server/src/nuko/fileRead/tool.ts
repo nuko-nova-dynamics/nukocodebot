@@ -5,9 +5,7 @@ import * as NodePath from "node:path";
 
 import { EnvironmentId, OrchestratorMcpFailure, TrimmedNonEmptyString } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool } from "effect/ai";
@@ -21,6 +19,7 @@ import { PeerLinks } from "../../peer/PeerLinks.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
 import { LINKED_FILE_READ, linkedBotCallRefusal } from "../linkedCommandAuthorization.ts";
 import { readOpenedDirectoryPage, verifyOpenedFdPath } from "../fileProbe.ts";
+import { enabledForBotOrLinked, mcpFailure } from "../mcpHelpers.ts";
 import { refusedPathReason } from "./refusedPaths.ts";
 import { resolveServerProtectedFolders } from "./serverProtectedFolders.ts";
 
@@ -100,14 +99,7 @@ const ImagePart = Schema.Struct({
 });
 type ImagePart = typeof ImagePart.Type;
 
-const enabledHere = () => {
-  if (McpInvocationContext.hiddenFromNonBots()) return true;
-  const fiber = Fiber.getCurrent();
-  const scope =
-    fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
-  // A linked server forwards a Bot's call; the handler decides whether it may read.
-  return scope?.thread === undefined && scope?.client?.linked === true;
-};
+const enabledHere = enabledForBotOrLinked;
 
 /** Listed to Bots; a linked server's call reaches it too, and every check runs here. */
 export const NukoBotFileRead = Tool.make("t3_bot_file_read", {
@@ -130,8 +122,7 @@ export const NukoBotFileRead = Tool.make("t3_bot_file_read", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, enabledHere);
 
-const failure = (message: string, code: OrchestratorMcpFailure["code"] = "invalid_request") =>
-  new OrchestratorMcpFailure({ code, message });
+const failure = mcpFailure;
 
 const errnoOf = (cause: unknown) => (cause as NodeJS.ErrnoException | undefined)?.code;
 

@@ -8,6 +8,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
+import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import {
   type BotWaitRecord,
   WAIT_DEFAULT_TTL_MINUTES,
@@ -93,8 +94,7 @@ export const NukoBotWait = Tool.make("t3_bot_wait", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-const invalid = (message: string) =>
-  new OrchestratorMcpFailure({ code: "invalid_request", message });
+const invalid = mcpFailure;
 
 const toView = (record: BotWaitRecord) => ({
   waitId: record.waitId,
@@ -113,17 +113,9 @@ const toView = (record: BotWaitRecord) => ({
 export const nukoBotWaitAction = Effect.fn("Nuko.botWait")(function* (
   input: typeof Parameters.Type,
 ) {
-  const scope = yield* McpInvocationContext.McpInvocationContext;
-  const bots = yield* BotService.BotService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const waits = yield* WaitService.WaitService;
-  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
-  if (callerId === undefined || !(yield* bots.isBot(callerId))) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Only a Bot can manage condition waits.",
-    });
-  }
+  const { callerId } = yield* requireBotCaller("Only a Bot can manage condition waits.");
   const mapWaitError = (error: WaitService.WaitError) => invalid(error.message);
 
   if (input.action === "list") {

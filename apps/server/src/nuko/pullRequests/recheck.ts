@@ -2,16 +2,14 @@ import type { PullRequestMergeMethod } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { recordOrEmpty } from "../records.ts";
 import { NukoGh, NukoGhError } from "./github.ts";
 
 const PULL_URL = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)\/?$/;
 const SHA = /^[0-9a-f]{40}$/i;
 const MAX_LANDED = 10;
 
-const record = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+const record = recordOrEmpty;
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 

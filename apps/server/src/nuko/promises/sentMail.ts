@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import { recordOrEmpty } from "../records.ts";
 import type { BehestAccess } from "../watchers/sources.ts";
 
 class BehestReadError extends Schema.TaggedError<BehestReadError>()("BehestReadError", {
@@ -51,10 +52,7 @@ export interface SentMail {
   readonly notes?: ReadonlyArray<string>;
 }
 
-const record = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+const record = recordOrEmpty;
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const clip = (value: string, max: number) => {
   const line = value.replace(/\s+/g, " ").trim();

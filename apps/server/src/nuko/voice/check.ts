@@ -13,6 +13,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import type { DraftReplies } from "../promises/sentMail.ts";
 import { nukoBotRoster } from "../botRoster.ts";
+import { recordOrEmpty } from "../records.ts";
 import type { RoutineSaveRequest } from "../routines/RoutineService.ts";
 
 const VOICE_CHECK_TITLE = "Voice check";
@@ -110,10 +111,7 @@ const splitCommand = (command: string) => {
   return words;
 };
 
-const record = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+const record = recordOrEmpty;
 
 /**
  * A draft a Bot saved through Behest's postmaster tool, read back from its own tool call: the

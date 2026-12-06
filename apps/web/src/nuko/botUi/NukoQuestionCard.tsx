@@ -11,7 +11,6 @@ import {
   nukoQuestionOptions,
 } from "@t3tools/contracts";
 import {
-  type NukoAnswerChoice,
   nukoComposerAnswerState,
   nukoComposerQuestions,
   nukoDraftAnswerMeta,
@@ -41,9 +40,15 @@ import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
+import {
+  getNukoAnswerChoice,
+  setNukoAnswerChoice,
+  subscribeNukoAnswerChoice,
+} from "@t3tools/client-runtime/nuko/composer-typing";
 import { botChatEnvironment } from "./state";
 
 const CLIENT = isElectron ? "desktop" : "web";
+const setChoice = setNukoAnswerChoice;
 
 // One key per card, and each tab writes only the cards it changed, so two tabs never overwrite
 // each other's ticks.
@@ -73,19 +78,6 @@ nukoQuestionTicks.subscribe(() => {
   } catch {}
   savedTicks = now;
 });
-
-// Per Bot chat: pre-typing choice for an empty composer (picked Something else, or detached).
-// Non-empty drafts store their persisted binding on the draft itself in `useComposerDraftStore`.
-const choices = new Map<string, NukoAnswerChoice>();
-const listeners = new Set<() => void>();
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-};
-function setChoice(key: string, choice: NukoAnswerChoice) {
-  choices.set(key, choice);
-  for (const listener of listeners) listener();
-}
 
 /**
  * A lettered row: one of the Bot's options, or "Something else". On a multiple-choice card an
@@ -445,9 +437,7 @@ export function useNukoAnswerTarget(
     m,
   );
   const state = query.data;
-  const choice = useSyncExternalStore(subscribe, () =>
-    key === null ? undefined : choices.get(key),
-  );
+  const choice = useSyncExternalStore(subscribeNukoAnswerChoice, () => getNukoAnswerChoice(key));
   const draftSummary = useComposerDraftStore(
     useShallow((store) => {
       const draft = key === null ? undefined : store.draftsByThreadKey[key];

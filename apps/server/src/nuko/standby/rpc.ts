@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import { StandbyService } from "./StandbyService.ts";
+import { withOptionalService } from "../mcpHelpers.ts";
 
 export const captureStandbyRpc = Effect.serviceOption(StandbyService).pipe(
   Effect.map((service) =>
@@ -25,45 +26,25 @@ export const captureStandbyRpc = Effect.serviceOption(StandbyService).pipe(
 
 export const standbyRpcHandlers = Effect.serviceOption(StandbyService).pipe(
   Effect.map((service) => {
-    const unavailable = new StandbyError({
-      message: "Standby settings are unavailable on this server.",
-    });
+    const withStandby = withOptionalService(
+      service,
+      new StandbyError({ message: "Standby settings are unavailable on this server." }),
+    );
     return {
       [NUKO_STANDBY_CHAT_WS_METHODS.standbyEnrollmentsList]: () =>
-        Option.match(service, {
-          onNone: () => Effect.fail(unavailable),
-          onSome: (standby) => standby.chat.enrollments(),
-        }),
+        withStandby((standby) => standby.chat.enrollments()),
       [NUKO_STANDBY_CHAT_WS_METHODS.standbyEnrollmentDecide]: (input: StandbyEnrollmentDecision) =>
-        Option.match(service, {
-          onNone: () => Effect.fail(unavailable),
-          onSome: (standby) => standby.chat.decideEnrollment(input),
-        }),
+        withStandby((standby) => standby.chat.decideEnrollment(input)),
       [NUKO_STANDBY_CHAT_WS_METHODS.standbyChatList]: () =>
-        Option.match(service, {
-          onNone: () => Effect.fail(unavailable),
-          onSome: (standby) => standby.chat.list(),
-        }),
+        withStandby((standby) => standby.chat.list()),
       [NUKO_STANDBY_CHAT_WS_METHODS.standbyChatGet]: (input: StandbyChatGetInput) =>
-        Option.match(service, {
-          onNone: () => Effect.fail(unavailable),
-          onSome: (standby) => standby.chat.get(input),
-        }),
+        withStandby((standby) => standby.chat.get(input)),
       [NUKO_STANDBY_CHAT_WS_METHODS.standbyChatSend]: (input: StandbyChatSendInput) =>
-        Option.match(service, {
-          onNone: () => Effect.fail(unavailable),
-          onSome: (standby) => standby.chat.send(input),
-        }),
+        withStandby((standby) => standby.chat.send(input)),
       [NUKO_STANDBY_WS_METHODS.standbyGet]: (input: StandbyGetInput) =>
-        Option.match(service, {
-          onNone: () => Effect.fail(unavailable),
-          onSome: (standby) => standby.get(input),
-        }),
+        withStandby((standby) => standby.get(input)),
       [NUKO_STANDBY_WS_METHODS.standbySet]: (input: StandbySetInput) =>
-        Option.match(service, {
-          onNone: () => Effect.fail(unavailable),
-          onSome: (standby) => standby.set(input),
-        }),
+        withStandby((standby) => standby.set(input)),
     };
   }),
 );

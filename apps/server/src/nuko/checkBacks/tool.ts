@@ -8,6 +8,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
+import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import * as CheckBackService from "./CheckBackService.ts";
 import { CHECK_BACK_MAX_DELAY_MS, type CheckBackRecord } from "./store.ts";
 
@@ -73,8 +74,7 @@ export const NukoBotCheckBack = Tool.make("t3_bot_check_back", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-const invalid = (message: string) =>
-  new OrchestratorMcpFailure({ code: "invalid_request", message });
+const invalid = mcpFailure;
 
 const toView = (row: CheckBackRecord) => ({
   checkBackId: row.checkBackId,
@@ -89,17 +89,9 @@ const toView = (row: CheckBackRecord) => ({
 export const nukoBotCheckBackAction = Effect.fn("Nuko.botCheckBack")(function* (
   input: typeof Parameters.Type,
 ) {
-  const scope = yield* McpInvocationContext.McpInvocationContext;
-  const bots = yield* BotService.BotService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const checkBacks = yield* CheckBackService.CheckBackService;
-  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
-  if (callerId === undefined || !(yield* bots.isBot(callerId))) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Only a Bot can schedule check-backs.",
-    });
-  }
+  const { callerId } = yield* requireBotCaller("Only a Bot can schedule check-backs.");
   const mapCheckBackError = (error: CheckBackService.CheckBackError) => invalid(error.message);
 
   if (input.action === "list") {

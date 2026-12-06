@@ -602,6 +602,11 @@ const make = Effect.gen(function* () {
     return `watch:${taskId}:${digest}`;
   };
 
+  const recordFor =
+    (taskId: ScheduledTaskId, at: string) =>
+    (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
+      recordPoll(sql, taskId, { at, ...fields });
+
   const deliverBatch = Effect.fn("WatcherService.deliverBatch")(function* (input: {
     readonly watcher: WatcherRecord;
     readonly task: ScheduledTask;
@@ -612,8 +617,7 @@ const make = Effect.gen(function* () {
     readonly readError: string | null;
   }) {
     const { watcher, task, now, events, note, cursor, readError } = input;
-    const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
-      recordPoll(sql, watcher.taskId, { at: now, ...fields });
+    const record = recordFor(watcher.taskId, now);
     const preserve = isSnapshotSource(watcher.source);
     const batchKey = preserve
       ? (watcher.pending?.batchKey ?? makeSnapshotBatchKey(watcher.taskId, events, now))
@@ -724,8 +728,7 @@ const make = Effect.gen(function* () {
       });
       return;
     }
-    const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
-      recordPoll(sql, watcher.taskId, { at: now, ...fields });
+    const record = recordFor(watcher.taskId, now);
 
     const answer = yield* read(watcher.source, watcher.cursor).pipe(
       Effect.catchCause((cause) => {
@@ -808,8 +811,7 @@ const make = Effect.gen(function* () {
       sql,
       `scheduled-task:${watcher.taskId}:webhook:${pending.deliveryId}`,
     );
-    const record = (fields: Omit<Parameters<typeof recordPoll>[2], "at">) =>
-      recordPoll(sql, watcher.taskId, { at: now, ...fields });
+    const record = recordFor(watcher.taskId, now);
     // Wait while the worker is being launched; startup reconciliation settles a launch a crash cut.
     if (occurrence?.state === "launching") return;
     const started =

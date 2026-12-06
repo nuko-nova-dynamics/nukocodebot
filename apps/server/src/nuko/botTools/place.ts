@@ -3,18 +3,18 @@ import {
   type NukoBotToolRef,
   type NukoBotTools,
   type NukoBotToolsChange,
+  type OrchestratorMcpFailure,
   nukoBotToolsEmpty,
   nukoSameProject,
   nukoSameToolRef,
-  OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { mcpFailure } from "../mcpHelpers.ts";
 import { NukoBotToolsService } from "./tag.ts";
 
-const failure = (message: string) =>
-  new OrchestratorMcpFailure({ code: "invalid_request", message });
+const failure = mcpFailure;
 
 /**
  * The names with each one missing under its source saved from the one other source here that has

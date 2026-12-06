@@ -11,6 +11,7 @@ import * as BotService from "../../bots/BotService.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import * as ProposalService from "./ProposalService.ts";
 import { type BotProposalRecord, MAX_PENDING_PROPOSALS_PER_BOT } from "./store.ts";
 
@@ -81,8 +82,7 @@ export const NukoBotPropose = Tool.make("t3_bot_propose", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-const invalid = (message: string) =>
-  new OrchestratorMcpFailure({ code: "invalid_request", message });
+const invalid = mcpFailure;
 
 const toView = (row: BotProposalRecord) => ({
   proposalId: row.proposalId,
@@ -98,16 +98,8 @@ const toView = (row: BotProposalRecord) => ({
 const nukoBotProposeAction = Effect.fn("Nuko.botPropose")(function* (
   input: typeof Parameters.Type,
 ) {
-  const scope = yield* McpInvocationContext.McpInvocationContext;
-  const bots = yield* BotService.BotService;
   const proposals = yield* ProposalService.ProposalService;
-  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
-  if (callerId === undefined || !(yield* bots.isBot(callerId))) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Only a Bot can manage proposals.",
-    });
-  }
+  const { callerId } = yield* requireBotCaller("Only a Bot can manage proposals.");
   const mapProposalError = (error: ProposalService.ProposalError) => invalid(error.message);
 
   if (input.action === "list") {

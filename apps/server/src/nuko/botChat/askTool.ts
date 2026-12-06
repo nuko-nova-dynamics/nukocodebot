@@ -16,6 +16,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoGuardSendToUser } from "../botCompaction.ts";
+import { mcpFailure, requireBotCaller } from "../mcpHelpers.ts";
 import { NukoBotChat } from "./BotChatService.ts";
 
 const AskOption = NukoBotQuestionOption.annotate({
@@ -56,19 +57,10 @@ export const NukoBotAsk = Tool.make("t3_bot_ask", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromNonBots);
 
-const failure = (message: string) =>
-  new OrchestratorMcpFailure({ code: "invalid_request", message });
+const failure = mcpFailure;
 
 export const nukoBotAskAction = Effect.fn("Nuko.botAsk")(function* (input: typeof Parameters.Type) {
-  const scope = yield* McpInvocationContext.McpInvocationContext;
-  const bots = yield* BotService.BotService;
-  const callerId = scope.thread?.subagent === true ? undefined : scope.thread?.threadId;
-  if (callerId === undefined || !(yield* bots.isBot(callerId))) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Only a Bot asks Julio with a question card.",
-    });
-  }
+  const { callerId } = yield* requireBotCaller("Only a Bot asks Julio with a question card.");
   // A pre-compaction flush turn posts no card, as it sends no message; a dream's wake only lists it.
   const { suppressUrgent: listOnly } = yield* nukoGuardSendToUser;
   const chat = yield* Effect.serviceOption(NukoBotChat);

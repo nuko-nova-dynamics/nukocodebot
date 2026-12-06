@@ -17,6 +17,7 @@ import { isSkillDisabled } from "@t3tools/shared/agentTools";
 import * as Schema from "effect/Schema";
 
 import { expandEnvironmentReferences } from "../../mcp/mcpEnvironmentReferences.ts";
+import { nukoClipPlain } from "../botChat/clip.ts";
 
 /** A skill folder holding `SKILL.md`. `folder` is the folder's own name, the link's name. */
 export interface NukoFoundSkill {
@@ -45,15 +46,8 @@ export interface NukoCarriedSkill {
 /** The Agent Skills limit on a description; longer ones are cut where Nuko lists them. */
 const NUKO_SKILL_DESCRIPTION_MAX_CHARS = 1024;
 
-function clipCarriedSkillDescription(description: string): string {
-  const limit = NUKO_SKILL_DESCRIPTION_MAX_CHARS;
-  if (description.length <= limit) return description;
-  const before = description.charCodeAt(limit - 1);
-  const after = description.charCodeAt(limit);
-  const splitsSurrogatePair =
-    before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
-  return description.slice(0, splitsSurrogatePair ? limit - 1 : limit);
-}
+const clipCarriedSkillDescription = (description: string) =>
+  nukoClipPlain(description, NUKO_SKILL_DESCRIPTION_MAX_CHARS);
 
 export interface NukoProjectInventory {
   readonly title: string;

@@ -1,10 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off - Compare the native paths used by the filesystem.
 import * as NodePath from "node:path";
-import { refusedPathReason } from "../fileRead/refusedPaths.ts";
+import { foldPath, refusedPathReason } from "../fileRead/refusedPaths.ts";
 
-const fold = (path: string) => NodePath.resolve(path).normalize("NFC").toLowerCase();
 const within = (root: string, path: string) => {
-  const relative = NodePath.relative(fold(root), fold(path));
+  const relative = NodePath.relative(foldPath(root), foldPath(path));
   return (
     relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative)
   );
@@ -13,7 +12,7 @@ const within = (root: string, path: string) => {
 export function refusedWritePath(path: string, home: string, protectedFolders: string[]) {
   const readRefusal = refusedPathReason(path, home, protectedFolders);
   if (readRefusal !== undefined) return readRefusal;
-  const parts = fold(path).split(NodePath.sep);
+  const parts = foldPath(path).split(NodePath.sep);
   if (parts.includes(".git")) return "it holds Git metadata";
   if (
     parts.some(

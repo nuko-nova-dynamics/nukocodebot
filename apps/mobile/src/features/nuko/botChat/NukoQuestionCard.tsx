@@ -10,7 +10,6 @@ import {
   nukoQuestionOptions,
 } from "@t3tools/contracts";
 import {
-  type NukoAnswerChoice,
   nukoComposerAnswerState,
   nukoComposerQuestions,
   nukoDraftCanAnswerByText,
@@ -59,22 +58,16 @@ import {
   deriveNukoComposerSlotMaxHeight,
 } from "./composerCardsLayout";
 
+import {
+  getNukoAnswerChoice,
+  setNukoAnswerChoice,
+  subscribeNukoAnswerChoice,
+} from "@t3tools/client-runtime/nuko/composer-typing";
+
 const CLIENT = Platform.OS === "android" ? "android" : "ios";
+const setChoice = setNukoAnswerChoice;
 
 void persistNukoQuestionTicks().catch(() => {});
-
-// Per Bot chat: pre-typing choice for an empty message box (picked Something else, or detached).
-// Non-empty drafts store their persisted binding on the draft itself in `use-composer-drafts`.
-const choices = new Map<string, NukoAnswerChoice>();
-const listeners = new Set<() => void>();
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-};
-function setChoice(key: string, choice: NukoAnswerChoice) {
-  choices.set(key, choice);
-  for (const listener of listeners) listener();
-}
 
 /**
  * A lettered row: one of the Bot's options, or "Something else". On a multiple-choice card an
@@ -534,9 +527,7 @@ export function useNukoAnswerTarget(
     botId === null ? null : botChatEnvironment.live({ environmentId, input: { threadId: botId } }),
   );
   const state = query.data;
-  const choice = useSyncExternalStore(subscribe, () =>
-    key === null ? undefined : choices.get(key),
-  );
+  const choice = useSyncExternalStore(subscribeNukoAnswerChoice, () => getNukoAnswerChoice(key));
   const draftSummary = useComposerDraftNukoAnswerSummary(key);
   if (key === null) return null;
   const resolved = nukoComposerAnswerState({

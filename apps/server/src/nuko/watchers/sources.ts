@@ -9,9 +9,10 @@ import { findFailedWebhookFilter } from "../../scheduledTasks/webhookFilter.ts";
 import type { FileProbeResult } from "../fileProbe.ts";
 import { type SafeHttpResponse, sanitizeEventUrl } from "../httpSafety.ts";
 import { maskSecretsIn } from "../memory/secrets.ts";
+import { recordOrEmpty } from "../records.ts";
 
 /** `owner/name`, checked before it reaches a command line. */
-export const GithubRepoName = Schema.String.check(
+const GithubRepoName = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/u),
 ).annotate({ description: "A GitHub repository as owner/name." });
 
@@ -103,10 +104,7 @@ const clip = (value: unknown): unknown => {
   return value;
 };
 
-const record = (value: unknown): Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+const record = recordOrEmpty;
 
 const GITHUB_PAGE = 50;
 

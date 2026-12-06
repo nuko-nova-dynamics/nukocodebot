@@ -68,7 +68,8 @@ const REFUSED_UNDER_HOME = [
 const APP_DATA_FOLDERS = new Set([".nuko", ".t3"]);
 
 // macOS and Windows volumes ignore case and accept either Unicode form, so names compare folded.
-const fold = (path: string) => NodePath.resolve(path).normalize("NFC").toLowerCase();
+export const foldPath = (path: string) => NodePath.resolve(path).normalize("NFC").toLowerCase();
+const fold = foldPath;
 const folded = (names: Iterable<string>) =>
   new Set([...names].map((name) => fold(`/${name}`).slice(1)));
 const FOLDERS = folded(REFUSED_FOLDER_NAMES);
