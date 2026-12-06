@@ -31,8 +31,9 @@ const isPrefixOf = (rows: ReadonlyArray<MigrationRow>, suffix: ReadonlyArray<Mig
   rows.length <= suffix.length &&
   rows.every((row, index) => row.id === suffix[index]!.id && row.name === suffix[index]!.name);
 
+// By name at any id: an upstream migration recorded out of place is still upstream's.
 const isUpstreamRow = (row: MigrationRow) =>
-  UPSTREAM_SUFFIX.some((upstream) => upstream.id === row.id && upstream.name === row.name);
+  UPSTREAM_SUFFIX.some((upstream) => upstream.name === row.name);
 
 export type MigrationSuffix =
   /** Nothing after the shared history, Nuko's own rows, or a history the normal checks judge. */

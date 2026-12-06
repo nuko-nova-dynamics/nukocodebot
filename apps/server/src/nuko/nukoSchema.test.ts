@@ -156,6 +156,10 @@ describe("the bridge to the upstream catch-up's migrations", () => {
     ["a gap after upstream's 127", [upstream[0]!, upstream[2]!]],
     ["an unknown migration after upstream's 131", [...upstream, [132, "FutureUpstream"]]],
     ["upstream's 129 after Nuko's own rows", [...migrationManifest.slice(-2), upstream[2]!]],
+    [
+      "an upstream name at another id after Nuko's own rows",
+      [...migrationManifest.slice(-2), [132, "PendingSettleScripts"]],
+    ],
   ])("refuses %s", ([, rows]) =>
     Effect.gen(function* () {
       yield* runMigrations({ toMigrationInclusive: 126 });
