@@ -127,7 +127,13 @@ const supervisor = await startSupervisor({
   removeOnStop: [],
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
-  process.on(signal, () => void supervisor.stop().then(() => process.exit(130)));
+  process.on(signal, () => {
+    void supervisor.stop().then(() => {
+      // The run's finally does not run after an interrupt; clean up here.
+      if (!flags.keep) removeRunFolder(root, identity);
+      process.exit(130);
+    });
+  });
 
 function spawnGroup(
   command: string,
