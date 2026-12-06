@@ -16,6 +16,7 @@ import {
 import { View } from "react-native";
 
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { writeComposerContextClipboard } from "../../../lib/composerContextClipboard";
 import { BotNameLine } from "../../bots/BotFeedRows";
 import { botFeedOpensTimeGroup, nukoRoutineRunOf } from "../../bots/botFeed.logic";
@@ -212,8 +213,11 @@ export function nukoBotRows<
   render: (info: Info, props: Props) => ReactNode,
 ): (info: Info, props: Props & { readonly nukoFeed: string }) => ReactNode {
   return (info, props) => {
+    const message = (info.item as unknown as FeedRow).message;
+    // A folded card answer stays in the feed only when it carries a model/session divider above.
+    if (props.bot !== null && nukoIsFoldedCardAnswerMessage(message)) return null;
     // A routine's run is a line of its own; upstream's renderer never draws it.
-    const run = nukoRoutineRunOf((info.item as unknown as FeedRow).message);
+    const run = nukoRoutineRunOf(message);
     if (props.bot !== null && run !== null) {
       return (
         <NukoRoutineRunRow

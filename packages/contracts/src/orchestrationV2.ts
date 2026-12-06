@@ -2501,6 +2501,11 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
    * `botChatRunIds`), as the window can leave that message out.
    */
   nukoChatRunIds: Schema.optional(Schema.Array(RunId)), // nuko:
+  /**
+   * Set on a windowed Bot snapshot: question ids whose drawn `t3_bot_ask` card is outside the
+   * window, so clients fold their delivery answer messages in lockstep with Find and Search.
+   */
+  nukoFoldedQuestionIds: Schema.optional(Schema.Array(Schema.String)), // nuko:
   visibleTurnItems: projectedTurnItemArray(
     OrchestrationV2ProjectedTurnItem,
     OrchestrationV2ProjectedTurnItem.mapFields((fields) => ({
@@ -4647,6 +4652,8 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     hasMoreHistory: Schema.Boolean,
     /** Records of the page's subagent items, which a bounded snapshot can omit. */
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
+    /** Bot question ids whose drawn card lies outside this page, for folding answer messages. */
+    nukoFoldedQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)), // nuko:
     /** The page ends before the request's cursor: rows between them are not in it. */
     detached: Schema.optionalKey(Schema.Literal(true)),
     idTable: IdTableMarker,

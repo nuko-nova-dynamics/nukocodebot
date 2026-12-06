@@ -8,6 +8,7 @@ import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2Bounde
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import {
   mergeOlderHistoryIntoProjection,
+  mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderSubagentsIntoProjection,
 } from "./threadHistoryMerge.ts";
 
@@ -89,15 +90,18 @@ export function applyThreadHistoryPage(
 /** Adds older timeline rows and their subagent records, with the cursor that follows them. */
 export function prependThreadHistory(
   state: ThreadStreamState,
-  history: Pick<OrchestrationV2ThreadHistoryPage, "items" | "subagents">,
+  history: Pick<OrchestrationV2ThreadHistoryPage, "items" | "subagents" | "nukoFoldedQuestionIds">,
   nextCursor: string | null,
 ): ThreadStreamState {
   if (state.projection === null) return state;
   return {
     ...state,
-    projection: mergeOlderSubagentsIntoProjection(
-      mergeOlderHistoryIntoProjection(state.projection, history.items),
-      history.subagents,
+    projection: mergeOlderNukoFoldedQuestionIdsIntoProjection(
+      mergeOlderSubagentsIntoProjection(
+        mergeOlderHistoryIntoProjection(state.projection, history.items),
+        history.subagents,
+      ),
+      history.nukoFoldedQuestionIds,
     ),
     historyCursor: nextCursor,
   };

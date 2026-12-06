@@ -1,4 +1,5 @@
 import { MessageId, RunId, ScheduledTaskId } from "@t3tools/contracts";
+import { nukoIsFoldedCardAnswerMessage } from "@t3tools/shared/nuko/chatCards";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { TimelineEntry } from "../../session-logic";
@@ -429,5 +430,151 @@ describe("deriveBotTimelineRows", () => {
     );
     expect(loadedStart).toMatchObject({ turnStartOrdinal: 7 });
     expect(loadedStart).not.toHaveProperty("turnStartUnloaded");
+  });
+
+  it("folds a card's answer message when its question card is drawn, keeping the reply turn and unanchored answers", () => {
+    const askRun = RunId.make("turn-ask");
+    const replyRun = RunId.make("turn-reply");
+    const retryRun = RunId.make("turn-retry");
+    const freeTextRun = RunId.make("turn-free-text");
+    const unanchoredRun = RunId.make("turn-unanchored");
+    const questionCard = (id: string, second: number, questionId: string, question: string) =>
+      work(id, second, {
+        runId: askRun,
+        projectedItem: {
+          item: {
+            type: "dynamic_tool",
+            status: "completed",
+            runId: askRun,
+            toolName: "mcp__t3-code__t3_bot_ask",
+            output: {
+              nukoChat: {
+                kind: "question",
+                questionId,
+                question,
+                options: [{ label: "API token on each" }, { label: "Full sign-in on each" }],
+              },
+            },
+          },
+        } as never,
+      });
+
+    const rows = chatRows({
+      timelineEntries: [
+        message("setup", "user", 0),
+        message("ask", "user", 0, "Check instabox", askRun),
+        questionCard("card-opt", 1, "q-opt", "How should we sign them in?"),
+        questionCard("card-free", 2, "q-free", "Enable nightly checks?"),
+        message(
+          "nuko-question-answer:q-opt",
+          "user",
+          3,
+          "> How should we sign them in?\n>\n> B. Full sign-in on each\n\nB",
+          replyRun,
+        ),
+        message("reply-opt", "assistant", 4, "Signed in on both.", replyRun),
+        message(
+          "nuko-question-answer:q-opt:1",
+          "user",
+          5,
+          "> How should we sign them in?\n>\n> B. Full sign-in on each\n\nB",
+          retryRun,
+        ),
+        message("reply-retry", "assistant", 6, "Confirmed.", retryRun),
+        message(
+          "nuko-question-answer:q-free",
+          "user",
+          7,
+          "> Enable nightly checks?\n\nOnly on weekdays, skip weekends.",
+          freeTextRun,
+        ),
+        message("reply-free", "assistant", 8, "Weekdays only it is.", freeTextRun),
+        message(
+          "nuko-question-answer:q-above-page",
+          "user",
+          9,
+          "> Older question above loaded window?\n\nCustom typed answer.",
+          unanchoredRun,
+        ),
+        message("reply-unanchored", "assistant", 10, "Noted.", unanchoredRun),
+      ],
+      isWorking: false,
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([
+      "ask",
+      "card-opt",
+      "card-free",
+      "reply-opt",
+      "reply-retry",
+      "reply-free",
+      "nuko-question-answer:q-above-page",
+      "reply-unanchored",
+    ]);
+
+    // A folded card answer that carries a modelSwitch divider stays divider-only so the divider survives.
+    const switchedAnswer = message(
+      "nuko-question-answer:q-opt",
+      "user",
+      3,
+      "> How should we sign them in?\n>\n> B. Full sign-in on each\n\nB",
+      replyRun,
+    );
+    if (switchedAnswer.kind !== "message") throw new Error("expected message");
+    const switchedRows = chatRows({
+      timelineEntries: [
+        message("setup", "user", 0),
+        message("ask", "user", 0, "Check instabox", askRun),
+        questionCard("card-opt", 1, "q-opt", "How should we sign them in?"),
+        {
+          ...switchedAnswer,
+          projectedItem: {
+            item: {
+              type: "user_message",
+              modelSwitch: {
+                from: { instanceId: "p", model: "a" },
+                to: { instanceId: "p", model: "b" },
+              },
+            },
+          } as never,
+        },
+        message("reply-opt", "assistant", 4, "Signed in on both.", replyRun),
+      ],
+      isWorking: false,
+    });
+    expect(switchedRows.map((row) => row.id)).toEqual([
+      "ask",
+      "card-opt",
+      "nuko-question-answer:q-opt",
+      "reply-opt",
+    ]);
+    const dividerRow = switchedRows[2];
+    expect(dividerRow?.kind).toBe("message");
+    if (dividerRow?.kind === "message") {
+      expect(nukoIsFoldedCardAnswerMessage(dividerRow.message)).toBe(true);
+    }
+
+    // When a card aged out of the loaded window, knownFoldedQuestionIds still folds its answer
+    // while keeping truly unanchored answers visible.
+    const agedOutRows = chatRows(
+      {
+        timelineEntries: [
+          message("setup", "user", 0),
+          message("nuko-question-answer:q-aged-out", "user", 1, "> Deploy now?\n\nYes", replyRun),
+          message(
+            "nuko-question-answer:q-truly-unanchored",
+            "user",
+            2,
+            "> Composer card?\n\nKeep me",
+            unanchoredRun,
+          ),
+        ],
+        isWorking: false,
+      },
+      null,
+      undefined,
+      new Set(["q-aged-out"]),
+    );
+    expect(agedOutRows.map((row) => row.id)).toEqual(["nuko-question-answer:q-truly-unanchored"]);
   });
 });

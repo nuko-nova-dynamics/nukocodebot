@@ -7,9 +7,11 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
 import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
+import { nukoDrawnQuestionIdOfTurnItem } from "./nukoQuestionCards.ts"; // nuko:
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -316,13 +318,15 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
       renderedSnapshot: RenderedSnapshot,
     ) {
       const { threadId, theme } = input;
-      const active = yield* sql<{ cwd: string | null }>`
-      SELECT COALESCE(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root) AS cwd
+      const active = yield* sql<{ cwd: string | null; is_bot: number }>`
+      SELECT COALESCE(json_extract(t.payload_json, '$.worktreePath'), p.workspace_root) AS cwd,
+        COALESCE(json_extract(t.payload_json, '$.botConfig.enabled') = 1, 0) AS is_bot
       FROM orchestration_v2_projection_threads t JOIN projection_projects p ON p.project_id = t.project_id
       WHERE t.thread_id = ${threadId} AND t.deleted_at IS NULL AND p.deleted_at IS NULL
     `;
       if (!active[0]) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
       const cwd = active[0].cwd ?? undefined;
+      const isBot = active[0].is_bot === 1;
       const cacheKey = yield* encodeCacheKey({
         threadId,
         cwd,
@@ -393,7 +397,46 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
               emptyReplyRunIds.has(row.item.runId),
           ),
       );
-      return { payloads, toolPayloads, cwd, sequence, cacheKey, documentKey, sourceThreadIds };
+      // nuko: Bot chats fold card-answer delivery messages into their drawn question cards.
+      const hasCardAnswer =
+        isBot &&
+        payloads.some(
+          (row) =>
+            row.type === "user_message" && nukoQuestionAnswerQuestionId(row.entryId) !== null,
+        );
+      let questionCardPayloads: readonly string[] = [];
+      if (hasCardAnswer) {
+        const visibleToolKeys = new Set(
+          index
+            .filter((row) => row.item.type === "dynamic_tool")
+            .map((row) => `${row.sourceThreadId}:${row.sourceItemId}`),
+        );
+        const rows = yield* sql<{
+          readonly thread_id: string;
+          readonly turn_item_id: string;
+          readonly payload_json: string;
+        }>`
+          SELECT thread_id, turn_item_id, payload_json
+          FROM orchestration_v2_projection_turn_items
+          WHERE thread_id IN ${sql.in(sourceThreadIds)}
+            AND type = 'dynamic_tool'
+            AND status = 'completed'
+            AND inline_work_output = 1
+        `;
+        questionCardPayloads = rows
+          .filter((row) => visibleToolKeys.has(`${row.thread_id}:${row.turn_item_id}`))
+          .map((row) => row.payload_json);
+      }
+      return {
+        payloads,
+        toolPayloads,
+        questionCardPayloads,
+        cwd,
+        sequence,
+        cacheKey,
+        documentKey,
+        sourceThreadIds,
+      };
     },
     (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
     (effect, input) =>
@@ -415,6 +458,7 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         const { cwd, sequence, cacheKey, documentKey, sourceThreadIds } = data;
         const payloads = data.payloads ?? [];
         const toolPayloads = data.toolPayloads ?? [];
+        const questionCardPayloads = data.questionCardPayloads ?? [];
         const decode = (row: FindPayload) =>
           decodeItem(row.payload).pipe(
             Effect.map((item) => ({ ...row, item })),
@@ -430,6 +474,16 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           if (item.type === "user_input_request" && item.questionAnswer)
             foldedAnswerRunIds.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
         }
+        const drawnQuestionIds = new Set<string>();
+        for (const payload of questionCardPayloads) {
+          const item = yield* decodeItem(payload).pipe(
+            Effect.mapError(
+              (cause) => new ProjectionStoreReadError({ threadId: input.threadId, cause }),
+            ),
+          );
+          const questionId = nukoDrawnQuestionIdOfTurnItem(item);
+          if (questionId !== null) drawnQuestionIds.add(questionId);
+        }
         // The timeline hides an empty reply's fallback when its run shows an HTML render or MCP app.
         const embeddedResultRunIds = new Set<OrchestrationV2TurnItem["runId"]>();
         for (const payload of toolPayloads) {
@@ -443,11 +497,13 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
         }
         const rows =
           data.rendered ??
-          payloads.filter(
-            (row) =>
-              row.type !== "user_input_request" &&
-              !(row.type === "user_message" && foldedAnswerRunIds.get(row.entryId) === row.runId),
-          );
+          payloads.filter((row) => {
+            if (row.type === "user_input_request") return false;
+            if (row.type !== "user_message") return true;
+            if (foldedAnswerRunIds.get(row.entryId) === row.runId) return false;
+            const questionId = nukoQuestionAnswerQuestionId(row.entryId);
+            return questionId === null || !drawnQuestionIds.has(questionId);
+          });
         const documents = new Map<number, FindDocument & RenderedDocument>();
         const count = Effect.fnUntraced(function* (row: FindPayload | RenderedDocument) {
           const cached = documents.get(row.position);

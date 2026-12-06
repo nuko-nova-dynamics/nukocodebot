@@ -315,6 +315,7 @@ import {
 import {
   resolveThreadDetailRef,
   useBotChatRunIds,
+  useBotFoldedQuestionIds,
   useEnvironmentSupportsServerBrowser,
   useProject,
   useQuietThreadProjection,
@@ -1006,6 +1007,9 @@ export default function ChatView(props: ChatViewProps) {
               : null,
         };
   const timelineBotChatRunIds = useBotChatRunIds(isBotThread ? routeThreadDetailRef : null);
+  const timelineBotFoldedQuestionIds = useBotFoldedQuestionIds(
+    isBotThread ? routeThreadDetailRef : null,
+  );
   const activeThread = isServerThread ? serverThread : localDraftThread;
   const serverLatestRun =
     serverProjection === null ? null : deriveLatestThreadRun(serverProjection);
@@ -4018,6 +4022,7 @@ export default function ChatView(props: ChatViewProps) {
                   runs={serverProjection?.runs ?? []}
                   bot={timelineBot}
                   botChatRunIds={timelineBotChatRunIds}
+                  botFoldedQuestionIds={timelineBotFoldedQuestionIds}
                   latestRun={activeActivityRun}
                   usageLimitRunId={usageLimitRunId}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
