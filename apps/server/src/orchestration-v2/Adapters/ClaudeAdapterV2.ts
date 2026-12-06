@@ -7,6 +7,7 @@ import {
 } from "../../nuko/botCallsInFlight.ts"; // nuko:
 import { nukoMcpJsonServerNames } from "../../nuko/botTools/inventory.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoClaudeCanUseTool } from "../../nuko/pluginUserInput.ts"; // nuko:
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -14244,7 +14245,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         });
 
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
-          runPromise(canUseToolEffect(toolName, toolInput, callbackOptions));
+          runPromise(
+            nukoClaudeCanUseTool(canUseToolEffect, toolName, toolInput, callbackOptions), // nuko:
+          );
 
         const onElicitationEffect = Effect.fn("ClaudeAdapterV2.onElicitation")(function* (
           request: ElicitationRequest,

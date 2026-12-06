@@ -2888,6 +2888,82 @@ describe("ClaudeAdapterV2 resume compaction", () => {
         },
         toolUseID: "tool-question-full-access",
       });
+      const pluginPromptWithNewline = "Let Claude use ELEVENLABS_API_KEY for this? \n\necho ok\n";
+      const pluginToolUseId = "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac";
+      const pluginRequestEvent = yield* runtime.events.pipe(
+        Stream.filter((event) => event.type === "runtime_request.updated"),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      const pluginEvents = yield* runtime.events.pipe(
+        Stream.takeUntil(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "user_input_request" &&
+            event.turnItem.nativeItemRef?.nativeId === pluginToolUseId,
+        ),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      const pluginAskResult = yield* Effect.promise(() =>
+        canUseTool!(
+          "AskUserQuestion",
+          {
+            questions: [
+              {
+                header: "Secrets",
+                question: pluginPromptWithNewline,
+                options: [
+                  { label: "Allow once", description: "" },
+                  { label: "Always allow", description: "" },
+                  { label: "Don't allow", description: "" },
+                ],
+                multiSelect: false,
+              },
+            ],
+          },
+          {
+            signal: new AbortController().signal,
+            toolUseID: pluginToolUseId,
+            requestId: "request-plugin-ask",
+          },
+        ),
+      ).pipe(Effect.forkScoped);
+      const capturedPluginEvents = Array.from(yield* Fiber.join(pluginEvents));
+      assert.isFalse(
+        capturedPluginEvents.some(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.type === "dynamic_tool" &&
+            event.turnItem.nativeItemRef?.nativeId === pluginToolUseId,
+        ),
+      );
+      const pluginReq = yield* Fiber.join(pluginRequestEvent);
+      assert.isTrue(Option.isSome(pluginReq));
+      if (Option.isNone(pluginReq) || pluginReq.value.type !== "runtime_request.updated") return;
+      yield* runtime.respondToRuntimeRequest({
+        requestId: pluginReq.value.runtimeRequest.id,
+        answers: { [pluginPromptWithNewline.trim()]: "Always allow" },
+      });
+      assert.deepEqual(yield* Fiber.join(pluginAskResult), {
+        behavior: "allow",
+        updatedInput: {
+          questions: [
+            {
+              header: "Secrets",
+              question: pluginPromptWithNewline,
+              options: [
+                { label: "Allow once", description: "" },
+                { label: "Always allow", description: "" },
+                { label: "Don't allow", description: "" },
+              ],
+              multiSelect: false,
+            },
+          ],
+          answers: { [pluginPromptWithNewline]: "Always allow" },
+        },
+        toolUseID: pluginToolUseId,
+      });
       const longPlan = `# Deployment plan\n\n${"Validate every region before promotion.\n".repeat(120)}`;
       const proposedPlanEvent = yield* runtime.events.pipe(
         Stream.filter((event) => event.type === "plan.updated"),

@@ -103,6 +103,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import { nukoIsPluginUserInput } from "../nuko/pluginUserInput.ts"; // nuko:
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
@@ -1882,6 +1883,7 @@ function pendingRuntimeRequestSummary(
     kind: request.kind,
     createdAt: request.createdAt,
     blocking: request.responseCapability.type !== "message",
+    ...(nukoIsPluginUserInput(request.nativeRequestRef) ? { userOnly: true } : {}), // nuko:
   };
 }
 

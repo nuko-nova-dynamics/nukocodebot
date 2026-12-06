@@ -1685,6 +1685,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     "nested child completion",
     "child run completion",
     "child question",
+    "child plugin prompt",
     "child approval",
     "Node fetch's 300 s idle timeout",
   ] as const)("a task wait still returns on %s", (wake) =>
@@ -1698,7 +1699,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       const eventType =
         wake === "child run completion"
           ? "run.updated"
-          : wake === "child question" || wake === "child approval"
+          : wake === "child question" || wake === "child plugin prompt" || wake === "child approval"
             ? "runtime-request.updated"
             : "subagent.updated";
       const terminal = wake.endsWith("completion");
@@ -1740,7 +1741,18 @@ describe("OrchestratorMcpService provider resolution", () => {
                   {
                     id: "request:mcp-wait-answer",
                     nodeId: childRootId,
-                    kind: wake === "child question" ? "user_input" : "command",
+                    nativeRequestRef:
+                      wake === "child plugin prompt"
+                        ? {
+                            driver: "claudeAgent",
+                            nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+                            strength: "strong",
+                          }
+                        : null,
+                    kind:
+                      wake === "child question" || wake === "child plugin prompt"
+                        ? "user_input"
+                        : "command",
                     status: "pending",
                     responseCapability: { type: "live" },
                     createdAt: DateTime.makeUnsafe(0),
@@ -1836,8 +1848,19 @@ describe("OrchestratorMcpService provider resolution", () => {
           if (wake === "parent completion") assert.equal(result.summary, "done");
         } else {
           assert.equal(result.status, "running");
-          if (wake === "child question") assert.isTrue(result.hasPendingQuestion);
-          else {
+          if (wake === "child question") {
+            assert.isTrue(result.hasPendingQuestion);
+            assert.isUndefined(result.next);
+          } else if (wake === "child plugin prompt") {
+            assert.isTrue(result.hasPendingQuestion);
+            assert.isDefined(result.next);
+            assert.include(result.next, "user-only approval prompt");
+            assert.include(
+              result.next,
+              "cannot answer it with t3_pending_request (action respond)",
+            );
+            assert.include(result.next, result.link ?? childThreadId);
+          } else {
             assert.deepEqual(result.pendingApproval, {
               requestId: "request:mcp-wait-answer",
               kind: "command",

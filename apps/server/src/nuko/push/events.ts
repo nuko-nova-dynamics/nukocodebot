@@ -38,6 +38,8 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 
+import { nukoIsPluginUserInput } from "../pluginUserInput.ts";
+
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -499,11 +501,21 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       return null;
 
     if (request.kind === "user_input") {
-      // A coordinator answers its subagent's ordinary questions. Side chats ask the user.
-      if (thread.lineage.relationshipToParent === "subagent" && thread.lineage.sideChat !== true)
+      const pluginPrompt = nukoIsPluginUserInput(request.nativeRequestRef ?? item?.nativeItemRef);
+      // A coordinator answers its subagent's ordinary questions. Side chats and plugin prompts ask the user.
+      if (
+        thread.lineage.relationshipToParent === "subagent" &&
+        thread.lineage.sideChat !== true &&
+        !pluginPrompt
+      )
         return null;
       return item?.type === "user_input_request"
-        ? { ...route, kind: "question", text: item.questions[0]?.question }
+        ? {
+            ...route,
+            kind: "question",
+            // Plugin prompts can include raw shell commands; never send their text to APNs.
+            ...(pluginPrompt ? {} : { text: item.questions[0]?.question }),
+          }
         : null;
     }
     if (isProviderNativeSubagentThread(thread)) return null;

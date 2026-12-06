@@ -26,6 +26,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { nukoFollowBotToolsNeedYou } from "../nuko/botTools/needYouFollower.ts"; // nuko:
 import * as NukoOpenWork from "../nuko/openWork/OpenWorkService.ts"; // nuko:
 import { NukoQuestionDelivery } from "../nuko/botChat/questions.ts"; // nuko:
+import { nukoIsPluginUserInput } from "../nuko/pluginUserInput.ts"; // nuko:
 import * as BotService from "./BotService.ts";
 
 /**
@@ -43,7 +44,8 @@ const questionOf = (event: OrchestrationV2DomainEvent) => {
     event.type === "runtime-request.updated" &&
     event.payload.kind === "user_input" &&
     event.payload.status === "pending" &&
-    event.payload.responseCapability.type === "live"
+    event.payload.responseCapability.type === "live" &&
+    !nukoIsPluginUserInput(event.payload.nativeRequestRef)
   ) {
     return event.payload.id;
   }
@@ -52,7 +54,8 @@ const questionOf = (event: OrchestrationV2DomainEvent) => {
     event.type === "turn-item.updated" &&
     event.payload.type === "user_input_request" &&
     event.payload.status === "waiting" &&
-    event.payload.responseMode === undefined
+    event.payload.responseMode === undefined &&
+    !nukoIsPluginUserInput(event.payload.nativeItemRef)
   ) {
     return event.payload.requestId;
   }

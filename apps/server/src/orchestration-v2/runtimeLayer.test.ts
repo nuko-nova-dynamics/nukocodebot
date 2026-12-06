@@ -2370,6 +2370,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     threadId: ThreadId,
     runId: RunId | null,
     responseCapability: OrchestrationV2RuntimeRequest["responseCapability"],
+    nativeRef?: OrchestrationV2RuntimeRequest["nativeRequestRef"],
   ) {
     const eventSink = yield* EventSink.EventSinkV2;
     const now = yield* DateTime.now;
@@ -2413,7 +2414,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             id: requestId,
             nodeId,
             providerTurnId: null,
-            nativeRequestRef: null,
+            nativeRequestRef: nativeRef ?? null,
             kind: "user_input",
             status: "pending",
             responseCapability,
@@ -2435,7 +2436,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             nodeId,
             providerThreadId: null,
             providerTurnId: null,
-            nativeItemRef: null,
+            nativeItemRef: nativeRef ?? null,
             parentItemId: null,
             ordinal: 0,
             status: "waiting",
@@ -3236,6 +3237,305 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       );
       assert.deepEqual(worker.effects, []);
     }),
+  );
+
+  it.effect(
+    "keeps a Bot's Claude plugin ui.ask approval live so Always allow reaches the plugin instead of chat",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("runtime-bot-plugin-ask");
+        const providerSessionId = ProviderSessionId.make("runtime-bot-plugin-ask-session");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}:create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Bot plugin ask",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+          botConfig: { enabled: true, muteChildren: false },
+        });
+        yield* eventSink.write({
+          commandId: CommandId.make(`${threadId}:session`),
+          events: [
+            {
+              id: EventId.make(`${threadId}:session-event`),
+              type: "provider-session.attached",
+              threadId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: providerSessionId,
+                driver: ProviderDriverKind.make("claudeAgent"),
+                providerInstanceId: modelSelection.instanceId,
+                status: "running",
+                cwd: process.cwd(),
+                model: modelSelection.model,
+                capabilities: CodexProviderCapabilitiesV2,
+                extensionStatuses: [],
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+            },
+            {
+              id: EventId.make(`${threadId}:provider-thread-event`),
+              type: "provider-thread.updated",
+              threadId,
+              driver: ProviderDriverKind.make("claudeAgent"),
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: ProviderThreadId.make(`${threadId}:provider-thread`),
+                driver: ProviderDriverKind.make("claudeAgent"),
+                providerInstanceId: modelSelection.instanceId,
+                providerSessionId,
+                appThreadId: threadId,
+                ownerNodeId: null,
+                nativeThreadRef: {
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  nativeId: "native-bot-plugin-ask",
+                  strength: "strong",
+                },
+                nativeConversationHeadRef: null,
+                status: "active",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        const { requestId } = yield* seedPendingQuestion(
+          threadId,
+          null,
+          { type: "live", providerSessionId },
+          {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+            strength: "strong",
+          },
+        );
+        const releaseCommandId = CommandId.make(`${threadId}:release`);
+        yield* orchestrator.dispatch({
+          type: "runtime-request.release-to-message",
+          commandId: releaseCommandId,
+          threadId,
+          requestId,
+        });
+        const afterRelease = yield* orchestrator.getThreadProjection(threadId);
+        const requestAfterRelease = afterRelease.runtimeRequests.find(
+          (request) => request.id === requestId,
+        );
+        const itemAfterRelease = afterRelease.turnItems.find(
+          (item) => item.type === "user_input_request",
+        );
+        assert.equal(requestAfterRelease?.status, "pending");
+        assert.deepEqual(requestAfterRelease?.responseCapability, {
+          type: "live",
+          providerSessionId,
+        });
+        assert.equal(
+          itemAfterRelease?.type === "user_input_request" && itemAfterRelease.responseMode,
+          undefined,
+        );
+        assert.deepEqual(yield* outbox.listByCommandId(releaseCommandId), []);
+
+        const respondCommandId = CommandId.make(`${threadId}:respond`);
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: respondCommandId,
+          threadId,
+          requestId,
+          answers: { color: "Always allow" },
+        });
+        const afterRespond = yield* orchestrator.getThreadProjection(threadId);
+        assert.isFalse(
+          afterRespond.messages.some((message) => String(message.id).startsWith("async-answer:")),
+        );
+        assert.deepEqual(
+          (yield* outbox.listByCommandId(respondCommandId)).map((effect) => effect.request),
+          [
+            {
+              type: "runtime-request.respond",
+              providerSessionId,
+              requestId,
+              answers: { color: "Always allow" },
+            },
+          ],
+        );
+      }),
+  );
+
+  it.effect(
+    "refuses answering a persisted message-mode plugin prompt as a chat message while still allowing cancel",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("runtime-layer-plugin-message-refuse-thread");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}:create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Persisted message plugin prompt",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        const { requestId } = yield* seedPendingQuestion(
+          threadId,
+          null,
+          { type: "message" },
+          {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+            strength: "strong",
+          },
+        );
+        const failure = yield* orchestrator
+          .dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make(`${threadId}:respond-message`),
+            threadId,
+            requestId,
+            answers: { color: "Always allow" },
+          })
+          .pipe(Effect.flip);
+        assert.include(String(failure.cause), "no longer active");
+        const afterRefuse = yield* orchestrator.getThreadProjection(threadId);
+        assert.isFalse(
+          afterRefuse.messages.some((message) => String(message.id).startsWith("async-answer:")),
+        );
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`${threadId}:cancel-message`),
+          threadId,
+          requestId,
+          decision: "cancel",
+        });
+        const afterCancel = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          afterCancel.runtimeRequests.find((request) => request.id === requestId)?.status,
+          "resolved",
+        );
+      }),
+  );
+
+  it.effect(
+    "routes delegated child Claude plugin prompt wakes to the child thread card instead of t3_pending_request respond",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const parentThreadId = ThreadId.make("runtime-layer-delegated-plugin-parent");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${parentThreadId}:create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: parentThreadId,
+          projectId: ProjectId.make(`${parentThreadId}:project`),
+          title: "Delegated plugin parent",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${parentThreadId}:msg`),
+          threadId: parentThreadId,
+          messageId: MessageId.make(`${parentThreadId}:msg`),
+          text: "Start delegated work.",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+        });
+        const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.request",
+          createdBy: "agent",
+          creationSource: "mcp",
+          commandId: CommandId.make(`${parentThreadId}:delegate`),
+          parentThreadId,
+          parentRunId: parentRun.id,
+          parentNodeId: parentRun.rootNodeId!,
+          task: "Run secrets command.",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "always",
+        });
+        const childThreadId = (yield* orchestrator.getThreadProjection(parentThreadId))
+          .subagents[0]!.childThreadId!;
+        const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+        const requestId = RuntimeRequestId.make(`${childThreadId}:plugin-ask`);
+        const pluginEvent: OrchestrationV2DomainEvent = {
+          id: EventId.make(`${childThreadId}:plugin-ask-event`),
+          type: "runtime-request.updated",
+          threadId: childThreadId,
+          runId: childRun.id,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId: childRun.rootNodeId!,
+            providerTurnId: null,
+            nativeRequestRef: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+              strength: "strong",
+            },
+            kind: "user_input",
+            status: "pending",
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session:delegated-plugin"),
+            },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        };
+        yield* eventSink.write({ events: [pluginEvent] });
+        yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor.pipe(
+          Effect.flatMap((reactor) => reactor.handle(pluginEvent)),
+          Effect.provide(DelegatedTaskQuestionReactor.layer),
+        );
+        const parentAfter = yield* orchestrator.getThreadProjection(parentThreadId);
+        const wakeMessage = parentAfter.messages.find(
+          (message) =>
+            message.id ===
+            MessageId.make(`message:delegated-task-question:${parentThreadId}:${requestId}`),
+        );
+        assert.isDefined(wakeMessage);
+        assert.include(wakeMessage.text, "user-only approval prompt");
+        assert.include(wakeMessage.text, "cannot answer it with t3_pending_request");
+        assert.include(wakeMessage.text, childThreadId);
+
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const childShell = yield* projections.getThreadShell(childThreadId);
+        assert.isTrue(childShell?.pendingRuntimeRequest?.userOnly);
+      }),
   );
 
   it.effect("refuses busy merge-back targets without blocking the queue", () =>

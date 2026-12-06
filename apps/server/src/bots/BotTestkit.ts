@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type ModelSelection,
@@ -75,6 +76,7 @@ export const makeOrchestration = () => {
   const onSend = { notify: Effect.void, failures: 0 };
   const launched: Array<LaunchedThread> = [];
   const subagents = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
+  const runtimeRequests = new Map<string, OrchestrationV2RuntimeRequest>();
   /** Runs a person or Bot pressed Stop on. */
   const stops = new Set<RunId>();
   const workerRuns = new Map<
@@ -184,6 +186,12 @@ export const makeOrchestration = () => {
     }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
       findThread: (threadId) => Effect.succeed(asAppThread(threads.get(threadId))),
+      getThread: (threadId) => {
+        const thread = asAppThread(threads.get(threadId));
+        return thread === null ? Effect.die(`no thread ${threadId}`) : Effect.succeed(thread);
+      },
+      getRuntimeRequest: (threadId, requestId) =>
+        Effect.succeed(runtimeRequests.get(`${threadId}:${requestId}`)),
       listGroupedWorkerIds: (threadId) =>
         Effect.succeed(
           [...threads.values()]
@@ -263,6 +271,7 @@ export const makeOrchestration = () => {
     layer,
     workerRuns,
     subagents,
+    runtimeRequests,
     stops,
     onSend,
   };

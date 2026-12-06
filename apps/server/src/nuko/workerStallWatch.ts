@@ -25,6 +25,7 @@ import type * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts"
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { maskSecretsIn } from "./memory/secrets.ts";
+import { nukoIsPluginAsyncAnswerMessageId, nukoMcpPluginTurnItemText } from "./pluginUserInput.ts";
 import type * as OpenWork from "./openWork/OpenWorkService.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { isRoutineRunThread } from "./routines/routineStore.ts";
@@ -72,7 +73,7 @@ const turnItemRawSummary = (item: OrchestrationV2TurnItem): string | undefined =
 };
 
 const summarizeTurnItem = (item: OrchestrationV2TurnItem): NukoWorkerLastItem => {
-  const summary = compactSummary(turnItemRawSummary(item));
+  const summary = compactSummary(nukoMcpPluginTurnItemText(item) ?? turnItemRawSummary(item));
   return {
     type: item.type,
     status: item.status,
@@ -143,12 +144,14 @@ const readActiveRunActivitySql = Effect.fn("Nuko.readActiveRunActivitySql")(
         readonly type: string;
         readonly status: NukoWorkerLastItem["status"];
         readonly updatedAt: string;
+        readonly messageId: string | null;
         readonly summary: string | null;
       }>`
         SELECT
           type,
           status,
           updated_at AS updatedAt,
+          json_extract(payload_json, '$.messageId') AS messageId,
           COALESCE(
             NULLIF(TRIM(json_extract(payload_json, '$.title')), ''),
             CASE type
@@ -202,7 +205,12 @@ const readActiveRunActivitySql = Effect.fn("Nuko.readActiveRunActivitySql")(
     ]);
 
     const latest = latestItems[0];
-    const summary = latest === undefined ? undefined : compactSummary(latest.summary);
+    const redactedSummary =
+      latest?.type === "user_message" && nukoIsPluginAsyncAnswerMessageId(latest.messageId)
+        ? "User-only plugin approval prompt response (redacted)."
+        : undefined;
+    const summary =
+      latest === undefined ? undefined : compactSummary(redactedSummary ?? latest.summary);
     const lastItem: NukoWorkerLastItem | undefined =
       latest === undefined
         ? undefined

@@ -9,6 +9,7 @@ import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; /
 import { nukoAnswersHeldByStop } from "../nuko/botChat/stopHeld.ts"; // nuko:
 import { nukoShouldDropMaintenanceDispatch } from "../nuko/botCompaction.ts"; // nuko:
 import { nukoDropPendingSteerCommit } from "../nuko/memory/turnMemory.ts"; // nuko:
+import { nukoGuardPluginRuntimeRequestCommand } from "../nuko/pluginUserInput.ts"; // nuko:
 import type {
   OrchestrationV2ThreadLinkMetadata,
   GuestShareId,
@@ -17195,6 +17196,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     let nukoCommitGuard: NukoCommitGuard | undefined; // nuko:
+    if (
+      yield* nukoGuardPluginRuntimeRequestCommand(
+        command,
+        projectionStore,
+        (cause) =>
+          new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause,
+          }),
+      )
+    )
+      return { events: [], effects: [] }; // nuko:
     switch (command.type) {
       case "thread.create": {
         nukoCommitGuard = yield* dispatchThreadCreate(command, events); // nuko:

@@ -575,6 +575,27 @@ it("readThread includes completed user input answers in activity text", async ()
   const pendingItemId = TurnItemId.make("turn-item-mcp-user-input-pending");
   const completedItemId = TurnItemId.make("turn-item-mcp-user-input-completed");
   const emptyAttachmentsItemId = TurnItemId.make("turn-item-mcp-user-input-empty-attachments");
+  const pluginPendingItemId = TurnItemId.make("turn-item-mcp-plugin-pending");
+  const pluginCompletedItemId = TurnItemId.make("turn-item-mcp-plugin-completed");
+  const pluginLegacyToolItemId = TurnItemId.make("turn-item-mcp-plugin-legacy-tool");
+  const pluginLegacyAnswerItemId = TurnItemId.make("turn-item-mcp-plugin-legacy-answer");
+  const pluginLegacyRequestId =
+    "runtime-request:provider:claudeAgent:provider-turn:turn-1:native-request:toolu_plugin_1ad489a73f364c85aab8a2d74d181dac:uuid-1";
+  const pluginRef = {
+    driver: "claudeAgent",
+    nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+    strength: "strong",
+  };
+  const pluginPrompt =
+    "Let Claude use ELEVENLABS_API_KEY for this?\n\ncurl -u admin:hunter2-pass https://example.com";
+  const pluginQuestions = [
+    {
+      id: pluginPrompt,
+      header: "Secrets",
+      question: pluginPrompt,
+      options: [{ label: "Always allow", description: "Always allow" }],
+    },
+  ];
   const item = (itemId: TurnItemId, questionAnswer?: unknown) => ({
     position: itemId === pendingItemId ? 0 : itemId === completedItemId ? 1 : 2,
     visibility: "visible",
@@ -604,7 +625,97 @@ it("readThread includes completed user input answers in activity text", async ()
       answers: { choice: "red" },
       attachmentsByQuestionId: {},
     }),
+    {
+      position: 3,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: pluginPendingItemId,
+      item: {
+        id: pluginPendingItemId,
+        type: "user_input_request",
+        runId: activeRunId,
+        status: "waiting",
+        title: null,
+        requestId,
+        nativeItemRef: pluginRef,
+        questions: pluginQuestions,
+        updatedAt: now,
+      },
+    },
+    {
+      position: 4,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: pluginCompletedItemId,
+      item: {
+        id: pluginCompletedItemId,
+        type: "user_input_request",
+        runId: activeRunId,
+        status: "completed",
+        title: null,
+        requestId,
+        nativeItemRef: pluginRef,
+        questions: pluginQuestions,
+        questionAnswer: {
+          requestId,
+          answers: { [pluginPrompt]: "Always allow" },
+          attachmentsByQuestionId: {},
+          questionTextById: { [pluginPrompt]: pluginPrompt },
+        },
+        updatedAt: now,
+      },
+    },
+    {
+      position: 5,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: pluginLegacyToolItemId,
+      item: {
+        id: pluginLegacyToolItemId,
+        type: "dynamic_tool",
+        runId: activeRunId,
+        status: "failed",
+        title: "AskUserQuestion",
+        toolName: "AskUserQuestion",
+        nativeItemRef: pluginRef,
+        input: { questions: pluginQuestions },
+        output: null,
+        updatedAt: now,
+      },
+    },
+    {
+      position: 6,
+      visibility: "visible",
+      sourceThreadId: parentThreadId,
+      sourceItemId: pluginLegacyAnswerItemId,
+      item: {
+        id: pluginLegacyAnswerItemId,
+        type: "user_message",
+        runId: activeRunId,
+        status: "completed",
+        title: null,
+        messageId: MessageId.make(`async-answer:${pluginLegacyRequestId}`),
+        inputIntent: "user_turn",
+        text: `${pluginPrompt}\nAlways allow`,
+        attachments: [],
+        createdBy: "user",
+        creationSource: "server",
+        updatedAt: now,
+      },
+    },
   ];
+  const activeProjection = {
+    ...projection,
+    runs: [
+      {
+        ...projection.runs[0]!,
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+      },
+    ],
+    turnItems: rows.map((row) => row.item),
+  } as unknown as OrchestrationV2ThreadProjection;
   const layer = layerOrchestratorService.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -626,11 +737,14 @@ it("readThread includes completed user input answers in activity text", async ()
               hasEarlier: false,
             });
           },
-          getThreadRecords: () => Effect.succeed(projection),
-          getProjectThreadRecords: () => Effect.succeed(projection),
-          getRunCount: () => Effect.succeed(projection.runs.length),
+          getThreadRecords: () => Effect.succeed(activeProjection),
+          getProjectThreadRecords: () => Effect.succeed(activeProjection),
+          getRunCount: () => Effect.succeed(activeProjection.runs.length),
           getThreadShell: () =>
-            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
+            Effect.succeed({
+              ...activeProjection.thread,
+              activeRunId,
+            } as unknown as OrchestrationV2ThreadShell),
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
         ServerSettings.layerTest(),
         Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -693,6 +807,47 @@ it("readThread includes completed user input answers in activity text", async ()
       answers: { choice: "red" },
       questions,
     });
+
+    const pluginPending = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: pluginPendingItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pluginPending.items[0]?.text).toBe("User-only plugin approval prompt: waiting.");
+    expect(pluginPending.items[0]?.text).not.toContain("hunter2-pass");
+
+    const pluginCompleted = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: pluginCompletedItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pluginCompleted.items[0]?.text).toBe("User-only plugin approval prompt: completed.");
+    expect(pluginCompleted.items[0]?.text).not.toContain("hunter2-pass");
+
+    const pluginLegacyTool = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: pluginLegacyToolItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pluginLegacyTool.items[0]?.text).toBe("User-only plugin approval prompt: failed.");
+    expect(pluginLegacyTool.items[0]?.text).not.toContain("hunter2-pass");
+
+    const pluginLegacyAnswer = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "messages",
+      itemId: pluginLegacyAnswerItemId,
+      maxCharsPerItem: 5_000,
+    });
+    expect(pluginLegacyAnswer.items[0]?.text).toBe(
+      "User-only plugin approval prompt response (redacted).",
+    );
+    expect(pluginLegacyAnswer.thread.nukoLastItem?.summary).toBe(
+      "User-only plugin approval prompt response (redacted).",
+    );
+    expect(JSON.stringify(pluginLegacyAnswer)).not.toContain("hunter2-pass");
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
 

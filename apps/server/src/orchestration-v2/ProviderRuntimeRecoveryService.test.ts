@@ -1729,3 +1729,200 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect("expires Claude plugin ui.ask prompts instead of converting them to message mode", () => {
+  const threadId = ThreadId.make("plugin-ask-recovery-thread");
+  const nodeId = NodeId.make("plugin-ask-recovery-node");
+  const requestId = RuntimeRequestId.make("plugin-ask-recovery-request");
+  const pluginRef = {
+    driver: ProviderDriverKind.make("claudeAgent"),
+    nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+    strength: "strong" as const,
+  };
+  let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
+    null;
+  const projection = {
+    thread: { id: threadId, lineage: { parentThreadId: null, relationshipToParent: null } },
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        nativeRequestRef: pluginRef,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "live", providerSessionId: "session-plugin-ask" },
+      },
+    ],
+    providerSessions: [],
+    providerThreads: [],
+    runs: [],
+    nodes: [{ id: nodeId, runId: null, status: "waiting" }],
+    turnItems: [
+      {
+        id: TurnItemId.make("plugin-ask-recovery-item"),
+        type: "user_input_request",
+        requestId,
+        nodeId,
+        nativeItemRef: pluginRef,
+        status: "waiting",
+        questions: [
+          {
+            id: "Let Claude use ELEVENLABS_API_KEY for this?",
+            header: "Secrets",
+            question: "Let Claude use ELEVENLABS_API_KEY for this?",
+            options: [{ label: "Always allow", description: "Always allow" }],
+          },
+        ],
+      },
+    ],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const layer = ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getRecoveryThreadIds: () => Effect.succeed([threadId]),
+          getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          commitCommand: (input) => {
+            committedInput = input;
+            return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+          },
+        }),
+        IdAllocator.layer,
+        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+          runRecoveryOnce: Effect.succeed(false),
+        }),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({
+          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+        }),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+    const events = committedInput?.events ?? [];
+    assert.deepEqual(
+      events.flatMap((event) =>
+        event.type === "runtime-request.updated"
+          ? [[event.payload.id, event.payload.status, event.payload.responseCapability.type]]
+          : [],
+      ),
+      [[requestId, "expired", "not_resumable"]],
+    );
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect(
+  "expires previously persisted message-mode plugin prompts and cancels their card after run end",
+  () => {
+    const threadId = ThreadId.make("plugin-ask-upgrade-thread");
+    const runId = RunId.make("plugin-ask-upgrade-completed-run");
+    const nodeId = NodeId.make("plugin-ask-upgrade-node");
+    const requestId = RuntimeRequestId.make("plugin-ask-upgrade-request");
+    const itemId = TurnItemId.make("plugin-ask-upgrade-item");
+    const pluginRef = {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      nativeId: "toolu_plugin_1ad489a73f364c85aab8a2d74d181dac",
+      strength: "strong" as const,
+    };
+    let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
+      null;
+    const projection = {
+      thread: {
+        id: threadId,
+        providerInstanceId: "claude-default",
+        lineage: { parentThreadId: null, relationshipToParent: null },
+      },
+      runtimeRequests: [
+        {
+          id: requestId,
+          nodeId,
+          nativeRequestRef: pluginRef,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+        },
+      ],
+      providerSessions: [],
+      providerThreads: [],
+      runs: [
+        {
+          id: runId,
+          providerInstanceId: "claude-default",
+          status: "completed",
+        },
+      ],
+      nodes: [{ id: nodeId, runId, status: "waiting" }],
+      turnItems: [
+        {
+          id: itemId,
+          runId,
+          type: "user_input_request",
+          requestId,
+          nodeId,
+          nativeItemRef: pluginRef,
+          status: "waiting",
+          responseMode: "message",
+          questions: [
+            {
+              id: "Let Claude use ELEVENLABS_API_KEY for this?",
+              header: "Secrets",
+              question: "Let Claude use ELEVENLABS_API_KEY for this?",
+              options: [{ label: "Always allow", description: "Always allow" }],
+            },
+          ],
+        },
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const layer = ProviderRuntimeRecovery.layer.pipe(
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getRecoveryThreadIds: () => Effect.succeed([threadId]),
+            getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+          }),
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              committedInput = input;
+              return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+            },
+          }),
+          IdAllocator.layer,
+          Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+            runRecoveryOnce: Effect.succeed(false),
+          }),
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+      const events = committedInput?.events ?? [];
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "runtime-request.updated"
+            ? [[event.payload.id, event.payload.status, event.payload.responseCapability.type]]
+            : [],
+        ),
+        [[requestId, "expired", "not_resumable"]],
+      );
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "turn-item.updated" ? [[event.payload.id, event.payload.status]] : [],
+        ),
+        [[itemId, "cancelled"]],
+      );
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "node.updated" ? [[event.payload.id, event.payload.status]] : [],
+        ),
+        [[nodeId, "cancelled"]],
+      );
+    }).pipe(Effect.provide(layer));
+  },
+);
