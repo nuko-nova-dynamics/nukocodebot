@@ -254,17 +254,24 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     ? messageSearchText(sql)
     : sql.literal("json_extract(messages.payload_json, '$.text')");
 
+  // A worker of this Bot: a child by lineage, or grouped under it (create_threads, routines), and
+  // neither a Bot nor a subagent. Keep the expressions identical to Nuko's two parent indexes.
+  const isBotWorker = sql`(
+    json_valid(child.payload_json)
+    AND (
+      json_extract(child.payload_json, '$.lineage.parentThreadId') = ${input.botThreadId}
+      OR json_extract(child.payload_json, '$.groupedUnderThreadId') = ${input.botThreadId}
+    )
+    AND json_extract(child.payload_json, '$.botConfig') IS NULL
+    AND COALESCE(json_extract(child.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
+  )`;
   const threadFilter =
     scope === "own_threads"
       ? sql`(
           messages.thread_id = ${input.botThreadId}
           OR EXISTS (
             SELECT 1 FROM orchestration_v2_projection_threads AS child
-            WHERE child.thread_id = messages.thread_id
-              AND json_valid(child.payload_json)
-              AND json_extract(child.payload_json, '$.lineage.parentThreadId') = ${input.botThreadId}
-              AND json_extract(child.payload_json, '$.botConfig') IS NULL
-              AND COALESCE(json_extract(child.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
+            WHERE child.thread_id = messages.thread_id AND ${isBotWorker}
           )
         )`
       : sql`messages.thread_id = ${input.botThreadId}`;
@@ -423,18 +430,24 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     FROM orchestration_v2_projection_threads AS bot
     WHERE bot.thread_id = ${input.botThreadId} AND bot.deleted_at IS NULL
   `;
+  // One indexed lookup per owner field; SQLite won't split the OR in `isBotWorker` across them.
+  // The path is a literal so it matches the index expression.
+  const workersBy = (ownerField: "$.lineage.parentThreadId" | "$.groupedUnderThreadId") => sql`
+    SELECT
+      child.thread_id AS "threadId",
+      CASE WHEN ${searchableThreadCondition(sql, "child")} THEN 1 ELSE 0 END AS searchable
+    FROM orchestration_v2_projection_threads AS child
+    WHERE json_valid(child.payload_json)
+      AND json_extract(child.payload_json, ${sql.literal(`'${ownerField}'`)}) = ${input.botThreadId}
+      AND child.deleted_at IS NULL
+      AND ${isBotWorker}
+  `;
   const children =
     scope === "own_threads"
       ? (yield* sql<{ readonly threadId: string; readonly searchable: number }>`
-          SELECT
-            child.thread_id AS "threadId",
-            CASE WHEN ${searchableThreadCondition(sql, "child")} THEN 1 ELSE 0 END AS searchable
-          FROM orchestration_v2_projection_threads AS child
-          WHERE json_valid(child.payload_json)
-            AND json_extract(child.payload_json, '$.lineage.parentThreadId') = ${input.botThreadId}
-            AND child.deleted_at IS NULL
-            AND json_extract(child.payload_json, '$.botConfig') IS NULL
-            AND COALESCE(json_extract(child.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
+          ${workersBy("$.lineage.parentThreadId")}
+          UNION
+          ${workersBy("$.groupedUnderThreadId")}
         `).filter((child) => child.threadId !== input.botThreadId)
       : [];
   const scopedThreads = [

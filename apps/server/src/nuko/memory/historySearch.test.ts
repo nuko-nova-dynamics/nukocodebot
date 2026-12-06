@@ -91,6 +91,7 @@ const seedThread = (
     readonly archivedAt?: string;
     readonly deletedAt?: string;
     readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
+    readonly groupedUnderThreadId?: ThreadId;
   },
 ) =>
   sql`
@@ -116,6 +117,9 @@ const seedThread = (
             : { parentThreadId: input.parentThreadId, relationshipToParent: "worker" },
         botConfig: input.isBot ? { avatar: "fox" } : null,
         ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+        ...(input.groupedUnderThreadId === undefined
+          ? {}
+          : { groupedUnderThreadId: input.groupedUnderThreadId }),
       })}
     )
   `;
@@ -199,17 +203,21 @@ it.effect("lists a Bot's workers through the parent index, not by reading every 
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* runMigrations();
-    // The same predicate HistorySearchService uses to list a Bot's workers.
+    // The same shape HistorySearchService uses to list a Bot's workers: one lookup per owner field.
     const plan = yield* sql<{ readonly detail: string }>`
       EXPLAIN QUERY PLAN
       SELECT child.thread_id FROM orchestration_v2_projection_threads AS child
       WHERE json_valid(child.payload_json)
         AND json_extract(child.payload_json, '$.lineage.parentThreadId') = ${botA}
+      UNION
+      SELECT child.thread_id FROM orchestration_v2_projection_threads AS child
+      WHERE json_valid(child.payload_json)
+        AND json_extract(child.payload_json, '$.groupedUnderThreadId') = ${botA}
     `;
-    assert.isTrue(
-      plan.some(({ detail }) => detail.includes("nuko_projection_threads_parent_idx")),
-      JSON.stringify(plan),
-    );
+    const details = plan.map(({ detail }) => detail).join(" | ");
+    assert.include(details, "nuko_projection_threads_parent_idx");
+    assert.include(details, "nuko_projection_threads_group_idx");
+    assert.notInclude(details, "SCAN child", details);
   }).pipe(Effect.provide(freshDatabase)),
 );
 
@@ -241,6 +249,43 @@ it.effect("both scopes find a message the index leaves out in an archived Bot th
       );
     }
   }).pipe(Effect.provide(freshDatabase)),
+);
+
+it.effect.each([
+  { kind: "live", archivedAt: undefined },
+  { kind: "archived", archivedAt: "2026-12-02T00:00:00.000Z" },
+] as const)(
+  "own_threads finds a $kind worker grouped under the Bot without lineage",
+  ({ archivedAt }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 129 });
+      yield* seedThread(sql, { threadId: botA, isBot: true });
+      // create_threads and Bot routines record the owner here and leave lineage empty.
+      yield* seedThread(sql, {
+        threadId: ThreadId.make("worker-hist-grouped"),
+        groupedUnderThreadId: botA,
+        ...(archivedAt === undefined ? {} : { archivedAt }),
+      });
+      yield* seedMessage(sql, {
+        messageId: "m-grouped-worker",
+        threadId: ThreadId.make("worker-hist-grouped"),
+        role: "assistant",
+        text: "Grouped worker finished the Osprey export.",
+        createdAt: "2026-12-02T10:00:00.000Z",
+      });
+      yield* runMigrations();
+
+      const own = yield* searchBotHistory(sql, {
+        botThreadId: botA,
+        query: "Osprey export",
+        scope: "own_threads",
+      });
+      assert.deepStrictEqual(
+        own.hits.map((hit) => hit.messageId),
+        ["m-grouped-worker"],
+      );
+    }).pipe(Effect.provide(freshDatabase)),
 );
 
 it.effect("a deleted worker stays out of search even while its messages remain", () =>

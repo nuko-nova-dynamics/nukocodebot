@@ -63,8 +63,9 @@ export const releaseLegacyNukoMigrationIds = Effect.fn("releaseLegacyNukoMigrati
 );
 
 const MANUAL_CONTINUATION_INDEX = "orchestration_v2_projection_runs_manual_continuation_idx";
-// Bot history search lists a Bot's workers by parent id; without this it reads every thread.
+// Bot history search lists a Bot's workers by parent or group; without these it reads every thread.
 const THREAD_PARENT_INDEX = "nuko_projection_threads_parent_idx";
+const THREAD_GROUP_INDEX = "nuko_projection_threads_group_idx";
 const REMOVED_AUDIT_TABLES = ["nuko_push_decision_audit", "nuko_linked_cancel_audit"] as const;
 
 /** Whether Nuko's two schema changes are already in place, read without the write lock. */
@@ -73,7 +74,7 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
   const present = yield* sql<{ readonly name: string }>`
     SELECT name FROM sqlite_master
     WHERE name IN (
-      ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX},
+      ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX}, ${THREAD_GROUP_INDEX},
       ${REMOVED_AUDIT_TABLES[0]}, ${REMOVED_AUDIT_TABLES[1]}
     )
   `;
@@ -81,6 +82,7 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
   return (
     names.has(MANUAL_CONTINUATION_INDEX) &&
     names.has(THREAD_PARENT_INDEX) &&
+    names.has(THREAD_GROUP_INDEX) &&
     REMOVED_AUDIT_TABLES.every((name) => !names.has(name))
   );
 });
@@ -100,6 +102,11 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
   yield* sql`
     CREATE INDEX IF NOT EXISTS nuko_projection_threads_parent_idx
     ON orchestration_v2_projection_threads(json_extract(payload_json, '$.lineage.parentThreadId'))
+    WHERE json_valid(payload_json)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_projection_threads_group_idx
+    ON orchestration_v2_projection_threads(json_extract(payload_json, '$.groupedUnderThreadId'))
     WHERE json_valid(payload_json)
   `;
   // Write-only audit tables left behind by removed Nuko diagnostic flushers.
