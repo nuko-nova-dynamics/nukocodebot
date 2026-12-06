@@ -45,6 +45,7 @@ import {
 } from "../connection/model.ts";
 import {
   applyServerConfigProjection,
+  expandServerConfigStreamEvent,
   type ServerConfigProjection,
   withoutEnvironmentThemes,
 } from "../state/serverConfigProjection.ts";
@@ -77,6 +78,7 @@ export interface RpcSessionOptions {
   readonly providerCatalogsOnDemand?: boolean;
   readonly providerCatalogDigests?: boolean;
   readonly providerStatusDeltas?: boolean;
+  readonly modelCapabilityProfiles?: boolean;
   readonly pingInterval?: Duration.Input;
   readonly onInitialConfig?: () => void;
 }
@@ -204,6 +206,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     ...(options.providerCatalogsOnDemand === true ? { providerCatalogsOnDemand: true } : {}),
     ...(options.providerCatalogDigests === true ? { providerCatalogDigests: true } : {}),
     ...(options.providerStatusDeltas === true ? { providerStatusDeltas: true } : {}),
+    ...(options.modelCapabilityProfiles === true ? { modelCapabilityProfiles: true } : {}),
     // nuko: every config subscription asks for update tips, so config state shares this one.
     nukoUpdateTip: true,
   };
@@ -341,8 +344,9 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     const serverConfigSource = protocolClient[WS_METHODS.subscribeServerConfig](
       onDemandSnapshots(serverConfigInput),
     ).pipe(
-      Stream.runForEach((event) =>
+      Stream.runForEach((wireEvent) =>
         Effect.gen(function* () {
+          const event = expandServerConfigStreamEvent(wireEvent);
           const isInitialConfig =
             event.type === "snapshot" && !Deferred.isDoneUnsafe(initialConfigDeferred);
           if (isInitialConfig) options.onInitialConfig?.();

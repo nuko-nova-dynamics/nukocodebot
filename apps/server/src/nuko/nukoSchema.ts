@@ -1,0 +1,93 @@
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { MANUAL_CONTINUATION_SOURCE } from "../orchestration-v2/manualContinuationLookup.ts";
+
+type MigrationRow = { readonly id: number; readonly name: string };
+
+/**
+ * Two Nuko schema changes once shipped as numbered migrations 127 and 128, and upstream then used
+ * both ids. They now run from `ensureNukoSchema`, outside upstream's numbering, and a database
+ * that recorded them releases those ids so upstream's own 127 onward run.
+ */
+const LEGACY_NUKO_MIGRATIONS: ReadonlyArray<MigrationRow> = [
+  { id: 127, name: "ManualContinuationLookup" },
+  { id: 128, name: "DropUnusedNukoAuditTables" },
+];
+const FIRST_LEGACY_ID = LEGACY_NUKO_MIGRATIONS[0]!.id;
+
+/** Whether every row from id 127 on is one of Nuko's legacy migrations, in their original order. */
+function hasOnlyLegacyNukoRows(later: ReadonlyArray<MigrationRow>): boolean {
+  return (
+    later.length > 0 &&
+    later.every(
+      (row, index) =>
+        row.id === LEGACY_NUKO_MIGRATIONS[index]?.id &&
+        row.name === LEGACY_NUKO_MIGRATIONS[index]?.name,
+    )
+  );
+}
+
+/** The history as startup leaves it after releasing Nuko's legacy migration ids. */
+export function withoutLegacyNukoMigrations(
+  history: ReadonlyArray<MigrationRow>,
+): ReadonlyArray<MigrationRow> {
+  const later = history.filter((row) => row.id >= FIRST_LEGACY_ID).toSorted((a, b) => a.id - b.id);
+  return hasOnlyLegacyNukoRows(later) ? history.filter((row) => row.id < FIRST_LEGACY_ID) : history;
+}
+
+/** Deletes Nuko's legacy ledger rows so the migrator runs upstream's migrations with those ids. */
+export const releaseLegacyNukoMigrationIds = Effect.fn("releaseLegacyNukoMigrationIds")(
+  function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const tables = yield* sql`
+          SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+        `;
+        if (tables.length === 0) return;
+        const later = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+          SELECT migration_id, name FROM effect_sql_migrations
+          WHERE migration_id >= ${FIRST_LEGACY_ID}
+          ORDER BY migration_id
+        `;
+        if (!hasOnlyLegacyNukoRows(later.map((row) => ({ id: row.migration_id, name: row.name }))))
+          return;
+        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= ${FIRST_LEGACY_ID}`;
+        yield* Effect.log("Released Nuko's legacy migration ids for upstream migrations").pipe(
+          Effect.annotateLogs({ released: later.map((row) => `${row.migration_id}_${row.name}`) }),
+        );
+      }),
+    );
+  },
+);
+
+/** Nuko's schema, kept idempotent and outside upstream's numbered migrations (SPEC rule 2). */
+export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // Read first: a current schema must not take the write lock a running server holds.
+  const present = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master
+    WHERE name IN (
+      'orchestration_v2_projection_runs_manual_continuation_idx',
+      'nuko_push_decision_audit',
+      'nuko_linked_cancel_audit'
+    )
+  `;
+  const names = new Set(present.map((row) => row.name));
+  if (
+    names.has("orchestration_v2_projection_runs_manual_continuation_idx") &&
+    !names.has("nuko_push_decision_audit") &&
+    !names.has("nuko_linked_cancel_audit")
+  )
+    return;
+  // Only runs with an explicit manual continuation need a reverse lookup entry.
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_manual_continuation_idx
+    ON orchestration_v2_projection_runs(thread_id, (${sql.literal(MANUAL_CONTINUATION_SOURCE)}), ordinal)
+    WHERE (${sql.literal(MANUAL_CONTINUATION_SOURCE)}) IS NOT NULL
+  `;
+  // Write-only audit tables left behind by removed Nuko diagnostic flushers.
+  yield* sql`DROP TABLE IF EXISTS nuko_push_decision_audit`;
+  yield* sql`DROP TABLE IF EXISTS nuko_linked_cancel_audit`;
+});
