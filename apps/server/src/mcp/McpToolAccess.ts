@@ -167,6 +167,15 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
 
+/** A history read only a thread may make, sharing the two-at-once limit of `readsHistory`. */
+// nuko: Bot history search holds a reader for its whole search snapshot.
+export const readsHistoryAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  declare(
+    (params: P) =>
+      requireThreadCaller.pipe(Effect.flatMap(() => historyReads.withPermits(1)(handle(params)))),
+    undefined,
+  );
+
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) =>

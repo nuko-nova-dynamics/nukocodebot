@@ -85,4 +85,7 @@ const nukoBotHistorySearchAction = Effect.fn("Nuko.botHistorySearch")(function* 
     );
 });
 
-export const nukoBotHistorySearchHandler = McpToolAccess.readsAsCaller(nukoBotHistorySearchAction);
+// One read snapshot per search holds a SQLite reader, so it shares the history read limit.
+export const nukoBotHistorySearchHandler = McpToolAccess.readsHistoryAsCaller(
+  nukoBotHistorySearchAction,
+);
