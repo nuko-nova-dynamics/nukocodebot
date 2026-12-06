@@ -12,11 +12,6 @@ import { expect, it } from "@effect/vitest";
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
-import {
-  LINKED_CANCEL_AUDIT_AGE_MS,
-  LINKED_CANCEL_AUDIT_CAP,
-  LINKED_CANCEL_PENDING_CAP,
-} from "./linkedCancelAudit.ts";
 import { nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
   LINKED_WORKER_WATCH_INTERVAL,
@@ -668,9 +663,6 @@ it.effect(
       yield* poll(stalledAfterWait, makeWorkerStallTracker());
       expect(wakes).toHaveLength(2);
       expect(wakes[1]?.key).toBe(wakes[0]?.key);
-      expect(LINKED_CANCEL_AUDIT_AGE_MS).toBeGreaterThan(0);
-      expect(LINKED_CANCEL_AUDIT_CAP).toBeGreaterThan(0);
-      expect(LINKED_CANCEL_PENDING_CAP).toBeGreaterThan(0);
       expect(LINKED_WORKER_WATCH_INTERVAL).toBe("5 seconds");
       expect(makeLinkedWatchCursors()).toBeDefined();
     }),

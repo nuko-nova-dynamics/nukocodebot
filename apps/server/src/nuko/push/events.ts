@@ -44,10 +44,6 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { NukoBotChat } from "../botChat/BotChatService.ts";
 import { holdsSecretValue } from "../memory/secrets.ts";
 import { shouldSuppressForDesktopActive } from "./desktopPresence.ts";
-import {
-  type AlreadyVisitedPushDecision,
-  persistAlreadyVisitedPushDecisions,
-} from "./decisionAudit.ts";
 import { RoutineEvents } from "../routines/RoutineEvents.ts";
 import {
   findRoutineOwner,
@@ -58,10 +54,6 @@ import {
 const PUSH_LIFETIME_MS = 5 * 60_000;
 const RECENT_ITEMS_LIMIT = 4_096;
 const GRACE_TIMERS_LIMIT = 1_024;
-const VISITED_AUDIT_PENDING_LIMIT = 256;
-const VISITED_AUDIT_FLUSH_MS = 30_000;
-const VISITED_AUDIT_MAINTENANCE_MS = 60 * 60_000;
-const alreadyVisited = Symbol("alreadyVisited");
 
 interface NukoPushRouting {
   readonly nukoPush: 1;
@@ -380,31 +372,10 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
   const due = yield* Queue.dropping<Candidate>(GRACE_TIMERS_LIMIT);
   const scheduled = new Set<string>();
   const processed = new Map<string, number>();
-  const visitedAudit = new Map<string, AlreadyVisitedPushDecision>();
-  let nextAuditMaintenanceAt = startedAt;
-  // The event reader does not await audit writes or use their results for delivery.
-  yield* Effect.forkScoped(
-    Effect.forever(
-      Effect.gen(function* () {
-        yield* Effect.sleep(VISITED_AUDIT_FLUSH_MS);
-        const now = yield* Clock.currentTimeMillis;
-        if (visitedAudit.size === 0 && now < nextAuditMaintenanceAt) return;
-        const batch = [...visitedAudit.values()];
-        visitedAudit.clear();
-        nextAuditMaintenanceAt = now + VISITED_AUDIT_MAINTENANCE_MS;
-        yield* persistAlreadyVisitedPushDecisions(sql, batch, now).pipe(
-          Effect.catch(() => Effect.logWarning("Could not persist Nuko push decision audit.")),
-        );
-      }),
-    ),
-  );
 
   const readCurrent = Effect.fn("NukoPushEvents.readCurrent")(function* (
     candidate: Candidate,
-  ): Effect.fn.Return<
-    CurrentItem | typeof alreadyVisited | null,
-    ProjectionStore.ProjectionStoreV2Error | SqlError
-  > {
+  ): Effect.fn.Return<CurrentItem | null, ProjectionStore.ProjectionStoreV2Error | SqlError> {
     const now = yield* Clock.currentTimeMillis;
     const thread = yield* projection.getThreadShell(candidate.threadId);
     if (!isLiveThread(thread)) return null;
@@ -413,7 +384,7 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       const at = Date.parse(candidate.at);
       if (!isRecent(at, startedAt, now)) return null;
       if (thread.lastVisitedAt != null && DateTime.toEpochMillis(thread.lastVisitedAt) >= at)
-        return alreadyVisited;
+        return null;
       const pending = thread.pendingRuntimeRequest;
       if (pending !== null && isUserRequest(pending.kind)) return null;
       return {
@@ -572,22 +543,6 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
       const id = candidateId(candidate);
       if (processed.has(id)) return;
       const item = yield* readCurrent(candidate);
-      if (item === alreadyVisited) {
-        // Count this observed branch, not alerts prevented or a particular device opening.
-        if (
-          candidate.type === "message" &&
-          visitedAudit.size < VISITED_AUDIT_PENDING_LIMIT &&
-          !visitedAudit.has(id)
-        ) {
-          visitedAudit.set(id, {
-            environmentId,
-            botThreadId: candidate.threadId,
-            messageAtMs: Date.parse(candidate.at),
-            observedAtMs: now,
-          });
-        }
-        return;
-      }
       if (item === null) return;
       if (item.surfacesAt !== undefined && item.surfacesAt > now) {
         if (scheduled.has(id) || scheduled.size >= GRACE_TIMERS_LIMIT) return;
@@ -613,10 +568,7 @@ export const runNukoPushEvents = Effect.fnUntraced(function* <R>(
         read: Effect.gen(function* () {
           const current = yield* readCurrent(candidate);
           const at = yield* Clock.currentTimeMillis;
-          return current === null ||
-            current === alreadyVisited ||
-            current.bot.id !== item.bot.id ||
-            at >= until
+          return current === null || current.bot.id !== item.bot.id || at >= until
             ? null
             : deliveryFor(
                 current,

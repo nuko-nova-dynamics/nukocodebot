@@ -65,7 +65,6 @@ import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -2344,71 +2343,6 @@ it.effect.each(["failed", "interrupted"] as const)(
     }).pipe(Effect.provide(harness.layer));
   },
 );
-
-it.effect("persists and replays the accepted Bot setup message across journal pruning", () => {
-  const harness = makeHarness();
-  const layerFiles = ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-setup-replay-" }).pipe(
-    Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
-  );
-  return Effect.gen(function* () {
-    const launches = yield* ThreadLaunch.ThreadLaunchService;
-    const threads = yield* ThreadManagement.ThreadManagementService;
-    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-    const setupIdOf = (value: object | null | undefined): unknown =>
-      value == null ? undefined : Reflect.get(value, "setupPromptId");
-
-    const input = {
-      ...launchInput({ command: "bot-create:bot-create", thread: "bot-create" }),
-      creationSource: "server" as const,
-      botConfig: { enabled: true as const, muteChildren: false },
-      initialMessage: { text: "Synthetic setup; not a chat line", attachments: [] },
-      nukoBotSetupPrompt: true as const,
-    };
-    const first = yield* launches.launch(input);
-    const setupMessageId = first.projection.messages[0]?.id;
-    assert.isDefined(setupMessageId);
-    assert.strictEqual(first.projection.runs[0]?.userMessageId, setupMessageId);
-    assert.strictEqual(setupIdOf(first.projection.thread.botConfig), setupMessageId);
-
-    const repeat = yield* launches.launch(input);
-    assert.isTrue(repeat.resumed);
-    assert.deepStrictEqual(
-      repeat.projection.messages.map(({ id }) => id),
-      [setupMessageId],
-    );
-    assert.strictEqual(setupIdOf(repeat.projection.thread.botConfig), setupMessageId);
-
-    yield* maintenance.pruneEventStore();
-    yield* TestClock.adjust("1 day");
-    assert.isAbove((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
-
-    const { nukoBotSetupPrompt: _creationOptIn, ...retryInput } = input;
-    const replay = yield* launches.launch(retryInput);
-    assert.isTrue(replay.resumed);
-    assert.strictEqual(replay.sequence, first.sequence);
-    assert.deepStrictEqual(
-      replay.projection.messages.map(({ id }) => id),
-      [setupMessageId],
-    );
-    assert.deepStrictEqual(
-      replay.projection.runs.map(({ userMessageId }) => userMessageId),
-      [setupMessageId],
-    );
-    assert.strictEqual(setupIdOf(replay.projection.thread.botConfig), setupMessageId);
-    assert.strictEqual(
-      setupIdOf((yield* threads.getThreadShell(first.threadId))?.botConfig),
-      setupMessageId,
-    );
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        harness.layer,
-        ProjectionMaintenance.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-        layerFiles,
-      ),
-    ),
-  );
-});
 
 it.effect("replays a server-allocated launch", () =>
   Effect.gen(function* () {

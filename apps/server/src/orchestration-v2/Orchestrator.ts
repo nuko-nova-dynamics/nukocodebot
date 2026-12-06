@@ -3,7 +3,6 @@ import { nukoQuestionAnswerContext } from "../nuko/questionAnswerPrompt.ts"; // 
 import { guardWorkerMoveDispatch } from "../nuko/workerMove/store.ts"; // nuko:
 import { guardToolFreeDispatch } from "../nuko/promises/toolFree.ts"; // nuko:
 import { nukoCopyBotTurn } from "../nuko/botTurnNote.ts"; // nuko:
-import { nukoBotLaunchConfig } from "../nuko/botSetupPrompt.ts"; // nuko:
 import { nukoIsQuestionAnswerMessage } from "../nuko/botChat/answerMessage.ts"; // nuko:
 import { nukoIsBackupMessage } from "../nuko/backupModel.ts"; // nuko:
 import { nukoWithoutRefusedAnswers } from "../nuko/botChat/refusedAnswers.ts"; // nuko:
@@ -4487,7 +4486,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.groupedUnderThreadId === undefined || command.botConfig !== undefined
         ? null
         : yield* resolveCreatedThreadGroupLeader(command.groupedUnderThreadId, command.projectId);
-    const botConfig = nukoBotLaunchConfig(command); // nuko:
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4511,7 +4509,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
       ...(groupedUnderThreadId === null ? {} : { groupedUnderThreadId }),
-      ...(botConfig === undefined ? {} : { botConfig }),
+      ...(command.botConfig === undefined ? {} : { botConfig: command.botConfig }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
