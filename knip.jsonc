@@ -39,6 +39,7 @@
         "nuko/{catch-up,service,windows-serve}.ts", // nuko: maintenance entry points
         "nuko/{test-maintenance,windows-shutdown}.mjs",
         "nuko/acceptance/rollbackReadinessProof.mjs", // nuko: invoked by maintenance test command
+        "nuko/acceptance/migrationBridgeProof.ts", // nuko: two-build migration rollback proof
         // e2e loads its config and the scenarios by path, and starts the app script.
         "e2e.config.ts",
         "prove-scenario.ts",

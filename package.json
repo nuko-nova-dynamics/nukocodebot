@@ -69,7 +69,8 @@
     "sync:repos": "node scripts/sync-reference-repos.ts",
     "nuko:evals": "node scripts/nuko/evals.ts",
     "nuko:acceptance": "node scripts/nuko/acceptance-live.ts",
-    "nuko:test-acceptance": "node --test scripts/nuko/acceptance/proof.ts"
+    "nuko:test-acceptance": "node --test scripts/nuko/acceptance/proof.ts",
+    "nuko:migration-bridge-proof": "node scripts/nuko/acceptance/migrationBridgeProof.ts"
   },
   "devDependencies": {
     "@coderabbitai/config": "1.2.0",
