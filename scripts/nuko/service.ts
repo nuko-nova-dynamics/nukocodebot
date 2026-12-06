@@ -107,13 +107,16 @@ function activate(restart: boolean) {
     checked(repo, "systemctl", ["--user", restart ? "restart" : "start", "nuko.service"]);
   } else {
     const domain = `gui/${process.getuid!()}`;
-    // A server `stopServer` unloaded has to be loaded again before launchd can start it.
-    if (run(repo, "launchctl", ["print", `${domain}/${service}`]).status !== 0)
+    // A server `stopServer` unloaded is loaded again, and its RunAtLoad starts it; a kickstart
+    // -k now would kill that fresh start.
+    if (run(repo, "launchctl", ["print", `${domain}/${service}`]).status !== 0) {
       checked(repo, "launchctl", [
         "bootstrap",
         domain,
         NodePath.join(launchAgents(), `${service}.plist`),
       ]);
+      return;
+    }
     checked(repo, "launchctl", ["kickstart", ...(restart ? ["-k"] : []), `${domain}/${service}`]);
   }
 }
@@ -397,17 +400,19 @@ await job(
       // a rollback puts back the database as it was. Both copies are made with the server stopped,
       // or a write between the copy and the restart would be lost.
       let snapshot: string | undefined;
-      if (rewritesHistory && active && sandbox === undefined) {
-        step("Stop Nuko to copy its database");
-        stopServer();
-        try {
+      const stopsFirst = rewritesHistory && active !== undefined && sandbox === undefined;
+      try {
+        if (stopsFirst) {
+          step("Stop Nuko to copy its database");
+          stopServer();
           snapshot = await snapshotDatabase(root);
-        } catch (error) {
-          activate(true);
-          throw error;
         }
+        pointLink(current, candidate);
+      } catch (error) {
+        // Nothing switched yet: start the installed build again before reporting the failure.
+        if (stopsFirst) activate(true);
+        throw error;
       }
-      pointLink(current, candidate);
       keep = true;
       try {
         if (sandbox === undefined) {

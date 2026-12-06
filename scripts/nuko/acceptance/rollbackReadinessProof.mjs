@@ -22,6 +22,7 @@ for (const mode of [
   "restore-unready-resume-fails",
   "restored-with-cleanup-failure",
   "rewrites-history",
+  "rewrites-history-copy-fails",
 ]) {
   NodeTest.test(`rollback waits for its own runtime with candidate metadata ${mode}`, async (t) => {
     const restoreUnready = mode === "restore-not-ready" || mode.startsWith("restore-unready-");
@@ -59,7 +60,9 @@ for (const mode of [
     let removalAttempts = 0;
     let resumeAttempts = 0;
     // A candidate that renamed recorded migrations: the database is copied and put back stopped.
-    const rewritesHistory = mode === "rewrites-history";
+    const rewritesHistory = mode.startsWith("rewrites-history");
+    const copyFails = mode === "rewrites-history-copy-fails";
+    const copyFailure = new Error("fixture: the database copy failed");
     const events = [];
 
     // All side-effecting imports fail closed unless explicitly replaced with a local fixture.
@@ -95,6 +98,7 @@ for (const mode of [
         upgradeProbe: async () => (rewritesHistory ? { rewritesHistory: true } : undefined),
         snapshotDatabase: async () => {
           events.push("snapshot");
+          if (copyFails) throw copyFailure;
           return NodePath.join(root, "userdata", "snapshot.sqlite");
         },
         restoreDatabase: async () => void events.push("restore"),
@@ -118,7 +122,7 @@ for (const mode of [
           }
           events.push(`restart ${currentBuild() === candidate ? "candidate" : "original"}`);
           restarts++;
-          NodeAssert.equal(currentBuild(), restarts === 1 ? candidate : original);
+          NodeAssert.equal(currentBuild(), restarts === 1 && !copyFails ? candidate : original);
           if (restarts === 1 && mode !== "unpublished") writeRuntime(2);
           if (restarts === 2 && mode === "observed-then-unreadable") writeRuntime(2);
           if (restarts === 2 && restoreUnready) writeRuntime(3);
@@ -209,6 +213,16 @@ for (const mode of [
         NodeAssert.match(log, /Could not resume launches after the unconfirmed restore\./);
       NodeAssert.equal(resumeAttempts, 1);
       NodeAssert.equal(removalAttempts, 1);
+      return;
+    }
+    if (copyFails) {
+      // The candidate never ran: the installed build starts again and the copy's error is reported.
+      await NodeAssert.rejects(
+        import(`../service.ts?candidate-metadata=${mode}`),
+        (error) => error === copyFailure,
+      );
+      NodeAssert.equal(currentBuild(), original);
+      NodeAssert.deepEqual(events, ["stop", "snapshot", "restart original"]);
       return;
     }
     await NodeAssert.rejects(
