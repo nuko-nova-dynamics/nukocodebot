@@ -39,22 +39,18 @@ function failures(repo: string, files: string[], reportPath: string, side: Side)
       throw new Error(
         `Vitest returned a test file outside the comparison list on the ${side} side.`,
       );
+    const normalize = (message: string) =>
+      message
+        .replaceAll(repo, "<checkout>")
+        .replace(/^\s+at .+$/gm, "")
+        .trim();
     const failed = suite.assertionResults
       .filter((test) => test.status === "failed")
-      .map((test) =>
-        JSON.stringify([
-          test.fullName,
-          test.failureMessages.map((message) =>
-            message
-              .replaceAll(repo, "<checkout>")
-              .replace(/^\s+at .+$/gm, "")
-              .trim(),
-          ),
-        ]),
-      )
-      .sort();
+      .map((test) => JSON.stringify([test.fullName, test.failureMessages.map(normalize)]));
     total += failed.length;
-    failures.set(file, failed);
+    // A suite error (an afterAll that throws, say) must match upstream too, or it is a new failure.
+    if (suite.message) failed.push(JSON.stringify(["<suite>", [normalize(suite.message)]]));
+    failures.set(file, failed.sort());
   }
   if (
     failures.size !== files.length ||
