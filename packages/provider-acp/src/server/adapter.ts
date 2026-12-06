@@ -1228,11 +1228,9 @@ const writeAcpMcpCallLauncher = Effect.fn("AcpAdapterV2.writeAcpMcpCallLauncher"
   );
 });
 /**
- * The user's MCP servers as ACP entries. ACP wants an absolute command, so a bare name
- * like `npx` is looked up on the agent's PATH (sent as typed if not found).
- * nuko: ACP makes HTTP optional and every agent take stdio, so given `self`, an HTTP server runs
- * through T3's stdio relay; its URL and headers ride in the relay's environment, never its
- * arguments. Without `self` (the list for agents that take HTTP), an HTTP server stays HTTP.
+ * The user's MCP servers as ACP entries; a bare command like `npx` is looked up on the agent's PATH.
+ * nuko: given `self`, an HTTP server runs through T3's stdio relay, its URL and headers in the
+ * relay's environment, never its arguments. Without `self`, an HTTP server stays HTTP.
  */
 export function acpUserMcpServers(
   servers: ReadonlyArray<ResolvedMcpServer>,

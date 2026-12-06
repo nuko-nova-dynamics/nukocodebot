@@ -145,10 +145,7 @@ export const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const key = commandKey(target);
     setBounded(lastOutputByCommand, key, now, MAX_LIVE_COMMANDS);
-    const tail = appendTerminalOutputScreen(
-      tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN,
-      chunk,
-    );
+    const tail = appendTerminalOutputScreen(tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN, chunk);
     setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
       // Eviction invalidates viewers' state; resync on their next frame.
       for (const subscriber of subscribers.get(oldest) ?? []) {
