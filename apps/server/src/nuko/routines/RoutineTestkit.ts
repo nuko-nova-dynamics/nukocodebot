@@ -102,6 +102,7 @@ export const makeRoutineWorld = () => {
   /** When false, a wake send is lost before it reaches the Bot's thread. */
   let deliverWakes = true;
   let failBotProjection = false;
+  let failProjectRead = false;
   const threadShellFaults = new Map<ThreadId, { limit: number; used: number }>();
 
   const addThread = (id: ThreadId, fields: Partial<Omit<FakeThread, "id">> = {}) => {
@@ -332,9 +333,23 @@ export const makeRoutineWorld = () => {
     }),
     Layer.mock(ProjectService.ProjectService)({
       getById: (projectId) =>
-        Effect.succeed(
-          deletedProjects.has(projectId) ? Option.none() : Option.some({ id: projectId } as never),
-        ),
+        Effect.suspend(() => {
+          if (failProjectRead) {
+            failProjectRead = false;
+            return Effect.fail(
+              new ProjectService.ProjectOperationError({
+                operation: "read-project",
+                projectId,
+                cause: new Error("transient project read error"),
+              }),
+            );
+          }
+          return Effect.succeed(
+            deletedProjects.has(projectId)
+              ? Option.none()
+              : Option.some({ id: projectId } as never),
+          );
+        }),
     }),
     Layer.mock(ServerEnvironment.ServerEnvironment)({
       getEnvironmentId: Effect.succeed(EnvironmentId.make("env:here")),
@@ -387,6 +402,9 @@ export const makeRoutineWorld = () => {
     },
     failNextBotProjectionRead: () => {
       failBotProjection = true;
+    },
+    failNextProjectRead: () => {
+      failProjectRead = true;
     },
     failThreadShellReads: (threadId: ThreadId, limit = 1) => {
       const fault = { limit, used: 0 };

@@ -617,6 +617,36 @@ it.effect("pauses a Bot's routines while it is archived and turns them off when 
       assert.isFalse(paused.task.enabled);
       assert.isFalse(paused.pendingChange?.enabled);
 
+      // Transient Bot or project read failures leave live routines enabled without a deletion reason,
+      // while a confirmed Bot archive still pauses even when project lookup fails.
+      yield* (yield* ScheduledTaskService.ScheduledTaskService).setEnabled({
+        id: routine.task.id,
+        enabled: true,
+      });
+      world.failNextBotProjectionRead();
+      yield* routines.reconcile();
+      for (const id of [routine.task.id, inProject.task.id]) {
+        const entry = yield* routineOf(id);
+        assert.isTrue(entry.task.enabled);
+        assert.isNull(entry.disabledReason);
+      }
+
+      world.failNextProjectRead();
+      yield* routines.reconcile();
+      const live = yield* routineOf(inProject.task.id);
+      assert.isTrue(live.task.enabled);
+      assert.isNull(live.disabledReason);
+
+      world.bot.archivedAt = "2026-11-30T00:00:00.000Z";
+      world.failNextProjectRead();
+      yield* routines.reconcile();
+      const archivedDespiteProjectFault = yield* routineOf(inProject.task.id);
+      assert.isFalse(archivedDespiteProjectFault.task.enabled);
+      assert.isTrue(archivedDespiteProjectFault.pausedWithBot);
+      assert.isNull(archivedDespiteProjectFault.disabledReason);
+      world.bot.archivedAt = null;
+      yield* routines.reconcile();
+
       world.deletedProjects.add(acme);
       yield* routines.reconcile();
       const projectGone = yield* routineOf(inProject.task.id);
@@ -631,6 +661,63 @@ it.effect("pauses a Bot's routines while it is archived and turns them off when 
     }),
   );
 });
+
+it.effect(
+  "retries only deferred one-time occurrences after a transient thread-shell read failure",
+  () => {
+    const world = makeRoutineWorld();
+    return run(
+      world,
+      Effect.gen(function* () {
+        const { routines } = yield* services;
+        const sql = yield* SqlClient.SqlClient;
+        const once = yield* routines.save(
+          {
+            botThreadId: botId,
+            title: "One-off",
+            prompt: "Check once.",
+            schedule: { type: "once", runAt: "2026-11-28T00:00:00.000Z" },
+          },
+          { kind: "user" },
+        );
+        const recurring = yield* routines.save(
+          { botThreadId: botId, title: "Hourly", prompt: "Check hourly." },
+          { kind: "user" },
+        );
+        const threadId = ThreadId.make("thread:once-retry");
+        yield* insertOccurrence(sql, {
+          occurrenceId: commandFor(once.task.id, "once-1"),
+          taskId: once.task.id,
+          threadId,
+          messageId: MessageId.make("message:once-1"),
+          state: "launching",
+          startedAt: "2026-11-28T00:00:00.000Z",
+        });
+        const reads = world.failThreadShellReads(threadId, 1);
+        yield* routines.reconcile();
+        assert.strictEqual(reads(), 1);
+        assert.strictEqual(world.launched.length, 0);
+
+        // A live recurring launch written after startup reconcile must not be abandoned by the retry.
+        const liveLaunchingThread = ThreadId.make("thread:live-launching");
+        yield* insertOccurrence(sql, {
+          occurrenceId: commandFor(recurring.task.id, "live-1"),
+          taskId: recurring.task.id,
+          threadId: liveLaunchingThread,
+          messageId: MessageId.make("message:live-1"),
+          state: "launching",
+          startedAt: "2026-11-28T00:00:05.000Z",
+        });
+
+        yield* TestClock.adjust("15 seconds");
+        assert.strictEqual(world.launched.length, 1);
+        assert.strictEqual(world.launched[0]!.threadId, threadId);
+        const untouched = yield* findOccurrenceByThread(sql, liveLaunchingThread);
+        assert.strictEqual(untouched?.state, "launching");
+      }),
+    );
+  },
+);
 
 it.effect("counts a run handled once the Bot finishes the turn its wake started", () => {
   const world = makeRoutineWorld();

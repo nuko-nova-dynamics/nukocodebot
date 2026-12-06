@@ -1,3 +1,4 @@
+import * as ReadOutcome from "../readOutcome.ts";
 import { nukoChief, nukoIsBot } from "@t3tools/contracts";
 import {
   CommandId,
@@ -814,18 +815,17 @@ const make = Effect.gen(function* () {
     const occurrence = yield* findOccurrence(sql, occurrenceId);
     if (occurrence === null || occurrence.wakeState !== "pending") return;
     const owner = yield* findRoutineOwner(sql, occurrence.taskId);
-    const bot =
+    const botOutcome =
       owner === null
-        ? null
-        : yield* projections.findThread(owner.botThreadId).pipe(
-            Effect.catch((error) =>
+        ? ReadOutcome.absent
+        : yield* ReadOutcome.fromNullable(projections.findThread(owner.botThreadId), {
+            onUnreadable: (error) =>
               Effect.logWarning("Could not verify the routine wake owner; wake left pending.", {
                 errorKind: error._tag,
-              }).pipe(Effect.as(undefined)),
-            ),
-          );
-    // A failed projection read is not a missing Bot. Reconcile can retry this exact wake.
-    if (bot === undefined) return;
+              }),
+          });
+    if (botOutcome._tag === "unreadable") return;
+    const bot = botOutcome._tag === "present" ? botOutcome.value : null;
     if (
       owner === null ||
       bot === null ||
@@ -962,19 +962,20 @@ const make = Effect.gen(function* () {
         );
       return;
     }
-    const readShell = Effect.suspend(() => threads.getThreadShell(threadId));
-    const shell = yield* awaitLaterTurns
-      ? readShell.pipe(
-          Effect.retry({ times: 1 }),
-          Effect.catch((error) =>
-            Effect.logWarning("Could not verify the routine worker; settlement left unchanged.", {
-              errorKind: error._tag,
-            }).pipe(Effect.as(undefined)),
-          ),
-        )
-      : readShell.pipe(Effect.orElseSucceed(() => null));
-    // A failed lookup does not prove there is no work left to await.
-    if (shell === undefined) return;
+    const shellOutcome = yield* ReadOutcome.fromNullable(
+      Effect.suspend(() => threads.getThreadShell(threadId)),
+      awaitLaterTurns
+        ? {
+            retries: 1,
+            onUnreadable: (error) =>
+              Effect.logWarning("Could not verify the routine worker; settlement left unchanged.", {
+                errorKind: error._tag,
+              }),
+          }
+        : undefined,
+    );
+    if (awaitLaterTurns && shellOutcome._tag === "unreadable") return;
+    const shell = shellOutcome._tag === "present" ? shellOutcome.value : null;
     // Work the run left running reports back in a later turn, and that turn brings the result.
     if (
       awaitLaterTurns &&
@@ -1377,9 +1378,8 @@ const make = Effect.gen(function* () {
     for (const owner of yield* listRoutineOwners(sql)) {
       const task = byId.get(owner.taskId);
       if (task === undefined) continue;
-      const bot = yield* projections
-        .findThread(owner.botThreadId)
-        .pipe(Effect.orElseSucceed(() => null));
+      const botOutcome = yield* ReadOutcome.fromNullable(projections.findThread(owner.botThreadId));
+      const bot = botOutcome._tag === "present" ? botOutcome.value : null;
       // Decided once for routines made before they followed their Bot: one on the Bot's current
       // model follows it from now on, any other keeps its model, so nothing changes at upgrade.
       if (owner.ownModel === null && bot !== null && nukoIsBot(bot)) {
@@ -1390,30 +1390,47 @@ const make = Effect.gen(function* () {
         });
       }
       if (owner.disabledReason !== null) continue;
-      const projectGone =
-        !(yield* managedFolders.isScratchProject(task.projectId)) &&
-        Option.isNone(
-          yield* projects.getById(task.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
-        );
-      const gone =
-        bot === null || bot.deletedAt !== null || !nukoIsBot(bot)
-          ? "The routine's Bot was deleted."
-          : projectGone
-            ? "The routine's project was deleted."
-            : null;
-      if (gone !== null) {
+      const botGone =
+        botOutcome._tag === "absent" ||
+        (bot !== null && (bot.deletedAt !== null || !nukoIsBot(bot)));
+      if (botGone) {
         if (task.enabled) {
           yield* scheduledTasks.setEnabled({ id: task.id, enabled: false }).pipe(asRoutineSave);
         }
-        yield* updateRoutineOwner(sql, owner.taskId, { disabledReason: gone, pending: null });
+        yield* updateRoutineOwner(sql, owner.taskId, {
+          disabledReason: "The routine's Bot was deleted.",
+          pending: null,
+        });
         continue;
       }
+      let projectUnreadable = false;
+      let projectGone = false;
+      if (!(yield* managedFolders.isScratchProject(task.projectId))) {
+        const projectOutcome = yield* ReadOutcome.fromOption(projects.getById(task.projectId));
+        projectUnreadable = projectOutcome._tag === "unreadable";
+        projectGone = projectOutcome._tag === "absent";
+      }
+      if (projectGone) {
+        if (task.enabled) {
+          yield* scheduledTasks.setEnabled({ id: task.id, enabled: false }).pipe(asRoutineSave);
+        }
+        yield* updateRoutineOwner(sql, owner.taskId, {
+          disabledReason: "The routine's project was deleted.",
+          pending: null,
+        });
+        continue;
+      }
+      if (botOutcome._tag === "unreadable") continue;
       if (bot?.archivedAt != null) {
         if (task.enabled) {
           yield* scheduledTasks.setEnabled({ id: task.id, enabled: false }).pipe(asRoutineSave);
           yield* updateRoutineOwner(sql, owner.taskId, { pausedWithBot: true });
         }
-      } else if (owner.pausedWithBot && owner.autoPauseOccurrenceId === null) {
+      } else if (
+        !projectUnreadable &&
+        owner.pausedWithBot &&
+        owner.autoPauseOccurrenceId === null
+      ) {
         yield* scheduledTasks.setEnabled({ id: task.id, enabled: true }).pipe(asRoutineSave);
         yield* updateRoutineOwner(sql, owner.taskId, { pausedWithBot: false });
       }
@@ -1421,18 +1438,30 @@ const make = Effect.gen(function* () {
     yield* notify;
   }, saveLock.withPermit);
 
-  /** Launches, results and wakes a restart left unfinished. */
-  const reconcileOccurrences = Effect.fn("RoutineService.reconcileOccurrences")(function* () {
+  let retryingOccurrences = false;
+  const deferredOccurrenceIds = new Set<string>();
+
+  /** Launches, results and wakes a restart left unfinished. Returns occurrence IDs deferred by unreadable reads. */
+  const reconcileOccurrencesOnce = Effect.fn("RoutineService.reconcileOccurrencesOnce")(function* (
+    onlyOccurrenceIds?: ReadonlySet<string>,
+  ) {
+    const deferred = new Set<string>();
     const { tasks } = yield* scheduledTasks.list();
     for (const recorded of yield* unfinishedOccurrences(sql)) {
+      if (onlyOccurrenceIds !== undefined && !onlyOccurrenceIds.has(recorded.occurrenceId)) {
+        continue;
+      }
       let occurrence = recorded;
       if (occurrence.state === "launching") {
-        const shell =
+        const shellOutcome =
           occurrence.threadId === null
-            ? null
-            : yield* threads
-                .getThreadShell(occurrence.threadId)
-                .pipe(Effect.orElseSucceed(() => null));
+            ? ReadOutcome.absent
+            : yield* ReadOutcome.fromNullable(threads.getThreadShell(occurrence.threadId));
+        if (shellOutcome._tag === "unreadable") {
+          deferred.add(occurrence.occurrenceId);
+          continue;
+        }
+        const shell = shellOutcome._tag === "present" ? shellOutcome.value : null;
         const task = tasks.find((candidate) => candidate.id === occurrence.taskId);
         if (
           shell === null &&
@@ -1443,12 +1472,15 @@ const make = Effect.gen(function* () {
           // A one-time routine has no next occurrence, so its lost launch runs now, rebuilt
           // from its task the way the scheduler built it, under the same ids.
           const owner = yield* findRoutineOwner(sql, task.id);
-          const bot =
+          const botOutcome =
             owner === null
-              ? null
-              : yield* projections
-                  .findThread(owner.botThreadId)
-                  .pipe(Effect.orElseSucceed(() => null));
+              ? ReadOutcome.absent
+              : yield* ReadOutcome.fromNullable(projections.findThread(owner.botThreadId));
+          if (botOutcome._tag === "unreadable") {
+            deferred.add(occurrence.occurrenceId);
+            continue;
+          }
+          const bot = botOutcome._tag === "present" ? botOutcome.value : null;
           const heartbeat =
             owner?.kind === "heartbeat" && bot !== null
               ? yield* heartbeatLaunchParts({
@@ -1466,9 +1498,14 @@ const make = Effect.gen(function* () {
             | { readonly abandonReason: string }
             | null = null;
           if (owner?.kind === "dream") {
-            const persisted = yield* findDreamRun(sql, occurrence.occurrenceId).pipe(
-              Effect.orElseSucceed(() => null),
+            const persistedOutcome = yield* ReadOutcome.fromNullable(
+              findDreamRun(sql, occurrence.occurrenceId),
             );
+            if (persistedOutcome._tag === "unreadable") {
+              deferred.add(occurrence.occurrenceId);
+              continue;
+            }
+            const persisted = persistedOutcome._tag === "present" ? persistedOutcome.value : null;
             if (
               persisted === null ||
               persisted.skipReason !== null ||
@@ -1602,23 +1639,66 @@ const make = Effect.gen(function* () {
       }
       if (occurrence.wakeState === "pending") yield* deliverWake(occurrence.occurrenceId);
     }
-    // Retry any auto-pause whose disable write failed before announcing the pause.
-    for (const pending of yield* pendingAutoPauses(sql)) {
-      const done = yield* saveLock.withPermit(
-        completeAutoPauseLocked(pending.taskId, pending.occurrenceId),
-      );
-      if (done) {
-        yield* deliverWake(pending.occurrenceId);
-      } else {
-        yield* scheduleAutoPauseRetry(pending.taskId);
+    if (onlyOccurrenceIds === undefined) {
+      // Retry any auto-pause whose disable write failed before announcing the pause.
+      for (const pending of yield* pendingAutoPauses(sql)) {
+        const done = yield* saveLock.withPermit(
+          completeAutoPauseLocked(pending.taskId, pending.occurrenceId),
+        );
+        if (done) {
+          yield* deliverWake(pending.occurrenceId);
+        } else {
+          yield* scheduleAutoPauseRetry(pending.taskId);
+        }
+      }
+      // A Bot turn on a wake that ended while the server was down.
+      const bots = new Set((yield* unhandledWakes(sql)).map((wake) => wake.botThreadId));
+      for (const botThreadId of bots) {
+        yield* settleHandledWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
       }
     }
-    // A Bot turn on a wake that ended while the server was down.
-    const bots = new Set((yield* unhandledWakes(sql)).map((wake) => wake.botThreadId));
-    for (const botThreadId of bots) {
-      yield* settleHandledWakes(botThreadId).pipe(Effect.ignoreCause({ log: true }));
-    }
     yield* notify;
+    return deferred;
+  });
+
+  const scheduleOccurrenceRetry = Effect.fn("RoutineService.scheduleOccurrenceRetry")(function* (
+    ids: ReadonlySet<string>,
+  ) {
+    for (const id of ids) deferredOccurrenceIds.add(id);
+    if (retryingOccurrences) return;
+    retryingOccurrences = true;
+    yield* Effect.gen(function* () {
+      for (let attempt = 0; attempt < 20; attempt += 1) {
+        if (deferredOccurrenceIds.size === 0) return;
+        yield* Effect.sleep(Duration.seconds(15));
+        const batch = new Set(deferredOccurrenceIds);
+        const remaining = yield* reconcileOccurrencesOnce(batch).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not retry deferred routine occurrences.", { cause }).pipe(
+              Effect.as(null),
+            ),
+          ),
+        );
+        if (remaining !== null) {
+          for (const id of batch) {
+            if (!remaining.has(id)) deferredOccurrenceIds.delete(id);
+          }
+        }
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          retryingOccurrences = false;
+        }),
+      ),
+      Effect.ignoreCause({ log: true }),
+      Effect.forkIn(serviceScope),
+    );
+  });
+
+  const reconcileOccurrences = Effect.fn("RoutineService.reconcileOccurrences")(function* () {
+    const deferred = yield* reconcileOccurrencesOnce();
+    if (deferred.size > 0) yield* scheduleOccurrenceRetry(deferred);
   });
 
   /**

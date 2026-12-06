@@ -10,13 +10,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
 
 import type * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as ReadOutcome from "../readOutcome.ts";
 import type { NukoFoundSkill, NukoProjectInventory } from "./resolve.ts";
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -80,16 +80,6 @@ function codexSkillSettings(contents: string) {
 }
 
 /**
- * A missing path holds nothing, and so does one through a file (ENOTDIR), such as a stray file in a
- * skills folder. Anything else, such as a symlink loop, is there but can't be read.
- */
-const notThere = (error: PlatformError.PlatformError) => {
-  if (error.reason._tag === "NotFound") return true;
-  const cause: unknown = "cause" in error.reason ? error.reason.cause : undefined;
-  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ENOTDIR";
-};
-
-/**
  * Skill folders under `root`, each holding a `SKILL.md`. Symlinked folders count. `unreadable`
  * lists the folder or `SKILL.md` files that are there but can't be read, which may hold any name.
  */
@@ -101,11 +91,13 @@ const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (
   const path = yield* Path.Path;
   const unreadable: string[] = [];
   const skills: NukoFoundSkill[] = [];
-  const entries = yield* fileSystem
-    .readDirectory(root)
-    .pipe(Effect.catch((error) => Effect.succeed(notThere(error) ? [] : null)));
-  if (entries === null) return { skills, unreadable: [root] };
-  for (const folder of entries.toSorted()) {
+  const entries = yield* ReadOutcome.fromNotFound(
+    fileSystem.readDirectory(root),
+    ReadOutcome.isFsAbsent,
+  );
+  if (entries._tag === "unreadable") return { skills, unreadable: [root] };
+  if (entries._tag === "absent") return { skills, unreadable };
+  for (const folder of entries.value.toSorted()) {
     if (folder.startsWith(".")) continue;
     const skillPath = path.join(root, folder);
     // Claude follows a SKILL.md linked from elsewhere; Nuko carries only one inside its folder.
@@ -117,13 +109,13 @@ const scanSkillRoot = Effect.fn("Nuko.scanSkillRoot")(function* (
       Effect.orElseSucceed(() => false),
     );
     const skillFile = path.join(skillPath, "SKILL.md");
-    const contents = yield* fileSystem.readFileString(skillFile).pipe(
-      Effect.map((text) => ({ text })),
-      Effect.catch((error) => Effect.succeed(notThere(error) ? undefined : null)),
+    const contents = yield* ReadOutcome.fromNotFound(
+      fileSystem.readFileString(skillFile),
+      ReadOutcome.isFsAbsent,
     );
-    if (contents === null) unreadable.push(skillFile);
-    if (contents == null) continue;
-    const header = nukoSkillHeader(folder, contents.text);
+    if (contents._tag === "unreadable") unreadable.push(skillFile);
+    if (contents._tag !== "present") continue;
+    const header = nukoSkillHeader(folder, contents.value);
     const codex = yield* fileSystem
       .readFileString(path.join(skillPath, "agents", "openai.yaml"))
       .pipe(Effect.option, Effect.map(Option.map(codexSkillSettings)));
@@ -198,11 +190,13 @@ export function nukoRelocateStdio(
 const readMcpJsonEntries = Effect.fn("Nuko.readMcpJson")(function* (root: string) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const text = yield* fileSystem.readFileString(path.join(root, ".mcp.json")).pipe(
-    Effect.asSome,
-    Effect.catch((error) => Effect.succeed(notThere(error) ? Option.some("{}") : Option.none())),
+  const text = yield* ReadOutcome.fromNotFound(
+    fileSystem.readFileString(path.join(root, ".mcp.json")),
+    ReadOutcome.isFsAbsent,
   );
-  const parsed = Option.flatMap(text, (value) => decodeJson(value));
+  if (text._tag === "absent") return {};
+  if (text._tag === "unreadable") return null;
+  const parsed = decodeJson(text.value);
   if (Option.isNone(parsed)) return null;
   const entries =
     parsed.value !== null && typeof parsed.value === "object"
@@ -232,7 +226,7 @@ export const nukoProjectInventory = Effect.fn("Nuko.projectInventory")(function*
   const root = project.workspaceRoot;
   const present = yield* fileSystem.stat(root).pipe(
     Effect.map((info) => info.type === "Directory"),
-    Effect.catchIf(notThere, () => Effect.succeed(false)),
+    Effect.catchIf(ReadOutcome.isFsAbsent, () => Effect.succeed(false)),
   );
   if (!present) return null;
   const unreadable: Array<{ readonly kind: "skill" | "mcpServer"; readonly what: string }> = [];
@@ -584,12 +578,15 @@ export const nukoProviderConfigServers = Effect.fn("Nuko.providerConfigServers")
   const file = nukoProviderConfigFile(driver, environment, path.join);
   if (file === undefined) return new Map() as ConfigServers;
   const parser = driver === "codex" ? nukoCodexConfigServers : nukoJsonConfigServers;
-  return yield* fileSystem.readFileString(file).pipe(
-    Effect.map(parser),
-    Effect.catch((error) =>
-      Effect.succeed<ConfigServers | null>(notThere(error) ? new Map() : null),
-    ),
+  const read = yield* ReadOutcome.fromNotFound(
+    fileSystem.readFileString(file).pipe(Effect.map(parser)),
+    ReadOutcome.isFsAbsent,
   );
+  return read._tag === "present"
+    ? read.value
+    : read._tag === "absent"
+      ? (new Map() as ConfigServers)
+      : null;
 });
 
 /** The file holding one provider's own MCP config on this machine, for those Nuko reads. */

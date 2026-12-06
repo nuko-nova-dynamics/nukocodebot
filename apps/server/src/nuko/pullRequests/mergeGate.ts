@@ -1,3 +1,5 @@
+import type { ReadOutcome } from "../readOutcome.ts";
+
 /**
  * Julio's standing approval lets a worker's pull request merge without him only when it is low
  * risk. Anything else waits for his Yes / No with the proof attached.
@@ -14,8 +16,7 @@ export interface MergeGateFile {
   readonly deletions: number;
 }
 
-/** null is a confirmed absence, not a failed read or invalid policy. */
-export type LocalChecksPolicy = ReadonlyArray<string> | null | "unreadable";
+export type LocalChecksPolicy = ReadOutcome<ReadonlyArray<string>>;
 
 export interface MergeGateInput {
   readonly state: string;
@@ -293,21 +294,21 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   }
   // A policy's local checks are always required: a passing status can come from a review bot or
   // a deploy, which runs no tests, and a deploy status on the base can even make it look like CI.
-  if (input.localChecksPolicy === "unreadable") {
+  if (input.localChecksPolicy._tag === "unreadable") {
     reasons.push("Nuko could not verify .github/nuko-merge.json at the base commit.");
-  } else if (input.localChecksPolicy !== null) {
+  } else if (input.localChecksPolicy._tag === "present") {
     const passed = new Set(
       input.proof.checks
         .filter((check) => check.result === "passed")
         .map((check) => check.name.trim()),
     );
-    const missing = input.localChecksPolicy.filter((name) => !passed.has(name.trim()));
+    const missing = input.localChecksPolicy.value.filter((name) => !passed.has(name.trim()));
     if (missing.length > 0) {
       reasons.push(`These required local checks did not pass: ${missing.join(", ")}.`);
     }
   }
   if (input.repositoryHasCi === false) {
-    if (input.localChecksPolicy === null) {
+    if (input.localChecksPolicy._tag === "absent") {
       reasons.push(
         "The repository has no CI and no .github/nuko-merge.json naming the local checks that stand in for it.",
       );

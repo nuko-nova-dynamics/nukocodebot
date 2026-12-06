@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { nukoLoginPath } from "../loginPath.ts";
+import * as ReadOutcome from "../readOutcome.ts";
 import type { LocalChecksPolicy, MergeGateFile } from "./mergeGate.ts";
 
 export class NukoGhError extends Schema.TaggedError<NukoGhError>()("NukoGhError", {
@@ -203,20 +204,23 @@ const POLICY_QUERY = `query($owner: String!, $repo: String!, $expression: String
 /** Only a successful lookup can establish that the repository has no policy. */
 export const parseMergePolicyTree = (stdout: string): LocalChecksPolicy => {
   const response = record(JSON.parse(stdout) as unknown);
-  if (response.errors !== undefined) return "unreadable";
+  if (response.errors !== undefined) return ReadOutcome.unreadable();
   const tree = record(record(response.data).repository).object;
-  if (tree === null) return null;
+  if (tree === null) return ReadOutcome.absent;
   const entries = record(tree).entries;
-  if (!Array.isArray(entries)) return "unreadable";
+  if (!Array.isArray(entries)) return ReadOutcome.unreadable();
   const matches = list(entries).filter((item) => item.name === MERGE_POLICY_NAME);
   if (matches.length === 0) {
-    return entries.every((entry) => typeof record(entry).name === "string") ? null : "unreadable";
+    return entries.every((entry) => typeof record(entry).name === "string")
+      ? ReadOutcome.absent
+      : ReadOutcome.unreadable();
   }
   const entry = matches[0]!;
   if (matches.length !== 1 || entry.type !== "blob" || entry.mode !== REGULAR_FILE_MODE) {
-    return "unreadable";
+    return ReadOutcome.unreadable();
   }
-  return parseMergePolicy(text(record(entry.object).text)) ?? "unreadable";
+  const parsed = parseMergePolicy(text(record(entry.object).text));
+  return parsed === null ? ReadOutcome.unreadable() : ReadOutcome.present(parsed);
 };
 
 /** The REST file list, pages slurped: it names where a renamed file came from. */
@@ -271,7 +275,7 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
   // policy, and as a regular file, never through a symlink pointing outside .github/.
   const localChecksPolicy = (baseSha: string): Effect.Effect<LocalChecksPolicy> =>
     baseSha === ""
-      ? Effect.succeed("unreadable")
+      ? Effect.succeed(ReadOutcome.unreadable())
       : gh
           .run([
             "api",
@@ -292,7 +296,7 @@ export const pullRequestFacts = Effect.fn("Nuko.pullRequestFacts")(function* (ur
                 catch: readFailed("gh returned a merge policy Nuko could not read."),
               }),
             ),
-            Effect.orElseSucceed(() => "unreadable" as const),
+            Effect.orElseSucceed(() => ReadOutcome.unreadable()),
           );
   // Like `gh pr view`, read every page of checks; one GitHub could not list counts as not passed.
   const allChecks = Effect.fn("Nuko.pullRequestChecks")(function* (

@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import { describe } from "vite-plus/test";
 
 import { filterDiscoveredRepositories } from "../filterDiscoveredPullRequestRepos.ts";
+import * as ReadOutcome from "../readOutcome.ts";
 import {
   classifyOpenPullRequest,
   parseMergePolicy,
@@ -30,7 +31,7 @@ const lowRisk: MergeGateInput = {
   repositoryHasCi: true,
   defaultBranch: "main",
   mergeQueue: false,
-  localChecksPolicy: null,
+  localChecksPolicy: ReadOutcome.absent,
   codexApproved: true,
   reviewedSha: "3f2a9c1d0e4b5a6978877665544332211aabbccd",
   reviewedBase: "main",
@@ -93,10 +94,15 @@ describe("nukoMergeGate", () => {
   });
 
   it("accepts local checks only in a repository with no CI whose verified policy names them", () => {
-    const noChecks = { ...lowRisk, checks: [], localChecksPolicy: ["vp run check:changed"] };
+    const noChecks = {
+      ...lowRisk,
+      checks: [],
+      localChecksPolicy: ReadOutcome.present(["vp run check:changed"]),
+    };
     expect(nukoMergeGate({ ...noChecks, repositoryHasCi: false }).autoMerge).toBe(true);
     expect(
-      nukoMergeGate({ ...noChecks, repositoryHasCi: false, localChecksPolicy: null }).autoMerge,
+      nukoMergeGate({ ...noChecks, repositoryHasCi: false, localChecksPolicy: ReadOutcome.absent })
+        .autoMerge,
     ).toBe(false);
     expect(
       nukoMergeGate({
@@ -110,7 +116,7 @@ describe("nukoMergeGate", () => {
         ...noChecks,
         repositoryHasCi: false,
         checks: [{ name: "Vercel preview", outcome: "SUCCESS" }],
-        localChecksPolicy: ["vp run check:changed", "vp run build"],
+        localChecksPolicy: ReadOutcome.present(["vp run check:changed", "vp run build"]),
       }),
     ).toMatchObject({
       autoMerge: false,
@@ -125,7 +131,7 @@ describe("nukoMergeGate", () => {
         proof: { ...lowRisk.proof, checks: [{ name: "vp run check:changed", result: "failed" }] },
       }).autoMerge,
     ).toBe(false);
-    const unreadable = nukoMergeGate({ ...lowRisk, localChecksPolicy: "unreadable" });
+    const unreadable = nukoMergeGate({ ...lowRisk, localChecksPolicy: ReadOutcome.unreadable() });
     expect(unreadable.autoMerge).toBe(false);
     expect(unreadable.reasons.join(" ")).toContain("could not verify");
   });
@@ -349,18 +355,18 @@ describe("GitHub reads", () => {
     const payload = (object: unknown) => JSON.stringify({ data: { repository: { object } } });
     const entry = (mode: number, text: unknown) =>
       payload({ entries: [{ name: "nuko-merge.json", type: "blob", mode, object: { text } }] });
-    expect(parseMergePolicyTree(entry(33188, '{"localChecks":["vp run check:changed"]}'))).toEqual([
-      "vp run check:changed",
-    ]);
-    expect(parseMergePolicyTree(entry(40960, '{"localChecks":["vp run check:changed"]}'))).toBe(
-      "unreadable",
+    expect(parseMergePolicyTree(entry(33188, '{"localChecks":["vp run check:changed"]}'))).toEqual(
+      ReadOutcome.present(["vp run check:changed"]),
     );
-    expect(parseMergePolicyTree(payload(null))).toBeNull();
-    expect(parseMergePolicyTree(payload({ entries: [] }))).toBeNull();
-    expect(parseMergePolicyTree(entry(33188, "not json"))).toBe("unreadable");
-    expect(parseMergePolicyTree(JSON.stringify({ errors: [{ message: "unavailable" }] }))).toBe(
-      "unreadable",
-    );
+    expect(
+      parseMergePolicyTree(entry(40960, '{"localChecks":["vp run check:changed"]}'))._tag,
+    ).toBe("unreadable");
+    expect(parseMergePolicyTree(payload(null))).toEqual(ReadOutcome.absent);
+    expect(parseMergePolicyTree(payload({ entries: [] }))).toEqual(ReadOutcome.absent);
+    expect(parseMergePolicyTree(entry(33188, "not json"))._tag).toBe("unreadable");
+    expect(
+      parseMergePolicyTree(JSON.stringify({ errors: [{ message: "unavailable" }] }))._tag,
+    ).toBe("unreadable");
   });
 
   it("classifies open pull requests into working, ready, and blocked", () => {

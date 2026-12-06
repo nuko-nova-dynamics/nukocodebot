@@ -27,6 +27,7 @@ import {
   NUKO_TOOLS_HOME_CHANGED,
   nukoSameTools,
 } from "../botHome.ts";
+import type { ReadOutcome } from "../readOutcome.ts";
 import type { NukoPlacedAdd } from "./place.ts";
 import { nukoHomeSkillClash } from "./resolve.ts";
 import { NukoBotToolsService } from "./tag.ts";
@@ -162,8 +163,7 @@ export interface NukoToolsSaveBot {
 /** What a save needs from its caller. */
 export interface NukoToolsSaveTarget<E> {
   readonly dispatch: Dispatch<E>;
-  /** The Bot now; null when it is gone, undefined when it can't be read. */
-  readonly read: Effect.Effect<NukoToolsSaveBot | null | undefined>;
+  readonly read: Effect.Effect<ReadOutcome<NukoToolsSaveBot>>;
   /** The skills a home project gives the Bot by itself; none when they can't be read here. */
   readonly homeSkills: (home: NukoBotProject) => Effect.Effect<ReadonlyArray<string>>;
   /** Tells the Bot that asked, once its call has returned, that its change went otherwise. */
@@ -332,15 +332,16 @@ const make = () => {
     const run = Effect.gen(function* () {
       let tries = 0;
       for (let items = queued(threadId); items.length > 0; items = queued(threadId)) {
-        const bot = yield* target.read;
-        if (bot === undefined) {
+        const readBot = yield* target.read;
+        if (readBot._tag === "unreadable") {
           if ((tries += 1) >= SAVE_TRIES) {
             done(threadId, items, SAVE_UNAVAILABLE, untold);
             return;
           }
           continue;
         }
-        if (bot === null) return done(threadId, items, GONE(threadId), untold);
+        if (readBot._tag === "absent") return done(threadId, items, GONE(threadId), untold);
+        const bot = readBot.value;
         const homeSkills = bot.home === undefined ? [] : yield* target.homeSkills(bot.home);
         let current = bot.tools;
         const accepted: Array<{
@@ -396,11 +397,11 @@ const make = () => {
           tries = 0;
         } else if (outcome.kind === "busy") {
           // The Bot is genuinely in a turn: it waits for the Bot's next turn end.
-          if ((yield* target.read) === null)
+          if ((yield* target.read)._tag === "absent")
             done(threadId, queued(threadId), GONE(threadId), untold);
           return;
         } else if (outcome.kind === "transient") {
-          if ((yield* target.read) === null) {
+          if ((yield* target.read)._tag === "absent") {
             done(threadId, queued(threadId), GONE(threadId), untold);
             return;
           }

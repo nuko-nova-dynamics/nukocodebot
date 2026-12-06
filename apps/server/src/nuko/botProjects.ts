@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 
 import * as Project from "../project/ProjectService.ts";
 import { nukoHomeDirectoryAvailable } from "./botHome.ts";
+import * as ReadOutcome from "./readOutcome.ts";
 
 /** How many of each other Bot's projects the chief's memory read shows. */
 export const NUKO_CHIEF_PROJECTS_PREVIEW = 5;
@@ -72,20 +73,18 @@ const makeProjectLookup = Effect.fn("Nuko.makeProjectLookup")(function* (here: s
     const cached = cache.get(keyOf(entry));
     if (cached !== undefined) return Effect.succeed(cached);
     if (Option.isNone(projects)) return Effect.succeed({ project: { projectId: entry.projectId } });
-    return projects.value.getById(entry.projectId).pipe(
-      Effect.map(
-        Option.match({
-          onNone: (): ProjectDescription => ({
-            project: { projectId: entry.projectId, gone: true },
-          }),
-          onSome: (project): ProjectDescription => ({
-            project: { projectId: entry.projectId, title: project.title },
-            workspaceRoot: project.workspaceRoot,
-          }),
-        }),
-      ),
-      // An unreadable store says nothing about the project, so it is not called gone.
-      Effect.orElseSucceed((): ProjectDescription => ({ project: { projectId: entry.projectId } })),
+    return ReadOutcome.fromOption(projects.value.getById(entry.projectId)).pipe(
+      Effect.map((outcome): ProjectDescription => {
+        if (outcome._tag === "present") {
+          return {
+            project: { projectId: entry.projectId, title: outcome.value.title },
+            workspaceRoot: outcome.value.workspaceRoot,
+          };
+        }
+        return outcome._tag === "absent"
+          ? { project: { projectId: entry.projectId, gone: true } }
+          : { project: { projectId: entry.projectId } };
+      }),
       Effect.tap((described) => Effect.sync(() => cache.set(keyOf(entry), described))),
     );
   };

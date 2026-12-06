@@ -18,6 +18,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoHomeSessionsEnd } from "../botHome.ts";
+import * as ReadOutcome from "../readOutcome.ts";
 import {
   makeNukoDeferredBotTools,
   NukoDeferredBotTools,
@@ -191,8 +192,11 @@ const chain = (
         read: Effect.sync(() => {
           const thread = orchestration.threads.get(threadId);
           return thread === undefined || thread.deletedAt !== null
-            ? null
-            : { tools: thread.botConfig?.tools, home: thread.botConfig?.homeProject };
+            ? ReadOutcome.absent
+            : ReadOutcome.present({
+                tools: thread.botConfig?.tools,
+                home: thread.botConfig?.homeProject,
+              });
         }),
         homeSkills: () => Effect.succeed([]),
         tell: nukoToolsRefusalTeller(

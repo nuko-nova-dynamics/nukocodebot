@@ -28,6 +28,7 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import { nukoCheckProjectExists } from "../botProjectsTool.ts";
 import { nukoCallerTurn } from "../callerTurn.ts";
+import * as ReadOutcome from "../readOutcome.ts";
 import {
   NukoDeferredBotTools,
   nukoHomeSkillsHere,
@@ -306,13 +307,16 @@ export const nukoBotToolsUpdateAction = Effect.fn("Nuko.botToolsUpdate")(functio
     // save checks it against the Bot as saved then, and a Bot in a turn saves it when that ends.
     const { item, refused, saved } = yield* deferred.request(targetId, edit, callerId, asked, {
       dispatch: threads.dispatch,
-      read: threads.getThreadShell(targetId).pipe(
-        Effect.map((thread) =>
-          thread === null || thread.deletedAt !== null || !nukoIsBot(thread)
-            ? null
-            : { tools: thread.botConfig.tools, home: thread.botConfig.homeProject },
-        ),
-        Effect.orElseSucceed(() => undefined),
+      read: ReadOutcome.fromNullable(
+        threads
+          .getThreadShell(targetId)
+          .pipe(
+            Effect.map((thread) =>
+              thread === null || thread.deletedAt !== null || !nukoIsBot(thread)
+                ? null
+                : { tools: thread.botConfig.tools, home: thread.botConfig.homeProject },
+            ),
+          ),
       ),
       homeSkills: yield* nukoHomeSkillsHere(scope.environmentId),
       tell: nukoToolsRefusalTeller(threads),

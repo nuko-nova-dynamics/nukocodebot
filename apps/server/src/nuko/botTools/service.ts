@@ -33,6 +33,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as ReadOutcome from "../readOutcome.ts";
 import { environmentReferenceNames } from "../../mcp/mcpEnvironmentReferences.ts";
 import { agentTools, resolveAgentTools } from "../../mcp/resolveAgentTools.ts";
 import { readLoginShellVariables } from "../../os-jank.ts";
@@ -357,22 +358,18 @@ export const layer = Layer.effect(
         if (project.environmentId !== here) continue;
         const from = { kind: "project", project } as NukoBotToolSource;
         inventories.set(key, null);
-        const row = yield* projects
-          .get(project.projectId as ProjectId)
-          .pipe(Effect.orElseSucceed(() => undefined));
-        if (row === undefined) {
+        const row = yield* ReadOutcome.fromOption(projects.get(project.projectId as ProjectId));
+        if (row._tag === "unreadable") {
           cantRead(["skill", "mcpServer"], from, `project ${project.projectId}`);
           continue;
         }
-        // A deleted project holds nothing.
-        if (Option.isNone(row)) continue;
-        const read = yield* nukoProjectInventory(row.value, settings).pipe(
-          Effect.provideContext(context),
-          Effect.orElseSucceed(() => undefined),
+        if (row._tag === "absent") continue;
+        const read = yield* ReadOutcome.fromNullable(
+          nukoProjectInventory(row.value, settings).pipe(Effect.provideContext(context)),
         );
         // A folder that is not there may only be away for now, and Nuko's settings may still
         // define the project's servers; either way, what it holds is unknown.
-        if (read == null) {
+        if (read._tag !== "present") {
           cantRead(
             ["skill", "mcpServer"],
             from,
@@ -380,10 +377,10 @@ export const layer = Layer.effect(
           );
           continue;
         }
-        inventories.set(key, read);
-        for (const part of read.unreadable) cantRead([part.kind], from, part.what);
+        inventories.set(key, read.value);
+        for (const part of read.value.unreadable) cantRead([part.kind], from, part.what);
         if (settingsUnreadable)
-          cantRead(["mcpServer"], from, `Nuko's MCP settings for project ${read.title}`);
+          cantRead(["mcpServer"], from, `Nuko's MCP settings for project ${read.value.title}`);
       }
       const environment = { ...(yield* HostProcess.Environment) };
       // Providers resolve `~` against the OS home, set or not in the environment.

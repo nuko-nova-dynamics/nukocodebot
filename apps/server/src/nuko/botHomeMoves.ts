@@ -25,6 +25,7 @@ import {
   nukoHomeSkillsHere,
   type NukoToolsSaveTarget,
 } from "./botTools/deferred.ts";
+import * as ReadOutcome from "./readOutcome.ts";
 
 /**
  * The project whose folders an event moves: deleted, or given a new root or tracked folders. A
@@ -99,13 +100,16 @@ export const nukoFollowHomeMoves = Effect.fn("Nuko.followHomeMoves")(function* (
     deferredTools
       .save(threadId, {
         dispatch,
-        read: projections.findThread(threadId).pipe(
-          Effect.map((thread) =>
-            !nukoIsBot(thread, true) || thread.deletedAt !== null
-              ? null
-              : { tools: thread.botConfig.tools, home: thread.botConfig.homeProject },
-          ),
-          Effect.orElseSucceed(() => undefined),
+        read: ReadOutcome.fromNullable(
+          projections
+            .findThread(threadId)
+            .pipe(
+              Effect.map((thread) =>
+                !nukoIsBot(thread, true) || thread.deletedAt !== null
+                  ? null
+                  : { tools: thread.botConfig.tools, home: thread.botConfig.homeProject },
+              ),
+            ),
         ),
         homeSkills,
         tell: tools.tell,

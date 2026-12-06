@@ -10,6 +10,7 @@ import {
 import * as Effect from "effect/Effect";
 import { describe } from "vite-plus/test";
 
+import * as ReadOutcome from "../readOutcome.ts";
 import { makeNukoDeferredBotTools, nukoCombineToolChanges } from "./deferred.ts";
 
 const server = (name: string) => ({ name, from: { kind: "nuko" as const } });
@@ -78,7 +79,7 @@ describe("a tool change request", () => {
           {},
           {
             dispatch: () => Effect.void,
-            read: Effect.undefined,
+            read: Effect.succeed(ReadOutcome.unreadable()),
             homeSkills: () => Effect.succeed([]),
             tell: () => Effect.void,
           },
@@ -94,7 +95,7 @@ describe("a tool change request", () => {
           {},
           {
             dispatch: () => Effect.fail({ cause: "database is locked" }),
-            read: Effect.succeed({ tools: undefined, home: undefined }),
+            read: Effect.succeed(ReadOutcome.present({ tools: undefined, home: undefined })),
             homeSkills: () => Effect.succeed([]),
             tell: () => Effect.void,
           },
@@ -116,7 +117,9 @@ describe("a tool change request", () => {
                 savedTools = nukoBotToolsAfter(savedTools, command.nukoBotChain!.toolsChange!);
               }),
             read: Effect.sync(() =>
-              (reads += 1) === 1 ? undefined : { tools: savedTools, home: undefined },
+              (reads += 1) === 1
+                ? ReadOutcome.unreadable()
+                : ReadOutcome.present({ tools: savedTools, home: undefined }),
             ),
             homeSkills: () => Effect.succeed([]),
             tell: () => Effect.void,
