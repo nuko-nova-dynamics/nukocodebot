@@ -414,9 +414,15 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
     }
   };
 
-  // The Bot's worker threads, each flagged with whether the message-search index holds it. The
-  // index leaves out archived, deleted, remote-delegate, side-chat, workflow-step and departed
-  // threads, so FTS never sees their messages; FTS search scans those threads instead.
+  // Every thread in scope, flagged with whether the message-search index holds it: the Bot's own
+  // thread and, for own_threads, its workers. The index leaves out archived, deleted,
+  // remote-delegate, side-chat, workflow-step and departed threads, so FTS never sees their
+  // messages; FTS search scans those threads instead.
+  const bot = yield* sql<{ readonly searchable: number }>`
+    SELECT CASE WHEN ${searchableThreadCondition(sql, "bot")} THEN 1 ELSE 0 END AS searchable
+    FROM orchestration_v2_projection_threads AS bot
+    WHERE bot.thread_id = ${input.botThreadId}
+  `;
   const children =
     scope === "own_threads"
       ? (yield* sql<{ readonly threadId: string; readonly searchable: number }>`
@@ -430,6 +436,10 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
             AND COALESCE(json_extract(child.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
         `).filter((child) => child.threadId !== input.botThreadId)
       : [];
+  const scopedThreads = [
+    { threadId: input.botThreadId, searchable: bot[0]?.searchable ?? 1 },
+    ...children,
+  ];
 
   // Walk each listed thread individually with `messages.thread_id = ?` so every scan uses
   // `(thread_id, created_at, message_id)` backward with zero temp sort. Reads at most
@@ -680,13 +690,13 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
   if (canUseFts) {
     // Scanned threads stay out of the FTS read, so a message the index still holds for one (a
     // thread inserted already archived, or a race with the exclusion trigger) is counted once.
-    const scannedChildIds = children
-      .filter((child) => child.searchable !== 1)
-      .map((child) => child.threadId);
+    const scannedThreadIds = scopedThreads
+      .filter((thread) => thread.searchable !== 1)
+      .map((thread) => thread.threadId);
     const notScannedClause =
-      scannedChildIds.length === 0
+      scannedThreadIds.length === 0
         ? sql`1 = 1`
-        : sql`messages.thread_id NOT IN ${sql.in(scannedChildIds)}`;
+        : sql`messages.thread_id NOT IN ${sql.in(scannedThreadIds)}`;
     let cursorRowid: number | null = null;
     let inspected = 0;
     while (inspected < MAX_FTS_CANDIDATES) {
@@ -724,14 +734,11 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
       if (inspected >= MAX_FTS_CANDIDATES) scanCapped = true;
     }
     // Hits from both reads go through the same evaluateBatch into one ranked top-`limit` list.
-    if (scannedChildIds.length > 0 && (yield* scanThreadsNewestFirst(scannedChildIds))) {
+    if (scannedThreadIds.length > 0 && (yield* scanThreadsNewestFirst(scannedThreadIds))) {
       scanCapped = true;
     }
   } else {
-    scanCapped = yield* scanThreadsNewestFirst([
-      input.botThreadId,
-      ...children.map((child) => child.threadId),
-    ]);
+    scanCapped = yield* scanThreadsNewestFirst(scopedThreads.map((thread) => thread.threadId));
   }
 
   const hits: Array<HistoryHit> = [];

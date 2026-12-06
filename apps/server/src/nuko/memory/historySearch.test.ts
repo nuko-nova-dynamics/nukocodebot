@@ -193,6 +193,36 @@ it.effect.each([
   }).pipe(Effect.provide(freshDatabase)),
 );
 
+it.effect("both scopes find a message the index leaves out in an archived Bot thread", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 129 });
+    yield* seedThread(sql, { threadId: botA, isBot: true, archivedAt: "2026-12-02T00:00:00.000Z" });
+    yield* seedMessage(sql, {
+      messageId: "m-archived-bot",
+      threadId: botA,
+      role: "user",
+      text: "Julio asked about the Plover migration window.",
+      createdAt: "2026-12-02T10:00:00.000Z",
+    });
+    yield* runMigrations();
+
+    assert.isFalse((yield* indexedMessageIds(sql)).has("m-archived-bot"));
+    for (const scope of ["this_bot", "own_threads"] as const) {
+      const result = yield* searchBotHistory(sql, {
+        botThreadId: botA,
+        query: "Plover migration",
+        scope,
+      });
+      assert.deepStrictEqual(
+        result.hits.map((hit) => hit.messageId),
+        ["m-archived-bot"],
+        scope,
+      );
+    }
+  }).pipe(Effect.provide(freshDatabase)),
+);
+
 it.effect("keeps ranking, limit and filters when indexed and scanned hits mix", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
