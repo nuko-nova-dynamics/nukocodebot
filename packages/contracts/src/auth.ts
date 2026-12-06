@@ -690,7 +690,7 @@ export type AuthMcpRevokeRequest = typeof AuthMcpRevokeRequest.Type;
 export const AuthMcpTokenResult = Schema.Struct({
   access_token: Schema.String,
   token_type: Schema.Literal("Bearer"),
-  expires_in: Schema.Number,
+  expires_in: Schema.optionalKey(Schema.Number),
   scope: Schema.String,
 });
 export type AuthMcpTokenResult = typeof AuthMcpTokenResult.Type;

@@ -67,6 +67,8 @@ export interface VerifiedSession {
   /** An MCP client that is another T3 Code environment's peer link. */
   readonly peerLink?: true;
   readonly peerEnvironmentId?: EnvironmentId; // nuko:
+  /** Its stored expiry, not the token's, is the deadline, so a use can move it out. */
+  readonly renewsOnUse?: true;
 }
 
 export interface VerifiedWebSocketTicket extends VerifiedSession {
@@ -415,6 +417,8 @@ export class SessionStore extends Context.Service<
       readonly runtimeModeCeiling?: RuntimeMode;
       readonly peerLink?: boolean;
       readonly peerEnvironmentId?: EnvironmentId | undefined; // nuko:
+      /** The session row holds the deadline, so its holder can move it out without a new token. */
+      readonly renewsOnUse?: boolean;
       readonly replaceActiveForSubjectAndMethod?: boolean;
       readonly replaceSessionId?: AuthSessionId;
       /** Keeps the session alive this long past each renewal; `ttl` then bounds only the token. */
@@ -509,6 +513,8 @@ const SessionClaims = Schema.Struct({
   pei: Schema.optionalKey(EnvironmentId), // nuko:
   /** Signed, so only sessions issued as renewable can renew. */
   rnw: Schema.optionalKey(Schema.Literal(1)),
+  /** Signed, so only sessions issued to renew on use outlive their token's expiry. */
+  rou: Schema.optionalKey(Schema.Literal(1)),
   iat: Schema.Number,
   exp: Schema.Number,
 });
@@ -756,6 +762,7 @@ const make = Effect.gen(function* () {
           ? { pei: input.peerEnvironmentId }
           : {}), // nuko:
         ...(input?.renewalWindow ? { rnw: 1 as const } : {}),
+        ...(input?.renewsOnUse === true ? { rou: 1 as const } : {}),
         iat: issuedAt.epochMilliseconds,
         exp: expiresAt.epochMilliseconds,
       };
@@ -889,9 +896,9 @@ const make = Effect.gen(function* () {
           expirationClaim: claims.exp,
         });
       }
-      // A peer link's session renews while it is used and its token is never
-      // reissued, so the session row holds its deadline, not the token.
-      const rowHoldsDeadline = claims.plk === 1;
+      // A peer link's or MCP client's session renews while it is used and its token is
+      // never reissued, so the session row holds its deadline, not the token.
+      const rowHoldsDeadline = claims.plk === 1 || claims.rou === 1;
       if (!rowHoldsDeadline && claims.exp <= observedAt.epochMilliseconds) {
         return yield* new SessionTokenExpiredError({
           sessionId: claims.sid,
@@ -939,6 +946,7 @@ const make = Effect.gen(function* () {
         ...(claims.rtc ? { runtimeModeCeiling: claims.rtc } : {}),
         ...(claims.plk === 1 ? { peerLink: true as const } : {}),
         ...(claims.plk === 1 && claims.pei !== undefined ? { peerEnvironmentId: claims.pei } : {}), // nuko:
+        ...(rowHoldsDeadline ? { renewsOnUse: true as const } : {}),
       } satisfies VerifiedSession;
     },
   );
@@ -963,7 +971,9 @@ const make = Effect.gen(function* () {
         );
       }
       const session = yield* loadActiveSession(sessionId);
-      if (Option.isSome(session)) yield* emitUpsert(session.value);
+      // A revoke can commit between the update and this read.
+      if (Option.isNone(session)) return Option.none();
+      yield* emitUpsert(session.value);
       return Option.some(expiresAt);
     },
     (effect, sessionId) =>

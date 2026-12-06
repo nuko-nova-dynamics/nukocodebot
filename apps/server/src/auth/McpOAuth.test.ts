@@ -420,6 +420,7 @@ it.live("signs in with a pairing code and issues a token only /mcp accepts", () 
         scope: string;
       };
       expect(token.scope).toBe("orchestration:read orchestration:operate");
+      expect(token).not.toHaveProperty("expires_in");
 
       expect((yield* exchange(verifier)).status).toBe(400);
 

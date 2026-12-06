@@ -613,7 +613,16 @@ const make = Effect.gen(function* () {
       return {
         access_token: issued.token,
         token_type: "Bearer",
-        expires_in: Math.max(0, Math.floor((issued.expiresAt.epochMilliseconds - now) / 1000)),
+        // The session renews while used and there is no refresh token, so an outside client
+        // given a deadline would stop using a sign-in that still works. Peer links track it.
+        ...(pending.peerLink
+          ? {
+              expires_in: Math.max(
+                0,
+                Math.floor((issued.expiresAt.epochMilliseconds - now) / 1000),
+              ),
+            }
+          : {}),
         scope: encodeOAuthScope(mcpClientScopes(pending.access)),
       };
     },

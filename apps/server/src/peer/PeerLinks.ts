@@ -579,7 +579,8 @@ const make = Effect.gen(function* () {
       urls: origins,
       access: input.access,
       linkedAt: now,
-      expiresAt: DateTime.add(now, { seconds: issued.expires_in }),
+      // Targets send peer links an expiry; the fallback is their 30-day session lifetime.
+      expiresAt: DateTime.add(now, { seconds: issued.expires_in ?? 30 * 24 * 60 * 60 }),
       lastReachedAt: now,
       lastError: null,
     };
