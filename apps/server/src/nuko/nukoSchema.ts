@@ -63,6 +63,8 @@ export const releaseLegacyNukoMigrationIds = Effect.fn("releaseLegacyNukoMigrati
 );
 
 const MANUAL_CONTINUATION_INDEX = "orchestration_v2_projection_runs_manual_continuation_idx";
+// Bot history search lists a Bot's workers by parent id; without this it reads every thread.
+const THREAD_PARENT_INDEX = "nuko_projection_threads_parent_idx";
 const REMOVED_AUDIT_TABLES = ["nuko_push_decision_audit", "nuko_linked_cancel_audit"] as const;
 
 /** Whether Nuko's two schema changes are already in place, read without the write lock. */
@@ -70,11 +72,16 @@ export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* ()
   const sql = yield* SqlClient.SqlClient;
   const present = yield* sql<{ readonly name: string }>`
     SELECT name FROM sqlite_master
-    WHERE name IN (${MANUAL_CONTINUATION_INDEX}, ${REMOVED_AUDIT_TABLES[0]}, ${REMOVED_AUDIT_TABLES[1]})
+    WHERE name IN (
+      ${MANUAL_CONTINUATION_INDEX}, ${THREAD_PARENT_INDEX},
+      ${REMOVED_AUDIT_TABLES[0]}, ${REMOVED_AUDIT_TABLES[1]}
+    )
   `;
   const names = new Set(present.map((row) => row.name));
   return (
-    names.has(MANUAL_CONTINUATION_INDEX) && REMOVED_AUDIT_TABLES.every((name) => !names.has(name))
+    names.has(MANUAL_CONTINUATION_INDEX) &&
+    names.has(THREAD_PARENT_INDEX) &&
+    REMOVED_AUDIT_TABLES.every((name) => !names.has(name))
   );
 });
 
@@ -88,6 +95,12 @@ export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
     CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_manual_continuation_idx
     ON orchestration_v2_projection_runs(thread_id, (${sql.literal(MANUAL_CONTINUATION_SOURCE)}), ordinal)
     WHERE (${sql.literal(MANUAL_CONTINUATION_SOURCE)}) IS NOT NULL
+  `;
+  // Keep the expression identical to the worker query in nuko/memory/HistorySearchService.ts.
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS nuko_projection_threads_parent_idx
+    ON orchestration_v2_projection_threads(json_extract(payload_json, '$.lineage.parentThreadId'))
+    WHERE json_valid(payload_json)
   `;
   // Write-only audit tables left behind by removed Nuko diagnostic flushers.
   yield* sql`DROP TABLE IF EXISTS nuko_push_decision_audit`;

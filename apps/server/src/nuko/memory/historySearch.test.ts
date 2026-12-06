@@ -193,6 +193,24 @@ it.effect.each([
   }).pipe(Effect.provide(freshDatabase)),
 );
 
+it.effect("lists a Bot's workers through the parent index, not by reading every thread", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations();
+    // The same predicate HistorySearchService uses to list a Bot's workers.
+    const plan = yield* sql<{ readonly detail: string }>`
+      EXPLAIN QUERY PLAN
+      SELECT child.thread_id FROM orchestration_v2_projection_threads AS child
+      WHERE json_valid(child.payload_json)
+        AND json_extract(child.payload_json, '$.lineage.parentThreadId') = ${botA}
+    `;
+    assert.isTrue(
+      plan.some(({ detail }) => detail.includes("nuko_projection_threads_parent_idx")),
+      JSON.stringify(plan),
+    );
+  }).pipe(Effect.provide(freshDatabase)),
+);
+
 it.effect("both scopes find a message the index leaves out in an archived Bot thread", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

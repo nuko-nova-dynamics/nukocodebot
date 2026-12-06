@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import {
   messageSearchText,
@@ -208,7 +209,7 @@ interface CandidateRow {
   readonly automated: number;
 }
 
-export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
+const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* (
   sql: SqlClient.SqlClient,
   input: {
     readonly botThreadId: ThreadId;
@@ -760,6 +761,15 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
 
   return { hits, truncated: truncated || scanCapped };
 });
+
+/**
+ * One read snapshot for the whole search: a thread that changes state mid-search is classified
+ * and read on the same side, so archiving a worker can't hide its messages from both reads.
+ */
+export const searchBotHistory = (
+  sql: SqlClient.SqlClient,
+  input: Parameters<typeof searchBotHistoryInSnapshot>[1],
+) => sql.withTransaction(searchBotHistoryInSnapshot(sql, input)).pipe(NodeSqliteClient.readOnly);
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
