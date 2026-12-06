@@ -70,7 +70,7 @@ describe("nukoMergeGate", () => {
     expect(result.sensitive).toEqual([{ path, area }]);
   });
 
-  it("waits for Julio on an open blocker, a missing approval, red checks or a large diff", () => {
+  it("waits for Julio on an open blocker, a missing approval, red checks or a conflict", () => {
     expect(nukoMergeGate({ ...lowRisk, openBlockers: 1 }).reasons).toEqual([
       "1 blocker finding(s) are still open.",
     ]);
@@ -81,16 +81,47 @@ describe("nukoMergeGate", () => {
     expect(
       nukoMergeGate({ ...lowRisk, checks: [{ name: "Test", outcome: "IN_PROGRESS" }] }).autoMerge,
     ).toBe(false);
-    expect(
-      nukoMergeGate({
-        ...lowRisk,
-        files: [{ path: "src/big.ts", additions: 450, deletions: 0 }],
-        changedFiles: 1,
-      }).autoMerge,
-    ).toBe(false);
-    expect(nukoMergeGate({ ...lowRisk, changedFiles: 140 }).autoMerge).toBe(false);
     expect(nukoMergeGate({ ...lowRisk, mergeable: "CONFLICTING" }).autoMerge).toBe(false);
     expect(nukoMergeGate({ ...lowRisk, isDraft: true }).autoMerge).toBe(false);
+  });
+
+  // 140 files and 7,000 lines: size alone no longer holds a merge (Julio, Dec 6 2026).
+  const large: MergeGateInput = {
+    ...lowRisk,
+    files: Array.from({ length: 140 }, (_, index) => ({
+      path: `apps/server/src/reports/report${index}.ts`,
+      additions: 40,
+      deletions: 10,
+    })),
+    changedFiles: 140,
+  };
+
+  it("lets a large, approved, fully checked pull request merge", () => {
+    expect(nukoMergeGate(large)).toEqual({ autoMerge: true, reasons: [], sensitive: [] });
+  });
+
+  it("still holds a large pull request on a sensitive area, an open blocker, a failed check or unlisted files", () => {
+    const withSchema = nukoMergeGate({
+      ...large,
+      files: [...large.files, { path: "prisma/schema.prisma", additions: 3, deletions: 0 }],
+      changedFiles: 141,
+    });
+    expect(withSchema.autoMerge).toBe(false);
+    expect(withSchema.sensitive).toEqual([
+      { path: "prisma/schema.prisma", area: "database schema" },
+    ]);
+    expect(nukoMergeGate({ ...large, openBlockers: 1 }).reasons).toEqual([
+      "1 blocker finding(s) are still open.",
+    ]);
+    expect(
+      nukoMergeGate({
+        ...large,
+        checks: [...large.checks, { name: "Test", outcome: "FAILURE" }],
+      }).reasons,
+    ).toEqual(["Checks not passed: Test (failure)."]);
+    expect(nukoMergeGate({ ...large, changedFiles: 3000 }).reasons).toEqual([
+      "GitHub listed 140 of its 3000 files.",
+    ]);
   });
 
   it("accepts local checks only in a repository with no CI whose verified policy names them", () => {
