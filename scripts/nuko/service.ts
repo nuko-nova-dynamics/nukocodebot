@@ -64,6 +64,8 @@ if (
 const current = NodePath.join(root, "current");
 const previous = NodePath.join(root, "previous");
 const service = "com.nukonova.nuko.server";
+/** Written while an update has stopped Nuko, so a run that dies before starting it again is finished by the next. */
+const activationPending = (home: string) => NodePath.join(home, "update", "activation-pending");
 // oxlint-disable-next-line t3code/no-global-process-runtime -- This script runs before Effect dependencies are installed.
 const platform = process.platform;
 
@@ -108,18 +110,21 @@ function activate(restart: boolean) {
   } else {
     const domain = `gui/${process.getuid!()}`;
     // A server `stopServer` unloaded is loaded again, and its RunAtLoad starts it; a kickstart
-    // -k now would kill that fresh start.
-    if (run(repo, "launchctl", ["print", `${domain}/${service}`]).status !== 0) {
+    // -k now would kill that fresh start. A job someone else unloaded stays unloaded.
+    if (unloadedServer) {
       checked(repo, "launchctl", [
         "bootstrap",
         domain,
         NodePath.join(launchAgents(), `${service}.plist`),
       ]);
+      unloadedServer = false;
       return;
     }
     checked(repo, "launchctl", ["kickstart", ...(restart ? ["-k"] : []), `${domain}/${service}`]);
   }
 }
+
+let unloadedServer = false;
 
 /** Stops the server without starting another, so nothing writes while its database is copied. */
 function stopServer() {
@@ -136,6 +141,7 @@ function stopServer() {
   const loaded = () => run(repo, "launchctl", ["print", `${domain}/${service}`]).status === 0;
   if (!loaded()) return;
   checked(repo, "launchctl", ["bootout", `${domain}/${service}`]);
+  unloadedServer = true;
   for (let i = 0; i < 30 && loaded(); i++) run(repo, "sleep", ["1"]);
   if (loaded()) throw new Error("launchd did not stop the Nuko server.");
 }
@@ -313,6 +319,22 @@ await job(
       return;
     }
     if (action === "update" && !active && !dryRun) throw new Error("Install Nuko before updating.");
+    // Whichever build `current` names, an update that died with Nuko stopped left it stopped.
+    if (
+      action === "update" &&
+      active &&
+      !dryRun &&
+      !sandbox &&
+      NodeFS.existsSync(activationPending(root))
+    ) {
+      step("Start Nuko after an interrupted update");
+      // On macOS that update had unloaded the server job.
+      if (platform === "darwin")
+        unloadedServer =
+          run(repo, "launchctl", ["print", `gui/${process.getuid!()}/${service}`]).status !== 0;
+      activate(true);
+      NodeFS.rmSync(activationPending(root), { force: true });
+    }
     if (action === "update" && active && git(active, "rev-parse", "HEAD") === commit) {
       if (!dryRun) {
         step("Refresh installed maintenance scripts");
@@ -404,13 +426,18 @@ await job(
       try {
         if (stopsFirst) {
           step("Stop Nuko to copy its database");
+          NodeFS.mkdirSync(NodePath.dirname(activationPending(root)), { recursive: true });
+          NodeFS.writeFileSync(activationPending(root), `${commit}\n`, { mode: 0o600 });
           stopServer();
           snapshot = await snapshotDatabase(root);
         }
         pointLink(current, candidate);
       } catch (error) {
         // Nothing switched yet: start the installed build again before reporting the failure.
-        if (stopsFirst) activate(true);
+        if (stopsFirst) {
+          activate(true);
+          NodeFS.rmSync(activationPending(root), { force: true });
+        }
         throw error;
       }
       keep = true;
@@ -418,6 +445,7 @@ await job(
         if (sandbox === undefined) {
           if (action === "install") placeJobs(candidate);
           else activate(true);
+          NodeFS.rmSync(activationPending(root), { force: true });
           await ready(root, (state) => {
             if (state.port !== nukoPort) return false;
             const identity = runtimeIdentity(state);
@@ -433,6 +461,7 @@ await job(
             keep = false;
             if (snapshot !== undefined) {
               step("Restore the database from before the update");
+              NodeFS.writeFileSync(activationPending(root), `${commit}\n`, { mode: 0o600 });
               stopServer();
               await restoreDatabase(root, snapshot);
             }
@@ -444,6 +473,7 @@ await job(
               // A missing or unreadable file must not prevent a rollback restart.
             }
             activate(true);
+            NodeFS.rmSync(activationPending(root), { force: true });
             await ready(root, (state) => {
               const identity = runtimeIdentity(state);
               return (

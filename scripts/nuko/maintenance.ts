@@ -1192,7 +1192,7 @@ export async function upgradeProbe(cwd: string, root: string, oldDatabase: strin
     const replaced = [...prior.migrations].filter(([id, name]) => actual.get(id) !== name);
     if (
       manifest.some(([id, name]) => actual.get(id) !== name) ||
-      replaced.some(([id, name]) => !retiredMigration(id, name))
+      replaced.some(([id, name]) => !(retiredMigration(id, name) && actual.has(id)))
     ) {
       throw new Error("The migrated database does not match the migration history.");
     }

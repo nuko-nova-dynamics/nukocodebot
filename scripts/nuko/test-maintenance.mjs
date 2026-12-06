@@ -1590,6 +1590,11 @@ export function layerFromPath(file) {
       try {
         const probe = await upgradeProbe(checkout("released", upstreamIds), dir, database);
         NodeAssert.deepStrictEqual(probe, { rewritesHistory: true });
+        // A retired id needs a replacement migration at that id.
+        await NodeAssert.rejects(
+          upgradeProbe(checkout("dropped", upstreamIds.slice(0, 1)), dir, database),
+          /does not match the migration history/,
+        );
         // A rename at an id Nuko never retired still fails the probe.
         await NodeAssert.rejects(
           upgradeProbe(
@@ -1616,7 +1621,8 @@ NodeTest.test("a rollback puts the database back while a server still holds it o
         `PRAGMA journal_mode = WAL; CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT NOT NULL); ${ledger(legacyNuko)}`,
       );
       const copy = await snapshotDatabase(root);
-      NodeAssert.strictEqual(NodeFS.statSync(copy).mode & 0o777, 0o600);
+      // Windows has no POSIX permission bits.
+      if (NodePath.sep !== "\\") NodeAssert.strictEqual(NodeFS.statSync(copy).mode & 0o777, 0o600);
       live.exec(
         `DELETE FROM effect_sql_migrations; ${ledger(upstreamIds)} CREATE TABLE added (x);`,
       );

@@ -23,6 +23,7 @@ for (const mode of [
   "restored-with-cleanup-failure",
   "rewrites-history",
   "rewrites-history-copy-fails",
+  "interrupted-update",
 ]) {
   NodeTest.test(`rollback waits for its own runtime with candidate metadata ${mode}`, async (t) => {
     const restoreUnready = mode === "restore-not-ready" || mode.startsWith("restore-unready-");
@@ -64,6 +65,12 @@ for (const mode of [
     const copyFails = mode === "rewrites-history-copy-fails";
     const copyFailure = new Error("fixture: the database copy failed");
     const events = [];
+    // A previous update died with Nuko stopped; this run starts it before anything else.
+    const interrupted = mode === "interrupted-update";
+    const pending = NodePath.join(root, "update", "activation-pending");
+    let recovered = !interrupted;
+    // launchd answers `print` for a loaded job only.
+    let unloaded = false;
 
     // All side-effecting imports fail closed unless explicitly replaced with a local fixture.
     const blocked = (name) => () => {
@@ -88,7 +95,9 @@ for (const mode of [
         gitFetch: noop,
         refspec: noop,
         git: (folder) => (folder === root ? candidate : NodePath.basename(folder)),
-        run: () => ({ status: 0 }),
+        run: (_cwd, command, commandArgs) => ({
+          status: command === "launchctl" && commandArgs?.[0] === "print" && unloaded ? 1 : 0,
+        }),
         job: restoreFailed
           ? maintenance.job
           : (_root, _name, perform) => perform({ result: {}, step: noop, note: noop, once: noop }),
@@ -115,9 +124,18 @@ for (const mode of [
           removalAttempts++;
           if (removalFails) throw cleanupFailure;
         },
-        checked: (_cwd, _command, commandArgs) => {
-          if (commandArgs?.includes("stop")) {
+        checked: (_cwd, _command, commandArgs = []) => {
+          // systemd's stop, Windows' Stop task action, or unloading the launchd job.
+          if (["stop", "Stop", "bootout"].some((verb) => commandArgs.includes(verb))) {
+            if (commandArgs.includes("bootout")) unloaded = true;
             events.push("stop");
+            return;
+          }
+          if (commandArgs.includes("bootstrap")) unloaded = false;
+          if (!recovered) {
+            recovered = true;
+            NodeAssert.equal(currentBuild(), original);
+            events.push("recover original");
             return;
           }
           events.push(`restart ${currentBuild() === candidate ? "candidate" : "original"}`);
@@ -179,6 +197,10 @@ for (const mode of [
       process.argv = argv;
     });
     process.argv = [argv[0], argv[1], "update"];
+    if (interrupted) {
+      NodeFS.mkdirSync(NodePath.dirname(pending), { recursive: true });
+      NodeFS.writeFileSync(pending, `${candidate}\n`);
+    }
     if (restoreFailed) {
       const exitCode = process.exitCode;
       t.after(() => {
@@ -242,7 +264,8 @@ for (const mode of [
       events,
       rewritesHistory
         ? ["stop", "snapshot", "restart candidate", "stop", "restore", "restart original"]
-        : ["restart candidate", "restart original"],
+        : [...(interrupted ? ["recover original"] : []), "restart candidate", "restart original"],
     );
+    NodeAssert.equal(NodeFS.existsSync(pending), false);
   });
 }
