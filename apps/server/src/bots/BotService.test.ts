@@ -891,6 +891,140 @@ it.effect("the reactor delivers the end when the delegated task's turn item comp
 });
 
 it.effect(
+  "the reactor puts the newest line of a running Bot turn's chat on the Bot, steers and sends included",
+  () => {
+    const orchestration = makeOrchestration();
+    const runId = RunId.make("run:generoso-32");
+    const generoso = orchestration.addThread("thread:generoso", {
+      botConfig: {
+        ...bot,
+        messagedAt: "2026-12-06T03:32:00.000Z",
+        messagePreview: "v7 is up, in two private versions.",
+      },
+      activeRunId: runId,
+    });
+    return Effect.gen(function* () {
+      const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+      const dispatched: Array<{ readonly threadId: ThreadId; readonly nukoBotChain?: unknown }> =
+        [];
+      const reactorLayer = BotWake.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            orchestration.layer,
+            MilestoneHub.layer,
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.fromQueue(events),
+              dispatch: (command) =>
+                Effect.sync(() => {
+                  if (command.type !== "thread.metadata.update") return;
+                  dispatched.push(command);
+                  const chatLine = command.nukoBotChain?.chatLine;
+                  if (chatLine != null && generoso.botConfig !== null)
+                    generoso.botConfig = { ...generoso.botConfig, chatLine };
+                }) as never,
+            }),
+          ),
+        ),
+      );
+      const reply: OrchestrationV2DomainEvent = {
+        type: "message.updated",
+        threadId: generoso.id,
+        payload: {
+          id: MessageId.make("reply"),
+          threadId: generoso.id,
+          runId,
+          nodeId: null,
+          role: "assistant",
+          text: "No. It's profitable. The question is who pays for the engineering.",
+          attachments: [],
+          streaming: false,
+          createdBy: "agent",
+          createdAt: DateTime.makeUnsafe("2026-12-06T03:50:00.000Z"),
+          updatedAt: DateTime.makeUnsafe("2026-12-06T03:50:00.000Z"),
+        },
+      } as unknown as OrchestrationV2DomainEvent;
+      const julioSays = (
+        id: string,
+        at: string,
+        text: string,
+        fields: { readonly inputIntent?: string; readonly status?: string } = {},
+      ): OrchestrationV2DomainEvent =>
+        ({
+          type: "turn-item.updated",
+          threadId: generoso.id,
+          payload: {
+            id: TurnItemId.make(`item-${id}`),
+            type: "user_message",
+            messageId: MessageId.make(id),
+            threadId: generoso.id,
+            runId,
+            nodeId: null,
+            text,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "steer",
+            status: "completed",
+            startedAt: DateTime.makeUnsafe(at),
+            updatedAt: DateTime.makeUnsafe(at),
+            ...fields,
+          },
+        }) as unknown as OrchestrationV2DomainEvent;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* (yield* BotWake.BotWakeReactor).start();
+          // Run 32 still runs: its reply came, and Julio steered twice after it.
+          yield* Queue.offerAll(events, [
+            reply,
+            julioSays(
+              "steer-1",
+              "2026-12-06T03:52:00.000Z",
+              "so you are saying its not profitable",
+            ),
+            julioSays("steer-2", "2026-12-06T03:54:00.000Z", "ehhh sooo the issue here is…"),
+            // A queued follow-up is not in the chat until its turn starts.
+            julioSays("queued", "2026-12-06T03:55:00.000Z", "and after that, the pricing", {
+              inputIntent: "queued_turn",
+              status: "pending",
+            }),
+            // A late update of an older message does not replace the newer line.
+            julioSays(
+              "steer-1",
+              "2026-12-06T03:52:00.000Z",
+              "so you are saying its not profitable",
+            ),
+          ]);
+          // Let the reactor take every event; each step finishes without waiting on a clock.
+          for (let step = 0; step < 100; step += 1) yield* Effect.yieldNow;
+          // The reply still becomes the hover's progress line; the list's line is Julio's steer.
+          assert.deepStrictEqual(
+            dispatched
+              .map((command) => command.nukoBotChain)
+              .filter((chain) => (chain as { chatLine?: unknown }).chatLine !== undefined),
+            [
+              {
+                chatLine: {
+                  at: "2026-12-06T03:52:00.000Z",
+                  text: "so you are saying its not profitable",
+                  byUser: true,
+                },
+              },
+              {
+                chatLine: {
+                  at: "2026-12-06T03:54:00.000Z",
+                  text: "ehhh sooo the issue here is…",
+                  byUser: true,
+                },
+              },
+            ],
+          );
+        }).pipe(Effect.provide(reactorLayer)),
+      );
+    }).pipe(provideBots(orchestration));
+  },
+);
+
+it.effect(
   "the reactor retries a held end whose wake failed and delivers it once, without a restart",
   () => {
     const { orchestration, leader, worker, record } = setupWorker();

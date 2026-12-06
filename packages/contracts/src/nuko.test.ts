@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  applyNukoBotChainUpdate,
+  nukoBotLatestLine,
   nukoBotMessagePreview,
   nukoBotTree,
   nukoChief,
@@ -78,5 +80,29 @@ describe("Nuko reporting chain & identity", () => {
     expect(preview!.length).toBeLessThanOrEqual(140);
     expect(nukoBotMessagePreview("  \n")).toBeNull();
     expect(nukoBotMessagePreview(`${"a".repeat(138)}😀!`)).toBe(`${"a".repeat(138)}…`);
+  });
+
+  it("shows the chat line, falls back to the stamped message, and keeps the newer line", () => {
+    const messaged = { messagedAt: "2026-12-06T03:58:00.000Z", messagePreview: "v7 is up" };
+    const steer = { at: "2026-12-06T03:54:00.000Z", text: "ehhh sooo", byUser: true } as const;
+    // The stamp is the run's end, so it never outranks the line's own time.
+    expect(nukoBotLatestLine({ ...messaged, chatLine: steer })).toEqual({
+      at: steer.at,
+      text: "ehhh sooo",
+      byUser: true,
+    });
+    expect(nukoBotLatestLine(messaged)).toEqual({
+      at: messaged.messagedAt,
+      text: "v7 is up",
+      byUser: false,
+    });
+    expect(nukoBotLatestLine({})).toBeUndefined();
+    const older = { at: "2026-12-06T03:50:00.000Z", text: "No. It's profitable." };
+    expect(applyNukoBotChainUpdate({ chatLine: steer }, { chatLine: older }).chatLine).toEqual(
+      steer,
+    );
+    expect(applyNukoBotChainUpdate({ chatLine: older }, { chatLine: steer }).chatLine).toEqual(
+      steer,
+    );
   });
 });
