@@ -390,11 +390,10 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
-  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
   // nuko: the upstream catch-up build records upstream's 127 onward. This build keeps those rows,
   // runs none of its own migrations after the shared history, and applies Nuko's two schema
   // changes outside the ledger, so it can reopen the database after any catch-up migration.
+  // Classified before the V2 preview reconcile, which writes: a refused history stays untouched.
   const suffix = yield* readMigrationSuffix();
   if (suffix.type === "mixed") {
     return yield* new Migrator.MigrationError({
@@ -402,6 +401,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
       message: `This database's migration history mixes Nuko's and upstream's migrations: ${suffix.rows.map((row) => `${row.id}_${row.name}`).join(", ")}. No Nuko build writes this history. Report it so an upgrade path can be added.`,
     });
   }
+  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
+  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
   const upstream = suffix.type === "upstream";
   if (includesV2) {
     yield* assertV2MigrationsCanRun(

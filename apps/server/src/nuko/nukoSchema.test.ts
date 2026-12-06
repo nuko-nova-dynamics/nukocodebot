@@ -140,6 +140,22 @@ describe("the bridge to the upstream catch-up's migrations", () => {
     }).pipe(Effect.provide(memory)),
   );
 
+  it.effect("refuses a misplaced upstream name before reconciling a V2 preview ledger", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // The preview reconcile rewrites rows 53 to 55; a refused history must keep them as they were.
+      yield* runMigrations({ toMigrationInclusive: 52 });
+      yield* sql`UPDATE effect_sql_migrations SET name = 'ScheduledRunPromptIndex' WHERE migration_id = 42`;
+      yield* record([[53, "OrchestrationV2"]]);
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations());
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(memory)),
+  );
+
   it.effect("keeps Nuko's own history on the path it always took", () =>
     Effect.gen(function* () {
       yield* runMigrations({ toMigrationInclusive: 127 });
