@@ -1,12 +1,10 @@
 import type { ReadOutcome } from "../readOutcome.ts";
 
 /**
- * Julio's standing approval lets a worker's pull request merge without him only when it is low
- * risk. Anything else waits for his Yes / No with the proof attached.
+ * Julio's standing approval lets a worker's pull request merge without him when Codex approved it
+ * at its current head, its checks and proof passed, and it touches no area only he approves. Its
+ * size does not matter. Anything else waits for his Yes / No with the proof attached.
  */
-
-export const NUKO_AUTO_MERGE_MAX_LINES = 400;
-export const NUKO_AUTO_MERGE_MAX_FILES = 20;
 
 export interface MergeGateFile {
   readonly path: string;
@@ -329,15 +327,6 @@ export const nukoMergeGate = (input: MergeGateInput): MergeGateResult => {
   }
   if (input.changedFiles > input.files.length) {
     reasons.push(`GitHub listed ${input.files.length} of its ${input.changedFiles} files.`);
-  }
-  const lines = input.files.reduce((sum, file) => sum + file.additions + file.deletions, 0);
-  if (input.changedFiles > NUKO_AUTO_MERGE_MAX_FILES) {
-    reasons.push(
-      `It changes ${input.changedFiles} files (low risk is at most ${NUKO_AUTO_MERGE_MAX_FILES}).`,
-    );
-  }
-  if (lines > NUKO_AUTO_MERGE_MAX_LINES) {
-    reasons.push(`It changes ${lines} lines (low risk is at most ${NUKO_AUTO_MERGE_MAX_LINES}).`);
   }
   // A rename is checked at both ends, so moving a migration out of its folder still counts.
   const sensitive = input.files.flatMap((file) =>

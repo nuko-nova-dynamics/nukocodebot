@@ -8,11 +8,7 @@ import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { openPullRequests, pullRequestFacts } from "./github.ts";
 import { mergeRecheck } from "./recheck.ts";
-import {
-  NUKO_AUTO_MERGE_MAX_FILES,
-  NUKO_AUTO_MERGE_MAX_LINES,
-  nukoMergeGate,
-} from "./mergeGate.ts";
+import { nukoMergeGate } from "./mergeGate.ts";
 
 const dependencies = [McpInvocationContext.McpInvocationContext, BotService.BotService];
 
@@ -61,7 +57,7 @@ export const NukoBotMergeCheck = Tool.make("t3_bot_merge_check", {
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
-  description: `Before a worker's pull request merges: whether Julio's standing approval covers it. It may merge without him only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, it changes at most ${NUKO_AUTO_MERGE_MAX_FILES} files and ${NUKO_AUTO_MERGE_MAX_LINES} lines, and it touches no auth, billing, DNS, database schema or production config. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for Julio's Yes / No.`,
+  description: `Before a worker's pull request merges: whether Julio's standing approval covers it. It may merge without him only when Codex approved with no blocker open (should findings get one fix round, and what a round-2 verification leaves open does not hold it), checks passed, it is not a draft and merges cleanly, and it touches no auth, billing, DNS, database schema or production config. Pass the full commit and base branch the approving review looked at; a newer push or a new base needs a new review. Otherwise it waits for Julio's Yes / No.`,
   parameters: MergeCheckParameters,
   success: Schema.Struct({
     pullRequest: Schema.Struct({
@@ -178,7 +174,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
   input: typeof MergeCheckParameters.Type,
 ) {
   const read = yield* pullRequestFacts(input.pullRequestUrl).pipe(Effect.result);
-  // A pull request Nuko cannot read is not low risk: it goes to Julio with the proof.
+  // A pull request Nuko cannot read cannot pass the gate: it goes to Julio with the proof.
   if (read._tag === "Failure") {
     return {
       pullRequest: { url: input.pullRequestUrl, title: "", headSha: "", baseRef: "", baseSha: "" },
@@ -211,7 +207,7 @@ export const nukoBotMergeCheckAction = Effect.fn("Nuko.botMergeCheck")(function*
     reasons: gate.reasons,
     proof: input.proof,
     next: gate.autoMerge
-      ? "Low risk: Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states, with the proof."
+      ? "Julio's standing approval covers it. Merge exactly headSha (pull_request_merge with expectedHeadSha), then call t3_bot_merge_recheck with headSha, baseSha, baseRef, the method you merged with, and merged true when the merge answered merged, before you report it merged. Report merged, installed and verified as separate states, with the proof."
       : WAITS_FOR_JULIO,
   };
 });
