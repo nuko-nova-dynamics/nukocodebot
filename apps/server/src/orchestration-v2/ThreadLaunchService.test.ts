@@ -1770,13 +1770,14 @@ it.effect("keeps the first message from starting during blocking worktree setup"
           createdBy: "agent",
           creationSource: "mcp",
         });
-      assert.isTrue(Exit.isFailure(yield* Effect.exit(send("during-setup"))));
+      // nuko: a message sent during setup waits for it instead of failing, so the first message is kept.
+      const waiting = yield* Effect.forkChild(send("during-setup"));
+      yield* Effect.yieldNow;
+      assert.isUndefined(waiting.pollUnsafe());
       assert.deepEqual((yield* threads.getThreadProjection(threadId)).runs, []);
 
-      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       yield* Deferred.succeed(finishSetup, undefined);
-      yield* tracker.awaitWorkspaceRelease(threadId);
-      yield* send("after-setup");
+      yield* Fiber.join(waiting);
       assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "starting");
     }).pipe(Effect.provide(harness.layer));
   }),
