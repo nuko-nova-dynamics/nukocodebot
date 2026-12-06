@@ -538,3 +538,51 @@ it.effect("Graphiti retirement leaves a different-case unsent path in the outbox
     Effect.ensuring(Effect.sync(() => release.resolve())),
   );
 });
+
+it.effect("ranks explicit Graphiti recall at settlement time", () =>
+  Effect.gen(function* () {
+    const cutoff = Date.parse("2026-12-05T09:30:00.000Z");
+    yield* TestClock.setTime(cutoff - 2);
+    const url = new URL("https://graphiti-settlement-fixture.invalid/");
+    const requested = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let seen = 0;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const body = (await request.json()) as { readonly group?: string };
+      seen += 1;
+      if (seen === 2) requested.resolve();
+      await release.promise;
+      return Response.json({
+        facts:
+          body.group === `nuko-bot-${threadId}`
+            ? [
+                {
+                  fact: "West entrance accepts deliveries.",
+                  valid_at: null,
+                  invalid_at: "2026-12-05T09:30:00.000Z",
+                  created_at: "2026-12-05T08:00:00.000Z",
+                },
+                {
+                  fact: "Orientation begins in the atrium.",
+                  valid_at: null,
+                  invalid_at: null,
+                  created_at: "2026-12-05T08:00:00.000Z",
+                },
+              ]
+            : [],
+      });
+    };
+    const memory = BotMemory.make({ graphiti: { url } }, () => Effect.succeed(bot));
+    const pending = yield* memory
+      .recall(threadId, "deliveries")
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.forkChild);
+    yield* Effect.promise(() => requested.promise);
+    yield* TestClock.adjust(2);
+    release.resolve();
+    const { matches } = yield* Fiber.join(pending);
+    expect(
+      matches.find(({ text }) => text.startsWith("West entrance accepts deliveries."))?.stale,
+    ).toBe("ended");
+  }),
+);

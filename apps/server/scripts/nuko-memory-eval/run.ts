@@ -152,7 +152,7 @@ function accuracyRows(samples: ReadonlyArray<TurnSample>, label: string) {
     list.some((sample) => sample.score.stale.length > 0),
   );
   return [
-    `| ${label} | ${pct(hitAt(1))} | ${pct(hitAt(3))} | ${pct(hitAt(10))} | ${pct(mean(answerable.flat().map((sample) => sample.score.recall ?? 0)))} | ${pct(mean(all.flatMap((sample) => (sample.score.precision === undefined ? [] : [sample.score.precision]))))} | ${staleCases.length} of ${[...byCase.values()].filter((list) => (CASES.find(({ id }) => id === list[0]!.caseId)?.stale ?? []).length > 0).length} | ${mean(all.map((sample) => sample.score.orderedRepeatPairs)).toFixed(2)} | ${mean(all.map((sample) => sample.score.duplicatePairs)).toFixed(2)} | ${mean(all.map((sample) => sample.score.lines)).toFixed(1)} | ${Math.round(mean(all.map((sample) => sample.injectedChars)) / 4)} |`,
+    `| ${label} | ${pct(hitAt(1))} | ${pct(hitAt(3))} | ${pct(hitAt(10))} | ${pct(mean(answerable.flat().map((sample) => sample.score.recall ?? 0)))} | ${pct(mean(all.flatMap((sample) => (sample.score.precision === undefined ? [] : [sample.score.precision]))))} | ${staleCases.length} of ${[...byCase.values()].filter((list) => (CASES.find(({ id }) => id === list[0]!.caseId)?.stale ?? []).length > 0).length} | ${mean(all.map((sample) => sample.score.duplicatePairs)).toFixed(2)} | ${mean(all.map((sample) => sample.score.lines)).toFixed(1)} | ${Math.round(mean(all.map((sample) => sample.injectedChars)) / 4)} |`,
   ];
 }
 
@@ -205,16 +205,12 @@ if (suites.has("live")) {
   say("## Accuracy");
   say();
   say(
-    "| Path | hit@1 | hit@3 | hit@10 | recall | precision | stale leaked | exact or ordered repeat pairs per answer | lexical overlap pairs per answer (≥ 0.6; historical) | lines per answer | memory tokens per answer (chars ÷ 4) |",
+    "| Path | hit@1 | hit@3 | hit@10 | recall | precision | stale leaked | duplicate pairs per answer | lines per answer | memory tokens per answer (chars ÷ 4) |",
   );
-  say("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  say("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   say(accuracyRows(turn, "pre-turn recall (live budgets)")[0]);
   say(accuracyRows(uncapped, "pre-turn recall (no deadline)")[0]);
   say(accuracyRows(tool, "t3_bot_recall")[0]);
-  say();
-  say(
-    "Lexical overlap is the historical `duplicatePairs` field in JSON. Ordered repeats are reported separately.",
-  );
   say();
   say("## Speed (ms)");
   say();

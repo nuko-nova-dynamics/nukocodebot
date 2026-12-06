@@ -1,3 +1,13 @@
+import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+
+/** Clips text to at most `limit` UTF-16 code units without splitting a UTF-16 surrogate pair. */
+export function clipMemoryText(text: string, limit: number): string {
+  if (limit <= 0) return "";
+  if (text.length <= limit) return text;
+  const cut = Math.max(0, limit - 1);
+  return `${text.slice(0, splitsSurrogatePair(text, cut) ? cut - 1 : cut)}…`;
+}
+
 /** How long a status line ("the deletion is running") is worth showing before each turn. */
 const STATUS_LIFETIME_MS = 24 * 60 * 60 * 1_000;
 

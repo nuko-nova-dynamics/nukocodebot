@@ -285,33 +285,25 @@ export function make(
         : saveId === undefined
           ? yield* hindsightDocumentId(hindsightBank.bank, text)
           : hindsightSaveDocumentId(saveId);
-    // Persist new/updated expiry metadata before publishing to any engine so a SQLite failure
-    // cannot leave an unexpiring engine copy or fail before the Undo receipt is created.
-    if (expiresAtMs !== undefined) {
-      yield* recordMemoryExpiry({
+    const writeExpiry = (nextExpiresAtMs: number | undefined) =>
+      recordMemoryExpiry({
         bot: caller,
         memory,
         text,
-        expiresAtMs,
+        expiresAtMs: nextExpiresAtMs,
         documentId: hindsightDocument,
         episodeId,
         saveId,
-      }).pipe(Effect.mapError(() => new MemoryUnavailable()));
+      });
+    // Persist new/updated expiry metadata before publishing to any engine so a SQLite failure
+    // cannot leave an unexpiring engine copy or fail before the Undo receipt is created.
+    if (expiresAtMs !== undefined) {
+      yield* writeExpiry(expiresAtMs).pipe(Effect.mapError(() => new MemoryUnavailable()));
     }
     if (hindsightBank !== undefined) {
       yield* retain(hindsightBank.config, hindsightBank.bank, text, hindsightDocument, until).pipe(
         Effect.tapError(() =>
-          expiresAtMs === undefined
-            ? Effect.void
-            : recordMemoryExpiry({
-                bot: caller,
-                memory,
-                text,
-                expiresAtMs: undefined,
-                documentId: hindsightDocument,
-                episodeId,
-                saveId,
-              }).pipe(Effect.ignore),
+          expiresAtMs === undefined ? Effect.void : writeExpiry(undefined).pipe(Effect.ignore),
         ),
       );
     }
@@ -319,15 +311,7 @@ export function make(
       expiresAtMs === undefined &&
       (saveId !== undefined || hindsightDocument !== undefined || episodeId !== undefined)
     ) {
-      yield* recordMemoryExpiry({
-        bot: caller,
-        memory,
-        text,
-        expiresAtMs: undefined,
-        documentId: hindsightDocument,
-        episodeId,
-        saveId,
-      }).pipe(Effect.ignoreCause({ log: true }));
+      yield* writeExpiry(undefined).pipe(Effect.ignoreCause({ log: true }));
     }
     if (savers.length > 0) {
       const name = yield* botName(caller);

@@ -13,8 +13,8 @@ import {
   withinDeadline,
 } from "./engines.ts";
 import { sendJson } from "./http.ts";
+import { clipMemoryText } from "./hygiene.ts";
 import { makeOutboxes } from "./outbox.ts";
-import { clipRetainedMemoryText } from "./retainText.ts";
 
 const Conclusions = Schema.Array(
   Schema.Struct({
@@ -159,7 +159,7 @@ export function honchoEngine(config: HonchoConfig): MemoryEngine {
       .filter(({ id }) => !present.has(id))
       .map(({ id, author, text }) => ({
         peer_id: author === "julio" ? config.userPeer : botPeer(bot),
-        content: clipRetainedMemoryText(text, MESSAGE_LIMIT),
+        content: clipMemoryText(text, MESSAGE_LIMIT),
         metadata: { nuko_message_id: id },
       }));
     if (messages.length > 0) yield* call(session, { messages }, WRITE_TIMEOUT_MS);

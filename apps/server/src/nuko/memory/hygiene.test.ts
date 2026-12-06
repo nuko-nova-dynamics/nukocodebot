@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 
 import {
+  clipMemoryText,
   expiryFromText,
   factWords,
   formatWithUntil,
@@ -11,7 +12,6 @@ import {
   staleness,
   stalenessDeadlineMs,
 } from "./hygiene.ts";
-import { clipRetainedMemoryText } from "./retainText.ts";
 
 const now = Date.parse("2026-11-30T12:00:00Z");
 
@@ -187,9 +187,10 @@ it("marks ended facts, temporary expiries, and 24h WIP statuses while keeping du
 });
 
 it("clips retained memory text within budget without splitting surrogate pairs", () => {
-  expect(clipRetainedMemoryText("abc😀", 5)).toBe("abc😀");
-  expect(clipRetainedMemoryText("abc😀x", 5)).toBe("abc…");
-  expect(clipRetainedMemoryText("ab😀xy", 5)).toBe("ab😀…");
-  expect(clipRetainedMemoryText("abcdef", 5)).toBe("abcd…");
-  expect(clipRetainedMemoryText("short 😀", 20)).toBe("short 😀");
+  expect(clipMemoryText("abc", 0)).toBe("");
+  expect(clipMemoryText("abc😀", 5)).toBe("abc😀");
+  expect(clipMemoryText("abc😀x", 5)).toBe("abc…");
+  expect(clipMemoryText("ab😀xy", 5)).toBe("ab😀…");
+  expect(clipMemoryText("abcdef", 5)).toBe("abcd…");
+  expect(clipMemoryText("short 😀", 20)).toBe("short 😀");
 });

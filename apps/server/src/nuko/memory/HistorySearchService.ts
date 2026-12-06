@@ -491,19 +491,46 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
       return byTime !== 0 ? byTime : compareUtf8(aMessageId, bMessageId);
     };
     const noLegacyAnswers = new Map<string, string>();
-    const cursors: Array<ThreadCursor> = [];
-    for (const threadId of scopedThreadIds) {
-      const head = yield* sql<{ readonly createdAt: string; readonly messageId: string }>`
+    const peekNextHeader = (
+      threadId: string,
+      before: { readonly createdAt: string; readonly messageId: string } | null,
+    ) =>
+      sql<{ readonly createdAt: string; readonly messageId: string }>`
         SELECT
           messages.created_at AS "createdAt",
           messages.message_id AS "messageId"
         FROM orchestration_v2_projection_messages AS messages
         WHERE messages.thread_id = ${threadId}
           AND ${baseFilters}
+          AND ${
+            before === null
+              ? sql`1 = 1`
+              : sql`(messages.created_at, messages.message_id) < (${before.createdAt}, ${before.messageId})`
+          }
         ORDER BY messages.created_at DESC, messages.message_id DESC
         LIMIT 1
-      `;
-      const first = head[0];
+      `.pipe(Effect.map((rows) => rows[0]));
+    const advancePeek = Effect.fn("Nuko.historySearchAdvancePeek")(function* (
+      cursor: ThreadCursor,
+    ) {
+      const next = yield* peekNextHeader(
+        cursor.threadId,
+        cursor.cursorCreatedAt === null || cursor.cursorMessageId === null
+          ? null
+          : { createdAt: cursor.cursorCreatedAt, messageId: cursor.cursorMessageId },
+      );
+      if (next === undefined) {
+        cursor.exhausted = true;
+        cursor.peekCreatedAt = null;
+        cursor.peekMessageId = null;
+      } else {
+        cursor.peekCreatedAt = next.createdAt;
+        cursor.peekMessageId = next.messageId;
+      }
+    });
+    const cursors: Array<ThreadCursor> = [];
+    for (const threadId of scopedThreadIds) {
+      const first = yield* peekNextHeader(threadId, null);
       if (first === undefined) continue;
       cursors.push({
         threadId,
@@ -611,31 +638,7 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
             : null;
         yield* refill(best, Math.min(SCAN_BATCH_SIZE, MAX_SCOPED_SCAN - inspected), lowerBound);
         if (best.buffer.length === 0) {
-          if (lowerBound !== null) {
-            const nextHead = yield* sql<{ readonly createdAt: string; readonly messageId: string }>`
-              SELECT
-                messages.created_at AS "createdAt",
-                messages.message_id AS "messageId"
-              FROM orchestration_v2_projection_messages AS messages
-              WHERE messages.thread_id = ${best.threadId}
-                AND ${baseFilters}
-                AND ${
-                  best.cursorCreatedAt === null || best.cursorMessageId === null
-                    ? sql`1 = 1`
-                    : sql`(messages.created_at, messages.message_id) < (${best.cursorCreatedAt}, ${best.cursorMessageId})`
-                }
-              ORDER BY messages.created_at DESC, messages.message_id DESC
-              LIMIT 1
-            `;
-            if (nextHead[0] === undefined) {
-              best.exhausted = true;
-              best.peekCreatedAt = null;
-              best.peekMessageId = null;
-            } else {
-              best.peekCreatedAt = nextHead[0].createdAt;
-              best.peekMessageId = nextHead[0].messageId;
-            }
-          }
+          if (lowerBound !== null) yield* advancePeek(best);
           continue;
         }
         continue;
@@ -656,25 +659,7 @@ export const searchBotHistory = Effect.fn("Nuko.searchBotHistory")(function* (
           best.peekCreatedAt = null;
           best.peekMessageId = null;
         } else if (inspected < MAX_SCOPED_SCAN) {
-          const nextHead = yield* sql<{ readonly createdAt: string; readonly messageId: string }>`
-            SELECT
-              messages.created_at AS "createdAt",
-              messages.message_id AS "messageId"
-            FROM orchestration_v2_projection_messages AS messages
-            WHERE messages.thread_id = ${best.threadId}
-              AND ${baseFilters}
-              AND (messages.created_at, messages.message_id) < (${best.cursorCreatedAt!}, ${best.cursorMessageId!})
-            ORDER BY messages.created_at DESC, messages.message_id DESC
-            LIMIT 1
-          `;
-          if (nextHead[0] === undefined) {
-            best.exhausted = true;
-            best.peekCreatedAt = null;
-            best.peekMessageId = null;
-          } else {
-            best.peekCreatedAt = nextHead[0].createdAt;
-            best.peekMessageId = nextHead[0].messageId;
-          }
+          yield* advancePeek(best);
         }
       }
     }

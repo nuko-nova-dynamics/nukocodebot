@@ -13,17 +13,13 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { nukoIsJulioMessage } from "../../src/nuko/botCreateTool.ts";
 import { hindsightEngine } from "../../src/nuko/memory/hindsight.ts";
 import type { MemoryConfig } from "../../src/nuko/memory/config.ts";
 import { readDreamReplies } from "../../src/nuko/memory/dream.ts";
 import { holdsSecret } from "../../src/nuko/memory/secrets.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 import { BOTS, type BotAlias } from "./cases.ts";
-import {
-  formatReplayProposalRow,
-  replayEvidenceHeadings,
-  replayProposalEvidence,
-} from "./replayEvidence.ts";
 import { wordOverlap } from "./score.ts";
 
 interface Line {
@@ -44,13 +40,8 @@ interface Payload {
   readonly context?: { readonly guest?: unknown };
 }
 
-const typedByJulio = (payload: Payload) =>
-  payload.createdBy === "user" &&
-  payload.creationSource !== "server" &&
-  payload.scheduledTaskId === undefined &&
-  payload.context?.guest === undefined &&
-  payload.senderThreadId === undefined &&
-  payload.linkedSender === undefined;
+const escapeCell = (value: string) =>
+  value.replace(/[\r\n\u2028\u2029]+/gu, " ").replaceAll("|", "\\|");
 
 const BOT_REPLY_CHARS = 1_200;
 const INPUT_CHARS = 400_000;
@@ -95,7 +86,7 @@ export async function dreamInput(stateDb: string, bot: string, days: number): Pr
     if (text === "" || holdsSecret(text)) return;
     if (
       row.role === "user" &&
-      typedByJulio(payload) &&
+      nukoIsJulioMessage(payload as Parameters<typeof nukoIsJulioMessage>[0]) &&
       !isProviderCommand({ text, attachments: payload.attachments })
     ) {
       lines.push({ id: row.id, at: row.at, author: "Julio", text });
@@ -249,13 +240,19 @@ export async function replayReport(options: {
       if (best !== undefined)
         closest = `${(best.overlap * 100).toFixed(0)}%: ${best.text.slice(0, 120)}`;
     }
-    rows.push({ ...replayProposalEvidence(proposal, source), closest });
+    const sourceExists = source !== undefined;
+    const fromJulio = source?.author === "Julio";
+    const exactQuote =
+      source !== undefined && proposal.quote.trim() !== "" && source.text.includes(proposal.quote);
+    rows.push({ ...proposal, sourceExists, fromJulio, exactQuote, closest });
   }
   const proposalColumns = [
     "#",
     "kind",
     "proposal",
-    ...replayEvidenceHeadings,
+    "source",
+    "Julio",
+    "exact quote",
     "closest saved line (word overlap)",
   ];
   const lines = [
@@ -263,7 +260,10 @@ export async function replayReport(options: {
     "",
     `| ${proposalColumns.join(" | ")} |`,
     `| ${proposalColumns.map(() => "---").join(" | ")} |`,
-    ...rows.map(formatReplayProposalRow),
+    ...rows.map(
+      (row, index) =>
+        `| ${index + 1} | ${row.kind} | ${escapeCell(row.text)} | ${row.sourceExists ? "yes" : "no"} | ${row.fromJulio ? "yes" : "no"} | ${row.exactQuote ? "yes" : "no"} | ${escapeCell(row.closest)} |`,
+    ),
   ];
   return {
     lines,

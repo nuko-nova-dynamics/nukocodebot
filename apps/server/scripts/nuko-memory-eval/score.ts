@@ -1,13 +1,15 @@
-import { factWords, sameFact } from "../../src/nuko/memory/hygiene.ts";
-import {
-  ABOUT_JULIO,
-  FOOTER,
-  HEADING,
-  MISSED,
-  OUTAGE_NOTICE,
-  SEARCH_HINT,
-} from "../../src/nuko/memory/turnRecallFrame.ts";
+import { factWords } from "../../src/nuko/memory/hygiene.ts";
+import { TURN_RECALL_FRAME } from "../../src/nuko/memory/turnMemory.ts";
 import type { EvalCase, FactPattern } from "./cases.ts";
+
+const {
+  aboutJulio: ABOUT_JULIO,
+  footer: FOOTER,
+  heading: HEADING,
+  missed: MISSED,
+  outageNotice: OUTAGE_NOTICE,
+  searchHint: SEARCH_HINT,
+} = TURN_RECALL_FRAME;
 
 /** What a turn's prompt received from memory, read back from the text the turn appended. */
 export interface Injected {
@@ -87,8 +89,6 @@ export interface CaseScore {
   readonly stale: ReadonlyArray<string>;
   /** Historical JSON metric: ≥0.6 distinct-word overlap, not whether the claims agree. */
   readonly duplicatePairs: number;
-  /** Exact repeats or repeats under the shared ordered-word rule. */
-  readonly orderedRepeatPairs: number;
 }
 
 export function scoreCase(evalCase: EvalCase, injected: Injected): CaseScore {
@@ -96,18 +96,12 @@ export function scoreCase(evalCase: EvalCase, injected: Injected): CaseScore {
   const answers = evalCase.expect.flat();
   const hitIndex = lines.findIndex((line) => matchesAny(line, answers));
   const relevant = [...answers, ...(evalCase.related ?? [])];
-  const tokenized = lines.map((text) => {
-    const words = factWords(text);
-    return { text, words, distinct: new Set(words) };
-  });
+  const tokenized = lines.map((text) => new Set(factWords(text)));
   let duplicatePairs = 0;
-  let orderedRepeatPairs = 0;
   for (let i = 0; i < tokenized.length; i++) {
     const left = tokenized[i]!;
     for (let j = i + 1; j < tokenized.length; j++) {
-      const right = tokenized[j]!;
-      if (left.text === right.text || sameFact(left.words, right.words)) orderedRepeatPairs += 1;
-      if (overlapOfWords(left.distinct, right.distinct) >= OVERLAP_THRESHOLD) {
+      if (overlapOfWords(left, tokenized[j]!) >= OVERLAP_THRESHOLD) {
         duplicatePairs += 1;
       }
     }
@@ -126,7 +120,6 @@ export function scoreCase(evalCase: EvalCase, injected: Injected): CaseScore {
         : lines.filter((line) => matchesAny(line, relevant)).length / lines.length,
     stale: lines.filter((line) => matchesAny(line, evalCase.stale ?? [])),
     duplicatePairs,
-    orderedRepeatPairs,
   };
 }
 

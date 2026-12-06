@@ -9,10 +9,7 @@ import { holdsSecret } from "./secrets.ts";
 
 const QUESTION_MARK = /[?？¿]/u;
 const HYPOTHETICAL =
-  /\b(?:suppose|imagine|what\s+if|if|hypothetically|pretend|assume\s+for\s+a\s+second|for\s+example|say\s+we|unless|assuming|in\s+case|provided\s+that|subject\s+to|contingent\s+(?:on|upon)|pending\s+(?:approval|confirmation|review|sign-?off)|depending\s+on|barring)\b/iu;
-// Explicit Spanish conditional cues only, not an intent classifier.
-const SPANISH_HYPOTHETICAL =
-  /(?<![\p{L}\p{M}\p{N}_])(?:supongamos\s+que|imaginemos\s+que|en\s+caso\s+de\s+que|a\s+menos\s+que|siempre\s+y\s+cuando)(?![\p{L}\p{M}\p{N}_])/iu;
+  /\b(?:suppose|imagine|what\s+if|if|hypothetically|pretend|assume\s+for\s+a\s+second|for\s+example|say\s+we|unless|assuming|in\s+case|provided\s+that|subject\s+to|contingent\s+(?:on|upon)|pending\s+(?:approval|confirmation|review|sign-?off)|depending\s+on|barring)\b|(?<![\p{L}\p{M}\p{N}_])(?:supongamos\s+que|imaginemos\s+que|en\s+caso\s+de\s+que|a\s+menos\s+que|siempre\s+y\s+cuando)(?![\p{L}\p{M}\p{N}_])/iu;
 // Match a delimited leading `si` clause, not accented `sí` or an all-capitals `SI` name.
 const SPANISH_LEADING_IF = /(?:^|[.!;:\n]\s*)[Ss]i[ \t]+[^,;:\n]+[,:]/u;
 const LOCATION_PATTERN =
@@ -82,7 +79,7 @@ function* locationSpans(text: string) {
     const offset = match.index;
     if (offset < end) continue;
     end = offset + match[0].length;
-    const tail = /^[\p{L}\p{M}\p{N}._\/-]+/u.exec(text.slice(end))?.[0];
+    const tail = /^[\p{L}\p{M}\p{N}._/-]+/u.exec(text.slice(end))?.[0];
     if (tail !== undefined) end += tail.length;
     yield [offset, trimTokenPunctuation(text.slice(offset, end))] as const;
   }
@@ -131,10 +128,7 @@ export function statedInOwnerMessage(ownerMessage: string, quote: string): boole
   if (trimmed.length < 3 || !message.includes(trimmed)) return false;
   if (isTruncatedMessage(message)) return false;
   return (
-    !QUESTION_MARK.test(message) &&
-    !HYPOTHETICAL.test(message) &&
-    !SPANISH_HYPOTHETICAL.test(message) &&
-    !SPANISH_LEADING_IF.test(message)
+    !QUESTION_MARK.test(message) && !HYPOTHETICAL.test(message) && !SPANISH_LEADING_IF.test(message)
   );
 }
 
@@ -447,9 +441,9 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
     "Each item below cites unclipped attested message(s) sent by Julio. Candidate memories and outdated-entry proposals are pre-filtered for question marks, truncation, and common conditional wording; recurring ideas cite unclipped messages without conditional filtering. Read Julio's full message(s) below to confirm they state a settled fact rather than a question, condition, or caveat before saving. Dream summaries and ideas are unverified model proposals; never write shared memory during a dream wake.";
 
   const includedMessages = new Map<number, string>();
-  const keptLearned: Array<DreamLearnedClaim> = [];
-  const keptOutdated: Array<DreamOutdatedClaim> = [];
-  const keptIdeas: Array<DreamIdea> = [];
+  const keptLearned: Array<string> = [];
+  const keptOutdated: Array<string> = [];
+  const keptIdeas: Array<string> = [];
 
   // Reserve space for section headings and separators.
   let usedChars = intro.length + 512;
@@ -475,15 +469,15 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
 
   for (const item of proposals.learned) {
     const line = `- Cites ${formatCitationRefs(item.from)} | Unverified proposal: ${item.text}`;
-    if (tryAddCited(item.from, item.messages, line.length + 1)) keptLearned.push(item);
+    if (tryAddCited(item.from, item.messages, line.length + 1)) keptLearned.push(line);
   }
   for (const item of proposals.outdated) {
     const line = `- Target: ${item.target} | Cites ${formatCitationRefs(item.from)} | Unverified proposal: ${item.now}`;
-    if (tryAddCited(item.from, item.messages, line.length + 1)) keptOutdated.push(item);
+    if (tryAddCited(item.from, item.messages, line.length + 1)) keptOutdated.push(line);
   }
   for (const item of proposals.ideas) {
     const line = `- Cites ${formatCitationRefs(item.from)} | ${item.text}`;
-    if (tryAddCited(item.from, item.messages, line.length + 1)) keptIdeas.push(item);
+    if (tryAddCited(item.from, item.messages, line.length + 1)) keptIdeas.push(line);
   }
 
   if (keptLearned.length === 0 && keptOutdated.length === 0 && keptIdeas.length === 0) {
@@ -502,22 +496,16 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
   }
   if (keptLearned.length > 0) {
     sections.push(
-      [
-        "Candidate memories (check Julio's full message above before saving):",
-        ...keptLearned.map(
-          (item) => `- Cites ${formatCitationRefs(item.from)} | Unverified proposal: ${item.text}`,
-        ),
-      ].join("\n"),
+      ["Candidate memories (check Julio's full message above before saving):", ...keptLearned].join(
+        "\n",
+      ),
     );
   }
   if (keptOutdated.length > 0) {
     sections.push(
       [
         "Possibly outdated preferences or notes (check Julio's full message above before editing):",
-        ...keptOutdated.map(
-          (item) =>
-            `- Target: ${item.target} | Cites ${formatCitationRefs(item.from)} | Unverified proposal: ${item.now}`,
-        ),
+        ...keptOutdated,
       ].join("\n"),
     );
   }
@@ -525,7 +513,7 @@ export function formatVerifiedDreamSummary(proposals: DreamVerifiedProposals): s
     sections.push(
       [
         "Unverified recurring workflow ideas (propose to Julio only if helpful):",
-        ...keptIdeas.map((item) => `- Cites ${formatCitationRefs(item.from)} | ${item.text}`),
+        ...keptIdeas,
       ].join("\n"),
     );
   }

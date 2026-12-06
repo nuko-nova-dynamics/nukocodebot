@@ -5,8 +5,10 @@
  */
 import * as NodeSqlite from "node:sqlite";
 
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
+import { nukoIsJulioMessage } from "../../src/nuko/julioMessage.ts";
 import type { MemorySettings } from "../../src/nuko/memory/config.ts";
 import type { MemoryEngine } from "../../src/nuko/memory/engines.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
@@ -14,24 +16,10 @@ import { BOTS } from "./cases.ts";
 import { type EngineSample, recallTurn } from "./live.ts";
 import { percentile } from "./score.ts";
 
-interface Payload {
-  readonly text?: string;
-  readonly attachments?: ReadonlyArray<unknown>;
-  readonly createdBy?: string;
-  readonly creationSource?: string;
-  readonly scheduledTaskId?: string;
-  readonly senderThreadId?: string;
-  readonly linkedSender?: unknown;
-  readonly context?: { readonly guest?: unknown };
-}
+type Payload = Partial<OrchestrationV2ConversationMessage>;
 
 const typedByJulio = (payload: Payload) =>
-  payload.createdBy === "user" &&
-  payload.creationSource !== "server" &&
-  payload.scheduledTaskId === undefined &&
-  payload.context?.guest === undefined &&
-  payload.senderThreadId === undefined &&
-  payload.linkedSender === undefined;
+  nukoIsJulioMessage(payload as OrchestrationV2ConversationMessage);
 
 export interface TrafficSample {
   readonly bot: string;

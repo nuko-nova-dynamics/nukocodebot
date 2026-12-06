@@ -86,7 +86,7 @@ describe("memory eval scoring", () => {
     expect(parseInjected(framed("Different prompt.", "Behest build 6"), base).memory).toEqual([]);
   });
 
-  it("scores rank, recall, precision, stale lines, lexical duplicates, and ordered repeats", () => {
+  it("scores rank, recall, precision, stale lines, and lexical duplicates", () => {
     expect(scoreCase(behest, parseInjected(prompt, base))).toMatchObject({
       lines: 4,
       firstHit: 1,
@@ -94,7 +94,6 @@ describe("memory eval scoring", () => {
       precision: 0.75,
       stale: ["Hindsight used GPT 6.1 Sol."],
       duplicatePairs: 1,
-      orderedRepeatPairs: 1,
     });
 
     const opposite: EvalCase = {
@@ -109,7 +108,7 @@ describe("memory eval scoring", () => {
           base,
         ),
       ),
-    ).toMatchObject({ duplicatePairs: 1, orderedRepeatPairs: 0 });
+    ).toMatchObject({ duplicatePairs: 1 });
   });
 
   it("flags a number an observation adds to its facts", () => {

@@ -26,8 +26,9 @@ import { graphitiEngine, graphitiSaveEpisodeId } from "./graphiti.ts";
 import { hindsightEngine, recallBanks } from "./hindsight.ts";
 import { formatWithUntil, isoDayEndMs } from "./hygiene.ts";
 import { holdsSecret, holdsSecretValue, maskSecretsIn } from "./secrets.ts";
-import { isTrivialTurnQuery, makeTurnMemory } from "./turnMemory.ts";
-import { MISSED, OUTAGE_NOTICE } from "./turnRecallFrame.ts";
+import { isTrivialTurnQuery, makeTurnMemory, TURN_RECALL_FRAME } from "./turnMemory.ts";
+
+const { missed: MISSED, outageNotice: OUTAGE_NOTICE } = TURN_RECALL_FRAME;
 
 const threadId = ThreadId.make("bot-hygiene");
 const otherThreadId = ThreadId.make("bot-other-hygiene");

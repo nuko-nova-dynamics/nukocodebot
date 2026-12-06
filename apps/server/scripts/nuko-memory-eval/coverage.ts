@@ -8,6 +8,7 @@ import * as NodeSqlite from "node:sqlite";
 import { MessageId } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 
+import { nukoIsJulioMessage } from "../../src/nuko/botCreateTool.ts";
 import { isProviderCommand } from "../../src/orchestration-v2/runOutput.ts";
 
 import { BOTS } from "./cases.ts";
@@ -23,15 +24,6 @@ interface Payload {
   readonly linkedSender?: unknown;
   readonly context?: { readonly guest?: unknown };
 }
-
-/** The same test as `nukoIsJulioMessage`. */
-const typedByJulio = (payload: Payload) =>
-  payload.createdBy === "user" &&
-  payload.creationSource !== "server" &&
-  payload.scheduledTaskId === undefined &&
-  payload.context?.guest === undefined &&
-  payload.senderThreadId === undefined &&
-  payload.linkedSender === undefined;
 
 const episodeName = (id: string) => `nuko:${id.replace(/[^\w.:-]/gu, "-")}`;
 
@@ -83,7 +75,11 @@ export async function coverageReport(stateDb: string, since = "2026-11-29T14:00:
     );
     for (const row of rows) {
       const payload = JSON.parse(row.payload) as Payload;
-      if (!typedByJulio(payload) || (payload.text ?? "").trim() === "") continue;
+      if (
+        !nukoIsJulioMessage(payload as Parameters<typeof nukoIsJulioMessage>[0]) ||
+        (payload.text ?? "").trim() === ""
+      )
+        continue;
       const kind: Kind = isProviderCommand({
         text: payload.text!,
         attachments: payload.attachments,
