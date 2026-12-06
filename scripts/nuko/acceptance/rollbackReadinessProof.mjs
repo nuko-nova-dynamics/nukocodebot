@@ -21,17 +21,9 @@ for (const mode of [
   "restore-unready-cleanup-fails",
   "restore-unready-resume-fails",
   "restored-with-cleanup-failure",
-  // nuko: a build that renamed recorded migrations is not rolled back; see below.
-  "renamed-migrations",
-  "renamed-migrations-no-disk",
 ]) {
   NodeTest.test(`rollback waits for its own runtime with candidate metadata ${mode}`, async (t) => {
     const restoreUnready = mode === "restore-not-ready" || mode.startsWith("restore-unready-");
-    // nuko: every other mode is an update that keeps recorded migrations, and must roll back
-    // exactly as before: it takes no backup, and its restarts and results are unchanged.
-    const renamed = mode.startsWith("renamed-migrations");
-    const noDisk = mode === "renamed-migrations-no-disk";
-    const noDiskFailure = new Error("fixture: not enough free disk for the backup");
     const restoreFailed = restoreUnready || mode === "restore-restart-fails";
     const removalFails =
       mode === "restore-unready-cleanup-fails" || mode === "restored-with-cleanup-failure";
@@ -42,7 +34,6 @@ for (const mode of [
     for (const sha of [original, candidate])
       NodeFS.mkdirSync(NodePath.join(root, "builds", sha), { recursive: true });
     const current = NodePath.join(root, "current");
-    const backupPath = NodePath.join(root, "userdata", "statev2.pre-update-bbbbbbbbbbbb.sqlite");
     const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
     const database = NodePath.join(root, "userdata", "fixture.db");
     NodeFS.writeFileSync(database, "");
@@ -97,14 +88,7 @@ for (const mode of [
         worktree: () => NodePath.join(root, "builds", candidate),
         databasePath: () => database,
         build: noop,
-        upgradeProbe: async () => ({ rewritesHistory: renamed }),
-        backupDatabase: async (_root, label) => {
-          NodeAssert.equal(renamed, true, "an update that keeps its migrations takes no backup");
-          NodeAssert.equal(label, candidate.slice(0, 12));
-          NodeAssert.equal(restarts, 0);
-          if (noDisk) throw noDiskFailure;
-          return backupPath;
-        },
+        upgradeProbe: noop,
         waitForIdle: noop,
         requestWatch: noop,
         loadWindowsServiceEnv: noop,
@@ -210,30 +194,6 @@ for (const mode of [
         NodeAssert.match(log, /Could not resume launches after the unconfirmed restore\./);
       NodeAssert.equal(resumeAttempts, 1);
       NodeAssert.equal(removalAttempts, 1);
-      return;
-    }
-    if (renamed) {
-      if (noDisk) {
-        // Nothing switched or restarted: the update stops before touching the installed build.
-        await NodeAssert.rejects(
-          import(`../service.ts?candidate-metadata=${mode}`),
-          (error) => error === noDiskFailure,
-        );
-        NodeAssert.equal(currentBuild(), original);
-        NodeAssert.equal(restarts, 0);
-        NodeAssert.equal(removalAttempts, 1);
-      } else {
-        // The candidate stays installed; the old build is never started on the renamed ledger.
-        await NodeAssert.rejects(
-          import(`../service.ts?candidate-metadata=${mode}`),
-          (error) =>
-            error.message.includes("did not become ready") && error.message.includes(backupPath),
-        );
-        NodeAssert.equal(currentBuild(), candidate);
-        NodeAssert.equal(restarts, 1);
-        NodeAssert.equal(removalAttempts, 0);
-      }
-      NodeAssert.equal(resumeAttempts, 1);
       return;
     }
     await NodeAssert.rejects(

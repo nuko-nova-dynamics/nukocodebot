@@ -41,7 +41,6 @@ import {
   worktree,
   upgradeProbe,
   waitForIdle,
-  backupDatabase, // nuko:
 } from "./maintenance.ts";
 
 const [action] = process.argv.splice(2, 1);
@@ -328,10 +327,9 @@ await job(
     try {
       step("Build server and web app");
       build(candidate);
-      let rewritesHistory = false; // nuko:
       if (NodeFS.existsSync(databasePath(root))) {
         step("Test migration on a copy of the database");
-        rewritesHistory = (await upgradeProbe(candidate, root, databasePath(root))).rewritesHistory; // nuko:
+        await upgradeProbe(candidate, root, databasePath(root));
       } else if (action === "update" && !dryRun) {
         throw new Error("The installed database is missing.");
       }
@@ -364,15 +362,6 @@ await job(
         ? runtimeIdentity(json<unknown>(stateFile))
         : undefined;
       const beforeRollback = new Set([originalRuntime]);
-      // nuko: the previous build refuses a database whose recorded migrations this build renamed,
-      // so a failed start can't roll back to it. A backup is kept for a manual restore instead.
-      let backup: string | undefined;
-      if (rewritesHistory && active && sandbox === undefined) {
-        step("Back up the database before the restart");
-        backup = await backupDatabase(root, commit.slice(0, 12));
-        result.backup = backup;
-        note(`Backed up the database to ${backup}.`);
-      }
       pointLink(current, candidate);
       keep = true;
       try {
@@ -388,13 +377,7 @@ await job(
           });
         }
       } catch (error) {
-        if (backup !== undefined) {
-          // nuko: the new build stays installed; starting the old one would only fail on its ledger.
-          step("Leave the new build in place");
-          throw new Error(
-            `The new build did not become ready. The previous build can't open the database it migrated, so the new build stays installed. Restore by hand from the backup at ${backup}.`,
-          );
-        } else if (active) {
+        if (active) {
           try {
             pointLink(current, active);
             keep = false;

@@ -409,8 +409,6 @@ export type Result = {
   threadId?: string | undefined;
   /** The catch-up cycle the run belongs to, from `catchUpCycle`. */
   cycle?: string | undefined;
-  /** A database backup an update took and left for a manual restore. */
-  backup?: string | undefined;
 };
 
 export class Skip extends Error {}
@@ -1191,85 +1189,21 @@ export async function upgradeProbe(cwd: string, root: string, oldDatabase: strin
       throw new Error("Migrated database failed SQLite quick_check.");
     const actual = appliedMigrations(db);
     const manifest = migrations(NodeFS.readFileSync(NodePath.join(cwd, migrationFile), "utf8"));
-    const replaced = [...prior.migrations].filter(([id, name]) => actual.get(id) !== name);
     if (
       manifest.some(([id, name]) => actual.get(id) !== name) ||
-      replaced.some(([id, name]) => !(retiredMigration(id, name) && actual.has(id)))
+      [...prior.migrations].some(([id, name]) => actual.get(id) !== name)
     ) {
       throw new Error("The migrated database does not match the migration history.");
     }
     const threads = new Set(activeThreadIds(db));
     if (prior.threads.some((id) => !threads.has(id)))
       throw new Error("An existing thread was lost during migration.");
-    // The installed build checks the ids it recorded and refuses a database that renamed one.
-    return { rewritesHistory: replaced.length > 0 };
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });
   }
 }
 
 export const migrationFile = "apps/server/src/persistence/Migrations.ts";
-
-/**
- * Nuko's migrations 127 and 128, whose ids upstream later took. A database that recorded them
- * releases both ids at startup (apps/server/src/nuko/nukoSchema.ts) and runs upstream's instead,
- * so a merged manifest or a migrated database may name upstream's migrations there.
- */
-const retiredMigrations: ReadonlyMap<number, string> = new Map([
-  [127, "ManualContinuationLookup"],
-  [128, "DropUnusedNukoAuditTables"],
-]);
-export const retiredMigration = (id: number, name: string) => retiredMigrations.get(id) === name;
-
-/**
- * A backup of the live database taken with SQLite's online backup, for an update the previous
- * build could not roll back from. It is written under a temporary name and renamed into place, so
- * a crash never leaves a partial copy under the final name. Refuses, before writing anything, when
- * the disk can't hold the copy with room to spare.
- */
-export async function backupDatabase(
-  root: string,
-  label: string,
-  freeBytes = (folder: string) => {
-    const stats = NodeFS.statfsSync(folder);
-    return stats.bavail * stats.bsize;
-  },
-) {
-  const database = databasePath(root);
-  const folder = NodePath.dirname(database);
-  const size = [database, `${database}-wal`].reduce(
-    (total, file) => total + (NodeFS.statSync(file, { throwIfNoEntry: false })?.size ?? 0),
-    0,
-  );
-  // The copy, plus a quarter and 1 GiB so the running server and the new build keep room to write.
-  const needed = Math.ceil(size * 1.25) + 1024 ** 3;
-  const free = freeBytes(folder);
-  if (free < needed)
-    throw new Error(
-      `Not enough free disk to back up the database before this update: ${Math.round(free / 1024 ** 2)} MiB free, ${Math.round(needed / 1024 ** 2)} MiB needed. Nothing was changed.`,
-    );
-  const backup = NodePath.join(folder, `statev2.pre-update-${label}.sqlite`);
-  const partial = `${backup}.partial-${process.pid}`;
-  try {
-    {
-      using db = new NodeSqlite.DatabaseSync(database, { readOnly: true, timeout: 5_000 });
-      await NodeSqlite.backup(db, partial);
-    }
-    {
-      // The copy keeps the source's WAL mode; a rollback journal makes it one self-contained file.
-      using copy = new NodeSqlite.DatabaseSync(partial);
-      copy.exec("PRAGMA journal_mode = DELETE");
-      if (copy.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
-        throw new Error("The database backup failed SQLite quick_check.");
-    }
-    NodeFS.chmodSync(partial, 0o600);
-    NodeFS.renameSync(partial, backup);
-  } finally {
-    for (const file of [partial, `${partial}-wal`, `${partial}-shm`])
-      NodeFS.rmSync(file, { force: true });
-  }
-  return backup;
-}
 export function migrations(text: string): Array<[number, string]> {
   const entries = Array.from(
     text.matchAll(/^\s*\[(\d+),\s*"([^"]+)"/gm),
