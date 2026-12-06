@@ -89,13 +89,14 @@ const seedThread = (
     readonly parentThreadId?: ThreadId;
     readonly isBot?: boolean;
     readonly archivedAt?: string;
+    readonly deletedAt?: string;
     readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   },
 ) =>
   sql`
     INSERT INTO orchestration_v2_projection_threads (
       thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
-      created_at, updated_at, archived_at, payload_json
+      created_at, updated_at, archived_at, deleted_at, payload_json
     ) VALUES (
       ${input.threadId},
       'proj-1',
@@ -106,6 +107,7 @@ const seedThread = (
       '2026-12-01T00:00:00.000Z',
       '2026-12-01T00:00:00.000Z',
       ${input.archivedAt ?? null},
+      ${input.deletedAt ?? null},
       ${JSON.stringify({
         id: input.threadId,
         lineage:
@@ -237,6 +239,37 @@ it.effect("both scopes find a message the index leaves out in an archived Bot th
         ["m-archived-bot"],
         scope,
       );
+    }
+  }).pipe(Effect.provide(freshDatabase)),
+);
+
+it.effect("a deleted worker stays out of search even while its messages remain", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 129 });
+    yield* seedThread(sql, { threadId: botA, isBot: true });
+    // A live fork can keep a deleted worker's rows; Delete must still remove it from search.
+    yield* seedThread(sql, {
+      threadId: ThreadId.make("worker-hist-deleted"),
+      parentThreadId: botA,
+      deletedAt: "2026-12-02T00:00:00.000Z",
+    });
+    yield* seedMessage(sql, {
+      messageId: "m-deleted-worker",
+      threadId: ThreadId.make("worker-hist-deleted"),
+      role: "assistant",
+      text: "Deleted worker noted the Heron cutover.",
+      createdAt: "2026-12-02T10:00:00.000Z",
+    });
+    yield* runMigrations();
+
+    for (const scope of ["this_bot", "own_threads"] as const) {
+      const result = yield* searchBotHistory(sql, {
+        botThreadId: botA,
+        query: "Heron cutover",
+        scope,
+      });
+      assert.lengthOf(result.hits, 0, scope);
     }
   }).pipe(Effect.provide(freshDatabase)),
 );

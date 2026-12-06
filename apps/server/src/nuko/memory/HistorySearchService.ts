@@ -415,14 +415,13 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
     }
   };
 
-  // Every thread in scope, flagged with whether the message-search index holds it: the Bot's own
-  // thread and, for own_threads, its workers. The index leaves out archived, deleted,
-  // remote-delegate, side-chat, workflow-step and departed threads, so FTS never sees their
-  // messages; FTS search scans those threads instead.
+  // Every live thread in scope (the Bot, plus its workers for own_threads), flagged with whether the
+  // message-search index holds it; FTS search scans the ones the index leaves out. Deleted threads
+  // stay out even when a fork keeps their rows, so Delete removes them from search.
   const bot = yield* sql<{ readonly searchable: number }>`
     SELECT CASE WHEN ${searchableThreadCondition(sql, "bot")} THEN 1 ELSE 0 END AS searchable
     FROM orchestration_v2_projection_threads AS bot
-    WHERE bot.thread_id = ${input.botThreadId}
+    WHERE bot.thread_id = ${input.botThreadId} AND bot.deleted_at IS NULL
   `;
   const children =
     scope === "own_threads"
@@ -433,12 +432,15 @@ const searchBotHistoryInSnapshot = Effect.fn("Nuko.searchBotHistory")(function* 
           FROM orchestration_v2_projection_threads AS child
           WHERE json_valid(child.payload_json)
             AND json_extract(child.payload_json, '$.lineage.parentThreadId') = ${input.botThreadId}
+            AND child.deleted_at IS NULL
             AND json_extract(child.payload_json, '$.botConfig') IS NULL
             AND COALESCE(json_extract(child.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'
         `).filter((child) => child.threadId !== input.botThreadId)
       : [];
   const scopedThreads = [
-    { threadId: input.botThreadId, searchable: bot[0]?.searchable ?? 1 },
+    ...(bot[0] === undefined
+      ? []
+      : [{ threadId: input.botThreadId, searchable: bot[0].searchable }]),
     ...children,
   ];
 
