@@ -40,9 +40,10 @@ import {
   resumeLaunches,
   run,
   takeRequest,
+  upgradeProbe,
   waitForIdle,
 } from "./maintenance.ts";
-import { mergeCatalog, unstaged } from "./merge.ts";
+import { mergeCatalog, unstaged, verifyMigrations } from "./merge.ts";
 import { comparisonError } from "./test-baseline.ts";
 
 const catchUpScript = NodePath.join(import.meta.dirname, "catch-up.ts");
@@ -1478,5 +1479,157 @@ NodeTest.test(
     const log = error.cause.commandLog;
     NodeAssert.match(log, /https:\/\/\*\*\*@example\.com\/x$/);
     NodeAssert.doesNotMatch(log, /hunter2|\/scratch\/checkout-a|at launch/);
+  },
+);
+
+const ledger = (rows) =>
+  rows
+    .map(([id, name]) => `INSERT INTO effect_sql_migrations VALUES (${id}, '${name}');`)
+    .join(" ");
+const manifest = (rows) =>
+  `const migrationEntries = [\n${rows.map(([id, name]) => `  [${id}, "${name}", M],`).join("\n")}\n] as const;\n`;
+const legacyNuko = [
+  [126, "ScheduledTaskPendingOutcome"],
+  [127, "ManualContinuationLookup"],
+  [128, "DropUnusedNukoAuditTables"],
+];
+const upstreamIds = [
+  [126, "ScheduledTaskPendingOutcome"],
+  [127, "ScheduledRunPromptIndex"],
+  [128, "RunRestartContinuationIndex"],
+];
+
+NodeTest.test("a merge may replace only Nuko's 127 and 128, and only with upstream's", () => {
+  withTempDir("nuko-renamed-migrations-", (dir) => {
+    const work = initGitRepo(dir);
+    const file = "apps/server/src/persistence/Migrations.ts";
+    const nuko = commitFile(work, file, manifest(legacyNuko));
+    git(work, "checkout", "-q", "--orphan", "up");
+    const upstream = commitFile(work, file, manifest(upstreamIds));
+    git(work, "checkout", "-q", "--orphan", "short");
+    const shared = commitFile(work, file, manifest(upstreamIds.slice(0, 1)));
+    NodeFS.writeFileSync(NodePath.join(work, file), manifest(upstreamIds));
+    NodeAssert.doesNotThrow(() => verifyMigrations(work, [nuko, upstream]));
+    // A replaced id must hold upstream's migration, not nothing.
+    NodeFS.writeFileSync(NodePath.join(work, file), manifest(upstreamIds.slice(0, 2)));
+    NodeAssert.throws(() => verifyMigrations(work, [nuko, upstream]), /Migration 128/);
+    // Another parent that stops at 126 does not let invented names through.
+    NodeFS.writeFileSync(
+      NodePath.join(work, file),
+      manifest([upstreamIds[0], [127, "Invented"], [128, "AlsoInvented"]]),
+    );
+    NodeAssert.throws(() => verifyMigrations(work, [nuko, shared]), /Migration 127/);
+    // Any other rename is still a disagreement.
+    NodeFS.writeFileSync(
+      NodePath.join(work, file),
+      manifest([[126, "Renamed"], ...upstreamIds.slice(1)]),
+    );
+    NodeAssert.throws(() => verifyMigrations(work, [nuko, upstream]), /Migration 126/);
+  });
+});
+
+NodeTest.test(
+  "the upgrade probe accepts upstream's 127 and 128 only when the candidate and the ledger both name them",
+  { skip: NodePath.sep === "\\" },
+  async () => {
+    await withTempDir("nuko-renamed-probe-", async (dir) => {
+      const binDir = NodePath.join(dir, "bin");
+      NodeFS.mkdirSync(binDir);
+      NodeFS.writeFileSync(NodePath.join(binDir, "vp"), "#!/bin/sh\n", { mode: 0o700 });
+      const checkout = (name, manifestRows, ledgerRows = manifestRows) => {
+        const cwd = NodePath.join(dir, name);
+        const write = (rel, body) => {
+          NodeFS.mkdirSync(NodePath.dirname(NodePath.join(cwd, rel)), { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(cwd, rel), body);
+        };
+        write("package.json", JSON.stringify({ engines: { node: process.versions.node } }));
+        write("apps/server/src/persistence/Migrations.ts", manifest(manifestRows));
+        // Stands in for the candidate's startup: releases Nuko's rows and records upstream's.
+        write(
+          "apps/server/src/persistence/Sqlite.ts",
+          `import { DatabaseSync } from "node:sqlite";
+export function layerFromPath(file) {
+  const db = new DatabaseSync(file);
+  db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 127; ${ledger(ledgerRows.slice(1))}");
+  db.close();
+  return { pipe: () => ({}) };
+}\n`,
+        );
+        for (const [rel, body] of [
+          [
+            "effect/Effect.js",
+            "export const scoped = (x) => x; export const runPromise = async () => {};",
+          ],
+          [
+            "effect/Layer.js",
+            "export const build = (x) => x; export const provide = () => (x) => x;",
+          ],
+          [
+            "effect/package.json",
+            JSON.stringify({
+              name: "effect",
+              type: "module",
+              exports: { "./Effect": "./Effect.js", "./Layer": "./Layer.js" },
+            }),
+          ],
+          ["@effect/platform-node/NodeServices.js", "export const layer = {};"],
+          [
+            "@effect/platform-node/package.json",
+            JSON.stringify({
+              name: "@effect/platform-node",
+              type: "module",
+              exports: { "./NodeServices": "./NodeServices.js" },
+            }),
+          ],
+        ])
+          write(`apps/server/node_modules/${rel}`, body);
+        return cwd;
+      };
+      const database = NodePath.join(dir, "installed.sqlite");
+      {
+        const db = new NodeSqlite.DatabaseSync(database);
+        db.exec(
+          `CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT NOT NULL); ${ledger(legacyNuko)} CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT);`,
+        );
+        db.close();
+      }
+      const previous = process.env.VITE_PLUS_BIN_DIR;
+      process.env.VITE_PLUS_BIN_DIR = binDir;
+      try {
+        await upgradeProbe(checkout("upstream", upstreamIds), dir, database);
+        const refused = /does not match the migration history/;
+        // A replaced id needs upstream's migration at that id.
+        await NodeAssert.rejects(
+          upgradeProbe(checkout("dropped", upstreamIds.slice(0, 2)), dir, database),
+          refused,
+        );
+        // The ledger naming upstream's 128 is not enough when the candidate's manifest lacks it.
+        await NodeAssert.rejects(
+          upgradeProbe(checkout("unlisted", upstreamIds.slice(0, 2), upstreamIds), dir, database),
+          refused,
+        );
+        // Invented names at 127 and 128 fail even when the candidate and the ledger agree.
+        await NodeAssert.rejects(
+          upgradeProbe(
+            checkout("invented", [upstreamIds[0], [127, "Invented"], [128, "AlsoInvented"]]),
+            dir,
+            database,
+          ),
+          refused,
+        );
+        // A rename at an id Nuko never retired still fails the probe.
+        await NodeAssert.rejects(
+          upgradeProbe(
+            checkout("renamed", [[126, "Renamed"], ...upstreamIds.slice(1)]),
+            dir,
+            database,
+          ),
+          refused,
+        );
+      } finally {
+        if (previous === undefined) delete process.env.VITE_PLUS_BIN_DIR;
+        else process.env.VITE_PLUS_BIN_DIR = previous;
+      }
+    });
   },
 );
