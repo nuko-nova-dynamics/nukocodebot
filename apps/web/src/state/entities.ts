@@ -266,6 +266,18 @@ export function useBotChatRunIds(ref: ScopedThreadRef | null): ReadonlySet<strin
   return new Set(key === "" ? [] : key.split("\n"));
 }
 
+/**
+ * Question ids whose drawn `t3_bot_ask` card lies outside the loaded history window. Read as a
+ * string key so streamed text leaves the set and its readers unchanged.
+ */
+export function useBotFoldedQuestionIds(ref: ScopedThreadRef | null): ReadonlySet<string> {
+  const key = useAtomValue(
+    ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+    (thread) => [...(thread?.projection.nukoFoldedQuestionIds ?? [])].toSorted().join("\n"),
+  );
+  return new Set(key === "" ? [] : key.split("\n"));
+}
+
 /** Visible turn items held through streamed assistant text; see useAssistantMessageText. */
 export function useTimelineVisibleTurnItems(
   ref: ScopedThreadRef | null,

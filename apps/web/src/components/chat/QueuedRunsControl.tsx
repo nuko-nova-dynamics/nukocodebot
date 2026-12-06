@@ -56,7 +56,13 @@ import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
-import { nukoIsQuestionAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import { useEnvironmentQuery } from "../../state/query"; // nuko:
+import { botChatEnvironment } from "~/nuko/botUi/state"; // nuko:
+import {
+  nukoIsQuestionAnswerMessage,
+  nukoQuestionAnswerDisplayText,
+  nukoQuestionAnswerQuestionId,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
 
 export interface EditQueuedRunRequest {
   readonly runId: RunId;
@@ -129,6 +135,18 @@ export function QueuedRunsControl({
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
   const queued = workflow?.queuedRuns ?? [];
+  const hasQueuedCardAnswer = queued.some(({ run }) =>
+    nukoIsQuestionAnswerMessage(run.userMessageId),
+  );
+  const botChatQuestions = useEnvironmentQuery(
+    hasQueuedCardAnswer
+      ? botChatEnvironment.live({
+          environmentId: props.environmentId,
+          input: { threadId: props.threadId },
+        })
+      : null,
+    messages,
+  ).data?.questions;
   const activeRun = workflow?.activeRun ?? null;
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
   const canSendRun = (freshContext: boolean, stopBlocksPromotion = false) =>
@@ -296,11 +314,18 @@ export function QueuedRunsControl({
       </span>
       <ol className="flex flex-col items-end gap-3" id={queueListId}>
         {visibleItems.map((item, position) => {
+          const answerQuestionId =
+            item.messageId === null ? null : nukoQuestionAnswerQuestionId(item.messageId);
           const previewText = isAttachmentOnlyBootstrapPrompt(item.text)
             ? ""
-            : composerFileLinksToPlainText(
-                replaceComposerContextReferences(item.text, (reference) => reference.label),
-              ).trim();
+            : answerQuestionId !== null
+              ? nukoQuestionAnswerDisplayText(
+                  item.text,
+                  botChatQuestions?.find((question) => question.questionId === answerQuestionId),
+                ) // nuko: card already shows the question
+              : composerFileLinksToPlainText(
+                  replaceComposerContextReferences(item.text, (reference) => reference.label),
+                ).trim();
           const isEditing = item.runId !== null && item.runId === props.editingRunId;
           // The server decides on the agent's text, and a goal command can stop the turn.
           const sentText = { text: item.message?.text ?? item.text, attachments: item.attachments };

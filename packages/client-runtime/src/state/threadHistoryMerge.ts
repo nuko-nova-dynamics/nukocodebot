@@ -258,6 +258,21 @@ export function mergeOlderSubagentsIntoProjection(
   return { ...projection, subagents: [...added, ...projection.subagents] };
 }
 
+/** Merges older pages' folded Bot question ids so clients keep folding answers across history pages. */
+export function mergeOlderNukoFoldedQuestionIdsIntoProjection(
+  projection: OrchestrationV2ThreadProjection,
+  olderQuestionIds: ReadonlyArray<string> | undefined,
+): OrchestrationV2ThreadProjection {
+  if (olderQuestionIds === undefined || olderQuestionIds.length === 0) return projection;
+  const held = new Set(projection.nukoFoldedQuestionIds ?? []);
+  const added = olderQuestionIds.filter((id) => !held.has(id));
+  if (added.length === 0) return projection;
+  return {
+    ...projection,
+    nukoFoldedQuestionIds: [...(projection.nukoFoldedQuestionIds ?? []), ...added],
+  };
+}
+
 export function applyHistoryPageMeta(
   current: ThreadHistoryMeta,
   page: {

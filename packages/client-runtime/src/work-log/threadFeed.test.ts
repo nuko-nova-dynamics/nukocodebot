@@ -154,6 +154,36 @@ it("keeps historical plan detail accessible from its paged turn item", () => {
     false,
   );
   expect(messageFoldRunId(entries, item.id, presented)).toBe(runId);
+
+  const cardEntry = {
+    type: "activity-group",
+    id: "nuko-action:card-1",
+    activities: [
+      {
+        projectedItem: projected(
+          {
+            ...userMessage(),
+            id: TurnItemId.make("turn-item:card-1"),
+            type: "dynamic_tool",
+            toolName: "mcp__t3-code__t3_bot_ask",
+            input: {},
+            output: {
+              nukoChat: {
+                kind: "question",
+                questionId: "q-jump",
+                question: "Pick one?",
+                options: [{ label: "Yes" }, { label: "No" }],
+              },
+            },
+          } as OrchestrationV2TurnItem,
+          4,
+        ),
+      } as never,
+    ],
+  };
+  expect(threadFeedEntryMatchesSource(cardEntry, "nuko-question-answer:q-jump")).toBe(true);
+  expect(threadFeedEntryMatchesSource(cardEntry, "nuko-question-answer:q-jump:1")).toBe(true);
+  expect(threadFeedEntryMatchesSource(cardEntry, "nuko-question-answer:q-other")).toBe(false);
 });
 
 it("shows a compact command as one mobile divider before, during, and after compaction", () => {

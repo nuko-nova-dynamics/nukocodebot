@@ -296,7 +296,7 @@ import {
   type ThreadFeedRow,
 } from "./pending-thread-feed";
 import { createBotFeedDeriver, type BotFeedInput } from "../bots/botFeed.logic";
-import { useBotChatRunIds } from "../bots/useBotChatRunIds";
+import { useBotChatRunIds, useBotFoldedQuestionIds } from "../bots/useBotChatRunIds";
 import { BotNameLine } from "../bots/BotFeedRows";
 import { NukoBotPresenceRow } from "../nuko/chat/NukoBotPresence"; // nuko:
 import { useNukoLoadTurnStart } from "../nuko/chat/useNukoLoadTurnStart"; // nuko:
@@ -3303,6 +3303,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [isBot, props.threadId, botName, avatarShape, avatarColor],
   );
   const botChatRunIds = useBotChatRunIds(props.environmentId, props.threadId, isBot);
+  const botFoldedQuestionIds = useBotFoldedQuestionIds(props.environmentId, props.threadId, isBot);
   const botFeedInput: BotFeedInput | null =
     bot === null || threadShell === null
       ? null
@@ -3310,6 +3311,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           threadId: props.threadId,
           latestRun: props.latestRun,
           chatRunIds: botChatRunIds,
+          foldedQuestionIds: botFoldedQuestionIds,
           awaitingUser: threadShell.hasPendingApprovals || threadShell.hasPendingUserInput,
           greeting:
             botConfig?.greets === true

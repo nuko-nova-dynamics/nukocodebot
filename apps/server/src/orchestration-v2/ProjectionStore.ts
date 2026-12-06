@@ -1,6 +1,11 @@
 import { FIRST_MANUAL_CONTINUATION_SQL } from "./manualContinuationLookup.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import { NUKO_CHAT_OUTPUT_KEY } from "@t3tools/contracts"; // nuko:
+import { nukoQuestionAnswerQuestionId } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import {
+  nukoDrawnQuestionIdFromPayloadJson,
+  nukoDrawnQuestionIdOfTurnItem,
+} from "./nukoQuestionCards.ts"; // nuko:
 import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { recordStandbyReceipt } from "../nuko/standby/handBack.ts"; // nuko:
@@ -496,7 +501,7 @@ const inheritsForkConversation = ({
 
 export type ProjectionRecordField = Exclude<
   keyof OrchestrationV2ThreadProjection,
-  "thread" | "updatedAt" | "visibleTurnItems" | "nukoChatRunIds"
+  "thread" | "updatedAt" | "visibleTurnItems" | "nukoChatRunIds" | "nukoFoldedQuestionIds"
 >;
 export type ProjectionRecords<K extends ProjectionRecordField> = Pick<
   OrchestrationV2ThreadProjection,
@@ -8578,6 +8583,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : bounded.hasMoreHistory
                   ? bounded.hasEarlierUserMessage
                   : page.hasEarlierUserMessage;
+            const nukoFoldedQuestionIds = yield* readPageNukoFoldedQuestionIds(threadId, rows);
             return {
               snapshotSequence,
               items: rows,
@@ -8585,6 +8591,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               hasMoreHistory,
               ...(hasEarlierUserMessage === true ? { hasEarlierUserMessage: true as const } : {}),
               ...(subagents.length === 0 ? {} : { subagents }),
+              ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
             };
           }),
         )
@@ -8979,6 +8986,83 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
+    // nuko: Bot question-card answers fold into their drawn card across bounded history windows
+    // so clients, Find, and Search always agree on which answer bubbles exist.
+    const readNukoFoldedQuestionIds = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      windowItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+      includeUnanswered: boolean,
+    ) {
+      const drawnInWindow = new Set<string>();
+      const answeredInWindow = new Set<string>();
+      for (const row of windowItems) {
+        const drawn = nukoDrawnQuestionIdOfTurnItem(row.item);
+        if (drawn !== null) drawnInWindow.add(drawn);
+        if (row.item.type === "user_message") {
+          const answered = nukoQuestionAnswerQuestionId(row.item.messageId);
+          if (answered !== null) answeredInWindow.add(answered);
+        }
+      }
+      const needsOutsideCheck =
+        includeUnanswered || [...answeredInWindow].some((id) => !drawnInWindow.has(id));
+      if (!needsOutsideCheck) return [] as ReadonlyArray<string>;
+      const cardRows = yield* sql<{ readonly payload_json: string }>`
+        SELECT item.payload_json
+        FROM orchestration_v2_projection_turn_items AS item
+        LEFT JOIN orchestration_v2_projection_runs AS run
+          ON run.run_id = item.run_id
+        WHERE item.thread_id = ${threadId}
+          AND item.type = 'dynamic_tool'
+          AND item.status = 'completed'
+          AND item.inline_work_output = 1
+          AND (run.status IS NULL OR run.status <> 'rolled_back')
+      `;
+      const drawnOutsideWindow = new Set<string>();
+      for (const row of cardRows) {
+        const questionId = nukoDrawnQuestionIdFromPayloadJson(row.payload_json);
+        if (questionId !== null && !drawnInWindow.has(questionId)) {
+          drawnOutsideWindow.add(questionId);
+        }
+      }
+      if (drawnOutsideWindow.size === 0) return [] as ReadonlyArray<string>;
+      if (!includeUnanswered) {
+        return [...drawnOutsideWindow].filter((id) => answeredInWindow.has(id)).toSorted();
+      }
+      // On bounded snapshots, include every drawn card outside the window so pending/requeued
+      // turns, retry attempts, and live cross-device answers all fold in lockstep with Find.
+      return [...drawnOutsideWindow].toSorted();
+    });
+
+    const readPageNukoFoldedQuestionIds = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+    ) {
+      const drawnInPage = new Set<string>();
+      let hasUnmatchedAnswer = false;
+      for (const row of rows) {
+        const drawn = nukoDrawnQuestionIdOfTurnItem(row.item);
+        if (drawn !== null) drawnInPage.add(drawn);
+      }
+      for (const row of rows) {
+        if (row.item.type !== "user_message") continue;
+        const answered = nukoQuestionAnswerQuestionId(row.item.messageId);
+        if (answered !== null && !drawnInPage.has(answered)) {
+          hasUnmatchedAnswer = true;
+          break;
+        }
+      }
+      if (!hasUnmatchedAnswer) return [] as ReadonlyArray<string>;
+      const botRows = yield* sql<{ readonly ok: number }>`
+        SELECT 1 AS ok
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+          AND json_extract(payload_json, '$.botConfig.enabled') = 1
+        LIMIT 1
+      `;
+      if (botRows.length === 0) return [] as ReadonlyArray<string>;
+      return yield* readNukoFoldedQuestionIds(threadId, rows, false);
+    });
+
     const getThreadSnapshotWindow: ProjectionStoreV2Shape["getThreadSnapshotWindow"] = (
       threadId,
       options,
@@ -9042,6 +9126,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   OR json_extract(message.payload_json, '$.senderThreadId') IS NOT NULL
                   OR json_extract(message.payload_json, '$.linkedSender') IS NOT NULL)
             `).map((row) => row.run_id);
+            const nukoFoldedQuestionIds =
+              projection.thread.botConfig?.enabled === true
+                ? yield* readNukoFoldedQuestionIds(threadId, projection.visibleTurnItems, true)
+                : [];
             const windowProjection = {
               ...projection,
               ...(pendingCards.length === 0
@@ -9053,6 +9141,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     ),
                   }),
               ...(nukoChatRunIds.length === 0 ? {} : { nukoChatRunIds }),
+              ...(nukoFoldedQuestionIds.length === 0 ? {} : { nukoFoldedQuestionIds }),
             };
             const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
               SELECT MAX(sequence) AS snapshot_sequence

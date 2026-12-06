@@ -16,6 +16,7 @@ import {
   MAX_AUTO_CONTINUE_HISTORY_ITEMS,
   MAX_AUTO_CONTINUE_HISTORY_PAGES,
   mergeOlderHistoryIntoProjection,
+  mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderSubagentsIntoProjection,
   nextEarlierHistoryContinuationBudget,
   type ThreadHistoryMeta,
@@ -253,6 +254,14 @@ describe("threadHistoryMerge", () => {
       ["agent-live", "claude-sonnet-live"],
     ]);
     expect(mergeOlderSubagentsIntoProjection(projection, undefined)).toBe(projection);
+  });
+
+  it("merges older pages' folded Bot question ids without duplicates", () => {
+    const projection = { ...v2Projection, nukoFoldedQuestionIds: ["q-1"] };
+    const merged = mergeOlderNukoFoldedQuestionIdsIntoProjection(projection, ["q-1", "q-2"]);
+    expect(merged.nukoFoldedQuestionIds).toEqual(["q-1", "q-2"]);
+    expect(mergeOlderNukoFoldedQuestionIdsIntoProjection(merged, ["q-2"])).toBe(merged);
+    expect(mergeOlderNukoFoldedQuestionIdsIntoProjection(projection, undefined)).toBe(projection);
   });
 
   it("fills inherited activity without confusing identical item IDs from different source threads", () => {

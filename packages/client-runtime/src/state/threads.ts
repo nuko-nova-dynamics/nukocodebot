@@ -61,6 +61,7 @@ import {
   EMPTY_THREAD_HISTORY_META,
   holdsHistoryCursor,
   mergeOlderHistoryIntoProjection,
+  mergeOlderNukoFoldedQuestionIdsIntoProjection,
   mergeOlderSubagentsIntoProjection,
   nextEarlierHistoryContinuationBudget,
   oldestHistorySeam,
@@ -941,16 +942,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                           loading: keepPaging,
                         }
                       : { ...applyHistoryPageMeta(history, entry), loading: keepPaging };
-                projection = mergeOlderSubagentsIntoProjection(
-                  mergeOlderHistoryIntoProjection(
-                    projection,
-                    entry.items,
-                    workAnchorId === undefined
-                      ? undefined
-                      : { anchorId: workAnchorId, nextCursor: entry.nextCursor },
-                    placed,
+                projection = mergeOlderNukoFoldedQuestionIdsIntoProjection(
+                  mergeOlderSubagentsIntoProjection(
+                    mergeOlderHistoryIntoProjection(
+                      projection,
+                      entry.items,
+                      workAnchorId === undefined
+                        ? undefined
+                        : { anchorId: workAnchorId, nextCursor: entry.nextCursor },
+                      placed,
+                    ),
+                    entry.subagents,
                   ),
-                  entry.subagents,
+                  entry.nukoFoldedQuestionIds,
                 );
                 pageCursor = entry.nextCursor ?? pageCursor;
               }

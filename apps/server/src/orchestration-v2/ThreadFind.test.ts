@@ -26,8 +26,10 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as EventStore from "./EventStore.ts";
 import {
+  buildBoundedThreadProjection,
   encodeThreadHistoryCursor,
   OLDER_THREAD_HISTORY_PAGE_POLICY,
+  OLDER_THREAD_USER_TURN_LIMIT,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
@@ -514,6 +516,273 @@ describe("V2 thread find", () => {
       );
       assert.equal(historyError._tag, "ProjectionStoreThreadNotFoundError");
     }).pipe(Effect.provide(layerTest)),
+  );
+  it.effect(
+    "skips folded Bot question-card answers when the card is drawn, but still finds unanchored answers",
+    () =>
+      Effect.gen(function* () {
+        yield* createProject(projectId);
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const botThread = ThreadId.make("thread:bot-cards");
+        const askRun = RunId.make("run:bot-ask");
+        const answerRun = RunId.make("run:bot-answer");
+        const unanchoredRun = RunId.make("run:bot-unanchored");
+        const created = thread(botThread, projectId);
+        if (created.type !== "thread.created") return;
+        yield* commit([
+          {
+            ...created,
+            payload: { ...created.payload, botConfig: { enabled: true, muteChildren: false } },
+          },
+          run(botThread, askRun, 1),
+          run(botThread, answerRun, 2),
+          run(botThread, unanchoredRun, 3),
+        ]);
+        const cardTool: OrchestrationV2TurnItem = {
+          ...item("card-tool", 1, "", "assistant_message"),
+          threadId: botThread,
+          runId: askRun,
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_bot_ask",
+          input: {},
+          output: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                nukoChat: {
+                  kind: "question",
+                  questionId: "q-drawn",
+                  question: "Ship tonight?",
+                  options: [{ label: "Yes" }, { label: "No" }],
+                },
+              }),
+            },
+          ],
+        };
+        const drawnAnswer: OrchestrationV2TurnItem = {
+          ...item(
+            "nuko-question-answer:q-drawn",
+            2,
+            "> Ship tonight?\n\nneedle-drawn-card",
+            "user_message",
+          ),
+          threadId: botThread,
+          runId: answerRun,
+        };
+        const unanchoredAnswer: OrchestrationV2TurnItem = {
+          ...item(
+            "nuko-question-answer:q-unanchored",
+            3,
+            "> Older question?\n\nneedle-unanchored-card",
+            "user_message",
+          ),
+          threadId: botThread,
+          runId: unanchoredRun,
+        };
+        yield* commit(
+          [cardTool, drawnAnswer, unanchoredAnswer].map((payload) => ({
+            id: EventId.make(`${payload.id}:initial`),
+            threadId: botThread,
+            occurredAt: at(1),
+            type: "turn-item.updated" as const,
+            payload,
+          })),
+        );
+        const drawnResult = yield* projection.searchThread({
+          threadId: botThread,
+          query: "needle-drawn-card",
+        });
+        assert.equal(drawnResult.totalMatches, 0);
+        assert.isNull(drawnResult.match);
+        const unanchoredResult = yield* projection.searchThread({
+          threadId: botThread,
+          query: "needle-unanchored-card",
+        });
+        assert.equal(unanchoredResult.totalMatches, 1);
+        assert.deepEqual(unanchoredResult.match, {
+          entryId: "nuko-question-answer:q-unanchored",
+          runId: unanchoredRun,
+          occurrence: 0,
+        });
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "carries nukoFoldedQuestionIds across bounded snapshots and history pages so aged-out cards match Find",
+    () =>
+      Effect.gen(function* () {
+        yield* createProject(projectId);
+        const projection = yield* ProjectionStore.ProjectionStoreV2;
+        const botThread = ThreadId.make("thread:bot-aged-cards");
+        const askRun = RunId.make("run:bot-aged-ask");
+        const answerRun = RunId.make("run:bot-aged-answer");
+        const queuedRun = RunId.make("run:bot-aged-queued");
+        const tailRun = RunId.make("run:bot-aged-tail");
+        const created = thread(botThread, projectId);
+        if (created.type !== "thread.created") return;
+        const queued = run(botThread, queuedRun, 4, "queued");
+        yield* commit([
+          {
+            ...created,
+            payload: { ...created.payload, botConfig: { enabled: true, muteChildren: false } },
+          },
+          run(botThread, askRun, 1),
+          run(botThread, answerRun, 2),
+          run(botThread, tailRun, 3),
+          { ...queued, payload: { ...queued.payload, startedAt: null, completedAt: null } },
+        ]);
+        const agedCard: OrchestrationV2TurnItem = {
+          ...item("aged-card", 1, "", "assistant_message"),
+          threadId: botThread,
+          runId: askRun,
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_bot_ask",
+          input: {},
+          output: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                nukoChat: {
+                  kind: "question",
+                  questionId: "q-aged-out",
+                  question: "Deploy now?",
+                  options: [{ label: "Yes" }, { label: "No" }],
+                },
+              }),
+            },
+          ],
+        };
+        const requeuedCard: OrchestrationV2TurnItem = {
+          ...item("requeued-card", 2, "", "assistant_message"),
+          threadId: botThread,
+          runId: askRun,
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__t3_bot_ask",
+          input: {},
+          output: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                nukoChat: {
+                  kind: "question",
+                  questionId: "q-requeued",
+                  question: "Retry deploy?",
+                  options: [{ label: "Yes" }, { label: "No" }],
+                },
+              }),
+            },
+          ],
+        };
+        // More user turns than an older history page holds, so the page ends between the answer and its card.
+        const FILLERS = OLDER_THREAD_USER_TURN_LIMIT + 5;
+        const fillers: OrchestrationV2TurnItem[] = Array.from({ length: FILLERS }, (_, idx) => ({
+          ...item(`filler-${idx + 3}`, idx + 3, `filler message ${idx + 3}`, "user_message"),
+          threadId: botThread,
+          runId: askRun,
+        }));
+        const agedAnswer: OrchestrationV2TurnItem = {
+          ...item(
+            "nuko-question-answer:q-aged-out",
+            FILLERS + 3,
+            "> Deploy now?\n\nneedle-aged-out",
+            "user_message",
+          ),
+          threadId: botThread,
+          runId: answerRun,
+        };
+        const unanchoredAnswer: OrchestrationV2TurnItem = {
+          ...item(
+            "nuko-question-answer:q-unanchored-window",
+            FILLERS + 4,
+            "> Unanchored?\n\nneedle-unanchored-window",
+            "user_message",
+          ),
+          threadId: botThread,
+          runId: answerRun,
+        };
+        const tailReply: OrchestrationV2TurnItem = {
+          ...item("tail-reply", FILLERS + 5, "Done.", "assistant_message"),
+          threadId: botThread,
+          runId: tailRun,
+        };
+        const queuedAnswerItem = item(
+          "nuko-question-answer:q-requeued:1",
+          FILLERS + 6,
+          "> Retry deploy?\n\nYes",
+          "user_message",
+        );
+        if (queuedAnswerItem.type !== "user_message") return;
+        const requeuedPendingAnswer: OrchestrationV2TurnItem = {
+          ...queuedAnswerItem,
+          threadId: botThread,
+          runId: queuedRun,
+          status: "pending",
+          inputIntent: "queued_turn",
+        };
+        yield* commit(
+          [
+            agedCard,
+            requeuedCard,
+            ...fillers,
+            agedAnswer,
+            unanchoredAnswer,
+            tailReply,
+            requeuedPendingAnswer,
+          ].map((payload) => ({
+            id: EventId.make(`${payload.id}:aged`),
+            threadId: botThread,
+            occurredAt: at(1),
+            type: "turn-item.updated" as const,
+            payload,
+          })),
+        );
+
+        const window = yield* projection.getThreadSnapshotWindow(botThread, { rowLimit: 4 });
+        assert.isFalse(
+          window.projection.visibleTurnItems.some((row) => row.item.type === "dynamic_tool"),
+        );
+        // Includes both already-delivered and pending/requeued aged-out cards.
+        assert.deepEqual(window.projection.nukoFoldedQuestionIds, ["q-aged-out", "q-requeued"]);
+        const bounded = buildBoundedThreadProjection({
+          projection: window.projection,
+          snapshotSequence: window.snapshotSequence,
+        });
+        assert.deepEqual(bounded.projection.nukoFoldedQuestionIds, ["q-aged-out", "q-requeued"]);
+
+        // History page containing the answer without its older card also carries nukoFoldedQuestionIds.
+        const page = yield* projection.getThreadHistoryPage(
+          botThread,
+          encodeThreadHistoryCursor({
+            snapshotSequence: window.snapshotSequence,
+            sourceThreadId: botThread,
+            sourceItemId: tailReply.id,
+            position: FILLERS + 4,
+            ordinal: tailReply.ordinal,
+          }),
+        );
+        assert.isTrue(
+          page.items.some(
+            (row) =>
+              row.item.type === "user_message" &&
+              row.item.messageId === "nuko-question-answer:q-aged-out",
+          ),
+        );
+        assert.isFalse(page.items.some((row) => row.item.type === "dynamic_tool"));
+        assert.deepEqual(page.nukoFoldedQuestionIds, ["q-aged-out"]);
+
+        // Find agrees 100% with the folded/unfolded state across the window.
+        assert.equal(
+          (yield* projection.searchThread({ threadId: botThread, query: "needle-aged-out" }))
+            .totalMatches,
+          0,
+        );
+        const unanchoredFind = yield* projection.searchThread({
+          threadId: botThread,
+          query: "needle-unanchored-window",
+        });
+        assert.equal(unanchoredFind.totalMatches, 1);
+        assert.equal(unanchoredFind.match?.entryId, "nuko-question-answer:q-unanchored-window");
+      }).pipe(Effect.provide(layerTest)),
   );
 });
 

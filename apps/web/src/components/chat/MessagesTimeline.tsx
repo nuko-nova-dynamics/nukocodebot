@@ -294,6 +294,8 @@ interface MessagesTimelineProps {
   bot?: TimelineBot | null;
   /** `botChatRunIds` of the Bot thread, which reach above the loaded rows. */
   botChatRunIds?: ReadonlySet<string>;
+  /** Question ids whose drawn card lies above the loaded rows. */
+  botFoldedQuestionIds?: ReadonlySet<string>;
   routeThreadKey: string;
   displayThreadKey?: string;
   /** Off where another region already speaks the thread's status, like a subagent's bar. */
@@ -464,6 +466,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   historyControls,
   bot = null,
   botChatRunIds = EMPTY_BOT_CHAT_RUN_IDS,
+  botFoldedQuestionIds = EMPTY_BOT_CHAT_RUN_IDS,
 }: MessagesTimelineProps) {
   const gt = useGT();
   const canvas = use(ChatCanvasTimelineContext);
@@ -741,7 +744,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
       toolCallVisibility,
       revealedMessageId,
     },
-    bot === null ? null : { greeting: bot.greeting, chatRunIds: botChatRunIds },
+    bot === null
+      ? null
+      : {
+          greeting: bot.greeting,
+          chatRunIds: botChatRunIds,
+          foldedQuestionIds: botFoldedQuestionIds,
+        },
   );
   const rows = useStableRows(rawRows, listIdentityKey);
   const lastRow = rows.at(-1);

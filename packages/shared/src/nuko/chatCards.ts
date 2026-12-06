@@ -1,4 +1,9 @@
-import type { NukoBotQuestion, NukoBotQuestionAnswer, NukoMemorySave } from "@t3tools/contracts";
+import {
+  type NukoBotQuestion,
+  type NukoBotQuestionAnswer,
+  type NukoMemorySave,
+  nukoQuestionOptions,
+} from "@t3tools/contracts";
 
 const NUKO_MEMORY_ENGINE_NAMES = {
   hindsight: "Hindsight",
@@ -332,3 +337,68 @@ export const nukoQuestionAnswerMessageId = (questionId: string, attempt: number)
 /** The card stores the answer; its message only carries it, so nothing may change the message. */
 export const nukoIsQuestionAnswerMessage = (messageId: string) =>
   messageId.startsWith(NUKO_QUESTION_ANSWER_MESSAGE_PREFIX);
+
+/**
+ * The question id carried by a card-answer message (`nuko-question-answer:<id>` or
+ * `nuko-question-answer:<id>:<attempt>`), or null for any other message.
+ */
+export function nukoQuestionAnswerQuestionId(messageId: string): string | null {
+  if (!messageId.startsWith(NUKO_QUESTION_ANSWER_MESSAGE_PREFIX)) return null;
+  const rest = messageId.slice(NUKO_QUESTION_ANSWER_MESSAGE_PREFIX.length);
+  const questionId = rest.replace(/:[1-9]\d*$/, "");
+  return questionId === "" ? null : questionId;
+}
+
+/**
+ * Marks a divider-only card-answer message kept in a Bot's chat solely to render its model-switch
+ * or fresh-session divider; clients hide the bubble itself because the card already shows the answer.
+ */
+const foldedCardAnswerMessages = new WeakSet<object>();
+
+export function nukoMarkFoldedCardAnswerMessage<Message extends object>(message: Message): Message {
+  foldedCardAnswerMessages.add(message);
+  return message;
+}
+
+export const nukoIsFoldedCardAnswerMessage = (message: object | undefined): boolean =>
+  message !== undefined && foldedCardAnswerMessages.has(message);
+
+/** Compact answer summary from a question card's structured state, or null if not answered. */
+function nukoQuestionCardAnswerText(question: NukoBotQuestion | undefined): string | null {
+  const view = nukoQuestionCardView(question);
+  if (question === undefined || view.status !== "answered") return null;
+  const options = nukoQuestionOptions(question);
+  const picked = view.picked
+    .map((index) => {
+      const letter = nukoOptionLetter(index);
+      const label = options[index]?.label;
+      return label === undefined ? letter : `${letter}. ${label}`;
+    })
+    .join(", ");
+  const typed = view.text?.trim() ?? "";
+  if (picked !== "" && typed !== "") return `${picked}: ${typed}`;
+  if (picked !== "") return picked;
+  if (typed !== "") return typed;
+  return null;
+}
+
+/**
+ * Compact display text for a queued card-answer message: prefers the structured `question` state
+ * when loaded; otherwise strips only the leading quoted question block and keeps Julio's own text
+ * without copying any Bot-authored lines out of the quote.
+ */
+export function nukoQuestionAnswerDisplayText(text: string, question?: NukoBotQuestion): string {
+  const fromCard = nukoQuestionCardAnswerText(question);
+  if (fromCard !== null) return fromCard;
+  const lines = text.replaceAll("\r\n", "\n").split("\n");
+  let quoteEnd = 0;
+  while (
+    quoteEnd < lines.length &&
+    (lines[quoteEnd] === ">" || lines[quoteEnd]!.startsWith("> "))
+  ) {
+    quoteEnd += 1;
+  }
+  if (quoteEnd === 0) return text.trim();
+  const own = lines.slice(quoteEnd).join("\n").trim();
+  return own === "" ? text.trim() : own;
+}

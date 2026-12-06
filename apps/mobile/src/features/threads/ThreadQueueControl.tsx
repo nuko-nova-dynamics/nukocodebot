@@ -49,7 +49,12 @@ import {
   buildCancelQueuedRunCommand,
   resolveThreadQueueRowControls,
 } from "./threadQueueControlPresentation";
-import { nukoIsQuestionAnswerMessage } from "@t3tools/shared/nuko/chatCards"; // nuko:
+import { botChatEnvironment } from "../nuko/botChat/botChatState"; // nuko:
+import {
+  nukoIsQuestionAnswerMessage,
+  nukoQuestionAnswerDisplayText,
+  nukoQuestionAnswerQuestionId,
+} from "@t3tools/shared/nuko/chatCards"; // nuko:
 
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
@@ -159,6 +164,17 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const busyRef = useRef(false);
   const queuedRuns = workflow?.queuedRuns ?? [];
+  const hasQueuedCardAnswer = queuedRuns.some(({ run }) =>
+    nukoIsQuestionAnswerMessage(run.userMessageId),
+  );
+  const botChatQuestions = useEnvironmentQuery(
+    hasQueuedCardAnswer
+      ? botChatEnvironment.live({
+          environmentId: target.environmentId,
+          input: { threadId: target.threadId },
+        })
+      : null,
+  ).data?.questions;
 
   const hadQueuedRuns = useRef(queuedRuns.length > 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pops the navigator once the server-side queue empties after it had runs
@@ -283,6 +299,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         </Text>
       ) : null}
       {queuedRuns.map(({ run, text, attachments, context, message }, index) => {
+        const answerQuestionId = nukoQuestionAnswerQuestionId(run.userMessageId);
         const controls = resolveThreadQueueRowControls({
           busy: busyRunId !== null,
           // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
@@ -296,7 +313,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           isEditing: editing?.runId === run.id,
           isGuestMessage:
             context?.guest !== undefined || nukoIsQuestionAnswerMessage(run.userMessageId), // nuko: a card stores the answer
-          text,
+          text:
+            answerQuestionId !== null
+              ? nukoQuestionAnswerDisplayText(
+                  text,
+                  botChatQuestions?.find((question) => question.questionId === answerQuestionId),
+                )
+              : text, // nuko: card already shows the question
         });
         const title =
           controls.displayText || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
