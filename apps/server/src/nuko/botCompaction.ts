@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import type { IdleCompactionRecords } from "../orchestration-v2/IdleCompaction.ts";
 import type * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -80,6 +81,10 @@ const NUKO_PRE_COMPACTION_MIN_MARGIN_MS = 45_000;
 
 const PRE_COMPACT_FLUSH_PREFIX = "pre-compact-flush:";
 const IDLE_COMPACT_PREFIX = "idle-compact:";
+/** Marks a later `/compact` for the same run after an earlier one never reached Claude. */
+const IDLE_COMPACT_RETRY_SUFFIX = /:retry-\d+$/;
+/** Bounds how many replayed receipts one completed run can skip before it gives up. */
+const NUKO_IDLE_COMPACT_MAX_ATTEMPTS = 8;
 const DREAM_LIST_ONLY_WAKE_PREFIX = "nuko-list-only:routine-wake:dream:";
 
 export const isServerPreCompactionFlushMessage = (message: {
@@ -165,7 +170,10 @@ export const nukoShouldDropMaintenanceDispatch = (
   if (busy) return true;
 
   const prefix = `${isFlush ? PRE_COMPACT_FLUSH_PREFIX : IDLE_COMPACT_PREFIX}${command.threadId}:`;
-  const expectedRunId = command.messageId.slice(prefix.length);
+  const targetRunId = command.messageId.slice(prefix.length);
+  const expectedRunId = isCompact
+    ? targetRunId.replace(IDLE_COMPACT_RETRY_SUFFIX, "")
+    : targetRunId;
   const latestRun = projection.runs
     .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
     .reduce<OrchestrationV2Run | undefined>(
@@ -194,6 +202,8 @@ export const nukoCompactionCommand = (input: {
   readonly windowEndMs: number;
   readonly nowMs: number;
   readonly alreadyFlushed: boolean;
+  /** A retry after an earlier `/compact` for this run was dropped or cancelled unstarted. */
+  readonly attempt?: number | undefined;
 }) => {
   const alreadyFlushMessage =
     input.latestUserMessage !== undefined &&
@@ -221,13 +231,16 @@ export const nukoCompactionCommand = (input: {
       },
     };
   }
+  const compactId = `${IDLE_COMPACT_PREFIX}${input.thread.id}:${input.runId}${
+    (input.attempt ?? 0) > 0 ? `:retry-${input.attempt}` : ""
+  }`;
   return {
     kind: "compact" as const,
     command: {
       type: "message.dispatch" as const,
       // One compaction per completed run, even across duplicate events.
-      commandId: CommandId.make(`server:${IDLE_COMPACT_PREFIX}${input.thread.id}:${input.runId}`),
-      messageId: MessageId.make(`${IDLE_COMPACT_PREFIX}${input.thread.id}:${input.runId}`),
+      commandId: CommandId.make(`server:${compactId}`),
+      messageId: MessageId.make(compactId),
       threadId: input.thread.id,
       text: IDLE_COMPACTION_TEXT,
       attachments: [],
@@ -392,6 +405,7 @@ const isPostFlushFallbackSafe = (records: IdleCompactionRecords, nowMs: number) 
  * backed by `nuko_compaction_state` when SQLite is present so restarts do not strand compaction.
  */
 function makeNukoCompactionState(
+  outbox: EffectOutbox.EffectOutboxV2Shape,
   sql?: SqlClient.SqlClient,
   initial?: ReadonlyMap<ThreadId, ThreadCompactionState>,
 ) {
@@ -446,7 +460,7 @@ function makeNukoCompactionState(
         );
   };
 
-  const latestNormalCompletedRunId = (threadId: ThreadId) =>
+  const latestSpellOpeningRunId = (threadId: ThreadId) =>
     sql === undefined
       ? Effect.succeed<RunId | null>(null)
       : sql<{ readonly run_id: string }>`
@@ -455,7 +469,15 @@ function makeNukoCompactionState(
           JOIN orchestration_v2_projection_messages m
             ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
           WHERE r.thread_id = ${threadId}
-            AND r.status = 'completed'
+            AND (
+              r.status = 'completed'
+              -- A /compact that reached Claude ends the spell even when it failed or was stopped.
+              OR (
+                m.message_id LIKE 'idle-compact:%'
+                AND r.status IN ('failed', 'interrupted', 'cancelled')
+                AND json_extract(r.payload_json, '$.startedAt') IS NOT NULL
+              )
+            )
             AND NOT (
               json_extract(m.payload_json, '$.creationSource') = 'server'
               AND (
@@ -471,6 +493,24 @@ function makeNukoCompactionState(
         );
 
   return {
+    /**
+     * Waits out the run's turn-end checkpoint capture and reports whether it waited. Until that
+     * capture settles the orchestrator treats the finished run as unfinished and drops the
+     * dispatch, and the receipt it keeps under the run's command id makes every retry a no-op.
+     */
+    awaitCheckpointCapture(runId: RunId): Effect.Effect<boolean> {
+      // The id RunExecutionService gives a run's turn-end capture.
+      const effectId = `effect:checkpoint.capture:${runId}`;
+      return outbox.get(effectId).pipe(
+        Effect.flatMap((effect) =>
+          Option.exists(effect, ({ status }) => status === "pending" || status === "running")
+            ? outbox.awaitSettled(effectId).pipe(Effect.as(true))
+            : Effect.succeed(false),
+        ),
+        Effect.orElseSucceed(() => false),
+      );
+    },
+
     /** Keeps the last known cache expiry for Bots and recovers post-flush `/compact` while warm. */
     resolveWindow(
       records: IdleCompactionRecords,
@@ -499,7 +539,7 @@ function makeNukoCompactionState(
         const observedNormalRunId =
           latestRun !== undefined && !latestIsWake && !latestIsFlush
             ? latestRun.id
-            : yield* latestNormalCompletedRunId(threadId);
+            : yield* latestSpellOpeningRunId(threadId);
 
         if (upstreamWindow !== null) {
           const existing = states.get(threadId);
@@ -623,6 +663,36 @@ function makeNukoCompactionState(
         result !== null &&
         typeof result === "object" &&
         (result as { readonly replayed?: boolean }).replayed === true;
+      // Dispatch runs only while this run is the latest started one, so a replayed receipt is an
+      // attempt that never reached Claude (dropped as busy, or cancelled unstarted by restart
+      // recovery). Send the next attempt; the orchestrator still drops it if the thread is busy.
+      const dispatchCompact = (
+        attempt: number,
+      ): Effect.Effect<ReturnType<typeof nukoCompactionCommand>["command"], E, R> => {
+        const compact = nukoCompactionCommand({
+          thread: records.thread,
+          runId,
+          latestUserMessage: latestMessage,
+          windowEndMs: window.endMs,
+          nowMs,
+          alreadyFlushed: true,
+          attempt,
+        });
+        // A Bot keeps its spell's state until the `/compact` turn completes (a normal run, which
+        // clears it): restart recovery may cancel that turn unstarted, and a flush that reported
+        // no cache expiry leaves the saved window as the only way to send it again.
+        const settle = (result: unknown) =>
+          wasDroppedAsMetadataOnly(result) || nukoIsBot(records.thread, true)
+            ? Effect.void
+            : clear(threadId);
+        return dispatch(compact.command).pipe(
+          Effect.flatMap((result) =>
+            wasReplayed(result) && attempt + 1 < NUKO_IDLE_COMPACT_MAX_ATTEMPTS
+              ? dispatchCompact(attempt + 1)
+              : settle(result).pipe(Effect.as(compact.command)),
+          ),
+        );
+      };
 
       if (next.kind === "flush") {
         const previous = state === undefined ? undefined : { ...state };
@@ -644,22 +714,8 @@ function makeNukoCompactionState(
             if (wasReplayed(result)) {
               // The flush command was already committed before a restart cancelled it unstarted:
               // proceed straight to /compact while the prompt cache is still warm.
-              const compact = nukoCompactionCommand({
-                thread: records.thread,
-                runId,
-                latestUserMessage: latestMessage,
-                windowEndMs: window.endMs,
-                nowMs,
-                alreadyFlushed: true,
-              });
               entry.flushedForSpell = true;
-              return persist(threadId, entry).pipe(
-                Effect.andThen(dispatch(compact.command)),
-                Effect.tap((compactResult) =>
-                  wasDroppedAsMetadataOnly(compactResult) ? Effect.void : clear(threadId),
-                ),
-                Effect.as(compact.command),
-              );
+              return persist(threadId, entry).pipe(Effect.andThen(dispatchCompact(0)));
             }
             if (wasDroppedAsMetadataOnly(result)) {
               return revertFlush.pipe(Effect.as(next.command));
@@ -669,10 +725,7 @@ function makeNukoCompactionState(
           }),
         );
       }
-      return dispatch(next.command).pipe(
-        Effect.tap((result) => (wasDroppedAsMetadataOnly(result) ? Effect.void : clear(threadId))),
-        Effect.as(next.command),
-      );
+      return dispatchCompact(0);
     },
 
     /** Handles `run.updated` domain events: keeps wake deadlines and rearms `/compact` after any flush outcome. */
@@ -743,8 +796,9 @@ function makeNukoCompactionState(
 
 /** Loads persisted Bot compaction state from SQLite (if available) for `IdleCompactionService`. */
 export const loadNukoCompactionState = Effect.gen(function* () {
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
   const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
-  if (Option.isNone(sqlOpt)) return makeNukoCompactionState();
+  if (Option.isNone(sqlOpt)) return makeNukoCompactionState(outbox);
   const sql = sqlOpt.value;
   yield* ensureCompactionStateTable(sql).pipe(Effect.ignore);
   const rows = yield* sql<CompactionStateRow>`SELECT * FROM nuko_compaction_state`.pipe(
@@ -764,5 +818,5 @@ export const loadNukoCompactionState = Effect.gen(function* () {
       spellRunId: row.spell_run_id === null ? undefined : (row.spell_run_id as RunId),
     });
   }
-  return makeNukoCompactionState(sql, initial);
+  return makeNukoCompactionState(outbox, sql, initial);
 });

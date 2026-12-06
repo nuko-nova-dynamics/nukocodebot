@@ -2,6 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
+  CheckpointId,
+  CheckpointScopeId,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
   EventId,
@@ -18,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
@@ -25,6 +28,8 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ClaudeProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdleCompactionService from "../orchestration-v2/IdleCompactionService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -32,6 +37,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import { NUKO_PRE_COMPACTION_FLUSH_TEXT } from "./botCompaction.ts";
 import { startNukoIdleCompaction } from "./idleCompactionRecovery.ts";
 
 const minute = 60_000;
@@ -274,4 +280,465 @@ it.effect("applies the 100,000 token Bot threshold during recovery", () =>
     assert.lengthOf(yield* atFloorTight.flushes, 0);
     assert.lengthOf(yield* atFloorTight.compactions, 1);
   }).pipe(Effect.provide(layerTest)),
+);
+
+/**
+ * The Claude turn behind the Bot's pre-compaction flush ends the way every turn does: the run
+ * commits `completed` with its cache refreshed for an hour, and its turn-end checkpoint capture
+ * stays queued on the thread's effect lane until Git finishes.
+ */
+const completeFlushRun = Effect.fn("test.completeFlushRun")(function* (
+  threadId: ThreadId,
+  // A request served fully from cache reports no expiry; the kept spell window covers it.
+  reportsCacheExpiry = true,
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const { runs, messages } = yield* store.getThreadRecords(threadId, ["runs", "messages"]);
+  const flushMessage = messages.find((message) => message.text === NUKO_PRE_COMPACTION_FLUSH_TEXT);
+  const queued = runs.find((run) => run.userMessageId === flushMessage?.id);
+  assert.isDefined(queued);
+  const now = yield* DateTime.now;
+  const providerThreadId = ProviderThreadId.make(`claude:${threadId}`);
+  const run = {
+    ...queued!,
+    providerThreadId,
+    status: "completed" as const,
+    startedAt: now,
+    completedAt: now,
+    checkpointId: null,
+  };
+  const base = { threadId, runId: run.id, driver, providerInstanceId: instanceId, occurredAt: now };
+  yield* sink.commitCommand({
+    commandId: CommandId.make(`provider-turn-end:${run.id}`),
+    threadId,
+    commandType: "provider.event",
+    acceptedAt: now,
+    events: [
+      {
+        ...base,
+        id: EventId.make(`${run.id}:provider-turn`),
+        type: "provider-turn.updated",
+        payload: {
+          id: ProviderTurnId.make(`turn:${run.id}`),
+          providerThreadId,
+          nodeId: run.rootNodeId ?? NodeId.make(`node:${run.id}`),
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal: 2,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          tokenUsage: {
+            usedTokens: 150_000,
+            updatedAt: DateTime.formatIso(now),
+            ...(reportsCacheExpiry
+              ? { promptCacheExpiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 60 })) }
+              : {}),
+          },
+        },
+      },
+      { ...base, id: EventId.make(`${run.id}:completed`), type: "run.updated", payload: run },
+    ],
+    effects: [
+      {
+        id: `effect:checkpoint.capture:${run.id}`,
+        commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
+        threadId,
+        request: {
+          type: "checkpoint.capture",
+          runId: run.id,
+          scopeId: CheckpointScopeId.make(`scope:${threadId}`),
+        },
+      },
+    ],
+  });
+  return run;
+});
+
+/** The capture commits the run again with its checkpoint, then settles its outbox row. */
+const commitFlushCapture = Effect.fn("test.commitFlushCapture")(function* (
+  run: Effect.Success<ReturnType<typeof completeFlushRun>>,
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const now = yield* DateTime.now;
+  yield* sink.commitCommand({
+    commandId: CommandId.make(`command:effect:checkpoint.capture:${run.id}`),
+    threadId: run.threadId,
+    commandType: "checkpoint.capture",
+    acceptedAt: now,
+    events: [
+      {
+        threadId: run.threadId,
+        runId: run.id,
+        driver,
+        providerInstanceId: instanceId,
+        occurredAt: now,
+        id: EventId.make(`${run.id}:captured`),
+        type: "run.updated",
+        payload: { ...run, checkpointId: CheckpointId.make(`checkpoint:${run.id}`) },
+      },
+    ],
+    effects: [],
+  });
+  const settled = yield* outbox.cancelUnsettled({
+    threadId: run.threadId,
+    effectTypes: ["checkpoint.capture"],
+    reason: "test capture committed",
+  });
+  assert.deepStrictEqual(settled, [`effect:checkpoint.capture:${run.id}`]);
+  yield* outbox.signalCancellations(settled);
+});
+
+it.effect(
+  "compacts a Bot's chat while its cache is warm once the flush turn's checkpoint capture commits",
+  () =>
+    Effect.gen(function* () {
+      const bot = yield* setup({
+        id: "flush-live",
+        bot: true,
+        usedTokens: 150_000,
+        expiresInMs: minute,
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* bot.start;
+          yield* TestClock.adjust(1);
+          assert.lengthOf(yield* bot.flushes, 1);
+          const flushRun = yield* completeFlushRun(ThreadId.make("flush-live"));
+          yield* TestClock.adjust(1);
+          // The orchestrator holds the run as unfinished until its capture commits.
+          assert.lengthOf(yield* bot.compactions, 0);
+          yield* commitFlushCapture(flushRun);
+          yield* TestClock.adjust(1);
+          assert.lengthOf(yield* bot.compactions, 1);
+        }),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("compacts a Bot's chat after a restart between its flush and its /compact", () =>
+  Effect.gen(function* () {
+    const bot = yield* setup({
+      id: "flush-restart",
+      bot: true,
+      usedTokens: 150_000,
+      expiresInMs: minute,
+    });
+    const flushRun = yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* bot.start;
+        yield* TestClock.adjust(1);
+        assert.lengthOf(yield* bot.flushes, 1);
+        const run = yield* completeFlushRun(ThreadId.make("flush-restart"));
+        yield* TestClock.adjust(1);
+        return run;
+      }),
+    );
+    // The server stops before the capture commits; the capture finishes before it starts again.
+    yield* commitFlushCapture(flushRun);
+    assert.lengthOf(yield* bot.compactions, 0);
+    yield* Effect.scoped(bot.start.pipe(Effect.andThen(TestClock.adjust(1))));
+    assert.lengthOf(yield* bot.compactions, 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("drops a Bot's pending /compact when Julio writes during the flush capture", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("flush-cancelled");
+    const bot = yield* setup({ id: threadId, bot: true, usedTokens: 150_000, expiresInMs: minute });
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* bot.start;
+        yield* TestClock.adjust(1);
+        const flushRun = yield* completeFlushRun(threadId);
+        yield* TestClock.adjust(1);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("julio-writes"),
+          messageId: MessageId.make("julio-message"),
+          threadId,
+          text: "One more thing",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* commitFlushCapture(flushRun);
+        yield* TestClock.adjust(1);
+        assert.lengthOf(yield* bot.compactions, 0);
+      }),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+/** Forks a wait for the next `/compact` message the server writes on the thread. */
+const forkNextCompaction = Effect.fn("test.forkNextCompaction")(function* (threadId: ThreadId) {
+  const sink = yield* EventSink.EventSinkV2;
+  const afterSequence = yield* sink.latestSequence();
+  return yield* sink.stream({ threadId, afterSequence, eventType: "message.updated" }).pipe(
+    Stream.filter(
+      ({ event }) => event.type === "message.updated" && event.payload.text === "/compact",
+    ),
+    Stream.take(1),
+    Stream.runDrain,
+    Effect.forkScoped,
+  );
+});
+
+/** What the server before this fix sent: `/compact` the moment the flush turn ended. */
+const dispatchCompactForRun = Effect.fn("test.dispatchCompactForRun")(function* (
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  return yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`server:idle-compact:${threadId}:${runId}`),
+    messageId: MessageId.make(`idle-compact:${threadId}:${runId}`),
+    threadId,
+    text: "/compact",
+    attachments: [],
+    createdBy: "agent",
+    creationSource: "server",
+    idleCompaction: "beforeCacheExpires",
+    dispatchMode: { type: "start_immediately" },
+  });
+});
+
+it.effect("compacts after an upgrade from a server that dropped the Bot's /compact", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("flush-upgrade");
+    const bot = yield* setup({ id: threadId, bot: true, usedTokens: 150_000, expiresInMs: minute });
+    yield* Effect.scoped(bot.start.pipe(Effect.andThen(TestClock.adjust(1))));
+    assert.lengthOf(yield* bot.flushes, 1);
+    const flushRun = yield* completeFlushRun(threadId);
+    // The old server's dispatch lands during the capture, is dropped, and keeps its receipt.
+    yield* dispatchCompactForRun(threadId, flushRun.id);
+    yield* commitFlushCapture(flushRun);
+    assert.lengthOf(yield* bot.compactions, 0);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const compacted = yield* forkNextCompaction(threadId);
+        yield* bot.start;
+        yield* Fiber.join(compacted);
+      }),
+    );
+    const compactions = yield* bot.compactions;
+    assert.deepStrictEqual(
+      compactions.map((message) => message.id),
+      [`idle-compact:${threadId}:${flushRun.id}:retry-1`],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([{ reportsCacheExpiry: true }, { reportsCacheExpiry: false }])(
+  "sends the Bot's /compact again when a restart cancelled it before Claude started (flush reports cache expiry: $reportsCacheExpiry)",
+  ({ reportsCacheExpiry }) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make(`compact-cancelled-unstarted-${reportsCacheExpiry}`);
+      const bot = yield* setup({
+        id: threadId,
+        bot: true,
+        usedTokens: 150_000,
+        expiresInMs: minute,
+      });
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const flushRun = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* bot.start;
+          yield* TestClock.adjust(1);
+          const run = yield* completeFlushRun(threadId, reportsCacheExpiry);
+          yield* commitFlushCapture(run);
+          yield* TestClock.adjust(1);
+          return run;
+        }),
+      );
+      const [first] = yield* bot.compactions;
+      assert.strictEqual(first?.id, `idle-compact:${threadId}:${flushRun.id}`);
+      // Startup recovery cancels a server-sent turn that never started, as after a restart.
+      const { runs } = yield* store.getThreadRecords(threadId, ["runs"]);
+      const unstarted = runs.find((run) => run.userMessageId === first!.id)!;
+      assert.isNull(unstarted.startedAt);
+      const now = yield* DateTime.now;
+      yield* sink.commitCommand({
+        commandId: CommandId.make(`recovery:${unstarted.id}`),
+        threadId,
+        commandType: "provider.recovery",
+        acceptedAt: now,
+        events: [
+          {
+            id: EventId.make(`${unstarted.id}:cancelled`),
+            type: "run.updated",
+            threadId,
+            runId: unstarted.id,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: { ...unstarted, status: "cancelled", queuePosition: null, completedAt: now },
+          },
+        ],
+        effects: [],
+      });
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.start"],
+        reason: "test restart",
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const compacted = yield* forkNextCompaction(threadId);
+          yield* bot.start;
+          yield* Fiber.join(compacted);
+        }),
+      );
+      assert.deepStrictEqual(
+        (yield* bot.compactions).map((message) => message.id),
+        [first!.id, `idle-compact:${threadId}:${flushRun.id}:retry-1`],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([{ outcome: "failed" as const }, { outcome: "interrupted" as const }])(
+  "flushes again on the next wake when a Bot's /compact $outcome after it started",
+  ({ outcome }) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make(`compact-${outcome}`);
+      const bot = yield* setup({
+        id: threadId,
+        bot: true,
+        usedTokens: 150_000,
+        expiresInMs: minute,
+      });
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const providerThreadId = ProviderThreadId.make(`claude:${threadId}`);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* bot.start;
+          yield* TestClock.adjust(1);
+          const flushRun = yield* completeFlushRun(threadId);
+          yield* commitFlushCapture(flushRun);
+          yield* TestClock.adjust(1);
+          const [compact] = yield* bot.compactions;
+          assert.isDefined(compact);
+          const { runs } = yield* store.getThreadRecords(threadId, ["runs"]);
+          const compactRun = runs.find((run) => run.userMessageId === compact!.id)!;
+          // Claude takes the /compact turn, and it ends without compacting.
+          const now = yield* DateTime.now;
+          const base = { threadId, driver, providerInstanceId: instanceId, occurredAt: now };
+          yield* sink.commitCommand({
+            commandId: CommandId.make(`compact-ends:${compactRun.id}`),
+            threadId,
+            commandType: "provider.event",
+            acceptedAt: now,
+            events: [
+              {
+                ...base,
+                runId: compactRun.id,
+                id: EventId.make(`${compactRun.id}:${outcome}`),
+                type: "run.updated",
+                payload: {
+                  ...compactRun,
+                  providerThreadId,
+                  status: outcome,
+                  startedAt: now,
+                  completedAt: now,
+                },
+              },
+            ],
+            effects: [],
+          });
+          // A scheduled wake turn then ends with the cache refreshed for another hour.
+          const wakeRunId = RunId.make(`wake:${threadId}`);
+          const wakeMessageId = MessageId.make(`wake-message:${threadId}`);
+          const wakeNodeId = NodeId.make(`wake-node:${threadId}`);
+          yield* sink.commitCommand({
+            commandId: CommandId.make(`wake-ends:${threadId}`),
+            threadId,
+            commandType: "provider.event",
+            acceptedAt: now,
+            events: [
+              {
+                ...base,
+                runId: wakeRunId,
+                id: EventId.make(`${wakeRunId}:message`),
+                type: "message.updated",
+                payload: {
+                  id: wakeMessageId,
+                  threadId,
+                  runId: wakeRunId,
+                  nodeId: wakeNodeId,
+                  role: "user",
+                  text: "Watch update.",
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "agent",
+                  creationSource: "server",
+                  notification: {
+                    source: { kind: "system" },
+                    outcome: "completed",
+                    summary: "Done",
+                  },
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+              {
+                ...base,
+                runId: wakeRunId,
+                id: EventId.make(`${wakeRunId}:provider-turn`),
+                type: "provider-turn.updated",
+                payload: {
+                  id: ProviderTurnId.make(`turn:${wakeRunId}`),
+                  providerThreadId,
+                  nodeId: wakeNodeId,
+                  runAttemptId: null,
+                  nativeTurnRef: null,
+                  ordinal: 3,
+                  status: "completed",
+                  startedAt: now,
+                  completedAt: now,
+                  tokenUsage: {
+                    usedTokens: 150_000,
+                    updatedAt: DateTime.formatIso(now),
+                    promptCacheExpiresAt: DateTime.formatIso(DateTime.add(now, { minutes: 60 })),
+                  },
+                },
+              },
+              {
+                ...base,
+                runId: wakeRunId,
+                id: EventId.make(`${wakeRunId}:completed`),
+                type: "run.updated",
+                payload: {
+                  ...compactRun,
+                  id: wakeRunId,
+                  ordinal: compactRun.ordinal + 1,
+                  userMessageId: wakeMessageId,
+                  rootNodeId: wakeNodeId,
+                  providerThreadId,
+                  status: "completed",
+                  startedAt: now,
+                  completedAt: now,
+                  checkpointId: CheckpointId.make(`checkpoint:${wakeRunId}`),
+                },
+              },
+            ],
+            effects: [],
+          });
+          // The failed /compact closed the spell: no second /compact on the stale deadline.
+          yield* TestClock.adjust(57 * minute);
+          assert.lengthOf(yield* bot.compactions, 1);
+          assert.lengthOf(yield* bot.flushes, 1);
+          // The new spell flushes first, two minutes before the wake's cache expires.
+          yield* TestClock.adjust(minute);
+          assert.lengthOf(yield* bot.flushes, 2);
+          assert.lengthOf(yield* bot.compactions, 1);
+        }),
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
