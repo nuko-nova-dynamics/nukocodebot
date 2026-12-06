@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import {
   idleCompactionWindow,
   type IdleCompactionRecords,
@@ -386,7 +387,14 @@ describe("Nuko Bot compaction", () => {
           NOW_MS + 5_000,
         );
         expect(compactCmd.text).toBe(IDLE_COMPACTION_TEXT);
-      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            SqlitePersistence.layerMemory,
+            Layer.mock(EffectOutbox.EffectOutboxV2)({ get: () => Effect.succeedNone }),
+          ),
+        ),
+      ),
   );
 
   it.effect("blocks send_to_user during a server-attested pre-compaction flush turn", () =>

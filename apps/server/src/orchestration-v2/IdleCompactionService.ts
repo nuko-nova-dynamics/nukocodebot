@@ -112,6 +112,8 @@ export const make = Effect.gen(function* () {
           yield* Effect.sleep(Duration.millis(deadlineMs - nowMs));
           continue;
         }
+        // nuko: A run that just finished still has its checkpoint capture queued; read again after it.
+        if (yield* nuko.awaitCheckpointCapture(runId)) continue;
         yield* nuko.dispatchNext(orchestrator.dispatch, records, runId, window, nowMs); // nuko:
         return;
       }
