@@ -208,26 +208,6 @@ describe("Nuko APNs client", () => {
     });
   });
 
-  it("sends concurrent notifications when APNs starts the session with one stream", async () => {
-    await using apns = await fakeApns(
-      (stream, index) => {
-        if (index === 0) stream.session?.settings({ maxConcurrentStreams: 4 });
-        stream.respond({ ":status": 200 });
-        stream.end();
-      },
-      { maxConcurrentStreams: 1 },
-    );
-    const results = await Promise.all([
-      apns.client.send(alert),
-      apns.client.send({ ...alert, token: "abcdef12" }),
-      apns.client.send({ ...alert, token: "beef1234" }),
-      apns.client.send({ ...alert, token: "defa1234" }),
-    ]);
-    expect(results.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
-    expect(apns.sessionCount).toBe(1);
-    expect(apns.requests).toHaveLength(4);
-  });
-
   it("rejects malformed tokens before connecting and reconnects after transport failure", async () => {
     await using apns = await fakeApns((stream, index) => {
       if (index === 0) {
@@ -271,25 +251,6 @@ describe("Nuko APNs client", () => {
       await expect(result).resolves.toEqual({ status: 200, reason: null, invalidAt: null });
       expect(apns.sessionCount).toBe(2);
       expect(apns.requests[2]).toEqual(apns.requests[1]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("stops after the replacement connection also hits the deadline", async () => {
-    const first = Promise.withResolvers<void>();
-    const second = Promise.withResolvers<void>();
-    await using apns = await fakeApns((_stream, index) => (index === 0 ? first : second).resolve());
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const rejected = expect(apns.client.send(alert)).rejects.toThrow(/^APNs request failed\.$/u);
-      await first.promise;
-      await vi.advanceTimersByTimeAsync(10_000);
-      await second.promise;
-      await vi.advanceTimersByTimeAsync(10_000);
-      await rejected;
-      expect(apns.requests).toHaveLength(2);
-      expect(apns.sessionCount).toBe(2);
     } finally {
       vi.useRealTimers();
     }

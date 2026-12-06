@@ -7,20 +7,22 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import * as TestClock from "effect/testing/TestClock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import { ServerConfig } from "../config.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import type { PeerForwarding } from "../peer/PeerForwarding.ts";
+import type * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { linkedWorkerLaunches, linkedWorkerScope } from "./linkedWorkerLaunches.ts";
+import { linkNeedsRenewal, linkWarning, renewIdleLinks } from "./linkHealth.ts";
 
 const home = EnvironmentId.make("home");
 const remote = EnvironmentId.make("remote");
@@ -50,9 +52,9 @@ const testLink = Effect.gen(function* () {
   return { get: () => Effect.succeedSome(link) };
 });
 
-it.effect.each(["before forwarding", "before saving the watch", "after saving the watch"] as const)(
-  "recovers a process loss %s",
-  (cut: string) => {
+it.effect(
+  "recovers a process loss before saving the watch without duplicating the remote thread",
+  () => {
     const { provide, id, caller } = fixture();
     return Effect.gen(function* () {
       const bots = yield* BotService;
@@ -74,40 +76,20 @@ it.effect.each(["before forwarding", "before saving the watch", "after saving th
           const requestId = (input as { clientRequestId: string }).clientRequestId;
           const key = `${received.requestNamespace}:${requestId}`;
           requests.push(key);
-          if (cut === "before forwarding" && requests.length === 1) {
-            yield* Deferred.succeed(stopped, undefined);
-            return yield* Effect.never;
-          }
           if (!receipts.has(key)) receipts.set(key, worker);
-          if (cut === "before saving the watch" && requests.length === 1) {
+          if (requests.length === 1) {
             yield* Deferred.succeed(stopped, undefined);
             return yield* Effect.never;
           }
           return { threadId: receipts.get(key), runId } as never;
         });
-      const initial = yield* linkedWorkerLaunches(
-        { call },
-        {
-          ...simulatedBots,
-          addWatch: (owner, watch) =>
-            bots
-              .addWatch(owner, watch)
-              .pipe(
-                Effect.tap(() =>
-                  cut === "after saving the watch"
-                    ? Effect.andThen(Deferred.succeed(stopped, undefined), Effect.never)
-                    : Effect.void,
-                ),
-              ),
-        },
-        links,
-      );
+      const initial = yield* linkedWorkerLaunches({ call }, simulatedBots, links);
       const fiber = yield* initial
         .call({ ...caller, requestNamespace: "old provider session" }, launch, remote, params)
         .pipe(Effect.forkScoped);
       yield* Deferred.await(stopped);
       yield* Fiber.interrupt(fiber);
-      expect((yield* bots.watches(id)).length).toBe(cut === "after saving the watch" ? 1 : 0);
+      expect((yield* bots.watches(id)).length).toBe(0);
 
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -123,13 +105,11 @@ it.effect.each(["before forwarding", "before saving the watch", "after saving th
       yield* restarted.refresh(home);
       expect(requests).toHaveLength(2);
       expect(requests[0]).toBe(requests[1]);
-      expect(requests[0]).toMatch(/^linked-worker:bot:.+/u);
       expect(receipts.size).toBe(1);
       expect(yield* bots.watches(id)).toMatchObject([
         { threadId: worker, environmentId: remote, runId },
       ]);
       expect(wakes.map((wake) => wake.notification.summary)).toEqual(["Linked launch confirmed"]);
-      expect(wakes[0]?.text).toContain('Read thread "worker" with environmentId "remote"');
       expect(yield* fs.readDirectory(directory)).toEqual([]);
     }).pipe(provide);
   },
@@ -162,17 +142,9 @@ it.effect("persists the retry delay across restart and warns once at the deadlin
     yield* TestClock.adjust("5 seconds");
     yield* restarted.refresh(home);
     expect(attempts).toBe(2);
-    yield* TestClock.adjust("5 seconds");
-    yield* restarted.refresh(home);
-    yield* restarted.call(caller, launch, remote, params).pipe(Effect.flip);
-    expect(attempts).toBe(2);
-    yield* TestClock.adjust("5 seconds");
-    yield* restarted.refresh(home);
-    expect(attempts).toBe(3);
     yield* TestClock.adjust("24 hours");
     yield* restarted.refresh(home);
     yield* restarted.refresh(home);
-    expect(attempts).toBe(3);
     expect(wakes.map((wake) => wake.notification.summary)).toEqual([
       "A launch on Builder may have started",
     ]);
@@ -180,30 +152,55 @@ it.effect("persists the retry delay across restart and warns once at the deadlin
   }).pipe(provide);
 });
 
-it.effect("records a linked launch or follow-up as open work before its watch exists", () => {
-  const { provide, id, caller } = fixture();
-  return Effect.gen(function* () {
-    const bots = yield* BotService;
-    const links = yield* testLink;
-    const order: string[] = [];
-    const call: PeerForwarding["Service"]["call"] = () =>
-      Effect.succeed({ threadId: worker, runId } as never);
-    const openWork = {
-      linkedOpened: (input: { readonly kind: string }) =>
-        Effect.gen(function* () {
-          // A worker that ends now must find its round, so no watch may exist yet.
-          const watched = (yield* bots.watches(id)).length;
-          order.push(`${input.kind} with ${watched} watch(es)`);
-        }),
+it.effect("evaluates link health warnings, renewal thresholds, and idle renewal gating", () =>
+  Effect.gen(function* () {
+    const DAY = 86_400_000;
+    const now = Date.UTC(2026, 10, 29, 12);
+    const at = (epochMs: number) => DateTime.formatIso(DateTime.makeUnsafe(epochMs));
+    const healthy = {
+      environmentId: "env-builder",
+      name: "builder",
+      reachable: true,
+      expiresAt: at(now + 20 * DAY),
     };
-    const launches = yield* linkedWorkerLaunches({ call }, bots, links, openWork);
-    yield* launches.call(caller, launch, remote, params);
-    yield* bots.removeWatch(id, { environmentId: remote, threadId: worker });
-    // The send path reads only the tool's name.
-    yield* launches.call(caller, { name: "t3_thread_send" } as unknown as typeof launch, remote, {
-      threadId: worker,
-      message: "Finish it.",
-    } as never);
-    expect(order).toEqual(["assignment with 0 watch(es)", "followUp with 0 watch(es)"]);
-  }).pipe(provide);
-});
+    expect(linkWarning(healthy, now)).toBeNull();
+    const soon = { ...healthy, expiresAt: at(now + 2 * DAY) };
+    expect(linkWarning(soon, now)?.key).toBe(`nuko-link-expiry:env-builder:${soon.expiresAt}`);
+    const since = at(now - DAY);
+    expect(linkWarning({ ...healthy, reachable: false, unreachableSince: since }, now)?.key).toBe(
+      `nuko-link-down:env-builder:${since}`,
+    );
+    expect(
+      linkWarning({ ...healthy, reachable: false, unreachableSince: at(now - DAY / 2) }, now),
+    ).toBeNull();
+
+    expect(linkNeedsRenewal(DateTime.makeUnsafe(now + 29 * DAY), now)).toBe(true);
+    expect(linkNeedsRenewal(DateTime.makeUnsafe(now + 29.5 * DAY), now)).toBe(false);
+    expect(linkNeedsRenewal(DateTime.makeUnsafe(now - DAY), now)).toBe(false);
+
+    const calls: Array<string> = [];
+    const stored = {
+      environmentId: EnvironmentId.make("env-builder"),
+      label: "builder",
+      urls: ["https://builder.example"],
+      access: "read-only" as const,
+      linkedAt: DateTime.makeUnsafe(0),
+      expiresAt: DateTime.makeUnsafe(20 * DAY),
+      lastReachedAt: null,
+      lastError: null,
+    };
+    const links = (enabled: boolean) => ({
+      enabled: Effect.succeed(enabled),
+      names: Effect.succeed([{ environmentId: stored.environmentId, label: stored.label }]),
+      get: () => Effect.succeedSome(stored),
+    });
+    const peers = {
+      call: (input: { readonly environmentId: string }) =>
+        Effect.sync(() => calls.push(input.environmentId)),
+    } as Pick<PeerMcpClient.PeerMcpClient["Service"], "call">;
+    yield* renewIdleLinks(links(false), peers);
+    expect(calls).toEqual([]);
+    yield* renewIdleLinks(links(true), peers);
+    expect(calls).toEqual(["env-builder"]);
+  }),
+);

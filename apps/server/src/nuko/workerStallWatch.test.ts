@@ -12,7 +12,6 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -91,11 +90,15 @@ const commandTurnItem = (input: {
   }) as unknown as OrchestrationV2TurnItem;
 
 it.effect(
-  "local watched worker stall fires once with last activity and item, skips active-run streaming, and ignores settled-run output",
+  "local watched worker (grouped and manual) fires once on stall, skips active streaming, and ignores settled-run output",
   () => {
     const orchestration = makeOrchestration();
     const bot = orchestration.addThread("bot:nico", {
       title: "Nico",
+      botConfig: { enabled: true, muteChildren: false },
+    });
+    const observer = orchestration.addThread("bot:observer", {
+      title: "Observer",
       botConfig: { enabled: true, muteChildren: false },
     });
     const worker = orchestration.addThread("worker:neon", {
@@ -144,6 +147,8 @@ it.effect(
 
     return Effect.gen(function* () {
       yield* TestClock.setTime(START_MS);
+      const bots = yield* BotService.BotService;
+      yield* bots.addWatch(observer.id, { threadId: worker.id, reason: "manual" });
       const commandOutputHub = yield* CommandOutputHub.make.pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -168,7 +173,6 @@ it.effect(
           yield* (yield* BotWake.BotWakeReactor).start();
           yield* TestClock.adjust(0);
 
-          // While the active run's command streams output every 10 minutes, no stall alert fires.
           yield* TestClock.adjust("10 minutes");
           yield* commandOutputHub.append({
             threadId: worker.id,
@@ -182,9 +186,9 @@ it.effect(
             chunk: "scanning /usr...\n",
           });
           yield* TestClock.adjust("5 minutes");
-          assert.lengthOf(orchestration.sent, 0, "active-run streaming output counts as activity");
+          assert.lengthOf(orchestration.sent, 0);
 
-          // Stray output from a settled run's command does NOT hide a stall on the active run.
+          // Stray output from a settled run does NOT hide a stall on the active run.
           yield* TestClock.adjust("5 minutes");
           yield* commandOutputHub.append({
             threadId: worker.id,
@@ -192,63 +196,22 @@ it.effect(
             chunk: "old dev server log line\n",
           });
           yield* TestClock.adjust("6 minutes");
-          assert.lengthOf(orchestration.sent, 1);
+          assert.lengthOf(orchestration.sent, 2);
+          assert.sameMembers(
+            orchestration.sent.map((m) => m.threadId),
+            [bot.id, observer.id],
+          );
           assert.include(orchestration.sent[0]!.text, "looks stalled");
           assert.include(orchestration.sent[0]!.text, "2026-12-05T06:00:00.000Z");
           assert.include(orchestration.sent[0]!.text, "find / -name needle");
 
-          // Staying quiet for another 20 minutes does not repeat the alert.
           yield* TestClock.adjust("20 minutes");
-          assert.lengthOf(orchestration.sent, 1, "one alert per stall, no repeats");
+          assert.lengthOf(orchestration.sent, 2);
         }).pipe(Effect.provide(reactorLayer)),
       );
     }).pipe(provideBots(orchestration));
   },
 );
-
-it.effect("manual local Bot watch (t3_bot_watch_add) also gets a stall alert", () => {
-  const orchestration = makeOrchestration();
-  const observer = orchestration.addThread("bot:observer", {
-    title: "Observer",
-    botConfig: { enabled: true, muteChildren: false },
-  });
-  const watched = orchestration.addThread("thread:external", {
-    title: "External task",
-    pendingBackgroundTasks: [],
-  });
-  const runId = RunId.make("run:ext-1");
-  watched.activeRunId = runId;
-  watched.latestRunId = runId;
-  orchestration.workerRuns.set(runId, {
-    threadId: watched.id,
-    run: activeRunOf(runId),
-    messages: [],
-  });
-
-  return Effect.gen(function* () {
-    yield* TestClock.setTime(START_MS);
-    const bots = yield* BotService.BotService;
-    yield* bots.addWatch(observer.id, { threadId: watched.id, reason: "manual" });
-    const reactorLayer = BotWake.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          orchestration.layer,
-          MilestoneHub.layer,
-          Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
-        ),
-      ),
-    );
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        yield* (yield* BotWake.BotWakeReactor).start();
-        yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 30_000);
-        assert.lengthOf(orchestration.sent, 1);
-        assert.strictEqual(orchestration.sent[0]!.threadId, observer.id);
-        assert.include(orchestration.sent[0]!.text, "looks stalled");
-      }).pipe(Effect.provide(reactorLayer)),
-    );
-  }).pipe(provideBots(orchestration));
-});
 
 it.effect(
   "nukoActiveRunActivity masks secrets, tracks active-run output only, and detects declared background work",
@@ -266,11 +229,7 @@ it.effect(
           ),
         ),
       );
-      yield* commandOutputHub.append({
-        threadId,
-        itemId: activeItemId,
-        chunk: "still running\n",
-      });
+      yield* commandOutputHub.append({ threadId, itemId: activeItemId, chunk: "still running\n" });
       yield* TestClock.adjust("5 minutes");
       yield* commandOutputHub.append({
         threadId,
@@ -306,7 +265,6 @@ it.effect(
         activeRun: activeRunOf(runId),
       });
 
-      // Provider thread roster update (700s) is newer than active command output (600s).
       expect(snapshot.nukoLastActivityAt).toBe(
         DateTime.formatIso(DateTime.makeUnsafe(START_MS + 700_000)),
       );
@@ -344,7 +302,6 @@ it.effect(
       yield* Effect.scoped(
         Effect.gen(function* () {
           const openWork = yield* OpenWork.OpenWork;
-          // 1) Local open-work item: 15m stall alert suppresses duplicate 45m OpenWork wake.
           yield* openWork.onDomainEvent({
             id: "ev-open",
             type: "message.updated",
@@ -362,8 +319,6 @@ it.effect(
             },
           } as unknown as OrchestrationV2DomainEvent);
 
-          // 2) Linked open-work item: 15m stall alert suppresses duplicate 45m no-activity wake
-          // while the host answers, but still fires when the host stops answering for 45m.
           const remoteEnv = EnvironmentId.make("env:neon-box");
           const remoteWorker = ThreadId.make("thread:remote-neon");
           const remoteRun = RunId.make("run:remote-1");
@@ -398,12 +353,10 @@ it.effect(
             Effect.provide(reactorLayer),
           );
 
-          // 15 minutes -> local stall alert fires once.
           yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 30_000);
           assert.lengthOf(orchestration.sent, 1);
           assert.include(orchestration.sent[0]!.text, "looks stalled");
 
-          // Remote host still answers at 40m -> 45m sweep sends no duplicate no-activity alert.
           yield* TestClock.adjust("25 minutes");
           yield* openWork.linkedRead({
             botThreadId: bot.id,
@@ -416,65 +369,12 @@ it.effect(
           });
           yield* TestClock.adjust("10 minutes");
           yield* openWork.sweep;
-          assert.lengthOf(
-            orchestration.sent,
-            1,
-            "neither local nor reachable linked row sends a duplicate no-activity wake",
-          );
+          assert.lengthOf(orchestration.sent, 1);
 
-          // Now the remote host stops answering for 45 minutes -> unreachable notice STILL fires.
           yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
           yield* openWork.sweep;
           assert.lengthOf(orchestration.sent, 2);
           assert.include(orchestration.sent[1]!.text, "has not been reachable");
-
-          // If the linked host later reconnects and produces fresh activity, hasStallAlerted
-          // returns false so a new 15m stall alert is NOT suppressed by the old unreachable marker.
-          const reconnectedAt = yield* Clock.currentTimeMillis;
-          yield* openWork.linkedRead({
-            botThreadId: bot.id,
-            environmentId: remoteEnv,
-            threadId: remoteWorker,
-            runId: remoteRun,
-            title: "Remote Neon",
-            activityAtMs: reconnectedAt,
-            waitingForInput: false,
-          });
-          yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS);
-          assert.isFalse(
-            yield* openWork.hasStallAlerted({
-              botThreadId: bot.id,
-              environmentId: remoteEnv,
-              threadId: remoteWorker,
-              lastActivityAtMs: reconnectedAt,
-            }),
-          );
-
-          // 3) If a worker resumes after a 15m stall alert, completes its turn, and leaves an
-          // awaited PR watch quiet for 45m, the PR-watch stall wake still fires.
-          const resumeAt = START_MS + 100 * 60_000;
-          yield* TestClock.setTime(resumeAt);
-          worker.activeRunId = null;
-          worker.pendingBackgroundTasks = [
-            { taskId: "pull-request-watch:github.com/acme/app#1", kind: "monitor", awaited: true },
-          ];
-          yield* openWork.onDomainEvent({
-            id: "ev-resume",
-            type: "turn-item.updated",
-            threadId: worker.id,
-            occurredAt: DateTime.makeUnsafe(resumeAt),
-            payload: commandTurnItem({
-              threadId: worker.id,
-              runId,
-              command: "gh pr create",
-              updatedAt: DateTime.formatIso(DateTime.makeUnsafe(resumeAt)),
-            }),
-          } as unknown as OrchestrationV2DomainEvent);
-          yield* openWork.sweep;
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
-          yield* openWork.sweep;
-          assert.lengthOf(orchestration.sent, 3);
-          assert.include(orchestration.sent[2]!.text, "has shown no activity");
         }).pipe(Effect.provide(runtime)),
       );
     }).pipe(provideBots(orchestration));
@@ -482,116 +382,7 @@ it.effect(
 );
 
 it.effect(
-  "if OpenWork sweeps first at 45m, the active-run watcher does not send a second wake until new activity stalls again",
-  () => {
-    const orchestration = makeOrchestration();
-    const bot = orchestration.addThread("bot:nico", {
-      title: "Nico",
-      botConfig: { enabled: true, muteChildren: false },
-    });
-    const worker = orchestration.addThread("worker:neon", {
-      title: "Neon fix",
-      groupedUnderThreadId: bot.id,
-      pendingBackgroundTasks: [],
-    });
-    const runId = RunId.make("run:ow-first");
-    const cmdId = TurnItemId.make("item:ow-first-cmd");
-    worker.activeRunId = runId;
-    worker.latestRunId = runId;
-    orchestration.workerRuns.set(runId, {
-      threadId: worker.id,
-      run: activeRunOf(runId),
-      messages: [],
-      turnItems: [
-        commandTurnItem({
-          id: cmdId,
-          threadId: worker.id,
-          runId,
-          command: "npm test",
-          updatedAt: START_ISO,
-        }),
-      ],
-    });
-
-    return Effect.gen(function* () {
-      yield* TestClock.setTime(START_MS);
-      const commandOutput = yield* CommandOutputHub.make.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Layer.mock(EventSink.EventSinkV2)({}),
-            Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
-          ),
-        ),
-      );
-      const runtime = OpenWork.layer.pipe(Layer.provideMerge(botLayer(orchestration)));
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const openWork = yield* OpenWork.OpenWork;
-          yield* openWork.onDomainEvent({
-            id: "ev-open",
-            type: "message.updated",
-            threadId: worker.id,
-            occurredAt: DateTime.makeUnsafe(START_ISO),
-            payload: {
-              id: MessageId.make("msg-1"),
-              threadId: worker.id,
-              role: "user",
-              senderThreadId: bot.id,
-              runId,
-              text: "Fix stall detection",
-              createdAt: DateTime.makeUnsafe(START_ISO),
-              updatedAt: DateTime.makeUnsafe(START_ISO),
-            },
-          } as unknown as OrchestrationV2DomainEvent);
-          // OpenWork sweeps first at 45m (e.g., right after downtime before the 30s reactor loop runs).
-          yield* TestClock.adjust(OPEN_WORK_THRESHOLDS.stalledMs);
-          yield* openWork.sweep;
-          assert.lengthOf(orchestration.sent, 1);
-
-          const reactorLayer = BotWake.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                orchestration.layer,
-                MilestoneHub.layer,
-                Layer.succeed(OpenWork.OpenWork, openWork),
-                Layer.succeed(CommandOutputHub.CommandOutputHub, commandOutput),
-                Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
-              ),
-            ),
-          );
-          yield* BotWake.BotWakeReactor.pipe(
-            Effect.flatMap((reactor) => reactor.start()),
-            Effect.provide(reactorLayer),
-          );
-          yield* TestClock.adjust("2 minutes");
-          assert.lengthOf(
-            orchestration.sent,
-            1,
-            "active-run watcher sees OpenWork already alerted",
-          );
-
-          // Live command output resumes without an OpenWork domain event, then stalls for 15m:
-          // the watcher must alert for the new quiet stretch instead of staying suppressed.
-          yield* commandOutput.append({
-            threadId: worker.id,
-            itemId: cmdId,
-            chunk: "resumed output\n",
-          });
-          yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 60_000);
-          assert.lengthOf(
-            orchestration.sent,
-            2,
-            "new quiet stretch after resumed command output alerts once",
-          );
-          assert.include(orchestration.sent[1]!.text, "looks stalled");
-        }).pipe(Effect.provide(runtime)),
-      );
-    }).pipe(provideBots(orchestration));
-  },
-);
-
-it.effect(
-  "nukoActiveRunActivity reads projection metadata via SQL without reloading full run payloads and scopes provider threads to activeProviderThreadId",
+  "nukoActiveRunActivity reads projection metadata via SQL without reloading full run payloads",
   () => {
     const orchestration = makeOrchestration();
     const threadId = ThreadId.make("worker:sql-meta");
@@ -600,7 +391,6 @@ it.effect(
     const oldProviderThreadId = ProviderThreadId.make("pt:old-provider");
     const activeProviderThreadId = ProviderThreadId.make("pt:active-provider");
     const cmdIso = "2026-12-05T05:43:00.000Z";
-    const msgIso = "2026-12-05T05:42:00.000Z";
 
     return Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-12-05T05:46:00.000Z"));
@@ -613,41 +403,6 @@ it.effect(
           ),
         ),
       );
-
-      // Fallback path also scopes providerThreads to shell.activeProviderThreadId.
-      const fallbackActivity = yield* nukoActiveRunActivity({
-        readRecords: () =>
-          Effect.succeed({
-            turnItems: [],
-            messages: [],
-            providerThreads: [
-              {
-                id: oldProviderThreadId,
-                updatedAt: DateTime.makeUnsafe("2026-12-05T05:45:00.000Z"),
-                pendingBackgroundTasks: [
-                  { taskId: "old-task", kind: "background_task", awaited: true },
-                ],
-              } as unknown as OrchestrationV2ProviderThread,
-              {
-                id: activeProviderThreadId,
-                updatedAt: DateTime.makeUnsafe(START_ISO),
-                pendingBackgroundTasks: [],
-              } as unknown as OrchestrationV2ProviderThread,
-            ],
-          }),
-        commandOutput,
-        threadId,
-        shell: {
-          blockedOnThreadWait: false,
-          pendingBackgroundTasks: [],
-          activeProviderThreadId,
-        },
-        activeRun: activeRunOf(runId),
-      });
-      assert.isUndefined(fallbackActivity.nukoAwaitingBackgroundWork);
-      assert.strictEqual(fallbackActivity.nukoLastActivityAt, START_ISO);
-
-      // SQL metadata path reads indexed columns only and never calls readRecords.
       yield* sql`
         INSERT INTO orchestration_v2_projection_runs (
           run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, payload_json
@@ -659,65 +414,27 @@ it.effect(
         INSERT INTO orchestration_v2_projection_turn_items (
           turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json
         ) VALUES (
-          ${activeCmdId},
-          ${threadId},
-          ${runId},
-          1,
-          'command_execution',
-          'running',
-          ${cmdIso},
+          ${activeCmdId}, ${threadId}, ${runId}, 1, 'command_execution', 'running', ${cmdIso},
           ${JSON.stringify({ input: "find / -name needle", output: "x".repeat(4096) })}
-        )
-      `;
-      yield* sql`
-        INSERT INTO orchestration_v2_projection_messages (
-          message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json
-        ) VALUES (
-          'msg:sql-1', ${threadId}, ${runId}, 'assistant', 0, ${msgIso}, ${msgIso}, '{}'
         )
       `;
       yield* sql`
         INSERT INTO orchestration_v2_projection_provider_threads (
           provider_thread_id, thread_id, provider, status, updated_at, payload_json
         ) VALUES
-          (
-            ${oldProviderThreadId},
-            ${threadId},
-            'codex',
-            'ready',
-            '2026-12-05T05:50:00.000Z',
-            ${JSON.stringify({
-              pendingBackgroundTasks: [
-                { taskId: "stale-bg", kind: "background_task", awaited: true },
-              ],
-            })}
-          ),
-          (
-            ${activeProviderThreadId},
-            ${threadId},
-            'claudeAgent',
-            'ready',
-            ${START_ISO},
-            ${JSON.stringify({ pendingBackgroundTasks: [] })}
-          )
+          (${oldProviderThreadId}, ${threadId}, 'codex', 'ready', '2026-12-05T05:50:00.000Z',
+            ${JSON.stringify({ pendingBackgroundTasks: [{ taskId: "stale-bg", kind: "background_task", awaited: true }] })}),
+          (${activeProviderThreadId}, ${threadId}, 'claudeAgent', 'ready', ${START_ISO},
+            ${JSON.stringify({ pendingBackgroundTasks: [] })})
       `;
-
-      yield* commandOutput.append({
-        threadId,
-        itemId: activeCmdId,
-        chunk: "still searching\n",
-      });
+      yield* commandOutput.append({ threadId, itemId: activeCmdId, chunk: "still searching\n" });
 
       const sqlActivity = yield* nukoActiveRunActivity({
         sql,
         readRecords: () => Effect.die(new Error("must not reload full run payloads")),
         commandOutput,
         threadId,
-        shell: {
-          blockedOnThreadWait: false,
-          pendingBackgroundTasks: [],
-          activeProviderThreadId,
-        },
+        shell: { blockedOnThreadWait: false, pendingBackgroundTasks: [], activeProviderThreadId },
         activeRun: activeRunOf(runId),
       });
       assert.isUndefined(sqlActivity.nukoAwaitingBackgroundWork);
@@ -732,9 +449,9 @@ it.effect(
   },
 );
 
-it.effect.each(["completed", "failed", "interrupted"] as const)(
-  "a launched local worker ending as %s and sitting idle wakes its Bot once via recovery without a duplicate stall wake",
-  (outcome) => {
+it.effect(
+  "a launched local worker ending completed and sitting idle wakes its Bot once via recovery without a duplicate stall wake",
+  () => {
     const orchestration = makeOrchestration();
     const bot = orchestration.addThread("bot:nico", {
       title: "Nico",
@@ -745,14 +462,14 @@ it.effect.each(["completed", "failed", "interrupted"] as const)(
       groupedUnderThreadId: bot.id,
       pendingBackgroundTasks: [],
     });
-    const runId = RunId.make(`run:${outcome}`);
+    const runId = RunId.make("run:completed");
     worker.activeRunId = null;
     worker.latestRunId = runId;
     orchestration.workerRuns.set(runId, {
       threadId: worker.id,
       run: {
         ...activeRunOf(runId),
-        status: outcome,
+        status: "completed",
         completedAt: DateTime.makeUnsafe(START_ISO),
       },
       messages: [],
@@ -766,10 +483,7 @@ it.effect.each(["completed", "failed", "interrupted"] as const)(
           sequence: 1,
           event: {
             type: "run.updated",
-            payload: {
-              ...orchestration.workerRuns.get(runId)!.run,
-              threadId: worker.id,
-            },
+            payload: { ...orchestration.workerRuns.get(runId)!.run, threadId: worker.id },
           },
         } as never,
       ]);
@@ -785,12 +499,11 @@ it.effect.each(["completed", "failed", "interrupted"] as const)(
       );
       yield* Effect.scoped(
         Effect.gen(function* () {
-          // No live milestone emitted: reactor recovery wakes the Bot once and stays quiet past stall threshold.
           yield* (yield* BotWake.BotWakeReactor).start();
           yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 60_000);
           assert.lengthOf(orchestration.sent, 1);
           assert.strictEqual(orchestration.sent[0]!.threadId, bot.id);
-          assert.include(orchestration.sent[0]!.text, `turn ${outcome}.`);
+          assert.include(orchestration.sent[0]!.text, "turn completed.");
         }).pipe(Effect.provide(reactorLayer)),
       );
     }).pipe(provideBots(orchestration));

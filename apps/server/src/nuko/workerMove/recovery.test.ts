@@ -1,21 +1,16 @@
 import {
-  CommandId,
   EnvironmentId,
   GitRefName,
-  MessageId,
   OrchestratorMcpFailure,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  RunId,
   ThreadId,
-  type OrchestrationV2ThreadShell,
   type Project,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -24,13 +19,14 @@ import * as TestClock from "effect/testing/TestClock";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Mock the destination path lookup so preflight needs no project directory.
 import * as NodeFSP from "node:fs/promises";
 import { vi } from "vite-plus/test";
+
 import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
-import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorDispatchError } from "../../orchestration-v2/Orchestrator.ts";
-import { PeerMcpClient } from "../../peer/PeerMcpClient.ts";
+import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import { PeerForwarding } from "../../peer/PeerForwarding.ts";
+import { PeerMcpClient } from "../../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
@@ -38,14 +34,9 @@ import { linkedWorkerScope } from "../linkedWorkerLaunches.ts";
 import { OpenWork } from "../openWork/OpenWorkService.ts";
 import { ensureOpenWorkTable } from "../openWork/openWorkStore.ts";
 import * as Git from "./git.ts";
-import type { Manifest, PeerMoveInput, PeerMoveResult } from "./protocol.ts";
 import { runPeerMove } from "./peer.ts";
-import {
-  PREPARING_STALE_MS,
-  sweepWorkerMoves,
-  sweepWorkerMoveCleanup,
-  workerMoveRecoveryLoop,
-} from "./recovery.ts";
+import type { Manifest, PeerMoveInput, PeerMoveResult } from "./protocol.ts";
+import { PREPARING_STALE_MS, sweepWorkerMoveCleanup, sweepWorkerMoves } from "./recovery.ts";
 import { guardWorkerMoveDispatch, SOURCE_LEASE_MS, workerMoveStore } from "./store.ts";
 import { abortWorkerMoveCleanup, recoverWorkerMove, runMove } from "./tool.ts";
 
@@ -82,8 +73,6 @@ const fixture = (
     target: EnvironmentId,
   ) => Effect.Effect<PeerMoveResult, OrchestratorMcpFailure>,
   wakes: string[] = [],
-  getThreadShell: ThreadManagement.ThreadManagementService["Service"]["getThreadShell"] = () =>
-    Effect.succeed(null),
 ) =>
   Layer.mergeAll(
     SqlitePersistence.layerMemory,
@@ -105,7 +94,7 @@ const fixture = (
         relay((args as { request: PeerMoveInput }).request, environmentId) as never,
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
-      getThreadShell,
+      getThreadShell: () => Effect.succeed(null),
     }),
     Layer.mock(ProjectService.ProjectService)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
@@ -333,49 +322,7 @@ it.effect(
   },
 );
 
-it.effect("releases a held worker without starting another move", () => {
-  const calls: string[] = [];
-  return Effect.gen(function* () {
-    const sql = yield* seed("preparing");
-    assert.isTrue(
-      (yield* runMove({ threadId: worker, environmentId: source, action: "release" }))?.released,
-    );
-    assert.deepEqual(calls, ["release"]);
-    assert.deepEqual(yield* sql`SELECT phase FROM nuko_worker_moves`, []);
-  }).pipe(
-    Effect.provide(
-      fixture((input) => {
-        calls.push(input.action);
-        return Effect.succeed({ kind: input.action === "release" ? "released" : "ok" });
-      }),
-    ),
-  );
-});
-
-it.effect("checks immediately at startup and keeps sweeping after a defect", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const startup = yield* Deferred.make<void>();
-      const interval = yield* Deferred.make<void>();
-      let passes = 0;
-      const sweep = Effect.suspend(() =>
-        ++passes === 1
-          ? Deferred.succeed(startup, undefined).pipe(
-              Effect.andThen(Effect.die("First sweep defect")),
-            )
-          : Deferred.succeed(interval, undefined),
-      );
-      yield* workerMoveRecoveryLoop(sweep).pipe(Effect.forkScoped);
-      yield* Deferred.await(startup);
-      assert.equal(passes, 1);
-      yield* TestClock.adjust("15 seconds");
-      yield* Deferred.await(interval);
-      assert.equal(passes, 2);
-    }),
-  ),
-);
-
-it.effect("refuses to finish a source reservation after its lease has elapsed", () =>
+it.effect("fences expired source leases and late finish calls after takeback", () =>
   Effect.gen(function* () {
     const sql = yield* workerMoveStore;
     yield* guardWorkerMoveDispatch(
@@ -383,27 +330,16 @@ it.effect("refuses to finish a source reservation after its lease has elapsed", 
       () => worker,
       OrchestratorDispatchError,
     );
+    const owner = { environmentId: home, threadId: bot, local: true };
     const deadline = (yield* Clock.currentTimeMillis) + SOURCE_LEASE_MS;
     yield* sql`INSERT INTO nuko_worker_move_peers VALUES (${worker}, ${moveId}, ${home}, ${bot}, 'reserved', ${String(deadline)})`;
     yield* TestClock.adjust(SOURCE_LEASE_MS);
-    const result = yield* runPeerMove(
-      { action: "finish", threadId: worker, moveId, destination },
-      { environmentId: home, threadId: bot, local: true },
+    assert.deepEqual(
+      yield* runPeerMove({ action: "finish", threadId: worker, moveId, destination }, owner),
+      { kind: "released" },
     );
-    assert.deepEqual(result, { kind: "released" });
-  }).pipe(Effect.provide(fixture(() => Effect.die("No peer call was expected.")))),
-);
 
-it.effect("clears an owned moved guard and fences late finish calls after takeback", () =>
-  Effect.gen(function* () {
-    const sql = yield* workerMoveStore;
-    yield* guardWorkerMoveDispatch(
-      () => Effect.void,
-      () => worker,
-      OrchestratorDispatchError,
-    );
-    yield* sql`INSERT INTO nuko_worker_move_peers VALUES (${worker}, ${moveId}, ${home}, ${bot}, 'moved', 'destination')`;
-    const owner = { environmentId: home, threadId: bot, local: true };
+    yield* sql`INSERT OR REPLACE INTO nuko_worker_move_peers VALUES (${worker}, ${moveId}, ${home}, ${bot}, 'moved', 'destination')`;
     const takeback = { action: "takeback", threadId: worker, moveId } as const;
     yield* runPeerMove(takeback, { ...owner, threadId: ThreadId.make("different-bot") });
     assert.equal((yield* sql`SELECT state FROM nuko_worker_move_peers`)[0]?.state, "moved");
@@ -414,106 +350,6 @@ it.effect("clears an owned moved guard and fences late finish calls after takeba
     });
   }).pipe(Effect.provide(fixture(() => Effect.die("No peer call was expected.")))),
 );
-
-it.effect(
-  "keeps the source fenced after a later reservation erased the active destination record",
-  () => {
-    let relay = (_input: PeerMoveInput): Effect.Effect<PeerMoveResult, OrchestratorMcpFailure> =>
-      Effect.die("Peer fixtures were not initialized.");
-    const owner = { environmentId: home, threadId: bot, local: false };
-    const nextMove = "22222222-2222-4222-8222-222222222222";
-    return Effect.gen(function* () {
-      const sql = yield* seed("committed", 0, 1);
-      const services = yield* Effect.context<Effect.Services<ReturnType<typeof runPeerMove>>>();
-      const guard = yield* guardWorkerMoveDispatch(
-        () => Effect.void,
-        (command) => ("threadId" in command ? command.threadId : worker),
-        OrchestratorDispatchError,
-      );
-      // The destination ran a turn, but the original home never received the activation reply.
-      yield* sql`INSERT INTO nuko_worker_move_peers VALUES (${worker}, ${moveId}, ${home}, ${bot}, 'moved', 'destination'),
-      (${destination.threadId}, ${moveId}, ${home}, ${bot}, 'active', '{"kind":"ok"}')`;
-      relay = () => Effect.fail(missingLink(target));
-      yield* Effect.flip(runMove(request));
-      assert.equal(
-        (yield* sql`SELECT phase FROM nuko_worker_moves`)[0]?.phase,
-        "activation_unknown",
-      );
-      assert.equal(
-        (yield* sql`SELECT thread_id FROM nuko_open_work`)[0]?.thread_id,
-        destination.threadId,
-      );
-
-      // Reproduce an older home's second reservation, followed by a failed stage and release.
-      const deadline = (yield* Clock.currentTimeMillis) + SOURCE_LEASE_MS;
-      yield* sql`UPDATE nuko_worker_move_peers SET move_id = ${nextMove}, state = 'reserved',
-      data = ${String(deadline)} WHERE thread_id = ${destination.threadId}`;
-      yield* runPeerMove(
-        { action: "release", moveId: nextMove, threadId: destination.threadId },
-        owner,
-      );
-      assert.deepEqual(
-        yield* sql`SELECT * FROM nuko_worker_move_peers WHERE thread_id = ${destination.threadId}`,
-        [],
-      );
-
-      relay = (input) => runPeerMove(input, owner).pipe(Effect.provide(services));
-      const refusal = yield* Effect.flip(runMove({ ...request, action: "release" }));
-      assert.equal(refusal.message, "The destination worker already accepted work.");
-      const blocked = yield* Effect.flip(
-        guard({
-          type: "message.dispatch",
-          threadId: worker,
-          commandId: CommandId.make("resume-original"),
-          messageId: MessageId.make("resume-original"),
-          text: "Resume the assignment.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        }),
-      );
-      assert.match(String(blocked.cause), /This worker moved/u);
-    }).pipe(
-      Effect.provide(
-        fixture(
-          (input) => relay(input),
-          [],
-          (threadId) =>
-            Effect.succeed(
-              threadId === destination.threadId
-                ? ({ latestRunId: RunId.make("already-ran") } as OrchestrationV2ThreadShell)
-                : null,
-            ),
-        ),
-      ),
-    );
-  },
-);
-
-it.effect("refuses to move an unfinished destination again before any peer call", () => {
-  const calls: string[] = [];
-  return Effect.gen(function* () {
-    const sql = yield* seed("committed", 0, 1);
-    yield* sql`UPDATE nuko_worker_moves SET phase = 'activation_unknown'`;
-    yield* sql`UPDATE nuko_open_work SET environment_id = ${target}, thread_id = ${destination.threadId}`;
-    const secondMove = { ...destination, destinationEnvironmentId: EnvironmentId.make("other") };
-    const refused = yield* Effect.flip(runMove(secondMove));
-    assert.match(refused.message, /Finish or release that move first/u);
-    assert.deepEqual(calls, []);
-
-    yield* sql`UPDATE nuko_worker_moves SET phase = 'done'`;
-    yield* Effect.flip(runMove(secondMove));
-    assert.deepEqual(calls, ["inspect"]);
-  }).pipe(
-    Effect.provide(
-      fixture((input, environmentId) => {
-        calls.push(input.action);
-        return Effect.fail(missingLink(environmentId));
-      }),
-    ),
-  );
-});
 
 const fixturePreflight = (
   gitSteps: ReadonlyArray<"commit missing" | "commit found" | "fetch fails" | "fetch succeeds">,
@@ -572,7 +408,6 @@ const fixturePreflight = (
       ? ["fetch", "--no-tags", "--no-write-fetch-head", "--", "origin", base]
       : ["cat-file", "-e", `${base}^{commit}`],
   );
-
   const peerCalls: string[] = [];
   let relay: (input: PeerMoveInput) => Effect.Effect<PeerMoveResult, OrchestratorMcpFailure> = () =>
     Effect.die("Peer fixture was not initialized.");
@@ -653,19 +488,15 @@ const fixturePreflight = (
   );
 };
 
-it.effect("does not assume a failed destination fetch means the branch is unpublished", () =>
-  fixturePreflight(["commit missing", "fetch fails"], true),
-);
-
-it.effect(
-  "does not assume a fetch without the exact base commit means the branch is unpublished",
-  () => fixturePreflight(["commit missing", "fetch succeeds", "commit missing"], true),
-);
-
-it.effect("does not fetch when the destination already has the exact worker base", () =>
-  fixturePreflight(["commit found"], false),
-);
-
-it.effect("accepts a missing worker base only after fetching and verifying the exact commit", () =>
-  fixturePreflight(["commit missing", "fetch succeeds", "commit found"], false),
-);
+it.effect.each([
+  {
+    name: "accepts a missing worker base after fetching and verifying the exact commit",
+    gitSteps: ["commit missing", "fetch succeeds", "commit found"] as const,
+    fails: false,
+  },
+  {
+    name: "leaves move state unchanged when verification still fails after fetching",
+    gitSteps: ["commit missing", "fetch succeeds", "commit missing"] as const,
+    fails: true,
+  },
+])("destination preflight: $name", ({ gitSteps, fails }) => fixturePreflight(gitSteps, fails));

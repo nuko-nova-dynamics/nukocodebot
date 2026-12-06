@@ -2,8 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
-  GuestMessageId,
   EventId,
+  GuestMessageId,
   MessageId,
   type MilestoneEvent,
   type ModelSelection,
@@ -87,7 +87,6 @@ const provider = (
     models: models.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
   }) as unknown as ServerProvider;
 
-/** The provider check as the registry would answer it; `signedIn` flips Claude's sign-in. */
 const registry = (state: { signedIn: boolean }) => {
   const snapshot = () => [
     provider(claude, [main.model], state.signedIn ? "authenticated" : "unauthenticated"),
@@ -150,7 +149,6 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
       });
       return (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
     });
-    /** Ends the latest run; a failure carries the error a signed-out provider leaves. */
     const end = (
       status: "failed" | "completed",
       failureClass: "provider_error" | "transport_error" = "provider_error",
@@ -219,7 +217,7 @@ const setup = (botThread: string, backupModel: ModelSelection | undefined) =>
   });
 
 it.effect(
-  "continues a signed-out Bot's failed turn once on its backup, then returns to its main model",
+  "continues a signed-out Bot's failed turn once on its backup (including pre-start failures) and returns to main",
   () =>
     Effect.gen(function* () {
       const signIn = { signedIn: false };
@@ -232,13 +230,20 @@ it.effect(
       );
       yield* send;
       const failed = yield* end("failed");
-      yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
+      // Pre-start domain event failure also triggers backup failover once.
+      const failedRun = (yield* state).runs.find((run) => run.id === failed.id)!;
+      yield* joined(
+        backupModel.onDomainEvent({
+          type: "run.updated",
+          threadId,
+          payload: failedRun,
+        } as unknown as Parameters<typeof backupModel.onDomainEvent>[0]),
+      );
 
       const retried = yield* state;
       const retry = retried.runs.at(-1)!;
       assert.lengthOf(retried.runs, 2);
       assert.equal(retry.manualContinuationOfRunId, failed.id);
-      // It continues Julio's own request, so it is still his.
       const continuation = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
         (message) => message.id === retry.userMessageId,
       );
@@ -253,11 +258,16 @@ it.effect(
         { main, reason: "signed_out" },
       );
 
-      // A settle seen again does not retry twice.
+      // Replaying settled does not retry twice; turning off backup still lets Bot return to main.
       yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
       assert.lengthOf((yield* state).runs, 2);
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make(`backup-off:${threadId}`),
+        threadId,
+        nukoBotChain: { backupModel: null },
+      });
 
-      // Still signed out: the finished backup turn leaves the Bot on its backup.
       yield* end("completed");
       yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
       assert.deepEqual((yield* state).modelSelection, backup);
@@ -269,12 +279,11 @@ it.effect(
       const recovered = yield* state;
       assert.deepEqual(recovered.modelSelection, main);
       assert.isUndefined(recovered.onBackup);
-      const after = yield* send;
-      assert.deepEqual(after.modelSelection, main);
+      assert.deepEqual((yield* send).modelSelection, main);
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("leaves a Bot without a backup, or a failed backup turn, for Julio", () =>
+it.effect("leaves a Bot without a backup, a failed backup turn, or a stopped turn for Julio", () =>
   Effect.gen(function* () {
     const signIn = { signedIn: false };
     const plain = yield* setup("thread:backup-plain", undefined);
@@ -294,7 +303,6 @@ it.effect("leaves a Bot without a backup, or a failed backup turn, for Julio", (
     yield* nico.send;
     const first = yield* nico.end("failed");
     yield* joined(forNico.onRunSettled(settled(nico.threadId, first.id, "failed")));
-    // A backup changed while its retry runs does not earn that retry a second one.
     yield* nico.orchestrator.dispatch({
       type: "thread.metadata.update",
       commandId: CommandId.make(`backup-change:${nico.threadId}`),
@@ -304,6 +312,21 @@ it.effect("leaves a Bot without a backup, or a failed backup turn, for Julio", (
     const retry = yield* nico.end("failed", "transport_error");
     yield* joined(forNico.onRunSettled(settled(nico.threadId, retry.id, "failed")));
     assert.lengthOf((yield* nico.state).runs, 2);
+
+    const stopped = yield* setup("thread:backup-stopped", backup);
+    const forStopped = yield* makeNukoBackupModel(
+      stopped.projections,
+      stopped.orchestrator.dispatch,
+    ).pipe(Effect.provide(registry(signIn)));
+    yield* stopped.send;
+    const failedStopped = yield* stopped.end("failed");
+    yield* stopped.orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make(`stop:${stopped.threadId}`),
+      threadId: stopped.threadId,
+    });
+    yield* joined(forStopped.onRunSettled(settled(stopped.threadId, failedStopped.id, "failed")));
+    assert.lengthOf((yield* stopped.state).runs, 1);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -313,7 +336,6 @@ it("runs a routine whose model is gone on its Bot's model, and says so", () => {
   const fallback = nukoRoutineModelFallback(providers, routineModel, main);
   assert.deepEqual(fallback?.modelSelection, main);
   assert.include(fallback?.note ?? "", "claude-sonnet-4-5");
-  // Signed out is not a removed model: the routine keeps its own and fails as before.
   assert.isNull(
     nukoRoutineModelFallback(
       [provider(claude, [main.model], "unauthenticated"), provider(codex, [backup.model])],
@@ -323,47 +345,6 @@ it("runs a routine whose model is gone on its Bot's model, and says so", () => {
   );
   assert.isNull(nukoRoutineModelFallback(providers, main, backup));
 });
-
-it.effect(
-  "retries a turn whose provider failed before it started, and keeps the way back when the backup setting changes",
-  () =>
-    Effect.gen(function* () {
-      const signIn = { signedIn: false };
-      const { orchestrator, projections, threadId, send, end, state } = yield* setup(
-        "thread:backup-prestart",
-        backup,
-      );
-      const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
-        Effect.provide(registry(signIn)),
-      );
-      yield* send;
-      const failed = yield* end("failed");
-      const failedRun = (yield* state).runs.find((run) => run.id === failed.id)!;
-      const retrying = yield* backupModel.onDomainEvent({
-        type: "run.updated",
-        threadId,
-        payload: failedRun,
-      } as unknown as Parameters<typeof backupModel.onDomainEvent>[0]);
-      if (retrying !== undefined) yield* Fiber.join(retrying);
-      const retried = yield* state;
-      assert.lengthOf(retried.runs, 2);
-      assert.deepEqual(retried.modelSelection, backup);
-
-      // Julio turns the backup off while the Bot is on it: it still goes back once Claude answers.
-      yield* orchestrator.dispatch({
-        type: "thread.metadata.update",
-        commandId: CommandId.make(`backup-off:${threadId}`),
-        threadId,
-        nukoBotChain: { backupModel: null },
-      });
-      const retry = yield* end("completed");
-      signIn.signedIn = true;
-      yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
-      const recovered = yield* state;
-      assert.deepEqual(recovered.modelSelection, main);
-      assert.isUndefined(recovered.onBackup);
-    }).pipe(Effect.provide(layerTest)),
-);
 
 it.effect("moves the queue on once the backup's turn finishes", () =>
   Effect.gen(function* () {
@@ -375,7 +356,6 @@ it.effect("moves the queue on once the backup's turn finishes", () =>
     const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
       Effect.provide(registry(signIn)),
     );
-    // A wake: a continuation of Julio's own message releases the queue by itself.
     yield* orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`wake:${threadId}`),
@@ -413,8 +393,6 @@ it.effect("moves the queue on once the backup's turn finishes", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-// Codex round 4 on the card rework: a card's answer started alone past a message Julio held with
-// Stop, then the backup's queue release freed that message too.
 it.effect("keeps a message Julio held when a card's answer continues on the backup", () =>
   Effect.gen(function* () {
     const { orchestrator, projections, threadId, end, state } = yield* setup(
@@ -448,7 +426,6 @@ it.effect("keeps a message Julio held when a card's answer continues on the back
       createdBy: "user",
       creationSource: "web",
     });
-    // Julio pressed Stop: the turn ends and his queued message is held.
     const events = yield* EventSink.EventSinkV2;
     const held = (yield* state).runs.find((run) => run.userMessageId === heldId)!;
     yield* events.write({
@@ -463,7 +440,6 @@ it.effect("keeps a message Julio held when a card's answer continues on the back
       ],
     });
     yield* end("completed", "provider_error", active.id);
-    // His answer on a card starts on the idle Bot by itself, past the held message.
     const answerId = nukoQuestionAnswerMessageId("question-1", 0);
     yield* orchestrator.dispatch({
       type: "message.dispatch",
@@ -489,8 +465,6 @@ it.effect("keeps a message Julio held when a card's answer continues on the back
   }).pipe(Effect.provide(layerTest)),
 );
 
-// A Codex review found the backup's queue release started another card's answer that Julio held
-// with Stop, after Send again started one card alone and its turn failed over.
 it.effect(
   "keeps another card's answer Julio held with Stop when a sent-again card fails over",
   () =>
@@ -533,7 +507,6 @@ it.effect(
         });
       const first = yield* queueAnswer("question-a");
       const second = yield* queueAnswer("question-b");
-      // Julio presses Stop on the busy turn: it records his Stop and holds both answers.
       const events = yield* EventSink.EventSinkV2;
       const now = yield* DateTime.now;
       yield* events.write({
@@ -572,7 +545,6 @@ it.effect(
         ],
       });
       yield* end("completed", "provider_error", active.id);
-      // Send again on the first card alone starts its held run; its main provider fails.
       yield* events.write({
         events: [
           {
@@ -595,40 +567,8 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("keeps another agent's message in the chat when its turn continues on the backup", () =>
-  Effect.gen(function* () {
-    const { orchestrator, projections, threadId, end, state } = yield* setup(
-      "thread:backup-agent",
-      backup,
-    );
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
-      Effect.provide(registry({ signedIn: false })),
-    );
-    const sender = ThreadId.make("thread:other-bot");
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make(`agent:${threadId}`),
-      threadId,
-      messageId: MessageId.make(`agent:${threadId}`),
-      text: "Can you check the deploy?",
-      attachments: [],
-      dispatchMode: { type: "defer_start" },
-      createdBy: "agent",
-      creationSource: "mcp",
-      senderThreadId: sender,
-    });
-    const failed = yield* end("failed");
-    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
-    const retry = (yield* state).runs.find((run) => run.manualContinuationOfRunId === failed.id)!;
-    const continuation = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
-      (message) => message.id === retry.userMessageId,
-    );
-    assert.equal(continuation?.senderThreadId, sender);
-  }).pipe(Effect.provide(layerTest)),
-);
-
-it("keeps a guest's forwarded message a guest's on the backup", () => {
-  const run = { userMessageId: "guest:1" } as unknown as OrchestrationV2Run;
+it("preserves guest and senderThreadId starter origins on backup continuations", () => {
+  const guestRun = { userMessageId: "guest:1" } as unknown as OrchestrationV2Run;
   const forwarded = {
     id: "guest:1",
     createdBy: "user",
@@ -643,90 +583,67 @@ it("keeps a guest's forwarded message a guest's on the backup", () => {
       records: [],
     },
   } as unknown as OrchestrationV2ConversationMessage;
-  const origin = nukoBackupStarterOrigin(run, [forwarded]);
-  assert.equal(origin.createdBy, "user");
-  assert.isFalse(nukoIsJulioMessage({ ...origin, context: undefined } as never));
+  const guestOrigin = nukoBackupStarterOrigin(guestRun, [forwarded]);
+  assert.equal(guestOrigin.createdBy, "user");
+  assert.isFalse(nukoIsJulioMessage({ ...guestOrigin, context: undefined } as never));
+
+  const sender = ThreadId.make("thread:other-bot");
+  const agentRun = { userMessageId: "agent:1" } as unknown as OrchestrationV2Run;
+  const agentOrigin = nukoBackupStarterOrigin(agentRun, [
+    {
+      id: "agent:1",
+      createdBy: "agent",
+      creationSource: "mcp",
+      senderThreadId: sender,
+    } as unknown as OrchestrationV2ConversationMessage,
+  ]);
+  assert.equal(agentOrigin.senderThreadId, sender);
 });
 
-it.effect("leaves a stopped turn stopped", () =>
-  Effect.gen(function* () {
-    const stopped = yield* setup("thread:backup-stopped", backup);
-    const forStopped = yield* makeNukoBackupModel(
-      stopped.projections,
-      stopped.orchestrator.dispatch,
-    ).pipe(Effect.provide(registry({ signedIn: false })));
-    yield* stopped.send;
-    const failedRun = yield* stopped.end("failed");
-    yield* stopped.orchestrator.dispatch({
-      type: "thread.stop",
-      commandId: CommandId.make(`stop:${stopped.threadId}`),
-      threadId: stopped.threadId,
-    });
-    yield* joined(forStopped.onRunSettled(settled(stopped.threadId, failedRun.id, "failed")));
-    assert.lengthOf((yield* stopped.state).runs, 1);
-  }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("does not start a backup its project turned off", () =>
-  Effect.gen(function* () {
-    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
-      "thread:backup-project-off",
-      backup,
-    );
-    const projectOff = Layer.mock(ServerSettingsService)({
-      getSettings: Effect.succeed({
-        providerInstances: {},
-        projectSettingsOverrides: {
-          [ProjectId.make("project:scratch")]: {
-            providerInstances: { [codex]: { enabled: false } },
-          },
-        },
-      } as unknown as ServerSettings),
-    });
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
-      Effect.provide(Layer.merge(registry({ signedIn: false }), projectOff)),
-    );
-    yield* send;
-    const failed = yield* end("failed");
-    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
-    assert.lengthOf((yield* state).runs, 1);
-  }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("stays on the backup while its project has the main provider turned off", () =>
+it.effect("honors project provider disable overrides for both failover and return to main", () =>
   Effect.gen(function* () {
     const signIn = { signedIn: false };
-    const project = { mainOff: false };
-    const { orchestrator, projections, threadId, send, end, state } = yield* setup(
-      "thread:backup-main-off",
-      backup,
-    );
+    const disabled = { codex: true, claude: false };
     const settingsLayer = Layer.mock(ServerSettingsService)({
       getSettings: Effect.sync(
         () =>
           ({
             providerInstances: {},
-            projectSettingsOverrides: project.mainOff
-              ? {
-                  [ProjectId.make("project:scratch")]: {
-                    providerInstances: { [claude]: { enabled: false } },
-                  },
-                }
-              : {},
+            projectSettingsOverrides: {
+              [ProjectId.make("project:scratch")]: {
+                providerInstances: {
+                  ...(disabled.codex ? { [codex]: { enabled: false } } : {}),
+                  ...(disabled.claude ? { [claude]: { enabled: false } } : {}),
+                },
+              },
+            },
           }) as unknown as ServerSettings,
       ),
     });
-    const backupModel = yield* makeNukoBackupModel(projections, orchestrator.dispatch).pipe(
+
+    const blocked = yield* setup("thread:backup-project-off", backup);
+    const forBlocked = yield* makeNukoBackupModel(
+      blocked.projections,
+      blocked.orchestrator.dispatch,
+    ).pipe(Effect.provide(Layer.merge(registry(signIn), settingsLayer)));
+    yield* blocked.send;
+    const f1 = yield* blocked.end("failed");
+    yield* joined(forBlocked.onRunSettled(settled(blocked.threadId, f1.id, "failed")));
+    assert.lengthOf((yield* blocked.state).runs, 1);
+
+    disabled.codex = false;
+    const stay = yield* setup("thread:backup-main-off", backup);
+    const forStay = yield* makeNukoBackupModel(stay.projections, stay.orchestrator.dispatch).pipe(
       Effect.provide(Layer.merge(registry(signIn), settingsLayer)),
     );
-    yield* send;
-    const failed = yield* end("failed");
-    yield* joined(backupModel.onRunSettled(settled(threadId, failed.id, "failed")));
-    assert.deepEqual((yield* state).modelSelection, backup);
-    project.mainOff = true;
+    yield* stay.send;
+    const f2 = yield* stay.end("failed");
+    yield* joined(forStay.onRunSettled(settled(stay.threadId, f2.id, "failed")));
+    assert.deepEqual((yield* stay.state).modelSelection, backup);
+    disabled.claude = true;
     signIn.signedIn = true;
-    const retry = yield* end("completed");
-    yield* joined(backupModel.onRunSettled(settled(threadId, retry.id, "completed")));
-    assert.deepEqual((yield* state).modelSelection, backup);
+    const retry = yield* stay.end("completed");
+    yield* joined(forStay.onRunSettled(settled(stay.threadId, retry.id, "completed")));
+    assert.deepEqual((yield* stay.state).modelSelection, backup);
   }).pipe(Effect.provide(layerTest)),
 );

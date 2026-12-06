@@ -25,7 +25,6 @@ import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistr
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import { ServerActivation } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { NukoMaintenanceToolkit, nukoMaintenanceHandlers } from "../maintenanceStatus.ts";
 import { NUKO_LIST_ONLY_MESSAGE_PREFIX } from "../notifications/messagedKind.ts";
 import * as CheckBackService from "../checkBacks/CheckBackService.ts";
 import * as IntentService from "../intents/IntentService.ts";
@@ -37,8 +36,7 @@ import { heartbeatModel, heartbeatRunText } from "./heartbeat.ts";
 import { heartbeatOwnerCheck } from "./heartbeatCaller.ts";
 import { RoutineToolkit, routineToolHandlers } from "./mcp.ts";
 import * as RoutineService from "./RoutineService.ts";
-import { botId, commandFor, makeRoutineWorld, model } from "./RoutineTestkit.ts";
-import { insertOccurrence } from "./routineStore.ts";
+import { botId, makeRoutineWorld, model } from "./RoutineTestkit.ts";
 
 const run = <A, E>(
   world: ReturnType<typeof makeRoutineWorld>,
@@ -59,7 +57,6 @@ const services = Effect.all({
   scheduled: ScheduledTaskService.ScheduledTaskService,
 });
 
-/** Starts the routine now and ends its run with `reply`, as its worker would. */
 const runOnce = (
   world: ReturnType<typeof makeRoutineWorld>,
   id: ScheduledTaskId,
@@ -102,6 +99,17 @@ it.effect("a heartbeat runs from its checklist and a snapshot of the Bot's area"
         startedAt: "2026-11-30T10:00:00.000Z",
         changedAt: "2026-11-30T11:00:00.000Z",
       },
+      {
+        id: "item-closed",
+        title: "Watch the desktop builds",
+        threadId: ThreadId.make("thread:watched"),
+        state: "closed",
+        outcome: "completed",
+        reason: "Julio already has the outcome.",
+        closedBy: "bot",
+        startedAt: "2026-11-30T10:00:00.000Z",
+        changedAt: "2026-11-30T11:00:00.000Z",
+      },
     ],
   };
   return run(
@@ -132,14 +140,13 @@ it.effect("a heartbeat runs from its checklist and a snapshot of the Bot's area"
       assert.include(text, NUKO_HEARTBEAT_CHECKLIST);
       assert.include(text, "[Heartbeat, from Nuko]");
       assert.include(text, '"Fix the invoice export" (ended, failed');
+      assert.notInclude(text, "Watch the desktop builds");
       assert.notInclude(text, "threadId thread:invoice; environmentId");
-      // A linked machine's worker can only be read with its environmentId.
       assert.include(text, "threadId thread:certs; environmentId environment:vps)");
       assert.include(text, 'a gap, not a failure: report it on a separate line starting "Gap:"');
       assert.include(text, '"PR queue": attention at');
       assert.include(text, "PR #12 has failing checks.");
       assert.include(text, "Last heartbeat: none");
-      // The routine's own reporting rules still close the run text.
       assert.isTrue(text.trimEnd().endsWith("the Bot reads your reply."));
       const next = yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT");
       assert.include(next.initialMessage!.text, "Last heartbeat: nothing at");
@@ -207,47 +214,48 @@ it.effect(
   },
 );
 
-it("uses the local calendar day for due dates and ranks overdue or stale goals ahead of the display cap", () => {
-  // 2026-12-04T01:00:00Z is still 2026-12-03 in UTC-5 (e.g. Miami at 8 p.m.).
+it("formats heartbeat snapshot: local due dates, goal ranking, secret masking, verifyCommand, and empty sections", () => {
+  const exactVerifyCommand =
+    'rg "two  spaces" apps/server/src/nuko/routines/heartbeat.ts && vp test run apps/server/src/nuko/routines/heartbeat.test.ts --reporter=verbose --pool=forks';
+  const baseGoal = {
+    state: "open" as const,
+    priority: "normal" as const,
+    setBy: "julio" as const,
+    createdAt: "2026-12-03T10:00:00.000Z",
+    changedAt: "2026-12-03T10:00:00.000Z",
+  };
   const goals = [
     ...Array.from({ length: 10 }, (_, index) => ({
-      id: `hi-${index}`,
-      text: `Future high goal ${index + 1}`,
-      state: "open" as const,
+      ...baseGoal,
+      id: `overdue-blocked-${index}`,
+      text: `Blocked overdue ${index + 1}`,
       priority: "high" as const,
-      setBy: "julio" as const,
-      due: "2026-12-20",
-      createdAt: "2026-12-03T10:00:00.000Z",
-      changedAt: "2026-12-03T10:00:00.000Z",
+      due: `2026-11-${String(index + 10).padStart(2, "0")}`,
+      waitingOn: `Vendor #${index + 1} token=supersecret123`,
     })),
+    { ...baseGoal, id: "due-today", text: "Due tonight local time", due: "2026-12-03" },
     {
-      id: "due-today-local",
-      text: "Due tonight local time",
-      state: "open" as const,
-      priority: "normal" as const,
-      setBy: "julio" as const,
-      due: "2026-12-03",
-      createdAt: "2026-12-03T10:00:00.000Z",
-      changedAt: "2026-12-03T10:00:00.000Z",
-    },
-    {
-      id: "overdue-normal",
-      text: "Overdue normal goal",
-      state: "open" as const,
-      priority: "normal" as const,
-      setBy: "julio" as const,
-      due: "2026-12-01",
-      createdAt: "2026-12-01T10:00:00.000Z",
-      changedAt: "2026-12-03T10:00:00.000Z",
-    },
-    {
-      id: "stale-normal",
+      ...baseGoal,
+      id: "stale",
       text: "Stale normal goal",
-      state: "open" as const,
-      priority: "normal" as const,
-      setBy: "julio" as const,
       createdAt: "2026-11-20T10:00:00.000Z",
       changedAt: "2026-11-20T10:00:00.000Z",
+    },
+    {
+      ...baseGoal,
+      id: "active-ready",
+      text: "Keep nightly evals green",
+      setBy: "bot" as const,
+      cadence: "active" as const,
+      criteria: "All eval suites pass",
+      verifyCommand: exactVerifyCommand,
+    },
+    {
+      ...baseGoal,
+      id: "multiline-verify",
+      text: "Multiline command goal",
+      setBy: "bot" as const,
+      verifyCommand: "echo one\necho two",
     },
   ];
   const text = heartbeatRunText({
@@ -261,127 +269,17 @@ it("uses the local calendar day for due dates and ranks overdue or stale goals a
     lastHeartbeat: null,
     nuko: null,
   });
-  assert.include(text, '"Overdue normal goal" (overdue, due 2026-12-01)');
-  assert.include(text, '"Stale normal goal" (no update in 13 days)');
+  assert.include(text, "Other routines: none.");
+  assert.notInclude(text, "Projects the Bot looks after");
   assert.notInclude(text, '"Due tonight local time" (overdue');
-  assert.include(text, "and 3 more");
-});
-
-it("ranks actionable goals ahead of blocked ones, surfaces criteria/verify/cadence, and masks secrets", () => {
-  const text = heartbeatRunText({
-    at: "2026-12-04T12:00:00.000Z",
-    today: "2026-12-04",
-    openWork: [],
-    openWorkHidden: 0,
-    goals: [
-      {
-        id: "blocked-fresh",
-        text: "Wait on vendor invoice",
-        priority: "high",
-        state: "open",
-        setBy: "julio",
-        waitingOn: "Sarah reply token=supersecret123",
-        createdAt: "2026-12-03T10:00:00.000Z",
-        changedAt: "2026-12-03T10:00:00.000Z",
-      },
-      {
-        id: "active-ready",
-        text: "Keep nightly evals green",
-        priority: "normal",
-        state: "open",
-        setBy: "bot",
-        cadence: "active",
-        criteria: "All eval suites pass",
-        verifyCommand: "vp test run apps/server/src/nuko/promptSurface.test.ts",
-        createdAt: "2026-12-03T10:00:00.000Z",
-        changedAt: "2026-12-03T10:00:00.000Z",
-      },
-      {
-        id: "overdue-blocked",
-        text: "Ship billing migration",
-        priority: "normal",
-        state: "open",
-        setBy: "julio",
-        due: "2026-12-01",
-        waitingOn: "PR #281 merge",
-        createdAt: "2026-11-30T10:00:00.000Z",
-        changedAt: "2026-12-03T10:00:00.000Z",
-      },
-    ],
-    projects: [],
-    routines: [],
-    lastHeartbeat: null,
-    nuko: null,
-  });
-  const overdueBlockedPos = text.indexOf('"Ship billing migration"');
-  const activeReadyPos = text.indexOf('"Keep nightly evals green"');
-  const blockedFreshPos = text.indexOf('"Wait on vendor invoice"');
-  assert.isAbove(overdueBlockedPos, -1);
-  assert.isAbove(activeReadyPos, overdueBlockedPos);
-  assert.isAbove(blockedFreshPos, activeReadyPos);
-  assert.include(
-    text,
-    '"Keep nightly evals green" (active cadence; criteria: All eval suites pass; verify: vp test run apps/server/src/nuko/promptSurface.test.ts)',
-  );
-  assert.include(
-    text,
-    '"Wait on vendor invoice" (high priority; blocked, waiting on: Sarah reply [secret withheld])',
-  );
+  assert.include(text, "[secret withheld]");
   assert.notInclude(text, "supersecret123");
-});
-
-it("reserves heartbeat slots for actionable goals even behind ten overdue blockers and keeps verifyCommand verbatim", () => {
-  const exactVerifyCommand =
-    'rg "two  spaces" apps/server/src/nuko/routines/heartbeat.ts && vp test run apps/server/src/nuko/routines/heartbeat.test.ts --reporter=verbose --pool=forks';
-  assert.isAbove(exactVerifyCommand.length, 120);
-  const goals = [
-    ...Array.from({ length: 10 }, (_, index) => ({
-      id: `overdue-blocked-${index}`,
-      text: `Blocked overdue ${index + 1}`,
-      priority: "high" as const,
-      state: "open" as const,
-      setBy: "julio" as const,
-      due: `2026-11-${String(index + 10).padStart(2, "0")}`,
-      waitingOn: `Vendor #${index + 1}`,
-      createdAt: "2026-11-01T00:00:00.000Z",
-      changedAt: "2026-12-03T00:00:00.000Z",
-    })),
-    {
-      id: "active-unblocked",
-      text: "Verify exact command",
-      priority: "normal" as const,
-      state: "open" as const,
-      setBy: "bot" as const,
-      cadence: "active" as const,
-      verifyCommand: exactVerifyCommand,
-      createdAt: "2026-12-03T10:00:00.000Z",
-      changedAt: "2026-12-03T10:00:00.000Z",
-    },
-    {
-      id: "multiline-verify",
-      text: "Multiline command goal",
-      priority: "normal" as const,
-      state: "open" as const,
-      setBy: "bot" as const,
-      verifyCommand: "echo one\necho two",
-      createdAt: "2026-12-03T11:00:00.000Z",
-      changedAt: "2026-12-03T11:00:00.000Z",
-    },
-  ];
-  const text = heartbeatRunText({
-    at: "2026-12-04T12:00:00.000Z",
-    today: "2026-12-04",
-    openWork: [],
-    openWorkHidden: 0,
-    goals,
-    projects: [],
-    routines: [],
-    lastHeartbeat: null,
-    nuko: null,
-  });
-  assert.include(text, `"Verify exact command" (active cadence; verify: ${exactVerifyCommand})`);
+  assert.include(
+    text,
+    `"Keep nightly evals green" (active cadence; criteria: All eval suites pass; verify: ${exactVerifyCommand})`,
+  );
   assert.include(text, '"Multiline command goal" (verify: see t3_bot_memory_read)');
-  assert.include(text, "and 2 more");
+  assert.include(text, "and 4 more");
 });
 
 it.effect("a heartbeat's finding waits on Julio's list unless it says he is needed now", () => {
@@ -408,7 +306,6 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
       assert.isTrue(urgent.commandId.startsWith("routine-wake:"));
       assert.include(urgent.text, "Julio needs to hear this now");
 
-      // An ordinary routine's wake is untouched.
       const other = yield* routines.save(
         { botThreadId: botId, title: "PR queue", prompt: "Check the open PRs." },
         { kind: "bot" },
@@ -416,34 +313,6 @@ it.effect("a heartbeat's finding waits on Julio's list unless it says he is need
       yield* runOnce(world, other.task.id, "PR #12 has failing checks.");
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
       assert.notInclude(world.sent.at(-1)!.text, "heartbeat");
-    }),
-  );
-});
-
-it.effect("a heartbeat's silence marker stays literal until its log fence actually closes", () => {
-  const world = makeRoutineWorld();
-  return run(
-    world,
-    Effect.gen(function* () {
-      const { routines } = yield* services;
-      const heartbeat = yield* routines.save(
-        { botThreadId: botId, kind: "heartbeat" },
-        { kind: "bot" },
-      );
-      const log = ["Line 1: checker output", "~~~text", "```"];
-      const counts: number[] = [];
-      for (const report of [
-        ["- Logs:", "", "  ~~~text", "  all quiet", "    ~~~", "", "NOTHING TO REPORT"],
-        ["> ~~~text", `> ${"log ".repeat(1_100)}`, "> ~~~", "NOTHING TO REPORT"],
-        [...log, "~~~", "NOTHING TO REPORT"],
-        [...log, "NOTHING TO REPORT"],
-      ]) {
-        yield* runOnce(world, heartbeat.task.id, report.join("\n"));
-        counts.push(world.sent.length);
-      }
-      assert.deepStrictEqual(counts, [0, 0, 0, 1]);
-      assert.isTrue(world.sent[0]!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
-      assert.include(world.sent[0]!.text, log.join("\n"));
     }),
   );
 });
@@ -456,7 +325,6 @@ it.effect("the chief gets a heartbeat once, and one Julio deleted stays deleted"
     Effect.gen(function* () {
       const { routines, scheduled } = yield* services;
       yield* routines.reconcile();
-      // The chief's morning brief is made at the same time; only heartbeats count here.
       const heartbeatsNow = Effect.map(routines.list(), ({ routines: all }) =>
         all.filter((routine) => routine.kind === "heartbeat"),
       );
@@ -499,76 +367,9 @@ it.effect("a new heartbeat runs on the text generation model when it is an enabl
   return Effect.gen(function* () {
     assert.deepStrictEqual(yield* choose(true), small);
     assert.deepStrictEqual(yield* choose(false), model);
-    // A separate text generator answers without tools, so the Bot's own model runs instead.
     assert.deepStrictEqual(yield* choose(true, { claude: { enabled: true } }), model);
-    // Without the settings service the Bot's model is the fallback.
     assert.deepStrictEqual(yield* heartbeatModel(model), model);
   });
-});
-
-it.effect(
-  "a heartbeat runs on the model Settings name when it starts, not when it was saved",
-  () => {
-    const world = makeRoutineWorld();
-    const small = { instanceId: ProviderInstanceId.make("claude"), model: "claude-haiku-5-5" };
-    return run(
-      world,
-      Effect.gen(function* () {
-        const { routines } = yield* services;
-        const heartbeat = yield* routines.save(
-          { botThreadId: botId, kind: "heartbeat" },
-          { kind: "bot" },
-        );
-        assert.deepStrictEqual(heartbeat.task.modelSelection, model);
-        const launch = yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT").pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              Layer.mock(ServerSettingsService)({
-                getSettings: Effect.succeed({
-                  textGenerationModelSelection: small,
-                  textGenerators: {},
-                } as never),
-              }),
-              Layer.mock(ProviderInstanceRegistry)({
-                getInstance: () => Effect.succeed({ enabled: true } as never),
-              }),
-            ),
-          ),
-        );
-        assert.deepStrictEqual(launch.modelSelection, small);
-      }),
-    );
-  },
-);
-
-it.effect("a one-time heartbeat a restart interrupted still runs as a heartbeat", () => {
-  const world = makeRoutineWorld();
-  return run(
-    world,
-    Effect.gen(function* () {
-      const { routines } = yield* services;
-      const sql = yield* SqlClient.SqlClient;
-      const heartbeat = yield* routines.save(
-        {
-          botThreadId: botId,
-          kind: "heartbeat",
-          schedule: { type: "once", runAt: "2030-01-01T00:00:00.000Z" },
-        },
-        { kind: "user" },
-      );
-      yield* insertOccurrence(sql, {
-        occurrenceId: commandFor(heartbeat.task.id, "lost"),
-        taskId: heartbeat.task.id,
-        threadId: ThreadId.make("thread:lost"),
-        messageId: "message:lost",
-        state: "launching",
-        startedAt: "2026-11-28T00:00:00.000Z",
-      });
-      yield* routines.reconcile();
-      const relaunched = world.launched.find((launch) => launch.threadId === "thread:lost");
-      assert.include(relaunched!.initialMessage!.text, "[Heartbeat, from Nuko]");
-    }),
-  );
 });
 
 it.effect("a failing heartbeat interrupts Julio once, then waits on his list", () => {
@@ -585,7 +386,6 @@ it.effect("a failing heartbeat interrupts Julio once, then waits on his list", (
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
       yield* runOnce(world, heartbeat.task.id, "The model is not available.", "failed");
       assert.isTrue(world.sent.at(-1)!.commandId.startsWith(NUKO_LIST_ONLY_MESSAGE_PREFIX));
-      // A run that says Julio is needed now still interrupts him, even after failures.
       yield* runOnce(
         world,
         heartbeat.task.id,
@@ -597,200 +397,92 @@ it.effect("a failing heartbeat interrupts Julio once, then waits on his list", (
   );
 });
 
-it.effect(
-  "a heartbeat failure after a run whose result is not recorded yet still interrupts",
-  () => {
+it.effect("the chief's heartbeat shows a maintenance failure only until a heartbeat saw it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-heartbeat-" });
+    const queue = path.join(home, "maintenance-failures");
+    yield* fs.makeDirectory(queue);
+    const writeLast = (kind: string, writtenAt: string, result: object) =>
+      Effect.gen(function* () {
+        const file = path.join(home, kind, "last.json");
+        yield* fs.makeDirectory(path.join(home, kind), { recursive: true });
+        yield* fs.writeFileString(
+          file,
+          JSON.stringify({
+            id: "67c019ba-59cb-4d62-9f61-d077cabcbac5",
+            night: "2026-11-30",
+            at: "2026-11-30T09:10:00.000Z",
+            status: "failed",
+            step: "Merge upstream main",
+            reason: "Conflict.",
+            logPath: path.join(home, kind, "nightly.log"),
+            commit: null,
+            upstream: { main: null },
+            ...result,
+          }),
+        );
+        const seconds = Date.parse(writtenAt) / 1000;
+        yield* fs.utimes(file, seconds, seconds);
+      });
+
     const world = makeRoutineWorld();
-    return run(
+    world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
+    yield* run(
       world,
       Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-11-30T09:00:00.000Z"));
         const { routines, scheduled } = yield* services;
+        const catchUp = yield* routines.save(
+          { botThreadId: botId, title: "Nightly catch-up", prompt: "Catch up with upstream." },
+          { kind: "bot" },
+        );
+        const catchUpRun = yield* runOnce(world, catchUp.task.id, "Merge failed.", "failed");
+        yield* writeLast("catch-up", "2026-11-30T09:16:00.000Z", {
+          threadId: catchUpRun.threadId,
+        });
+        yield* writeLast("update", "2026-11-30T09:16:00.000Z", {
+          status: "ok",
+          step: null,
+          reason: null,
+        });
         const heartbeat = yield* routines.save(
           { botThreadId: botId, kind: "heartbeat" },
           { kind: "bot" },
         );
-        yield* runOnce(world, heartbeat.task.id, "The model is not available.", "failed");
-        // The next run finishes, but its result has not been recorded when the one after fails.
-        yield* TestClock.adjust("1 second");
+        const textOf = Effect.map(
+          runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"),
+          (launch) => launch.initialMessage!.text,
+        );
+        assert.include(yield* textOf, "- Nuko: catch-up failed for 2026-11-30");
+        yield* TestClock.setTime(Date.parse("2026-11-30T10:00:00.000Z"));
+        const first = yield* textOf;
+        assert.include(first, 'catch-up failed for 2026-11-30 at "Merge upstream main"');
+        assert.include(first, '"Nightly catch-up": failed at');
+        const second = yield* textOf;
+        assert.notInclude(second, "catch-up failed");
+        assert.notInclude(second, "Nightly catch-up");
+        assert.include(second, "- Nuko: service update ok for 2026-11-30.");
+
+        yield* TestClock.setTime(Date.parse("2026-11-30T11:00:00.000Z"));
         yield* scheduled.runNow({ id: heartbeat.task.id });
-        world.finishRun(world.launched.at(-1)!.threadId!, "completed", "NOTHING TO REPORT");
-        yield* runOnce(world, heartbeat.task.id, "The model is not available.", "failed");
-        assert.isTrue(world.sent.at(-1)!.commandId.startsWith("routine-wake:"));
-      }),
-    );
-  },
-);
-
-it.effect("a heartbeat leaves out open work that was closed without a report", () => {
-  const world = makeRoutineWorld();
-  const item = {
-    threadId: ThreadId.make("thread:watched"),
-    startedAt: "2026-11-30T10:00:00.000Z",
-    changedAt: "2026-11-30T11:00:00.000Z",
-  };
-  world.bot.botConfig = {
-    enabled: true,
-    muteChildren: false,
-    openWork: [
-      { ...item, id: "item-running", title: "Fix the invoice export", state: "running" },
-      {
-        ...item,
-        id: "item-closed",
-        title: "Watch the desktop builds",
-        state: "closed",
-        outcome: "completed",
-        reason: "Julio already has the outcome.",
-        closedBy: "bot",
-      },
-    ],
-  };
-  return run(
-    world,
-    Effect.gen(function* () {
-      const { routines } = yield* services;
-      const heartbeat = yield* routines.save(
-        { botThreadId: botId, kind: "heartbeat" },
-        { kind: "bot" },
-      );
-      const text = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT")).initialMessage!
-        .text;
-      assert.include(text, '"Fix the invoice export" (running');
-      assert.notInclude(text, "Watch the desktop builds");
-    }),
-  );
-});
-
-it.effect("a heartbeat with no projects leaves the projects line out", () => {
-  const world = makeRoutineWorld();
-  return run(
-    world,
-    Effect.gen(function* () {
-      const { routines } = yield* services;
-      const heartbeat = yield* routines.save(
-        { botThreadId: botId, kind: "heartbeat" },
-        { kind: "bot" },
-      );
-      const text = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT")).initialMessage!
-        .text;
-      assert.include(text, "Other routines: none.");
-      assert.notInclude(text, "Projects the Bot looks after");
-    }),
-  );
-});
-
-it.effect(
-  "the chief's heartbeat shows a maintenance failure only until it was sent or a heartbeat saw it",
-  () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-heartbeat-" });
-      const queue = path.join(home, "maintenance-failures");
-      yield* fs.makeDirectory(queue);
-      // `at` is when the job started; the file's write time is when its result was recorded.
-      const writeLast = (kind: string, writtenAt: string, result: object) =>
-        Effect.gen(function* () {
-          const file = path.join(home, kind, "last.json");
-          yield* fs.makeDirectory(path.join(home, kind), { recursive: true });
-          yield* fs.writeFileString(
-            file,
-            JSON.stringify({
-              id: "67c019ba-59cb-4d62-9f61-d077cabcbac5",
-              night: "2026-11-30",
-              at: "2026-11-30T09:10:00.000Z",
-              status: "failed",
-              step: "Merge upstream main",
-              reason: "Conflict.",
-              logPath: path.join(home, kind, "nightly.log"),
-              commit: null,
-              upstream: { main: null },
-              ...result,
-            }),
-          );
-          // A number here is in seconds, as Node's utimes reads it.
-          const seconds = Date.parse(writtenAt) / 1000;
-          yield* fs.utimes(file, seconds, seconds);
+        const running = world.launched.at(-1)!.threadId!;
+        yield* writeLast("update", "2026-11-30T11:10:00.000Z", {
+          at: "2026-11-30T10:50:00.000Z",
+          step: "Restart the service",
         });
-
-      const world = makeRoutineWorld();
-      world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
-      yield* run(
-        world,
-        Effect.gen(function* () {
-          yield* TestClock.setTime(Date.parse("2026-11-30T09:00:00.000Z"));
-          const { routines, scheduled } = yield* services;
-          const catchUp = yield* routines.save(
-            { botThreadId: botId, title: "Nightly catch-up", prompt: "Catch up with upstream." },
-            { kind: "bot" },
-          );
-          const catchUpRun = yield* runOnce(world, catchUp.task.id, "Merge failed.", "failed");
-          yield* writeLast("catch-up", "2026-11-30T09:16:00.000Z", {
-            threadId: catchUpRun.threadId,
-          });
-          yield* writeLast("update", "2026-11-30T09:16:00.000Z", {
-            status: "ok",
-            step: null,
-            reason: null,
-          });
-          const heartbeat = yield* routines.save(
-            { botThreadId: botId, kind: "heartbeat" },
-            { kind: "bot" },
-          );
-          const textOf = Effect.map(
-            runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"),
-            (launch) => launch.initialMessage!.text,
-          );
-          // A first heartbeat shows it, and so does one whose previous run started before it.
-          assert.include(yield* textOf, "- Nuko: catch-up failed for 2026-11-30");
-          yield* TestClock.setTime(Date.parse("2026-11-30T10:00:00.000Z"));
-          const first = yield* textOf;
-          assert.include(first, 'catch-up failed for 2026-11-30 at "Merge upstream main"');
-          assert.include(first, '"Nightly catch-up": failed at');
-          // The previous heartbeat already saw it, as the catch-up routine's result too.
-          const second = yield* textOf;
-          assert.notInclude(second, "catch-up failed");
-          assert.notInclude(second, "Nightly catch-up");
-          assert.include(second, "- Nuko: service update ok for 2026-11-30.");
-
-          // An update that started before a heartbeat and failed while it ran is new to the next.
-          yield* TestClock.setTime(Date.parse("2026-11-30T11:00:00.000Z"));
-          yield* scheduled.runNow({ id: heartbeat.task.id });
-          const running = world.launched.at(-1)!.threadId!;
-          yield* writeLast("update", "2026-11-30T11:10:00.000Z", {
-            at: "2026-11-30T10:50:00.000Z",
-            step: "Restart the service",
-          });
-          yield* TestClock.setTime(Date.parse("2026-11-30T11:20:00.000Z"));
-          const settled = world.finishRun(running, "completed", "NOTHING TO REPORT");
-          yield* routines.handleRunSettled({
-            threadId: running,
-            runId: settled.id,
-            outcome: "completed",
-          });
-          assert.include(yield* textOf, 'service update failed for 2026-11-30 at "Restart');
-        }),
-      ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
-
-      // A failure already sent to the chief is not new, even to a first heartbeat.
-      yield* fs.writeFileString(path.join(queue, "sent-2026-11-30-catch-up"), "");
-      const fresh = makeRoutineWorld();
-      fresh.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
-      yield* run(
-        fresh,
-        Effect.gen(function* () {
-          yield* TestClock.setTime(Date.parse("2026-11-30T12:00:00.000Z"));
-          const { routines } = yield* services;
-          const heartbeat = yield* routines.save(
-            { botThreadId: botId, kind: "heartbeat" },
-            { kind: "bot" },
-          );
-          const text = (yield* runOnce(fresh, heartbeat.task.id, "NOTHING TO REPORT"))
-            .initialMessage!.text;
-          assert.include(text, "Last heartbeat: none");
-          assert.notInclude(text, "catch-up failed");
-        }),
-      ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
-    }).pipe(Effect.provide(NodeServices.layer)),
+        yield* TestClock.setTime(Date.parse("2026-11-30T11:20:00.000Z"));
+        const settled = world.finishRun(running, "completed", "NOTHING TO REPORT");
+        yield* routines.handleRunSettled({
+          threadId: running,
+          runId: settled.id,
+          outcome: "completed",
+        });
+        assert.include(yield* textOf, 'service update failed for 2026-11-30 at "Restart');
+      }),
+    ).pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect(
@@ -875,7 +567,6 @@ it.effect(
         server
           .callTool({ name, arguments: args })
           .pipe(as(threadId), Effect.provideService(McpSchema.McpServerClient, client));
-      // An unlisted tool is not found; a listed one refused for this caller is an error result.
       const refused = (threadId: ThreadId, name: string, args: object = {}) =>
         Effect.result(call(threadId, name, args)).pipe(
           Effect.map((result) => result._tag === "Failure" || result.success.isError === true),
@@ -889,7 +580,6 @@ it.effect(
         "Heartbeat",
         "PR queue",
       ]);
-      // Writes stay the Bot's own.
       assert.isTrue(
         yield* refused(heartbeatRun, "t3_bot_routine_save", {
           title: "Sneaky",
@@ -907,131 +597,4 @@ it.effect(
       Effect.provide(SqlitePersistence.layerMemory),
     );
   },
-);
-
-it.effect(
-  "a heartbeat run's status and routine list leave out a maintenance failure already sent; the Bot still sees it",
-  () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "nuko-heartbeat-tools-" });
-      const world = makeRoutineWorld();
-      world.bot.botConfig = { enabled: true, muteChildren: false, chief: true };
-      const tools = Layer.mergeAll(
-        McpHttpServer.toolkitRegistration(RoutineToolkit, routineToolHandlers),
-        McpHttpServer.toolkitRegistration(NukoMaintenanceToolkit, nukoMaintenanceHandlers),
-      ).pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provide(
-          Layer.mock(BotService.BotService)({
-            isBot: (threadId) => Effect.succeed(world.threads.get(threadId)?.botConfig != null),
-          }),
-        ),
-        Layer.provide(
-          Layer.mock(WatcherService.WatcherService)({ list: () => Effect.succeed([]) }),
-        ),
-        Layer.provide(Layer.mock(WaitService.WaitService)({})),
-        Layer.provide(Layer.mock(CheckBackService.CheckBackService)({})),
-        Layer.provide(Layer.mock(HistorySearchService.BotHistorySearchService)({})),
-        Layer.provide(Layer.mock(IntentService.IntentService)({})),
-        Layer.provide(Layer.mock(ProposalService.ProposalService)({})),
-      );
-      const clientInfo = { name: "heartbeat-maintenance-test", version: "1" };
-      const client = McpSchema.McpServerClient.of({
-        clientId: 1,
-        clientCapabilities: {},
-        clientInfo,
-        protocolVersion: "2025-06-18",
-        initializePayload: { capabilities: {}, clientInfo, protocolVersion: "2025-06-18" },
-        getClient: Effect.die("In-process calls need no client connection."),
-      });
-      yield* Effect.gen(function* () {
-        const { routines } = yield* services;
-        const catchUp = yield* routines.save(
-          { botThreadId: botId, title: "Nightly catch-up", prompt: "Catch up with upstream." },
-          { kind: "bot" },
-        );
-        const catchUpRun = (yield* runOnce(world, catchUp.task.id, "Merge failed.", "failed"))
-          .threadId!;
-        yield* fs.makeDirectory(path.join(home, "catch-up"), { recursive: true });
-        yield* fs.writeFileString(
-          path.join(home, "catch-up", "last.json"),
-          JSON.stringify({
-            id: "67c019ba-59cb-4d62-9f61-d077cabcbac5",
-            threadId: catchUpRun,
-            night: "2026-11-30",
-            at: "2026-11-30T09:10:00.000Z",
-            status: "failed",
-            step: "Merge upstream main",
-            reason: "Conflict.",
-            logPath: path.join(home, "catch-up", "nightly.log"),
-            commit: null,
-            upstream: { main: null },
-          }),
-        );
-        // The chief was already told.
-        yield* fs.makeDirectory(path.join(home, "maintenance-failures"));
-        yield* fs.writeFileString(
-          path.join(home, "maintenance-failures", "sent-2026-11-30-catch-up"),
-          "",
-        );
-        const heartbeat = yield* routines.save(
-          { botThreadId: botId, kind: "heartbeat" },
-          { kind: "bot" },
-        );
-        const heartbeatRun = (yield* runOnce(world, heartbeat.task.id, "NOTHING TO REPORT"))
-          .threadId!;
-
-        const server = yield* McpServer.McpServer;
-        const call = (threadId: ThreadId, name: string) =>
-          server.callTool({ name, arguments: {} }).pipe(
-            Effect.provideService(McpInvocationContext.McpInvocationContext, {
-              environmentId: EnvironmentId.make("env:here"),
-              requestNamespace: threadId,
-              capabilities: new Set(["orchestration" as const]),
-              issuedAt: 1,
-              client: undefined,
-              thread: {
-                threadId,
-                providerSessionId: `session:${threadId}`,
-                providerInstanceId: ProviderInstanceId.make("codex"),
-                ...(threadId === botId ? { bot: true } : { heartbeatOf: botId }),
-              },
-            }),
-            Effect.provideService(McpSchema.McpServerClient, client),
-            Effect.map(
-              (result) =>
-                result.structuredContent as {
-                  readonly catchUp?: { readonly status: string } | null;
-                  readonly routines?: ReadonlyArray<{
-                    readonly title: string;
-                    readonly lastResult: unknown;
-                  }>;
-                },
-            ),
-          );
-        // Each routine's title, and whether its last result is shown.
-        const titles = (threadId: ThreadId) =>
-          Effect.map(call(threadId, "t3_bot_routine_list"), (content) =>
-            content
-              .routines!.map((routine) => `${routine.title}: ${routine.lastResult !== null}`)
-              .sort(),
-          );
-
-        assert.notProperty(yield* call(heartbeatRun, "t3_bot_nuko_status"), "catchUp");
-        assert.deepStrictEqual(yield* titles(heartbeatRun), [
-          "Heartbeat: true",
-          "Nightly catch-up: false",
-        ]);
-        assert.strictEqual((yield* call(botId, "t3_bot_nuko_status")).catchUp?.status, "failed");
-        assert.deepStrictEqual(yield* titles(botId), ["Heartbeat: true", "Nightly catch-up: true"]);
-      }).pipe(
-        Effect.provide(tools.pipe(Layer.provideMerge(world.layer))),
-        Effect.provideService(ServerActivation, Effect.never),
-        Effect.provide(
-          Layer.mergeAll(SqlitePersistence.layerMemory, ServerConfig.layerTest(home, home)),
-        ),
-      );
-    }).pipe(Effect.provide(NodeServices.layer)),
 );

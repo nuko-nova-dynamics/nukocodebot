@@ -21,6 +21,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import { NukoRestartPause, readRestartPause } from "./restartPause.ts";
+import { nukoUpdateOutcome, planNukoStart } from "./serverUpdate.ts";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -125,3 +126,54 @@ it.effect("a routine run due while an update waits to restart starts once the wa
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(dependencies))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it("validates server update outcomes and target commit planning", () => {
+  const id = "nuko-00000000-0000-4000-8000-000000000001";
+  const installed = "a".repeat(40);
+  const target = "b".repeat(40);
+  const moved = "c".repeat(40);
+  const ok = {
+    status: "ok",
+    commit: target,
+    reason: null,
+    step: null,
+    at: "2026-12-02T05:00:00.000Z",
+  } as const;
+  expect(nukoUpdateOutcome(id, target, installed, ok)).toBeUndefined();
+  expect(nukoUpdateOutcome(id, target, target, ok)).toMatchObject({ id, status: "committed" });
+  expect(
+    nukoUpdateOutcome(id, target, moved, ok, Date.parse("2026-12-02T05:30:00Z")),
+  ).toMatchObject({
+    status: "committed",
+  });
+  expect(
+    nukoUpdateOutcome(id, target, installed, {
+      status: "skipped",
+      commit: target,
+      reason: "A thread is running.",
+      step: "Check idle",
+    }),
+  ).toMatchObject({ status: "skipped", reason: "Update skipped. A thread is running." });
+  expect(
+    nukoUpdateOutcome(id, target, installed, {
+      status: "failed",
+      commit: null,
+      reason: "Refused.",
+      step: null,
+    }),
+  ).toMatchObject({ status: "failed", reason: "Refused." });
+
+  expect(planNukoStart("0.1.21", installed, installed, installed)).toEqual({ kind: "current" });
+  expect(planNukoStart("0.1.21", installed, target, target)).toEqual({
+    kind: "start",
+    commit: target,
+  });
+  expect(planNukoStart(target, installed, target, moved)).toEqual({ kind: "start", commit: moved });
+  expect(planNukoStart("0.1.21", installed, target, undefined)).toEqual({ kind: "unreachable" });
+  expect(planNukoStart("latest", installed, target, target)).toEqual({ kind: "refuse" });
+  expect(planNukoStart("d".repeat(40), installed, target, moved)).toEqual({ kind: "refuse" });
+  expect(planNukoStart("0.1.22-nightly.3", installed, target, target)).toEqual({
+    kind: "start",
+    commit: target,
+  });
+});

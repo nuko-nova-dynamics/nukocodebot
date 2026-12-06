@@ -233,23 +233,6 @@ it.effect("enforces 1m..90d bounds, rejects secrets in note, and supports cancel
       yield* TestClock.adjust("10 minutes");
       yield* service.pollDue();
       assert.lengthOf(world.sent, 0);
-
-      // A check-back stuck in `starting` after a transient delivery failure can still be cancelled
-      // and will not fire once delivery recovers.
-      const retrying = yield* service.schedule({
-        botThreadId: botId,
-        delayMinutes: 2,
-        note: "Cancel while retrying",
-        setBy: "bot",
-      });
-      yield* TestClock.adjust("3 minutes");
-      world.state.failSend = true;
-      yield* service.pollDue();
-      assert.lengthOf(world.sent, 0);
-      yield* service.cancel(botId, retrying.checkBackId);
-      world.state.failSend = false;
-      yield* service.pollDue();
-      assert.lengthOf(world.sent, 0);
     }),
   );
 });

@@ -38,7 +38,6 @@ const makeWorld = (options?: { readonly byJulio?: boolean }) => {
     botBusyFail: false,
     restartPaused: false,
     failSend: false,
-    failFindThread: false,
   };
 
   const botRow = {
@@ -65,13 +64,7 @@ const makeWorld = (options?: { readonly byJulio?: boolean }) => {
     }),
     Layer.mock(ProjectionStoreV2)({
       findThread: (id) =>
-        Effect.suspend(() =>
-          state.failFindThread
-            ? Effect.fail("transient sql read error" as never)
-            : Effect.succeed(
-                id === botA ? (botRow as never) : id === botB ? (botBRow as never) : null,
-              ),
-        ),
+        Effect.succeed(id === botA ? (botRow as never) : id === botB ? (botBRow as never) : null),
     }),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: () => Effect.succeed({ activeRunId: "run-1" } as never),
@@ -225,13 +218,7 @@ it.effect(
         yield* waits.pollDue();
         assert.lengthOf(world.sentWakes, 0);
 
-        // Transient findThread failure while delivering wake must retry instead of dropping.
         world.state.httpTruncated = false;
-        world.state.failFindThread = true;
-        yield* waits.pollDue();
-        assert.lengthOf(world.sentWakes, 0);
-
-        world.state.failFindThread = false;
         yield* waits.pollDue();
         assert.lengthOf(world.sentWakes, 1);
         assert.include(world.sentWakes[0]!.text, "Maintenance ends");

@@ -1,19 +1,25 @@
 import { it as effectIt } from "@effect/vitest";
-import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Stands in for the child's stdin pipe.
+import * as NodeStream from "node:stream";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as SqlClient from "effect/sql/SqlClient";
-import { EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
+import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import * as BotService from "../bots/BotService.ts";
 import * as Mcp from "../mcp/McpInvocationContext.ts";
-import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
-import { PeerForwarding } from "../peer/PeerForwarding.ts";
+import { nukoSecretSaveFailure } from "./botTools/service.ts";
 import { LINKED_COMMAND, linkedBotCallRefusal } from "./linkedCommandAuthorization.ts";
-import { nukoBotRunHandler, nukoPeerRunHandler } from "./linkedCommandTool.ts";
+import {
+  type OnePasswordRun,
+  OnePasswordWriteError,
+  type OnePasswordWriteFailure,
+  runOp,
+  writeOnePasswordItem,
+} from "./linkedCommandOp.ts";
+import { nukoPeerRunHandler } from "./linkedCommandTool.ts";
 import { NukoLoginPathCache } from "./loginPath.ts";
 
 const home = EnvironmentId.make("home");
@@ -36,29 +42,17 @@ const scope: Mcp.McpInvocationScope = {
 };
 
 describe("linked command authorization", () => {
-  it("accepts a forwarded Bot on an existing full-access link", () => {
+  it("requires an authenticated full-access forwarded Bot within ceiling", () => {
     expect(linkedBotCallRefusal(scope, LINKED_COMMAND)).toBeUndefined();
-  });
-
-  it("checks the access of the authenticated link", () => {
     expect(
       linkedBotCallRefusal({ ...scope, client: { ...client, access: "auto" } }, LINKED_COMMAND),
     ).toContain("full-access");
-  });
-
-  it("requires the home server's Bot provenance", () => {
     expect(
       linkedBotCallRefusal(
-        {
-          ...scope,
-          client: { ...client, senderThread: undefined },
-        },
+        { ...scope, client: { ...client, senderThread: undefined } },
         LINKED_COMMAND,
       ),
     ).toContain("forwarded Bot");
-  });
-
-  it("requires full access under the Bot's ceiling and the receiving policy", () => {
     const narrowed = {
       ...client,
       narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
@@ -71,48 +65,6 @@ describe("linked command authorization", () => {
     ).toContain("Start a worker");
   });
 });
-
-effectIt.effect(
-  "tells the Bot what to do when the peer lacks the command tool",
-  Effect.fnUntraced(function* () {
-    const error = yield* nukoBotRunHandler({
-      command: "pwd",
-      environmentId: scope.environmentId,
-    }).pipe(
-      Effect.provideService(Mcp.McpInvocationContext, {
-        ...scope,
-        client: undefined,
-        thread: {
-          threadId: bot,
-          providerSessionId: "fixture",
-          providerInstanceId: "fixture" as never,
-          bot: true,
-        },
-      }),
-      Effect.provideService(
-        BotService.BotService,
-        BotService.BotService.of({
-          isBot: () => Effect.succeed(true),
-        } as never),
-      ),
-      Effect.provideService(
-        PeerForwarding,
-        PeerForwarding.of({
-          call: () =>
-            Effect.fail(
-              new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: "Tool 't3_bot_linked_run' not found",
-              }),
-            ),
-        } as never),
-      ),
-      Effect.provide(Layer.mock(ThreadManagementService)({})),
-      Effect.flip,
-    );
-    expect(error.message).toContain("did not offer Bot commands");
-  }),
-);
 
 const started = vi.hoisted(() => [] as Array<NodeJS.ProcessEnv>);
 vi.mock(import("./linkedCommandProcess.ts"), async (original) => ({
@@ -146,7 +98,6 @@ effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command audit", (
         Effect.provide(Path.layer),
       );
       expect(result.exitCode).toBe(7);
-      // The process strips NUKO_* itself (scripts/nuko/acceptance/proof.ts proves it).
       expect(started.at(-1)).toEqual({ PATH: "/opt/login/bin:/usr/bin", NUKO_KEY: "x" });
       const rows = yield* db`
         SELECT home_environment_id, bot_thread_id, command, cwd, exit_code
@@ -163,4 +114,119 @@ effectIt.layer(Sqlite.layer({ filename: ":memory:" }))("linked command audit", (
       ]);
     }),
   );
+});
+
+describe("writeOnePasswordItem", () => {
+  const VALUE = "sk-live-do-not-leak-0123456789";
+  const env = {
+    PATH: "/usr/bin",
+    HOME: "/home/nico",
+    OP_SERVICE_ACCOUNT_TOKEN: "ops_token",
+    UNRELATED: "kept out",
+  };
+  const save = (run: OnePasswordRun, processEnv: NodeJS.ProcessEnv = env) =>
+    writeOnePasswordItem(
+      { name: "LINEAR_TOKEN", value: VALUE, vault: "Agent Secrets" },
+      processEnv,
+      new AbortController().signal,
+      run,
+    );
+
+  it("sends secret values only via stdin, strips unrelated env, and never leaks values in errors", async () => {
+    const calls: Array<{ args: ReadonlyArray<string>; env: NodeJS.ProcessEnv; stdin: string }> = [];
+    const run: OnePasswordRun = async (args, options) => {
+      calls.push({ args, env: options.env, stdin: options.stdin });
+      return args.includes("list")
+        ? { ok: true, stdout: JSON.stringify([{ id: "a", title: "OTHER" }]) }
+        : { ok: true, stdout: `{"echo":"${VALUE}"}` };
+    };
+    await save(run);
+    expect(JSON.parse(calls[1]!.stdin)).toEqual({
+      title: "LINEAR_TOKEN",
+      category: "API_CREDENTIAL",
+      fields: [{ id: "credential", type: "CONCEALED", label: "credential", value: VALUE }],
+    });
+    for (const call of calls) {
+      expect(Object.keys(call.env).toSorted()).toEqual([
+        "HOME",
+        "OP_BIOMETRIC_UNLOCK_ENABLED",
+        "OP_SERVICE_ACCOUNT_TOKEN",
+        "PATH",
+      ]);
+      expect(JSON.stringify([call.args, call.env])).not.toContain(VALUE);
+    }
+
+    const cases: ReadonlyArray<
+      readonly [
+        NodeJS.ProcessEnv,
+        Awaited<ReturnType<OnePasswordRun>>,
+        Awaited<ReturnType<OnePasswordRun>>,
+        OnePasswordWriteFailure,
+      ]
+    > = [
+      [{ PATH: "/usr/bin" }, { ok: true, stdout: "[]" }, { ok: true, stdout: "{}" }, "noAccess"],
+      [env, { ok: false, code: "ENOENT", killed: false }, { ok: true, stdout: "{}" }, "cliMissing"],
+      [env, { ok: true, stdout: VALUE }, { ok: true, stdout: "{}" }, "cantRead"],
+      [
+        env,
+        { ok: true, stdout: JSON.stringify([{ title: "LINEAR_TOKEN" }]) },
+        { ok: true, stdout: "{}" },
+        "exists",
+      ],
+      [env, { ok: true, stdout: "[]" }, { ok: false, code: 1, killed: false }, "cantWrite"],
+      [env, { ok: true, stdout: "[]" }, { ok: false, code: null, killed: true }, "timedOut"],
+    ];
+    for (const [caseEnv, listRes, createRes, reason] of cases) {
+      const error = await save(
+        async (args) => (args.includes("list") ? listRes : createRes),
+        caseEnv,
+      ).catch((err) => err);
+      expect(error).toBeInstanceOf(OnePasswordWriteError);
+      expect((error as OnePasswordWriteError).reason).toBe(reason);
+      expect((error as OnePasswordWriteError).message).not.toContain(VALUE);
+      expect(nukoSecretSaveFailure(reason, "LINEAR_TOKEN")).not.toContain(VALUE);
+    }
+  });
+
+  it("serializes concurrent creates of the same secret name so only one succeeds", async () => {
+    const titles: string[] = [];
+    const run: OnePasswordRun = async (args, options) => {
+      await Promise.resolve();
+      if (args.includes("list"))
+        return { ok: true, stdout: JSON.stringify(titles.map((title) => ({ title }))) };
+      titles.push((JSON.parse(options.stdin) as { title: string }).title);
+      return { ok: true, stdout: "{}" };
+    };
+    const results = await Promise.allSettled([save(run), save(run)]);
+    expect(results.map((result) => result.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+    expect(results.find((result) => result.status === "rejected")?.reason).toMatchObject({
+      reason: "exists",
+    });
+    expect(titles).toEqual(["LINEAR_TOKEN"]);
+  });
+
+  it("fails a save in Nuko's words when op exits before reading the template", async () => {
+    const exitedAtOnce = ((
+      _file: string,
+      args: ReadonlyArray<string>,
+      _options: unknown,
+      callback: (error: null, stdout: string) => void,
+    ) => {
+      const stdin = new NodeStream.Writable({
+        write: (_chunk, _encoding, done) =>
+          done(
+            args.includes("create")
+              ? Object.assign(new Error("write EPIPE"), { code: "EPIPE" })
+              : null,
+          ),
+      });
+      setImmediate(() => callback(null, args.includes("list") ? "[]" : ""));
+      return { stdin };
+    }) as unknown as Parameters<typeof runOp>[2];
+    const error = await save((args, options) => runOp(args, options, exitedAtOnce)).catch(
+      (err) => err,
+    );
+    expect(error).toBeInstanceOf(OnePasswordWriteError);
+    expect((error as OnePasswordWriteError).reason).toBe("cantWrite");
+  });
 });

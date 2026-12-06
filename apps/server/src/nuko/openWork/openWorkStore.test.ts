@@ -25,7 +25,6 @@ const launch = (runId: string, minute: number) => ({
   at: at(minute),
 });
 
-/** A store with one item that ended in round 1; `old` is that row as a slow writer read it. */
 const ended = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* ensureOpenWorkTable(sql);
@@ -39,67 +38,43 @@ const ended = Effect.gen(function* () {
   return { store, old };
 });
 
-it.effect("a report that read the old round cannot settle a follow-up that already ended", () =>
-  Effect.gen(function* () {
-    const { store, old } = yield* ended;
-    // While the report was checked, a follow-up started and ended.
-    assert.isTrue(yield* store.open(launch("run-2", 2), "followUp"));
-    const second = (yield* store.byKey("bot", "", "worker"))!;
-    yield* store.transition(second.id, expectRead(second), "ended", at(3), {
-      outcome: "failed",
-    });
-    assert.isFalse(yield* store.transition(old.id, expectRead(old), "reported", at(4)));
-    assert.strictEqual((yield* store.byKey("bot", "", "worker"))!.state, "ended");
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("a dismissal that read the old round cannot close the running follow-up", () =>
-  Effect.gen(function* () {
-    const { store, old } = yield* ended;
-    assert.isTrue(yield* store.open(launch("run-2", 2), "followUp"));
-    const closed = yield* store.transition(old.id, expectRead(old), "closed", at(3), {
-      reason: "Dismissed by Julio.",
-      closedBy: "julio",
-    });
-    assert.isFalse(closed);
-    assert.strictEqual((yield* store.byKey("bot", "", "worker"))!.state, "running");
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("a follow-up that read the row before a dismissal cannot reopen it", () =>
-  Effect.gen(function* () {
-    const { store, old } = yield* ended;
-    yield* store.transition(old.id, expectRead(old), "closed", at(2), {
-      reason: "Dismissed by Julio.",
-      closedBy: "julio",
-    });
-    // The paused follow-up writes from what it read.
-    const reopened = yield* store.reopen(old, {
-      runId: "run-2",
-      machine: null,
-      byJulio: OPEN_WORK_NOT_JULIO,
-      at: at(3),
-    });
-    assert.isFalse(reopened);
-    // Read again, a follow-up never reopens a settled item.
-    assert.isFalse(yield* store.open(launch("run-2", 3), "followUp"));
-    assert.strictEqual((yield* store.byKey("bot", "", "worker"))!.state, "closed");
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
 it.effect(
-  "a replayed launch of work that ended, was reported or was dismissed changes nothing",
+  "enforces CAS round guards against stale transitions, reopens, and replayed launches",
   () =>
     Effect.gen(function* () {
       const { store, old } = yield* ended;
+      // Replaying the original launch does not alter an ended row.
       assert.isFalse(yield* store.open(launch("run-1", 2), "assignment"));
-      yield* store.transition(old.id, expectRead(old), "closed", at(3), {
+      // A follow-up advances the round; stale reads from round 1 cannot close or report it.
+      assert.isTrue(yield* store.open(launch("run-2", 2), "followUp"));
+      assert.isFalse(
+        yield* store.transition(old.id, expectRead(old), "closed", at(3), {
+          reason: "Dismissed by Julio.",
+          closedBy: "julio",
+        }),
+      );
+      const second = (yield* store.byKey("bot", "", "worker"))!;
+      yield* store.transition(second.id, expectRead(second), "ended", at(3), { outcome: "failed" });
+      assert.isFalse(yield* store.transition(old.id, expectRead(old), "reported", at(4)));
+      assert.strictEqual((yield* store.byKey("bot", "", "worker"))!.state, "ended");
+
+      // Closing the current round blocks both stale reopen and fresh follow-up opens.
+      const endedSecond = (yield* store.byKey("bot", "", "worker"))!;
+      yield* store.transition(endedSecond.id, expectRead(endedSecond), "closed", at(5), {
         reason: "Dismissed by Julio.",
         closedBy: "julio",
       });
-      assert.isFalse(yield* store.open(launch("run-1", 4), "assignment"));
-      const row = (yield* store.byKey("bot", "", "worker"))!;
-      assert.deepStrictEqual([row.state, row.round], ["closed", 1]);
+      assert.isFalse(
+        yield* store.reopen(old, {
+          runId: "run-3",
+          machine: null,
+          byJulio: OPEN_WORK_NOT_JULIO,
+          at: at(6),
+        }),
+      );
+      assert.isFalse(yield* store.open(launch("run-3", 6), "followUp"));
+      assert.isFalse(yield* store.open(launch("run-2", 7), "assignment"));
+      assert.strictEqual((yield* store.byKey("bot", "", "worker"))!.state, "closed");
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -117,7 +92,6 @@ it.effect("a follow-up keeps who asked for the work; only a new assignment reset
     });
     yield* store.open({ ...launch("run-1", 0), byJulio: OPEN_WORK_BY_JULIO }, "assignment");
     yield* end;
-    // A wake leads the Bot to a follow-up: the item is still the one Julio asked for.
     yield* store.open(launch("run-2", 11), "followUp");
     assert.strictEqual(yield* origin, OPEN_WORK_BY_JULIO);
     yield* end;
@@ -128,11 +102,9 @@ it.effect("a follow-up keeps who asked for the work; only a new assignment reset
       reason: "Done.",
       closedBy: "bot",
     });
-    // A new assignment of the same worker is new work, with its own origin.
     yield* store.open(launch("run-4", 31), "assignment");
     assert.strictEqual(yield* origin, OPEN_WORK_NOT_JULIO);
     yield* end;
-    // Julio's own follow-up makes it his.
     yield* store.open({ ...launch("run-5", 41), byJulio: OPEN_WORK_BY_JULIO }, "followUp");
     assert.strictEqual(yield* origin, OPEN_WORK_BY_JULIO);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

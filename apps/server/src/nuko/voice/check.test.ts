@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vite-plus/test";
+import { assert, describe, expect, it } from "vite-plus/test";
 
-import { nukoDraftOfToolItem, voiceCheckRunText, VOICE_REPLIES_NEED_CLAUDE } from "./check.ts";
+import { nukoDraftOfToolItem } from "./check.ts";
+import { nukoBotVoiceAction, nukoVoiceEditProblem } from "./tool.ts";
 
 const saved = {
   exitCode: 0,
@@ -8,169 +9,109 @@ const saved = {
   stderr: "",
 };
 
-describe("nukoDraftOfToolItem", () => {
-  it("reads a draft from args, from a one-line command, and from stdin", () => {
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "mcp__behest__postmaster",
-        input: { args: ["draft", "create", "--thread", "thr_ana", "--text", "Friday works."] },
-        output: saved,
-      }),
-    ).toEqual({ thread: "thr_ana", text: "Friday works." });
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "postmaster",
-        input: { command: `draft create --thread thr_ana --text "Thanks, Ana. Friday works."` },
-        output: saved,
-      }),
-    ).toEqual({ thread: "thr_ana", text: "Thanks, Ana. Friday works." });
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "postmaster",
-        input: { args: ["draft", "create", "--text", "-"], stdin: "Line one.\nLine two." },
-        output: saved,
-      }),
-    ).toEqual({ thread: "thr_ana", text: "Line one.\nLine two." });
-  });
-
-  it("reads --text=, a behest-prefixed command and --json output", () => {
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "postmaster",
-        input: { args: ["behest", "draft", "create", "--json", "--text=Friday works."] },
-        output: {
-          exitCode: 0,
-          stdout: JSON.stringify({
-            status: "executed",
-            result: { draftId: "d_2", threadId: "thr_ben" },
-          }),
-          stderr: "",
-        },
-      }),
-    ).toEqual({ thread: "thr_ben", text: "Friday works." });
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "postmaster",
-        input: { args: ["draft", "create", "--json", "--text", "Hi"] },
-        output: {
-          exitCode: 3,
-          stdout: JSON.stringify({ status: "held", result: null }),
-          stderr: "",
-        },
-      }),
-    ).toBeNull();
-  });
-
-  it("reads the thread from Behest's result as Claude records it", () => {
-    const stdout = "Draft d_1 saved in thread thr_ana.\nSend it: behest draft send d_1\n";
-    const text = `exit code: 0 (ok)\n--- stdout\n${stdout.trimEnd()}`;
-    const input = { args: ["draft", "create", "--thread", "thr_ana", "--text", "Friday works."] };
-    for (const output of [
-      { content: text, _meta: {}, structuredContent: { exitCode: 0, stdout, stderr: "" } },
-      { content: text },
-      { content: [{ type: "text", text }] },
-      [{ type: "text", text }],
-    ]) {
-      expect(nukoDraftOfToolItem({ toolName: "mcp__behest__postmaster", input, output })).toEqual({
-        thread: "thr_ana",
-        text: "Friday works.",
-      });
-    }
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "mcp__behest__postmaster",
-        input,
-        output: { content: "exit code: 3 (held)\n--- stderr\nheld for approval" },
-      }),
-    ).toBeNull();
-    const json = JSON.stringify({
-      status: "executed",
-      result: { draftId: "d_1", threadId: "thr_ana" },
-    });
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "mcp__behest__postmaster",
-        input: { args: [...input.args, "--json"] },
-        output: { content: `exit code: 0 (ok)\n--- stdout\n${json}` },
-      }),
-    ).toEqual({ thread: "thr_ana", text: "Friday works." });
-  });
-
-  it("ignores reads, sends and other tools", () => {
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "postmaster",
-        input: { args: ["threads", "read", "thr_ana"] },
-        output: saved,
-      }),
-    ).toBeNull();
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "Bash",
-        input: { command: "draft create --text hi" },
-        output: saved,
-      }),
-    ).toBeNull();
-    expect(
-      nukoDraftOfToolItem({
-        toolName: "postmaster",
-        input: { args: ["draft", "create", "--text", "hi"] },
-        output: { exitCode: 3, stdout: "", stderr: "held for approval" },
-      }),
-    ).toBeNull();
-  });
-});
-
-describe("voiceCheckRunText", () => {
-  it("gives the run the profile and the server-read pairs, and no mail tool", () => {
-    const text = voiceCheckRunText({
-      voice: "# Julio's voice\n\n## English\n- Short and plain.",
-      replies: {
-        pairs: [
-          {
-            bot: "Nico",
-            thread: "thr_ana",
-            draftAt: "2026-12-01T10:00:00.000Z",
-            draft: "Dear Ana,\nThank you.",
-            sent: "Ana, thanks!",
-          },
-        ],
-        skipped: { unsent: 2, unchanged: 1, ambiguous: 0 },
-        gap: null,
-      },
-    });
-    expect(text).toContain(
-      "- Nico, draft at 2026-12-01T10:00:00.000Z, thread thr_ana\n  Draft:\n    Dear Ana,\n    Thank you.\n  Julio sent:\n    Ana, thanks!",
-    );
-    expect(text).toContain("at least two pairs");
-    expect(text).toContain("You have no mail tool and need none.");
-    expect(text).toContain("Drafts left out: 2 never sent, 1 sent unchanged.");
-    expect(text).toContain("- Short and plain.");
-  });
-
-  it("has a run with nothing to compare report the gap, not NOTHING TO REPORT", () => {
-    for (const [replies, why] of [
-      [VOICE_REPLIES_NEED_CLAUDE, "mail is read only when the voice check runs on a Claude model"],
+describe("voice check and privacy guards", () => {
+  it("extracts saved Behest drafts across args, command, stdin, JSON, and Claude output shapes, and ignores non-drafts/held", () => {
+    const claudeText = `exit code: 0 (ok)\n--- stdout\n${saved.stdout}`;
+    const cases: ReadonlyArray<
+      readonly [Parameters<typeof nukoDraftOfToolItem>[0], { thread: string; text: string } | null]
+    > = [
       [
         {
-          pairs: [],
-          skipped: { unsent: 0, unchanged: 0, ambiguous: 0 },
-          gap: "Behest could not be read.",
+          toolName: "mcp__behest__postmaster",
+          input: { args: ["draft", "create", "--thread", "thr_ana", "--text", "Friday works."] },
+          output: saved,
         },
-        "Behest could not be read",
+        { thread: "thr_ana", text: "Friday works." },
       ],
-    ] as const) {
-      const text = voiceCheckRunText({ voice: "- Short.", replies });
-      expect(text).toContain(`Gap: the voice check did not run this week (${why}`);
-      expect(text).not.toContain("NOTHING TO REPORT");
-      expect(text).not.toContain("- Short.");
+      [
+        {
+          toolName: "postmaster",
+          input: { command: `draft create --thread thr_ana --text "Thanks, Ana."` },
+          output: saved,
+        },
+        { thread: "thr_ana", text: "Thanks, Ana." },
+      ],
+      [
+        {
+          toolName: "postmaster",
+          input: { args: ["draft", "create", "--text", "-"], stdin: "Line one.\nLine two." },
+          output: saved,
+        },
+        { thread: "thr_ana", text: "Line one.\nLine two." },
+      ],
+      [
+        {
+          toolName: "postmaster",
+          input: { args: ["behest", "draft", "create", "--json", "--text=Friday works."] },
+          output: {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              status: "executed",
+              result: { draftId: "d_2", threadId: "thr_ben" },
+            }),
+            stderr: "",
+          },
+        },
+        { thread: "thr_ben", text: "Friday works." },
+      ],
+      [
+        {
+          toolName: "mcp__behest__postmaster",
+          input: { args: ["draft", "create", "--thread", "thr_ana", "--text", "Friday works."] },
+          output: { content: [{ type: "text", text: claudeText }] },
+        },
+        { thread: "thr_ana", text: "Friday works." },
+      ],
+      [
+        {
+          toolName: "postmaster",
+          input: { args: ["draft", "create", "--text", "hi"] },
+          output: { exitCode: 3, stdout: "", stderr: "held for approval" },
+        },
+        null,
+      ],
+      [
+        {
+          toolName: "postmaster",
+          input: { args: ["threads", "read", "thr_ana"] },
+          output: saved,
+        },
+        null,
+      ],
+      [
+        {
+          toolName: "Bash",
+          input: { command: "draft create --text hi" },
+          output: saved,
+        },
+        null,
+      ],
+    ];
+    for (const [item, expected] of cases) {
+      expect(nukoDraftOfToolItem(item)).toEqual(expected);
     }
-    // No drafts this week is not a gap: nothing to report.
-    const quiet = voiceCheckRunText({
-      voice: "- Short.",
-      replies: { pairs: [], skipped: { unsent: 0, unchanged: 0, ambiguous: 0 }, gap: null },
-    });
-    expect(quiet).toContain("Pairs this week: none.");
-    expect(quiet).toContain("NOTHING TO REPORT");
+  });
+
+  it("keeps PII, links, long quotes, and oversized lists out of voice profile edits", () => {
+    assert.isNull(
+      nukoVoiceEditProblem(['- No sign-off. Start with the answer, e.g. "Friday works."']),
+    );
+    assert.include(
+      nukoVoiceEditProblem(["- Write to ana@ruiz.test first."]) ?? "",
+      "email addresses",
+    );
+    assert.include(nukoVoiceEditProblem(["- Call 305 555 0199 back."]) ?? "", "phone numbers");
+    assert.include(nukoVoiceEditProblem(["- See https://example.com/thread."]) ?? "", "links");
+    assert.include(
+      nukoVoiceEditProblem([
+        `- e.g. "${"Thanks for the call, here is everything we talked about ".repeat(3)}"`,
+      ]) ?? "",
+      "Keep",
+    );
+    assert.include(
+      nukoVoiceEditProblem(Array.from({ length: 7 }, (_, i) => `- Rule ${i}.`)) ?? "",
+      "at most",
+    );
+    assert.strictEqual(typeof nukoBotVoiceAction, "function");
   });
 });

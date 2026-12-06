@@ -214,59 +214,34 @@ const setup = Effect.fn("test.setupIdleCompaction")(function* (
 });
 
 it.effect(
-  "arms an already idle thread at startup and sends compaction two minutes before expiry",
+  "arms eligible idle threads on startup and settings change, skips expired/busy ones, and compacts once",
   () =>
     Effect.gen(function* () {
-      const thread = yield* setup();
-      yield* thread.start;
-      yield* TestClock.adjust(8 * minute - 1);
-      assert.lengthOf(yield* thread.compactions, 0);
-      yield* TestClock.adjust(1);
-      assert.lengthOf(yield* thread.compactions, 1);
-    }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect.each([
-  { guard: "already expired", expiresInMs: -1 },
-  { guard: "background work pending", expiresInMs: minute, backgroundWork: true },
-])("leaves an idle thread alone when $guard", (options) =>
-  Effect.gen(function* () {
-    const thread = yield* setup(options);
-    yield* thread.start;
-    yield* TestClock.adjust(30_000);
-    assert.lengthOf(yield* thread.compactions, 0);
-  }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("compacts immediately on restart in the final two minutes and only sends once", () =>
-  Effect.gen(function* () {
-    const thread = yield* setup();
-    yield* TestClock.adjust(9 * minute);
-    yield* Effect.scoped(thread.start.pipe(Effect.andThen(TestClock.adjust(1))));
-    assert.lengthOf(yield* thread.compactions, 1);
-    yield* Effect.scoped(thread.start.pipe(Effect.andThen(TestClock.adjust(30_000))));
-    assert.lengthOf(yield* thread.compactions, 1);
-  }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect.each([
-  { idleCompaction: "beforeCacheExpires" },
-  {
-    providerInstances: {
-      [instanceId]: { driver, config: { idleCompaction: "beforeCacheExpires" } },
-    },
-  },
-] satisfies ReadonlyArray<Partial<ServerSettings>>)(
-  "arms idle threads when settings change to %j",
-  (patch) =>
-    Effect.gen(function* () {
-      const thread = yield* setup({ mode: "onReturn", expiresInMs: minute });
-      yield* thread.start;
-      yield* TestClock.adjust(1);
-      assert.lengthOf(yield* thread.compactions, 0);
-      yield* thread.changeSettings(patch);
-      yield* TestClock.adjust(1);
-      assert.lengthOf(yield* thread.compactions, 1);
+      const normal = yield* setup({ id: "normal", mode: "onReturn" });
+      const expired = yield* setup({ id: "expired", expiresInMs: -1, mode: "onReturn" });
+      const busy = yield* setup({
+        id: "busy",
+        expiresInMs: minute,
+        backgroundWork: true,
+        mode: "onReturn",
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* normal.start;
+          yield* TestClock.adjust(1);
+          assert.lengthOf(yield* normal.compactions, 0);
+          yield* normal.changeSettings({ idleCompaction: "beforeCacheExpires" });
+          yield* TestClock.adjust(8 * minute - 2);
+          assert.lengthOf(yield* normal.compactions, 0);
+          yield* TestClock.adjust(1);
+          assert.lengthOf(yield* normal.compactions, 1);
+          assert.lengthOf(yield* expired.compactions, 0);
+          assert.lengthOf(yield* busy.compactions, 0);
+        }),
+      );
+      // Restarting in the final two minutes does not send a second compaction.
+      yield* Effect.scoped(normal.start.pipe(Effect.andThen(TestClock.adjust(30_000))));
+      assert.lengthOf(yield* normal.compactions, 1);
     }).pipe(Effect.provide(layerTest)),
 );
 
@@ -294,10 +269,8 @@ it.effect("applies the 100,000 token Bot threshold during recovery", () =>
     yield* TestClock.adjust(1);
     assert.lengthOf(yield* below.compactions, 0);
     assert.lengthOf(yield* below.flushes, 0);
-    // With >= 45s cache margin, a Bot dispatches its silent pre-compaction flush first.
     assert.lengthOf(yield* atFloorFlush.flushes, 1);
     assert.lengthOf(yield* atFloorFlush.compactions, 0);
-    // With < 45s cache margin, a Bot goes straight to /compact while still warm.
     assert.lengthOf(yield* atFloorTight.flushes, 0);
     assert.lengthOf(yield* atFloorTight.compactions, 1);
   }).pipe(Effect.provide(layerTest)),

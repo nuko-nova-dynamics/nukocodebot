@@ -22,14 +22,28 @@ NodeFS.mkdirSync(loginBin);
 NodeFS.writeFileSync(NodePath.join(loginBin, "agent-browser"), "#!/bin/sh\necho found\n", {
   mode: 0o755,
 });
-// A login shell whose profile adds a folder to PATH, as Julio's does; the server never read it.
+NodeFS.writeFileSync(
+  NodePath.join(loginBin, "op"),
+  `#!/bin/sh
+[ "$*" = "--cache=false read --no-newline op://Vault/Item/field" ] || exit 2
+[ "$OP_SERVICE_ACCOUNT_TOKEN" = fixture-account ] && [ -z "$NUKO_MEMORY_KEY" ] || exit 3
+printf '%s' 'login-path secret'
+`,
+  { mode: 0o755 },
+);
 const shell = NodePath.join(root, "sh");
 NodeFS.writeFileSync(
   shell,
   `#!/bin/sh\nPATH="${loginBin}:$PATH"; export PATH; exec /bin/sh -c "$2"\n`,
   { mode: 0o755 },
 );
-const environment = { HOME: root, SHELL: shell, PATH: "/usr/bin:/bin", NUKO_MEMORY_KEY: "x" };
+const environment = {
+  HOME: root,
+  SHELL: shell,
+  PATH: "/usr/bin:/bin",
+  NUKO_MEMORY_KEY: "x",
+  OP_SERVICE_ACCOUNT_TOKEN: "fixture-account",
+};
 
 const bot: Mcp.McpInvocationScope = {
   environmentId: EnvironmentId.make("home"),
@@ -45,16 +59,9 @@ const bot: Mcp.McpInvocationScope = {
   },
 };
 
-const onThisMachine = <A, E>(effect: Effect.Effect<A, E>) =>
-  effect.pipe(
-    Effect.provideService(HostProcess.Environment, environment),
-    Effect.provideService(HostProcess.Platform, "linux"),
-    Effect.provideService(HostProcess.HomeDirectory, root),
-  );
-
-// Real processes: the login shell and the command, so the wall clock (it.live) is theirs.
-it.live("a command and the machine probe find a tool only the login shell's PATH has", () =>
-  onThisMachine(
+it.live(
+  "resolves tools, machine probe, and 1Password op from the login shell PATH while stripping NUKO_*",
+  () =>
     Effect.gen(function* () {
       const path = yield* nukoLoginPath();
       expect(path.split(":")[0]).toBe(loginBin);
@@ -82,30 +89,11 @@ it.live("a command and the machine probe find a tool only the login shell's PATH
         name: "agent-browser",
         path: NodePath.join(loginBin, "agent-browser"),
       });
-    }),
-  ),
-);
-
-// A stand-in for the 1Password CLI that answers only with the token and no other server variable.
-NodeFS.writeFileSync(
-  NodePath.join(loginBin, "op"),
-  `#!/bin/sh
-[ "$*" = "--cache=false read --no-newline op://Vault/Item/field" ] || exit 2
-[ "$OP_SERVICE_ACCOUNT_TOKEN" = fixture-account ] && [ -z "$NUKO_MEMORY_KEY" ] || exit 3
-printf '%s' 'login-path secret'
-`,
-  { mode: 0o755 },
-);
-
-it.live("1Password's op is found when only the login shell's PATH has it", () =>
-  Effect.gen(function* () {
-    const secrets = yield* resolveLinkedCommandSecrets({ DEMO_LOGIN: "op://Vault/Item/field" });
-    expect(Redacted.value(secrets)).toEqual({ DEMO_LOGIN: "login-path secret" });
-  }).pipe(
-    Effect.provideService(HostProcess.Environment, {
-      ...environment,
-      OP_SERVICE_ACCOUNT_TOKEN: "fixture-account",
-    }),
-    Effect.provideService(HostProcess.Platform, "linux"),
-  ),
+      const secrets = yield* resolveLinkedCommandSecrets({ DEMO_LOGIN: "op://Vault/Item/field" });
+      expect(Redacted.value(secrets)).toEqual({ DEMO_LOGIN: "login-path secret" });
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, environment),
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.HomeDirectory, root),
+    ),
 );

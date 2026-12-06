@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { type ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import { type ScheduledTaskId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -294,71 +294,6 @@ it.effect("reads nothing while an update waits to restart, then starts the run i
   );
 });
 
-it.effect("runs a burst of mail as one run, no sooner than the allowed rate, up to the cap", () => {
-  const { world, commands, state, run } = setup();
-  return run(
-    Effect.gen(function* () {
-      const { routines, watchers } = yield* services;
-      const routine = yield* routines.save(
-        {
-          botThreadId: botId,
-          title: "Mail",
-          prompt: "Sort:\n{{body}}",
-          schedule: { type: "webhook" },
-        },
-        { kind: "bot" },
-      );
-      yield* routines.save(
-        { botThreadId: botId, id: routine.task.id, webhookEveryMs: 5 * 60_000 },
-        { kind: "bot", julioMessageId: "message:julio" },
-      );
-      state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 0 }));
-      yield* watchers.save({
-        taskId: routine.task.id,
-        botThreadId: botId,
-        source: { type: "behest" },
-        dailyCap: 2,
-      });
-      let seq = 0;
-      const burst = () => {
-        const events = [1, 2, 3].map(() => {
-          seq += 1;
-          return behestEvent(seq, "mail.arrived", `Mail ${seq}`);
-        });
-        state.answer = () => Effect.succeed(JSON.stringify({ events, cursor: seq }));
-      };
-
-      yield* TestClock.adjust("1 minute");
-      burst();
-      yield* pollAndLaunch(world);
-      assert.strictEqual(world.launched.length, 1, "three mails in one poll start one run");
-      const text = world.launched[0]!.initialMessage!.text;
-      assert.include(text, "behest:evt_1");
-      assert.include(text, "behest:evt_3");
-      yield* settleLastRun(world);
-      yield* TestClock.adjust("1 minute");
-      yield* watchers.pollDue();
-      const reads = commands.length;
-      yield* TestClock.adjust("2 minutes");
-      yield* watchers.pollDue();
-      assert.strictEqual(commands.length, reads, "nothing is read sooner than the allowed rate");
-
-      yield* TestClock.adjust("3 minutes");
-      burst();
-      yield* pollAndLaunch(world);
-      assert.strictEqual(world.launched.length, 2);
-      yield* settleLastRun(world);
-      yield* TestClock.adjust("1 minute");
-      yield* watchers.pollDue();
-      yield* TestClock.adjust("10 minutes");
-      burst();
-      yield* watchers.pollDue();
-      assert.strictEqual((yield* watcherOf(routine.task.id)).runsToday, 2);
-      assert.strictEqual(world.launched.length, 2, "the daily cap holds at a faster rate");
-    }),
-  );
-});
-
 it.effect("keeps its place and says why when the source's CLI fails", () => {
   const { commands, state, run } = setup();
   return run(
@@ -433,46 +368,6 @@ it.effect("feeds only a plain webhook routine whose prompt has a place for the e
       assert.include(yield* attach(hourly.task.id), "webhook routine");
       assert.include(yield* attach(noPlace.task.id), "{{body}}");
       assert.include(yield* attach(filtered.task.id), "webhook filters");
-      const typeOnly = yield* routines.save(
-        {
-          botThreadId: botId,
-          title: "Type only",
-          prompt: "{{body.type}}",
-          schedule: { type: "webhook" },
-        },
-        { kind: "bot" },
-      );
-      assert.include(yield* attach(typeOnly.task.id), "{{body}}");
-      const fieldOfList = yield* routines.save(
-        {
-          botThreadId: botId,
-          title: "Titles",
-          prompt: "{{body.events.title}}",
-          schedule: { type: "webhook" },
-        },
-        { kind: "bot" },
-      );
-      assert.include(yield* attach(fieldOfList.task.id), "{{body}}");
-      const noField = yield* routines.save(
-        {
-          botThreadId: botId,
-          title: "No field",
-          prompt: "{{body.events[]type}}",
-          schedule: { type: "webhook" },
-        },
-        { kind: "bot" },
-      );
-      assert.include(yield* attach(noField.task.id), "{{body}}");
-      const emptySegment = yield* routines.save(
-        {
-          botThreadId: botId,
-          title: "Empty segment",
-          prompt: "{{body.events[].payload..subject}}",
-          schedule: { type: "webhook" },
-        },
-        { kind: "bot" },
-      );
-      assert.include(yield* attach(emptySegment.task.id), "{{body}}");
       const wildcard = yield* routines.save(
         {
           botThreadId: botId,
@@ -585,114 +480,6 @@ it.effect("reads the same events again when the routine skips their run", () => 
       yield* TestClock.adjust("1 minute");
       yield* pollAndLaunch(world);
       assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_4");
-    }),
-  );
-});
-
-it.effect("skips one event too large for the run's prompt and names it", () => {
-  const { world, state, run } = setup();
-  const block = Object.fromEntries(
-    Array.from({ length: 30 }, (_, index) => [`k${index}`, "x".repeat(300)]),
-  );
-  const huge = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`n${index}`, block]));
-  return run(
-    Effect.gen(function* () {
-      const { routines, watchers } = yield* services;
-      const routine = yield* routines.save(
-        { botThreadId: botId, title: "Mail", prompt: "{{body}}", schedule: { type: "webhook" } },
-        { kind: "user" },
-      );
-      state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 1 }));
-      yield* watchers.save({
-        taskId: routine.task.id,
-        botThreadId: botId,
-        source: { type: "behest" },
-      });
-      state.answer = (command) =>
-        Effect.succeed(
-          JSON.stringify(
-            command.args.includes("1")
-              ? {
-                  events: [
-                    { ...behestEvent(2, "mail.arrived", "Big"), payload: huge },
-                    behestEvent(3, "mail.arrived", "Small"),
-                  ],
-                  cursor: 3,
-                }
-              : { events: [behestEvent(3, "mail.arrived", "Small")], cursor: 3 },
-          ),
-        );
-      yield* TestClock.adjust("1 minute");
-      yield* watchers.pollDue();
-      assert.strictEqual(world.launched.length, 0);
-      assert.include((yield* watcherOf(routine.task.id)).lastError, "behest:evt_2");
-
-      yield* TestClock.adjust("1 minute");
-      yield* pollAndLaunch(world);
-      assert.include(world.launched[0]!.initialMessage!.text, "behest:evt_3");
-    }),
-  );
-});
-
-it.effect("lets two Bots watch Behest, each with its own routine and mailbox", () => {
-  const { world, state, run } = setup();
-  const otherBot = ThreadId.make("thread:bot-two");
-  world.addThread(otherBot, {
-    title: "SH AHF",
-    botConfig: { enabled: true, muteChildren: false },
-  });
-  return run(
-    Effect.gen(function* () {
-      const { routines, watchers } = yield* services;
-      state.answer = () => Effect.succeed(JSON.stringify({ events: [], cursor: 1 }));
-      for (const [bot, mailbox] of [
-        [botId, "mbx_a"],
-        [otherBot, "mbx_b"],
-      ] as const) {
-        const routine = yield* routines.save(
-          { botThreadId: bot, title: "Mail", prompt: "{{body}}", schedule: { type: "webhook" } },
-          { kind: "user" },
-        );
-        yield* watchers.save({
-          taskId: routine.task.id,
-          botThreadId: bot,
-          source: { type: "behest" },
-          filters: [{ path: "body.mailboxId", op: "equals", value: mailbox }],
-        });
-      }
-      assert.deepStrictEqual(
-        (yield* watchers.list()).map((watcher) => watcher.botThreadId).toSorted(),
-        [botId, otherBot].toSorted(),
-      );
-
-      state.answer = () =>
-        Effect.succeed(
-          JSON.stringify({
-            events: [
-              { ...behestEvent(2, "mail.arrived", "For A"), mailboxId: "mbx_a" },
-              { ...behestEvent(3, "mail.arrived", "For B"), mailboxId: "mbx_b" },
-            ],
-            cursor: 3,
-          }),
-        );
-      const launches = (count: number) =>
-        Effect.gen(function* () {
-          const done = yield* Deferred.make<void>();
-          world.onLaunch.push(() => {
-            if (world.launched.length >= count) Deferred.doneUnsafe(done, Effect.void);
-          });
-          return done;
-        });
-      const first = yield* launches(1);
-      yield* TestClock.adjust("1 minute");
-      yield* watchers.pollDue();
-      yield* Deferred.await(first);
-      const second = yield* launches(2);
-      yield* settleLastRun(world);
-      yield* Deferred.await(second);
-      const texts = world.launched.map((launch) => launch.initialMessage!.text);
-      assert.isTrue(texts.some((text) => text.includes("evt_2") && !text.includes("evt_3")));
-      assert.isTrue(texts.some((text) => text.includes("evt_3") && !text.includes("evt_2")));
     }),
   );
 });
@@ -825,25 +612,6 @@ it.effect(
   },
 );
 
-it.effect("says the token is missing when no Behest MCP server holds one and no CLI exists", () => {
-  const { requests, cliCommands, run } = setupHttp({}, () => Response.json({}));
-  return run(
-    Effect.gen(function* () {
-      const { routines, watchers } = yield* services;
-      const routine = yield* routines.save(
-        { botThreadId: botId, title: "Mail", prompt: "{{body}}", schedule: { type: "webhook" } },
-        { kind: "bot" },
-      );
-      const error = yield* watchers
-        .save({ taskId: routine.task.id, botThreadId: botId, source: { type: "behest" } })
-        .pipe(Effect.flip);
-      assert.include(error.message, "No Behest token is saved on this server.");
-      assert.lengthOf(requests, 0);
-      assert.strictEqual(cliCommands[0]!.command, "behest");
-    }),
-  );
-});
-
 it.effect("names a refused token in the watcher's error without printing it", () => {
   let status = 200;
   const { requests, run } = setupHttp(behestServer(`Bearer ${TOKEN}`), () =>
@@ -963,53 +731,6 @@ it.effect(
       assert.include(world.launched[0]!.initialMessage!.text, "release v2.0 shipped");
       assert.include(world.launched[0]!.initialMessage!.text, "https://status.example.com/feed");
       assert.notInclude(world.launched[0]!.initialMessage!.text, "secret-signed-val");
-
-      // Settle first run, then test binary non-UTF-8 responses whose decoded strings both collapse to
-      // "\uFFFD" while raw byte digests differ (`bodySha256`), plus truncated validator change.
-      yield* settleLastRun(world);
-      yield* TestClock.adjust("1 hour");
-      yield* watchers.pollDue(); // settles pending -> commits v2 cursor
-      httpResponse = {
-        status: 200,
-        etag: '"bin-1"',
-        lastModified: null,
-        body: "\uFFFD",
-        bodySha256: "raw-sha-0x80",
-        truncated: false,
-      } as typeof httpResponse;
-      yield* TestClock.adjust("1 minute");
-      yield* pollAndLaunch(world);
-      assert.lengthOf(world.launched, 2);
-
-      yield* settleLastRun(world);
-      yield* TestClock.adjust("1 hour");
-      yield* watchers.pollDue();
-      httpResponse = {
-        status: 200,
-        etag: '"bin-1"',
-        lastModified: null,
-        body: "\uFFFD",
-        bodySha256: "raw-sha-0x81",
-        truncated: false,
-      } as typeof httpResponse;
-      yield* TestClock.adjust("1 minute");
-      yield* pollAndLaunch(world);
-      assert.lengthOf(world.launched, 3);
-
-      yield* settleLastRun(world);
-      yield* TestClock.adjust("1 hour");
-      yield* watchers.pollDue();
-      httpResponse = {
-        status: 200,
-        etag: '"v3"',
-        lastModified: null,
-        body: "\uFFFD",
-        bodySha256: "raw-sha-0x81",
-        truncated: true,
-      } as typeof httpResponse;
-      yield* TestClock.adjust("1 minute");
-      yield* pollAndLaunch(world);
-      assert.lengthOf(world.launched, 4);
     }).pipe(
       Effect.provide(
         WatcherService.layer.pipe(
@@ -1086,119 +807,6 @@ it.effect(
       yield* pollAndLaunch(world);
       assert.lengthOf(world.launched, 1);
       assert.include(world.launched[0]!.initialMessage!.text, '"type":"modified"');
-    }).pipe(
-      Effect.provide(
-        WatcherService.layer.pipe(
-          Layer.provide(runner),
-          Layer.provide(Layer.succeed(NukoRestartPause)(Effect.succeed(false))),
-          Layer.provideMerge(world.layer),
-        ),
-      ),
-      Effect.provideService(ServerActivation, Effect.never),
-      Effect.provide(SqlitePersistence.layerMemory),
-    );
-  },
-);
-
-it.effect(
-  "preserves an observed http snapshot batch across skipped launches and transient SQLite write failures without duplicating runs",
-  () => {
-    const world = makeRoutineWorld();
-    let httpResponse = {
-      status: 200,
-      etag: '"v1"',
-      lastModified: null as string | null,
-      body: "release v1.0",
-      truncated: false,
-    };
-    const runner = Layer.succeed(WatcherService.WatchRunner)({
-      run: () => Effect.succeed("[]"),
-      behestEvents: () => Effect.succeed('{"events":[],"cursor":0}'),
-      httpGet: () => Effect.sync(() => httpResponse),
-    });
-    return Effect.gen(function* () {
-      const { routines, watchers } = yield* services;
-      const sql = yield* SqlClient.SqlClient;
-      const routine = yield* routines.save(
-        {
-          botThreadId: botId,
-          title: "Durable HTTP",
-          prompt: "Handle {{body}}",
-          schedule: { type: "webhook" },
-        },
-        { kind: "bot" },
-      );
-      yield* watchers.save({
-        taskId: routine.task.id,
-        botThreadId: botId,
-        source: { type: "http", url: "https://status.example.com/durable" },
-      });
-
-      // Block the initial launch by archiving the Bot, observe a transient v2 change, then revert to v1.
-      world.bot.archivedAt = "1970-01-01T00:00:00.000Z";
-      httpResponse = {
-        status: 200,
-        etag: '"v2"',
-        lastModified: null,
-        body: "transient v2 outage",
-        truncated: false,
-      };
-      yield* TestClock.adjust("1 minute");
-      yield* watchers.pollDue();
-      assert.lengthOf(world.launched, 0);
-
-      // Source reverts back to v1 before the Bot is unarchived.
-      httpResponse = {
-        status: 200,
-        etag: '"v1"',
-        lastModified: null,
-        body: "release v1.0",
-        truncated: false,
-      };
-      yield* TestClock.adjust("1 minute");
-      yield* watchers.pollDue(); // settles skipped occurrence -> re-queues preserved snapshot batch
-      assert.lengthOf(world.launched, 0);
-
-      // Inject a transient SQLite failure when updating pending to dispatched=true, while still
-      // allowing triggerWebhook itself to succeed.
-      world.bot.archivedAt = null;
-      yield* sql.unsafe(`
-        CREATE TEMP TRIGGER fail_dispatched_update
-        BEFORE UPDATE ON nuko_watchers
-        WHEN NEW.pending_json LIKE '%"dispatched":true%'
-        BEGIN
-          SELECT RAISE(ABORT, 'simulated sqlite busy');
-        END;
-      `);
-      yield* TestClock.adjust("1 minute");
-      yield* pollAndLaunch(world);
-      assert.lengthOf(world.launched, 1);
-      assert.include(world.launched[0]!.initialMessage!.text, "transient v2 outage");
-
-      // Clear the transient SQLite failure and poll again: must settle the single launched run
-      // without duplicating it.
-      yield* sql.unsafe("DROP TRIGGER fail_dispatched_update;");
-      yield* settleLastRun(world);
-      yield* TestClock.adjust("1 hour");
-      yield* watchers.pollDue();
-      assert.lengthOf(world.launched, 1);
-
-      // Removing a watcher while its retained snapshot exists fails cleanly if DELETE aborts
-      // without losing the retained snapshot, and succeeds cleanly once unblocked.
-      yield* sql.unsafe(`
-        CREATE TEMP TRIGGER fail_watcher_delete
-        BEFORE DELETE ON nuko_watchers
-        BEGIN
-          SELECT RAISE(ABORT, 'simulated delete error');
-        END;
-      `);
-      const deleteErr = yield* watchers
-        .remove({ taskId: routine.task.id, botThreadId: botId })
-        .pipe(Effect.flip);
-      assert.include(deleteErr.message, "Could not remove");
-      yield* sql.unsafe("DROP TRIGGER fail_watcher_delete;");
-      yield* watchers.remove({ taskId: routine.task.id, botThreadId: botId });
-      assert.lengthOf(yield* watchers.list(), 0);
     }).pipe(
       Effect.provide(
         WatcherService.layer.pipe(

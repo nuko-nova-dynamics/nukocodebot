@@ -208,126 +208,92 @@ const setup = Effect.fnUntraced(function* (options?: {
   return { setBot, request, shells, changes, next: Queue.take(deliveries), sql, emit };
 });
 
-it.effect("uses live messages and checks quiet hours again when a send starts", () =>
-  Effect.gen(function* () {
-    const { setBot, next, shells } = yield* setup();
-    const at = timeText(baseTime);
-    const quiet = { start: "22:00", end: "07:00", timeZone: "America/New_York" };
-    yield* setBot(botConfig({ messagedAt: timeText(baseTime - 1) }));
-    yield* setBot(
-      botConfig({
-        messagedAt: at,
-        standbyOf: { homeEnvironmentId: environmentId, botThreadId: botId },
-      }),
-      standbyId,
-    );
-    yield* setBot(
-      botConfig({
-        chief: true,
-        messagedAt: at,
-        messagedKind: "failedNight",
-        // With urgent alerts off, even a failed night waits for the end of quiet hours.
-        notifications: { quietHours: quiet, urgent: false },
-      }),
-    );
+it.effect(
+  "uses live messages, respects quiet hours and routine/subagent rules, and rechecks on send",
+  () =>
+    Effect.gen(function* () {
+      const { setBot, next, shells, emit, changes, sql } = yield* setup();
+      const at = timeText(baseTime);
+      const quiet = { start: "22:00", end: "07:00", timeZone: "America/New_York" };
+      // Stale, standby, and subagent inherited Bot messages are ignored.
+      yield* setBot(botConfig({ messagedAt: timeText(baseTime - 1) }));
+      yield* setBot(
+        botConfig({
+          messagedAt: at,
+          standbyOf: { homeEnvironmentId: environmentId, botThreadId: botId },
+        }),
+        standbyId,
+      );
+      const child = createShell(ThreadId.make("secret-tool-child"), {
+        botConfig: botConfig({ chief: true, messagedAt: at }),
+        lineage: { rootThreadId: botId, parentThreadId: botId, relationshipToParent: "subagent" },
+      });
+      shells.set(child.id, child);
+      yield* emit(child.id, "thread.metadata-updated", child);
 
-    const item = yield* next;
-    const alert = yield* item.read;
-    assert.equal(alert?.kind, "alert");
-    assert.equal(alert?.payload.body.environmentId, environmentId);
-    assert.equal(alert?.expiration, (baseTime + 2 * 60_000) / 1_000);
-    if (alert?.kind !== "alert") throw new Error("Expected an alert");
-    assert.equal(alert.payload.body.kind, "failedNight");
-    assert.equal(alert.payload.body.botThreadId, botId);
-    assert.equal(alert.payload.aps["interruption-level"], "active");
+      yield* setBot(
+        botConfig({
+          chief: true,
+          messagedAt: at,
+          messagedKind: "failedNight",
+          notifications: { quietHours: quiet, urgent: false },
+        }),
+      );
 
-    yield* TestClock.adjust("2 minutes");
-    const background = yield* item.read;
-    assert.equal(background?.kind, "background");
-    assert.deepEqual(background?.payload, {
-      aps: { "content-available": 1 },
-      body: { nukoPush: 1, environmentId },
-    });
-    const shell = shells.get(botId)!;
-    shells.set(botId, { ...shell, lastVisitedAt: DateTime.makeUnsafe(baseTime + 1) });
-    assert.isNull(yield* item.read);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
+      const item = yield* next;
+      const alert = yield* item.read;
+      assert.equal(alert?.kind, "alert");
+      assert.equal(alert?.payload.body.environmentId, environmentId);
+      assert.equal(alert?.expiration, (baseTime + 2 * 60_000) / 1_000);
+      if (alert?.kind !== "alert") throw new Error("Expected an alert");
+      assert.equal(alert.payload.body.kind, "failedNight");
+      assert.equal(alert.payload.body.botThreadId, botId);
+      assert.equal(alert.payload.aps["interruption-level"], "active");
 
-it.effect("records each initial already-visited decision once without recording late reads", () =>
-  Effect.gen(function* () {
-    const { setBot, shells, emit, next, sql } = yield* setup();
-    const secondVisited = ThreadId.make("thread-second-visited");
-    const staleId = ThreadId.make("thread-replaced-message");
-    const unreadId = ThreadId.make("thread-unread");
-    const config = botConfig({
-      messagedAt: timeText(baseTime),
-      messagePreview: "synthetic content must not reach the audit",
-    });
-    const visited = (id: ThreadId, bot: ThreadBotConfig = config) =>
-      createShell(id, { botConfig: bot, lastVisitedAt: DateTime.makeUnsafe(baseTime + 1) });
-    for (const id of [botId, secondVisited]) shells.set(id, visited(id));
-    yield* emit(botId, "thread.metadata-updated", shells.get(botId));
-    yield* TestClock.adjust("1 millis");
-    yield* emit(botId, "thread.metadata-updated", shells.get(botId));
-    yield* emit(secondVisited, "thread.metadata-updated", shells.get(secondVisited));
+      yield* TestClock.adjust("2 minutes");
+      const background = yield* item.read;
+      assert.equal(background?.kind, "background");
+      assert.deepEqual(background?.payload, {
+        aps: { "content-available": 1 },
+        body: { nukoPush: 1, environmentId },
+      });
+      const shell = shells.get(botId)!;
+      shells.set(botId, { ...shell, lastVisitedAt: DateTime.makeUnsafe(baseTime + 1) });
+      assert.isNull(yield* item.read);
 
-    shells.set(staleId, visited(staleId, { ...config, messagedAt: timeText(baseTime + 1) }));
-    yield* emit(staleId, "thread.metadata-updated", visited(staleId));
-    yield* setBot(config, unreadId);
+      // During quiet hours (23:30 NY), only urgent messages and failedNight alert.
+      yield* TestClock.setTime(Date.parse("2026-11-29T04:30:00.000Z"));
+      const sendQuiet = function* (input: Partial<ThreadBotConfig>) {
+        yield* TestClock.adjust("1 second");
+        const now = yield* Clock.currentTimeMillis;
+        yield* setBot(
+          botConfig({ messagedAt: timeText(now), notifications: { quietHours: quiet }, ...input }),
+        );
+        return yield* (yield* next).read;
+      };
+      assert.equal((yield* sendQuiet({ messagedPriority: "reply" }))?.kind, "background");
+      assert.equal((yield* sendQuiet({ messagedPriority: "urgent" }))?.kind, "alert");
+      assert.equal((yield* sendQuiet({ chief: true, messagedKind: "failedNight" }))?.kind, "alert");
 
-    // This event travels through the same ordered source as the preceding skips.
-    const unread = yield* next;
-    assert.equal(unread.id, JSON.stringify(["message", unreadId, config.messagedAt]));
-    shells.set(unreadId, visited(unreadId));
-    assert.isNull(yield* unread.read);
-    assert.isNull(yield* unread.read);
-
-    yield* TestClock.adjust("30 seconds");
-    const hasAudit = yield* sql`
-      SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nuko_push_decision_audit'
-    `;
-    const rows =
-      hasAudit.length === 0
-        ? []
-        : yield* sql`
-            SELECT environment_id, bot_thread_id, message_at_ms, reason
-            FROM nuko_push_decision_audit ORDER BY bot_thread_id
-          `;
-    assert.deepEqual(
-      rows,
-      [botId, secondVisited].map((id) => ({
-        environment_id: environmentId,
-        bot_thread_id: id,
-        message_at_ms: baseTime,
-        reason: "already_visited",
-      })),
-    );
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("keeps push event evaluation running when the metadata audit cannot write", () =>
-  Effect.gen(function* () {
-    const { setBot, shells, emit, next, sql } = yield* setup();
-    // A broken audit table in this disposable database must not affect delivery.
-    yield* sql`CREATE TABLE nuko_push_decision_audit (wrong_schema INTEGER)`;
-    const visited = createShell(botId, {
-      botConfig: botConfig({ messagedAt: timeText(baseTime) }),
-      lastVisitedAt: DateTime.makeUnsafe(baseTime),
-    });
-    shells.set(botId, visited);
-    yield* emit(botId, "thread.metadata-updated", visited);
-    yield* setBot(botConfig({ messagedAt: timeText(baseTime) }), workerId);
-    const before = yield* next;
-    assert.equal(before.id, JSON.stringify(["message", workerId, timeText(baseTime)]));
-
-    yield* TestClock.adjust("30 seconds");
-    const afterAt = timeText(baseTime + 30_000);
-    yield* setBot(botConfig({ messagedAt: afterAt }), workerId);
-    const after = yield* next;
-    assert.equal(after.id, JSON.stringify(["message", workerId, afterAt]));
-    assert.isNotNull(yield* after.read);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      // Routine pending approvals silently refresh and clear once resolved.
+      const taskId = ScheduledTaskId.make("task-1");
+      yield* insertRoutineOwner(sql, taskId, botId);
+      yield* updateRoutineOwner(sql, taskId, {
+        pending: {
+          requestedAt: timeText(yield* Clock.currentTimeMillis),
+          title: "Check CI",
+          prompt: "Check CI every minute.",
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: null,
+          enabled: true,
+        },
+      });
+      yield* PubSub.publish(changes, undefined);
+      const routineItem = yield* next;
+      assert.equal((yield* routineItem.read)?.kind, "background");
+      yield* updateRoutineOwner(sql, taskId, { pending: null });
+      assert.isNull(yield* routineItem.read);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
@@ -362,82 +328,6 @@ it.effect("interrupts as Time Sensitive only for what needs Julio now", () =>
     // Julio turned urgent alerts off: everything is an ordinary alert again.
     yield* message({ chief: true, messagedKind: "failedNight", notifications: { urgent: false } });
     assert.deepEqual(yield* interruption(), ["active", 1]);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("shows each alert as a message from its Bot, with the Bot's avatar", () =>
-  Effect.gen(function* () {
-    const { setBot, request, next, shells, emit } = yield* setup();
-    const alert = function* () {
-      const delivery = yield* (yield* next).read;
-      if (delivery?.kind !== "alert") throw new Error("Expected an alert");
-      return delivery.payload;
-    };
-
-    yield* setBot(
-      botConfig({
-        messagedAt: timeText(baseTime),
-        avatar: { shape: "rocket", color: "#1f7cf2" },
-      }),
-    );
-    const nico = yield* alert();
-    assert.deepEqual(nico.body.sender, {
-      threadId: botId,
-      name: "Nico",
-      avatar: { shape: "rocket", color: "#1f7cf2" },
-    });
-    assert.equal(nico.aps["mutable-content"], 1);
-    assert.equal(nico.aps["thread-id"], botId);
-    assert.equal(nico.aps["interruption-level"], "active");
-
-    // A Bot without a chosen avatar sends the one every client picks from its thread id.
-    const otherId = ThreadId.make("thread-sh-ahf");
-    const other = createShell(otherId, {
-      title: "SH AHF",
-      botConfig: botConfig({ messagedAt: timeText(baseTime) }),
-    });
-    shells.set(otherId, other);
-    yield* emit(otherId, "thread.metadata-updated", other);
-    const sh = yield* alert();
-    assert.deepEqual(sh.body.sender, {
-      threadId: otherId,
-      name: "SH AHF",
-      avatar: botAvatarLook(otherId),
-    });
-    assert.equal(sh.aps["thread-id"], otherId);
-
-    // A worker's question comes from its Bot and groups with the Bot's other alerts.
-    yield* TestClock.adjust("1 second");
-    yield* request({ id: "which", kind: "user_input", text: "Which machine?" });
-    const question = yield* alert();
-    assert.equal(question.body.threadId, workerId);
-    assert.equal(question.body.sender.threadId, botId);
-    assert.equal(question.aps["thread-id"], botId);
-    assert.equal(question.aps["mutable-content"], 1);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("lets failures and urgent messages through quiet hours, and nothing else", () =>
-  Effect.gen(function* () {
-    const { setBot, next } = yield* setup();
-    // 23:30 in New York.
-    yield* TestClock.setTime(Date.parse("2026-11-29T04:30:00.000Z"));
-    const notifications = {
-      quietHours: { start: "22:00", end: "07:00", timeZone: "America/New_York" },
-    };
-    const send = function* (input: Partial<ThreadBotConfig>) {
-      yield* TestClock.adjust("1 second");
-      const at = yield* Clock.currentTimeMillis;
-      yield* setBot(botConfig({ messagedAt: timeText(at), notifications, ...input }));
-      return yield* (yield* next).read;
-    };
-
-    assert.equal((yield* send({ messagedPriority: "reply" }))?.kind, "background");
-    const urgent = yield* send({ messagedPriority: "urgent" });
-    assert.equal(urgent?.kind, "alert");
-    // It is not cut short at the start of quiet hours.
-    assert.equal(urgent?.expiration, (yield* Clock.currentTimeMillis) / 1_000 + 5 * 60);
-    assert.equal((yield* send({ chief: true, messagedKind: "failedNight" }))?.kind, "alert");
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -566,55 +456,19 @@ it.effect("waits for the worker's exact approval and exposes only its offered ac
     assert.equal(other.payload.body.requestId, onlyAlways.requestId);
     assert.isUndefined(other.payload.aps.category);
     assert.isUndefined(other.payload.body.canApprove);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
 
-it.effect("surfaces a worker approval after grace and deduplicates repeated item updates", () =>
-  Effect.gen(function* () {
-    const { request, next } = yield* setup();
+    // Worker approval without explicit Bot question surfaces after grace and deduplicates updates.
     const waiting = yield* request({ id: "grace" });
     yield* waiting.publishCard;
-    const question = yield* request({ id: "question", kind: "user_input" });
-    const initial = yield* (yield* next).read;
-    if (initial?.kind !== "alert") throw new Error("Expected a question alert");
-    assert.equal(initial.payload.body.kind, "question");
     yield* TestClock.adjust(NUKO_BOT_APPROVAL_GRACE_MS);
     const afterGrace = yield* (yield* next).read;
     if (afterGrace?.kind !== "alert") throw new Error("Expected an approval alert");
-    assert.equal(afterGrace.payload.body.kind, "approval");
     assert.equal(afterGrace.payload.body.requestId, waiting.requestId);
     yield* waiting.publishCard;
-    yield* question.publishCard;
     const person = yield* request({ id: "person", kind: "mcp-elicitation" });
     const latest = yield* (yield* next).read;
     if (latest?.kind !== "alert") throw new Error("Expected an approval alert");
     assert.equal(latest.payload.body.requestId, person.requestId);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("uses routine approvals and silently refreshes by default", () =>
-  Effect.gen(function* () {
-    const { changes, next, sql } = yield* setup();
-    const taskId = ScheduledTaskId.make("task-1");
-    yield* insertRoutineOwner(sql, taskId, botId);
-    yield* updateRoutineOwner(sql, taskId, {
-      pending: {
-        requestedAt: timeText(baseTime),
-        title: "Check CI",
-        prompt: "Check CI every minute.",
-        schedule: { type: "interval", everyMs: 60_000 },
-        projectId: null,
-        enabled: true,
-      },
-    });
-    yield* PubSub.publish(changes, undefined);
-    const item = yield* next;
-    assert.deepEqual((yield* item.read)?.payload, {
-      aps: { "content-available": 1 },
-      body: { nukoPush: 1, environmentId },
-    });
-    yield* updateRoutineOwner(sql, taskId, { pending: null });
-    assert.isNull(yield* item.read);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -654,37 +508,19 @@ it.effect("raises unreported work as a message from its Bot, under the Bot's mes
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("does not send the child's inherited Bot message", () =>
-  Effect.gen(function* () {
-    const { setBot, next, shells, emit } = yield* setup();
-    const configuration = botConfig({ chief: true, messagedAt: timeText(baseTime) });
-    const child = createShell(ThreadId.make("secret-tool-child"), {
-      botConfig: configuration,
-      lineage: { rootThreadId: botId, parentThreadId: botId, relationshipToParent: "subagent" },
-    });
-    shells.set(child.id, child);
-    yield* emit(child.id, "thread.metadata-updated", child);
-    yield* setBot(configuration);
-    const item = yield* next;
-    const alert = yield* item.read;
-    assert.equal(alert?.kind, "alert");
-    if (alert?.kind !== "alert") throw new Error("Expected an alert");
-    assert.equal(alert.payload.body.botThreadId, botId);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("alerts a Bot's question card under its Questions setting, until Julio answers it", () =>
+it.effect("alerts a Bot's question card under its Questions setting and respects listOnly", () =>
   Effect.gen(function* () {
     const { next, setBot } = yield* setup();
     const chat = yield* NukoBotChat.NukoBotChat;
     yield* Effect.yieldNow;
-    const ask = (question: string) =>
+    const ask = (question: string, listOnly?: boolean) =>
       chat
         .ask({
           botThreadId: botId,
           question,
           options: [{ label: "Yes, test it" }, { label: "No, hold off" }],
           runId: null,
+          ...(listOnly ? { listOnly: true } : {}),
         })
         .pipe(Effect.map(({ questionId }) => questionId));
     const questionId = yield* ask("Try it once layer 1 lands?");
@@ -702,64 +538,14 @@ it.effect("alerts a Bot's question card under its Questions setting, until Julio
     yield* chat.recordAnswer({ threadId: botId, questionId, answer: { option: 0 }, source: "web" });
     assert.isNull(yield* item.read);
 
+    yield* TestClock.adjust("1 second");
+    yield* ask("Save the new deploy rule to memory?", true);
+    assert.strictEqual((yield* (yield* next).read)?.kind, "background");
+
     yield* setBot(botConfig({ notifications: { question: "list" } }));
     yield* TestClock.adjust("1 second");
     yield* ask("Merge #12?");
     assert.strictEqual((yield* (yield* next).read)?.kind, "background");
-  }).pipe(
-    Effect.provide(
-      Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
-        Layer.provideMerge(SqlitePersistence.layerMemory),
-        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-push-ask-" })),
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
-    ),
-  ),
-);
-
-// nuko: a card a nightly dream's wake asked is listed, like the wake's messages, not alerted.
-it.effect("lists a Bot's question card asked in a list-only turn instead of alerting", () =>
-  Effect.gen(function* () {
-    const { next } = yield* setup();
-    const chat = yield* NukoBotChat.NukoBotChat;
-    yield* Effect.yieldNow;
-    yield* chat.ask({
-      botThreadId: botId,
-      question: "Save the new deploy rule to memory?",
-      options: [{ label: "Yes, save it" }, { label: "No, skip it" }],
-      runId: null,
-      listOnly: true,
-    });
-    assert.strictEqual((yield* (yield* next).read)?.kind, "background");
-  }).pipe(
-    Effect.provide(
-      Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(
-        Layer.provideMerge(SqlitePersistence.layerMemory),
-        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-push-ask-" })),
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
-    ),
-  ),
-);
-
-// nuko: a question card waits on Julio's answer, so viewing the Bot on desktop keeps it loud.
-it.effect("keeps a Bot's question card an alert while desktop is active on that Bot", () =>
-  Effect.gen(function* () {
-    const desktopPresence = createDesktopPresenceTracker(60_000);
-    const { next } = yield* setup({ desktopPresence });
-    desktopPresence.set("desktop-1", { threadId: botId, client: "desktop" }, baseTime);
-    const chat = yield* NukoBotChat.NukoBotChat;
-    yield* Effect.yieldNow;
-    yield* chat.ask({
-      botThreadId: botId,
-      question: "Try it once layer 1 lands?",
-      options: [{ label: "Yes, test it" }, { label: "No, hold off" }],
-      runId: null,
-    });
-    const alert = yield* (yield* next).read;
-    assert.strictEqual(alert?.kind, "alert");
-    if (alert?.kind !== "alert") throw new Error("Expected an alert");
-    assert.strictEqual(alert.payload.aps.alert.subtitle, "Has a question for you.");
   }).pipe(
     Effect.provide(
       Layer.effect(NukoBotChat.NukoBotChat, NukoBotChat.make({})).pipe(

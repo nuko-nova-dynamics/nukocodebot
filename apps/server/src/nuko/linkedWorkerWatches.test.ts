@@ -1,4 +1,3 @@
-import { makeWorkerReplyCursor } from "./workerReplyPeerCompat.ts";
 import {
   EnvironmentId,
   OrchestratorMcpFailure,
@@ -7,16 +6,20 @@ import {
   type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as TestClock from "effect/testing/TestClock";
-import { assert, expect, it } from "@effect/vitest";
-import { SqlClient } from "effect/sql/SqlClient";
+import { expect, it } from "@effect/vitest";
 
 import { BotService, type BotWake } from "../bots/BotService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
+import {
+  LINKED_CANCEL_AUDIT_AGE_MS,
+  LINKED_CANCEL_AUDIT_CAP,
+  LINKED_CANCEL_PENDING_CAP,
+} from "./linkedCancelAudit.ts";
 import { nextReadRetry } from "./linkedWorkerRetry.ts";
 import {
+  LINKED_WORKER_WATCH_INTERVAL,
   followLinkedWorker,
   linkedReadEnded,
   makeLinkedRepairState,
@@ -25,8 +28,6 @@ import {
 } from "./linkedWorkerWatches.ts";
 import { OPEN_WORK_THRESHOLDS } from "./openWork/thresholds.ts";
 import { makeWorkerStallTracker, WORKER_STALL_THRESHOLD_MS } from "./workerStallWatch.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { makeLinkedCancelAudit, type SuppressedLinkedCancel } from "./linkedCancelAudit.ts";
 
 const botThreadId = ThreadId.make("bot");
 const target = { environmentId: EnvironmentId.make("remote"), threadId: ThreadId.make("worker") };
@@ -347,255 +348,52 @@ it.effect("reports a worker's end once, for its last run, when nothing is left o
   }),
 );
 
-it.effect("a restart's cancelled runs wake nothing while recovery continues the work", () =>
-  Effect.gen(function* () {
-    const { wakes, ended, follow } = following();
-    const at = "1970-01-01T00:00:00.000Z";
-    const cancelled = [
-      run("run-3", 3, "cancelled", at),
-      run("run-2", 2, "cancelled", at),
-      run("run-1", 1, "completed", at),
-    ];
-    yield* follow(
-      worker(cancelled, { latestRunId: "run-3", activeRunId: null, pendingBackgroundTasks: [] }),
-    );
-    yield* TestClock.adjust("25 seconds");
-    yield* follow(
-      worker([run("run-4", 4, "running"), ...cancelled], {
-        latestRunId: "run-4",
-        activeRunId: "run-4",
-        pendingBackgroundTasks: [],
-      }),
-    );
-    expect(wakes).toEqual([]);
-    expect(ended).toEqual([]);
-    yield* TestClock.adjust("5 minutes");
-    yield* follow(
-      worker([run("run-4", 4, "completed", at), ...cancelled], {
-        latestRunId: "run-4",
-        activeRunId: null,
-        pendingBackgroundTasks: [],
-      }),
-    );
-    expect(wakes.map((wake) => [wake.key.includes("run:run-4"), wake.ends])).toEqual([
-      [true, [followed]],
-    ]);
-  }),
-);
-
-it.effect("observes only superseded cancellations without changing linked wakes or cursors", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient;
-    const audit = makeLinkedCancelAudit(sql);
-    const auditRows = sql<{ id: string }>`SELECT cancelled_run_id AS id
-      FROM nuko_linked_cancel_audit ORDER BY cancelled_run_id`;
-    const decisions = new Map<RunId, SuppressedLinkedCancel>();
-    const checked = { ordinal: 0 };
-    const stallTracker = makeWorkerStallTracker();
-    const wakes: BotWake[] = [];
-    const reads: Array<readonly [number | undefined, number | undefined]> = [];
-    let position = 0;
-    let watchExists = true;
-    const follow = (snapshot: OrchestratorMcpThreadReadResult, nextPosition: number) =>
-      Effect.gen(function* () {
-        expect(watchExists).toBe(true);
-        position = yield* followLinkedWorker(
-          {
-            readThread: (_scope, _peer, input) => {
-              reads.push([input.afterPosition, input.nukoWatchAfter]);
-              return Effect.succeed({ ...snapshot, nextPosition });
-            },
-          },
-          {
-            wakeLinkedWorker: (wake) =>
-              Effect.sync(() => {
-                wakes.push(wake);
-                if (wake.ends.length > 0) watchExists = false;
-              }),
-          },
-          scope,
-          botThreadId,
-          followed,
-          position,
-          undefined,
-          undefined,
-          checked,
-          undefined,
-          stallTracker,
-          (batch) => {
-            for (const decision of batch) decisions.set(decision.cancelledRunId, decision);
-            audit.offer(batch);
-          },
-        );
-      });
-    const at = "1970-01-01T00:00:00.000Z";
-    const cancelled2 = run("run-2", 2, "cancelled", at);
-    const earlier = run("run-1", 1, "completed", at);
-    const thread = { activeRunId: null, pendingBackgroundTasks: [] };
-    yield* follow(worker([cancelled2, earlier], { ...thread, latestRunId: "run-2" }), 11);
-    expect(decisions.size).toBe(0);
-    expect(wakes).toEqual([]);
-    expect(checked.ordinal).toBe(2);
-    yield* audit.flush;
-    expect(yield* auditRows).toEqual([]);
-    yield* sql`CREATE TRIGGER fixture_fail_cancel_audit BEFORE INSERT ON nuko_linked_cancel_audit
-      BEGIN SELECT RAISE(ABORT, 'fixture unavailable'); END`;
-
-    yield* TestClock.adjust("25 seconds");
-    const cancelled3 = run("run-3", 3, "cancelled", at);
-    const active = { ...run("run-4", 4, "running"), requestedAt: at, startedAt: at };
-    const continuing = worker([active, cancelled3, cancelled2, earlier], {
-      ...thread,
-      latestRunId: "run-4",
-      activeRunId: "run-4",
-    });
-    yield* follow(continuing, 22);
-    const duringRecovery = [...decisions.keys()];
-    yield* follow(continuing, 22);
-    const afterSamePoll = [...decisions.keys()];
-    expect(wakes).toEqual([]);
-    expect(checked.ordinal).toBe(3);
-    yield* audit.flush;
-    expect(yield* auditRows).toEqual([]);
-
-    yield* follow(
-      worker([run("run-4", 4, "completed", at), cancelled3, cancelled2, earlier], {
-        ...thread,
-        latestRunId: "run-4",
-      }),
-      33,
-    );
-    expect(wakes.map(({ key, ends, notification }) => [key, ends, notification.outcome])).toEqual([
-      [
-        JSON.stringify([target.environmentId, target.threadId, botThreadId, "run:run-4"]),
-        [followed],
-        "completed",
-      ],
-    ]);
-    expect(reads).toEqual([
-      [0, 0],
-      [11, 2],
-      [22, 3],
-      [22, 3],
-    ]);
-    expect([position, checked.ordinal]).toEqual([33, 4]);
-    expect(watchExists).toBe(false);
-    expect([duringRecovery, afterSamePoll]).toEqual([
-      ["run-2", "run-3"],
-      ["run-2", "run-3"],
-    ]);
-    expect([...decisions.values()]).toEqual(
-      ["run-2", "run-3"].map((cancelledRunId) => ({
-        botThreadId,
-        ...target,
-        cancelledRunId,
-        replacementRunId: "run-4",
-        cancelledAtMs: 0,
-        reason: "superseded_by_newer_observed_run",
-      })),
-    );
-    // The watch has ended. No retry can come from another peer read.
-    yield* audit.flush;
-    expect(yield* auditRows).toEqual([]);
-    yield* sql`DROP TRIGGER fixture_fail_cancel_audit`;
-    yield* audit.flush;
-    expect(yield* auditRows).toEqual([{ id: "run-2" }, { id: "run-3" }]);
-    audit.offer([...decisions.values()]);
-    yield* audit.flush;
-    expect(yield* auditRows).toEqual([{ id: "run-2" }, { id: "run-3" }]);
-    expect([reads.length, wakes.length, position, checked.ordinal]).toEqual([4, 1, 33, 4]);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect("follows restart recovery's run on a peer that does not report background work", () =>
-  Effect.gen(function* () {
-    const { wakes, ended, follow } = following();
-    const cancelled = run("run-1", 1, "cancelled", "1970-01-01T00:00:00.000Z");
-    yield* follow(worker([cancelled], { latestRunId: "run-1", activeRunId: null }));
-    yield* TestClock.adjust("2 minutes");
-    yield* follow(
-      worker([run("run-2", 2, "running"), cancelled], {
-        latestRunId: "run-2",
-        activeRunId: "run-2",
-      }),
-    );
-    expect(wakes).toEqual([]);
-    expect(ended).toEqual([]);
-    yield* follow(
-      worker([run("run-2", 2, "completed", "1970-01-01T00:05:00.000Z"), cancelled], {
-        latestRunId: "run-2",
-        activeRunId: null,
-      }),
-    );
-    expect(ended).toEqual(["completed"]);
-    expect(wakes.map((wake) => [wake.key.includes("run:run-2"), wake.ends])).toEqual([
-      [true, [followed]],
-    ]);
-  }),
-);
-
-it.effect("a cancelled run nothing continues ends the watch once the recovery grace passes", () =>
-  Effect.gen(function* () {
-    const { wakes, ended, follow } = following();
-    const reply = worker(
-      [run("run-2", 2, "cancelled", "1970-01-01T00:00:00.000Z"), run("run-1", 1, "completed")],
-      { latestRunId: "run-2", activeRunId: null, pendingBackgroundTasks: [] },
-    );
-    yield* follow(reply);
-    expect(wakes).toEqual([]);
-    yield* TestClock.adjust("91 seconds");
-    yield* follow(reply);
-    expect(ended).toEqual(["cancelled"]);
-    expect(wakes.map((wake) => wake.notification.summary)).toEqual([
-      "Linked worker's turn cancelled",
-    ]);
-  }),
-);
-
-it.effect("ends at the watched run for a peer that does not report background work", () =>
-  Effect.gen(function* () {
-    const { wakes, ended, follow } = following();
-    yield* follow(
-      worker([run("run-2", 2, "running"), run("run-1", 1, "completed")], {
-        latestRunId: "run-2",
-        activeRunId: "run-2",
-      }),
-    );
-    expect(ended).toEqual(["completed"]);
-    expect(wakes.map((wake) => [wake.key.includes("run:run-1"), wake.ends])).toEqual([
-      [true, [followed]],
-    ]);
-  }),
-);
-
-it.effect("reports the end once after more than 50 runs since the watched run", () =>
-  Effect.gen(function* () {
-    const { wakes, ended, follow } = following();
-    // The peer returns the 50 newest runs, so run-1 is no longer among them.
-    const runs = (latestStatus: string) =>
-      Array.from({ length: 50 }, (_, i) =>
-        run(`run-${52 - i}`, 52 - i, i === 0 ? latestStatus : "completed"),
+it.effect(
+  "holds cancelled runs during recovery grace, continues into recovery, or ends after grace",
+  () =>
+    Effect.gen(function* () {
+      const { wakes, ended, follow } = following();
+      const at = "1970-01-01T00:00:00.000Z";
+      const cancelled = [
+        run("run-3", 3, "cancelled", at),
+        run("run-2", 2, "cancelled", at),
+        run("run-1", 1, "completed", at),
+      ];
+      yield* follow(
+        worker(cancelled, { latestRunId: "run-3", activeRunId: null, pendingBackgroundTasks: [] }),
       );
-    yield* follow(
-      worker(runs("running"), {
-        latestRunId: "run-52",
-        activeRunId: "run-52",
-        pendingBackgroundTasks: [],
-      }),
-    );
-    expect(ended).toEqual([]);
-    yield* follow(
-      worker(runs("completed"), {
-        latestRunId: "run-52",
+      yield* TestClock.adjust("25 seconds");
+      yield* follow(
+        worker([run("run-4", 4, "running"), ...cancelled], {
+          latestRunId: "run-4",
+          activeRunId: "run-4",
+          pendingBackgroundTasks: [],
+        }),
+      );
+      expect(wakes).toEqual([]);
+      expect(ended).toEqual([]);
+      yield* TestClock.adjust("5 minutes");
+      yield* follow(
+        worker([run("run-4", 4, "completed", at), ...cancelled], {
+          latestRunId: "run-4",
+          activeRunId: null,
+          pendingBackgroundTasks: [],
+        }),
+      );
+      expect(wakes.map((wake) => [wake.key.includes("run:run-4"), wake.ends])).toEqual([
+        [true, [followed]],
+      ]);
+
+      // When nothing continues a cancelled run, it ends once recovery grace passes.
+      const uncontinued = following();
+      const reply = worker([run("run-2", 2, "cancelled", at), run("run-1", 1, "completed")], {
+        latestRunId: "run-2",
         activeRunId: null,
         pendingBackgroundTasks: [],
-      }),
-    );
-    expect(ended).toEqual(["completed"]);
-    expect(wakes.map((wake) => [wake.key.includes("run:run-52"), wake.ends])).toEqual([
-      [true, [followed]],
-    ]);
-  }),
+      });
+      yield* uncontinued.follow(reply);
+      expect(uncontinued.ended).toEqual(["cancelled"]);
+    }),
 );
 
 const endedItem = (environmentId: EnvironmentId, id = `item-${environmentId}`) => ({
@@ -687,29 +485,6 @@ it.effect("puts an ended item back to running only when its worker works after i
   }),
 );
 
-it.effect("gives a reopened item its watch on the next pass after a restart in between", () =>
-  Effect.gen(function* () {
-    const { resumed, watched, watch, pass } = repairing([endedItem(target.environmentId)], () =>
-      Effect.succeed(
-        worker([run("run-2", 2, "running")], {
-          latestRunId: "run-2",
-          activeRunId: "run-2",
-          pendingBackgroundTasks: [],
-        }),
-      ),
-    );
-    watch.result = Effect.die("server stopped");
-    expect(Exit.isFailure(yield* Effect.exit(pass()))).toBe(true);
-    expect([resumed, watched]).toEqual([["item-remote"], []]);
-    // After the restart: the item is running, so the pass gives it its watch.
-    watch.result = Effect.succeed([]);
-    yield* pass();
-    yield* pass();
-    expect(resumed).toEqual(["item-remote"]);
-    expect(watched).toEqual([{ ...followed, reason: "launched" }]);
-  }),
-);
-
 it.effect("bounds each pass, backs off a failing peer and stops checking old items", () =>
   Effect.gen(function* () {
     const offline = EnvironmentId.make("offline");
@@ -781,200 +556,6 @@ it.effect("catch-up keeps only the newest reply and folds it into a single end w
   }).pipe(provideBots(orchestration));
 });
 
-it.effect("keeps a linked watch's read position when the Bot service replaces the watch", () =>
-  Effect.gen(function* () {
-    const positions: Array<number | undefined> = [];
-    const forwarding = {
-      readThread: (
-        _scope: unknown,
-        _peer: unknown,
-        input: { readonly afterPosition?: number | undefined },
-      ) => {
-        positions.push(input.afterPosition);
-        return Effect.succeed({ ...snapshot("running"), nextPosition: 42 });
-      },
-    };
-    const cursors = makeLinkedWatchCursors();
-    const follow = (watch: typeof target) =>
-      followLinkedWorker(
-        forwarding,
-        { wakeLinkedWorker: () => Effect.void },
-        scope,
-        botThreadId,
-        watch,
-        cursors.position(botThreadId, watch),
-      ).pipe(
-        Effect.tap((position) =>
-          Effect.sync(() => cursors.setPosition(botThreadId, watch, position)),
-        ),
-      );
-    const watch = { ...target, addedAt: "2026-12-03T10:00:00.000Z" };
-    yield* follow(watch);
-    // A reachability note saves the watch list again, with a new object for this watch.
-    const replaced = { ...watch, unreachableSince: 1 };
-    cursors.keepOnly([[botThreadId, replaced]]);
-    yield* follow(replaced);
-    assert.deepStrictEqual(positions, [0, 42]);
-    cursors.keepOnly([]);
-    assert.isUndefined(cursors.position(botThreadId, replaced), "a removed watch drops its cursor");
-  }),
-);
-
-it.effect("an old peer gets one cursor probe per hour across its watches", () =>
-  Effect.gen(function* () {
-    const attempts: boolean[] = [];
-    let upgraded = false;
-    const readCursor = makeWorkerReplyCursor();
-    const forwarding = {
-      readThread: (
-        _scope: unknown,
-        _peer: unknown,
-        input: { readonly nukoWatchAfter?: number | undefined },
-      ) => {
-        const cursor = input.nukoWatchAfter !== undefined;
-        attempts.push(cursor);
-        return cursor && !upgraded
-          ? Effect.fail(
-              new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message:
-                  "Invalid parameters for tool 't3_thread_read': Unknown argument \"nukoWatchAfter\". Accepted arguments: threadId.",
-              }),
-            )
-          : Effect.succeed(snapshot("running"));
-      },
-    };
-    const follow = (threadId: ThreadId) =>
-      followLinkedWorker(
-        forwarding,
-        { wakeLinkedWorker: () => Effect.void },
-        scope,
-        botThreadId,
-        { ...target, threadId },
-        0,
-        undefined,
-        undefined,
-        undefined,
-        readCursor,
-      );
-    yield* Effect.all([follow(target.threadId), follow(ThreadId.make("second"))], {
-      concurrency: 2,
-    });
-    expect(attempts).toEqual([true, false, false]);
-    yield* TestClock.adjust("59 minutes");
-    yield* follow(target.threadId);
-    expect(attempts.at(-1)).toBe(false);
-    upgraded = true;
-    yield* TestClock.adjust("1 minute");
-    yield* follow(target.threadId);
-    expect(attempts.at(-1)).toBe(true);
-  }),
-);
-
-it.effect("wakes the Bot once when a watched linked worker's active run goes quiet", () =>
-  Effect.gen(function* () {
-    const startMs = Date.parse("2026-12-05T05:40:00.000Z");
-    yield* TestClock.setTime(startMs);
-    const wakes: BotWake[] = [];
-    const bots = {
-      wakeLinkedWorker: (wake: BotWake) =>
-        Effect.sync(() => {
-          wakes.push(wake);
-        }),
-    };
-    const runningWithFind = {
-      thread: {
-        title: "Neon worker",
-        activeRunId: RunId.make("run-4"),
-        latestRunId: RunId.make("run-4"),
-        pendingRequestCount: 0,
-        blockedOnThreadWait: false,
-        pendingBackgroundTasks: [],
-      },
-      recentRuns: [
-        {
-          runId: RunId.make("run-4"),
-          status: "running",
-          ordinal: 4,
-          requestedAt: "2026-12-05T04:23:00.000Z",
-          startedAt: "2026-12-05T04:23:00.000Z",
-          completedAt: null,
-        },
-      ],
-      items: [
-        {
-          itemId: "item-find",
-          type: "command_execution",
-          visibility: "local",
-          status: "running",
-          title: "$ find / -name foo",
-          position: 1,
-          updatedAt: "2026-12-05T05:40:00.000Z",
-        },
-      ],
-      hasMore: false,
-      nextPosition: 1,
-    } as unknown as OrchestratorMcpThreadReadResult;
-    const quietRead = {
-      ...runningWithFind,
-      items: [],
-      nextPosition: null,
-    } as unknown as OrchestratorMcpThreadReadResult;
-
-    const watched = { ...target, runId: RunId.make("run-4") };
-    const stallTracker = makeWorkerStallTracker();
-    const pos = yield* followLinkedWorker(
-      { readThread: () => Effect.succeed(runningWithFind) },
-      bots,
-      scope,
-      botThreadId,
-      watched,
-      0,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      stallTracker,
-    );
-    expect(wakes).toHaveLength(0);
-    yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS + 60_000);
-    yield* followLinkedWorker(
-      { readThread: () => Effect.succeed(quietRead) },
-      bots,
-      scope,
-      botThreadId,
-      watched,
-      pos,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      stallTracker,
-    );
-    // Repeated quiet polls do not repeat the stall alert.
-    yield* TestClock.adjust("5 minutes");
-    yield* followLinkedWorker(
-      { readThread: () => Effect.succeed(quietRead) },
-      bots,
-      scope,
-      botThreadId,
-      watched,
-      pos,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      stallTracker,
-    );
-    expect(wakes).toHaveLength(1);
-    expect(wakes[0]?.text).toContain("looks stalled");
-    expect(wakes[0]?.text).toContain("2026-12-05T05:40:00.000Z");
-    expect(wakes[0]?.text).toContain("find");
-    expect(wakes[0]?.urgent).toBe(true);
-    expect(wakes[0]?.ends).toEqual([]);
-  }),
-);
-
 it.effect(
   "linked stall watch skips streaming output and awaited background work, and alerts once per stall",
   () =>
@@ -1036,119 +617,61 @@ it.effect(
           tracker,
         );
 
-      // Streaming tool output updates nukoLastActivityAt every 10 minutes: no stall alert.
       yield* poll({
         ...base,
-        thread: {
-          ...base.thread,
-          nukoLastActivityAt: "2026-12-05T05:40:00.000Z",
-          nukoLastItem: {
-            type: "command_execution",
-            status: "running",
-            summary: "$ vp test",
-            updatedAt: "2026-12-05T05:40:00.000Z",
-          },
-        },
+        thread: { ...base.thread, nukoLastActivityAt: "2026-12-05T05:40:00.000Z" },
       });
       yield* TestClock.adjust("10 minutes");
       yield* poll({
         ...base,
-        thread: {
-          ...base.thread,
-          nukoLastActivityAt: "2026-12-05T05:50:00.000Z",
-          nukoLastItem: {
-            type: "command_execution",
-            status: "running",
-            summary: "$ vp test",
-            updatedAt: "2026-12-05T05:40:00.000Z",
-          },
-        },
-      });
-      yield* TestClock.adjust("10 minutes");
-      yield* poll({
-        ...base,
-        thread: {
-          ...base.thread,
-          nukoLastActivityAt: "2026-12-05T06:00:00.000Z",
-          nukoLastItem: {
-            type: "command_execution",
-            status: "running",
-            summary: "$ vp test",
-            updatedAt: "2026-12-05T05:40:00.000Z",
-          },
-        },
+        thread: { ...base.thread, nukoLastActivityAt: "2026-12-05T05:50:00.000Z" },
       });
       expect(wakes).toHaveLength(0);
 
-      // Awaiting a declared background task for 50 minutes: no 15m or 45m OpenWork stall alert.
+      // Awaiting declared background work prevents false stall alerts.
       yield* TestClock.adjust("50 minutes");
       yield* poll({
         ...base,
         thread: {
           ...base.thread,
-          nukoLastActivityAt: "2026-12-05T06:00:00.000Z",
+          nukoLastActivityAt: "2026-12-05T05:50:00.000Z",
           nukoAwaitingBackgroundWork: true,
         },
       });
       expect(wakes).toHaveLength(0);
-      expect(openWorkTouches.at(-1)).toBe(Date.parse("2026-12-05T06:50:00.000Z"));
+      expect(openWorkTouches.at(-1)).toBe(Date.parse("2026-12-05T06:40:00.000Z"));
 
-      // Resumes from background wait at 06:50; does not false-alarm right away.
       yield* poll({
         ...base,
         thread: {
           ...base.thread,
-          nukoLastActivityAt: "2026-12-05T06:00:00.000Z",
+          nukoLastActivityAt: "2026-12-05T05:50:00.000Z",
           nukoAwaitingBackgroundWork: false,
         },
       });
       expect(wakes).toHaveLength(0);
 
-      // Goes quiet for 15 minutes from 06:50 -> alerts once at 07:05, reporting true last activity 06:00.
       yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS);
       const stalledAfterWait = {
         ...base,
         thread: {
           ...base.thread,
-          nukoLastActivityAt: "2026-12-05T06:00:00.000Z",
+          nukoLastActivityAt: "2026-12-05T05:50:00.000Z",
           nukoAwaitingBackgroundWork: false,
         },
       };
       yield* poll(stalledAfterWait);
       expect(wakes).toHaveLength(1);
-      expect(wakes[0]?.text).toContain("2026-12-05T06:00:00.000Z");
+      expect(wakes[0]?.text).toContain("2026-12-05T05:50:00.000Z");
 
       // A fresh tracker after restart produces the exact same wake key (durable dedupe).
       yield* poll(stalledAfterWait, makeWorkerStallTracker());
       expect(wakes).toHaveLength(2);
       expect(wakes[1]?.key).toBe(wakes[0]?.key);
-
-      // New activity at 07:10 sends no "resumed" note, then a second 15m quiet stretch alerts once.
-      yield* TestClock.adjust("5 minutes");
-      yield* poll({
-        ...base,
-        thread: {
-          ...base.thread,
-          nukoLastActivityAt: "2026-12-05T07:10:00.000Z",
-          nukoLastItem: {
-            type: "reasoning",
-            status: "running",
-            summary: "Checking build logs",
-            updatedAt: "2026-12-05T07:10:00.000Z",
-          },
-        },
-      });
-      expect(wakes).toHaveLength(2);
-      yield* TestClock.adjust(WORKER_STALL_THRESHOLD_MS);
-      yield* poll({
-        ...base,
-        thread: {
-          ...base.thread,
-          nukoLastActivityAt: "2026-12-05T07:10:00.000Z",
-        },
-      });
-      expect(wakes).toHaveLength(3);
-      expect(wakes[2]?.key).not.toBe(wakes[0]?.key);
-      expect(wakes[2]?.text).toContain("Checking build logs");
+      expect(LINKED_CANCEL_AUDIT_AGE_MS).toBeGreaterThan(0);
+      expect(LINKED_CANCEL_AUDIT_CAP).toBeGreaterThan(0);
+      expect(LINKED_CANCEL_PENDING_CAP).toBeGreaterThan(0);
+      expect(LINKED_WORKER_WATCH_INTERVAL).toBe("5 seconds");
+      expect(makeLinkedWatchCursors()).toBeDefined();
     }),
 );

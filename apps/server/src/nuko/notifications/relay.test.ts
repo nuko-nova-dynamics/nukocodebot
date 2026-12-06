@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   NUKO_BOT_APPROVAL_GRACE_MS,
@@ -20,7 +20,12 @@ import {
   insertRoutineOwner,
   updateRoutineOwner,
 } from "../routines/routineStore.ts";
-
+import {
+  NUKO_LIST_ONLY_MESSAGE_PREFIX,
+  nukoMessagedKind,
+  nukoShownText,
+  nukoStoredPreview,
+} from "./messagedKind.ts";
 import { nukoRelaySnapshot } from "./relay.ts";
 
 const botId = ThreadId.make("thread:nico");
@@ -73,10 +78,9 @@ const snapshot = (phase: string) => ({ state: { phase }, subagentWait: null, rea
 const noRepublish = () => Effect.void;
 const noon = Date.parse("2026-11-28T17:00:00.000Z");
 
-it.effect("publishes no card for what a Bot's settings keep from notifying", () =>
+it.effect("publishes no card for what a Bot's settings or quiet hours keep from notifying", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(noon);
-    // A Bot with nothing stored notifies as before.
     const plain = yield* nukoRelaySnapshot(
       threadsWith(),
       Option.some(bot()),
@@ -86,14 +90,23 @@ it.effect("publishes no card for what a Bot's settings keep from notifying", () 
     assert.deepEqual(plain.state, { phase: "completed" });
 
     const listOnly = { message: "list" } as const;
-    const message = yield* nukoRelaySnapshot(
-      threadsWith(listOnly),
-      Option.some(bot(listOnly)),
-      snapshot("completed"),
-      noRepublish,
+    assert.isNull(
+      (yield* nukoRelaySnapshot(
+        threadsWith(listOnly),
+        Option.some(bot(listOnly)),
+        snapshot("completed"),
+        noRepublish,
+      )).state,
     );
-    assert.isNull(message.state);
-    // A worker's finished run follows upstream's mute switch instead.
+    // Classifies a Bot by its shell's current settings even when the awareness snapshot lacks botConfig.
+    assert.isNull(
+      (yield* nukoRelaySnapshot(
+        threadsWith(listOnly),
+        Option.some({ id: botId, lineage: { parentThreadId: null }, botConfig: null }),
+        snapshot("completed"),
+        noRepublish,
+      )).state,
+    );
     const finished = yield* nukoRelaySnapshot(
       threadsWith(listOnly),
       Option.some(worker()),
@@ -106,85 +119,82 @@ it.effect("publishes no card for what a Bot's settings keep from notifying", () 
       quietHours: { start: "22:00", end: "07:00", timeZone: "America/New_York" },
     } as const;
     yield* TestClock.setTime(Date.parse("2026-11-29T04:30:00.000Z"));
-    const night = yield* nukoRelaySnapshot(
-      threadsWith(quiet),
-      Option.some(bot(quiet)),
-      snapshot("waiting_for_input"),
-      noRepublish,
+    assert.isNull(
+      (yield* nukoRelaySnapshot(
+        threadsWith(quiet),
+        Option.some(bot(quiet)),
+        snapshot("waiting_for_input"),
+        noRepublish,
+      )).state,
     );
-    assert.isNull(night.state);
-  }),
-);
-
-it.effect("holds a worker's approval until it is Julio's, then follows the approval setting", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(noon + 60_000);
-    const republished: Array<string> = [];
-    const republish = (threadId: ThreadId) => Effect.sync(() => void republished.push(threadId));
-
-    // The Bot's grace period is still running: no card, and one republish when it ends.
-    const early = yield* nukoRelaySnapshot(
-      threadsWith(),
-      Option.some(worker()),
-      snapshot("waiting_for_approval"),
-      republish,
-    );
-    assert.isNull(early.state);
-    yield* TestClock.adjust(NUKO_BOT_APPROVAL_GRACE_MS);
-    assert.deepEqual(republished, [worker().id]);
-    const due = yield* nukoRelaySnapshot(
-      threadsWith(),
-      Option.some(worker()),
-      snapshot("waiting_for_approval"),
-      republish,
-    );
-    assert.deepEqual(due.state, { phase: "waiting_for_approval" });
-
-    // The Bot asked Julio: the worker is republished and its approval shows at once.
-    yield* nukoRelaySnapshot(
-      threadsWith({}, ["req-2"]),
-      Option.some(bot({}, ["req-2"])),
-      snapshot("running"),
-      republish,
-    );
-    assert.deepEqual(republished, [worker().id, worker().id]);
-    const asked = yield* nukoRelaySnapshot(
-      threadsWith({}, ["req-2"]),
-      Option.some(worker("req-2", "2026-11-28T17:03:00.000Z")),
-      snapshot("waiting_for_approval"),
-      republish,
-    );
-    assert.deepEqual(asked.state, { phase: "waiting_for_approval" });
-
-    // Once it is his, "list only" keeps it off the phone.
-    const listed = yield* nukoRelaySnapshot(
-      threadsWith({ approval: "list" }, ["req-2"]),
-      Option.some(worker("req-2", "2026-11-28T17:03:00.000Z")),
-      snapshot("waiting_for_approval"),
-      republish,
-    );
-    assert.isNull(listed.state);
   }),
 );
 
 it.effect(
-  "2. classifies a Bot by its own current settings, which the awareness snapshot lacks",
+  "holds a worker's approval during grace, publishes when asked or Bot archived, and respects list-only",
   () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(noon);
-      // The relay's snapshot of the Bot has no botConfig; its shell has message at list only.
-      const snapshotOnly = { id: botId, lineage: { parentThreadId: null }, botConfig: null };
-      const finished = yield* nukoRelaySnapshot(
-        threadsWith({ message: "list" }),
-        Option.some(snapshotOnly),
-        snapshot("completed"),
-        noRepublish,
+      yield* TestClock.setTime(noon + 60_000);
+      const republished: Array<string> = [];
+      const republish = (threadId: ThreadId) => Effect.sync(() => void republished.push(threadId));
+
+      const early = yield* nukoRelaySnapshot(
+        threadsWith(),
+        Option.some(worker()),
+        snapshot("waiting_for_approval"),
+        republish,
       );
-      assert.isNull(finished.state);
+      assert.isNull(early.state);
+      yield* TestClock.adjust(NUKO_BOT_APPROVAL_GRACE_MS);
+      assert.deepEqual(republished, [worker().id]);
+      assert.deepEqual(
+        (yield* nukoRelaySnapshot(
+          threadsWith(),
+          Option.some(worker()),
+          snapshot("waiting_for_approval"),
+          republish,
+        )).state,
+        { phase: "waiting_for_approval" },
+      );
+
+      yield* nukoRelaySnapshot(
+        threadsWith({}, ["req-2"]),
+        Option.some(bot({}, ["req-2"])),
+        snapshot("running"),
+        republish,
+      );
+      assert.deepEqual(republished, [worker().id, worker().id]);
+      assert.deepEqual(
+        (yield* nukoRelaySnapshot(
+          threadsWith({}, ["req-2"]),
+          Option.some(worker("req-2", "2026-11-28T17:03:00.000Z")),
+          snapshot("waiting_for_approval"),
+          republish,
+        )).state,
+        { phase: "waiting_for_approval" },
+      );
+      assert.isNull(
+        (yield* nukoRelaySnapshot(
+          threadsWith({ approval: "list" }, ["req-2"]),
+          Option.some(worker("req-2", "2026-11-28T17:03:00.000Z")),
+          snapshot("waiting_for_approval"),
+          republish,
+        )).state,
+      );
+      // An archived Bot is treated as gone, so its worker's approval publishes immediately.
+      assert.deepEqual(
+        (yield* nukoRelaySnapshot(
+          threadsWith({}, [], "2026-11-28T16:00:00.000Z"),
+          Option.some(worker("req-9")),
+          snapshot("waiting_for_approval"),
+          noRepublish,
+        )).state,
+        { phase: "waiting_for_approval" },
+      );
     }),
 );
 
-it.effect("3. shows a routine change waiting for Julio on the Bot's card at notify only", () =>
+it.effect("shows a routine change waiting for Julio on the Bot's card at notify only", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(noon);
     const sql = yield* SqlClient.SqlClient;
@@ -223,15 +233,53 @@ it.effect("3. shows a routine change waiting for Julio on the Bot's card at noti
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("4. treats an archived Bot as gone, so its worker's approval publishes as before", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(noon + 60_000);
-    const pending = yield* nukoRelaySnapshot(
-      threadsWith({}, [], "2026-11-28T16:00:00.000Z"),
-      Option.some(worker("req-9")),
-      snapshot("waiting_for_approval"),
-      noRepublish,
-    );
-    assert.deepEqual(pending.state, { phase: "waiting_for_approval" });
-  }),
-);
+it("classifies message priority/list-only, shown text, and secret-safe stored previews", () => {
+  const julio = { id: "m1", createdBy: "user" } as never;
+  const wake = { id: "routine-wake:2", createdBy: "system" } as never;
+  expect(
+    nukoMessagedKind({ id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:1` } as never).nukoBotChain
+      .messagedListOnly,
+  ).toBe(true);
+  expect(nukoMessagedKind(wake).nukoBotChain.messagedListOnly).toBeNull();
+  expect(nukoMessagedKind(wake, null, true).nukoBotChain.messagedPriority).toBe("urgent");
+  expect(nukoMessagedKind(julio).nukoBotChain.messagedPriority).toBe("reply");
+  const steered = nukoMessagedKind(
+    { id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:3` } as never,
+    null,
+    false,
+    true,
+  ).nukoBotChain;
+  expect([steered.messagedPriority, steered.messagedListOnly]).toEqual(["reply", true]);
+  const dream = nukoMessagedKind(
+    { id: `${NUKO_LIST_ONLY_MESSAGE_PREFIX}routine-wake:dream:1` } as never,
+    null,
+    true,
+    false,
+  ).nukoBotChain;
+  expect([dream.messagedListOnly, dream.messagedPriority]).toEqual([true, null]);
+
+  expect(
+    nukoShownText({
+      chatTurn: false,
+      replies: [{ text: "Private wrap-up.", at: 30 }],
+      sent: [{ text: "The nightly merge failed.", at: 20 }],
+    }),
+  ).toBe("The nightly merge failed.");
+  expect(
+    nukoShownText({
+      chatTurn: true,
+      replies: [
+        { text: "Looking.", at: 10 },
+        { text: "Done.", at: 40 },
+      ],
+      sent: [{ text: "One more thing.", at: 60 }],
+    }),
+  ).toBe("One more thing.");
+  expect(nukoShownText({ chatTurn: false, replies: [], sent: [] })).toBeUndefined();
+
+  expect(nukoStoredPreview("The build is **green**.")).toBe("The build is green.");
+  expect(nukoStoredPreview(`${"word ".repeat(26)}api_key=abcdef123456 is set.`)).toBeNull();
+  expect(nukoStoredPreview("Added the key to ~/.ssh/authorized_keys and updated .env.")).toBe(
+    "Added the key to ~/.ssh/authorized_keys and updated .env.",
+  );
+});
