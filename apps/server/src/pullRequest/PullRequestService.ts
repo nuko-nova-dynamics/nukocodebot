@@ -1163,8 +1163,11 @@ export const make = Effect.gen(function* () {
     const projectIdsByRepoKey = new Map<string, ProjectId[]>();
     const reposByProjectId = new Map<ProjectId, Array<IndexedProjectRepo>>();
     const seen = new Set<string>();
-    for (const project of listed) {
-      // nuko:
+    // nuko: every checkout joins the repository index, so a PR's refresh still finds its projects;
+    // only the listing leaves out the scan-only repositories the filter dropped.
+    const listedProjects = new Set(listed);
+    for (const project of expanded) {
+      const isListed = listedProjects.has(project); // nuko:
       if (filter.projectId !== undefined && project.id !== filter.projectId) continue;
       if (filter.projectIds !== undefined && !filter.projectIds.includes(project.id)) continue;
       const identity = project.repositoryIdentity;
@@ -1181,14 +1184,18 @@ export const make = Effect.gen(function* () {
       if (filter.host !== undefined && host !== filter.host.toLowerCase()) {
         continue;
       }
-      if (host !== sourceControlDefinitions.changeRequestHost(identity, identity.provider)) {
+      if (
+        isListed && // nuko:
+        host !== sourceControlDefinitions.changeRequestHost(identity, identity.provider)
+      ) {
         const projectIds = refinedProjectIdsByHost.get(host);
         if (projectIds === undefined) refinedProjectIdsByHost.set(host, [project.id]);
         else projectIds.push(project.id);
       }
       const registered = registry.get(kind);
       const api = registered?.servesHost?.(host) === false ? null : registered;
-      if (api !== null) {
+      if (isListed && api !== null) {
+        // nuko: isListed
         const roots = viewerRoots.get(host);
         if (roots === undefined) viewerRoots.set(host, [project.workspaceRoot]);
         else if (!roots.includes(project.workspaceRoot)) roots.push(project.workspaceRoot);
@@ -1210,6 +1217,7 @@ export const make = Effect.gen(function* () {
           projectRepos.push(repoEntry);
         }
       }
+      if (!isListed) continue; // nuko:
       if (seen.has(key)) continue;
       seen.add(key);
       if (api === null) {
