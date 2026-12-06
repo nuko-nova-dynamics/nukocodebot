@@ -1189,9 +1189,15 @@ export async function upgradeProbe(cwd: string, root: string, oldDatabase: strin
       throw new Error("Migrated database failed SQLite quick_check.");
     const actual = appliedMigrations(db);
     const manifest = migrations(NodeFS.readFileSync(NodePath.join(cwd, migrationFile), "utf8"));
+    const candidate = new Map(manifest);
     if (
       manifest.some(([id, name]) => actual.get(id) !== name) ||
-      [...prior.migrations].some(([id, name]) => actual.get(id) !== name)
+      [...prior.migrations].some(
+        ([id, name]) =>
+          actual.get(id) !== name &&
+          // Only the upstream catch-up may rename, and only Nuko's 127 and 128 to upstream's.
+          !(renamedMigration(id, name, actual.get(id)) && candidate.get(id) === actual.get(id)),
+      )
     ) {
       throw new Error("The migrated database does not match the migration history.");
     }
@@ -1204,6 +1210,20 @@ export async function upgradeProbe(cwd: string, root: string, oldDatabase: strin
 }
 
 export const migrationFile = "apps/server/src/persistence/Migrations.ts";
+
+/**
+ * Nuko's migrations 127 and 128, whose ids upstream later took, and upstream's migration at each
+ * id. The upstream catch-up releases Nuko's two ledger rows at startup and runs upstream's
+ * instead. These are the only renames a merge or an update may make.
+ */
+const renamedMigrations: ReadonlyMap<number, { retired: string; replacement: string }> = new Map([
+  [127, { retired: "ManualContinuationLookup", replacement: "ScheduledRunPromptIndex" }],
+  [128, { retired: "DropUnusedNukoAuditTables", replacement: "RunRestartContinuationIndex" }],
+]);
+export const renamedMigration = (id: number, retired: string, replacement: string | undefined) => {
+  const renamed = renamedMigrations.get(id);
+  return renamed?.retired === retired && renamed.replacement === replacement;
+};
 export function migrations(text: string): Array<[number, string]> {
   const entries = Array.from(
     text.matchAll(/^\s*\[(\d+),\s*"([^"]+)"/gm),
