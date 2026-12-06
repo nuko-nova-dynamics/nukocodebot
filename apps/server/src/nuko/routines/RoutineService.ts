@@ -481,22 +481,26 @@ const make = Effect.gen(function* () {
         : live === undefined || (isFasterThanHourly(live) && !intervalApproved(approved, live))
           ? DEFAULT_ROUTINE_SCHEDULE
           : live);
-    // A Bot can never enable its own nightly dream routine (neither on create nor on resume).
+    const byUser =
+      actor.kind === "user" ||
+      (actor.julioMessageId !== undefined && actor.julioMessageId.trim() !== "");
+    // Turning on a nightly dream routine (on create or resume) requires the user: either on the
+    // Routines tab or in a turn the user's own message started (including a question-card answer).
     if (
-      actor.kind === "bot" &&
+      !byUser &&
       (dream || owner?.kind === "dream") &&
       request.enabled === true &&
       existing?.enabled !== true
     ) {
       return yield* fail(
-        "Only the user can turn on a Bot's nightly dream routine, on the Routines tab.",
+        "Only the user can turn on a Bot's nightly dream routine: in a turn their own message started, or on the Routines tab.",
         request.id,
       );
     }
     // The task's own on/off changes only when the save says so. A new dream routine starts off by
     // default so it is opt-in per Bot, and a Bot cannot turn its own dream on without the user.
     const liveEnabled = dream
-      ? actor.kind === "user"
+      ? byUser
         ? (request.enabled ?? false)
         : false
       : (request.enabled ?? existing?.enabled ?? true);
