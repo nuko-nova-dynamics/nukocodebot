@@ -12531,7 +12531,7 @@
   "8b883c038d6b98a6": "No se pudo rechazar el equipo",
   "d87189f4efe88d9a": "Inténtalo de nuevo en un momento.",
   "cd54512f1e4f9f95": "Equipos que esperan unirse",
-  "c855d0b989254d34": [
+  "5112511f7c83d9da": [
     "Reported: ",
     {
       "i": 1,
@@ -12542,8 +12542,7 @@
       "i": 2,
       "v": "v"
     },
-    ", Nuko",
-    " ",
+    ", Nuko ",
     {
       "i": 3,
       "v": "v"

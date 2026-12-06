@@ -12487,7 +12487,7 @@
   "8b883c038d6b98a6": "Det gick inte att avvisa datorn",
   "d87189f4efe88d9a": "Försök igen om en stund.",
   "cd54512f1e4f9f95": "Datorer som väntar på att ansluta",
-  "c855d0b989254d34": [
+  "5112511f7c83d9da": [
     "Reported: ",
     {
       "i": 1,
@@ -12498,8 +12498,7 @@
       "i": 2,
       "v": "v"
     },
-    ", Nuko",
-    " ",
+    ", Nuko ",
     {
       "i": 3,
       "v": "v"

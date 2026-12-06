@@ -12349,7 +12349,7 @@
   "8b883c038d6b98a6": "Could not reject machine",
   "d87189f4efe88d9a": "Try again in a moment.",
   "cd54512f1e4f9f95": "Machines waiting to join",
-  "c855d0b989254d34": [
+  "5112511f7c83d9da": [
     "Reported: ",
     {
       "i": 1,
@@ -12360,8 +12360,7 @@
       "i": 2,
       "v": "v"
     },
-    ", Nuko",
-    " ",
+    ", Nuko ",
     {
       "i": 3,
       "v": "v"

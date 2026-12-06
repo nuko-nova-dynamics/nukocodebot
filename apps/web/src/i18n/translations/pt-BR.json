@@ -12571,7 +12571,7 @@
   "8b883c038d6b98a6": "Não foi possível rejeitar a máquina",
   "d87189f4efe88d9a": "Tente novamente em instantes.",
   "cd54512f1e4f9f95": "Máquinas aguardando entrada",
-  "c855d0b989254d34": [
+  "5112511f7c83d9da": [
     "Reported: ",
     {
       "i": 1,
@@ -12582,8 +12582,7 @@
       "i": 2,
       "v": "v"
     },
-    ", Nuko",
-    " ",
+    ", Nuko ",
     {
       "i": 3,
       "v": "v"
