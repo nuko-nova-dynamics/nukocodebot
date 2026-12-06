@@ -62,25 +62,27 @@ export const releaseLegacyNukoMigrationIds = Effect.fn("releaseLegacyNukoMigrati
   },
 );
 
-/** Nuko's schema, kept idempotent and outside upstream's numbered migrations (SPEC rule 2). */
-export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
+const MANUAL_CONTINUATION_INDEX = "orchestration_v2_projection_runs_manual_continuation_idx";
+const REMOVED_AUDIT_TABLES = ["nuko_push_decision_audit", "nuko_linked_cancel_audit"] as const;
+
+/** Whether Nuko's two schema changes are already in place, read without the write lock. */
+export const nukoSchemaIsCurrent = Effect.fn("nukoSchemaIsCurrent")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  // Read first: a current schema must not take the write lock a running server holds.
   const present = yield* sql<{ readonly name: string }>`
     SELECT name FROM sqlite_master
-    WHERE name IN (
-      'orchestration_v2_projection_runs_manual_continuation_idx',
-      'nuko_push_decision_audit',
-      'nuko_linked_cancel_audit'
-    )
+    WHERE name IN (${MANUAL_CONTINUATION_INDEX}, ${REMOVED_AUDIT_TABLES[0]}, ${REMOVED_AUDIT_TABLES[1]})
   `;
   const names = new Set(present.map((row) => row.name));
-  if (
-    names.has("orchestration_v2_projection_runs_manual_continuation_idx") &&
-    !names.has("nuko_push_decision_audit") &&
-    !names.has("nuko_linked_cancel_audit")
-  )
-    return;
+  return (
+    names.has(MANUAL_CONTINUATION_INDEX) && REMOVED_AUDIT_TABLES.every((name) => !names.has(name))
+  );
+});
+
+/** Nuko's schema, kept idempotent and outside upstream's numbered migrations (SPEC rule 2). */
+export const ensureNukoSchema = Effect.fn("ensureNukoSchema")(function* () {
+  // Read first: a current schema must not take the write lock a running server holds.
+  if (yield* nukoSchemaIsCurrent()) return;
+  const sql = yield* SqlClient.SqlClient;
   // Only runs with an explicit manual continuation need a reverse lookup entry.
   yield* sql`
     CREATE INDEX IF NOT EXISTS orchestration_v2_projection_runs_manual_continuation_idx

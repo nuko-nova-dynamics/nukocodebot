@@ -5,6 +5,7 @@ import {
   ProjectId,
   McpServerName,
   ProviderInstanceId,
+  ProviderMcpSignInError,
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
@@ -144,7 +145,12 @@ const harness = (options: {
                 : {
                     reconnect: ({ server }: { server: string }) =>
                       options.reconnectFails
-                        ? Effect.fail(new Error(`${server} refused to reconnect`))
+                        ? Effect.fail(
+                            new ProviderMcpSignInError({
+                              server,
+                              detail: `${server} refused to reconnect`,
+                            }),
+                          )
                         : Effect.sync(() => void calls.reconnected.push(server)),
                   }),
             },

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -50,6 +51,34 @@ describe("Nuko schema", () => {
         "orchestration_v2_projection_runs_scheduled_prompt_idx",
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("writes nothing without ownership on Nuko's legacy history", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // A CLI next to a running server that owns the database must not release Nuko's rows.
+      yield* runMigrations({ toMigrationInclusive: 126 });
+      yield* sql`
+        INSERT INTO effect_sql_migrations (migration_id, name)
+        VALUES (127, 'ManualContinuationLookup'), (128, 'DropUnusedNukoAuditTables')
+      `;
+      const before = yield* history;
+
+      const exit = yield* Effect.exit(runMigrations({ readOnly: true }));
+
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) assert.propertyVal(Cause.squash(exit.cause), "kind", "Locked");
+      assert.deepStrictEqual(yield* history, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("checks a current database without writing", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepStrictEqual(yield* runMigrations({ readOnly: true }), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
