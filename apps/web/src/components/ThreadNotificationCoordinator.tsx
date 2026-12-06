@@ -276,7 +276,13 @@ export function startThreadNotifications(
       }
     };
     if (botWords === null) show(undefined);
-    else void nukoBotNotificationIcon(thread.id, state.raw.botConfig?.avatar).then(show); // nuko:
+    else
+      void nukoBotNotificationIcon(thread.id, state.raw.botConfig?.avatar).then((icon) => {
+        // nuko: a visit while the avatar rendered means another client already read the thread.
+        const latest = watched.get(environmentId)?.previous.get(thread.id)?.thread;
+        if (latest !== undefined && visitedAtMs(latest) > visitedAtMs(thread)) return;
+        show(icon);
+      });
   };
 
   const observeThreads = (
