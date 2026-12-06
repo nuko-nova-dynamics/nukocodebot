@@ -124,7 +124,7 @@ async function openBotChat(name: string, initial: ReadonlyArray<NukoBotQuestion>
           ...existing,
           questionId: input.questionId,
           status: "answered",
-          answer: input.answer,
+          answer: "options" in input.answer ? null : input.answer,
           answeredAt: "2026-12-04T02:00:00.000Z",
           delivery: "pending",
         },
@@ -333,5 +333,56 @@ describe("Bot question card draft targeting on web", () => {
       expect(dispatchedCommands().filter((cmd) => cmd.type === "message.dispatch")).toHaveLength(1),
     );
     expect(ctx.answers).toEqual([]);
+  });
+
+  const features = question(
+    "card-m",
+    "Which features should the film show?",
+    "2026-12-04T02:00:00.000Z",
+    {
+      options: ["Chat", "Cards", "Routines", "Memory", "Workers", "Phone"].map((label) => ({
+        label,
+      })),
+      multiSelect: true,
+      unanchored: true,
+    },
+  );
+
+  it("sends the options ticked on a multiple-choice card, with Send held until one is ticked", async () => {
+    await using ctx = await openBotChat("bot-multi-select", [features]);
+
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await expect.element(send).toBeDisabled();
+    await userEvent.click(page.getByRole("checkbox", { name: "Phone" }));
+    await userEvent.click(page.getByRole("checkbox", { name: "Chat" }));
+    await expect.element(page.getByRole("checkbox", { name: "Chat" })).toBeChecked();
+    await expect.element(page.getByRole("checkbox", { name: "Cards" })).not.toBeChecked();
+    await expect.element(send).toBeEnabled();
+    await userEvent.click(send);
+    await vi.waitFor(() =>
+      expect(ctx.answers).toEqual([
+        expect.objectContaining({ questionId: "card-m", answer: { options: [0, 5] } }),
+      ]),
+    );
+  });
+
+  it("sends typed words with the options ticked on a multiple-choice card", async () => {
+    await using ctx = await openBotChat("bot-multi-select-typed", [features]);
+
+    await userEvent.click(page.getByRole("checkbox", { name: "Memory" }));
+    await userEvent.click(page.getByRole("button", { name: "Something else" }));
+    await expect
+      .element(page.getByText("Answering: Which features should the film show?"))
+      .toBeVisible();
+    await userEvent.type(ctx.editor, "And the Mac app.");
+    await userEvent.click(page.getByRole("button", { name: "Submit message" }));
+    await vi.waitFor(() =>
+      expect(ctx.answers).toEqual([
+        expect.objectContaining({
+          questionId: "card-m",
+          answer: { options: [3], text: "And the Mac app." },
+        }),
+      ]),
+    );
   });
 });

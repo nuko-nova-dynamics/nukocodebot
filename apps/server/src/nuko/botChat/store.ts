@@ -245,6 +245,7 @@ const QUESTION_COLUMNS = [
   ["anchor", "TEXT"],
   ["start_requested", "INTEGER NOT NULL DEFAULT 0"],
   ["list_only", "INTEGER NOT NULL DEFAULT 0"],
+  ["multi_select", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
 
 export type QuestionDelivery = "pending" | "sent" | "delivered" | "failed";
@@ -277,20 +278,29 @@ export interface QuestionRow {
   readonly start_requested: number;
   /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
   readonly list_only: number;
+  /** Julio may pick several options. */
+  readonly multi_select: number;
 }
 
 export const insertQuestion = (
   sql: SqlClient.SqlClient,
   row: Pick<
     QuestionRow,
-    "question_id" | "bot_thread_id" | "created_at" | "question" | "asked_run_id" | "list_only"
+    | "question_id"
+    | "bot_thread_id"
+    | "created_at"
+    | "question"
+    | "asked_run_id"
+    | "list_only"
+    | "multi_select"
   > & { readonly options: ReadonlyArray<NukoBotQuestionOption> },
 ) =>
   sql`
     INSERT INTO nuko_bot_questions
-      (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only)
+      (question_id, bot_thread_id, created_at, question, options_json, asked_run_id, list_only,
+        multi_select)
     VALUES (${row.question_id}, ${row.bot_thread_id}, ${row.created_at}, ${row.question},
-      ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only})
+      ${JSON.stringify(row.options)}, ${row.asked_run_id}, ${row.list_only}, ${row.multi_select})
   `.pipe(Effect.asVoid);
 
 export const findQuestion = (sql: SqlClient.SqlClient, questionId: string) =>
@@ -318,11 +328,12 @@ export const findOpenQuestionLike = (
   bot: ThreadId,
   question: string,
   options: ReadonlyArray<NukoBotQuestionOption>,
+  multiSelect: boolean,
 ) =>
   sql<QuestionRow>`
     SELECT * FROM nuko_bot_questions
     WHERE bot_thread_id = ${bot} AND status = 'open' AND question = ${question}
-      AND options_json = ${JSON.stringify(options)}
+      AND options_json = ${JSON.stringify(options)} AND multi_select = ${multiSelect ? 1 : 0}
     ORDER BY created_at DESC LIMIT 1
   `.pipe(Effect.map((rows) => rows[0] ?? null));
 

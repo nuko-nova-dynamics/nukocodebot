@@ -1,4 +1,4 @@
-import type { NukoBotQuestion, NukoMemorySave } from "@t3tools/contracts";
+import type { NukoBotQuestion, NukoBotQuestionAnswer, NukoMemorySave } from "@t3tools/contracts";
 
 const NUKO_MEMORY_ENGINE_NAMES = {
   hindsight: "Hindsight",
@@ -220,12 +220,12 @@ export function nukoAnswerTarget(
   return newest;
 }
 
-/** An option's letter on a question card: A, B, C, D. */
+/** An option's letter on a question card: A, B, C and on. */
 export const nukoOptionLetter = (index: number) => String.fromCharCode(65 + index);
 
 /**
- * How a question card shows: open with its options, or answered with the option Julio picked or
- * his own words, and whether the Bot has his answer: `waiting` (it has not read it yet),
+ * How a question card shows: open with its options, or answered with the options Julio picked
+ * and his own words, and whether the Bot has his answer: `waiting` (it has not read it yet),
  * `delivered`, or `failed` (it did not arrive; the card offers Send again). `unknown` while the
  * chat's state has not loaded or an older server sent none.
  */
@@ -233,7 +233,7 @@ export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
   | { readonly status: "unknown" | "open" }
   | {
       readonly status: "answered";
-      readonly option: number | null;
+      readonly picked: ReadonlyArray<number>;
       readonly text: string | null;
       readonly delivery: "waiting" | "delivered" | "failed";
     } {
@@ -242,7 +242,7 @@ export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
   const answer = question.answer;
   return {
     status: "answered",
-    option: answer !== null && "option" in answer ? answer.option : null,
+    picked: question.picked ?? (answer !== null && "option" in answer ? [answer.option] : []),
     text: answer !== null && "text" in answer ? answer.text : null,
     delivery:
       question.delivery === "failed"
@@ -254,6 +254,59 @@ export function nukoQuestionCardView(question: NukoBotQuestion | undefined):
 }
 
 /**
+ * The options ticked on each open multiple-choice card, by question id, until Julio sends them.
+ * Module state, so the message box's Send can add his typed words to the card's ticks. Clients
+ * save it beside their drafts: a typed answer restored after a restart keeps its ticks.
+ */
+const ticked = new Map<string, ReadonlyArray<number>>();
+const tickListeners = new Set<() => void>();
+/** Cards answered on another device leave their ticks behind; keep only the newest. */
+const TICKED_CARDS_MAX = 50;
+const isTicks = (value: unknown): value is ReadonlyArray<number> =>
+  Array.isArray(value) && value.length > 0 && value.every((index) => Number.isInteger(index));
+export const nukoQuestionTicks = {
+  get: (questionId: string): ReadonlyArray<number> => ticked.get(questionId) ?? NO_TICKS,
+  toggle: (questionId: string, option: number) => {
+    const now = ticked.get(questionId) ?? NO_TICKS;
+    const next = now.includes(option)
+      ? now.filter((index) => index !== option)
+      : [...now, option].sort((left, right) => left - right);
+    ticked.delete(questionId);
+    if (next.length > 0) ticked.set(questionId, next);
+    for (const stale of [...ticked.keys()].slice(0, Math.max(0, ticked.size - TICKED_CARDS_MAX))) {
+      ticked.delete(stale);
+    }
+    for (const listener of tickListeners) listener();
+  },
+  /** Saved ticks, loaded at start; a card ticked since then keeps its own. */
+  hydrate: (saved: unknown) => {
+    if (typeof saved !== "object" || saved === null) return;
+    for (const [questionId, ticks] of Object.entries(saved)) {
+      if (!ticked.has(questionId) && isTicks(ticks)) ticked.set(questionId, ticks);
+    }
+    for (const listener of tickListeners) listener();
+  },
+  snapshot: (): Record<string, ReadonlyArray<number>> => Object.fromEntries(ticked),
+  clear: (questionId: string) => {
+    if (!ticked.delete(questionId)) return;
+    for (const listener of tickListeners) listener();
+  },
+  subscribe: (listener: () => void) => {
+    tickListeners.add(listener);
+    return () => {
+      tickListeners.delete(listener);
+    };
+  },
+};
+const NO_TICKS: ReadonlyArray<number> = [];
+
+/** Typed words as a card's answer: with the options ticked on a multiple-choice card, if any. */
+export const nukoTypedAnswer = (
+  ticks: ReadonlyArray<number>,
+  text: string,
+): NukoBotQuestionAnswer => (ticks.length === 0 ? { text } : { options: [...ticks], text });
+
+/**
  * The cards the chat cannot draw at the Bot's tool result, because the result was never saved:
  * clients show them above the composer while they still need Julio or wait for the Bot.
  */
@@ -261,7 +314,8 @@ export const nukoComposerQuestions = (questions: ReadonlyArray<NukoBotQuestion> 
   (questions ?? [])
     .filter(
       (question) =>
-        question.unanchored && (question.status === "open" || question.delivery !== "delivered"),
+        (question.aboveComposer ?? question.unanchored) &&
+        (question.status === "open" || question.delivery !== "delivered"),
     )
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 

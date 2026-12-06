@@ -12903,6 +12903,8 @@
   "597496af0685b64a": ["Already answered: ", ["question"]],
   "d6fc6d6a039a5ecc": "Answer next",
   "c739303e75078724": ["Answering: ", ["question"]],
+  "e89b7ca3b1193f74": "Pick any that apply",
+  "7478c4a806d6acb6": "Send",
   "732077f4f9b24b48": "Answered",
   "fe7dc28282796f02": "Answered. Waiting for the Bot.",
   "f2a9fc05a66ca6e7": "Your answer did not reach the Bot.",

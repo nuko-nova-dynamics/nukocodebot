@@ -4,8 +4,10 @@ import {
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   nukoIsBot,
   type NukoBotChatEvent,
+  type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type ThreadId,
+  nukoQuestionOptions,
 } from "@t3tools/contracts";
 import {
   type NukoAnswerChoice,
@@ -15,7 +17,10 @@ import {
   nukoOpenQuestionIds,
   nukoOptionLetter,
   nukoQuestionCardView,
+  nukoQuestionTicks,
+  nukoTypedAnswer,
 } from "@t3tools/shared/nuko/chatCards";
+import * as Haptics from "expo-haptics";
 import { T, useGT } from "gt-react-native";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import {
@@ -34,6 +39,7 @@ import Animated, {
   useSharedValue,
 } from "react-native-reanimated";
 
+import { SymbolView } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { cn } from "../../../lib/cn";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
@@ -47,12 +53,15 @@ import {
 } from "../../../state/use-composer-drafts";
 import { useNukoComposerQuoteTarget } from "../chat/nukoComposerQuote";
 import { botChatEnvironment } from "./botChatState";
+import { persistNukoQuestionTicks } from "./questionTicksFile";
 import {
   deriveNukoComposerCardsMaxHeight,
   deriveNukoComposerSlotMaxHeight,
 } from "./composerCardsLayout";
 
 const CLIENT = Platform.OS === "android" ? "android" : "ios";
+
+void persistNukoQuestionTicks().catch(() => {});
 
 // Per Bot chat: pre-typing choice for an empty message box (picked Something else, or detached).
 // Non-empty drafts store their persisted binding on the draft itself in `use-composer-drafts`.
@@ -67,42 +76,61 @@ function setChoice(key: string, choice: NukoAnswerChoice) {
   for (const listener of listeners) listener();
 }
 
+/**
+ * A lettered row: one of the Bot's options, or "Something else". On a multiple-choice card an
+ * option is a checkbox, and a ticked one shows a check and a tinted row.
+ */
 function OptionRow(props: {
   readonly letter: string;
   readonly label: string;
   readonly chosen?: boolean;
+  /** A checkbox on a multiple-choice card. */
+  readonly ticked?: boolean;
   readonly muted?: boolean;
   readonly disabled?: boolean;
   readonly onPick?: () => void;
   readonly children: ReactNode;
 }) {
+  const checkbox = props.ticked !== undefined;
+  const filled = props.chosen === true || props.ticked === true;
   const body = (
     <>
       <View
         className={cn(
           "mt-px size-6 items-center justify-center rounded-md border",
-          props.chosen ? "border-primary bg-primary" : "border-border",
+          filled ? "border-primary bg-primary" : "border-border",
         )}
       >
-        <Text
-          className={cn(
-            "font-sans text-xs",
-            props.chosen ? "text-primary-foreground" : "text-foreground-muted",
-          )}
-        >
-          {props.letter}
-        </Text>
+        {checkbox && filled ? (
+          <SymbolView
+            name="checkmark"
+            size={Platform.OS === "android" ? 16 : 12}
+            tintColorClassName="accent-primary-foreground"
+            type="monochrome"
+          />
+        ) : (
+          <Text
+            className={cn(
+              "font-sans text-xs",
+              filled ? "text-primary-foreground" : "text-foreground-muted",
+            )}
+          >
+            {props.letter}
+          </Text>
+        )}
       </View>
       <View className="min-w-0 flex-1">{props.children}</View>
     </>
   );
+  const tint = props.ticked === true && "bg-primary/10";
   if (props.onPick === undefined) {
     return (
       <View
         accessibilityLabel={props.label}
         className={cn(
-          "min-h-11 flex-row items-start gap-3 px-1 py-2",
-          !props.chosen && "opacity-60",
+          "min-h-11 flex-row items-start gap-3 rounded-xl px-1 py-2",
+          !filled && "opacity-60",
+          tint,
         )}
       >
         {body}
@@ -111,12 +139,18 @@ function OptionRow(props: {
   }
   return (
     <Pressable
-      accessibilityRole="button"
+      accessibilityRole={checkbox ? "checkbox" : "button"}
       accessibilityLabel={props.label}
-      accessibilityState={{ disabled: props.disabled === true }}
+      accessibilityState={{
+        disabled: props.disabled === true,
+        ...(checkbox ? { checked: props.ticked === true } : {}),
+      }}
       disabled={props.disabled}
       onPress={props.onPick}
-      className="min-h-11 flex-row items-start gap-3 rounded-xl px-1 py-2 active:bg-subtle"
+      className={cn(
+        "min-h-11 flex-row items-start gap-3 rounded-xl px-1 py-2 active:bg-subtle",
+        tint,
+      )}
     >
       {body}
     </Pressable>
@@ -140,6 +174,7 @@ export function NukoQuestionCard(props: {
       questionId={props.event.questionId}
       question={props.event.question}
       options={props.event.options}
+      multiSelect={props.event.multiSelect === true}
     />
   );
 }
@@ -150,6 +185,7 @@ function QuestionCard(props: {
   readonly questionId: string;
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
+  readonly multiSelect: boolean;
 }) {
   const gt = useGT();
   // "Something else" puts the caret in the message box, where typed words answer the newest card.
@@ -181,17 +217,35 @@ function QuestionCard(props: {
   const question = listed ?? older ?? undefined;
   const view = nukoQuestionCardView(question);
   const open = view.status === "open";
-  const pick = (option: number) => {
+  const ticks = useSyncExternalStore(nukoQuestionTicks.subscribe, () =>
+    nukoQuestionTicks.get(props.questionId),
+  );
+  const send = (picked: NukoBotQuestionAnswer) => {
     setBusy(true);
     void answer({
       environmentId: props.environmentId,
       input: {
         threadId: props.botThreadId,
         questionId: props.questionId,
-        answer: { option },
+        answer: picked,
         client: CLIENT,
       },
-    }).finally(() => setBusy(false));
+    })
+      .then((result) => {
+        const accepted = result._tag === "Success" && result.value.accepted;
+        if (accepted) nukoQuestionTicks.clear(props.questionId);
+        void Haptics.notificationAsync(
+          accepted
+            ? Haptics.NotificationFeedbackType.Success
+            : Haptics.NotificationFeedbackType.Error,
+        );
+      })
+      .finally(() => setBusy(false));
+  };
+  const pick = (option: number) => {
+    void Haptics.selectionAsync();
+    if (props.multiSelect) nukoQuestionTicks.toggle(props.questionId, option);
+    else send({ option });
   };
   const sendAgain = () => {
     setBusy(true);
@@ -214,7 +268,13 @@ function QuestionCard(props: {
           key={option.label}
           letter={nukoOptionLetter(index)}
           label={option.label}
-          chosen={view.status === "answered" && view.option === index}
+          chosen={view.status === "answered" && view.picked.includes(index)}
+          {...(props.multiSelect && view.status !== "unknown"
+            ? {
+                ticked:
+                  view.status === "answered" ? view.picked.includes(index) : ticks.includes(index),
+              }
+            : {})}
           disabled={!canOperate || busy}
           {...(open ? { onPick: () => pick(index) } : {})}
         >
@@ -256,6 +316,31 @@ function QuestionCard(props: {
           <Text className="font-sans text-[15px] text-foreground-muted">{somethingElse}</Text>
         </OptionRow>
       )}
+      {open && props.multiSelect ? (
+        <View className="flex-row items-center justify-end gap-3 px-1 pt-1">
+          <Text className="min-w-0 flex-1 font-sans text-xs text-foreground-muted">
+            <T context="a Bot's multiple-choice question card: Julio may tick several options">
+              Pick any that apply
+            </T>
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ disabled: !canOperate || busy || ticks.length === 0 }}
+            disabled={!canOperate || busy || ticks.length === 0}
+            onPress={() => send({ options: [...ticks] })}
+            className={cn(
+              "min-h-11 justify-center rounded-xl bg-primary px-4 active:opacity-70",
+              (!canOperate || busy || ticks.length === 0) && "opacity-40",
+            )}
+          >
+            <Text className="font-t3-bold text-[14px] text-primary-foreground">
+              <T context="button on a Bot's multiple-choice question card: send the ticked options">
+                Send
+              </T>
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
       {view.status === "answered" && view.delivery === "delivered" ? (
         <Text className="px-1 pt-0.5 font-sans text-xs text-foreground-muted">
           <T context="a Bot's question card that Julio answered">Answered</T>
@@ -401,7 +486,8 @@ export function NukoComposerQuestionCards(props: {
             botThreadId={props.botThreadId}
             questionId={card.questionId}
             question={card.question}
-            options={card.options}
+            options={nukoQuestionOptions(card)}
+            multiSelect={card.multiSelect === true}
           />
         ))}
       </ScrollView>
@@ -622,9 +708,15 @@ export function useNukoAnswerFromComposer(environmentId: EnvironmentId, threadId
     if (draft.nukoAnswer.questionId !== questionId) return true;
     const result = await answer({
       environmentId,
-      input: { threadId, questionId, answer: { text }, client: CLIENT },
+      input: {
+        threadId,
+        questionId,
+        answer: nukoTypedAnswer(nukoQuestionTicks.get(questionId), text),
+        client: CLIENT,
+      },
     });
     if (result._tag !== "Success" || !result.value.accepted) return true;
+    nukoQuestionTicks.clear(questionId);
     const now = getComposerDraftSnapshot(draftKey);
     if (
       now.text === draft.text &&

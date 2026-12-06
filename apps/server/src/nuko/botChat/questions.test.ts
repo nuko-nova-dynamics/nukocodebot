@@ -6,11 +6,13 @@ import {
   MessageId,
   NukoBotChatEvent,
   NukoBotQuestionOption,
+  NukoQuestionAnswerInput,
   type OrchestrationV2Run,
   ProviderInstanceId,
   RunId,
   type ThreadBotConfig,
   ThreadId,
+  nukoQuestionOptions,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
@@ -658,4 +660,145 @@ it.effect("t3_bot_ask posts a card in the Bot's chat, and only a Bot can ask", (
     );
     assert.isTrue("code" in denied && denied.code === "capability_denied");
   }).pipe(Effect.provide(chatLayer())),
+);
+
+// Julio picks several answers on one card, as on Grok Bot's cards.
+it.effect("t3_bot_ask posts a multiple-choice card with six options, answered as a list", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const six = ["Chat", "Cards", "Routines", "Memory", "Workers", "Phone"].map((label) => ({
+      label,
+    }));
+    const result = yield* toolWorld(true)(
+      nukoBotAskAction({
+        question: "Which features should the film show?",
+        options: six,
+        multiSelect: true,
+      }),
+    );
+    const event = result.nukoChat;
+    assert.isTrue(isChatEvent(event));
+    if (event?.kind !== "question") throw new Error("Expected a question card");
+    assert.isTrue(event.multiSelect);
+    assert.lengthOf(event.options, 6);
+    const answered = yield* chat.recordAnswer({
+      threadId: botId,
+      questionId: event.questionId,
+      answer: { options: [5, 0, 5], text: "And the Mac app." },
+      source: "mobile",
+    });
+    assert.isTrue(answered.accepted);
+    assert.isTrue(answered.question.multiSelect);
+    // Ticks are stored in card order, once each, so a repeated send counts as the same answer.
+    assert.deepStrictEqual(answered.question.picked, [0, 5]);
+    assert.deepStrictEqual(answered.question.answer, { text: "And the Mac app." });
+    const retried = yield* chat.recordAnswer({
+      threadId: botId,
+      questionId: event.questionId,
+      answer: { options: [0, 5], text: "And the Mac app." },
+      source: "mobile",
+    });
+    assert.isTrue(retried.accepted);
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it.effect("a one-choice card refuses a list of options", () =>
+  Effect.gen(function* () {
+    const chat = yield* NukoBotChat.NukoBotChat;
+    const questionId = yield* ask(chat);
+    const refused = yield* chat
+      .recordAnswer({ threadId: botId, questionId, answer: { options: [0, 1] }, source: "web" })
+      .pipe(Effect.flip);
+    assert.include(refused.message, "one choice");
+    assert.strictEqual((yield* chat.questionState(questionId))?.status, "open");
+  }).pipe(Effect.provide(chatLayer())),
+);
+
+it("quotes every option Julio ticked; only the letters and his words are his", () => {
+  assert.strictEqual(
+    nukoQuestionAnswerText(question, options, { options: [0, 1], text: " Not on Fridays. " }),
+    "> Try it once layer 1 lands?\n>\n> A. Yes, test it\n> B. No, hold off\n> Wait a week.\n\nA, B\n\nNot on Fridays.",
+  );
+  assert.strictEqual(
+    nukoQuestionAnswerText(question, options, { options: [1] }),
+    "> Try it once layer 1 lands?\n>\n> B. No, hold off\n> Wait a week.\n\nB",
+  );
+});
+
+const decodeAnswerInput = Schema.decodeUnknownSync(NukoQuestionAnswerInput);
+const LegacyOption = Schema.Struct({
+  label: Schema.String,
+  detail: Schema.optional(Schema.String),
+});
+const LegacyQuestion = Schema.Struct({
+  options: Schema.Array(LegacyOption),
+  answer: Schema.NullOr(
+    Schema.Union([
+      Schema.Struct({
+        option: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
+      }),
+      Schema.Struct({ text: Schema.String.check(Schema.isMinLength(1)) }),
+    ]),
+  ),
+  unanchored: Schema.Boolean,
+});
+const decodeLegacyQuestion = Schema.decodeUnknownSync(LegacyQuestion);
+
+it("keeps the ticked options when Julio adds his own words", () => {
+  const wire = decodeAnswerInput({
+    threadId: botId,
+    questionId: "q-1",
+    answer: { options: [0, 5], text: "And the Mac app." },
+    client: "ios",
+  });
+  assert.deepStrictEqual(wire.answer, { options: [0, 5], text: "And the Mac app." });
+});
+
+// An older iPhone app rejects a Bot's whole chat state over one card it cannot decode.
+it.effect(
+  "an older app can read every card, and draws one it cannot place above the composer",
+  () =>
+    Effect.gen(function* () {
+      const chat = yield* NukoBotChat.NukoBotChat;
+      const six = ["A", "B", "C", "D", "E", "F"].map((label) => ({ label }));
+      const ask = (text: string, multiSelect: boolean) =>
+        chat
+          .ask({ botThreadId: botId, question: text, options: six, multiSelect, runId: null })
+          .pipe(Effect.map(({ questionId }) => questionId));
+      const multi = yield* ask("Which ones?", true);
+      const single = yield* ask("Which one?", false);
+      yield* chat.recordAnswer({
+        threadId: botId,
+        questionId: multi,
+        answer: { options: [1, 4] },
+        source: "web",
+      });
+      yield* chat.recordAnswer({
+        threadId: botId,
+        questionId: single,
+        answer: { option: 5 },
+        source: "web",
+      });
+      for (const questionId of [multi, single]) {
+        const card = yield* chat.questionState(questionId);
+        const legacy = decodeLegacyQuestion(card);
+        assert.isNull(legacy.answer);
+        // It shows only the options it can send; this app shows all six.
+        assert.deepStrictEqual(legacy.options, six.slice(0, 4));
+        assert.deepStrictEqual(card === null ? [] : nukoQuestionOptions(card), six);
+        assert.isTrue(legacy.unanchored);
+        // This app draws it in the chat, where its tool result is.
+        assert.isFalse(card?.aboveComposer);
+      }
+      assert.deepStrictEqual((yield* chat.questionState(single))?.picked, [5]);
+      // With 4 options or fewer, an older app draws a multiple-choice card in the chat, and only there.
+      const { questionId: short } = yield* chat.ask({
+        botThreadId: botId,
+        question: "Which two?",
+        options,
+        multiSelect: true,
+        runId: null,
+      });
+      assert.isFalse((yield* chat.questionState(short))?.unanchored);
+    }).pipe(Effect.provide(chatLayer())),
 );

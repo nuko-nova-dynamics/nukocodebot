@@ -88,6 +88,7 @@ export const readLegacyTypedAnswers = Effect.fn("Nuko.readLegacyTypedAnswers")(f
     if (
       Option.isNone(decodedAnswer) ||
       !("text" in decodedAnswer.value) ||
+      "options" in decodedAnswer.value ||
       Option.isNone(decodedMessage) ||
       Option.isNone(decodedRun)
     ) {

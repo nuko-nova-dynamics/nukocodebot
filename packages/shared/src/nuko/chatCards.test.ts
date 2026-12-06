@@ -12,6 +12,8 @@ import {
   nukoNextDraftAnswerBinding,
   nukoOpenQuestionIds,
   nukoQuestionCardView,
+  nukoQuestionTicks,
+  nukoTypedAnswer,
 } from "./chatCards.ts";
 
 const card = (questionId: string, createdAt: string, fields: Partial<NukoBotQuestion> = {}) =>
@@ -204,5 +206,38 @@ describe("Nuko chat cards", () => {
       ["b", null],
       ["a", "failed"],
     ]);
+  });
+
+  it("sends typed words with the options ticked on a multiple-choice card", () => {
+    nukoQuestionTicks.toggle("multi", 2);
+    nukoQuestionTicks.toggle("multi", 0);
+    nukoQuestionTicks.toggle("multi", 1);
+    nukoQuestionTicks.toggle("multi", 1);
+    expect(nukoTypedAnswer(nukoQuestionTicks.get("multi"), "And the Mac")).toEqual({
+      options: [0, 2],
+      text: "And the Mac",
+    });
+    nukoQuestionTicks.clear("multi");
+    expect(nukoTypedAnswer(nukoQuestionTicks.get("multi"), "Friday")).toEqual({ text: "Friday" });
+    // An answered multiple-choice card shows every option Julio picked, and his words.
+    const answered = card("m", "2026-12-03T10:00:00.000Z", {
+      multiSelect: true,
+      status: "answered",
+      answer: { text: "And the Mac" },
+      picked: [0, 2],
+      delivery: "delivered",
+    });
+    expect(nukoQuestionCardView(answered)).toMatchObject({ picked: [0, 2], text: "And the Mac" });
+  });
+
+  it("restores saved ticks after a restart without undoing ticks made since", () => {
+    nukoQuestionTicks.toggle("fresh", 1);
+    nukoQuestionTicks.hydrate({ fresh: [4], saved: [0, 3], broken: "x" });
+    expect(nukoQuestionTicks.get("fresh")).toEqual([1]);
+    expect(nukoQuestionTicks.get("saved")).toEqual([0, 3]);
+    expect(nukoQuestionTicks.get("broken")).toEqual([]);
+    expect(nukoQuestionTicks.snapshot()).toEqual({ fresh: [1], saved: [0, 3] });
+    nukoQuestionTicks.clear("fresh");
+    nukoQuestionTicks.clear("saved");
   });
 });

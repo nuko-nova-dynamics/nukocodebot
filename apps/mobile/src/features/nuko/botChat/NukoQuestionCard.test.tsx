@@ -43,7 +43,7 @@ const mocks = vi.hoisted(() => {
         question: "Ship tonight?",
         options: [{ label: "Yes" }, { label: "No" }],
         status: "answered",
-        answer: input.answer,
+        answer: "options" in input.answer ? null : input.answer,
         answeredAt: "2026-12-04T02:01:00.000Z",
         delivery: "pending",
         unanchored: false,
@@ -85,8 +85,22 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: 320, height: 600, fontScale: 1 }),
   View: (p: { children?: ReactNode }) => <div>{p.children}</div>,
   ScrollView: (p: { children?: ReactNode }) => <div>{p.children}</div>,
-  Pressable: (p: { children?: ReactNode; disabled?: boolean; onPress?: () => void }) => (
-    <button type="button" disabled={p.disabled} onClick={p.onPress}>
+  Pressable: (p: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { checked?: boolean };
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      role={p.accessibilityRole === "checkbox" ? "checkbox" : undefined}
+      aria-checked={p.accessibilityState?.checked}
+      aria-label={p.accessibilityLabel}
+      disabled={p.disabled}
+      onClick={p.onPress}
+    >
       {p.children}
     </button>
   ),
@@ -120,6 +134,16 @@ vi.mock("@effect/atom-react", async (orig) => {
   };
 });
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: vi.fn() }));
+vi.mock("./questionTicksFile", () => ({ persistNukoQuestionTicks: async () => undefined }));
+const haptics = vi.hoisted(() => ({
+  selectionAsync: vi.fn(async () => undefined),
+  notificationAsync: vi.fn(async () => undefined),
+  NotificationFeedbackType: { Success: "success", Error: "error" },
+}));
+vi.mock("expo-haptics", () => haptics);
+vi.mock("../../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <i data-symbol={props.name} />,
+}));
 vi.mock("./botChatState", () => ({
   botChatEnvironment: {
     live: () => Symbol("live"),
@@ -165,6 +189,7 @@ vi.mock("../../../state/use-atom-command", () => ({
 
 import {
   NukoAnswerLine,
+  NukoComposerQuestionCards,
   useNukoAnswerFromComposer,
   useNukoAnswerTarget,
   type NukoAnswerTarget,
@@ -368,6 +393,63 @@ describe("Bot question card draft targeting on mobile", () => {
       history.dispose();
       act(() => clearComposerDraftContent(draftKey));
       ui.unmount();
+    }
+  });
+});
+
+// Grok-level multiple choice on the iPhone.
+describe("Multiple-choice cards on mobile", () => {
+  it("ticks options with a haptic tap and sends them, with Send held until one is ticked", async () => {
+    const threadId = ThreadId.make("bot-mobile-multi");
+    const features: NukoBotQuestion = {
+      ...makeCard("card-m", "Which features should the film show?", "2026-12-04T01:00:00.000Z"),
+      options: ["Chat", "Cards", "Routines", "Memory", "Workers", "Phone"].map((label) => ({
+        label,
+      })),
+      multiSelect: true,
+      unanchored: true,
+    };
+    mocks.setLiveState({ threadId, proposals: [], saves: [], questions: [features] });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <NukoComposerQuestionCards
+            environmentId={envId}
+            botThreadId={threadId}
+            maxHeight={{ value: 400 } as never}
+          />
+        </RegistryContext.Provider>,
+      ),
+    );
+    try {
+      const find = (label: string) => {
+        const node = container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+        if (node === null) throw new Error(`Missing ${label}`);
+        return node;
+      };
+      const send = () =>
+        [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+          (button) => button.textContent === "Send",
+        )!;
+      expect(container.textContent).toContain("Pick any that apply");
+      expect(send().disabled).toBe(true);
+      await act(async () => find("Phone").click());
+      await act(async () => find("Chat").click());
+      expect(haptics.selectionAsync).toHaveBeenCalledTimes(2);
+      expect(find("Phone").getAttribute("aria-checked")).toBe("true");
+      expect(find("Cards").getAttribute("aria-checked")).toBe("false");
+      expect(send().disabled).toBe(false);
+      await act(async () => send().click());
+      expect(mocks.answers).toEqual([
+        expect.objectContaining({ questionId: "card-m", answer: { options: [0, 5] } }),
+      ]);
+      await vi.waitFor(() => expect(haptics.notificationAsync).toHaveBeenCalledWith("success"));
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
     }
   });
 });

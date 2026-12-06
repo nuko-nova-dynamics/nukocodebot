@@ -5,8 +5,10 @@ import {
   type EnvironmentId,
   NUKO_BOT_QUESTION_ANSWER_MAX_CHARS,
   type NukoBotChatEvent,
+  type NukoBotQuestionAnswer,
   type NukoBotQuestionOption,
   type ThreadId,
+  nukoQuestionOptions,
 } from "@t3tools/contracts";
 import {
   type NukoAnswerChoice,
@@ -17,10 +19,12 @@ import {
   nukoOpenQuestionIds,
   nukoOptionLetter,
   nukoQuestionCardView,
+  nukoQuestionTicks,
+  nukoTypedAnswer,
 } from "@t3tools/shared/nuko/chatCards";
 import { nukoIsBot } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { MessageCircleQuestionIcon } from "lucide-react";
+import { CheckIcon, MessageCircleQuestionIcon } from "lucide-react";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -41,6 +45,35 @@ import { botChatEnvironment } from "./state";
 
 const CLIENT = isElectron ? "desktop" : "web";
 
+// One key per card, and each tab writes only the cards it changed, so two tabs never overwrite
+// each other's ticks.
+const TICKS_KEY_PREFIX = "nuko:question-ticks:";
+try {
+  const saved: Record<string, unknown> = {};
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(TICKS_KEY_PREFIX)) {
+      saved[key.slice(TICKS_KEY_PREFIX.length)] = JSON.parse(localStorage.getItem(key) ?? "null");
+    }
+  }
+  nukoQuestionTicks.hydrate(saved);
+} catch {}
+let savedTicks = nukoQuestionTicks.snapshot();
+nukoQuestionTicks.subscribe(() => {
+  const now = nukoQuestionTicks.snapshot();
+  try {
+    for (const questionId of Object.keys(savedTicks)) {
+      if (!(questionId in now)) localStorage.removeItem(TICKS_KEY_PREFIX + questionId);
+    }
+    for (const [questionId, ticks] of Object.entries(now)) {
+      if (savedTicks[questionId] !== ticks) {
+        localStorage.setItem(TICKS_KEY_PREFIX + questionId, JSON.stringify(ticks));
+      }
+    }
+  } catch {}
+  savedTicks = now;
+});
+
 // Per Bot chat: pre-typing choice for an empty composer (picked Something else, or detached).
 // Non-empty drafts store their persisted binding on the draft itself in `useComposerDraftStore`.
 const choices = new Map<string, NukoAnswerChoice>();
@@ -54,27 +87,34 @@ function setChoice(key: string, choice: NukoAnswerChoice) {
   for (const listener of listeners) listener();
 }
 
-/** A lettered row: one of the Bot's options, or "Something else". */
+/**
+ * A lettered row: one of the Bot's options, or "Something else". On a multiple-choice card an
+ * option is a checkbox, and a ticked one shows a check and a tinted row.
+ */
 function OptionRow(props: {
   letter: string;
   chosen?: boolean;
+  /** A checkbox on an open multiple-choice card. */
+  ticked?: boolean;
   muted?: boolean;
   disabled?: boolean;
   onPick?: () => void;
   children: ReactNode;
 }) {
+  const checkbox = props.ticked !== undefined;
+  const filled = props.chosen === true || props.ticked === true;
   const body = (
     <>
       <span
         aria-hidden
         className={cn(
           "mt-px grid size-5 shrink-0 place-items-center rounded-md border text-2xs font-medium",
-          props.chosen
+          filled
             ? "border-primary bg-primary text-primary-foreground"
             : "border-border text-muted-foreground",
         )}
       >
-        {props.letter}
+        {checkbox && filled ? <CheckIcon className="size-3.5" strokeWidth={3} /> : props.letter}
       </span>
       <span className="min-w-0 flex-1">{props.children}</span>
     </>
@@ -82,6 +122,7 @@ function OptionRow(props: {
   const className = cn(
     "flex w-full min-w-0 items-start gap-3 rounded-lg px-2 py-1.5 text-left text-sm",
     props.muted ? "text-muted-foreground" : "text-foreground",
+    props.ticked === true && "bg-primary/8",
   );
   if (props.onPick === undefined) {
     return <div className={cn(className, props.chosen ? "" : "opacity-60")}>{body}</div>;
@@ -89,6 +130,7 @@ function OptionRow(props: {
   return (
     <button
       type="button"
+      {...(checkbox ? { role: "checkbox", "aria-checked": props.ticked } : {})}
       disabled={props.disabled}
       onClick={props.onPick}
       className={cn(
@@ -127,6 +169,7 @@ export function NukoQuestionCard(props: {
       questionId={props.event.questionId}
       question={props.event.question}
       options={props.event.options}
+      multiSelect={props.event.multiSelect === true}
     />
   );
 }
@@ -137,6 +180,7 @@ function QuestionCard(props: {
   questionId: string;
   question: string;
   options: ReadonlyArray<NukoBotQuestionOption>;
+  multiSelect: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -167,18 +211,29 @@ function QuestionCard(props: {
   const question = listed ?? older ?? undefined;
   const view = nukoQuestionCardView(question);
   const open = view.status === "open";
-  const pick = (option: number) => {
+  const ticks = useSyncExternalStore(nukoQuestionTicks.subscribe, () =>
+    nukoQuestionTicks.get(props.questionId),
+  );
+  const send = (picked: NukoBotQuestionAnswer) => {
     setBusy(true);
     void answer({
       environmentId: props.environmentId,
       input: {
         threadId: props.botThreadId,
         questionId: props.questionId,
-        answer: { option },
+        answer: picked,
         client: CLIENT,
       },
-    }).finally(() => setBusy(false));
+    })
+      .then((result) => {
+        if (result._tag === "Success" && result.value.accepted) {
+          nukoQuestionTicks.clear(props.questionId);
+        }
+      })
+      .finally(() => setBusy(false));
   };
+  const pick = (option: number) =>
+    props.multiSelect ? nukoQuestionTicks.toggle(props.questionId, option) : send({ option });
   const sendAgain = () => {
     setBusy(true);
     void retry({
@@ -201,7 +256,13 @@ function QuestionCard(props: {
         <OptionRow
           key={option.label}
           letter={nukoOptionLetter(index)}
-          chosen={view.status === "answered" && view.option === index}
+          chosen={view.status === "answered" && view.picked.includes(index)}
+          {...(props.multiSelect && view.status !== "unknown"
+            ? {
+                ticked:
+                  view.status === "answered" ? view.picked.includes(index) : ticks.includes(index),
+              }
+            : {})}
           disabled={!canOperate || busy}
           {...(open ? { onPick: () => pick(index) } : {})}
         >
@@ -248,6 +309,24 @@ function QuestionCard(props: {
           </T>
         </OptionRow>
       )}
+      {open && props.multiSelect ? (
+        <div className="flex items-center justify-end gap-2 px-2 pt-1">
+          <span className="text-2xs text-muted-foreground">
+            <T context="a Bot's multiple-choice question card: Julio may tick several options">
+              Pick any that apply
+            </T>
+          </span>
+          <Button
+            size="xs"
+            disabled={!canOperate || busy || ticks.length === 0}
+            onClick={() => send({ options: [...ticks] })}
+          >
+            <T context="button on a Bot's multiple-choice question card: send the ticked options">
+              Send
+            </T>
+          </Button>
+        </div>
+      ) : null}
       {view.status === "answered" ? (
         <div className="flex min-h-6 items-center gap-2 px-2 pt-0.5 text-2xs text-muted-foreground">
           {view.delivery === "delivered" ? (
@@ -308,7 +387,8 @@ export function NukoComposerQuestionCards(props: {
           botThreadId={props.botThreadId}
           questionId={card.questionId}
           question={card.question}
-          options={card.options}
+          options={nukoQuestionOptions(card)}
+          multiSelect={card.multiSelect === true}
         />
       ))}
     </div>
@@ -527,10 +607,17 @@ export function useNukoAnswerByText(environmentId: EnvironmentId | null, threadI
     if (environmentId === null) return false;
     const result = await answer({
       environmentId,
-      input: { threadId, questionId, answer: { text }, client: CLIENT },
+      input: {
+        threadId,
+        questionId,
+        answer: nukoTypedAnswer(nukoQuestionTicks.get(questionId), text),
+        client: CLIENT,
+      },
     });
     // Another device's answer won: the words stay in the composer.
-    return result._tag === "Success" && result.value.accepted;
+    const accepted = result._tag === "Success" && result.value.accepted;
+    if (accepted) nukoQuestionTicks.clear(questionId);
+    return accepted;
   };
 }
 

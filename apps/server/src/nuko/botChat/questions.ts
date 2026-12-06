@@ -59,23 +59,30 @@ const quote = (text: string) =>
     .join("\n");
 
 /**
- * Julio's message to the Bot. Everything the Bot wrote (the question and the option he picked) is
- * quoted, so none of it reads as his words; only the option's letter or what he typed is his.
+ * Julio's message to the Bot. Everything the Bot wrote (the question and the options he picked) is
+ * quoted, so none of it reads as his words; only the options' letters or what he typed are his.
  */
 export function nukoQuestionAnswerText(
   question: string,
   options: ReadonlyArray<NukoBotQuestionOption>,
   answer: NukoBotQuestionAnswer,
 ): string {
-  if ("text" in answer) return `${quote(question)}\n\n${answer.text.trim()}`;
-  const letter = nukoOptionLetter(answer.option);
-  const option = options[answer.option];
+  if (!("option" in answer) && !("options" in answer)) {
+    return `${quote(question)}\n\n${answer.text.trim()}`;
+  }
+  const indexes = "option" in answer ? [answer.option] : answer.options;
   // The detail is part of what Julio chose, such as "Staging only".
-  const picked =
-    option?.detail === undefined
+  const picked = indexes.map((index) => {
+    const letter = nukoOptionLetter(index);
+    const option = options[index];
+    return option?.detail === undefined
       ? `${letter}. ${option?.label ?? ""}`
       : `${letter}. ${option.label}\n${option.detail}`;
-  return `${quote(question)}\n>\n${quote(picked)}\n\n${letter}`;
+  });
+  const letters = indexes.map(nukoOptionLetter).join(", ");
+  const typed = "options" in answer && answer.text !== undefined ? answer.text.trim() : "";
+  const own = typed === "" ? letters : `${letters}\n\n${typed}`;
+  return `${quote(question)}\n>\n${quote(picked.join("\n"))}\n\n${own}`;
 }
 
 type Projections = Pick<

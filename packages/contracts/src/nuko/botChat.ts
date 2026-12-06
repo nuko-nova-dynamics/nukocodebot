@@ -49,6 +49,7 @@ export const NUKO_BOT_QUESTION_MAX_CHARS = 500;
 const NUKO_BOT_QUESTION_OPTION_LABEL_MAX_CHARS = 80;
 const NUKO_BOT_QUESTION_OPTION_DETAIL_MAX_CHARS = 200;
 export const NUKO_BOT_QUESTION_ANSWER_MAX_CHARS = 4_000;
+export const NUKO_BOT_QUESTION_OPTIONS_MAX = 6;
 
 // One line each: the answer quotes the label, and a line break could pass for Julio's own words.
 const OneLine = Schema.isPattern(/^[^\r\n\u0085\u2028\u2029]*$/u, {
@@ -112,15 +113,16 @@ export const NukoBotChatEvent = Schema.Union([
     rationale: Schema.String.check(Schema.isMaxLength(600)),
     proposedAction: Schema.String.check(Schema.isMaxLength(500)),
   }),
-  /** A question for Julio with 2 to 4 options; he taps one or types his own answer. */
+  /** A question for Julio with 2 to 6 options; he picks one (or several) or types his own answer. */
   Schema.Struct({
     kind: Schema.Literal("question"),
     questionId: NukoBotQuestionId,
     question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
     options: Schema.Array(NukoBotQuestionOption).check(
       Schema.isMinLength(2),
-      Schema.isMaxLength(4),
+      Schema.isMaxLength(NUKO_BOT_QUESTION_OPTIONS_MAX),
     ),
+    multiSelect: Schema.optional(Schema.Boolean),
   }),
 ]);
 export type NukoBotChatEvent = typeof NukoBotChatEvent.Type;
@@ -164,15 +166,29 @@ export const NukoMemorySave = Schema.Struct({
 });
 export type NukoMemorySave = typeof NukoMemorySave.Type;
 
-/** Julio's answer to a Bot's question card: an option he tapped (its index), or his own words. */
+const OptionIndex = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: NUKO_BOT_QUESTION_OPTIONS_MAX - 1 }),
+);
+const AnswerText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(NUKO_BOT_QUESTION_ANSWER_MAX_CHARS),
+);
+
+/**
+ * Julio's answer to a Bot's question card: an option he tapped (its index), his own words, or on a
+ * multiple-choice card the options he ticked, with any words he typed.
+ */
 export const NukoBotQuestionAnswer = Schema.Union([
-  Schema.Struct({ option: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })) }),
+  // First: the `text` member alone would also match it and drop the ticked options.
   Schema.Struct({
-    text: Schema.String.check(
+    options: Schema.Array(OptionIndex).check(
       Schema.isMinLength(1),
-      Schema.isMaxLength(NUKO_BOT_QUESTION_ANSWER_MAX_CHARS),
+      Schema.isMaxLength(NUKO_BOT_QUESTION_OPTIONS_MAX),
     ),
+    text: Schema.optional(AnswerText),
   }),
+  Schema.Struct({ option: OptionIndex }),
+  Schema.Struct({ text: AnswerText }),
 ]);
 export type NukoBotQuestionAnswer = typeof NukoBotQuestionAnswer.Type;
 
@@ -188,17 +204,44 @@ export const NukoBotQuestion = Schema.Struct({
   questionId: NukoBotQuestionId,
   createdAt: IsoDateTime,
   question: Schema.String.check(Schema.isMaxLength(NUKO_BOT_QUESTION_MAX_CHARS)),
-  /** The card is drawn from these, so it shows whether or not the chat holds its tool result. */
+  /**
+   * The card is drawn from these, so it shows whether or not the chat holds its tool result.
+   * Options A to D only: an older app can send no other. Read every option with `nukoQuestionOptions`.
+   */
   options: Schema.Array(NukoBotQuestionOption),
+  /** Options E and F. Absent from older servers. */
+  moreOptions: Schema.optional(Schema.Array(NukoBotQuestionOption)),
+  /** Julio may pick several options. */
+  multiSelect: Schema.optional(Schema.Boolean),
   status: Schema.Literals(["open", "answered"]),
-  answer: Schema.NullOr(NukoBotQuestionAnswer),
+  /**
+   * What an older app can read: the one option he tapped (A to D) or his own words, else null.
+   * `picked` holds every option he picked.
+   */
+  answer: Schema.NullOr(
+    Schema.Union([Schema.Struct({ option: OptionIndex }), Schema.Struct({ text: AnswerText })]),
+  ),
+  /** Every option Julio picked, in card order. Absent from older servers: read `answer.option`. */
+  picked: Schema.optional(Schema.Array(OptionIndex)),
   answeredAt: Schema.NullOr(IsoDateTime),
   /** Null while the card is open. */
   delivery: Schema.NullOr(NukoBotQuestionDelivery),
-  /** True when the chat holds no tool result for the card: clients draw it above the composer. */
+  /**
+   * For older apps: draw the card above the composer. Also true for a card they cannot draw in
+   * the chat (multiple choice, or more than 4 options).
+   */
   unanchored: Schema.Boolean,
+  /** True when the chat holds no tool result for the card. Absent from older servers. */
+  aboveComposer: Schema.optional(Schema.Boolean),
 });
 export type NukoBotQuestion = typeof NukoBotQuestion.Type;
+
+export const nukoQuestionOptions = (
+  question: Pick<NukoBotQuestion, "options" | "moreOptions">,
+): ReadonlyArray<NukoBotQuestionOption> =>
+  question.moreOptions === undefined
+    ? question.options
+    : [...question.options, ...question.moreOptions];
 
 /** A Bot whose question cards wait on Julio: open ones, and answers that did not reach it. */
 export const NukoQuestionsWaiting = Schema.Struct({

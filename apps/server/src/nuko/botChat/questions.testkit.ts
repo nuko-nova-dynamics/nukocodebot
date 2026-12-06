@@ -462,7 +462,7 @@ export const withCardServer = <A, E>(
           status: card.status,
           answer: card.answer,
           delivery: card.delivery,
-          drawnAboveComposer: card.unanchored,
+          drawnAboveComposer: card.aboveComposer ?? card.unanchored,
         };
       }),
       needsYou: chat.questionsWaiting.pipe(

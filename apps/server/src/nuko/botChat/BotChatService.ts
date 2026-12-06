@@ -89,6 +89,7 @@ export interface NukoAskedQuestion {
   readonly createdAt: string;
   readonly question: string;
   readonly options: ReadonlyArray<NukoBotQuestionOption>;
+  readonly multiSelect: boolean;
   readonly status: NukoBotQuestion["status"];
   /** Asked in a list-only turn (a nightly dream's wake): its notification only lists it. */
   readonly listOnly: boolean;
@@ -145,6 +146,8 @@ export class NukoBotChat extends Context.Service<
       readonly botThreadId: ThreadId;
       readonly question: string;
       readonly options: ReadonlyArray<NukoBotQuestionOption>;
+      /** Julio may pick several options. */
+      readonly multiSelect?: boolean;
       /** The Bot's turn that asks; the card draws at that turn's tool result. */
       readonly runId: string | null;
       /** The asking turn is list-only, as a nightly dream's wake is. */
@@ -314,6 +317,7 @@ const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
   createdAt: row.created_at,
   question: row.question,
   options: parseList<NukoBotQuestionOption>(row.options_json),
+  multiSelect: row.multi_select === 1,
   status: row.status,
   listOnly: row.list_only === 1,
 });
@@ -321,8 +325,12 @@ const askedOf = (row: QuestionRow): NukoAskedQuestion => ({
 const parseAnswer = (json: string | null): NukoBotQuestionAnswer | null => {
   if (json === null) return null;
   try {
-    const value = JSON.parse(json) as { option?: unknown; text?: unknown };
+    const value = JSON.parse(json) as { option?: unknown; options?: unknown; text?: unknown };
     if (typeof value.option === "number") return { option: value.option };
+    if (Array.isArray(value.options) && value.options.every((o) => typeof o === "number")) {
+      const options = value.options as number[];
+      return typeof value.text === "string" ? { options, text: value.text } : { options };
+    }
     if (typeof value.text === "string") return { text: value.text };
     return null;
   } catch {
@@ -330,23 +338,70 @@ const parseAnswer = (json: string | null): NukoBotQuestionAnswer | null => {
   }
 };
 
-const sameAnswer = (left: NukoBotQuestionAnswer, right: NukoBotQuestionAnswer) =>
-  "option" in left
-    ? "option" in right && left.option === right.option
-    : "text" in right && left.text === right.text;
+const sameAnswer = (left: NukoBotQuestionAnswer, right: NukoBotQuestionAnswer) => {
+  if ("option" in left) return "option" in right && left.option === right.option;
+  if ("options" in left) {
+    return (
+      "options" in right &&
+      left.text === right.text &&
+      left.options.length === right.options.length &&
+      left.options.every((option, index) => right.options[index] === option)
+    );
+  }
+  return !("option" in right) && !("options" in right) && left.text === right.text;
+};
 
-const questionOf = (row: QuestionRow): NukoBotQuestion => ({
-  questionId: row.question_id,
-  createdAt: row.created_at,
-  question: row.question,
-  options: parseList<NukoBotQuestionOption>(row.options_json),
-  status: row.status,
-  answer: row.status === "answered" ? parseAnswer(row.answer_json) : null,
-  answeredAt: row.status === "answered" ? row.answered_at : null,
-  // A row an earlier build answered has no delivery: its answer was sent before it was recorded.
-  delivery: row.status === "answered" ? (row.delivery ?? "delivered") : null,
-  unanchored: row.anchor === "composer",
-});
+/** Ticked options in card order, each once, so the same picks always store the same answer. */
+const normalAnswer = (answer: NukoBotQuestionAnswer): NukoBotQuestionAnswer => {
+  if (!("options" in answer)) return answer;
+  const options = [...new Set(answer.options)].sort((left, right) => left - right);
+  return answer.text === undefined ? { options } : { options, text: answer.text };
+};
+
+/** Older apps read options A to D only, and decode no list of options. */
+const LEGACY_OPTION_MAX = 3;
+
+const questionOf = (row: QuestionRow): NukoBotQuestion => {
+  const options = parseList<NukoBotQuestionOption>(row.options_json);
+  const answer = row.status === "answered" ? parseAnswer(row.answer_json) : null;
+  const picked =
+    answer === null
+      ? []
+      : "option" in answer
+        ? [answer.option]
+        : "options" in answer
+          ? answer.options
+          : [];
+  const text = answer !== null && "text" in answer ? answer.text : undefined;
+  // An older app rejects the whole chat state over one answer it cannot decode.
+  const shown =
+    answer !== null && "option" in answer && answer.option <= LEGACY_OPTION_MAX
+      ? { option: answer.option }
+      : text !== undefined
+        ? { text }
+        : null;
+  const aboveComposer = row.anchor === "composer";
+  return {
+    questionId: row.question_id,
+    createdAt: row.created_at,
+    question: row.question,
+    options: options.slice(0, LEGACY_OPTION_MAX + 1),
+    ...(options.length > LEGACY_OPTION_MAX + 1
+      ? { moreOptions: options.slice(LEGACY_OPTION_MAX + 1) }
+      : {}),
+    ...(row.multi_select === 1 ? { multiSelect: true } : {}),
+    status: row.status,
+    answer: shown,
+    ...(answer === null ? {} : { picked }),
+    answeredAt: row.status === "answered" ? row.answered_at : null,
+    // A row an earlier build answered has no delivery: its answer was sent before it was recorded.
+    delivery: row.status === "answered" ? (row.delivery ?? "delivered") : null,
+    // An older app cannot decode the chat event of a card with more than 4 options, so it draws
+    // it above the composer. It reads a multiple-choice card with fewer as a one-choice card.
+    unanchored: aboveComposer || options.length > LEGACY_OPTION_MAX + 1,
+    aboveComposer,
+  };
+};
 
 const storedOf = (row: QuestionRow): NukoStoredQuestion => ({
   ...askedOf(row),
@@ -604,6 +659,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       input.botThreadId,
       input.question,
       input.options,
+      input.multiSelect === true,
     ).pipe(Effect.mapError(unreadable));
     if (asked !== null) {
       // Shown above the composer for want of a tool result: this ask's result draws it instead.
@@ -635,6 +691,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       options: input.options,
       asked_run_id: input.runId,
       list_only: input.listOnly === true ? 1 : 0,
+      multi_select: input.multiSelect === true ? 1 : 0,
     }).pipe(Effect.mapError(() => failure("The question could not be saved.")));
     yield* notify(input.botThreadId);
     yield* PubSub.publish<NukoAskedQuestion>(askedHub, {
@@ -643,6 +700,7 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
       createdAt,
       question: input.question,
       options: input.options,
+      multiSelect: input.multiSelect === true,
       status: "open",
       listOnly: input.listOnly === true,
     });
@@ -661,26 +719,25 @@ export const make = Effect.fn("NukoBotChat.make")(function* (
     if (row === null || row.bot_thread_id !== input.threadId) {
       return yield* failure("That question is not this Bot's.");
     }
-    if (
-      "option" in input.answer &&
-      input.answer.option >= parseList<NukoBotQuestionOption>(row.options_json).length
-    ) {
+    const answer = normalAnswer(input.answer);
+    const optionCount = parseList<NukoBotQuestionOption>(row.options_json).length;
+    const picked = "option" in answer ? [answer.option] : "options" in answer ? answer.options : [];
+    if (picked.some((option) => option >= optionCount)) {
       return yield* failure("That question has no such option.");
     }
+    if ("options" in answer && row.multi_select !== 1) {
+      return yield* failure("That question takes one choice.");
+    }
     // The statement itself decides who answered first; no lock, and nothing to undo.
-    const won = yield* recordAnswerRow(
-      sql,
-      row.question_id,
-      input.answer,
-      input.source,
-      yield* now,
-    ).pipe(Effect.mapError(() => failure("Your answer could not be saved. Try again.")));
+    const won = yield* recordAnswerRow(sql, row.question_id, answer, input.source, yield* now).pipe(
+      Effect.mapError(() => failure("Your answer could not be saved. Try again.")),
+    );
     const after = (yield* readQuestion(input.questionId)) ?? row;
     if (won) yield* notify(input.threadId);
     const stored = parseAnswer(after.answer_json);
     return {
       // The same answer again, such as a retry whose first reply was lost, is still his answer.
-      accepted: won || (stored !== null && sameAnswer(stored, input.answer)),
+      accepted: won || (stored !== null && sameAnswer(stored, answer)),
       question: questionOf(after),
     };
   });
