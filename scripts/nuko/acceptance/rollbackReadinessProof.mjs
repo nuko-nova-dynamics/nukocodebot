@@ -21,6 +21,7 @@ for (const mode of [
   "restore-unready-cleanup-fails",
   "restore-unready-resume-fails",
   "restored-with-cleanup-failure",
+  "rewrites-history",
 ]) {
   NodeTest.test(`rollback waits for its own runtime with candidate metadata ${mode}`, async (t) => {
     const restoreUnready = mode === "restore-not-ready" || mode.startsWith("restore-unready-");
@@ -57,6 +58,9 @@ for (const mode of [
     let restarts = 0;
     let removalAttempts = 0;
     let resumeAttempts = 0;
+    // A candidate that renamed recorded migrations: the database is copied and put back stopped.
+    const rewritesHistory = mode === "rewrites-history";
+    const events = [];
 
     // All side-effecting imports fail closed unless explicitly replaced with a local fixture.
     const blocked = (name) => () => {
@@ -88,7 +92,13 @@ for (const mode of [
         worktree: () => NodePath.join(root, "builds", candidate),
         databasePath: () => database,
         build: noop,
-        upgradeProbe: noop,
+        upgradeProbe: async () => (rewritesHistory ? { rewritesHistory: true } : undefined),
+        snapshotDatabase: async () => {
+          events.push("snapshot");
+          return NodePath.join(root, "userdata", "snapshot.sqlite");
+        },
+        restoreDatabase: async () => void events.push("restore"),
+        removeDatabaseSnapshot: blocked("removeDatabaseSnapshot"),
         waitForIdle: noop,
         requestWatch: noop,
         loadWindowsServiceEnv: noop,
@@ -101,7 +111,12 @@ for (const mode of [
           removalAttempts++;
           if (removalFails) throw cleanupFailure;
         },
-        checked: () => {
+        checked: (_cwd, _command, commandArgs) => {
+          if (commandArgs?.includes("stop")) {
+            events.push("stop");
+            return;
+          }
+          events.push(`restart ${currentBuild() === candidate ? "candidate" : "original"}`);
           restarts++;
           NodeAssert.equal(currentBuild(), restarts === 1 ? candidate : original);
           if (restarts === 1 && mode !== "unpublished") writeRuntime(2);
@@ -209,5 +224,11 @@ for (const mode of [
       [mode === "unpublished" ? 7001 : 7002, false],
       [7003, true],
     ]);
+    NodeAssert.deepEqual(
+      events,
+      rewritesHistory
+        ? ["stop", "snapshot", "restart candidate", "stop", "restore", "restart original"]
+        : ["restart candidate", "restart original"],
+    );
   });
 }

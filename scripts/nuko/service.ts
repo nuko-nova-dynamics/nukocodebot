@@ -84,7 +84,7 @@ const runtimeIdentity = (state: unknown): string | undefined => {
   return Number.isFinite(start) ? `${state.pid}:${start}` : undefined;
 };
 
-function windowsTask(action: "Install" | "Restart" | "Remove") {
+function windowsTask(action: "Install" | "Restart" | "Stop" | "Remove") {
   checked(repo, "powershell.exe", [
     "-NoProfile",
     "-ExecutionPolicy",
@@ -107,8 +107,34 @@ function activate(restart: boolean) {
     checked(repo, "systemctl", ["--user", restart ? "restart" : "start", "nuko.service"]);
   } else {
     const domain = `gui/${process.getuid!()}`;
+    // A server `stopServer` unloaded has to be loaded again before launchd can start it.
+    if (run(repo, "launchctl", ["print", `${domain}/${service}`]).status !== 0)
+      checked(repo, "launchctl", [
+        "bootstrap",
+        domain,
+        NodePath.join(launchAgents(), `${service}.plist`),
+      ]);
     checked(repo, "launchctl", ["kickstart", ...(restart ? ["-k"] : []), `${domain}/${service}`]);
   }
+}
+
+/** Stops the server without starting another, so nothing writes while its database is copied. */
+function stopServer() {
+  if (platform === "win32") {
+    windowsTask("Stop");
+    return;
+  }
+  if (platform === "linux") {
+    checked(repo, "systemctl", ["--user", "stop", "nuko.service"]);
+    return;
+  }
+  // launchd would start a server that exits on SIGTERM with a failure again; unload it instead.
+  const domain = `gui/${process.getuid!()}`;
+  const loaded = () => run(repo, "launchctl", ["print", `${domain}/${service}`]).status === 0;
+  if (!loaded()) return;
+  checked(repo, "launchctl", ["bootout", `${domain}/${service}`]);
+  for (let i = 0; i < 30 && loaded(); i++) run(repo, "sleep", ["1"]);
+  if (loaded()) throw new Error("launchd did not stop the Nuko server.");
 }
 
 const systemdFolder = () =>
@@ -368,11 +394,19 @@ await job(
         : undefined;
       const beforeRollback = new Set([originalRuntime]);
       // The previous build refuses a database whose recorded migrations the candidate renamed, so
-      // a rollback first puts back the database as it was before the restart.
-      const snapshot =
-        rewritesHistory && active && sandbox === undefined
-          ? await snapshotDatabase(root)
-          : undefined;
+      // a rollback puts back the database as it was. Both copies are made with the server stopped,
+      // or a write between the copy and the restart would be lost.
+      let snapshot: string | undefined;
+      if (rewritesHistory && active && sandbox === undefined) {
+        step("Stop Nuko to copy its database");
+        stopServer();
+        try {
+          snapshot = await snapshotDatabase(root);
+        } catch (error) {
+          activate(true);
+          throw error;
+        }
+      }
       pointLink(current, candidate);
       keep = true;
       try {
@@ -394,6 +428,7 @@ await job(
             keep = false;
             if (snapshot !== undefined) {
               step("Restore the database from before the update");
+              stopServer();
               await restoreDatabase(root, snapshot);
             }
             // A candidate may publish after its last poll. Snapshot the record before restarting

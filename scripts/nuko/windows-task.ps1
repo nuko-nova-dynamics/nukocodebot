@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Install', 'Restart', 'Remove')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Install', 'Restart', 'Stop', 'Remove')][string]$Action,
     [Parameter(Mandatory)][string]$Root
 )
 $ErrorActionPreference = 'Stop'
@@ -20,7 +20,8 @@ if ($Action -eq 'Remove') {
     return
 }
 
-if ($Action -eq 'Restart') {
+# Stop leaves the task disabled, so its recovery trigger can't start it; Restart enables it again.
+if ($Action -eq 'Restart' -or $Action -eq 'Stop') {
     # The server holds the Nuko home's ownership lock until its process exits, which can be well
     # after its port closes. A server started before then exits at once.
     $old = $null
@@ -46,7 +47,7 @@ if ($Action -eq 'Restart') {
             Start-Sleep -Milliseconds 250
         }
     } finally {
-        Enable-ScheduledTask -TaskName $server | Out-Null
+        if ($Action -eq 'Restart') { Enable-ScheduledTask -TaskName $server | Out-Null }
     }
 } else {
     $maintenance = Join-Path $Root 'maintenance'
@@ -85,4 +86,4 @@ if ($Action -eq 'Restart') {
         }
     }
 }
-Start-ScheduledTask -TaskName $server
+if ($Action -ne 'Stop') { Start-ScheduledTask -TaskName $server }
