@@ -3781,8 +3781,6 @@
   "bea831d808c58a30": "Serveruppdateringen misslyckades:",
   "516fdbf1d7f06bba": "Uppdatering begärd. Förloppet har inte bekräftats.",
   "e8be531f9546b7b9": ["Senast rapporterade steg: ", ["step"]],
-  "39ca66ceacce50ab": "Status för serveruppdatering",
-  "557108583c3e083b": "Uppdateringen pågår fortfarande.",
   "7d58eea9b7b3617b": "Kunde inte synkronisera miljöns data.",
   "1f18ce565b54190e": [
     [
@@ -11676,6 +11674,7 @@
   "d68b45e475008816": [["text"], " Mer i tråden."],
   "463fcb12d9b63828": "Kunde inte tillämpa modellvalet",
   "7e29ccd5cb6fa639": ["Det här modellvalet sparades inte. ", ["detail"]],
+  "39ca66ceacce50ab": "Status för serveruppdatering",
   "47290c89be393cdb": [
     [
       "count",
@@ -16647,6 +16646,7 @@
   "318e47cb88f2b022": "Klienter på den här datorn",
   "4e8cd5d0917d4178": "den här enheten",
   "3285a72e3c54dfb1": "Okänd enhet",
+  "557108583c3e083b": "Uppdateringen pågår fortfarande.",
   "b09a0f4fc8e2dfd5": "Det gick inte att uppdatera nätverksexponeringen.",
   "423906ca882e2e7a": "Kunde inte uppdatera nätverksåtkomsten",
   "b676c03278242d7b": "Det gick inte att konfigurera Tailscale HTTPS.",
@@ -22698,12 +22698,12 @@
   "41b680486d9a3d52": "En regel för alla Bots: Uppdatera sparar den också i det delade minnet.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Uppdatera",
-  "1c8ead535ab5d4ef": "Det gick inte igenom, eller så är resultatet okänt. Det visas här så snart Nuko svarar igen.",
-  "0d520df40c9252a9": "Acceptera",
-  "68965c391101effe": "Avfärda",
   "c063e1b40127540e": "Accepterad.",
   "c3a3d14746c44590": "Avfärdad. Det här förslaget kommer inte att föreslås igen.",
   "a68459ba97a35dbb": "Återkallad.",
+  "1c8ead535ab5d4ef": "Det gick inte igenom, eller så är resultatet okänt. Det visas här så snart Nuko svarar igen.",
+  "0d520df40c9252a9": "Acceptera",
+  "68965c391101effe": "Avfärda",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -22837,6 +22837,7 @@
   "fe7dc28282796f02": "Besvarad. Väntar på boten.",
   "f2a9fc05a66ca6e7": "Ditt svar nådde inte boten.",
   "91f8a74d70d324f5": "Skicka igen",
+  "4232d46be6c70c39": ["Du: ", ["text"]],
   "8b56f8718d0cd534": "I går",
   "9de84ea935fb0286": [
     [

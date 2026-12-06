@@ -3725,8 +3725,6 @@
   "bea831d808c58a30": "Server update failed:",
   "516fdbf1d7f06bba": "Update requested. Progress not confirmed.",
   "e8be531f9546b7b9": ["Last reported step: ", ["step"]],
-  "39ca66ceacce50ab": "Server update status",
-  "557108583c3e083b": "Update is still running.",
   "7d58eea9b7b3617b": "Could not synchronize environment data.",
   "1f18ce565b54190e": [
     [
@@ -11550,6 +11548,7 @@
   "d68b45e475008816": [["text"], " More in the thread."],
   "463fcb12d9b63828": "Could not apply model selection",
   "7e29ccd5cb6fa639": ["This model pick was not saved. ", ["detail"]],
+  "39ca66ceacce50ab": "Server update status",
   "47290c89be393cdb": [
     [
       "count",
@@ -16522,6 +16521,7 @@
   "318e47cb88f2b022": "Clients on this machine",
   "4e8cd5d0917d4178": "this device",
   "3285a72e3c54dfb1": "Unknown device",
+  "557108583c3e083b": "Update is still running.",
   "b09a0f4fc8e2dfd5": "Failed to update network exposure.",
   "423906ca882e2e7a": "Could not update network access",
   "b676c03278242d7b": "Failed to configure Tailscale HTTPS.",
@@ -22544,12 +22544,12 @@
   "41b680486d9a3d52": "A rule for every Bot: Update also saves it to shared memory.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Update",
-  "1c8ead535ab5d4ef": "That did not go through, or its result is unknown. It shows here once Nuko answers again.",
-  "0d520df40c9252a9": "Accept",
-  "68965c391101effe": "Dismiss",
   "c063e1b40127540e": "Accepted.",
   "c3a3d14746c44590": "Dismissed. This suggestion will not be proposed again.",
   "a68459ba97a35dbb": "Withdrawn.",
+  "1c8ead535ab5d4ef": "That did not go through, or its result is unknown. It shows here once Nuko answers again.",
+  "0d520df40c9252a9": "Accept",
+  "68965c391101effe": "Dismiss",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -22683,6 +22683,7 @@
   "fe7dc28282796f02": "Answered. Waiting for the Bot.",
   "f2a9fc05a66ca6e7": "Your answer did not reach the Bot.",
   "91f8a74d70d324f5": "Send again",
+  "4232d46be6c70c39": ["You: ", ["text"]],
   "8b56f8718d0cd534": "Yesterday",
   "9de84ea935fb0286": [
     [

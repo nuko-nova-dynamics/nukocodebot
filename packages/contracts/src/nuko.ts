@@ -52,15 +52,20 @@ export const NukoBotMessagePreview = TrimmedNonEmptyString.check(
   Schema.isMaxLength(NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS),
 );
 
-/** The preview of a Bot's message: markdown reduced to its words, cut at a word. Null when empty. */
-export function nukoBotMessagePreview(text: string): string | null {
-  const plain = text
+/** A Bot's message as the words a preview is cut from: markdown and code blocks removed. */
+export function nukoBotMessagePlainText(text: string): string {
+  return text
     .replace(/```[\s\S]*?(```|$)/g, " ")
     .replace(/!?\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, "$1")
     .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
     .replace(/\*\*|__|`/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** The preview of a Bot's message: markdown reduced to its words, cut at a word. Null when empty. */
+export function nukoBotMessagePreview(text: string): string | null {
+  const plain = nukoBotMessagePlainText(text);
   if (plain === "") return null;
   if (plain.length <= NUKO_BOT_MESSAGE_PREVIEW_MAX_CHARS) return plain;
   // A cut inside an emoji leaves half of it, which renders as a broken character.
@@ -80,6 +85,52 @@ export const NukoBotProgress = Schema.Struct({
   text: NukoBotMessagePreview,
 });
 export type NukoBotProgress = typeof NukoBotProgress.Type;
+
+/**
+ * The newest line the Bot's chat shows, whoever wrote it and whether or not its turn ended:
+ * Julio's or another agent's message, a steer included, what the Bot sent with `send_to_user`,
+ * or a turn's final reply. Its time is the line's own. A list of Bots shows it. No `text` when
+ * the line looked like it held a secret.
+ */
+export const NukoBotChatLine = Schema.Struct({
+  at: IsoDateTime,
+  text: Schema.optional(NukoBotMessagePreview),
+  /** Julio wrote it. */
+  byUser: Schema.optional(Schema.Literal(true)),
+});
+export type NukoBotChatLine = typeof NukoBotChatLine.Type;
+
+/** The newest line of a Bot's chat a list shows: its time, its start, and whether Julio wrote it. */
+export interface NukoBotLatestLine {
+  readonly at: string;
+  readonly text: string | undefined;
+  readonly byUser: boolean;
+}
+
+/**
+ * The chat's newest line: `chatLine`, which the server keeps current from both sides, or for a Bot
+ * written before it existed, the last message a run's end stamped (`messagedAt`). That stamp is
+ * the run's end, not the message's time, so it never outranks `chatLine`. Undefined when the Bot
+ * has told Julio nothing and he wrote nothing.
+ */
+export function nukoBotLatestLine(
+  config:
+    | {
+        readonly messagedAt?: string | undefined;
+        readonly messagePreview?: string | undefined;
+        readonly chatLine?: NukoBotChatLine | undefined;
+      }
+    | null
+    | undefined,
+): NukoBotLatestLine | undefined {
+  const messaged =
+    config?.messagedAt === undefined
+      ? undefined
+      : { at: config.messagedAt, text: config.messagePreview, byUser: false };
+  const line = config?.chatLine;
+  if (line === undefined) return messaged;
+  return { at: line.at, text: line.text, byUser: line.byUser === true };
+}
 
 /** A label Julio gives a Bot, such as "Head of security". It carries no built-in powers. */
 export const NukoBotTitle = TrimmedNonEmptyString.check(
@@ -124,6 +175,8 @@ export const NukoBotChainFields = {
   tools: Schema.optional(NukoBotTools),
   /** Only the server sets it: what the Bot's running turn last said it is doing. */
   progress: Schema.optional(NukoBotProgress),
+  /** Only the server sets it: the newest line its chat shows. */
+  chatLine: Schema.optional(NukoBotChatLine),
   /** Only the server sets it: the threads the Bot owes Julio a result for. */
   openWork: Schema.optional(NukoOpenWorkList),
   /** Only the server sets it: open items left off `openWork` for room. */
@@ -180,6 +233,8 @@ export const NukoBotChainUpdate = Schema.Struct({
   toolsChange: Schema.optional(NukoBotToolsChange),
   /** Only the server sets it, on its own. */
   progress: Schema.optional(Schema.NullOr(NukoBotProgress)),
+  /** Only the server sets it, on its own. */
+  chatLine: Schema.optional(Schema.NullOr(NukoBotChatLine)),
   /** Only the server sets it, on its own. Replaces the whole list; null or empty clears it. */
   openWork: Schema.optional(Schema.NullOr(NukoOpenWorkList)),
   /** Only the server sets it, with `openWork`; null or 0 clears it. */
@@ -210,6 +265,7 @@ export interface NukoChainConfig {
   readonly goals?: ReadonlyArray<NukoBotGoal> | undefined;
   readonly tools?: NukoBotTools | undefined;
   readonly progress?: NukoBotProgress | undefined;
+  readonly chatLine?: NukoBotChatLine | undefined;
   readonly openWork?: ReadonlyArray<NukoOpenWorkItem> | undefined;
   readonly openWorkHidden?: number | undefined;
   readonly backupModel?: ModelSelection | undefined;
@@ -345,6 +401,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     goals: oldGoals,
     tools: oldTools,
     progress: oldProgress,
+    chatLine: oldChatLine,
     openWork: oldOpenWork,
     openWorkHidden: oldOpenWorkHidden,
     backupModel: oldBackupModel,
@@ -366,6 +423,14 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
   const messagePreview =
     update.messagePreview === undefined ? oldMessagePreview : update.messagePreview;
   const progress = update.progress === undefined ? oldProgress : update.progress;
+  // Writes can arrive out of order (a late event, a run's end), so an older line never replaces a newer one.
+  const chatLine =
+    update.chatLine === undefined ||
+    (update.chatLine !== null &&
+      oldChatLine !== undefined &&
+      Date.parse(update.chatLine.at) < Date.parse(oldChatLine.at))
+      ? oldChatLine
+      : update.chatLine;
   const openWork = update.openWork === undefined ? oldOpenWork : update.openWork;
   const openWorkHidden =
     update.openWorkHidden === undefined ? oldOpenWorkHidden : update.openWorkHidden;
@@ -404,6 +469,7 @@ export function applyNukoBotChainUpdate<C extends NukoChainConfig>(
     ...(goals.length === 0 ? {} : { goals }),
     ...(tools == null || nukoBotToolsEmpty(tools) ? {} : { tools }),
     ...(progress == null ? {} : { progress }),
+    ...(chatLine == null ? {} : { chatLine }),
     ...(openWork == null || openWork.length === 0 ? {} : { openWork }),
     ...(openWorkHidden == null || openWorkHidden <= 0 ? {} : { openWorkHidden }),
     ...(backupModel == null ? {} : { backupModel }),

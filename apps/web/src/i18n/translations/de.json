@@ -3851,8 +3851,6 @@
   "bea831d808c58a30": "Server-Update fehlgeschlagen:",
   "516fdbf1d7f06bba": "Aktualisierung angefordert. Fortschritt nicht bestätigt.",
   "e8be531f9546b7b9": ["Zuletzt gemeldeter Schritt: ", ["step"]],
-  "39ca66ceacce50ab": "Aktualisierungsstatus des Servers",
-  "557108583c3e083b": "Das Update läuft noch.",
   "7d58eea9b7b3617b": "Die Umgebungsdaten konnten nicht synchronisiert werden.",
   "1f18ce565b54190e": [
     [
@@ -11849,6 +11847,7 @@
   "d68b45e475008816": [["text"], " Mehr im Thread."],
   "463fcb12d9b63828": "Modellauswahl konnte nicht angewendet werden",
   "7e29ccd5cb6fa639": ["Diese Modellauswahl wurde nicht gespeichert. ", ["detail"]],
+  "39ca66ceacce50ab": "Aktualisierungsstatus des Servers",
   "47290c89be393cdb": [
     [
       "count",
@@ -16788,6 +16787,7 @@
   "318e47cb88f2b022": "Clients auf diesem Rechner",
   "4e8cd5d0917d4178": "dieses Gerät",
   "3285a72e3c54dfb1": "Unbekanntes Gerät",
+  "557108583c3e083b": "Das Update läuft noch.",
   "b09a0f4fc8e2dfd5": "Die Netzwerkfreigabe konnte nicht aktualisiert werden.",
   "423906ca882e2e7a": "Netzwerkzugriff konnte nicht aktualisiert werden",
   "b676c03278242d7b": "Tailscale HTTPS konnte nicht konfiguriert werden.",
@@ -22911,12 +22911,12 @@
   "41b680486d9a3d52": "Eine Regel für jeden Bot: Aktualisieren speichert sie auch im gemeinsamen Gedächtnis.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Aktualisieren",
-  "1c8ead535ab5d4ef": "Das wurde nicht übermittelt, oder das Ergebnis ist unbekannt. Es erscheint hier, sobald Nuko wieder antwortet.",
-  "0d520df40c9252a9": "Annehmen",
-  "68965c391101effe": "Verwerfen",
   "c063e1b40127540e": "Angenommen.",
   "c3a3d14746c44590": "Verworfen. Dieser Vorschlag wird nicht erneut gemacht.",
   "a68459ba97a35dbb": "Zurückgezogen.",
+  "1c8ead535ab5d4ef": "Das wurde nicht übermittelt, oder das Ergebnis ist unbekannt. Es erscheint hier, sobald Nuko wieder antwortet.",
+  "0d520df40c9252a9": "Annehmen",
+  "68965c391101effe": "Verwerfen",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -23050,6 +23050,7 @@
   "fe7dc28282796f02": "Beantwortet. Wartet auf den Bot.",
   "f2a9fc05a66ca6e7": "Deine Antwort hat den Bot nicht erreicht.",
   "91f8a74d70d324f5": "Erneut senden",
+  "4232d46be6c70c39": ["Du: ", ["text"]],
   "8b56f8718d0cd534": "Gestern",
   "9de84ea935fb0286": [
     [

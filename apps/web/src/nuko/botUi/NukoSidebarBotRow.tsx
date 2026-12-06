@@ -1,6 +1,11 @@
 import { botHasUnseenMessage, botProgressLine } from "@t3tools/client-runtime/state/bot-avatar";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { nukoWaitingOnCount, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  nukoBotLatestLine,
+  type NukoBotLatestLine,
+  nukoWaitingOnCount,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { type ReactNode, useSyncExternalStore } from "react";
 
@@ -57,7 +62,18 @@ function subscribeToLocalDay(onChange: () => void): () => void {
   };
 }
 
-/** When the Bot last told Julio something, as a chat list says it: a time today, else a day. */
+/** The start of the chat's newest line, after "You:" when Julio wrote it. */
+function LatestLineText(props: { line: NukoBotLatestLine | undefined }) {
+  const gt = useGT();
+  const text = props.line?.text;
+  if (text === undefined) return null;
+  if (!props.line?.byUser) return text;
+  return gt({
+    context: "a Bot list row showing the start of the user's own last message",
+  })`You: ${{ text }}`;
+}
+
+/** When the chat last showed a line, as a chat list says it: a time today, else a day. */
 function LastMessageTime(props: { at: string }) {
   const gt = useGT();
   const today = useSyncExternalStore(subscribeToLocalDay, localDay, localDay);
@@ -189,8 +205,8 @@ type RowBodyProps = {
 };
 
 /**
- * A Bot's roster row: its avatar and name with the time of its last message, then the start of
- * that message. The name never shares its line with the title, so it is not cut off at the
+ * A Bot's roster row: its avatar and name with the time of its chat's newest line, then the start
+ * of that line, whoever wrote it. The name never shares its line with the title, so it is not cut off at the
  * sidebar's default width; the title shows on hover. The wrapper stays the same either way, so
  * the avatar is not remounted when the Bot starts or stops working.
  */
@@ -208,8 +224,7 @@ export function NukoSidebarBotRowBody(props: RowBodyProps) {
 }
 
 function RowBody(props: RowBodyProps) {
-  const preview = props.bot.botConfig?.messagePreview;
-  const messagedAt = props.bot.botConfig?.messagedAt;
+  const line = nukoBotLatestLine(props.bot.botConfig);
   const unread = nukoBotRowUnread(props.bot, props.status);
   return (
     <>
@@ -225,7 +240,7 @@ function RowBody(props: RowBodyProps) {
           >
             {props.bot.title}
           </span>
-          {messagedAt === undefined ? null : <LastMessageTime at={messagedAt} />}
+          {line === undefined ? null : <LastMessageTime at={line.at} />}
         </span>
         <span className="flex min-w-0 items-center gap-1.5">
           <StatusMark status={props.status} />
@@ -239,7 +254,7 @@ function RowBody(props: RowBodyProps) {
               unread ? "text-sidebar-foreground" : "text-sidebar-muted-foreground",
             )}
           >
-            {preview ?? " "}
+            {line?.text === undefined ? " " : <LatestLineText line={line} />}
           </span>
         </span>
       </span>
@@ -247,9 +262,9 @@ function RowBody(props: RowBodyProps) {
   );
 }
 
-/** What a hover on a pinned Bot's tile says: who it is and the latest thing it said or does. */
+/** What a hover on a pinned Bot's tile says: who it is, its chat's newest line, what it does. */
 function NukoBotTileHover(props: RowBodyProps) {
-  const preview = props.bot.botConfig?.messagePreview;
+  const line = nukoBotLatestLine(props.bot.botConfig);
   const busy = props.status.state === "blocked" || nukoBotIsBusy(props.status);
   return (
     <span className="flex max-w-64 flex-col gap-0.5">
@@ -259,8 +274,10 @@ function NukoBotTileHover(props: RowBodyProps) {
           <span className="truncate text-muted-foreground">{props.bot.botConfig.title}</span>
         )}
       </span>
-      {preview === undefined ? null : (
-        <span className="line-clamp-3 text-muted-foreground">{preview}</span>
+      {line?.text === undefined ? null : (
+        <span className="line-clamp-3 text-muted-foreground">
+          <LatestLineText line={line} />
+        </span>
       )}
       {busy ? <BusyLine bot={props.bot} status={props.status} /> : null}
     </span>

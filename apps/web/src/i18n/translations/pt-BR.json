@@ -3812,8 +3812,6 @@
   "bea831d808c58a30": "Falha ao atualizar o servidor:",
   "516fdbf1d7f06bba": "Atualização solicitada. Progresso não confirmado.",
   "e8be531f9546b7b9": ["Última etapa informada: ", ["step"]],
-  "39ca66ceacce50ab": "Status da atualização do servidor",
-  "557108583c3e083b": "A atualização continua em andamento.",
   "7d58eea9b7b3617b": "Não foi possível sincronizar os dados do ambiente.",
   "1f18ce565b54190e": [
     [
@@ -11751,6 +11749,7 @@
   "d68b45e475008816": [["text"], " Mais na thread."],
   "463fcb12d9b63828": "Não foi possível aplicar a seleção de modelo",
   "7e29ccd5cb6fa639": ["A escolha de modelo não foi salva. ", ["detail"]],
+  "39ca66ceacce50ab": "Status da atualização do servidor",
   "47290c89be393cdb": [
     [
       "count",
@@ -16750,6 +16749,7 @@
   "318e47cb88f2b022": "Clientes nesta máquina",
   "4e8cd5d0917d4178": "este dispositivo",
   "3285a72e3c54dfb1": "Dispositivo desconhecido",
+  "557108583c3e083b": "A atualização continua em andamento.",
   "b09a0f4fc8e2dfd5": "Falha ao atualizar a exposição na rede.",
   "423906ca882e2e7a": "Não foi possível atualizar o acesso à rede",
   "b676c03278242d7b": "Falha ao configurar o Tailscale HTTPS.",
@@ -22847,12 +22847,12 @@
   "41b680486d9a3d52": "Uma regra para todos os Bots: Atualizar também a salva na memória compartilhada.",
   "949d61be19584e51": "Shows the start of the change.",
   "5cec6481c9dde1fb": "Atualizar",
-  "1c8ead535ab5d4ef": "Isso não foi enviado ou o resultado é desconhecido. Ele aparecerá aqui assim que o Nuko responder novamente.",
-  "0d520df40c9252a9": "Aceitar",
-  "68965c391101effe": "Dispensar",
   "c063e1b40127540e": "Aceito.",
   "c3a3d14746c44590": "Dispensado. Esta sugestão não será proposta novamente.",
   "a68459ba97a35dbb": "Retirado.",
+  "1c8ead535ab5d4ef": "Isso não foi enviado ou o resultado é desconhecido. Ele aparecerá aqui assim que o Nuko responder novamente.",
+  "0d520df40c9252a9": "Aceitar",
+  "68965c391101effe": "Dispensar",
   "870af6b844cabc9f": [
     "Asked ",
     {
@@ -22986,6 +22986,7 @@
   "fe7dc28282796f02": "Respondida. Aguardando o Bot.",
   "f2a9fc05a66ca6e7": "Sua resposta não chegou ao Bot.",
   "91f8a74d70d324f5": "Enviar novamente",
+  "4232d46be6c70c39": ["Você: ", ["text"]],
   "8b56f8718d0cd534": "Ontem",
   "9de84ea935fb0286": [
     [

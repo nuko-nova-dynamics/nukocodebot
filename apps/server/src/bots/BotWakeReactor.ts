@@ -17,6 +17,7 @@ import { forkParked } from "../serverActivation.ts";
 import { makeLocalWorkerStallWatcher } from "../nuko/workerStallWatch.ts"; // nuko:
 import { NUKO_WAKE_MILESTONES } from "../nuko/approvalWake.ts"; // nuko:
 import { makeNukoBotProgress } from "../nuko/botProgress.ts"; // nuko:
+import { makeNukoBotChatLine } from "../nuko/botChatLine.ts"; // nuko:
 import { nukoFollowHomeMoves } from "../nuko/botHomeMoves.ts"; // nuko:
 import { makeNukoBackupModel } from "../nuko/backupModel.ts"; // nuko:
 import { NukoBotToolsService } from "../nuko/botTools/tag.ts"; // nuko:
@@ -102,6 +103,7 @@ const make = Effect.gen(function* () {
     },
   });
   const nukoProgress = makeNukoBotProgress(engine, projections); // nuko:
+  const nukoChatLine = makeNukoBotChatLine(engine, projections); // nuko: the list's latest line
   // nuko: what each Bot owes Julio. Optional, so tests built without it still wake Bots.
   const nukoOpenWork = yield* Effect.serviceOption(NukoOpenWork.OpenWork);
   const nukoOpenWorkOn = (
@@ -141,6 +143,7 @@ const make = Effect.gen(function* () {
       Stream.runForEach(events, (event) =>
         bots.handleMilestone(event).pipe(
           Effect.andThen(nukoProgress.onRunSettled(event)), // nuko: an idle Bot shows no line
+          Effect.andThen(nukoChatLine.onRunSettled(event).pipe(Effect.ignoreCause({ log: true }))), // nuko: a turn's final reply reaches the list of Bots
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onMilestone(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onRunSettled(event)), // nuko:
           Effect.andThen(nukoBackup.onRunSettled(event)), // nuko:
@@ -153,6 +156,7 @@ const make = Effect.gen(function* () {
         releaseBotQuestion(event).pipe(
           Effect.ignoreCause({ log: true }),
           Effect.andThen(nukoProgress.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
+          Effect.andThen(nukoChatLine.onEvent(event).pipe(Effect.ignoreCause({ log: true }))), // nuko:
           Effect.andThen(nukoOpenWorkOn((openWork) => openWork.onDomainEvent(event))), // nuko:
           Effect.andThen(nukoHomeMoves.onDomainEvent(event)), // nuko:
           Effect.andThen(nukoBackup.onDomainEvent(event)), // nuko:
@@ -166,6 +170,7 @@ const make = Effect.gen(function* () {
         ),
       ).pipe(Effect.ignoreCause({ log: true })),
     );
+    yield* forkParked(nukoChatLine.backfill().pipe(Effect.ignoreCause({ log: true }))); // nuko:
     yield* forkParked(nukoHomeMoves.follow); // nuko:
     yield* forkParked(nukoBackup.follow); // nuko:
     if (Option.isSome(nukoQuestions)) yield* forkParked(nukoQuestions.value.follow); // nuko:

@@ -1,5 +1,6 @@
 import {
   isBotChatMessage,
+  nukoBotMessagePlainText,
   nukoBotMessagePreview,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -137,7 +138,11 @@ const latestShownText = Effect.fnUntraced(function* (
  * the value.
  */
 export const nukoStoredPreview = (text: string | undefined): string | null =>
-  text === undefined || holdsSecretValue(text.slice(0, PREVIEW_SECRET_SCAN_CHARS))
+  text === undefined ||
+  holdsSecretValue(text.slice(0, PREVIEW_SECRET_SCAN_CHARS)) ||
+  // The preview is cut from the text with markdown and code removed, which can bring words from
+  // past the first scan into it.
+  holdsSecretValue(nukoBotMessagePlainText(text).slice(0, PREVIEW_SECRET_SCAN_CHARS))
     ? null
     : nukoBotMessagePreview(text);
 
