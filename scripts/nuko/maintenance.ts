@@ -409,6 +409,8 @@ export type Result = {
   threadId?: string | undefined;
   /** The catch-up cycle the run belongs to, from `catchUpCycle`. */
   cycle?: string | undefined;
+  /** A database backup an update took and left for a manual restore. */
+  backup?: string | undefined;
 };
 
 export class Skip extends Error {}
@@ -1219,41 +1221,54 @@ const retiredMigrations: ReadonlyMap<number, string> = new Map([
 ]);
 export const retiredMigration = (id: number, name: string) => retiredMigrations.get(id) === name;
 
-const preUpdateCopy = (root: string) =>
-  NodePath.join(root, "userdata", "statev2.pre-update.sqlite");
-
-/** A consistent copy of the live database, taken with SQLite's online backup, for a rollback. */
-export async function snapshotDatabase(root: string) {
-  const copy = preUpdateCopy(root);
-  NodeFS.rmSync(copy, { force: true });
-  {
-    using db = new NodeSqlite.DatabaseSync(databasePath(root), { readOnly: true, timeout: 5_000 });
-    await NodeSqlite.backup(db, copy);
-  }
-  NodeFS.chmodSync(copy, 0o600);
-  return copy;
-}
-
 /**
- * Writes the copy back through SQLite's online backup, which takes the database's locks, so a
- * server process still holding it open sees the restored pages instead of corrupting them.
+ * A backup of the live database taken with SQLite's online backup, for an update the previous
+ * build could not roll back from. It is written under a temporary name and renamed into place, so
+ * a crash never leaves a partial copy under the final name. Refuses, before writing anything, when
+ * the disk can't hold the copy with room to spare.
  */
-export async function restoreDatabase(root: string, copy: string) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      using db = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
-      await NodeSqlite.backup(db, databasePath(root));
-      return;
-    } catch (error) {
-      // A server shutting down can still hold a write lock for a moment.
-      if (attempt >= 20) throw error;
-      await NodeTimersPromises.setTimeout(500);
+export async function backupDatabase(
+  root: string,
+  label: string,
+  freeBytes = (folder: string) => {
+    const stats = NodeFS.statfsSync(folder);
+    return stats.bavail * stats.bsize;
+  },
+) {
+  const database = databasePath(root);
+  const folder = NodePath.dirname(database);
+  const size = [database, `${database}-wal`].reduce(
+    (total, file) => total + (NodeFS.statSync(file, { throwIfNoEntry: false })?.size ?? 0),
+    0,
+  );
+  // The copy, plus a quarter and 1 GiB so the running server and the new build keep room to write.
+  const needed = Math.ceil(size * 1.25) + 1024 ** 3;
+  const free = freeBytes(folder);
+  if (free < needed)
+    throw new Error(
+      `Not enough free disk to back up the database before this update: ${Math.round(free / 1024 ** 2)} MiB free, ${Math.round(needed / 1024 ** 2)} MiB needed. Nothing was changed.`,
+    );
+  const backup = NodePath.join(folder, `statev2.pre-update-${label}.sqlite`);
+  const partial = `${backup}.partial-${process.pid}`;
+  try {
+    {
+      using db = new NodeSqlite.DatabaseSync(database, { readOnly: true, timeout: 5_000 });
+      await NodeSqlite.backup(db, partial);
     }
+    {
+      // The copy keeps the source's WAL mode; a rollback journal makes it one self-contained file.
+      using copy = new NodeSqlite.DatabaseSync(partial);
+      copy.exec("PRAGMA journal_mode = DELETE");
+      if (copy.prepare("PRAGMA quick_check").get()?.quick_check !== "ok")
+        throw new Error("The database backup failed SQLite quick_check.");
+    }
+    NodeFS.chmodSync(partial, 0o600);
+    NodeFS.renameSync(partial, backup);
+  } finally {
+    for (const file of [partial, `${partial}-wal`, `${partial}-shm`])
+      NodeFS.rmSync(file, { force: true });
   }
-}
-
-export function removeDatabaseSnapshot(root: string) {
-  NodeFS.rmSync(preUpdateCopy(root), { force: true });
+  return backup;
 }
 export function migrations(text: string): Array<[number, string]> {
   const entries = Array.from(

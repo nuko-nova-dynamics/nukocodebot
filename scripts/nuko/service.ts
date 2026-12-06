@@ -33,17 +33,15 @@ import {
   releaseFile,
   releaseWindow,
   refreshMaintenance,
-  removeDatabaseSnapshot,
   removeWorktree,
-  restoreDatabase,
   resumeLaunches,
   returnRequest,
   run,
   requestWatch,
-  snapshotDatabase,
   worktree,
   upgradeProbe,
   waitForIdle,
+  backupDatabase, // nuko:
 } from "./maintenance.ts";
 
 const [action] = process.argv.splice(2, 1);
@@ -64,16 +62,6 @@ if (
 const current = NodePath.join(root, "current");
 const previous = NodePath.join(root, "previous");
 const service = "com.nukonova.nuko.server";
-/** Written while an update has stopped Nuko, so a run that dies before starting it again is finished by the next. */
-const activationPending = (home: string) => NodePath.join(home, "update", "activation-pending");
-/** `rollback` names the copy a rollback still has to put back before the old build starts. */
-type PendingActivation =
-  | { readonly phase: "update" }
-  | { readonly phase: "rollback"; readonly snapshot: string };
-function markPending(home: string, pending: PendingActivation) {
-  NodeFS.mkdirSync(NodePath.dirname(activationPending(home)), { recursive: true });
-  NodeFS.writeFileSync(activationPending(home), `${JSON.stringify(pending)}\n`, { mode: 0o600 });
-}
 // oxlint-disable-next-line t3code/no-global-process-runtime -- This script runs before Effect dependencies are installed.
 const platform = process.platform;
 
@@ -94,7 +82,7 @@ const runtimeIdentity = (state: unknown): string | undefined => {
   return Number.isFinite(start) ? `${state.pid}:${start}` : undefined;
 };
 
-function windowsTask(action: "Install" | "Restart" | "Stop" | "Remove") {
+function windowsTask(action: "Install" | "Restart" | "Remove") {
   checked(repo, "powershell.exe", [
     "-NoProfile",
     "-ExecutionPolicy",
@@ -117,41 +105,8 @@ function activate(restart: boolean) {
     checked(repo, "systemctl", ["--user", restart ? "restart" : "start", "nuko.service"]);
   } else {
     const domain = `gui/${process.getuid!()}`;
-    // A server `stopServer` unloaded is loaded again, and its RunAtLoad starts it; a kickstart
-    // -k now would kill that fresh start. A job someone else unloaded stays unloaded.
-    if (unloadedServer) {
-      checked(repo, "launchctl", [
-        "bootstrap",
-        domain,
-        NodePath.join(launchAgents(), `${service}.plist`),
-      ]);
-      unloadedServer = false;
-      return;
-    }
     checked(repo, "launchctl", ["kickstart", ...(restart ? ["-k"] : []), `${domain}/${service}`]);
   }
-}
-
-let unloadedServer = false;
-
-/** Stops the server without starting another, so nothing writes while its database is copied. */
-function stopServer() {
-  if (platform === "win32") {
-    windowsTask("Stop");
-    return;
-  }
-  if (platform === "linux") {
-    checked(repo, "systemctl", ["--user", "stop", "nuko.service"]);
-    return;
-  }
-  // launchd would start a server that exits on SIGTERM with a failure again; unload it instead.
-  const domain = `gui/${process.getuid!()}`;
-  const loaded = () => run(repo, "launchctl", ["print", `${domain}/${service}`]).status === 0;
-  if (!loaded()) return;
-  checked(repo, "launchctl", ["bootout", `${domain}/${service}`]);
-  unloadedServer = true;
-  for (let i = 0; i < 30 && loaded(); i++) run(repo, "sleep", ["1"]);
-  if (loaded()) throw new Error("launchd did not stop the Nuko server.");
 }
 
 const systemdFolder = () =>
@@ -312,29 +267,6 @@ await job(
   root,
   "update",
   async ({ result, step, note, once, adopt }) => {
-    // An update that died with Nuko stopped left it stopped; finish that first, before anything
-    // here (a fetch, a moved request, the release window) can end this run early.
-    if (
-      action === "update" &&
-      !dryRun &&
-      !sandbox &&
-      NodeFS.existsSync(activationPending(root)) &&
-      existingBuild(root, "current")
-    ) {
-      const pending = json<PendingActivation>(activationPending(root));
-      if (pending.phase === "rollback") {
-        step("Restore the database from before the update");
-        stopServer();
-        await restoreDatabase(root, pending.snapshot);
-      }
-      step("Start Nuko after an interrupted update");
-      // On macOS that update had unloaded the server job.
-      if (platform === "darwin")
-        unloadedServer =
-          run(repo, "launchctl", ["print", `gui/${process.getuid!()}/${service}`]).status !== 0;
-      activate(true);
-      NodeFS.rmSync(activationPending(root), { force: true });
-    }
     step("Fetch Nuko main");
     assertRemote(repo, "origin", sandbox);
     gitFetch(repo, "--no-tags", "--prune", "origin", refspec("main"), acceptanceRefspec);
@@ -396,11 +328,10 @@ await job(
     try {
       step("Build server and web app");
       build(candidate);
-      let rewritesHistory = false;
+      let rewritesHistory = false; // nuko:
       if (NodeFS.existsSync(databasePath(root))) {
         step("Test migration on a copy of the database");
-        rewritesHistory =
-          (await upgradeProbe(candidate, root, databasePath(root)))?.rewritesHistory === true;
+        rewritesHistory = (await upgradeProbe(candidate, root, databasePath(root))).rewritesHistory; // nuko:
       } else if (action === "update" && !dryRun) {
         throw new Error("The installed database is missing.");
       }
@@ -433,33 +364,21 @@ await job(
         ? runtimeIdentity(json<unknown>(stateFile))
         : undefined;
       const beforeRollback = new Set([originalRuntime]);
-      // The previous build refuses a database whose recorded migrations the candidate renamed, so
-      // a rollback puts back the database as it was. Both copies are made with the server stopped,
-      // or a write between the copy and the restart would be lost.
-      let snapshot: string | undefined;
-      const stopsFirst = rewritesHistory && active !== undefined && sandbox === undefined;
-      try {
-        if (stopsFirst) {
-          step("Stop Nuko to copy its database");
-          markPending(root, { phase: "update" });
-          stopServer();
-          snapshot = await snapshotDatabase(root);
-        }
-        pointLink(current, candidate);
-      } catch (error) {
-        // Nothing switched yet: start the installed build again before reporting the failure.
-        if (stopsFirst) {
-          activate(true);
-          NodeFS.rmSync(activationPending(root), { force: true });
-        }
-        throw error;
+      // nuko: the previous build refuses a database whose recorded migrations this build renamed,
+      // so a failed start can't roll back to it. A backup is kept for a manual restore instead.
+      let backup: string | undefined;
+      if (rewritesHistory && active && sandbox === undefined) {
+        step("Back up the database before the restart");
+        backup = await backupDatabase(root, commit.slice(0, 12));
+        result.backup = backup;
+        note(`Backed up the database to ${backup}.`);
       }
+      pointLink(current, candidate);
       keep = true;
       try {
         if (sandbox === undefined) {
           if (action === "install") placeJobs(candidate);
           else activate(true);
-          NodeFS.rmSync(activationPending(root), { force: true });
           await ready(root, (state) => {
             if (state.port !== nukoPort) return false;
             const identity = runtimeIdentity(state);
@@ -469,17 +388,16 @@ await job(
           });
         }
       } catch (error) {
-        if (active) {
+        if (backup !== undefined) {
+          // nuko: the new build stays installed; starting the old one would only fail on its ledger.
+          step("Leave the new build in place");
+          throw new Error(
+            `The new build did not become ready. The previous build can't open the database it migrated, so the new build stays installed. Restore by hand from the backup at ${backup}.`,
+          );
+        } else if (active) {
           try {
-            // Marked before the pointer moves back: a run that dies anywhere from here restores first.
-            if (snapshot !== undefined) markPending(root, { phase: "rollback", snapshot });
             pointLink(current, active);
             keep = false;
-            if (snapshot !== undefined) {
-              step("Restore the database from before the update");
-              stopServer();
-              await restoreDatabase(root, snapshot);
-            }
             // A candidate may publish after its last poll. Snapshot the record before restarting
             // so an HTTP response from that generation cannot confirm the rollback.
             try {
@@ -488,7 +406,6 @@ await job(
               // A missing or unreadable file must not prevent a rollback restart.
             }
             activate(true);
-            NodeFS.rmSync(activationPending(root), { force: true });
             await ready(root, (state) => {
               const identity = runtimeIdentity(state);
               return (
@@ -509,7 +426,6 @@ await job(
         throw error;
       }
       NodeFS.writeFileSync(releaseFile(root), `${new Date().toISOString()}\n`, { mode: 0o600 });
-      if (snapshot !== undefined) removeDatabaseSnapshot(root);
       if (active) pointLink(previous, active);
       if (older && older !== active) removeWorktree(repo, older);
       if (action === "install" && options.values["catch-up"] && !sandbox)

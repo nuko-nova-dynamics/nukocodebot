@@ -21,12 +21,17 @@ for (const mode of [
   "restore-unready-cleanup-fails",
   "restore-unready-resume-fails",
   "restored-with-cleanup-failure",
-  "rewrites-history",
-  "rewrites-history-copy-fails",
-  "interrupted-update",
+  // nuko: a build that renamed recorded migrations is not rolled back; see below.
+  "renamed-migrations",
+  "renamed-migrations-no-disk",
 ]) {
   NodeTest.test(`rollback waits for its own runtime with candidate metadata ${mode}`, async (t) => {
     const restoreUnready = mode === "restore-not-ready" || mode.startsWith("restore-unready-");
+    // nuko: every other mode is an update that keeps recorded migrations, and must roll back
+    // exactly as before: it takes no backup, and its restarts and results are unchanged.
+    const renamed = mode.startsWith("renamed-migrations");
+    const noDisk = mode === "renamed-migrations-no-disk";
+    const noDiskFailure = new Error("fixture: not enough free disk for the backup");
     const restoreFailed = restoreUnready || mode === "restore-restart-fails";
     const removalFails =
       mode === "restore-unready-cleanup-fails" || mode === "restored-with-cleanup-failure";
@@ -37,6 +42,7 @@ for (const mode of [
     for (const sha of [original, candidate])
       NodeFS.mkdirSync(NodePath.join(root, "builds", sha), { recursive: true });
     const current = NodePath.join(root, "current");
+    const backupPath = NodePath.join(root, "userdata", "statev2.pre-update-bbbbbbbbbbbb.sqlite");
     const stateFile = NodePath.join(root, "userdata", "server-runtime.json");
     const database = NodePath.join(root, "userdata", "fixture.db");
     NodeFS.writeFileSync(database, "");
@@ -60,17 +66,6 @@ for (const mode of [
     let restarts = 0;
     let removalAttempts = 0;
     let resumeAttempts = 0;
-    // A candidate that renamed recorded migrations: the database is copied and put back stopped.
-    const rewritesHistory = mode.startsWith("rewrites-history");
-    const copyFails = mode === "rewrites-history-copy-fails";
-    const copyFailure = new Error("fixture: the database copy failed");
-    const events = [];
-    // A previous update died with Nuko stopped; this run starts it before anything else.
-    const interrupted = mode === "interrupted-update";
-    const pending = NodePath.join(root, "update", "activation-pending");
-    let recovered = !interrupted;
-    // launchd answers `print` for a loaded job only.
-    let unloaded = false;
 
     // All side-effecting imports fail closed unless explicitly replaced with a local fixture.
     const blocked = (name) => () => {
@@ -95,23 +90,21 @@ for (const mode of [
         gitFetch: noop,
         refspec: noop,
         git: (folder) => (folder === root ? candidate : NodePath.basename(folder)),
-        run: (_cwd, command, commandArgs) => ({
-          status: command === "launchctl" && commandArgs?.[0] === "print" && unloaded ? 1 : 0,
-        }),
+        run: () => ({ status: 0 }),
         job: restoreFailed
           ? maintenance.job
           : (_root, _name, perform) => perform({ result: {}, step: noop, note: noop, once: noop }),
         worktree: () => NodePath.join(root, "builds", candidate),
         databasePath: () => database,
         build: noop,
-        upgradeProbe: async () => (rewritesHistory ? { rewritesHistory: true } : undefined),
-        snapshotDatabase: async () => {
-          events.push("snapshot");
-          if (copyFails) throw copyFailure;
-          return NodePath.join(root, "userdata", "snapshot.sqlite");
+        upgradeProbe: async () => ({ rewritesHistory: renamed }),
+        backupDatabase: async (_root, label) => {
+          NodeAssert.equal(renamed, true, "an update that keeps its migrations takes no backup");
+          NodeAssert.equal(label, candidate.slice(0, 12));
+          NodeAssert.equal(restarts, 0);
+          if (noDisk) throw noDiskFailure;
+          return backupPath;
         },
-        restoreDatabase: async () => void events.push("restore"),
-        removeDatabaseSnapshot: blocked("removeDatabaseSnapshot"),
         waitForIdle: noop,
         requestWatch: noop,
         loadWindowsServiceEnv: noop,
@@ -124,23 +117,9 @@ for (const mode of [
           removalAttempts++;
           if (removalFails) throw cleanupFailure;
         },
-        checked: (_cwd, _command, commandArgs = []) => {
-          // systemd's stop, Windows' Stop task action, or unloading the launchd job.
-          if (["stop", "Stop", "bootout"].some((verb) => commandArgs.includes(verb))) {
-            if (commandArgs.includes("bootout")) unloaded = true;
-            events.push("stop");
-            return;
-          }
-          if (commandArgs.includes("bootstrap")) unloaded = false;
-          if (!recovered) {
-            recovered = true;
-            NodeAssert.equal(currentBuild(), original);
-            events.push("recover original");
-            return;
-          }
-          events.push(`restart ${currentBuild() === candidate ? "candidate" : "original"}`);
+        checked: () => {
           restarts++;
-          NodeAssert.equal(currentBuild(), restarts === 1 && !copyFails ? candidate : original);
+          NodeAssert.equal(currentBuild(), restarts === 1 ? candidate : original);
           if (restarts === 1 && mode !== "unpublished") writeRuntime(2);
           if (restarts === 2 && mode === "observed-then-unreadable") writeRuntime(2);
           if (restarts === 2 && restoreUnready) writeRuntime(3);
@@ -197,10 +176,6 @@ for (const mode of [
       process.argv = argv;
     });
     process.argv = [argv[0], argv[1], "update"];
-    if (interrupted) {
-      NodeFS.mkdirSync(NodePath.dirname(pending), { recursive: true });
-      NodeFS.writeFileSync(pending, JSON.stringify({ phase: "update" }));
-    }
     if (restoreFailed) {
       const exitCode = process.exitCode;
       t.after(() => {
@@ -237,14 +212,28 @@ for (const mode of [
       NodeAssert.equal(removalAttempts, 1);
       return;
     }
-    if (copyFails) {
-      // The candidate never ran: the installed build starts again and the copy's error is reported.
-      await NodeAssert.rejects(
-        import(`../service.ts?candidate-metadata=${mode}`),
-        (error) => error === copyFailure,
-      );
-      NodeAssert.equal(currentBuild(), original);
-      NodeAssert.deepEqual(events, ["stop", "snapshot", "restart original"]);
+    if (renamed) {
+      if (noDisk) {
+        // Nothing switched or restarted: the update stops before touching the installed build.
+        await NodeAssert.rejects(
+          import(`../service.ts?candidate-metadata=${mode}`),
+          (error) => error === noDiskFailure,
+        );
+        NodeAssert.equal(currentBuild(), original);
+        NodeAssert.equal(restarts, 0);
+        NodeAssert.equal(removalAttempts, 1);
+      } else {
+        // The candidate stays installed; the old build is never started on the renamed ledger.
+        await NodeAssert.rejects(
+          import(`../service.ts?candidate-metadata=${mode}`),
+          (error) =>
+            error.message.includes("did not become ready") && error.message.includes(backupPath),
+        );
+        NodeAssert.equal(currentBuild(), candidate);
+        NodeAssert.equal(restarts, 1);
+        NodeAssert.equal(removalAttempts, 0);
+      }
+      NodeAssert.equal(resumeAttempts, 1);
       return;
     }
     await NodeAssert.rejects(
@@ -260,119 +249,5 @@ for (const mode of [
       [mode === "unpublished" ? 7001 : 7002, false],
       [7003, true],
     ]);
-    NodeAssert.deepEqual(
-      events,
-      rewritesHistory
-        ? ["stop", "snapshot", "restart candidate", "stop", "restore", "restart original"]
-        : [...(interrupted ? ["recover original"] : []), "restart candidate", "restart original"],
-    );
-    NodeAssert.equal(NodeFS.existsSync(pending), false);
-  });
-}
-
-// An update that died with Nuko stopped: the next run finishes it before a fetch, a moved request
-// or the release window can end that run early.
-for (const phase of ["update", "rollback"]) {
-  NodeTest.test(`a run after an update died in its ${phase} starts Nuko first`, async (t) => {
-    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-interrupted-"));
-    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
-    NodeFS.mkdirSync(NodePath.join(root, "userdata"));
-    for (const sha of [original, candidate])
-      NodeFS.mkdirSync(NodePath.join(root, "builds", sha), { recursive: true });
-    const current = NodePath.join(root, "current");
-    // An update phase died after switching to the candidate; a rollback after switching back.
-    const crashedOn = phase === "update" ? candidate : original;
-    maintenance.pointLink(current, NodePath.join(root, "builds", crashedOn), true);
-    const snapshot = NodePath.join(root, "userdata", "snapshot.sqlite");
-    const pending = NodePath.join(root, "update", "activation-pending");
-    NodeFS.mkdirSync(NodePath.dirname(pending), { recursive: true });
-    NodeFS.writeFileSync(
-      pending,
-      JSON.stringify(phase === "update" ? { phase } : { phase, snapshot }),
-    );
-    const events = [];
-    // The dead run had unloaded the launchd job, so `print` fails until it is loaded again.
-    let unloaded = true;
-    let usedLaunchd = false;
-    const blocked = (name) => () => {
-      throw new Error(`unexpected maintenance call: ${name}`);
-    };
-    const standIns = Object.fromEntries(
-      Object.keys(maintenance).map((name) => [name, blocked(name)]),
-    );
-    const moved = new maintenance.Skip("fixture: the request's target moved");
-    t.mock.module(new URL("../maintenance.ts", import.meta.url), {
-      exports: {
-        ...standIns,
-        Skip: maintenance.Skip,
-        args: () => ({
-          root,
-          repo: root,
-          values: { request: "nuko-00000000-0000-4000-8000-000000000001", target: "c".repeat(40) },
-          dryRun: false,
-        }),
-        nukoPort: maintenance.nukoPort,
-        json: maintenance.json,
-        existingBuild: (folder, name) => maintenance.existingBuild(folder, name, true),
-        loadWindowsServiceEnv: noop,
-        job: (_root, _name, perform) =>
-          perform({ result: {}, step: noop, note: noop, once: noop, adopt: noop }),
-        restoreDatabase: async (_root, copy) =>
-          void events.push(`restore ${NodePath.basename(copy)}`),
-        run: (_cwd, command, commandArgs) => ({
-          status: command === "launchctl" && commandArgs?.[0] === "print" && unloaded ? 1 : 0,
-        }),
-        checked: (_cwd, command, commandArgs = []) => {
-          if (command === "launchctl") usedLaunchd = true;
-          if (["stop", "Stop", "bootout"].some((verb) => commandArgs.includes(verb))) {
-            events.push("stop");
-            return;
-          }
-          if (commandArgs.includes("bootstrap")) unloaded = false;
-          events.push(
-            `start ${NodePath.basename(maintenance.existingBuild(root, "current", true))}`,
-          );
-        },
-        assertRemote: noop,
-        gitFetch: noop,
-        refspec: noop,
-        // origin/main is not the request's target, so the run ends right after recovery.
-        git: () => {
-          throw moved;
-        },
-      },
-    });
-    t.mock.module(new URL("../acceptance.ts", import.meta.url), {
-      exports: {
-        acceptanceRefspec: "",
-        firstAccepted: {},
-        upstreamUrl: "",
-        fetchUpstream: blocked("fetchUpstream"),
-        readAcceptance: blocked("readAcceptance"),
-        verifyUpdate: blocked("verifyUpdate"),
-      },
-    });
-    t.mock.module(new URL("../install-routine.ts", import.meta.url), {
-      exports: { installCatchUpRoutine: blocked("install") },
-    });
-    const argv = process.argv;
-    t.after(() => {
-      process.argv = argv;
-    });
-    process.argv = [argv[0], argv[1], "update"];
-    await NodeAssert.rejects(
-      import(`../service.ts?interrupted=${phase}`),
-      (error) => error === moved,
-    );
-    // launchd has nothing to stop for a job the dead run already unloaded.
-    NodeAssert.deepEqual(
-      events.filter((event) => event !== "stop"),
-      phase === "update"
-        ? [`start ${candidate}`]
-        : ["restore snapshot.sqlite", `start ${original}`],
-    );
-    NodeAssert.equal(NodeFS.existsSync(pending), false);
-    // A job the dead run unloaded is loaded again; systemd and Windows never unload it.
-    if (usedLaunchd) NodeAssert.equal(unloaded, false);
   });
 }

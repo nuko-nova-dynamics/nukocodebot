@@ -34,8 +34,7 @@ import {
   pointLink,
   refreshMaintenance,
   releaseWindow,
-  restoreDatabase,
-  snapshotDatabase,
+  backupDatabase,
   upgradeProbe,
   requestWatch,
   restartMoment,
@@ -1612,29 +1611,45 @@ export function layerFromPath(file) {
   },
 );
 
-NodeTest.test("a rollback puts the database back while a server still holds it open", async () => {
-  await withTempDir("nuko-db-snapshot-", async (root) => {
-    NodeFS.mkdirSync(NodePath.join(root, "userdata"));
-    const live = new NodeSqlite.DatabaseSync(NodePath.join(root, "userdata", "statev2.sqlite"));
+NodeTest.test("the pre-update backup is an online copy that never lands half-written", async () => {
+  await withTempDir("nuko-db-backup-", async (root) => {
+    const userdata = NodePath.join(root, "userdata");
+    NodeFS.mkdirSync(userdata);
+    const live = new NodeSqlite.DatabaseSync(NodePath.join(userdata, "statev2.sqlite"));
     try {
+      // A running server keeps writing to its WAL while the backup is taken.
       live.exec(
         `PRAGMA journal_mode = WAL; CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT NOT NULL); ${ledger(legacyNuko)}`,
       );
-      const copy = await snapshotDatabase(root);
-      // Windows has no POSIX permission bits.
-      if (NodePath.sep !== "\\") NodeAssert.strictEqual(NodeFS.statSync(copy).mode & 0o777, 0o600);
-      live.exec(
-        `DELETE FROM effect_sql_migrations; ${ledger(upstreamIds)} CREATE TABLE added (x);`,
-      );
-      await restoreDatabase(root, copy);
-      const rows = live.prepare("SELECT migration_id, name FROM effect_sql_migrations").all();
+      const backup = await backupDatabase(root, "abc123");
+      NodeAssert.strictEqual(backup, NodePath.join(userdata, "statev2.pre-update-abc123.sqlite"));
       NodeAssert.deepStrictEqual(
-        rows.map((row) => [row.migration_id, row.name]),
-        legacyNuko,
+        NodeFS.readdirSync(userdata).filter((name) => name.includes(".partial-")),
+        [],
+      );
+      // Windows has no POSIX permission bits.
+      if (NodePath.sep !== "\\")
+        NodeAssert.strictEqual(NodeFS.statSync(backup).mode & 0o777, 0o600);
+      const copy = new NodeSqlite.DatabaseSync(backup, { readOnly: true });
+      try {
+        NodeAssert.deepStrictEqual(
+          copy
+            .prepare("SELECT migration_id, name FROM effect_sql_migrations")
+            .all()
+            .map((row) => [row.migration_id, row.name]),
+          legacyNuko,
+        );
+      } finally {
+        copy.close();
+      }
+      // Without room for the copy and a margin, nothing is written and the update stops.
+      await NodeAssert.rejects(
+        backupDatabase(root, "nodisk", () => 0),
+        /Not enough free disk to back up the database/,
       );
       NodeAssert.strictEqual(
-        live.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name = 'added'").get().n,
-        0,
+        NodeFS.existsSync(NodePath.join(userdata, "statev2.pre-update-nodisk.sqlite")),
+        false,
       );
     } finally {
       live.close();
