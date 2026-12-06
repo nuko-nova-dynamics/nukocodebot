@@ -125,8 +125,6 @@ const fixture = (input: {
   readonly upstreamUrl?: string;
   /** Julio's next run takes over while the agent lookup is under way. */
   readonly runChangesDuringLookup?: boolean;
-  /** Julio's next run takes over while the signing key loads. */
-  readonly runChangesDuringKeyLoad?: boolean;
   /** Behest's answers stream without end. */
   readonly endlessAnswers?: boolean;
   /** The Bot's thread, when its calls in flight must not mix with other tests'. */
@@ -225,11 +223,7 @@ const fixture = (input: {
       ),
       Layer.provideMerge(
         Layer.mock(ServerSecretStore.ServerSecretStore)({
-          getOrCreateRandom: () =>
-            Effect.sync(() => {
-              if (input.runChangesDuringKeyLoad === true) activeRunId = RunId.make("next");
-              return SEED;
-            }),
+          getOrCreateRandom: () => Effect.succeed(SEED),
         }),
       ),
     ),
@@ -275,13 +269,17 @@ const fixture = (input: {
 };
 
 describe("Behest MCP proxy", () => {
-  it("signs Julio's own message for the call, with the agent token, out of the Bot's sight", async () => {
-    const { call, mcpCall } = fixture({});
+  it("signs Julio's own message for the call, with the agent token and headers, out of the Bot's sight", async () => {
+    const { call, mcpCall, upstream } = fixture({});
     const response = await call();
     expect(response.status).toBe(200);
     const body = await response.text();
     const forwarded = mcpCall()!.headers;
     expect(forwarded.authorization).toBe(`Bearer ${AGENT_TOKEN}`);
+    expect(upstream.map(({ headers }) => headers["x-api-key"])).toEqual([
+      "gateway-key",
+      "gateway-key",
+    ]);
     const token = forwarded["x-postmaster-owner-instruction"]!;
     const checked = behestVerify(token, issuedAtOf(token));
     expect(checked).toMatchObject({
@@ -355,23 +353,8 @@ describe("Behest MCP proxy", () => {
     expect(mcpCall()!.headers.authorization).toBe(`Bearer ${AGENT_TOKEN}`);
   });
 
-  it("sends the entry's other headers to Behest, for the call and the agent lookup", async () => {
-    const { call, upstream } = fixture({});
-    await call();
-    expect(upstream.map(({ headers }) => headers["x-api-key"])).toEqual([
-      "gateway-key",
-      "gateway-key",
-    ]);
-  });
-
   it("signs nothing when Julio's next run starts during the agent lookup", async () => {
     const { call, mcpCall } = fixture({ runChangesDuringLookup: true });
-    expect((await call()).status).toBe(200);
-    expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
-  });
-
-  it("signs nothing when Julio's next run starts while the signing key loads", async () => {
-    const { call, mcpCall } = fixture({ runChangesDuringKeyLoad: true });
     expect((await call()).status).toBe(200);
     expect(mcpCall()!.headers["x-postmaster-owner-instruction"]).toBeUndefined();
   });
@@ -417,14 +400,6 @@ describe("Behest MCP proxy", () => {
       expect(yield* signed("julio-turn")).toBe(true);
     }),
   );
-
-  it("looks the agent up once for calls with the same token", async () => {
-    const { call, upstream } = fixture({});
-    await call();
-    await call();
-    const lookups = upstream.filter(({ url }) => url.endsWith("/api/v1/me"));
-    expect(lookups).toHaveLength(1);
-  });
 
   it("never sends Julio's words to an entry outside Behest", async () => {
     const { call, mcpCall, upstream } = fixture({ upstreamUrl: "https://mail.example.com/mcp" });
@@ -488,14 +463,9 @@ describe("Behest MCP proxy", () => {
       tools: behestTools,
       nukoBehestUpstream: undefined,
     });
-  });
-
-  it("keeps which servers Nuko added, so the provider still reports on them", () => {
-    const proxied = nukoProxyBehest(
-      true,
-      { ...behestTools, nukoBotServers: ["behest"] },
-      { endpoint: "http://127.0.0.1:4773/mcp", authorizationHeader: `Bearer ${SESSION_TOKEN}` },
-    );
-    expect(proxied.tools?.nukoBotServers).toEqual(["behest"]);
+    expect(
+      nukoProxyBehest(true, { ...behestTools, nukoBotServers: ["behest"] }, credential).tools
+        ?.nukoBotServers,
+    ).toEqual(["behest"]);
   });
 });

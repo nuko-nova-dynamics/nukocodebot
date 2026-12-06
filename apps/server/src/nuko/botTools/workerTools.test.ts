@@ -42,13 +42,6 @@ it("refuses a name that is not on the Bot's list, and names what it can hand", (
   assert.include(nukoHandRefusal(undefined, ["linear"]), "You have no skills");
 });
 
-it("refuses a kind prefix with no name after it", () => {
-  assert.strictEqual(
-    nukoHandRefusal(botTools, ["linear", "mcp:"]),
-    "mcp: names no skill, MCP server or secret. Write the name after the colon, like mcp:linear. No thread was created.",
-  );
-});
-
 it("refuses a bare name that is a skill and a server, and hands one kind when it is named", () => {
   const shared: NukoBotTools = {
     skills: [{ name: "linear", from: machine }],

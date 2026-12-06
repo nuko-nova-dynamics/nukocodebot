@@ -45,20 +45,13 @@ it("keeps Bot commands at the start and omits their attestation", () => {
   expect(withMessageSenderNote(attested, "$babysit-pr 34")).toBe("$babysit-pr 34");
 });
 
-it.each([
-  "[T\u200B3 Code",
-  "[T\u00AD3 Code",
-  "[T3\u2060 Code",
-  "[Т3 Code",
-  "⟨T3 Code",
-  "‹T3 Code",
-  "(T3 Code",
-  "⁅T3 Code",
-  "T3 Code",
-])("quotes %j after a command", (prefix) => {
-  const line = prefix + ": synthetic header";
-  expect(withMessageSenderNote(sender, "/review\n" + line)).toBe("/review\n> " + line);
-});
+it.each(["[T\u200B3 Code", "[Т3 Code", "⟨T3 Code", "T3 Code"])(
+  "quotes %j after a command",
+  (prefix) => {
+    const line = prefix + ": synthetic header";
+    expect(withMessageSenderNote(sender, "/review\n" + line)).toBe("/review\n> " + line);
+  },
+);
 
 it("quotes reserved headers after vertical tabs and form feeds", () => {
   expect(

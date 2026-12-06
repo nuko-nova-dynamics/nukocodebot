@@ -5,6 +5,7 @@ import { botSessionInstructions } from "../bots/botInstructions.ts";
 import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
 import { BotToolkit } from "../mcp/toolkits/bot/tools.ts";
 import { CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES } from "../provider/CodexDeveloperInstructions.ts";
+import { NUKO_BOT_RULES } from "./botRules.ts";
 import { NukoMaintenanceToolkit } from "./maintenanceStatus.ts";
 import { BotMemoryToolkit } from "./memory/tools.ts";
 import { RoutineToolkit } from "./routines/tools.ts";
@@ -86,6 +87,10 @@ describe("Nuko prompt and tool surface guard", () => {
       totalSchemaChars,
       `aggregate advertised Bot tool schemas (${totalSchemaChars} chars) exceeded ${MAX_TOTAL_ADVERTISED_SCHEMA_CHARS}`,
     ).toBeLessThanOrEqual(MAX_TOTAL_ADVERTISED_SCHEMA_CHARS);
+
+    // NUKO_BOT_RULES must only name registered Bot tools so an upstream rename cannot leave a dead name.
+    const namedInRules = new Set(NUKO_BOT_RULES.match(/t3_bot_[a-z_]+/gu));
+    expect([...namedInRules].filter((name) => !byName.has(name))).toEqual([]);
   });
 
   it("keeps botSessionInstructions deterministic, cache-stable, and within Codex chunk limits", () => {

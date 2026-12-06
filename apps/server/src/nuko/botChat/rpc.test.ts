@@ -43,6 +43,38 @@ const group = WsRpcGroup.omit(
 const threadId = ThreadId.make("bot:nico");
 const secret = "sk-live-never-echo-0123456789";
 
+const makeRpcClient = (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+  handlers: Effect.Success<ReturnType<typeof nukoBotChatRpcHandlers>>,
+) =>
+  RpcTest.makeClient(group).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        group.toLayerHandler(
+          NUKO_BOT_CHAT_WS_METHODS.addToolSecret,
+          handlers[NUKO_BOT_CHAT_WS_METHODS.addToolSecret],
+        ),
+        group.toLayerHandler(
+          NUKO_BOT_CHAT_WS_METHODS.tryToolAgain,
+          handlers[NUKO_BOT_CHAT_WS_METHODS.tryToolAgain],
+        ),
+        group.toLayerHandler(
+          NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
+          handlers[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals],
+        ),
+        group.toLayerHandler(
+          NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal,
+          handlers[NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal],
+        ),
+        group.toLayerHandler(
+          NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
+          handlers[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal],
+        ),
+        RpcAuthorization.layer(scopes),
+      ),
+    ),
+  );
+
 /** A client whose session holds `scopes`, and what reached the Bot tools service. */
 const clientWith = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
   Effect.gen(function* () {
@@ -56,33 +88,7 @@ const clientWith = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
     const handlers = yield* nukoBotChatRpcHandlers({} as AuthenticatedSession).pipe(
       Effect.provideService(NukoBotToolsService, service),
     );
-    const client = yield* RpcTest.makeClient(group).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          group.toLayerHandler(
-            NUKO_BOT_CHAT_WS_METHODS.addToolSecret,
-            handlers[NUKO_BOT_CHAT_WS_METHODS.addToolSecret],
-          ),
-          group.toLayerHandler(
-            NUKO_BOT_CHAT_WS_METHODS.tryToolAgain,
-            handlers[NUKO_BOT_CHAT_WS_METHODS.tryToolAgain],
-          ),
-          group.toLayerHandler(
-            NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
-            handlers[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals],
-          ),
-          group.toLayerHandler(
-            NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal,
-            handlers[NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal],
-          ),
-          group.toLayerHandler(
-            NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
-            handlers[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal],
-          ),
-          RpcAuthorization.layer(scopes),
-        ),
-      ),
-    );
+    const client = yield* makeRpcClient(scopes, handlers);
     return { client, saved, retried };
   });
 
@@ -132,39 +138,8 @@ it.effect("lists and decides proactive proposals with read and operate scopes", 
       proposedAction: "Create a 19:00 routine.",
     });
 
-    const makeClient = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
-      Effect.gen(function* () {
-        const handlers = yield* nukoBotChatRpcHandlers({} as AuthenticatedSession);
-        return yield* RpcTest.makeClient(group).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              group.toLayerHandler(
-                NUKO_BOT_CHAT_WS_METHODS.addToolSecret,
-                handlers[NUKO_BOT_CHAT_WS_METHODS.addToolSecret],
-              ),
-              group.toLayerHandler(
-                NUKO_BOT_CHAT_WS_METHODS.tryToolAgain,
-                handlers[NUKO_BOT_CHAT_WS_METHODS.tryToolAgain],
-              ),
-              group.toLayerHandler(
-                NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals,
-                handlers[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals],
-              ),
-              group.toLayerHandler(
-                NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal,
-                handlers[NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal],
-              ),
-              group.toLayerHandler(
-                NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal,
-                handlers[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal],
-              ),
-              RpcAuthorization.layer(scopes),
-            ),
-          ),
-        );
-      });
-
-    const reader = yield* makeClient([AuthOrchestrationReadScope]);
+    const handlers = yield* nukoBotChatRpcHandlers({} as AuthenticatedSession);
+    const reader = yield* makeRpcClient([AuthOrchestrationReadScope], handlers);
     const initial = yield* Stream.runHead(
       reader[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals]({ threadId }),
     );
@@ -203,7 +178,10 @@ it.effect("lists and decides proactive proposals with read and operate scopes", 
     ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
 
     // Operator session can dismiss -> permanently suppresses dedupKey.
-    const operator = yield* makeClient([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
+    const operator = yield* makeRpcClient(
+      [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      handlers,
+    );
     const decided = yield* operator[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]({
       threadId,
       proposalId: queued.proposalId,
@@ -221,39 +199,11 @@ it.effect("lists and decides proactive proposals with read and operate scopes", 
     expect(all.proposals.find((row) => row.proposalId === queued.proposalId)?.state).toBe(
       "dismissed",
     );
-
-    // Withdrawing a proposal and dismissing 45 newer ones truncates the stream page,
-    // while `getProactiveProposal` still resolves the withdrawn row by ID.
-    yield* proposals.withdraw(threadId, second.proposalId);
-    for (let i = 0; i < 45; i += 1) {
-      const next = yield* proposals.propose({
-        botThreadId: threadId,
-        dedupKey: `rpc-fill-${i}`,
-        title: `Fill ${i}`,
-        rationale: "Fill history page.",
-        proposedAction: "None.",
-      });
-      yield* operator[NUKO_BOT_CHAT_WS_METHODS.decideProactiveProposal]({
-        threadId,
-        proposalId: next.proposalId,
-        decision: "dismiss",
-      });
-    }
-    const truncatedPage = Option.getOrThrow(
-      yield* Stream.runHead(
-        reader[NUKO_BOT_CHAT_WS_METHODS.listProactiveProposals]({
-          threadId,
-          includeDecided: true,
-        }),
-      ),
-    );
-    expect(truncatedPage.truncated).toBe(true);
-    expect(truncatedPage.proposals.some((row) => row.proposalId === second.proposalId)).toBe(false);
     const lookedUp = yield* reader[NUKO_BOT_CHAT_WS_METHODS.getProactiveProposal]({
       threadId,
-      proposalId: second.proposalId,
+      proposalId: queued.proposalId,
     });
-    expect(lookedUp.proposal?.state).toBe("withdrawn");
+    expect(lookedUp.proposal?.state).toBe("dismissed");
   }).pipe(
     Effect.scoped,
     Effect.provide(

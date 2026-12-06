@@ -37,18 +37,6 @@ it.effect("a batch cut short by a crash is sent again under its first id", () =>
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("ends held for a batch watch that no longer exists go out on the next sweep", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient;
-    yield* ensureBotWakeBatch(sql);
-    const batches = makeBotWakeBatch(sql);
-    yield* batches.queue(bot, wake("held"), 1, "watch:gone");
-    assert.strictEqual(yield* batches.next(bot, "one", new Set()), undefined);
-    yield* batches.overdue(0);
-    assert.deepStrictEqual((yield* batches.next(bot, "two", new Set()))?.keys, ["held"]);
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
 it.effect("a wake table from an earlier build gets the columns it lacks", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient;

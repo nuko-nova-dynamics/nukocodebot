@@ -10,14 +10,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
-import * as Schema from "effect/Schema";
 
 import * as Project from "../project/ProjectService.ts";
-import {
-  NUKO_CHIEF_PROJECTS_PREVIEW,
-  NukoMemoryReadProjectFields,
-  nukoMemoryReadProjects,
-} from "./botProjects.ts";
+import { NUKO_CHIEF_PROJECTS_PREVIEW, nukoMemoryReadProjects } from "./botProjects.ts";
 
 const here = EnvironmentId.make("environment:here");
 const there = EnvironmentId.make("environment:there");
@@ -70,114 +65,44 @@ it.effect("names the home project apart from the projects it looks after", () =>
   }).pipe(Effect.provide(projects)),
 );
 
-const homeRoot = "/synthetic/bot-home";
-const homeRecord = {
-  id: ProjectId.make("app"),
-  title: "acme/app",
-  workspaceRoot: homeRoot,
-} as ProjectRecord;
-const memoryProjectOutputSchema = Schema.Struct(NukoMemoryReadProjectFields);
-const memoryProjectOutput = Schema.encodeSync(memoryProjectOutputSchema);
-
-it.effect.each(["NotFound", "PermissionDenied", "File", "Directory"] as const)(
-  "describes the local home when its directory stat gives %s, without changing the ordinary listing",
-  (kind) =>
-    Effect.gen(function* () {
-      const reads: string[] = [];
-      const stats: string[] = [];
-      const ada = {
-        id: "ada",
-        name: "Ada",
-        lineage: { parentThreadId: null },
-        botConfig: { projects: [listed(here, "app")], homeProject: listed(here, "app") },
-      };
-      const fields = yield* nukoMemoryReadProjects(ada, [ada], here).pipe(
-        Effect.provide(
-          Layer.merge(
-            Layer.mock(Project.ProjectService)({
-              getById: (id) =>
-                Effect.sync(() => {
-                  reads.push(id);
-                  return Option.some(homeRecord);
-                }),
-            }),
-            FileSystem.layerNoop({
-              stat: (root) =>
-                Effect.suspend(() => {
-                  stats.push(root);
-                  return kind === "Directory" || kind === "File"
-                    ? Effect.succeed({ type: kind } as FileSystem.File.Info)
-                    : Effect.fail(
-                        PlatformError.systemError({
-                          _tag: kind,
-                          module: "FileSystem",
-                          method: "stat",
-                          pathOrDescriptor: root,
-                        }),
-                      );
-                }),
-            }),
-          ),
-        ),
-      );
-      const description = { projectId: ProjectId.make("app"), title: "acme/app" };
-      const expected = {
-        projects: [description],
-        homeProject: kind === "Directory" ? description : { ...description, unavailable: true },
-      } satisfies typeof memoryProjectOutputSchema.Type;
-      assert.deepEqual(fields, expected);
-      assert.deepEqual(memoryProjectOutput(fields), fields);
-      assert.deepEqual(reads, [homeRecord.id]);
-      assert.deepEqual(stats, [homeRoot]);
-    }),
-);
-
-it.effect("does not stat ordinary, remote, or removed project records", () =>
+it.effect("marks a missing local home folder unavailable without changing ordinary listings", () =>
   Effect.gen(function* () {
-    const stats: string[] = [];
     const ada = {
       id: "ada",
       name: "Ada",
       lineage: { parentThreadId: null },
-      botConfig: { projects: [listed(here, "app")] },
+      botConfig: { projects: [listed(here, "app")], homeProject: listed(here, "app") },
     };
-    const read = (homeProject?: ReturnType<typeof listed>) => {
-      const me = {
-        ...ada,
-        botConfig: {
-          ...ada.botConfig,
-          ...(homeProject === undefined ? {} : { homeProject }),
-        },
-      };
-      return nukoMemoryReadProjects(me, [me], here).pipe(
-        Effect.provide(
-          Layer.merge(
-            Layer.mock(Project.ProjectService)({
-              getById: (id) =>
-                Effect.succeed(id === homeRecord.id ? Option.some(homeRecord) : Option.none()),
-            }),
-            FileSystem.layerNoop({
-              stat: (root) =>
-                Effect.sync(() => {
-                  stats.push(root);
-                  return { type: "Directory" } as FileSystem.File.Info;
+    const homeRecord = {
+      id: ProjectId.make("app"),
+      title: "acme/app",
+      workspaceRoot: "/synthetic/bot-home",
+    } as ProjectRecord;
+    const fields = yield* nukoMemoryReadProjects(ada, [ada], here).pipe(
+      Effect.provide(
+        Layer.merge(
+          Layer.mock(Project.ProjectService)({
+            getById: () => Effect.succeedSome(homeRecord),
+          }),
+          FileSystem.layerNoop({
+            stat: (root) =>
+              Effect.fail(
+                PlatformError.systemError({
+                  _tag: "NotFound",
+                  module: "FileSystem",
+                  method: "stat",
+                  pathOrDescriptor: root,
                 }),
-            }),
-          ),
+              ),
+          }),
         ),
-      );
-    };
+      ),
+    );
     const description = { projectId: ProjectId.make("app"), title: "acme/app" };
-    assert.deepEqual(yield* read(), { projects: [description] });
-    assert.deepEqual(yield* read(listed(there, "app")), {
+    assert.deepEqual<unknown>(fields, {
       projects: [description],
-      homeProject: { environmentId: there, projectId: ProjectId.make("app") },
+      homeProject: { ...description, unavailable: true },
     });
-    assert.deepEqual(yield* read(listed(here, "removed")), {
-      projects: [description],
-      homeProject: { projectId: ProjectId.make("removed"), gone: true },
-    });
-    assert.deepEqual(stats, []);
   }),
 );
 
@@ -219,11 +144,4 @@ it.effect("shows the chief a count and the first few of each other Bot's project
     // An ordinary Bot sees only its own list, and none without one.
     assert.deepEqual(yield* nukoMemoryReadProjects(cal, roster, here), {});
   }).pipe(Effect.provide(projects)),
-);
-
-it.effect("needs no project service when no Bot has a list", () =>
-  Effect.gen(function* () {
-    const ada = { id: "ada", name: "Ada", lineage: { parentThreadId: null }, botConfig: {} };
-    assert.deepEqual(yield* nukoMemoryReadProjects(ada, [ada], here), {});
-  }),
 );

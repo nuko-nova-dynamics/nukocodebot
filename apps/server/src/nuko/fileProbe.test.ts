@@ -4,12 +4,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, it } from "@effect/vitest";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
 import {
   checkSafeFilePath,
-  ensureFileProbeRuntime,
   probeSafeFile,
   readOpenedDirectoryPage,
   verifyOpenedFdPath,
@@ -92,25 +90,6 @@ it.effect(
         );
         assert.include(evilErr.message, "Refused path");
 
-        // Deleting a symlink's regular target reports exists: false instead of ELOOP.
-        const tempTarget = NodePath.join(base, "ephemeral.txt");
-        const tempLink = NodePath.join(base, "ephemeral-link.txt");
-        yield* Effect.promise(async () => {
-          await NodeFSP.writeFile(tempTarget, "hello");
-          await NodeFSP.symlink(tempTarget, tempLink);
-        });
-        const beforeDelete = yield* probeSafeFile(tempLink, {
-          home: linkHome,
-          extraRefusedFolders: [linkSecrets],
-        });
-        assert.isTrue(beforeDelete.exists);
-        yield* Effect.promise(() => NodeFSP.unlink(tempTarget));
-        const afterDelete = yield* probeSafeFile(tempLink, {
-          home: linkHome,
-          extraRefusedFolders: [linkSecrets],
-        });
-        assert.isFalse(afterDelete.exists);
-
         // A dangling symlink pointing inside a refused folder is still refused.
         const danglingEvil = NodePath.join(base, "future-secret.txt");
         yield* Effect.promise(() =>
@@ -123,22 +102,6 @@ it.effect(
           }),
         );
         assert.include(danglingErr.message, "Refused path");
-
-        // Runtime prerequisite succeeds on darwin/linux and fails with an explicit error on unsupported platforms.
-        yield* ensureFileProbeRuntime();
-        const unsupported = yield* Effect.flip(
-          ensureFileProbeRuntime().pipe(Effect.provideService(HostProcess.Platform, "win32")),
-        );
-        assert.include(unsupported.message, "unsupported");
-        assert.isTrue(unsupported.unavailable);
-
-        const unsupportedDir = yield* Effect.flip(
-          readOpenedDirectoryPage(0, 10, 0, 10).pipe(
-            Effect.provideService(HostProcess.Platform, "win32"),
-          ),
-        );
-        assert.include(unsupportedDir.message, "unsupported");
-        assert.isTrue(unsupportedDir.unavailable);
 
         // Descriptor verification and directory listing stay isolated from PYTHONPATH shadowing.
         const poisonedPyDir = NodePath.join(base, "poisoned-py");

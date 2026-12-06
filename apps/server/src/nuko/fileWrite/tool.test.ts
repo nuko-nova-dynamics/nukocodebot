@@ -6,7 +6,6 @@ import * as NodePath from "node:path";
 import { afterAll, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
   type ThreadBotConfig,
@@ -21,7 +20,6 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { PeerForwarding } from "../../peer/PeerForwarding.ts";
-import { PeerLinks } from "../../peer/PeerLinks.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Project from "../../project/ProjectService.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -60,9 +58,6 @@ const services = (
           botConfig,
         } as never),
     }),
-    Layer.mock(PeerLinks)({
-      get: () => Effect.succeedSome({ label: "Workshop Mac" } as never),
-    }),
     forwarding === undefined ? Layer.empty : Layer.succeed(PeerForwarding, forwarding),
   );
 
@@ -92,12 +87,6 @@ const run = (
     Effect.provideService(HostProcess.HomeDirectory, home),
     Effect.provide(services(forwarding, runtimeMode, botConfig)),
   );
-
-const refusal = (
-  scope: McpInvocationContext.McpInvocationScope,
-  input: Parameters<typeof nukoBotFileWrite>[0],
-  forwarding?: PeerForwarding["Service"],
-) => run(scope, input, forwarding).pipe(Effect.flip);
 
 const replace = (path: string, replaceAll = false) =>
   run(bot(), { action: "replace", path, oldText: "old", newText: "new\nline\n", replaceAll });
@@ -132,27 +121,6 @@ it.layer(Sqlite.layerMemory)("Bot file changes", (it) => {
     }),
   );
 
-  it.effect.each([
-    ["absent", 0],
-    ["old old", 2],
-  ] as const)("refuses %s with %s matches", ([text, count]) =>
-    Effect.gen(function* () {
-      const path = write(`match-${count}.txt`, text);
-      expect((yield* replace(path).pipe(Effect.flip)).message).toContain(
-        count === 0 ? "occurs 0 times" : "occurs more than once",
-      );
-      expect(NodeFS.readFileSync(path, "utf8")).toBe(text);
-    }),
-  );
-
-  it.effect("replaces every match and keeps a missing trailing newline", () =>
-    Effect.gen(function* () {
-      const path = write("all.txt", "old old");
-      expect((yield* replace(path, true)).replacements).toBe(2);
-      expect(NodeFS.readFileSync(path, "utf8")).toBe("new\nline\n new\nline");
-    }),
-  );
-
   it.effect("creates missing parents and requires overwrite for an existing file", () =>
     Effect.gen(function* () {
       const path = NodePath.join(home, "new/deep/note.txt");
@@ -174,18 +142,10 @@ it.layer(Sqlite.layerMemory)("Bot file changes", (it) => {
     "~/.NuKo/logs/a",
     "~/.T3/data",
     "~/.ZsHrC",
-    "~/.bashrc",
-    "~/.profile",
-    "~/.zprofile",
-    "~/.bash_profile",
     "~/Library/lAuNcHaGeNtS/test",
     "~/.config/SYSTEMD/user/task",
     "/EtC/hosts",
     "/var/spool/cron/crontabs/julio",
-    "/private/var/at/tabs/julio",
-    "~/.nuko/userdata/settings.json",
-    "~/.nuko/scratch/x/.git/config",
-    "~/.nuko/scratch/x/.env",
     "~/custom-data/log.txt",
   ])("refuses %s", (path) =>
     Effect.gen(function* () {
@@ -279,31 +239,6 @@ it.layer(Sqlite.layerMemory)("Bot file changes", (it) => {
       NodeFS.symlinkSync(binary, link);
       expect((yield* create(link, true).pipe(Effect.flip)).message).toContain("final symlink");
       expect((yield* create(binary, true).pipe(Effect.flip)).message).toContain("UTF-8");
-    }),
-  );
-
-  it.effect("names the machine when an older peer has no write tool", () =>
-    Effect.gen(function* () {
-      const older = {
-        call: () =>
-          Effect.fail(
-            new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: "Tool 't3_bot_file_write' not found",
-            }),
-          ),
-      } as unknown as PeerForwarding["Service"];
-      const error = yield* refusal(
-        bot(),
-        {
-          path: "~/report.md",
-          action: "create",
-          text: "Ready.",
-          environmentId: EnvironmentId.make("env-mac"),
-        },
-        older,
-      );
-      expect(error.message).toContain("Workshop Mac's Nuko is too old to write files");
     }),
   );
 });

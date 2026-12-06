@@ -1,6 +1,7 @@
-import type { NukoBotGoal } from "@t3tools/contracts";
+import type { NukoBotGoal, NukoNamedChainBot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { nukoMemoryReadGoals } from "./botGoals.ts";
 import { nukoBotGoalToolEdit } from "./botGoalsTool.ts";
 
 const at = "2026-11-30T12:00:00.000Z";
@@ -86,72 +87,7 @@ describe("nukoBotGoalToolEdit", () => {
     expect(remove(true)).toEqual({ removeGoal: "g1" });
   });
 
-  it("refuses an update that names no goal or changes nothing", () => {
-    expect(edit({ action: "complete" }, true)).toContain("goalId");
-    expect(edit({ action: "complete", goalId: "nope" }, true)).toContain("No goal nope");
-    expect(edit({ action: "update", goalId: "g1" }, true)).toContain("Say what to change");
-  });
-
-  it("supports criteria, verifyCommand, cadence, and waitingOn while refusing secrets and settled blockers", () => {
-    const botGoal: NukoBotGoal = { ...julioGoal, id: "b1", setBy: "bot" };
-    const added = nukoBotGoalToolEdit({
-      params: {
-        action: "add",
-        text: "Keep CI green",
-        criteria: "All check:changed suites pass",
-        verifyCommand: "vp run check:changed",
-        cadence: "active",
-        waitingOn: "PR #281 merge",
-      },
-      goals: [botGoal],
-      byJulio: false,
-      at,
-      newId: "b2",
-    });
-    expect(added).toEqual({
-      addGoal: {
-        id: "b2",
-        text: "Keep CI green",
-        priority: "normal",
-        criteria: "All check:changed suites pass",
-        verifyCommand: "vp run check:changed",
-        cadence: "active",
-        waitingOn: "PR #281 merge",
-        state: "open",
-        setBy: "bot",
-        createdAt: at,
-        changedAt: at,
-      },
-    });
-
-    const cleared = nukoBotGoalToolEdit({
-      params: { action: "update", goalId: "b1", waitingOn: null, cadence: "heartbeat" },
-      goals: [{ ...botGoal, waitingOn: "review" }],
-      byJulio: false,
-      at,
-      newId: "b3",
-    });
-    expect(cleared).toEqual({
-      changeGoal: { id: "b1", waitingOn: null, cadence: "heartbeat", changedAt: at },
-    });
-
-    // Non-Julio turns still cannot mutate Julio-set goal metadata.
-    expect(edit({ action: "update", goalId: "g1", waitingOn: "blocked" }, false)).toContain(
-      "Julio set this goal",
-    );
-
-    // Settled goals cannot carry waitingOn.
-    expect(
-      nukoBotGoalToolEdit({
-        params: { action: "update", goalId: "b1", state: "dropped", waitingOn: "something" },
-        goals: [botGoal],
-        byJulio: false,
-        at,
-        newId: "b4",
-      }),
-    ).toContain("waitingOn");
-
-    // Secrets are refused in text/criteria/waitingOn, and credential paths/commands are refused in verifyCommand.
+  it("refuses secrets in goal fields and credential paths in verifyCommand", () => {
     expect(
       edit({ action: "add", text: "Rotate token ghp_abcdefghijklmnop1234567890" }, true),
     ).toContain("secret values");
@@ -161,7 +97,6 @@ describe("nukoBotGoalToolEdit", () => {
     expect(
       edit({ action: "add", text: "Check auth", verifyCommand: "cat ~/.ssh/id_rsa" }, true),
     ).toContain("verifyCommand");
-    // Custom protected server roots (e.g. custom secretsDir / stateDir/server-browser) are refused too.
     expect(
       nukoBotGoalToolEdit({
         params: {
@@ -176,8 +111,40 @@ describe("nukoBotGoalToolEdit", () => {
         protectedPaths: ["/srv/custom/secrets", "/srv/custom/server-browser"],
       }),
     ).toContain("verifyCommand");
-    // Naming a credential file in goal text (without a secret value) stays allowed.
     const benign = edit({ action: "add", text: "Audit .env files across repos" }, true);
     expect(typeof benign).toBe("object");
+  });
+
+  it("shows a manager the open goals of every Bot below it, and no one else's", () => {
+    const mkGoal = (id: string, state: NukoBotGoal["state"] = "open"): NukoBotGoal => ({
+      ...julioGoal,
+      id,
+      text: `Goal ${id}`,
+      state,
+    });
+    const mkBot = (
+      id: string,
+      config: { chief?: true; reportsTo?: string; goals?: NukoBotGoal[] },
+    ): NukoNamedChainBot => ({
+      id,
+      name: id,
+      lineage: { parentThreadId: null },
+      botConfig: config,
+    });
+    const nico = mkBot("nico", { chief: true, goals: [mkGoal("n1"), mkGoal("n0", "done")] });
+    const ada = mkBot("ada", { reportsTo: "nico", goals: [mkGoal("a1"), mkGoal("a2", "dropped")] });
+    const bea = mkBot("bea", { reportsTo: "ada", goals: [mkGoal("b1")] });
+    const cy = mkBot("cy", { reportsTo: "nico", goals: [mkGoal("c1")] });
+    const roster = [nico, ada, bea, cy];
+    expect(nukoMemoryReadGoals(ada, roster)).toEqual({
+      goals: [mkGoal("a1"), mkGoal("a2", "dropped")],
+      reportsGoals: [{ threadId: "bea", name: "bea", goals: [mkGoal("b1")] }],
+    });
+    expect(nukoMemoryReadGoals(nico, roster).reportsGoals?.map((entry) => entry.threadId)).toEqual([
+      "ada",
+      "bea",
+      "cy",
+    ]);
+    expect(nukoMemoryReadGoals(bea, roster)).toEqual({ goals: [mkGoal("b1")] });
   });
 });

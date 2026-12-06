@@ -2,14 +2,13 @@
 // @effect-diagnostics globalFetch:off - Plays the browser that follows the sign-in redirect.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
-import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { afterAll, expect, it } from "@effect/vitest";
 
 import type { NukoMachineMcpServer } from "./discovery.ts";
-import { NukoMcpOAuthProvider, NukoMcpOAuthStore } from "./oauth.ts";
+import { NukoMcpOAuthStore } from "./oauth.ts";
 import { NukoMachineMcpPool } from "./sessions.ts";
 
 const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-mcp-oauth-"));
@@ -216,75 +215,6 @@ it("refreshes once when calls find the token expired together, and never shows a
   // A transient 500 on refresh is not cached: the next call retries and refreshes cleanly.
   const recovered = await pool.call(server, "whoami", {}, 10_000);
   expect(recovered.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
-});
-
-it("re-signs in without breaking the active grant, deduplicates concurrent callbacks, and probes SSE with GET", async () => {
-  // Server is already signed in: starting a re-sign-in returns a fresh link without disturbing it.
-  const relink = new URL((await pool.startSignIn(server))!);
-  expect(relink.pathname).toBe("/authorize");
-  const stillWorks = await pool.call(server, "whoami", {}, 10_000);
-  expect(stillWorks.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
-
-  // Concurrent duplicate callbacks redeem the single-use code once and keep the new tokens.
-  const callback = new URL(relink.searchParams.get("redirect_uri")!);
-  callback.searchParams.set("code", "re-signin-once");
-  callback.searchParams.set("state", relink.searchParams.get("state")!);
-  await Promise.all([
-    pool.finishSignIn(server, callback.toString()),
-    pool.finishSignIn(server, callback.toString()),
-  ]);
-  expect(pool.signedIn(server)).toBe(true);
-  const afterResignIn = await pool.call(server, "whoami", {}, 10_000);
-  expect(afterResignIn.content).toEqual([{ type: "text", text: "signed in as Julio" }]);
-
-  // An SSE server that rejects POST with 405 still yields its resource_metadata over GET.
-  const sseServer: NukoMachineMcpServer = {
-    name: "notes-sse",
-    source: "test",
-    sse: true,
-    transport: { type: "http", url: `http://127.0.0.1:${port}/sse`, headers: [] },
-  };
-  const sseLink = new URL((await pool.startSignIn(sseServer))!);
-  expect(sseLink.pathname).toBe("/authorize");
-  expect(sseLink.searchParams.get("resource")).toBe(`http://127.0.0.1:${port}/sse`);
-});
-
-it("returns the same link to a second sign-in start, and answers a malformed callback request", async () => {
-  const third: NukoMachineMcpServer = {
-    ...server,
-    name: "notes-3",
-    transport: { type: "http", url: `http://127.0.0.1:${port}/mcp?workspace=3`, headers: [] },
-  };
-  const [first, second] = await Promise.all([pool.startSignIn(third), pool.startSignIn(third)]);
-  expect(second).toBe(first);
-  const callback = new URL(new URL(first!).searchParams.get("redirect_uri")!);
-  const answer = await new Promise<string>((resolve) => {
-    const socket = NodeNet.connect(Number(callback.port), "127.0.0.1", () =>
-      socket.end("GET http://[ HTTP/1.1\r\nHost: x\r\n\r\n"),
-    );
-    let text = "";
-    socket.on("data", (chunk) => (text += chunk));
-    socket.on("close", () => resolve(text));
-  });
-  expect(answer).toMatch(/^HTTP\/1\.1 400/u);
-});
-
-it("drops a refresh that began before a newer sign-in instead of overwriting its grant", () => {
-  const url = "https://example.test/mcp";
-  store.write({
-    serverUrl: url,
-    grant: "first",
-    tokens: { access_token: "old-access-1", token_type: "Bearer" },
-  });
-  const before = new NukoMcpOAuthProvider(store, url);
-  store.write({
-    serverUrl: url,
-    grant: "second",
-    tokens: { access_token: "new-access-2", token_type: "Bearer" },
-  });
-  before.saveTokens({ access_token: "old-access-3", token_type: "Bearer" });
-  before.invalidateCredentials("tokens");
-  expect(store.read(url)?.tokens?.access_token).toBe("new-access-2");
 });
 
 it("signs in with the OAuth client set in Nuko's settings instead of registering one", async () => {

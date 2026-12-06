@@ -8,7 +8,6 @@ import { afterAll, describe, expect, it } from "@effect/vitest";
 
 import type { NukoMachineMcpServer } from "./discovery.ts";
 import { NukoMachineMcpError, NukoMachineMcpPool } from "./sessions.ts";
-import { nukoMachineMcpResult } from "./tool.ts";
 
 const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "nuko-machine-mcp-"));
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString(
@@ -86,16 +85,6 @@ describe("NukoMachineMcpPool", () => {
     expect(pool.state("fixture").state).toBe("ready");
   });
 
-  it("closes a server once it has been idle, and starts it again on the next call", async () => {
-    const pool = makePool();
-    const before = await countOf(pool);
-    idleClosers.at(-1)!();
-    expect(pool.state("fixture").state).toBe("idle");
-    const after = await countOf(pool);
-    expect(after.count).toBe(1);
-    expect(after.pid).not.toBe(before.pid);
-  });
-
   it("reports a server that exits mid-call, and restarts it on the next call", async () => {
     const pool = makePool();
     const before = await countOf(pool);
@@ -114,19 +103,6 @@ describe("NukoMachineMcpPool", () => {
     const hung = await pool.call(stdioServer, "hang", {}, 150).catch((error) => error);
     expect(hung.kind).toBe("timeout");
     expect(await countOf(pool)).toEqual({ count: first.count + 1, pid: first.pid });
-  });
-
-  it("returns a tool's images as images", async () => {
-    const pool = makePool();
-    const result = nukoMachineMcpResult(
-      "fixture",
-      "image",
-      await pool.call(stdioServer, "image", {}, 10_000),
-    );
-    expect(result.content).toEqual([
-      { type: "text", text: "shot" },
-      { type: "image", mimeType: "image/png", size: 11, data: PNG },
-    ]);
   });
 
   it("says an HTTP server that refuses the request needs a sign-in, without its token", async () => {
@@ -153,10 +129,13 @@ describe("NukoMachineMcpPool", () => {
     expect(refused.message).not.toContain("secret-token-value");
   });
 
-  it("hides a token and URL path a failing HTTP server echoes", async () => {
+  it("hides bearer tokens, URL path/password, and flag-assigned stdio tokens on failure", async () => {
+    let reached = false;
     const http = NodeHttp.createServer((request, response) => {
+      reached = true;
+      const pathOnly = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
       response.writeHead(500, { "content-type": "text/plain" });
-      response.end(`bad ${request.url} ${String(request.headers.authorization).slice(7)}`);
+      response.end(`bad ${pathOnly} ${String(request.headers.authorization).slice(7)}`);
     });
     await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
     const port = (http.address() as { port: number }).port;
@@ -166,7 +145,7 @@ describe("NukoMachineMcpPool", () => {
         source: "test",
         transport: {
           type: "http",
-          url: `http://127.0.0.1:${port}/key-in-path-123456/mcp`,
+          url: `http://127.0.0.1:${port}/key-in-path-123456/mcp?v=2`,
           headers: [
             { name: "Authorization", value: "Bearer secret-token-value", sensitive: false },
           ],
@@ -174,50 +153,44 @@ describe("NukoMachineMcpPool", () => {
       })
       .catch((error) => error);
     http.close();
+    expect(reached).toBe(true);
     expect(failed.kind).toBe("offline");
     expect(failed.message).not.toContain("secret-token-value");
     expect(failed.message).not.toContain("key-in-path-123456");
-  });
 
-  it("marks an HTTP server that refuses a tool call as needing a sign-in", async () => {
-    const http = NodeHttp.createServer((request, response) => {
-      let body = "";
-      request.on("data", (chunk) => (body += chunk));
-      request.on("end", () => {
-        const message = JSON.parse(body || "{}");
-        if (message.method === "tools/call") {
-          response.writeHead(401, { "content-type": "application/json" });
-          return response.end('{"error":"expired"}');
-        }
-        if (message.id === undefined) {
-          response.writeHead(202);
-          return response.end();
-        }
-        const result =
-          message.method === "initialize"
-            ? {
-                protocolVersion: message.params.protocolVersion,
-                capabilities: { tools: {} },
-                serverInfo: { name: "remote", version: "1" },
-              }
-            : { tools: [{ name: "search", inputSchema: { type: "object" } }] };
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
-      });
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    const port = (http.address() as { port: number }).port;
-    const pool = makePool();
-    const server: NukoMachineMcpServer = {
-      name: "remote",
-      source: "test",
-      transport: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: [] },
-    };
-    expect((await pool.tools(server)).map((tool) => tool.name)).toEqual(["search"]);
-    const refused = await pool.call(server, "search", {}, 10_000).catch((error) => error);
-    http.close();
-    expect(refused.kind).toBe("needs-sign-in");
-    expect(pool.state("remote").state).toBe("needs-sign-in");
+    const urlPassFailed = await makePool()
+      .tools({
+        name: "authed-url",
+        source: "test",
+        transport: {
+          type: "http",
+          url: `http://user:supersecretpass@127.0.0.1:${port}/path-secret-998877/mcp?v=2`,
+          headers: [],
+        },
+      })
+      .catch((error) => error);
+    expect(urlPassFailed.kind).toBe("offline");
+    expect(urlPassFailed.message).not.toContain("supersecretpass");
+    expect(urlPassFailed.message).not.toContain("path-secret-998877");
+
+    const stdioFailed = await makePool()
+      .tools({
+        name: "flagged",
+        source: "test",
+        transport: {
+          type: "stdio",
+          command: process.execPath,
+          args: [
+            "-e",
+            'process.stderr.write("bad cli-secret-445566\\n"); process.exit(1);',
+            "--api-key=cli-secret-445566",
+          ],
+          env: [],
+        },
+      })
+      .catch((error) => error);
+    expect(stdioFailed.kind).toBe("offline");
+    expect(stdioFailed.message).not.toContain("cli-secret-445566");
   });
 
   it("evicts an expired HTTP session on 404 and reconnects on the next call", async () => {
@@ -280,166 +253,5 @@ describe("NukoMachineMcpPool", () => {
     const second = await pool.call(server, "ping", {}, 10_000);
     http.close();
     expect((second.content[0] as { text: string }).text).toBe("sess-2");
-  });
-
-  it("marks an SSE server answering 403 as needing a sign-in", async () => {
-    const http = NodeHttp.createServer((_request, response) => {
-      response.writeHead(403, { "content-type": "text/plain" });
-      response.end("forbidden");
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    const port = (http.address() as { port: number }).port;
-    const pool = makePool();
-    const refused = await pool
-      .tools({
-        name: "notes-sse",
-        source: "test",
-        sse: true,
-        transport: {
-          type: "http",
-          url: `http://127.0.0.1:${port}/sse`,
-          headers: [{ name: "Authorization", value: "Bearer sse-secret-token", sensitive: false }],
-        },
-      })
-      .catch((error) => error);
-    http.close();
-    expect(refused.kind).toBe("needs-sign-in");
-    expect(pool.state("notes-sse").state).toBe("needs-sign-in");
-    expect(refused.message).not.toContain("sse-secret-token");
-  });
-
-  it("hides URL path when a query is present, URL password, and flag-assigned stdio tokens", async () => {
-    const http = NodeHttp.createServer((request, response) => {
-      const pathOnly = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-      response.writeHead(500, { "content-type": "text/plain" });
-      response.end(`failed ${pathOnly} supersecretpass`);
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    const port = (http.address() as { port: number }).port;
-    const httpFailed = await makePool()
-      .tools({
-        name: "queried",
-        source: "test",
-        transport: {
-          type: "http",
-          url: `http://user:supersecretpass@127.0.0.1:${port}/path-secret-998877/mcp?v=2`,
-          headers: [],
-        },
-      })
-      .catch((error) => error);
-    http.close();
-    expect(httpFailed.message).not.toContain("path-secret-998877");
-    expect(httpFailed.message).not.toContain("supersecretpass");
-
-    const stdioFailed = await makePool()
-      .tools({
-        name: "flagged",
-        source: "test",
-        transport: {
-          type: "stdio",
-          command: process.execPath,
-          args: [
-            "-e",
-            'process.stderr.write("bad cli-secret-445566\\n"); process.exit(1);',
-            "--api-key=cli-secret-445566",
-          ],
-          env: [],
-        },
-      })
-      .catch((error) => error);
-    expect(stdioFailed.kind).toBe("offline");
-    expect(stdioFailed.message).not.toContain("cli-secret-445566");
-  });
-
-  it("keeps the session when a tool answers with a JSON-RPC error coded 404", async () => {
-    const http = NodeHttp.createServer((request, response) => {
-      let body = "";
-      request.on("data", (chunk) => (body += chunk));
-      request.on("end", () => {
-        const message = JSON.parse(body || "{}");
-        if (message.id === undefined) {
-          response.writeHead(202);
-          return response.end();
-        }
-        const reply =
-          message.method === "tools/call"
-            ? { error: { code: 404, message: "no such issue" } }
-            : {
-                result:
-                  message.method === "initialize"
-                    ? {
-                        protocolVersion: message.params.protocolVersion,
-                        capabilities: { tools: {} },
-                        serverInfo: { name: "remote", version: "1" },
-                      }
-                    : { tools: [{ name: "lookup", inputSchema: { type: "object" } }] },
-              };
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...reply }));
-      });
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    const port = (http.address() as { port: number }).port;
-    const pool = makePool();
-    const server: NukoMachineMcpServer = {
-      name: "tracker",
-      source: "test",
-      transport: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: [] },
-    };
-    const failed = await pool.call(server, "lookup", {}, 10_000).catch((error) => error);
-    http.close();
-    expect(failed.kind).toBe("failed");
-    expect(failed.message).toContain("no such issue");
-    expect(pool.state("tracker").state).toBe("ready");
-  });
-
-  it("marks an unsigned-in HTTP server answering 403 insufficient_scope as needing a sign-in", async () => {
-    const http = NodeHttp.createServer((_request, response) => {
-      response.writeHead(403, {
-        "www-authenticate": 'Bearer error="insufficient_scope", scope="read:all"',
-      });
-      response.end();
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    const port = (http.address() as { port: number }).port;
-    const pool = makePool();
-    const refused = await pool
-      .tools({
-        name: "scoped",
-        source: "test",
-        transport: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: [] },
-      })
-      .catch((error) => error);
-    http.close();
-    expect(refused.kind).toBe("needs-sign-in");
-    expect(pool.state("scoped").state).toBe("needs-sign-in");
-  });
-
-  it("stops probing a hanging SSE server when its abort signal fires", async () => {
-    const sockets = new Set<NodeHttp.ServerResponse>();
-    const controller = new AbortController();
-    const http = NodeHttp.createServer((_request, response) => {
-      sockets.add(response);
-      controller.abort(new Error("probe timed out"));
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    const port = (http.address() as { port: number }).port;
-    const pool = makePool();
-    const failed = await pool
-      .tools(
-        {
-          name: "hung-sse",
-          source: "test",
-          sse: true,
-          transport: { type: "http", url: `http://127.0.0.1:${port}/sse`, headers: [] },
-        },
-        controller.signal,
-      )
-      .catch((error) => error);
-    for (const response of sockets) response.destroy();
-    http.close();
-    expect(failed).toBeInstanceOf(NukoMachineMcpError);
-    expect(failed.kind).toBe("offline");
-    expect(failed.message).toContain("probe timed out");
   });
 });

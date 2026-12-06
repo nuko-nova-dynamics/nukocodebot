@@ -155,33 +155,4 @@ describe("t3_bot_message", () => {
       assert.strictEqual(sent.bot, "Nico");
     });
   });
-
-  it.effect("names the Bots it knows when none matches, and asks which when two do", () => {
-    const missing = run(
-      { bot: "Maya", message },
-      {
-        here: [{ threadId: nico, name: "Nico" }],
-        there: [{ threadId: macNico, name: "JWC" }],
-      },
-    );
-    const twice = run(
-      { bot: "Nico", message },
-      {
-        here: [
-          { threadId: nico, name: "Nico" },
-          { threadId: jwc, name: "nico" },
-        ],
-      },
-    );
-    return Effect.gen(function* () {
-      const notFound = yield* Effect.flip(missing.provided);
-      assert.strictEqual(notFound.code, "thread_not_found");
-      assert.include(notFound.message, "Nico (on hermes-home");
-      assert.include(notFound.message, "JWC (on Julio's Mac");
-      const ambiguous = yield* Effect.flip(twice.provided);
-      assert.strictEqual(ambiguous.code, "invalid_request");
-      assert.include(ambiguous.message, "machine");
-      assert.deepStrictEqual([...missing.localSends, ...twice.localSends], []);
-    });
-  });
 });

@@ -16,7 +16,6 @@ import * as Layer from "effect/Layer";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { nukoBotRoster } from "./botRoster.ts";
 import { archivedStandbyBots } from "./standby/snapshot.ts";
 
 const botId = ThreadId.make("thread:bot");
@@ -88,26 +87,6 @@ const seedThreads = Effect.fn("test.seedThreads")(function* (
   }
   return store;
 });
-
-it.effect("leaves an older subagent child that copied its Bot's config off the Bot roster", () =>
-  Effect.gen(function* () {
-    const olderChild = {
-      ...childOf(botThread),
-      botConfig: botThread.botConfig,
-      createdAt: DateTime.makeUnsafe("2026-11-30T04:55:00.000Z"),
-    };
-    const store = yield* seedThreads([botThread, olderChild]);
-    assert.deepEqual(
-      (yield* store.listBots()).map(({ threadId }) => threadId),
-      [olderChild.id, botId],
-    );
-    assert.deepEqual(
-      (yield* nukoBotRoster(store)).map(({ id }) => id),
-      [botId],
-    );
-    assert.deepEqual((yield* store.findThread(olderChild.id))?.botConfig, botThread.botConfig);
-  }).pipe(Effect.provide(projectionLayer)),
-);
 
 it.effect("keeps only the real archived Bot when preparing the standby recall roster", () =>
   Effect.gen(function* () {

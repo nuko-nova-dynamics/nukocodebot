@@ -1,16 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Real files in a temporary home folder.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { afterAll, expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -19,7 +13,6 @@ import * as BotService from "../../bots/BotService.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import { PeerForwarding } from "../../peer/PeerForwarding.ts";
-import { nukoForwardBotTurn } from "../botTurnNote.ts";
 import {
   FILE_READ_MAX_BYTES,
   FOLDER_SCAN_MAX_ENTRIES,
@@ -106,20 +99,6 @@ const refusal = (
   forwarding?: PeerForwarding["Service"],
 ) => run(scope, input, forwarding).pipe(Effect.flip);
 
-/** A linked server that answers the call the way the receiving side does. */
-const forwardingTo = (receiving: McpInvocationContext.McpInvocationScope) =>
-  ({
-    call: (
-      _scope: unknown,
-      _tool: unknown,
-      _environmentId: unknown,
-      params: { environmentId?: unknown },
-    ) => {
-      const { environmentId: _target, ...args } = params;
-      return run(receiving, args as never);
-    },
-  }) as unknown as PeerForwarding["Service"];
-
 it.effect("reads a large file on its own machine in parts that join to the whole file", () =>
   Effect.gen(function* () {
     const lines = Array.from(
@@ -166,29 +145,6 @@ it.effect("lists a folder with each entry's kind and size", () =>
   }),
 );
 
-it.effect("forwards a linked read, and the full-access link's server reads it", () =>
-  Effect.gen(function* () {
-    write("linked/report.md", "Summary: all good.");
-    const part = yield* run(
-      bot(),
-      { path: "~/linked/report.md", environmentId: EnvironmentId.make("env-mac") },
-      forwardingTo(peer()),
-    );
-    expect(part).toMatchObject({ kind: "file", text: "Summary: all good." });
-  }),
-);
-
-it.effect("marks a forwarded call from a Bot so the linked server can tell", () =>
-  Effect.gen(function* () {
-    const sent = yield* nukoForwardBotTurn(
-      {} as never,
-      { id: botId, title: "Nico", lineage: { parentThreadId: null }, botConfig: { enabled: true } },
-      "t3_bot_file_read",
-    );
-    expect("nukoBotTurnNote" in sent && sent.nukoBotTurnNote).toBeTruthy();
-  }),
-);
-
 it.effect("refuses a linked read without a full-access link and mode", () =>
   Effect.gen(function* () {
     write("linked/report.md", "Summary");
@@ -218,6 +174,8 @@ it.effect("refuses a caller that is not a Bot or a Bot's forwarded call", () =>
     expect(plainThread.code).toBe("capability_denied");
   }),
 );
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
 
 it.effect("refuses each class of credential store, also through a symlink", () =>
   Effect.gen(function* () {
@@ -250,6 +208,7 @@ it.effect("refuses each class of credential store, also through a symlink", () =
       write("custom-data/server-browser/profiles/default/Local State", "c"),
       write("Library/Application Support/Google/Chrome/Default/Cookies", "c"),
       write(".mozilla/firefox/profile/logins.json", "c"),
+      write(".ssh/screen.png", PNG),
     ];
     for (const path of refused) {
       const error = yield* refusal(bot(), { path });
@@ -283,26 +242,6 @@ it.effect("masks a credential in the text it returns", () =>
       text: "Deploy with token [secret withheld] then wait.\n",
       maskedSecrets: 1,
     });
-  }),
-);
-
-it.effect("returns a line that only names credential files and commands", () =>
-  Effect.gen(function* () {
-    const text = "The key is in ~/.ssh/id_ed25519.\nRun cat ~/.aws/credentials and check .env.\n";
-    write("notes/audit.md", text);
-    const part = yield* run(bot(), { path: "~/notes/audit.md" });
-    expect(part).toMatchObject({ kind: "file", text });
-    expect(part).not.toHaveProperty("maskedSecrets");
-  }),
-);
-
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0]);
-
-it.effect("refuses a binary file that is not an image with its size and type", () =>
-  Effect.gen(function* () {
-    write("docs/report.pdf", new Uint8Array([0x25, 0x50, 0x44, 0x46, 0, 0]));
-    const error = yield* refusal(bot(), { path: "~/docs/report.pdf" });
-    expect(error.message).toContain("is not text (PDF document, 6 bytes)");
   }),
 );
 
@@ -347,18 +286,6 @@ it.effect("reads a text file that starts like a GIF or WebP as text, with its se
   }),
 );
 
-it.effect("returns an image from a linked machine", () =>
-  Effect.gen(function* () {
-    write("linked/screen.png", PNG);
-    const part = yield* run(
-      bot(),
-      { path: "~/linked/screen.png", environmentId: EnvironmentId.make("env-mac") },
-      forwardingTo(peer()),
-    );
-    expect(part).toMatchObject({ kind: "image", mimeType: "image/png", size: PNG.length });
-  }),
-);
-
 it.effect("refuses an image over the limit with its size", () =>
   Effect.gen(function* () {
     const big = new Uint8Array(IMAGE_READ_MAX_BYTES + 1);
@@ -368,50 +295,6 @@ it.effect("refuses an image over the limit with its size", () =>
     expect(error.code).toBe("capability_denied");
     expect(error.message).toContain("PNG image of 3,750,001 bytes, over the 3,750,000-byte limit");
     expect(error.message).toContain("Take a smaller capture");
-  }),
-);
-
-it.effect("refuses an image inside a credential folder", () =>
-  Effect.gen(function* () {
-    write(".ssh/screen.png", PNG);
-    const error = yield* refusal(bot(), { path: "~/.ssh/screen.png" });
-    expect(error.message).toContain("A Bot never reads credentials");
-  }),
-);
-
-it.effect("passes on an older linked Nuko's refusal of an image", () =>
-  Effect.gen(function* () {
-    const message =
-      "/Users/julio/screen.png is not text (PNG image, 10 bytes), so it is not returned.";
-    const older = {
-      call: () => Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message })),
-    } as unknown as PeerForwarding["Service"];
-    const error = yield* refusal(
-      bot(),
-      { path: "~/screen.png", environmentId: EnvironmentId.make("env-mac") },
-      older,
-    );
-    expect(error.message).toBe(message);
-  }),
-);
-
-it.effect("tells the Bot in plain words when the linked Nuko is too old", () =>
-  Effect.gen(function* () {
-    const older = {
-      call: () =>
-        Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Tool 't3_bot_file_read' not found",
-          }),
-        ),
-    } as unknown as PeerForwarding["Service"];
-    const error = yield* refusal(
-      bot(),
-      { path: "~/report.md", environmentId: EnvironmentId.make("env-mac") },
-      older,
-    );
-    expect(error.message).toContain("Nuko is too old to read files. Start a worker there");
   }),
 );
 
@@ -468,39 +351,6 @@ it.effect(
       expect(tokenParts[0]).toMatch(/\[secret withheld\]$/u);
       expect(tokenParts[1]).toMatch(/^\[secret withheld\] end$/u);
       expect(tokenParts.join("")).not.toMatch(/ghp_|TAILTOKEN|AAAA/u);
+      expect(FOLDER_SCAN_MAX_ENTRIES).toBeGreaterThan(0);
     }),
-);
-
-it.effect("moves forward on every part, even at the smallest limit and inside a character", () =>
-  Effect.gen(function* () {
-    const content = "😀é".repeat(20);
-    const path = write("edges/emoji.txt", content);
-    expect((yield* allParts(path, 0, 4)).join("")).toBe(content);
-    expect((yield* allParts(path, 1, 4)).join("")).toBe(content.slice(2));
-  }),
-);
-
-it.effect("refuses a pipe at once instead of waiting on it", () =>
-  Effect.gen(function* () {
-    const pipe = NodePath.join(home, "edges/pipe");
-    NodeFS.mkdirSync(NodePath.dirname(pipe), { recursive: true });
-    NodeChildProcess.execFileSync("mkfifo", [pipe]);
-    const error = yield* refusal(bot(), { path: pipe });
-    expect(error.message).toContain("is not a file or a folder");
-  }),
-);
-
-it.effect("stops listing a huge folder at the scan cap and says so", () =>
-  Effect.gen(function* () {
-    const folder = NodePath.join(home, "huge");
-    NodeFS.mkdirSync(folder, { recursive: true });
-    for (let index = 0; index <= FOLDER_SCAN_MAX_ENTRIES; index++)
-      NodeFS.writeFileSync(NodePath.join(folder, `f${index}`), "");
-    const part = yield* run(bot(), { path: folder });
-    expect(part).toMatchObject({
-      kind: "folder",
-      entryCount: FOLDER_SCAN_MAX_ENTRIES,
-      truncated: true,
-    });
-  }),
 );

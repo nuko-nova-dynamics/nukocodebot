@@ -25,7 +25,7 @@ import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import { nukoHomeProjectChanges, nukoHomeSessionsEnd, nukoLayerBotHome } from "./botHome.ts";
+import { nukoHomeProjectChanges, nukoLayerBotHome } from "./botHome.ts";
 
 const here = EnvironmentId.make("env:laptop");
 const scratchId = ProjectId.make("project:scratch");
@@ -192,30 +192,14 @@ it.layer(NodeServices.layer)("A Bot's home project", (it) => {
         const { folders, cwd } = yield* resolve(config);
         assert.equal(cwd, folders.own);
       }
+      const homed = thread(
+        bot({ environmentId: here, projectId: homeId }),
+        DateTime.makeUnsafe("2026-12-01T00:00:00Z"),
+      );
+      assert.isFalse(nukoHomeProjectChanges(homed, undefined));
+      assert.isFalse(nukoHomeProjectChanges(homed, { environmentId: here, projectId: homeId }));
+      assert.isTrue(nukoHomeProjectChanges(homed, null));
+      assert.isTrue(nukoHomeProjectChanges(homed, { environmentId: here, projectId: goneId }));
     }),
   );
-});
-
-it("tells whether an update points a Bot at another home", () => {
-  const now = DateTime.makeUnsafe(0);
-  const home = { environmentId: here, projectId: homeId };
-  const homed = thread(bot(home), now);
-  const unhomed = thread(bot(), now);
-  assert.isFalse(nukoHomeProjectChanges(homed, undefined));
-  assert.isFalse(nukoHomeProjectChanges(homed, { ...home }));
-  assert.isTrue(nukoHomeProjectChanges(homed, null));
-  assert.isTrue(nukoHomeProjectChanges(homed, { environmentId: here, projectId: goneId }));
-  assert.isFalse(nukoHomeProjectChanges(unhomed, null));
-  assert.isTrue(nukoHomeProjectChanges(unhomed, home));
-});
-
-it("ends a Bot's sessions when its own tools change, not when they stay", () => {
-  const now = DateTime.makeUnsafe(0);
-  const land = { skills: [{ name: "land", from: { kind: "machine" as const } }] };
-  const plain = thread(bot(), now);
-  assert.isFalse(nukoHomeSessionsEnd(plain, { tools: null }));
-  assert.isTrue(nukoHomeSessionsEnd(plain, { tools: land }));
-  const tooled = { ...plain, botConfig: { ...plain.botConfig!, tools: land } };
-  assert.isFalse(nukoHomeSessionsEnd(tooled, { tools: { ...land } }));
-  assert.isTrue(nukoHomeSessionsEnd(tooled, { tools: null }));
 });

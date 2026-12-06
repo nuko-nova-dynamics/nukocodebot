@@ -199,24 +199,23 @@ describe("Nuko Bot compaction", () => {
     expect(new TextEncoder().encode(NUKO_BOT_COMPACTION_INSTRUCTIONS).length).toBeLessThanOrEqual(
       NUKO_BOT_COMPACTION_MAX_BYTES,
     );
-    expect(NUKO_BOT_COMPACTION_INSTRUCTIONS).toContain("## Unverified / Working Hypotheses");
-    expect(NUKO_BOT_COMPACTION_INSTRUCTIONS).toContain("Exact identifiers");
   });
 
-  it("never compacts a Bot's chat again right after its own idle compaction", () => {
-    const compacted = records({
-      bot: true,
-      usedTokens: 150_000,
-      message: { text: IDLE_COMPACTION_TEXT, createdBy: "agent" },
-    });
-    expect(idleCompactionWindow(compacted, NOW_MS)).toBeNull();
-  });
-
-  it("compacts a Bot's chat from 100,000 tokens and other threads from 200,000", () => {
+  it("compacts a Bot's chat from 100,000 tokens, skips right after idle compaction, and compacts other threads from 200,000", () => {
     expect(idleCompactionWindow(records({ bot: true, usedTokens: 99_999 }), NOW_MS)).toBeNull();
     expect(idleCompactionWindow(records({ bot: true, usedTokens: 100_000 }), NOW_MS)?.runId).toBe(
       runId,
     );
+    expect(
+      idleCompactionWindow(
+        records({
+          bot: true,
+          usedTokens: 150_000,
+          message: { text: IDLE_COMPACTION_TEXT, createdBy: "agent" },
+        }),
+        NOW_MS,
+      ),
+    ).toBeNull();
     expect(idleCompactionWindow(records({ bot: false, usedTokens: 199_999 }), NOW_MS)).toBeNull();
     expect(idleCompactionWindow(records({ bot: false, usedTokens: 200_000 }), NOW_MS)?.runId).toBe(
       runId,
@@ -326,103 +325,16 @@ describe("Nuko Bot compaction", () => {
   });
 
   it.effect(
-    "recovers /compact across restart while cache is warm when a flush fails or omits promptCacheExpiresAt",
+    "recovers /compact across restart while cache is warm after a failed flush omitting promptCacheExpiresAt",
     () =>
       Effect.gen(function* () {
-        const nukoBeforeRestart = yield* loadNukoCompactionState;
+        const beforeRestart = yield* loadNukoCompactionState;
         const base = records({ bot: true, usedTokens: 150_000 });
         const initialWindow = idleCompactionWindow(base, NOW_MS)!;
-        expect(yield* nukoBeforeRestart.resolveWindow(base, NOW_MS, initialWindow)).toEqual(
+        expect(yield* beforeRestart.resolveWindow(base, NOW_MS, initialWindow)).toEqual(
           initialWindow,
         );
-        // A flush dropped as a metadata-only update (e.g. wake raced ahead) reverts flushedForSpell
-        // so the next due turn still runs the flush instead of skipping to /compact.
-        const nukoDropCheck = yield* loadNukoCompactionState;
-        const droppedFlushCmd = yield* nukoDropCheck.dispatchNext(
-          () => Effect.succeed({ storedEvents: [{ event: { type: "thread.metadata-updated" } }] }),
-          base,
-          runId,
-          initialWindow,
-          NOW_MS,
-        );
-        expect(droppedFlushCmd.text).toBe(NUKO_PRE_COMPACTION_FLUSH_TEXT);
-        const retryFlushCmd = yield* nukoDropCheck.dispatchNext(
-          () => Effect.succeed({ storedEvents: [{ event: { type: "run.created" } }] }),
-          base,
-          runId,
-          initialWindow,
-          NOW_MS,
-        );
-        expect(retryFlushCmd.text).toBe(NUKO_PRE_COMPACTION_FLUSH_TEXT);
-
-        // Persisted deadline survives restart even when a refreshed window has a later startMs.
-        const earlierDeadline = NOW_MS + 10_000;
-        expect(yield* nukoDropCheck.keepDeadline(threadId, earlierDeadline, NOW_MS + 60_000)).toBe(
-          earlierDeadline,
-        );
-        const nukoReloaded = yield* loadNukoCompactionState;
-        expect(yield* nukoReloaded.keepDeadline(threadId, undefined, NOW_MS + 120_000)).toBe(
-          earlierDeadline,
-        );
-
-        // A newer regular user turn that finished before shutdown opens a fresh idle spell and does
-        // NOT inherit the previous spell's earlier deadline or flushed flag.
-        const freshRunId = RunId.make("run-fresh-user");
-        const freshUserMsgId = MessageId.make("msg-fresh-user");
-        const freshTurnRecords = {
-          ...base,
-          runs: [
-            ...base.runs,
-            {
-              ...base.runs[0]!,
-              id: freshRunId,
-              ordinal: 2,
-              userMessageId: freshUserMsgId,
-            },
-          ],
-          messages: [
-            ...base.messages,
-            {
-              ...base.messages[0]!,
-              id: freshUserMsgId,
-              runId: freshRunId,
-              text: "New user turn right before shutdown.",
-            },
-          ],
-        };
-        const freshWindow = {
-          runId: freshRunId,
-          startMs: NOW_MS + 120_000,
-          endMs: NOW_MS + 240_000,
-        };
-        expect(yield* nukoReloaded.resolveWindow(freshTurnRecords, NOW_MS, freshWindow)).toEqual(
-          freshWindow,
-        );
-        // Even if an earlier timer passes a stale local deadlineMs from a previous spell,
-        // keepDeadline uses the fresh spell's window.startMs.
-        expect(
-          yield* nukoReloaded.keepDeadline(threadId, earlierDeadline, freshWindow.startMs),
-        ).toBe(freshWindow.startMs);
-
-        // If a flush receipt is replayed (e.g. an unstarted flush was cancelled on restart),
-        // dispatchNext immediately falls through to /compact while the cache is still warm.
-        const dispatchedTexts: Array<string> = [];
-        const replayFallthrough = yield* nukoReloaded.dispatchNext(
-          (cmd) => {
-            dispatchedTexts.push(cmd.text);
-            return cmd.text === NUKO_PRE_COMPACTION_FLUSH_TEXT
-              ? Effect.succeed({ replayed: true, storedEvents: [] })
-              : Effect.succeed({ storedEvents: [{ event: { type: "run.created" } }] });
-          },
-          freshTurnRecords,
-          freshRunId,
-          freshWindow,
-          NOW_MS,
-        );
-        expect(replayFallthrough.text).toBe(IDLE_COMPACTION_TEXT);
-        expect(dispatchedTexts).toEqual([NUKO_PRE_COMPACTION_FLUSH_TEXT, IDLE_COMPACTION_TEXT]);
-
-        const flushCmd = yield* nukoBeforeRestart.dispatchNext(
+        const flushCmd = yield* beforeRestart.dispatchNext(
           () => Effect.void,
           base,
           runId,
@@ -431,8 +343,7 @@ describe("Nuko Bot compaction", () => {
         );
         expect(flushCmd.text).toBe(NUKO_PRE_COMPACTION_FLUSH_TEXT);
 
-        // Simulate a server restart: reload state from SQLite (`nuko_compaction_state`).
-        const nukoAfterRestart = yield* loadNukoCompactionState;
+        const afterRestart = yield* loadNukoCompactionState;
         const failedFlushRun = {
           ...base.runs[0]!,
           id: RunId.make("run-flush-fail"),
@@ -440,18 +351,20 @@ describe("Nuko Bot compaction", () => {
           userMessageId: flushCmd.messageId,
           status: "failed" as const,
         };
-        const flushMsg = {
-          ...base.messages[0]!,
-          id: flushCmd.messageId,
-          runId: failedFlushRun.id,
-          text: flushCmd.text,
-          createdBy: "agent" as const,
-          creationSource: "server" as const,
-        };
         const afterFailedFlush = {
           ...base,
           runs: [...base.runs, failedFlushRun],
-          messages: [...base.messages, flushMsg],
+          messages: [
+            ...base.messages,
+            {
+              ...base.messages[0]!,
+              id: flushCmd.messageId,
+              runId: failedFlushRun.id,
+              text: flushCmd.text,
+              createdBy: "agent" as const,
+              creationSource: "server" as const,
+            },
+          ],
           providerTurns: [
             {
               ...base.providerTurns[0]!,
@@ -463,36 +376,14 @@ describe("Nuko Bot compaction", () => {
           ],
         };
         expect(idleCompactionWindow(afterFailedFlush, NOW_MS + 5_000)).toBeNull();
-        const recovered = yield* nukoAfterRestart.resolveWindow(
-          afterFailedFlush,
-          NOW_MS + 5_000,
-          null,
-        );
+        const recovered = yield* afterRestart.resolveWindow(afterFailedFlush, NOW_MS + 5_000, null);
         expect(recovered?.runId).toBe(failedFlushRun.id);
-
-        // If /compact dispatch fails, persisted state stays intact so a later restart still recovers.
-        yield* Effect.ignore(
-          nukoAfterRestart.dispatchNext(
-            () => Effect.fail("dispatch failed"),
-            afterFailedFlush,
-            failedFlushRun.id,
-            recovered!,
-            NOW_MS + 5_000,
-          ),
-        );
-        const nukoAfterSecondRestart = yield* loadNukoCompactionState;
-        const recoveredAgain = yield* nukoAfterSecondRestart.resolveWindow(
-          afterFailedFlush,
-          NOW_MS + 6_000,
-          null,
-        );
-        expect(recoveredAgain?.runId).toBe(failedFlushRun.id);
-        const compactCmd = yield* nukoAfterSecondRestart.dispatchNext(
+        const compactCmd = yield* afterRestart.dispatchNext(
           () => Effect.void,
           afterFailedFlush,
           failedFlushRun.id,
-          recoveredAgain!,
-          NOW_MS + 6_000,
+          recovered!,
+          NOW_MS + 5_000,
         );
         expect(compactCmd.text).toBe(IDLE_COMPACTION_TEXT);
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

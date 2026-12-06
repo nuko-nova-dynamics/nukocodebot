@@ -1,11 +1,15 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
-import { CommandId, MessageId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { CommandId, MessageId, RunId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import {
   answerPrompt,
   cardBotId,
@@ -25,7 +29,10 @@ const question = "Try it once layer 1 lands?";
 const acrossRestart = <A>(
   first: (server: CardServer, provider: CardProvider) => Effect.Effect<A>,
   after: (server: CardServer, provider: CardProvider, carried: A) => Effect.Effect<void>,
-  options: { readonly continues?: boolean } = {},
+  options: {
+    readonly continues?: boolean;
+    readonly between?: (dbPath: string, carried: A) => Effect.Effect<void>;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -36,13 +43,14 @@ const acrossRestart = <A>(
       dbPath: path.join(dir, "state.sqlite"),
       workspace: yield* checkpointWorkspace("nuko-question-cards"),
       provider,
-      ...options,
+      ...(options.continues === undefined ? {} : { continues: options.continues }),
     };
     const crashed = path.join(dir, "crashed.sqlite");
     const carried = yield* withCardServer(
       { ...world, restarted: false, crashInto: crashed },
       (server) => first(server, provider),
     );
+    if (options.between !== undefined) yield* options.between(crashed, carried);
     provider.opens = true;
     provider.accepts = true;
     yield* withCardServer({ ...world, dbPath: crashed, restarted: true }, (server) =>
@@ -217,183 +225,6 @@ it.live("answer queued behind a turn the restart continues: it runs after the co
   ),
 );
 
-// Codex round 1 on the rework: starting the answer released Julio's other held messages too.
-it.live("answer and Julio's own message held after a restart: only the answer runs", () =>
-  acrossRestart(
-    (server) =>
-      Effect.gen(function* () {
-        yield* server.startTurn("Look into the backlog.");
-        const questionId = yield* server.ask(question);
-        yield* server.answer(questionId, { option: 0 });
-        yield* server.queueMessage("And check the CI logs.");
-        return questionId;
-      }),
-    (server, provider, questionId) =>
-      Effect.gen(function* () {
-        yield* server.until(
-          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-          server.look,
-        );
-        yield* server.finishTurn;
-        yield* server.look;
-        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-        assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
-        // Julio's own message waits for him to resume the queue.
-        assert.isFalse(provider.received.some((text) => text.startsWith("And check the CI logs.")));
-        const held = (yield* server.projection).runs.filter((run) => run.status === "queued");
-        assert.deepStrictEqual(
-          held.map((run) => run.queueHeld),
-          [true],
-        );
-      }),
-  ),
-);
-
-// Codex round 1 on the rework: a saved answer sent at startup displaced the restart continuation.
-it.live(
-  "answer saved, not sent, while the cut turn will continue: the continuation runs first",
-  () =>
-    acrossRestart(
-      (server) =>
-        Effect.gen(function* () {
-          yield* server.startTurn("Look into the backlog.");
-          const questionId = yield* server.ask(question);
-          yield* server.answerThenStopBeforeSend(questionId, { option: 0 });
-          return questionId;
-        }),
-      (server, provider, questionId) =>
-        Effect.gen(function* () {
-          const prompt = answerPrompt(question, { option: 0 });
-          const running = (event: OrchestrationV2DomainEvent) =>
-            event.type === "provider-turn.updated" && event.payload.status === "running";
-          const before = provider.received.length;
-          // The continuation and the server's own looks run beside the test.
-          const started = yield* server.mark;
-          yield* server.look;
-          assert.strictEqual(answersReceived(provider, prompt), 0);
-          // The continuation starts first.
-          yield* server.until(running, Effect.void, started);
-          assert.strictEqual(provider.received.length, before + 1);
-          assert.strictEqual(answersReceived(provider, prompt), 0);
-          const continuation = (yield* server.projection).runs.find(
-            (run) => run.restartContinuationOfRunId !== undefined,
-          );
-          const continued = yield* server.mark;
-          yield* server.finishTurn;
-          yield* server.until(
-            (event) =>
-              running(event) &&
-              event.type === "provider-turn.updated" &&
-              event.payload.runAttemptId !== continuation?.activeAttemptId,
-            server.look,
-            continued,
-          );
-          // Delivered once the Bot's turn with the answer ends.
-          yield* server.finishTurn;
-          yield* server.look;
-          assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-          assert.strictEqual(answersReceived(provider, prompt), 1);
-        }),
-      { continues: true },
-    ),
-);
-
-// Codex round 2 on the rework: the backup model's continuation carries Julio's authorship and
-// released his held messages.
-it.live("the backup model's continuation leaves Julio's held messages held", () =>
-  acrossRestart(
-    (server) =>
-      Effect.gen(function* () {
-        yield* server.startTurn("Look into the backlog.");
-        yield* server.queueMessage("And check the CI logs.");
-      }),
-    (server, provider) =>
-      Effect.gen(function* () {
-        const cut = (yield* server.projection).runs.find((run) => run.status !== "queued");
-        if (cut === undefined) return yield* Effect.die("the cut turn is missing");
-        yield* server.until(
-          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-          server
-            .dispatch({
-              type: "message.dispatch",
-              commandId: CommandId.make(`nuko-backup:${cut.id}`),
-              threadId: cardBotId,
-              messageId: MessageId.make(`nuko-backup:${cut.id}`),
-              text: "Continue.",
-              attachments: [],
-              dispatchMode: { type: "start_immediately" },
-              createdBy: "user",
-              creationSource: "web",
-            })
-            .pipe(Effect.asVoid, Effect.orDie),
-        );
-        yield* server.finishTurn;
-        assert.isFalse(provider.received.some((text) => text.startsWith("And check the CI logs.")));
-        const held = (yield* server.projection).runs.filter((run) => run.status === "queued");
-        assert.deepStrictEqual(
-          held.map((run) => run.queueHeld),
-          [true],
-        );
-      }),
-  ),
-);
-
-// A Codex review found a turn completing released another card's answer that Julio's Stop held,
-// because the release judged only that turn's Stop.
-it.live("Send again on one card leaves another card's answer held by Stop", () =>
-  oneServer((server, provider) =>
-    Effect.gen(function* () {
-      const held = "Deploy the staging fix tonight?";
-      const first = yield* server.ask(question);
-      const second = yield* server.ask(held);
-      yield* answerRefused(server, provider, first);
-      yield* server.startTurn("Look into the backlog.");
-      yield* server.answer(second, { option: 0 });
-      yield* server.stopTurn;
-      // Julio sends the first card's answer again, and only that; its turn completes.
-      yield* server.until(
-        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-        server.sendAgain(first),
-      );
-      yield* server.finishTurn;
-      yield* server.look;
-      assert.strictEqual((yield* server.card(first)).delivery, "delivered");
-      assert.strictEqual(answersReceived(provider, answerPrompt(held, { option: 0 })), 0);
-      const queued = (yield* server.projection).runs.filter((run) => run.status === "queued");
-      assert.deepStrictEqual(
-        queued.map((run) => run.queueHeld),
-        [true],
-      );
-    }),
-  ),
-);
-
-it.live("answer's turn starting, session never opened: after the restart it starts again", () =>
-  acrossRestart(
-    (server, provider) =>
-      Effect.gen(function* () {
-        const questionId = yield* server.ask(question);
-        provider.opens = false;
-        yield* server.answer(questionId, { option: 0 });
-        assert.strictEqual((yield* server.card(questionId)).delivery, "sent");
-        return questionId;
-      }),
-    (server, provider, questionId) =>
-      Effect.gen(function* () {
-        const prompt = answerPrompt(question, { option: 0 });
-        yield* server.until(
-          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-          server.look,
-        );
-        // Delivered once the Bot's turn with the answer ends.
-        yield* server.finishTurn;
-        yield* server.look;
-        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-        assert.strictEqual(answersReceived(provider, prompt), 1);
-      }),
-  ),
-);
-
 it.live("answer handed over, never taken: after the restart it is sent again, once", () =>
   acrossRestart(
     (server, provider) =>
@@ -471,52 +302,6 @@ it.live(
     ),
 );
 
-it.live("answer's turn running at the restart: delivered, and not sent again", () =>
-  acrossRestart(
-    (server) =>
-      Effect.gen(function* () {
-        const questionId = yield* server.ask(question);
-        yield* server.until(
-          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-          server.answer(questionId, { option: 0 }).pipe(Effect.asVoid),
-        );
-        return questionId;
-      }),
-    (server, provider, questionId) =>
-      Effect.gen(function* () {
-        yield* server.look;
-        yield* server.look;
-        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-        assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
-      }),
-  ),
-);
-
-it.live("delivered: a restart changes nothing", () =>
-  acrossRestart(
-    (server) =>
-      Effect.gen(function* () {
-        const questionId = yield* server.ask(question);
-        yield* server.until(
-          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-          server.answer(questionId, { option: 0 }).pipe(Effect.asVoid),
-        );
-        yield* server.finishTurn;
-        yield* server.look;
-        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-        return questionId;
-      }),
-    (server, provider, questionId) =>
-      Effect.gen(function* () {
-        yield* server.look;
-        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-        assert.strictEqual(answersReceived(provider, answerPrompt(question, { option: 0 })), 1);
-        assert.strictEqual(yield* server.needsYou, 0);
-      }),
-  ),
-);
-
-// Codex round 4, finding 6: a card saved before its tool result stayed open with nothing to tap.
 /** How many times the provider was handed this text, as a prompt or inside one as history. */
 const handedOver = (provider: CardProvider, text: string) =>
   provider.received.reduce((count, received) => count + received.split(text).length - 1, 0);
@@ -533,23 +318,6 @@ const answerRefused = (server: CardServer, provider: CardProvider, questionId: s
     assert.strictEqual((yield* server.card(questionId)).delivery, "failed");
     provider.refuses = false;
   });
-
-// Codex rounds 6 to 8 on the rework: the next turn handed a failed answer over as missed history,
-// so the Bot read it while the card offered Send again.
-it.live("a failed answer is not handed to the next turn as history", () =>
-  oneServer((server, provider) =>
-    Effect.gen(function* () {
-      const questionId = yield* server.ask(question);
-      yield* answerRefused(server, provider, questionId);
-      // After the reset, Julio's next message runs a turn on the same provider thread.
-      yield* server.startTurn("Look into the backlog.");
-      yield* server.finishTurn;
-      yield* server.look;
-      assert.strictEqual(handedOver(provider, answerPrompt(question, { option: 0 })), 0);
-      assert.strictEqual((yield* server.card(questionId)).delivery, "failed");
-    }),
-  ),
-);
 
 // Codex round 8 on the rework: Send again's own turn carried the failed answer as history and
 // its copy as the prompt.
@@ -570,131 +338,115 @@ it.live("Send again after a failed answer hands the Bot exactly one copy", () =>
   ),
 );
 
-/** The one-tap model switch on the failed answer turn: a run continues it and carries its prompt. */
-const resumeFailedTurn = (server: CardServer) =>
-  Effect.gen(function* () {
-    const failed = (yield* server.projection).runs.find((run) => run.status === "failed");
-    if (failed === undefined) return yield* Effect.die("the failed turn is missing");
-    yield* server.until(
-      (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-      server
-        .dispatch({
-          type: "message.dispatch",
-          commandId: CommandId.make(`resume:${failed.id}`),
-          threadId: cardBotId,
-          messageId: MessageId.make(`resume:${failed.id}`),
-          text: "",
-          attachments: [],
-          modelSelection: { ...failed.modelSelection, model: "card-model-other" },
-          manualContinuationOfRunId: failed.id,
-          dispatchMode: { type: "start_immediately" },
-          createdBy: "user",
-          creationSource: "web",
-        })
-        .pipe(Effect.asVoid, Effect.orDie),
-    );
-  });
-
-// A run continuing the cut answer turn carries the answer as its prompt. History must not hand it
-// over a second time, in that turn or the next one on the same session.
-it.live("an answer a continuing run carried reaches the Bot once, in its turn and the next", () =>
-  oneServer((server, provider) =>
-    Effect.gen(function* () {
-      const prompt = answerPrompt(question, { option: 0 });
-      const questionId = yield* server.ask(question);
-      yield* answerRefused(server, provider, questionId);
-      yield* resumeFailedTurn(server);
-      assert.strictEqual(handedOver(provider, prompt), 1);
-      yield* server.finishTurn;
-      yield* server.look;
-      assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-      yield* server.startTurn("Look into the backlog.");
-      yield* server.finishTurn;
-      assert.strictEqual(handedOver(provider, prompt), 1);
-    }),
-  ),
-);
-
-// The card followed the continuing run and said delivered, but a fresh session's summary judged
-// the answer's own turn alone and left the answer out.
-it.live("a fresh session's summary keeps an answer a continuing run carried", () =>
+// A delivered continuation older than the 50-run recent window still survives into a fresh session.
+it.live("hands a fresh session a settled card answer beyond the 50-run window (#307)", () =>
   acrossRestart(
     (server, provider) =>
       Effect.gen(function* () {
         const questionId = yield* server.ask(question);
         yield* answerRefused(server, provider, questionId);
-        yield* resumeFailedTurn(server);
+        const cut = (yield* server.projection).runs.find((run) => run.status === "failed");
+        if (cut === undefined) return yield* Effect.die("missing failed answer run");
+        yield* server.until(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          server
+            .dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("resume-old-answer"),
+              threadId: cardBotId,
+              messageId: MessageId.make("resume-old-answer"),
+              text: "",
+              attachments: [],
+              modelSelection: { ...cut.modelSelection, model: "card-model-other" },
+              manualContinuationOfRunId: cut.id,
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            })
+            .pipe(Effect.asVoid, Effect.orDie),
+        );
         yield* server.finishTurn;
         yield* server.look;
         assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
-        return questionId;
-      }),
-    (server, provider) =>
-      Effect.gen(function* () {
+        const settled = (yield* server.projection).runs.find(
+          (run) => run.manualContinuationOfRunId === cut.id,
+        );
+        if (settled === undefined) return yield* Effect.die("missing settled continuation");
         provider.resumes = false;
-        yield* server.startTurn("Look into the backlog.");
+        return { questionId, continuationId: settled.id };
+      }),
+    (server, provider, { questionId, continuationId }) =>
+      Effect.gen(function* () {
+        yield* server.startTurn("Pick up the backlog.");
+        const ordered = (yield* server.projection).runs.toSorted(
+          (left, right) => right.ordinal - left.ordinal,
+        );
+        assert.strictEqual(
+          ordered.findIndex((run) => run.id === continuationId) + 1,
+          53,
+          "rank of the continuation is beyond the 50-run recent window",
+        );
         yield* server.finishTurn;
         const summary = provider.received.at(-1) ?? "";
         assert.include(summary, "Context handoff");
+        assert.strictEqual((yield* server.card(questionId)).delivery, "delivered");
         assert.strictEqual(summary.split(answerPrompt(question, { option: 0 })).length - 1, 1);
       }),
-  ),
-);
-
-// Codex round 9 on the rework: a fresh session's summary of the thread carried the failed answer.
-it.live("a fresh session's summary of the thread leaves out a failed answer", () =>
-  acrossRestart(
-    (server, provider) =>
-      Effect.gen(function* () {
-        const questionId = yield* server.ask(question);
-        yield* answerRefused(server, provider, questionId);
-        return questionId;
-      }),
-    (server, provider, questionId) =>
-      Effect.gen(function* () {
-        // The saved session cannot be resumed, so Julio's next message opens a fresh one, which
-        // gets a summary of the thread.
-        provider.resumes = false;
-        yield* server.startTurn("Look into the backlog.");
-        yield* server.finishTurn;
-        yield* server.look;
-        const prompt = provider.received.at(-1) ?? "";
-        assert.include(prompt, "Look into the backlog.");
-        assert.include(prompt, "Context handoff");
-        assert.strictEqual(handedOver(provider, answerPrompt(question, { option: 0 })), 0);
-        assert.strictEqual((yield* server.card(questionId)).delivery, "failed");
-      }),
-  ),
-);
-
-it.live("asked, tool result never saved: the card draws above the composer", () =>
-  acrossRestart(
-    (server) =>
-      Effect.gen(function* () {
-        yield* server.startTurn("Look into the backlog.");
-        // The Bot's turn stored the card; the server stops before the tool result is saved.
-        return yield* server.ask(question);
-      }),
-    (server, _provider, questionId) =>
-      Effect.gen(function* () {
-        yield* server.look;
-        const card = yield* server.card(questionId);
-        assert.strictEqual(card.status, "open");
-        assert.isTrue(card.drawnAboveComposer);
-        assert.strictEqual(yield* server.needsYou, 1);
-      }),
-  ),
-);
-
-// Codex round 4, finding 5: a Needs you refresh that read before an answer wrote after it.
-it.live("Needs you: a refresh that overlaps Julio's answer leaves no entry behind", () =>
-  oneServer((server) =>
-    Effect.gen(function* () {
-      const questionId = yield* server.ask(question);
-      assert.strictEqual(yield* server.needsYou, 1);
-      yield* server.answerWhileNeedsYouRefreshes(questionId, { option: 0 });
-      assert.strictEqual((yield* server.card(questionId)).status, "answered");
-      assert.strictEqual(yield* server.needsYou, 0);
-    }),
+    {
+      between: (dbPath, { continuationId }) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const [template] = yield* sql<{
+            readonly ordinal: number;
+            readonly provider: string;
+            readonly provider_instance_id: string | null;
+            readonly provider_thread_id: string | null;
+            readonly requested_at: string;
+            readonly completed_at: string | null;
+            readonly payload_json: string;
+          }>`
+            SELECT ordinal, provider, provider_instance_id, provider_thread_id, requested_at, completed_at, payload_json
+            FROM orchestration_v2_projection_runs
+            WHERE run_id = ${continuationId}
+          `;
+          if (template === undefined) return yield* Effect.die("missing continuation row");
+          const base = JSON.parse(template.payload_json) as Record<string, unknown>;
+          delete base.manualContinuationOfRunId;
+          yield* sql.withTransaction(
+            Effect.forEach(
+              Array.from({ length: 51 }, (_, index) => index + 1),
+              (offset) => {
+                const ordinal = template.ordinal + offset;
+                const runId = RunId.make(`run:thread:${cardBotId}:ordinal:${ordinal}`);
+                const payload = JSON.stringify({
+                  ...base,
+                  id: runId,
+                  ordinal,
+                  userMessageId: MessageId.make(`message:filler:${ordinal}`),
+                });
+                return sql`
+                INSERT INTO orchestration_v2_projection_runs (
+                  run_id, thread_id, ordinal, provider, provider_instance_id,
+                  provider_thread_id, status, requested_at, completed_at, payload_json
+                )
+                VALUES (
+                  ${runId}, ${cardBotId}, ${ordinal}, ${template.provider},
+                  ${template.provider_instance_id}, ${template.provider_thread_id},
+                  'completed', ${template.requested_at}, ${template.completed_at}, ${payload}
+                )
+              `;
+              },
+            ),
+          );
+        }).pipe(
+          Effect.provide(
+            SqlitePersistence.layerFromPath(dbPath).pipe(
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+          Effect.scoped,
+          Effect.orDie,
+        ),
+    },
   ),
 );

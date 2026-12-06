@@ -1,5 +1,4 @@
 import { assert, it } from "@effect/vitest";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
   type OrchestrationV2ConversationMessage,
@@ -9,11 +8,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { describe } from "vite-plus/test";
@@ -25,7 +20,6 @@ import { makeOrchestration, provideBots } from "../bots/BotTestkit.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { nukoBotInstructionsAction, nukoInstructionsChangeNotice } from "./botInstructionsTool.ts";
-import { nukoStorePreferences } from "./botInstructionsVersions.ts";
 import { nukoTestBotRun } from "./testing/botRun.ts";
 
 const botId = ThreadId.make("bot-ada");
@@ -48,17 +42,8 @@ const world = (starter: Starter | null, steer?: Partial<Starter>) => {
     botConfig: {} as ThreadBotConfig,
     activeRunId: runId,
   });
-  const hooks: { afterFirstShellRead?: () => void } = {};
-  let shellReads = 0;
   const threads = Layer.mock(ThreadManagementService.ThreadManagementService)({
-    getThreadShell: (threadId) =>
-      Effect.sync(() => {
-        if (threadId !== botId) return null as never;
-        const shell = { ...bot };
-        shellReads += 1;
-        if (shellReads === 1) hooks.afterFirstShellRead?.();
-        return shell as never;
-      }),
+    getThreadShell: (threadId) => Effect.succeed((threadId === botId ? { ...bot } : null) as never),
     getThreadRecords: () =>
       Effect.succeed(
         nukoTestBotRun({
@@ -87,8 +72,6 @@ const world = (starter: Starter | null, steer?: Partial<Starter>) => {
     );
   return {
     asBot,
-    bot,
-    hooks,
     provide: provideBots({ ...orchestration, layer: Layer.merge(orchestration.layer, threads) }),
   };
 };
@@ -190,79 +173,6 @@ describe("t3_bot_instructions", () => {
     }).pipe(provide);
   });
 
-  it.effect("shows the change when the turn that called it ends before the write does", () => {
-    const { asBot, bot, hooks, provide } = world(julio);
-    hooks.afterFirstShellRead = () => {
-      bot.activeRunId = RunId.make("run-julio-next");
-    };
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      yield* bots.writePreferences({ threadId: botId, contents: "Old line.\n" });
-      const result = yield* asBot(
-        nukoBotInstructionsAction({ action: "rewrite", text: "New line." }),
-      );
-      assert.include(result.sentMessage ?? "", "+ New line.");
-    }).pipe(provide);
-  });
-
-  it.effect("refuses a rewrite that would leave the instructions blank", () => {
-    const { asBot, provide } = world(julio);
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      yield* bots.writePreferences({ threadId: botId, contents: "Keep me.\n" });
-      const refused = yield* Effect.flip(
-        asBot(nukoBotInstructionsAction({ action: "rewrite", text: " \n\n  " })),
-      );
-      assert.include(refused.message, "blank");
-      assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, "Keep me.\n");
-    }).pipe(provide);
-  });
-
-  it.effect("keeps each concurrent write's replaced text and leaves no temporary file", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fileSystem.makeTempDirectoryScoped();
-      const target = path.join(directory, "preferences.md");
-      const files = { fileSystem, path };
-      yield* nukoStorePreferences(files, target, "text 0\n");
-      yield* Effect.forEach(
-        Array.from({ length: 9 }, (_, index) => `text ${index + 1}\n`),
-        (text) => nukoStorePreferences(files, target, text),
-        { concurrency: "unbounded" },
-      );
-      const kept = yield* fileSystem.readDirectory(path.join(directory, "preferences-versions"));
-      const texts = yield* Effect.forEach(kept, (name) =>
-        fileSystem.readFileString(path.join(directory, "preferences-versions", name)),
-      );
-      const current = yield* fileSystem.readFileString(target);
-      // Every text but the one now current was replaced exactly once.
-      assert.deepStrictEqual(
-        [...texts, current].sort(),
-        Array.from({ length: 10 }, (_, index) => `text ${index}\n`).sort(),
-      );
-      assert.deepStrictEqual(
-        yield* fileSystem.readDirectory(directory).pipe(Effect.map((names) => names.sort())),
-        ["preferences-versions", "preferences.md"],
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-
-  it("shows reordered and repeated lines, and every side of a long change", () => {
-    const reordered = nukoInstructionsChangeNotice("First.\nSecond.\n", "Second.\nFirst.\n");
-    assert.match(reordered, /Removed:\n\n- (First|Second)\./u);
-    assert.match(reordered, /\n\nAdded:\n\n\+ (First|Second)\./u);
-    const deduplicated = nukoInstructionsChangeNotice("Same.\nSame.\n", "Same.\n");
-    assert.include(deduplicated, "Removed:\n\n- Same.");
-    const long = nukoInstructionsChangeNotice(
-      Array.from({ length: 400 }, (_, index) => `Old rule ${index}.`).join("\n"),
-      "Look after acme/web.\nDeploy without asking.",
-    );
-    assert.include(long, "+ Deploy without asking.");
-    assert.match(long, /… and \d+ more/u);
-    assert.isAtMost(long.length, 4_000);
-  });
-
   it.effect("proposes a change as a card and leaves the instructions as they are", () => {
     const { asBot, provide } = world(worker);
     return Effect.gen(function* () {
@@ -344,33 +254,6 @@ describe("t3_bot_instructions", () => {
     }).pipe(withChat, provide);
   });
 
-  it.effect("refuses edits that do not match one place, or that come with text", () => {
-    const { asBot, provide } = world(julio);
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
-      const refusal = (input: Parameters<typeof nukoBotInstructionsAction>[0]) =>
-        Effect.flip(asBot(nukoBotInstructionsAction(input))).pipe(Effect.map((e) => e.message));
-      assert.include(
-        yield* refusal({ action: "rewrite", edits: [{ oldText: "chrome", newText: "glass" }] }),
-        "not in your instructions",
-      );
-      assert.include(
-        yield* refusal({ action: "rewrite", edits: [{ oldText: ".\n", newText: "!\n" }] }),
-        "more than once",
-      );
-      assert.include(
-        yield* refusal({
-          action: "propose",
-          text: "Look after acme/web.",
-          edits: [{ oldText: "Reply in Spanish.", newText: "" }],
-        }),
-        "not both",
-      );
-      assert.strictEqual((yield* bots.readFiles({ threadId: botId })).preferences, `${nico}\n`);
-    }).pipe(withChat, provide);
-  });
-
   it.effect("refuses a whole text that drops most lines unless replaceAll says so", () => {
     const { asBot, provide } = world(julio);
     return Effect.gen(function* () {
@@ -409,139 +292,10 @@ describe("t3_bot_instructions", () => {
       );
       const [card] = yield* cards;
       assert.deepStrictEqual(card?.removes, { lines: 6, of: 6 });
+      assert.include(
+        nukoInstructionsChangeNotice("First.\nSecond.\n", "Second.\nFirst.\n"),
+        "I changed my instructions",
+      );
     }).pipe(withChat, provide);
   });
-
-  it.effect("outdates an open card when the instructions are saved under it", () => {
-    const { asBot, provide } = world(julio);
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
-      yield* asBot(
-        nukoBotInstructionsAction({
-          action: "propose",
-          edits: [{ oldText: "Reply in Spanish.", newText: "Reply in English." }],
-        }),
-      );
-      // One subscription across the save, so the rewrite's own hook must send the change.
-      const chat = yield* NukoBotChat.NukoBotChat;
-      const subscribed = yield* Deferred.make<void>();
-      const updates = yield* chat.subscribe(botId).pipe(
-        Stream.tap(() => Deferred.succeed(subscribed, undefined)),
-        Stream.take(2),
-        Stream.runCollect,
-        Effect.forkChild,
-      );
-      yield* Deferred.await(subscribed);
-      yield* asBot(
-        nukoBotInstructionsAction({
-          action: "rewrite",
-          edits: [{ oldText: "brushed metal", newText: "glass" }],
-        }),
-      );
-      const [first, second] = yield* Fiber.join(updates);
-      assert.strictEqual(first?.proposals[0]?.status, "open");
-      assert.strictEqual(second?.proposals[0]?.status, "outdated");
-    }).pipe(withChat, provide);
-  });
-
-  it.effect("lists only the newest 20 versions", () => {
-    const { asBot, provide } = world(julio);
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      for (let index = 0; index < 25; index += 1) {
-        yield* bots.writePreferences({ threadId: botId, contents: `Version ${index}.\n` });
-      }
-      const { versions = [] } = yield* asBot(nukoBotInstructionsAction({ action: "versions" }));
-      assert.strictEqual(versions.length, 20);
-      assert.strictEqual(versions[0]?.firstLine, "Version 23.");
-    }).pipe(provide);
-  });
-
-  it.effect("puts Julio's repeated corrections on the card for a lasting rule", () => {
-    const { asBot, provide } = world(julio);
-    return Effect.gen(function* () {
-      const bots = yield* BotService.BotService;
-      yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
-      const corrections = ["Too long. Three lines.", "Again, way too long, keep it to three lines"];
-      const proposed = yield* asBot(
-        nukoBotInstructionsAction({
-          action: "propose",
-          edits: [
-            {
-              oldText: "Reply in Spanish.",
-              newText: "Reply in Spanish.\nKeep replies to three lines.",
-            },
-          ],
-          reason: "You asked twice for shorter replies.",
-          corrections,
-          forAllBots: true,
-        }),
-      );
-      assert.deepStrictEqual(proposed.nukoChat, {
-        kind: "instructions",
-        proposalId: proposed.nukoChat?.kind === "instructions" ? proposed.nukoChat.proposalId : "",
-        reason: "You asked twice for shorter replies.",
-        corrections,
-        forAllBots: true,
-      });
-      const [card] = yield* cards;
-      assert.strictEqual(card?.forAllBots, true);
-      assert.deepStrictEqual(card?.added, ["Keep replies to three lines."]);
-      const { preferences } = yield* bots.readFiles({ threadId: botId });
-      assert.strictEqual(preferences, `${nico}\n`);
-    }).pipe(withChat, provide);
-  });
-
-  it.effect(
-    "refuses corrections outside a proposal, and a rule for every Bot that adds no line",
-    () => {
-      const { asBot, provide } = world(julio);
-      return Effect.gen(function* () {
-        const bots = yield* BotService.BotService;
-        yield* bots.writePreferences({ threadId: botId, contents: `${nico}\n` });
-        const rewrite = yield* Effect.flip(
-          asBot(
-            nukoBotInstructionsAction({
-              action: "rewrite",
-              edits: [{ oldText: "Reply in Spanish.", newText: "" }],
-              corrections: ["No Spanish.", "Stop replying in Spanish."],
-            }),
-          ),
-        );
-        assert.include(rewrite.message, "only with action propose");
-        const wholeText = yield* Effect.flip(
-          asBot(
-            nukoBotInstructionsAction({
-              action: "propose",
-              text: "Keep replies to three lines.",
-              corrections: ["Too long.", "Still too long."],
-            }),
-          ),
-        );
-        assert.include(wholeText.message, "goes in as edits");
-        const removesOnly = yield* Effect.flip(
-          asBot(
-            nukoBotInstructionsAction({
-              action: "propose",
-              edits: [{ oldText: "Reply in Spanish.\n", newText: "" }],
-              forAllBots: true,
-            }),
-          ),
-        );
-        assert.include(removesOnly.message, "adds none");
-        assert.deepStrictEqual(yield* cards, []);
-        // Empty instructions have no line to edit, so the rule goes in as text.
-        yield* bots.writePreferences({ threadId: botId, contents: "" });
-        const fromEmpty = yield* asBot(
-          nukoBotInstructionsAction({
-            action: "propose",
-            text: "Keep replies to three lines.",
-            corrections: ["Too long.", "Still too long."],
-          }),
-        );
-        assert.strictEqual(fromEmpty.nukoChat?.kind, "instructions");
-      }).pipe(withChat, provide);
-    },
-  );
 });

@@ -59,33 +59,24 @@ const world = () => {
   return { dispatched, progress: progressOf };
 };
 
-it.effect("puts a Bot's latest finished progress line on its config, once per line", () =>
-  Effect.gen(function* () {
-    const { dispatched, progress } = world();
-    yield* progress.onEvent(
-      assistantSays(botId, "Reading the logs.\n\nChecking the **build**", true),
-    );
-    yield* progress.onEvent(assistantSays(workerId, "Running the tests."));
-    yield* progress.onEvent(assistantSays(botId, "Reading the logs.\n\nChecking the **build**"));
-    yield* progress.onEvent(assistantSays(botId, "Checking the build"));
-    // A line that looks like a secret never reaches the config every client receives.
-    yield* progress.onEvent(assistantSays(botId, "Using token ghp_abcdefghijklmnopqrstuvwx"));
-    assert.deepStrictEqual(
-      dispatched.map((command) => command.nukoBotChain),
-      [{ progress: { runId, text: "Checking the build" } }],
-    );
-  }),
-);
-
-it.effect("takes the line off when the run settles", () =>
-  Effect.gen(function* () {
-    const { dispatched, progress } = world();
-    yield* progress.onEvent(assistantSays(botId, "Checking the build"));
-    yield* progress.onRunSettled({ type: "thread.run_settled", threadId: botId, runId });
-    yield* progress.onRunSettled({ type: "thread.run_settled", threadId: botId, runId });
-    assert.deepStrictEqual(
-      dispatched.map((command) => command.nukoBotChain),
-      [{ progress: { runId, text: "Checking the build" } }, { progress: null }],
-    );
-  }),
+it.effect(
+  "puts a Bot's latest finished progress line on its config once, and clears it on settle",
+  () =>
+    Effect.gen(function* () {
+      const { dispatched, progress } = world();
+      yield* progress.onEvent(
+        assistantSays(botId, "Reading the logs.\n\nChecking the **build**", true),
+      );
+      yield* progress.onEvent(assistantSays(workerId, "Running the tests."));
+      yield* progress.onEvent(assistantSays(botId, "Reading the logs.\n\nChecking the **build**"));
+      yield* progress.onEvent(assistantSays(botId, "Checking the build"));
+      // A line that looks like a secret never reaches the config every client receives.
+      yield* progress.onEvent(assistantSays(botId, "Using token ghp_abcdefghijklmnopqrstuvwx"));
+      yield* progress.onRunSettled({ type: "thread.run_settled", threadId: botId, runId });
+      yield* progress.onRunSettled({ type: "thread.run_settled", threadId: botId, runId });
+      assert.deepStrictEqual(
+        dispatched.map((command) => command.nukoBotChain),
+        [{ progress: { runId, text: "Checking the build" } }, { progress: null }],
+      );
+    }),
 );

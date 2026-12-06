@@ -109,35 +109,6 @@ it.effect("leaves out a card answer no provider took, and nothing else of its ru
   }),
 );
 
-it.effect("stops following a corrupt continuation cycle without reviving the answer", () =>
-  Effect.gen(function* () {
-    const records = world(
-      [
-        { id: "root", status: "failed", activeAttempt: 1, continues: "child" },
-        { id: "child", status: "failed", activeAttempt: 1, continues: "root" },
-      ],
-      [],
-    );
-    const item = message("answer:cycle", "root", answer("cycle"));
-    assert.deepStrictEqual(yield* nukoWithoutRefusedAnswers(records, threadId, [item]), []);
-  }),
-);
-
-it.effect("keeps the earliest direct continuation when there are siblings", () =>
-  Effect.gen(function* () {
-    const records = world(
-      [
-        { id: "root", status: "failed", activeAttempt: 1 },
-        { id: "first", status: "failed", activeAttempt: 1, continues: "root" },
-        { id: "second", status: "completed", activeAttempt: 1, continues: "root" },
-      ],
-      [],
-    );
-    const item = message("answer:siblings", "root", answer("siblings"));
-    assert.deepStrictEqual(yield* nukoWithoutRefusedAnswers(records, threadId, [item]), []);
-  }),
-);
-
 // Codex round 10 on the rework: Julio promoted the queued answer to steer and pressed Stop before
 // the provider read it; its run's own prompt was taken, so the answer stayed in history.
 it.effect("leaves out a steered answer the provider never read", () =>

@@ -97,15 +97,20 @@ const seat: NukoLoginSession = {
 
 const probe = (
   scope: Mcp.McpInvocationScope,
-  desktop: { x11: string; sessions?: ReadonlyArray<NukoLoginSession> } = { x11: "x11" },
+  desktop: {
+    x11: string;
+    sessions?: ReadonlyArray<NukoLoginSession>;
+    platform?: NodeJS.Platform;
+    binDir?: string;
+  } = { x11: "x11" },
 ) =>
   nukoEnvironmentBotTools.pipe(
     Effect.provideService(Mcp.McpInvocationContext, scope),
-    Effect.provideService(HostProcess.Platform, "linux"),
+    Effect.provideService(HostProcess.Platform, desktop.platform ?? "linux"),
     Effect.provideService(HostProcess.HomeDirectory, NodePath.join(root, "home")),
     // The login shell's PATH, as read: only it has the tools.
     Effect.provideService(NukoLoginPathCache, {
-      value: { at: 0, path: `${NodePath.join(root, "login-bin")}:/nonexistent` },
+      value: { at: 0, path: `${NodePath.join(root, desktop.binDir ?? "login-bin")}:/nonexistent` },
     }),
     Effect.provideService(NukoDesktopProbe, {
       console: NodePath.join(root, "console"),
@@ -130,24 +135,19 @@ it.effect("lists the tools on the login PATH with their instructions, and no des
   }),
 );
 
-it.effect("reports an Xvfb display as unseen, not as a person's desktop", () =>
-  Effect.gen(function* () {
-    const remote = { ...seat, remote: true };
-    const tty = { ...seat, type: "tty", display: "" };
-    const { botTools } = yield* probe(threadScope(true), {
-      x11: "x11-xvfb",
-      sessions: [remote, tty, { ...seat, active: false }, { ...seat, seat: "" }],
-    });
-    expect(botTools).toMatchObject({ desktopSession: false, unseenDisplays: [":99"] });
-  }),
-);
-
 it.effect(
-  "reports an active local graphical seat as the desktop, and other displays as unseen",
+  "reports an active local graphical seat as the desktop, and Xvfb or secondary displays as unseen",
   () =>
     Effect.gen(function* () {
-      const { botTools } = yield* probe(threadScope(true), { x11: "x11-seat", sessions: [seat] });
-      expect(botTools).toMatchObject({ desktopSession: true, unseenDisplays: [":99"] });
+      const remote = { ...seat, remote: true };
+      const tty = { ...seat, type: "tty", display: "" };
+      const xvfb = yield* probe(threadScope(true), {
+        x11: "x11-xvfb",
+        sessions: [remote, tty, { ...seat, active: false }, { ...seat, seat: "" }],
+      });
+      expect(xvfb.botTools).toMatchObject({ desktopSession: false, unseenDisplays: [":99"] });
+      const active = yield* probe(threadScope(true), { x11: "x11-seat", sessions: [seat] });
+      expect(active.botTools).toMatchObject({ desktopSession: true, unseenDisplays: [":99"] });
     }),
 );
 
@@ -159,35 +159,22 @@ it.effect("gives a Bot's forwarded call the list, and nobody else", () =>
   }),
 );
 
-it.effect("lists tools from the same PATH snapshot a command gets, until both expire", () =>
+it.effect("leaves discovered macOS helper permissions unchecked without running the helper", () =>
   Effect.gen(function* () {
-    const snapshot: { at: number; path: string; tools?: never } = {
-      at: 0,
-      path: NodePath.join(root, "login-bin"),
-    };
-    const cache = { value: snapshot };
-    const listed = yield* nukoEnvironmentBotTools.pipe(
-      Effect.provideService(Mcp.McpInvocationContext, threadScope(true)),
-      Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HostProcess.HomeDirectory, NodePath.join(root, "home")),
-      Effect.provideService(NukoLoginPathCache, cache),
-      Effect.provideService(NukoDesktopProbe, {
-        console: NodePath.join(root, "console"),
-        runtimeDirectory: NodePath.join(root, "runtime"),
-        x11Directory: NodePath.join(root, "x11"),
-        sessions: () => Promise.resolve([]),
-      }),
-    );
-    expect(cache.value).toBe(snapshot);
-    expect(cache.value.tools).toBe(listed.botTools);
+    const marker = NodePath.join(root, "helper-invoked");
+    const script = `#!/bin/sh\nprintf hit > ${JSON.stringify(marker)}\n`;
+    const peekaboo = file("mac-bin/peekaboo", script, 0o755);
+    const darwin = yield* probe(linkedScope("full-access"), {
+      x11: "x11",
+      platform: "darwin",
+      binDir: "mac-bin",
+    });
+    expect(darwin.botTools?.tools).toEqual([
+      { name: "peekaboo", path: peekaboo, macOSPermissions: "not_checked" },
+    ]);
+    const linux = yield* probe(threadScope(true), { x11: "x11", binDir: "mac-bin" });
+    expect(linux.botTools?.tools).toEqual([{ name: "peekaboo", path: peekaboo }]);
+    expect(NodeFS.existsSync(marker)).toBe(false);
+    expect(parseLoginSessions("Id=1\nType=wayland\nActive=yes\n")).toHaveLength(1);
   }),
 );
-
-it("reads loginctl's session blocks", () => {
-  const shown =
-    "Id=3\nSeat=\nDisplay=\nRemote=yes\nType=tty\nActive=yes\n\nId=2\nSeat=seat0\nDisplay=:0\nRemote=no\nType=x11\nActive=yes\n";
-  expect(parseLoginSessions(shown)).toEqual([
-    { type: "tty", active: true, seat: "", remote: true, display: "" },
-    seat,
-  ]);
-});

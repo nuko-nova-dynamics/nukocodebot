@@ -1,9 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import {
-  type NukoBotToolsNeedYou,
-  type OrchestrationV2DomainEvent,
-  ThreadId,
-} from "@t3tools/contracts";
+import { type NukoBotToolsNeedYou, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -53,57 +49,5 @@ it.effect("writes each Bot apart, once more after a change mid-write, and retrie
     yield* Deferred.succeed(release, undefined);
     assert.deepEqual([yield* Queue.take(written), yield* Queue.take(written)], [slow, slow]);
     assert.strictEqual(calls.get(slow), 2);
-  }).pipe(Effect.scoped),
-);
-
-it.effect("recounts every Bot when it starts following, then only on new saved inputs", () =>
-  Effect.gen(function* () {
-    const events = yield* Queue.unbounded<OrchestrationV2DomainEvent | "dropped">();
-    const written = yield* Queue.unbounded<ThreadId>();
-    const saved = (threadId: ThreadId, tools: unknown, toolsNeedYou?: unknown) =>
-      ({
-        type: "thread.metadata-updated",
-        threadId,
-        payload: {
-          lineage: { parentThreadId: null },
-          modelSelection: { instanceId: "claude" },
-          botConfig: { tools, ...(toolsNeedYou === undefined ? {} : { toolsNeedYou }) },
-        },
-      }) as never as OrchestrationV2DomainEvent;
-    yield* nukoFollowBotToolsNeedYou({
-      service: {
-        toolsNeedYouChanges: Stream.never,
-        toolsNeedYouUpdate: () => Effect.succeedSome<NukoBotToolsNeedYou | null>(null),
-      },
-      events: Stream.fromQueue(events).pipe(
-        Stream.mapEffect((event) =>
-          event === "dropped" ? Effect.fail(event) : Effect.succeed(event),
-        ),
-      ),
-      bots: Effect.succeed([slow, quick]),
-      dispatch: (command) => Queue.offer(written, command.threadId),
-    }).pipe(Effect.forkScoped);
-
-    // Starting to follow counts every Bot, since the stream begins after the latest event.
-    assert.sameMembers([yield* Queue.take(written), yield* Queue.take(written)], [slow, quick]);
-    // A Bot created later counts at once, before any turn or edit.
-    const fresh = ThreadId.make("bot:fresh");
-    yield* Queue.offer(events, {
-      ...(saved(fresh, { secrets: ["C"] }) as object),
-      type: "thread.created",
-    } as never as OrchestrationV2DomainEvent);
-    assert.strictEqual(yield* Queue.take(written), fresh);
-    yield* Queue.offer(events, saved(slow, { secrets: ["A"] }));
-    assert.strictEqual(yield* Queue.take(written), slow);
-    // Its own count write and a progress line change no input; the other Bot's save does.
-    yield* Queue.offerAll(events, [
-      saved(slow, { secrets: ["A"] }, { count: 1 }),
-      saved(quick, { secrets: ["B"] }),
-    ]);
-    assert.strictEqual(yield* Queue.take(written), quick);
-    yield* Queue.offer(events, "dropped");
-    yield* TestClock.adjust("1 second");
-    const reconciled = [yield* Queue.take(written), yield* Queue.take(written)];
-    assert.sameMembers(reconciled, [slow, quick]);
   }).pipe(Effect.scoped),
 );

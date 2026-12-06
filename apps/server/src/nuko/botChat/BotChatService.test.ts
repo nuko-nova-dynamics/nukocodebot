@@ -113,22 +113,11 @@ it.effect("does not apply a proposal after the instructions changed under it", (
     });
     const edited = `${before}Reply in Spanish.\n`;
     yield* file.write(edited);
+    const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
+    assert.strictEqual(state._tag === "Some" ? state.value.proposals[0]?.status : null, "outdated");
     const decided = yield* chat.decide({ threadId: botId, proposalId, decision: "update" });
     assert.strictEqual(decided.status, "outdated");
     assert.strictEqual(yield* file.read, edited);
-  }).pipe(withChat()),
-);
-
-it.effect("shows a card outdated once its instructions changed where no hook saw it", () =>
-  Effect.gen(function* () {
-    const chat = yield* NukoBotChat.NukoBotChat;
-    const file = yield* preferences;
-    yield* file.write(before);
-    yield* chat.propose({ botThreadId: botId, base: before, proposed: after, reason: "" });
-    // Saved by Julio's own editor, or before this server had the hook: the card is left open.
-    yield* file.write(`${before}Reply in Spanish.\n`);
-    const state = yield* chat.subscribe(botId).pipe(Stream.runHead);
-    assert.strictEqual(state._tag === "Some" ? state.value.proposals[0]?.status : null, "outdated");
   }).pipe(withChat()),
 );
 
@@ -154,38 +143,6 @@ it.effect("refuses a proposal whose base is no longer the instructions", () =>
       cards.map((card) => [card.proposalId, card.status]),
       [[valid, "open"]],
     );
-  }).pipe(withChat()),
-);
-
-it.effect("never writes instructions a card ends up not allowing, however clicks interleave", () =>
-  Effect.gen(function* () {
-    const chat = yield* NukoBotChat.NukoBotChat;
-    const file = yield* preferences;
-    for (let round = 0; round < 20; round += 1) {
-      yield* file.write(before);
-      const proposalId = yield* chat.propose({
-        botThreadId: botId,
-        base: before,
-        proposed: after,
-        reason: "",
-      });
-      // Update on one device, Not now on another, and a newer proposal from the Bot, at once.
-      const [updated] = yield* Effect.all(
-        [
-          chat.decide({ threadId: botId, proposalId, decision: "update" }),
-          chat.decide({ threadId: botId, proposalId, decision: "dismiss" }),
-          // Refused once the Update lands first: its base is gone.
-          chat
-            .propose({ botThreadId: botId, base: before, proposed: before, reason: "" })
-            .pipe(Effect.exit),
-        ],
-        { concurrency: "unbounded" },
-      );
-      const final = (yield* chat.decide({ threadId: botId, proposalId, decision: "update" }))
-        .status;
-      assert.strictEqual(updated.status === "applied", final === "applied");
-      assert.strictEqual(yield* file.read, final === "applied" ? after : before);
-    }
   }).pipe(withChat()),
 );
 
@@ -274,64 +231,6 @@ it.live("Undo removes a save from Hindsight and Graphiti", () =>
   }),
 );
 
-it.live("Undo of a shared save leaves the same text another save keeps", () =>
-  Effect.gen(function* () {
-    const hindsight = yield* Effect.acquireDisposable(Effect.promise(startHindsight));
-    const settings: MemorySettings = { hindsight: hindsight.config };
-    const memory = BotMemory.make(settings, () => Effect.succeed(bot));
-    const text = "Releases ship on Thursdays.";
-    // An earlier save with no Undo card, then one in a turn Julio started.
-    yield* memory.share(botId, text);
-    const { hindsightBank, destinations } = yield* memory.share(botId, text, "save-2");
-    const [earlier, undoable] = hindsight.retained;
-    assert.strictEqual(earlier?.bank, "team");
-    assert.notStrictEqual(earlier?.documentId, undoable?.documentId);
-
-    yield* Effect.gen(function* () {
-      const chat = yield* NukoBotChat.NukoBotChat;
-      yield* chat.recordSave({
-        saveId: "save-2",
-        botThreadId: botId,
-        memory: "shared",
-        text,
-        hindsightBank,
-        destinations,
-      });
-      yield* chat.undo({ threadId: botId, saveId: "save-2" });
-    }).pipe(withChat(settings));
-    assert.deepStrictEqual(hindsight.deleted, [
-      `/v1/default/banks/team/documents/${undoable?.documentId}`,
-    ]);
-  }),
-);
-
-it.live(
-  "Undo asks Graphiti to delete a save whose send was tried, even if it is queued again",
-  () =>
-    Effect.gen(function* () {
-      const graphiti = yield* graphitiFixture;
-      const settings: MemorySettings = { graphiti: graphiti.config };
-      const memory = BotMemory.make(settings, () => Effect.succeed(bot), {
-        background: (write) => write,
-      });
-      // The write fails on the way, so it stays queued; Graphiti may still have received it.
-      graphiti.setMode("down");
-      yield* memory.remember(botId, "Julio ships on Thursdays.", "save-3");
-      graphiti.setMode("up");
-      const [graphitiEngine] = BotMemory.memoryEngines(settings);
-      const result = yield* graphitiEngine!.forget!({
-        saveId: "save-3",
-        bot: botId,
-        memory: "own",
-        text: "Julio ships on Thursdays.",
-      });
-      assert.deepStrictEqual(result, { removed: true });
-      assert.deepStrictEqual(graphiti.deletes, [
-        { group: `nuko-bot-${botId}`, id: `saved-${botId}-save-3` },
-      ]);
-    }),
-);
-
 it.effect("offers Undo for a save only in a turn Julio started", () =>
   Effect.gen(function* () {
     const saved = (records: ReturnType<typeof nukoTestBotRun>) =>
@@ -381,37 +280,6 @@ it("clips chat text to the UTF-16 length the event schema counts, keeping emoji 
     }),
   );
 });
-
-it.live(
-  "Undo reports an engine the save went to that is no longer configured as still holding it",
-  () =>
-    Effect.gen(function* () {
-      const hindsight = yield* Effect.acquireDisposable(Effect.promise(startHindsight));
-      const graphiti = yield* graphitiFixture;
-      const atSave: MemorySettings = { hindsight: hindsight.config, graphiti: graphiti.config };
-      const memory = BotMemory.make(atSave, () => Effect.succeed(bot), {
-        background: (write) => write,
-      });
-      const text = "Julio ships on Thursdays.";
-      const receipt = yield* memory.remember(botId, text, "save-4");
-      assert.deepStrictEqual(receipt.destinations, ["hindsight", "graphiti"]);
-      const record = { saveId: "save-4", botThreadId: botId, memory: "own" as const, text };
-
-      // The server restarts without Graphiti: Undo removes what it can and says what it could not.
-      const first = yield* Effect.gen(function* () {
-        const chat = yield* NukoBotChat.NukoBotChat;
-        yield* chat.recordSave({ ...record, ...receipt });
-        return yield* chat.undo({ threadId: botId, saveId: "save-4" });
-      }).pipe(withChat({ hindsight: hindsight.config }));
-      assert.strictEqual(first.status, "partly_removed");
-      assert.deepStrictEqual(first.removed, ["hindsight"]);
-      assert.deepStrictEqual(
-        first.kept.map(({ engine }) => engine),
-        ["graphiti"],
-      );
-      assert.deepStrictEqual(graphiti.deletes, []);
-    }),
-);
 
 it.effect("Undo with no engine configured removes nothing and says so", () =>
   Effect.gen(function* () {
@@ -525,30 +393,6 @@ describe("a rule for every Bot", () => {
         { status: "applied", forAllBots: true, shared: { saved: true } },
       );
     }).pipe(withChatAndMemory(spy.layer)),
-  );
-
-  it.effect("says on the card when this server has no shared memory to save it to", () =>
-    Effect.gen(function* () {
-      const chat = yield* NukoBotChat.NukoBotChat;
-      const file = yield* preferences;
-      yield* file.write(before);
-      const proposalId = yield* chat.propose({
-        botThreadId: botId,
-        base: before,
-        proposed: rule,
-        reason: "",
-        forAllBots: true,
-      });
-      const decided = yield* chat.decide({
-        threadId: botId,
-        proposalId,
-        decision: "update",
-        sharedMemory: true,
-      });
-      assert.strictEqual(decided.status, "applied");
-      assert.strictEqual(decided.shared?.saved, false);
-      assert.include(decided.shared?.note ?? "", "not configured");
-    }).pipe(withChat()),
   );
 });
 

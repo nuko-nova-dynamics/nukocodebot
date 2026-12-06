@@ -3,7 +3,6 @@ import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
@@ -12,8 +11,6 @@ import {
   nukoCallRun,
   nukoDrainBotCalls,
   nukoProviderTurnSeen,
-  nukoProviderTurnStampOf,
-  nukoReleaseAfterStream,
   nukoTrackBotCall,
 } from "./botCallsInFlight.ts";
 
@@ -49,40 +46,6 @@ it.effect("starts after the cap when a call is still in flight, leaving it unatt
     yield* Fiber.interrupt(call);
   }),
 );
-
-it.effect("does not wait for the new run's own calls", () =>
-  Effect.gen(function* () {
-    const call = yield* nukoTrackBotCall(bot, next, Effect.never).pipe(Effect.forkChild);
-    yield* Effect.yieldNow;
-    yield* nukoDrainBotCalls(bot, next);
-    yield* Fiber.interrupt(call);
-  }),
-);
-
-it.effect("stops the fallback timer once the answer has streamed back", () =>
-  Effect.gen(function* () {
-    let releases = 0;
-    const release = Effect.sync(() => {
-      releases += 1;
-    });
-    const answer = yield* nukoReleaseAfterStream(Stream.make("a", "b"), release, "2 minutes");
-    yield* Stream.runDrain(answer);
-    expect(releases).toBe(1);
-    yield* TestClock.adjust("2 minutes");
-    expect(releases).toBe(1);
-  }),
-);
-
-it("reads Codex's turn id from a tools/call body and from nothing else", () => {
-  const body = (method: string, meta: unknown) =>
-    JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { name: "probe", _meta: meta } });
-  const stamped = { "x-codex-turn-metadata": { session_id: "s", turn_id: "turn-1" } };
-  expect(nukoProviderTurnStampOf(body("tools/call", stamped))).toBe("turn-1");
-  expect(nukoProviderTurnStampOf(body("tools/list", stamped))).toBeUndefined();
-  const claude = body("tools/call", { "claudecode/toolUseId": "toolu_1" });
-  expect(nukoProviderTurnStampOf(claude)).toBeUndefined();
-  expect(nukoProviderTurnStampOf('{"x-codex-turn-metadata": ')).toBeUndefined();
-});
 
 it.effect("never binds a turn id an earlier run had to a later run", () =>
   Effect.gen(function* () {

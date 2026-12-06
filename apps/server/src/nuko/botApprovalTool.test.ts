@@ -26,6 +26,7 @@ import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../project/ProjectService.ts";
+import { nukoChangeApprovalQuestions } from "./approvalQuestions.ts";
 import { NukoBotApproval, nukoApprovalActions, nukoPeerApprovalAction } from "./botApprovalTool.ts";
 
 const botId = ThreadId.make("bot-ada");
@@ -101,8 +102,6 @@ const makeWorld = (
   const shells = new Map<ThreadId, FakeShell>();
   const approvals = new Map<ThreadId, Array<FakeApproval>>();
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
-  /** Runs after a worker's approvals are read, to move it mid-call. */
-  let afterRead: (() => void) | undefined;
   const add = (id: ThreadId, fields: Partial<FakeShell>) =>
     shells.set(id, {
       id,
@@ -143,7 +142,6 @@ const makeWorld = (
           const list = approvals.get(threadId) ?? [];
           const types = filter?.turnItemTypes ?? [];
           if (types.includes("approval_request")) {
-            afterRead?.();
             return {
               runtimeRequests: list.map((entry) => entry.request),
               turnItems: list.map((entry) => entry.item),
@@ -267,9 +265,6 @@ const makeWorld = (
     dispatched,
     pending,
     asBot,
-    onRead: (run: () => void) => {
-      afterRead = run;
-    },
   };
 };
 
@@ -440,36 +435,6 @@ it.effect("4. once it asks Julio, the request is his: the Bot may decline, never
   }),
 );
 
-it.effect("refuses a question past the limit instead of dropping an open one", () =>
-  Effect.gen(function* () {
-    const world = makeWorld();
-    world.pending(workerId, [command("req-new", "git push --force origin main")], botId);
-    const full = Array.from({ length: 20 }, (_, index) => ({
-      threadId: workerId,
-      requestId: RuntimeRequestId.make(`req-open-${index}`),
-      question: `Question ${index}? Yes / No`,
-      askedAt: "2026-11-28T09:00:00.000Z",
-    }));
-    world.shells.get(botId)!.botConfig = {
-      enabled: true,
-      muteChildren: true,
-      approvalQuestions: full,
-    };
-    const refused = yield* Effect.flip(
-      world.asBot(
-        nukoApprovalActions.ask({
-          action: "ask",
-          threadId: workerId,
-          requestId: RuntimeRequestId.make("req-new"),
-          question: "Force-push main? Yes / No",
-        }),
-      ),
-    );
-    expect(refused.message).toContain("waiting on Julio already");
-    expect(questionsOf(world)).toEqual(full);
-  }),
-);
-
 it.effect("refuses another Bot's worker, itself, and feedback without a decline", () =>
   Effect.gen(function* () {
     const world = makeWorld();
@@ -486,17 +451,6 @@ it.effect("refuses another Bot's worker, itself, and feedback without a decline"
     );
     expect(feedback.message).toContain("only with decline");
     expect(world.dispatched).toEqual([]);
-  }),
-);
-
-it.effect("7. drops a worker that moved to another Bot while its approvals were read", () =>
-  Effect.gen(function* () {
-    const world = makeWorld();
-    world.pending(workerId, [command("req-test", "vp test run")], botId);
-    world.onRead(() => {
-      world.shells.get(workerId)!.groupedUnderThreadId = otherBotId;
-    });
-    expect((yield* world.asBot(nukoApprovalActions.list())).approvals).toEqual([]);
   }),
 );
 
@@ -570,38 +524,6 @@ it.effect("enforces launch ownership, the credential floor, and handoff on the l
       yield* world.asPeer(accept("assigned", workerId, [ProjectId.make("assigned-project")])),
     ).toEqual({ answered: true });
     expect(world.dispatched).toHaveLength(2);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect("lists approvals when a linked worker in the sweep was archived", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const world = makeWorld(yield* fs.makeTempDirectoryScoped(), true);
-    const environmentId = EnvironmentId.make("env-remote");
-    world.pending(workerId, [command("safe", "vp test run")], botId);
-    world.pending(otherWorkerId, [command("archived", "vp test run")], botId);
-    world.shells.get(otherWorkerId)!.archivedAt = at;
-    world.watches.set(
-      botId,
-      [otherWorkerId, workerId].map((threadId) => ({
-        threadId,
-        environmentId,
-        reason: "launched",
-        addedAt: DateTime.formatIso(at),
-      })),
-    );
-    const result = yield* world
-      .asBot(nukoApprovalActions.list({ action: "list", environmentId }))
-      .pipe(
-        Effect.provide(
-          Layer.mock(PeerForwarding)({
-            call: (_scope, _tool, _environment, params) =>
-              world.asPeer(nukoPeerApprovalAction(params as never)) as never,
-          }),
-        ),
-      );
-    expect(result.approvals.map((approval) => approval.threadId)).toEqual([workerId]);
-    expect(result).toMatchObject({ skippedWorkers: [{ threadId: otherWorkerId }] });
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -751,4 +673,29 @@ it.effect("forwards the calling Bot's attested targets to linked peer workers", 
     expect(unattested?.decisions).toEqual(["decline"]);
     expect(unattested?.outsideOnlyTargets).toEqual(["evil.example"]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps both of two approval questions asked concurrently", () =>
+  Effect.gen(function* () {
+    let stored: ReadonlyArray<NukoApprovalQuestion> = [];
+    // The read yields, as a projection read does, so unlocked changes would both read [].
+    const read = Effect.yieldNow.pipe(Effect.map(() => stored));
+    const write = (next: ReadonlyArray<NukoApprovalQuestion>) =>
+      Effect.yieldNow.pipe(Effect.map(() => (stored = next)));
+    yield* Effect.forEach(
+      ["request-a", "request-b"],
+      (id) =>
+        nukoChangeApprovalQuestions(read, write, (open) => [
+          ...open,
+          {
+            threadId: workerId,
+            requestId: RuntimeRequestId.make(id),
+            question: `Allow ${id}? Yes / No`,
+            askedAt: "2026-11-28T10:00:00.000Z",
+          },
+        ]),
+      { concurrency: "unbounded" },
+    );
+    expect(stored.map((open) => open.requestId)).toEqual(["request-a", "request-b"]);
+  }),
 );

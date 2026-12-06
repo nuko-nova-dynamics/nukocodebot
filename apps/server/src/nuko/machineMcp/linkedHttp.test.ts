@@ -27,8 +27,11 @@ import {
   NukoBotMcpCall,
   NukoBotMcpList,
   NukoMachineMcpPoolHolder,
+  nukoBotMcpCall,
   nukoBotMcpCallHandler,
+  nukoBotMcpList,
   nukoBotMcpListHandler,
+  nukoMachineMcpResult,
 } from "./tool.ts";
 
 const home = NodeFS.realpathSync(
@@ -160,17 +163,27 @@ const serve = (
     { disableListenLog: true, disableLogger: true },
   ).pipe(Layer.build);
 
-const callTool = (name: string, args: Record<string, unknown>, limit?: string) =>
+const callTool = (
+  name: string,
+  args: Record<string, unknown>,
+  options: { readonly limit?: string; readonly sender?: string | null } = {},
+) =>
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient;
     const headers = {
       accept: "application/json, text/event-stream",
       authorization: `Bearer ${token}`,
-      "t3-sender-thread": `env-home/${botThreadId}/Nico`,
-      ...nukoPeerTurnHeader({
-        nukoBotTurnNote: "This Bot's turn was not started by a message from the person.",
-      }),
-      ...(limit === undefined ? {} : { "t3-mode-limit": limit }),
+      ...(options.sender === null
+        ? {}
+        : {
+            "t3-sender-thread": options.sender ?? `env-home/${botThreadId}/Nico`,
+            ...(options.sender === undefined
+              ? nukoPeerTurnHeader({
+                  nukoBotTurnNote: "This Bot's turn was not started by a message from the person.",
+                })
+              : {}),
+          }),
+      ...(options.limit === undefined ? {} : { "t3-mode-limit": options.limit }),
     };
     const initialize = yield* http.post("/mcp", {
       headers,
@@ -253,8 +266,25 @@ it.live(
           data: PNG,
         });
 
-        const narrowed = yield* callTool("t3_bot_mcp_list", {}, "auto/default");
+        const narrowed = yield* callTool("t3_bot_mcp_list", {}, { limit: "auto/default" });
         expect(narrowed).toContain("reach MCP servers on a linked machine at its current mode");
+
+        // A worker thread's forwarded call runs; an anonymous linked call is refused.
+        const workerCall = yield* callTool(
+          "t3_bot_mcp_call",
+          { server: "shot", tool: "screenshot" },
+          { sender: "env-home/thread-worker/Deploy check" },
+        );
+        expect(resultOf(workerCall).isError).not.toBe(true);
+        const anonymous = yield* callTool(
+          "t3_bot_mcp_call",
+          { server: "shot", tool: "screenshot" },
+          { sender: null },
+        );
+        expect(resultOf(anonymous).isError).toBe(true);
+        expect(anonymous).toContain(
+          "Reaching MCP servers on a linked machine requires a forwarded thread call.",
+        );
       }),
     ),
 );
@@ -285,6 +315,11 @@ it.live("refuses a local Bot whose mode is below full-access", () =>
       const refused = yield* callTool("t3_bot_mcp_list", {});
       expect(resultOf(refused).isError).toBe(true);
       expect(refused).toContain("cannot reach MCP servers on this machine at its current mode");
+      expect(
+        nukoMachineMcpResult("srv", "tool", { content: [{ type: "text", text: "ok" }] }).content,
+      ).toEqual([{ type: "text", text: "ok" }]);
+      expect(typeof nukoBotMcpList).toBe("function");
+      expect(typeof nukoBotMcpCall).toBe("function");
     }),
   ),
 );

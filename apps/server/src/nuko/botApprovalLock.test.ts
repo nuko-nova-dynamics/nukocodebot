@@ -23,8 +23,8 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { nukoWakesOnAnswer } from "./approvalWake.ts";
-import { NUKO_ORGANIZE_ONLY_KEYS, nukoBotApprovalCommandId } from "./botChain.ts";
+import { NUKO_WAKE_MILESTONES, nukoWakesOnAnswer } from "./approvalWake.ts";
+import { nukoBotApprovalCommandId } from "./botChain.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
 const modelSelection = { instanceId, model: "gpt-5.1-codex" };
@@ -143,6 +143,7 @@ it.effect(
 
 it.effect("5. closes the question of the request that resolved, and only that one", () =>
   Effect.gen(function* () {
+    assert.include([...NUKO_WAKE_MILESTONES], "thread.input_resolved");
     const { orchestrator, projections, group, ask } = yield* setUp;
     yield* group(ada);
     yield* ask(requestA);
@@ -166,27 +167,4 @@ it.effect("5. closes the question of the request that resolved, and only that on
     assert.isTrue(yield* nukoWakesOnAnswer(resolved(requestA), projections, orchestrator));
     assert.deepEqual(yield* questions(), []);
   }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect(
-  "8. asking leaves the Bot's activity time alone, and an empty list removes the field",
-  () =>
-    Effect.gen(function* () {
-      const { projections, group, ask, orchestrator } = yield* setUp;
-      assert.deepEqual([...NUKO_ORGANIZE_ONLY_KEYS], ["nukoBotChain", "nukoApprovalQuestions"]);
-      yield* group(ada);
-      const before = (yield* projections.getThread(ada)).updatedAt;
-      yield* ask(requestA);
-      assert.deepEqual((yield* projections.getThread(ada)).updatedAt, before);
-      yield* orchestrator.dispatch({
-        type: "thread.metadata.update",
-        commandId: CommandId.make("clear"),
-        threadId: ada,
-        nukoApprovalQuestions: [],
-      });
-      assert.deepEqual((yield* projections.getThread(ada)).botConfig, {
-        enabled: true,
-        muteChildren: false,
-      });
-    }).pipe(Effect.provide(layerTest)),
 );

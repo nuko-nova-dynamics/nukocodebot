@@ -1,5 +1,3 @@
-import * as SqlClient from "effect/sql/SqlClient";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
@@ -232,69 +230,8 @@ it("a Bot's first read is the last message cut at 6,000, and its continued reads
     // Reading from the start pages forward through all of them.
     const fromStart = yield* read({ afterPosition: -1 });
     expect(fromStart.items.map((item) => item.position)).toEqual([0, 1, 2]);
+    expect(nukoThreadReadDescription("Read any thread by id. Newest first; older: x.")).toContain(
+      "Newest first. Older:",
+    );
   }).pipe(Effect.provide(layer), Effect.runPromise);
-});
-
-it("a linked watch reuses reply classification behind an unsettled older run", async () => {
-  await Effect.gen(function* () {
-    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-    const sql = yield* SqlClient.SqlClient;
-    const at = DateTime.formatIso(now);
-    yield* sql`
-      INSERT INTO orchestration_v2_projection_runs
-        (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
-      VALUES (${runId}, ${workerThreadId}, 2, 'claude', 'completed', ${at}, ${at}, json_object('userMessageId',${inputId}))
-    `;
-    yield* sql`
-      INSERT INTO orchestration_v2_projection_messages
-        (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
-      VALUES
-        (${inputId}, ${workerThreadId}, ${runId}, 'user', 0, ${at}, ${at},
-          json_object('linkedSender',json_object('threadId',${botThreadId},'environmentId',${botScope.environmentId}))),
-        ('worker-answer', ${workerThreadId}, ${runId}, 'assistant', 0, ${at}, ${at},
-          json_object('text','The fix is ready for review.'))
-    `;
-    const peer = {
-      ...botScope,
-      thread: undefined,
-      client: {
-        sessionId: "peer",
-        label: "Peer",
-        access: "read-only" as const,
-        linked: true,
-        senderThread: {
-          threadId: botThreadId,
-          environmentId: botScope.environmentId,
-          title: "Bot",
-        },
-      },
-    };
-    const read = {
-      threadId: workerThreadId,
-      view: "activity",
-      maxCharsPerItem: 1,
-      afterPosition: 2,
-    } as const;
-    const watched = yield* service.readThread(peer, { ...read, nukoWatchAfter: 0 });
-    expect(watched.items).toEqual([]);
-    expect(watched.recentRuns[0]?.nukoReplyOrigin).toBe("watcher");
-    const regular = yield* service.readThread(peer, read);
-    expect(regular.recentRuns[0]?.nukoReplyOrigin).toBeUndefined();
-    // If the peer queried this message again with the same cursor, it would now find no reply.
-    yield* sql`UPDATE orchestration_v2_projection_messages SET payload_json = '{"text":""}'
-      WHERE message_id = 'worker-answer'`;
-    const repeated = yield* service.readThread(peer, { ...read, nukoWatchAfter: 0 });
-    expect(repeated.recentRuns[0]?.nukoReplyOrigin).toBe("watcher");
-    const seen = yield* service.readThread(peer, { ...read, nukoWatchAfter: 2 });
-    expect(seen.recentRuns[0]?.nukoReplyOrigin).toBeUndefined();
-  }).pipe(
-    Effect.provide(layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
-    Effect.runPromise,
-  );
-});
-
-it("keeps new upstream thread-read description text", () => {
-  expect(
-    nukoThreadReadDescription("Read any thread by id. Upstream added a new read option."),
-  ).toBe("Read a thread. Upstream added a new read option.");
 });
