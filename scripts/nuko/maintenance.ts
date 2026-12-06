@@ -158,12 +158,17 @@ export function maskSecrets(text: string) {
 const tail = (text: string | null | undefined, lines = 80) =>
   maskSecrets((text ?? "").trimEnd().split("\n").slice(-lines).join("\n"));
 
-/** The command line and output a failed `checked` call leaves for the run's log. */
-export function commandLog(error: unknown) {
-  const cause = error instanceof Error ? error.cause : undefined;
-  return cause !== null && typeof cause === "object" && "commandLog" in cause
-    ? String(cause.commandLog)
-    : undefined;
+/**
+ * The command line and output a failed `checked` call leaves for the run's log, also when
+ * another error wraps that failure.
+ */
+export function commandLog(error: unknown): string | undefined {
+  let cause = error instanceof Error ? error.cause : undefined;
+  for (let depth = 0; depth < 4 && cause !== null && typeof cause === "object"; depth += 1) {
+    if ("commandLog" in cause) return String(cause.commandLog);
+    cause = cause instanceof Error ? cause.cause : undefined;
+  }
+  return undefined;
 }
 
 export function commandError(
@@ -1225,8 +1230,9 @@ export async function upgradeProbe(
       try {
         openWithBuild(installed, copy);
       } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
         throw new Error(
-          "The installed build cannot open the database after this update's migrations, so a failed update could not roll back. Install the release that bridges them first. Nothing was changed.",
+          `The installed build cannot open the database after this update's migrations, so a failed update could not roll back. Install the release that bridges them first. Nothing was changed. (${detail})`,
           { cause: error },
         );
       }

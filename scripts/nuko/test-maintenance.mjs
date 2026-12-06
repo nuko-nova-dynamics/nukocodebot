@@ -1613,7 +1613,10 @@ export function layerFromPath(file) {
             database,
             checkout("before-bridge", legacyNuko, legacyNuko, true),
           ),
-          /installed build cannot open the database/,
+          (error) =>
+            /installed build cannot open the database/.test(error.message) &&
+            // The run's log reads the subprocess's command log one level down.
+            commandLog(error)?.includes("stderr:") === true,
         );
         const refused = /does not match the migration history/;
         // A replaced id needs upstream's migration at that id.
